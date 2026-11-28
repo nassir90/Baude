@@ -15,6 +15,7 @@ import html
 import os
 import re
 import threading
+import time
 
 from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
@@ -195,6 +196,7 @@ class Page(Adw.PreferencesPage):
             self.lists[provider] = cards
         self.fill()
         self.ask({"what": "list"})
+        self.listed_at = time.monotonic()
         self.connect("map", self.shown_now)
         self.connect("unmap", self.hidden)
 
@@ -409,7 +411,12 @@ class Page(Adw.PreferencesPage):
                   "id": "" if key in (CODEX_CLI, ANTIGRAVITY_CLI) else key, "on": on}, then)
 
     def shown_now(self, *_):
-        """The page in front: its subscriptions' usage read now and every USAGE_S till it isn't."""
+        """The page in front: its subscriptions' usage read now and every USAGE_S till it isn't; its list asked for
+        again, with what the host has of each provider's program (something installed since it was last asked:
+        BaudeInternal#329), unless it was just now."""
+        if time.monotonic() - getattr(self, "listed_at", 0.0) >= 2:
+            self.listed_at = time.monotonic()
+            self.ask({"what": "list"})
         self.read_usage(self.usage_ids())
         self.watch_pending()
         window = self.get_root()

@@ -896,8 +896,28 @@ class WindowProc:
         self.chat_fade.swap(action)
 
     def show_chat(self):
-        """The chat's tab shown (from the Feedback tab, a file's code)."""
+        """The chat's tab shown (from the Feedback tab, a file's code, the Inbox's page)."""
+        if getattr(self, "main_stack", None) is not None and self.main_stack.get_visible_child_name() != "chat":
+            self.main_stack.set_visible_child_name("chat")
+            self.inbox_header(False)
         self.tabs.show("chat")
+
+    def inbox_header(self, on):
+        """The header as the main area has it: the Inbox's page (on), titled Inbox, without the chat's model, provider,
+        effort, mode and links pickers (laid out as if gone, their own showing and hiding as the chat has them left
+        alone: child-visible); else the chat's again."""
+        for w in (self.model_dd, self.provider_dd, self.effort_dd, self.mode_dd, self.signal_btn):
+            w.set_child_visible(not on)
+        if on:
+            self.title_label.set_text(wording.say("inbox.title"))
+            self.set_title(f"Baude — {wording.say('inbox.title')}")
+        else:
+            self.show_title(getattr(self, "session_title", None))
+
+    def shown_tabs(self):
+        """The main area's tabs shown: the chat's, or the Inbox's page's (open_inbox)."""
+        inbox = getattr(self, "inbox_tabs", None)
+        return inbox if inbox is not None and self.main_stack.get_visible_child_name() == "inbox" else self.tabs
 
     def new_session(self, run_in=None, group=None, carry=False, agent=False):
         """A new chat in this folder; agent: keep the unstarted Bot child draft; run_in: the folder claude runs in, if not this one (a worktree picked with

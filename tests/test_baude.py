@@ -3243,6 +3243,32 @@ def test_add_subscription_picks_its_kind(app):
         close(win)
 
 
+def test_inbox_is_a_page_of_its_own(app):
+    """The Inbox (BaudeInternal#326): a page in place of the chat's tabs, its list the first of its own tabs (pinned,
+    ✉) and each ask opened in a tab after it; the header says Inbox, without the chat's pickers; a chat picked, the
+    chat's tabs as they were, the Inbox's kept for next time."""
+    import scenes_inbox
+    import scenes_panels
+    win = scenes_inbox.base(app)
+    try:
+        page = win.open_inbox()
+        pump(0.3)
+        assert win.main_stack.get_visible_child_name() == "inbox"
+        assert win.inbox_tabs.view.get_n_pinned_pages() == 1 and win.tabs.view.get_n_pages() == 1
+        assert win.title_label.get_text() == "Inbox" and not win.model_dd.get_child_visible()
+        aid = next(iter(page.cards))[1]
+        win.open_ask(scenes_panels.NET["lab"][1].key, aid)
+        pump(0.3)
+        assert win.inbox_tabs.view.get_n_pages() == 2 and win.tabs.view.get_n_pages() == 1, "the ask's tab is the Inbox's"
+        win.show_chat()
+        pump(0.2)
+        assert win.main_stack.get_visible_child_name() == "chat" and win.model_dd.get_child_visible()
+        win.open_inbox()
+        assert win.inbox_tabs.view.get_n_pages() == 2, "its tabs kept"
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

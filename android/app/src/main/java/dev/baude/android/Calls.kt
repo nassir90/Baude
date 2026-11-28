@@ -103,7 +103,7 @@ private val AGENT_ID = Regex("""agentId: (\w+)""")
 private fun cut(text: String) = if (text.length < 200_000) text
     else text.take(200_000) + "\n" + Wording.ToolCalls.cutChars(n = text.length)
 
-private val FILE_WRITTEN = Regex("""(?:The file (?:(?! \()[^\n])+ has been updated successfully\.|File created successfully at: (?:(?! \()[^\n])+)(?:\s+\(file state is current in your context[^()\n]*\))?""")
+private val FILE_WRITTEN = Regex("""(?:The file (?:(?! \()[^\n])+ has been updated successfully\.|File created successfully at: (?:(?! \()[^\n])+|The file was (?:edited|created|written|updated)\.?)(?:\s+\(file state is current in your context[^()\n]*\))?""")
 private val SKILL_LAUNCHED = Regex("""Launching skill: [^\n]+""")
 
 /** Is a call's whole result only that it went through (said_nothing): no Output to open. */

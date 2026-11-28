@@ -1520,7 +1520,11 @@ def test_tool_views():
     assert "{" not in text.replace("${", "") and '"command"' not in text, "no raw JSON"
     assert baude.summarize_tool("Bash", inp) == "Read screen backlight brightness"
     edit = baude.tool_input_view("Edit", {"file_path": "/x/a.py", "old_string": "a = 1", "new_string": "a = 2"})
-    assert "/x/a.py" in labels_text(edit)
+    assert labels_text(edit).count("/x/a.py") <= 1, "the path once, on its hunk: not a line above it too (#354)"
+    import toolcards
+    assert toolcards.said_nothing("Edit", "The file was edited.", False), "agy's edit result: no Output (#354)"
+    assert toolcards.said_nothing("Write", "The file was created.", False)
+    assert not toolcards.said_nothing("Edit", "The file was edited, but it changed on disk first.", False)
     lines = {l.get_text(): [c for c in l.get_css_classes() if c.startswith("diff-")]
              for l in find(edit, Gtk.Label) if any(c.startswith("diff-") for c in l.get_css_classes())}
     assert lines == {"a = 1": ["diff-del"], "a = 2": ["diff-add"]}, "red / green lines, no -/+ markers"
@@ -1530,6 +1534,17 @@ def test_tool_views():
     other = baude.tool_input_view("mcp__thing__do", {"name": "n", "count": 3, "flag": True})
     assert "count" in labels_text(other) and "yes" in labels_text(other) and "{" not in labels_text(other)
 
+
+
+def test_web_search_card_no_repeated_query():
+    """A WebSearch whose only input is its query, which its header says, has no Input to open; with more (a domain),
+    it has (BaudeInternal#354)."""
+    card = baude.ToolCard("WebSearch", "toolu_ws")
+    card.set_input({"query": "Agent Client Protocol specification"})
+    assert not card.input_toggle.get_visible(), "its query's in the header already"
+    card = baude.ToolCard("WebSearch", "toolu_ws2")
+    card.set_input({"query": "gtk4 listbox", "domain": "docs.gtk.org"})
+    assert card.input_toggle.get_visible(), "its domain's said only in its Input"
 
 def test_mcp_names():
     d = baude.tool_display

@@ -162,7 +162,7 @@ class Page(Adw.PreferencesPage):
                 clamp.set_tightening_threshold(100_000)
         self.where, self.host = win.terminal_host()
         self.here = wire.is_local(self.where)  # (the host's this machine's: a sign-in's page opened here at once)
-        self.accounts, self.claude_cli, self.missing = [], True, {}
+        self.accounts, self.claude_cli, self.antigravity_cli, self.missing = [], True, False, {}
         self.disabled, self.auto = set(), set()  # (subscriptions disabled, and auto-disabling as they're exhausted: usage keys)
         self.resumes = set()  # (those resuming their chats a usage limit stopped as it resets: usage keys)
         self.codex_usage = False  # (whether the host reads Codex usage: an older host's reads of Codex's CLI default are Claude's)
@@ -222,6 +222,7 @@ class Page(Adw.PreferencesPage):
                 if profile not in self.usage:
                     self.fill_bars(profile)
         self.claude_cli = reply.get("claude_cli", self.claude_cli)
+        self.antigravity_cli = bool(reply.get("antigravity_cli"))
         self.missing = reply.get("missing") or {}
         self.codex_usage = bool(reply.get("codex_usage"))
         self.tracked = reply.get("antigravity_usage") or {}
@@ -247,13 +248,18 @@ class Page(Adw.PreferencesPage):
                 *(a["id"] for a in self.accounts if a["provider"] == "antigravity")]
 
     def cli_card(self, provider):
-        """Whether a provider's CLI's own sign-in has a card: the host has its program (Codex's: and reads its usage)."""
-        return self.claude_cli if provider == "claude" else provider not in self.missing and \
-            (provider == "antigravity" or self.codex_usage)
+        """Whether a provider's CLI's own sign-in has a card: the host has its program (Codex's: and reads its usage;
+        Antigravity's: and its CLI default is signed in)."""
+        if provider == "claude":
+            return self.claude_cli
+        if provider == "antigravity":
+            return provider not in self.missing and self.antigravity_cli
+        return provider not in self.missing and self.codex_usage
 
     def drawn(self):
         """What the cards are drawn from: drawn again when it changes."""
-        return self.accounts, self.claude_cli, self.missing, self.codex_usage, self.disabled, self.auto, self.resumes
+        return (self.accounts, self.claude_cli, self.antigravity_cli, self.missing, self.codex_usage,
+                self.disabled, self.auto, self.resumes)
 
     def fill(self, error=None):
         self.shown = None if error else self.drawn()
@@ -639,7 +645,7 @@ class MenuUsage(Gtk.Button):
             profile = ""
         cli = reply.get("claude_cli", True) if provider == "claude" else \
             provider not in (reply.get("missing") or {}) and \
-            (provider == "antigravity" or bool(reply.get("codex_usage")))
+            (bool(reply.get("antigravity_cli")) if provider == "antigravity" else bool(reply.get("codex_usage")))
         if account is None and not cli:
             self.none_for = target
             self.shown(False)

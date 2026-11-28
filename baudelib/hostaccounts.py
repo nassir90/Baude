@@ -43,15 +43,26 @@ def claude_cli(server):
     return shutil.which(exe) if exe else None
 
 
+def antigravity_cli(server, missing=None):
+    """Whether the host's Antigravity CLI default is signed in."""
+    if missing and "antigravity" in missing:
+        return False
+    probe = getattr(server, "antigravity_cli_signed_in", None)
+    return bool(probe()) if probe is not None else False
+
+
 def state(server=None):
     missing = {"codex": dep} if (dep := deps.missing("codex")) is not None else {}
     if (dep := deps.missing("antigravity")) is not None:
         missing["antigravity"] = dep
+    ag_cli = antigravity_cli(server, missing)
     last = {profile: {"read": round(read), "usage": _limits(limits)} for profile, (read, limits) in accounts.last_usage().items()}
     switches = accounts.switches()
     return {"accounts": accounts.listing(), "defaults": accounts.defaults(), "claude_cli": bool(claude_cli(server)),
+            "antigravity_cli": ag_cli,
             "missing": missing, "last_usage": last, "codex_usage": True,
-            "antigravity_usage": {key: found for key in [accounts.ANTIGRAVITY_CLI,
+            "antigravity_usage": {key: found for key in [
+                *([accounts.ANTIGRAVITY_CLI] if ag_cli else []),
                 *(a["id"] for a in accounts.listing() if a["provider"] == "antigravity")]
                 if (found := accounts.antigravity_usage("" if key == accounts.ANTIGRAVITY_CLI else key))},
             "disabled": sorted(k for k, v in switches.items() if v["disabled"]),
@@ -68,6 +79,11 @@ def answer(server, conn, msg, reply):
 
     try:
         if what == "list":
+            if server is not None and deps.missing("antigravity") is None and \
+                    getattr(server, "antigravity_cli_pending", lambda: False)():
+                threading.Thread(target=lambda: (server.antigravity_cli_signed_in(wait=3.0), done()),
+                                 daemon=True, name="accounts-list").start()
+                return None
             return done()
         if what == "code":  # (a sign-in's, on this connection: no answer of its own)
             return _code(conn, msg.get("code"))
@@ -98,7 +114,13 @@ def answer(server, conn, msg, reply):
             hostlogin.ended(server, hostlogin.chat_of(server, conn, msg), ("token", conn), signed_in=True)
             return done()
         if what == "remove":
+            removed = accounts.account(profile)
             accounts.remove(profile, claude_cli(server))
+            if removed and removed.get("provider") == "antigravity" and not accounts.selected("antigravity") and \
+                    not antigravity_cli(server):
+                remaining = [a["id"] for a in accounts.listing() if a["provider"] == "antigravity"]
+                if remaining:
+                    getattr(server, "account_kept", lambda _p, _id: None)("antigravity", remaining[0])
             return done()
         if what in ("disable", "auto_disable"):  # (a subscription's switch: id, "" with provider for the CLI's own)
             key = accounts.usage_key((accounts.account(profile) or {}).get("provider", provider or "claude"), profile)

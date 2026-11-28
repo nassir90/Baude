@@ -286,6 +286,7 @@ private const val GONE_ACCOUNT = "\u0000gone" // (the provider picker's value fo
 object HostSubscriptions {
     const val ACCOUNTS_MS = 30_000L
     val listed = mutableStateMapOf<String, List<Msg.Account>>()
+    val antigravityCli = mutableStateMapOf<String, Boolean>()
     private val asked = HashMap<String, Long>()
 
     fun ask(hostId: String) {
@@ -293,7 +294,11 @@ object HostSubscriptions {
         if (now - (asked[hostId] ?: 0L) < ACCOUNTS_MS) return
         asked[hostId] = now
         Mesh.ask(hostId, Msg.Accounts(what = "list").json()) { r ->
-            if (r.optString("op") == Op.ACCOUNTS) Msg.AccountsReply.from(r).accounts?.let { listed[hostId] = it }
+            if (r.optString("op") == Op.ACCOUNTS) {
+                val reply = Msg.AccountsReply.from(r)
+                reply.accounts?.let { listed[hostId] = it }
+                antigravityCli[hostId] = reply.antigravityCli == true
+            }
         }
     }
 }
@@ -398,15 +403,18 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
     ControlsRow(inBar) {
         val copies = copiesOf(hostId, model)
         val mine = HostSubscriptions.listed[hostId].orEmpty().filter { it.provider == prog }
-        if (copies.isEmpty() && prog in SUBSCRIBED && mine.isNotEmpty() && s.takenUp != false) { // (its
-            // host's subscriptions for its model's provider, the CLI's own sign-in first: each a provider, by its name
-            // alone, as Baude's sync_accounts lists them; not for a Claude Desktop chat its host only lists: nothing
-            // of it runs there)
-            val gone = asked["account"] == null && s.accountGone == true // (on an account since removed: said so)
+        val cli = prog != "antigravity" || HostSubscriptions.antigravityCli[hostId] == true
+        val gone = asked["account"] == null && s.accountGone == true // (on an account since removed: said so)
+        val subs = (if (cli) listOf(Wording.Subscriptions.cliDefault to "") else emptyList()) +
+            mine.map { it.name.orEmpty() to it.id.orEmpty() } +
+            if (gone) listOf(Wording.Subscriptions.removedAccount to GONE_ACCOUNT) else emptyList()
+        if (copies.isEmpty() && prog in SUBSCRIBED && subs.size > 1 && s.takenUp != false) { // (its
+            // host's subscriptions for its model's provider, the CLI's own sign-in first where available: each a
+            // provider, by its name alone, as Baude's sync_accounts lists them; not for a Claude Desktop chat its host
+            // only lists: nothing of it runs there)
             val on = if (gone) GONE_ACCOUNT else asked["account"] ?: listed("account").orEmpty()
-            val subs = listOf(Wording.Subscriptions.cliDefault to "") + mine.map { it.name.orEmpty() to it.id.orEmpty() } +
-                if (gone) listOf(Wording.Subscriptions.removedAccount to GONE_ACCOUNT) else emptyList()
-            fun named(id: String) = subs.firstOrNull { it.second == id }?.first ?: Wording.Subscriptions.cliDefault
+            fun named(id: String) = subs.firstOrNull { it.second == id }?.first
+                ?: if (cli) Wording.Subscriptions.cliDefault else Wording.Subscriptions.account
             Picker(middleCut(named(on)), Wording.Subscriptions.accountTip, subs, on) { v ->
                 if (v == on || v == GONE_ACCOUNT) return@Picker
                 asked["account"] = v

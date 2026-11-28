@@ -96,7 +96,17 @@ def antigravity_subscriptions(app):
                     a["name"] == "Work Google account"), None) or \
         accounts.add("antigravity", "Work Google account", home)
     accounts.note_antigravity_usage(profile, "antigravity-shot-session", 43820, 200000, 0.0142, "USD")
-    win = hide(app, [], BAUDE_ANTIGRAVITY="/usr/bin/true")
+    fake_agy = os.path.join(T.TMP, "fake-agy-signed-in")
+    with open(fake_agy, "w", encoding="utf-8") as f:
+        f.write('#!/usr/bin/env python3\nimport json, sys\nfor line in sys.stdin:\n'
+                '    m = json.loads(line); method, rid = m.get("method"), m.get("id")\n'
+                '    if method == "initialize":\n'
+                '        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"protocolVersion":1,"agentCapabilities":{}}}), flush=True)\n'
+                '    elif method == "session/new":\n'
+                '        print(json.dumps({"jsonrpc":"2.0","id":rid,"result":{"sessionId":"ag-1","configOptions":'
+                '[{"id":"model","type":"select","options":[{"value":"gemini-3","name":"Gemini 3"}]}]}}), flush=True)\n')
+    os.chmod(fake_agy, 0o700)
+    win = hide(app, [], BAUDE_ANTIGRAVITY=fake_agy)
     dialog = win.open_settings()
     page = next(p for p in T.find(dialog, subscriptionpage.Page))
     dialog.set_visible_page(page)

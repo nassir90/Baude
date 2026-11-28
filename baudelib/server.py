@@ -80,6 +80,8 @@ class Server(ServerRunning, ServerSessions):
         self.antigravity_refresh_at = {}
         self.antigravity_refreshing = set()
         self.antigravity_again = set()
+        self.antigravity_cli_authed = False
+        self.antigravity_cli_checked = threading.Event()
         me = os.path.join(self.state_dir, "server.json")
         try:
             with open(me, encoding="utf-8") as f:
@@ -220,17 +222,27 @@ class Server(ServerRunning, ServerSessions):
             return self.antigravity_catalogs.get(profile) or [models.ANTIGRAVITY_DEFAULT]
 
     def refresh_antigravity_models(self, exe, profile):
+        signed_in, choices = False, []
         try:
-            choices = antigravity.discover(exe, self.state_dir, profile)
+            signed_in, choices = antigravity.probe(exe, self.state_dir, profile)
         except Exception as exc:
             self.log(f"Antigravity model discovery: {exc}")
-            choices = []
         with self.lock:
             # agy unpacks a large runtime on launch; a failed sign-in must not trigger a probe every minute.
-            self.antigravity_refresh_at[profile] = time.monotonic() + (300 if choices else 600)
+            self.antigravity_refresh_at[profile] = time.monotonic() + (300 if signed_in else 600)
             self.antigravity_refreshing.discard(profile)
+            changed = False
+            if profile == "":
+                if self.antigravity_cli_authed != signed_in:
+                    self.antigravity_cli_authed = signed_in
+                    changed = True
+                if not signed_in:
+                    self.antigravity_catalogs.pop("", None)
+                self.antigravity_cli_checked.set()
             if choices and choices != self.antigravity_catalogs.get(profile):
                 self.antigravity_catalogs[profile] = choices
+                changed = True
+            if changed:
                 self.changed()
             again = profile in self.antigravity_again
             if again:
@@ -238,6 +250,27 @@ class Server(ServerRunning, ServerSessions):
                 self.antigravity_refresh_at.pop(profile, None)
         if again:
             self.antigravity_models(profile)
+
+    def antigravity_cli_pending(self):
+        return not self.antigravity_cli_checked.is_set()
+
+    def antigravity_cli_signed_in(self, wait=0):
+        """Whether the host's Antigravity CLI default is signed in, starting a background probe when stale."""
+        exe = models.antigravity_exe()
+        if not exe:
+            with self.lock:
+                self.antigravity_cli_authed = False
+                self.antigravity_cli_checked.set()
+            return False
+        with self.lock:
+            if "" not in self.antigravity_refreshing and time.monotonic() >= self.antigravity_refresh_at.get("", 0):
+                self.antigravity_refreshing.add("")
+                threading.Thread(target=self.refresh_antigravity_models, args=(exe, ""), daemon=True).start()
+            checked = self.antigravity_cli_checked.is_set()
+        if wait and not checked:
+            self.antigravity_cli_checked.wait(wait)
+        with self.lock:
+            return bool(self.antigravity_cli_authed)
 
     def antigravity_signed_in(self, profile=""):
         """A sign-in of this profile was confirmed: look for its models now. A probe already running may have started
@@ -248,7 +281,7 @@ class Server(ServerRunning, ServerSessions):
             chosen = accounts.selected("antigravity")
             stuck = chosen != profile and (accounts.disabled(accounts.usage_key("antigravity", chosen)) or
                                            (accounts.account(chosen) is None if chosen else
-                                            not self.antigravity_catalogs.get("")))
+                                            not self.antigravity_cli_authed))
             if stuck and profile:
                 self.account_kept("antigravity", profile)
             if profile in self.antigravity_refreshing:
@@ -258,9 +291,17 @@ class Server(ServerRunning, ServerSessions):
 
     def antigravity_model_update(self, choices, profile=""):
         with self.lock:
+            changed = False
+            if profile == "" and choices:
+                if not self.antigravity_cli_authed:
+                    self.antigravity_cli_authed = True
+                    changed = True
+                self.antigravity_cli_checked.set()
             if choices and choices != self.antigravity_catalogs.get(profile):
                 self.antigravity_catalogs[profile] = choices
                 self.antigravity_refresh_at[profile] = time.monotonic() + 300
+                changed = True
+            if changed:
                 self.changed()
 
     def codex_models(self, profile=None):

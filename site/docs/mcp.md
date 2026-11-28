@@ -271,7 +271,7 @@ The host's Claude and Codex subscription accounts (hostaccounts): list them; add
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `what` | `list` \| `add` \| `rename` \| `token` \| `remove` \| `disable` \| `auto_disable` \| `auto_resume` \| `use` \| `usage` \| `sign_in` \| `code` \| `callback` | yes | What to do. |
-| `provider` | `claude` \| `codex` |  | add, sign_in (a new account): whose. usage, disable, auto_disable and auto_resume with id "": whose CLI's own sign-in (Claude's where left out). |
+| `provider` | `claude` \| `codex` \| `antigravity` |  | add, sign_in (a new account): whose. usage, disable, auto_disable and auto_resume with id "": whose CLI's own sign-in (Claude's where left out). |
 | `id` | string |  | rename, token, remove, disable, auto_disable, auto_resume, use, usage, sign_in: the account ("" for the CLI's own sign-in, disable, auto_disable, auto_resume, use and usage only). |
 | `session` | string |  | use: the chat whose account it is, one of the host's sessions whose model is the account's provider's. sign_in (a Claude account's) and token: the chat it's for, whose sign-in (ChatLogin) its host moves as it goes, as a login request's, if the asker may read the chat (Agent Management's read). |
 | `name` | string |  | add, rename, sign_in (a new account): its name. |
@@ -1460,6 +1460,7 @@ accounts' answer: the accounts and defaults as they are after it, and whether th
 | `defaults` | object |  | The account each provider's new chats take: the one a chat's provider picker (accounts' use) last picked there, else the CLI's own sign-in. |
 | `defaults.claude` | string |  | Claude's account's id, "" for the CLI's own sign-in. |
 | `defaults.codex` | string |  | Codex's. |
+| `defaults.antigravity` | string |  | Antigravity's account id, or an empty string for its CLI default. |
 | `usage` | array/null of UsageLimit |  | usage: the subscription's limits; for a Claude sign-in that can't be asked (a setup token's), as its chats' turns last said them (as_of); null where none can be said (an API key's, a Codex sign-in that isn't a ChatGPT plan's, a setup token's before its first turn: after_turn). |
 | `as_of` | number |  | usage: where its limits are as the subscription's chats' turns last said them (its sign-in can't be asked: a setup token's), when they last said them, in seconds since 1970; shown as "Last update <how long ago>" under them. |
 | `after_turn` | boolean |  | usage: true where its limits can only be said by its chats' turns (a setup token's) and none has said them yet (usage null). |
@@ -1470,7 +1471,15 @@ accounts' answer: the accounts and defaults as they are after it, and whether th
 | `cb` | integer |  | callback: the request's cb, carried back. |
 | `signed_in` | boolean |  | sign_in: its end, signed in. |
 | `claude_cli` | boolean |  | Whether the host has claude: a Claude account there is a folder signed in to with claude auth login; without it, a token from claude setup-token. |
+| `antigravity_cli` | boolean |  | Whether the host's Antigravity CLI default is signed in: clients show Antigravity's CLI default card, menu usage and chat account picker entry only when true. |
 | `codex_usage` | boolean |  | Whether the host reads a Codex subscription's usage (usage with provider codex, and last_usage's "codex"): a client shows Codex's CLI default card and Codex usage only where it does; an older host's usage read of "" is Claude's. |
+| `tracked` | object/null |  | The Antigravity account's locally tracked ACP context and reported cost. |
+| `tracked.context_used` | integer |  |  |
+| `tracked.context_size` | integer |  |  |
+| `tracked.cost_usd` | number/null |  |  |
+| `tracked.sessions` | integer |  |  |
+| `tracked.seen` | number |  |  |
+| `antigravity_usage` | object |  | Last tracked ACP usage for each Antigravity account. |
 | `missing` | object |  | What the host lacks of a provider's program, by provider (codex: its Codex CLI, as deps says it); a provider that's there isn't in it. Shown in place of Add account. |
 | `disabled` | array of string |  | The subscriptions disabled on the host, by usage key (an account's id, "" for Claude's CLI's own sign-in, "codex" for Codex's): their chats can't send. |
 | `auto_disable` | array of string |  | The subscriptions whose auto-disable is on, by usage key: disabled as they're exhausted. |
@@ -1949,6 +1958,7 @@ inbox_raise's and inbox_revise's answer.
 |---|---|---|---|
 | `ask` | string | yes | The ask's id. |
 | `version` | integer | yes | Its version now (1 for the first). |
+| `answered` | InboxAnswer? |  | A revised chat's ask's answer to the version before, if its chat hadn't been told it yet. |
 
 #### `inbox_reply` (InboxReply)
 
@@ -2698,7 +2708,7 @@ A Claude or Codex subscription account kept on a host (Settings → Subscription
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `id` | string | yes | Its id on its host (what a session's kept with). |
-| `provider` | `claude` \| `codex` | yes | Whose subscription it is. |
+| `provider` | `claude` \| `codex` \| `antigravity` | yes | Whose subscription it is. |
 | `name` | string | yes | Its name, the user's, unique for its provider on its host. |
 | `kind` | `folder` \| `token` \| `profile` | yes | folder: a Claude account that is a config folder of its own on its host (CLAUDE_CONFIG_DIR), signed in to with claude auth login run there with it (signed in again the same way); token: a Claude account signed in with a token from claude setup-token or an Anthropic API key (signed in again by replacing it); profile: a Codex account, a CODEX_HOME of its own, signed in with ChatGPT or an OpenAI API key (signed in again with codex login). |
 
@@ -4373,6 +4383,6 @@ Somewhere wire.reach can go: this machine's host process, one listening on anoth
 | `TERMINAL_KEEP_S` | `600` | A terminal (terminal op) no connection is attached to now: its program kept running this long to be attached to again, in seconds. |
 | `TERMINAL_KEPT_BYTES` | `262144` | What a terminal (terminal op) wrote lately, kept to show again on attach: this many bytes at most. |
 | `TTL` | `16` | A tunnel's passed through at most this many hosts (open's ttl). |
-| `VERSION` | `49` | The wire's version, as a host's hello says it. |
+| `VERSION` | `50` | The wire's version, as a host's hello says it. |
 | `ZOOM_MAX` | `1568` | A browser zoom's longest side, in pixels. |
 | `ZOOM_QUALITY` | `90` | A browser zoom's JPEG quality. |

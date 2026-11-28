@@ -1459,16 +1459,16 @@ class WindowDrafts:
     ACCOUNT = "account|"  # (a provider picker key that's an account: its id after it)
     ACCOUNT_GONE = "account-gone"  # (the provider picker's key for an account since removed that the chat's on)
 
-    def host_accounts(self):
-        """The subscription accounts of the chat's host, as it last listed them ([] till it has), listed again once
-        they're ACCOUNTS_S old; the pickers synced as an answer changes them."""
+    def host_accounts_state(self):
+        """(accounts, antigravity_cli) of the chat's host, as it last listed them (([], False) till it has), listed
+        again once they're ACCOUNTS_S old; the pickers synced as an answer changes them."""
         host = self.remote or ((getattr(self, "agent_draft", None) or {}).get("host"))
         if host is None:
             from baudelib import accounts
             try:
-                return accounts.listing()
+                return accounts.listing(), False
             except OSError:
-                return []
+                return [], False
         said = getattr(host, "accounts_said", None)
         if (said is None or GLib.get_monotonic_time() / 1e6 - said[0] >= self.ACCOUNTS_S) and \
                 not getattr(host, "accounts_asking", False):
@@ -1479,19 +1479,28 @@ class WindowDrafts:
                 if reply.get("op") != "accounts":
                     return
                 listed = [a for a in reply.get("accounts") or [] if isinstance(a, dict) and a.get("id")]
-                host.accounts_said = (GLib.get_monotonic_time() / 1e6, listed)
-                if (was or (0, []))[1] != listed and (self.remote is host or
+                ag_cli = bool(reply.get("antigravity_cli"))
+                host.accounts_said = (GLib.get_monotonic_time() / 1e6, listed, ag_cli)
+                prev = (was[1], was[2] if len(was) > 2 else False) if was else ([], False)
+                if prev != (listed, ag_cli) and (self.remote is host or
                         (getattr(self, "agent_draft", None) or {}).get("host") is host) and \
                         self.get_application() is not None:
                     self.sync_providers()
             host.request({"op": "accounts", "what": "list"}, answered)
-        return said[1] if said else []
+        if not said:
+            return [], False
+        return said[1], (said[2] if len(said) > 2 else False)
+
+    def host_accounts(self):
+        """The subscription accounts of the chat's host, as it last listed them ([] till it has)."""
+        return self.host_accounts_state()[0]
 
     def sync_accounts(self, shown):
-        """The provider picker as the chat's subscriptions, the CLI's own sign-in and each account: shown (its model)
-        Claude's or Codex's, and its host keeping an account for it; else left as sync_providers left it. Not for a Claude Desktop chat its
-        host only lists (nothing of it runs there to move). An account since removed that the chat's on: listed as
-        that, picked, till another's picked."""
+        """The provider picker as the chat's subscriptions, the CLI's own sign-in (Antigravity's only when signed in)
+        and each account: shown (its model) Claude's, Codex's or Antigravity's, and its host having more than one
+        subscription for it; else left as sync_providers left it. Not for a Claude Desktop chat its host only lists
+        (nothing of it runs there to move). An account since removed that the chat's on: listed as that, picked, till
+        another's picked."""
         program = model_program(shown or self.model)
         if program not in ("claude", "codex", "antigravity") or \
                 (not self.session_id and getattr(self, "agent_draft", None) is None):
@@ -1499,16 +1508,19 @@ class WindowDrafts:
         if self.remote is not None and self.session_id and \
                 (self.remote.sessions.get(self.session_id) or {}).get("taken_up") is False:
             return
-        mine = [a for a in self.host_accounts() if a.get("provider") == program]
-        if not mine:  # (the CLI's own sign-in alone: nothing else to pick)
-            return
+        listed, ag_cli = self.host_accounts_state()
+        mine = [a for a in listed if a.get("provider") == program]
+        cli = program != "antigravity" or ag_cli
         on = ((getattr(self, "agent_draft", None) or {}).get("account") if getattr(self, "agent_draft", None)
               is not None else (self.chat_account_info() or {}).get("id")) or ""
-        choices = [(self.ACCOUNT, wording.say("subscriptions.cli_default"))] + \
+        gone = self.chat_account_gone()
+        choices = ([(self.ACCOUNT, wording.say("subscriptions.cli_default"))] if cli else []) + \
             [(self.ACCOUNT + a["id"], a["name"]) for a in mine]
-        if self.chat_account_gone():
+        if gone:
             on = self.ACCOUNT_GONE
             choices.append((on, wording.say("subscriptions.removed_account")))
+        if len(choices) < 2:  # (one subscription alone, or none: nothing else to pick)
+            return
         self.provider_dd.set_choices([(None, choices)])
         self.provider_dd.select(on if on == self.ACCOUNT_GONE else self.ACCOUNT + on)
         self.provider_dd.set_sensitive(True)

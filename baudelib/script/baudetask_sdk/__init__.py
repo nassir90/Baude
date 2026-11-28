@@ -107,17 +107,21 @@ def subscriptions(host=None):
     if got.get("error"):
         raise Refused(f"accounts: {got['error']}", op="accounts", host=host)
     other = {m.get("value") for p in info.get("providers") or [] for m in p.get("models") or []}
-    runs = {"claude": [], "codex": []}
+    runs = {"claude": [], "codex": [], "antigravity": []}
     for m in _models(info, hid):
         if isinstance(m.value, str) and m.value not in other and not m.value.startswith("agent/"):
-            runs["codex" if m.value.startswith("codex/") else "claude"].append(m)
+            runs["codex" if m.value.startswith("codex/") else
+                 "antigravity" if m.value.startswith("antigravity/") else "claude"].append(m)
     defaults, off = got.get("defaults") or {}, set(got.get("disabled") or ())
+    missing = got.get("missing") or {}
     has = {"claude": bool(got.get("claude_cli")) or bool(runs["claude"]),
-           "codex": "codex" not in (got.get("missing") or {})}
+           "codex": "codex" not in missing,
+           "antigravity": "antigravity" not in missing and bool(got.get("antigravity_cli"))}
     cli = [{"id": "", "provider": p, "name": generated.CLI_DEFAULT, "kind": "cli"} for p in runs if has[p]]
     return [Subscription(id=a.get("id"), provider=a.get("provider"), name=a.get("name"), kind=a.get("kind"),
                          default=defaults.get(a["provider"], "") == a.get("id"),
-                         disabled=(a.get("id") or ("codex" if a["provider"] == "codex" else "")) in off,
+                         disabled=(a.get("id") or ("codex" if a["provider"] == "codex" else
+                                                   "antigravity" if a["provider"] == "antigravity" else "")) in off,
                          models=runs[a["provider"]], host=hid)
             for a in cli + [a for a in got.get("accounts") or [] if a.get("provider") in runs]]
 

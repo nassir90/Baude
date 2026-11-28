@@ -55,12 +55,21 @@ val EFFORT_LABELS = mapOf("off" to Wording.ModeEffort.effortOff, "low" to Wordin
     "medium" to Wording.ModeEffort.effortMedium, "high" to Wording.ModeEffort.effortHigh,
     "xhigh" to Wording.ModeEffort.effortXhigh, "max" to Wording.ModeEffort.effortMax)
 
-/** Permission modes, Claude's (claude.MODES) and Codex's (models.CODEX_MODES). */
+/** Permission modes, Claude's (claude.MODES), Codex's (models.CODEX_MODES) and Antigravity's (models.ANTIGRAVITY_MODES). */
 val MODES = listOf("default" to Wording.ModeEffort.manual, "acceptEdits" to Wording.ModeEffort.acceptEdits,
     "plan" to Wording.ModeEffort.plan, "auto" to Wording.ModeEffort.auto, "dontAsk" to Wording.ModeEffort.dontAsk,
     "bypassPermissions" to Wording.ModeEffort.bypass)
 val CODEX_MODES = listOf("default" to Wording.ModeEffort.manual, "auto" to Wording.ModeEffort.auto,
     "bypassPermissions" to Wording.ModeEffort.codexBypass)
+val ANTIGRAVITY_MODES = listOf("default" to Wording.ModeEffort.manual, "acceptEdits" to Wording.ModeEffort.acceptEdits,
+    "plan" to Wording.ModeEffort.plan, "auto" to Wording.ModeEffort.auto, "bypassPermissions" to Wording.ModeEffort.bypass)
+
+/** The permission modes a chat on prog can be set to (models.program_modes). */
+fun programModes(prog: String) = when (prog) { "codex" -> CODEX_MODES; "antigravity" -> ANTIGRAVITY_MODES; else -> MODES }
+
+/** mode, as prog offers it: one it doesn't offer as Manual (models.program_mode). */
+fun programMode(prog: String, mode: String) =
+    if (prog in setOf("codex", "antigravity") && programModes(prog).none { it.first == mode }) "default" else mode
 
 /** The program a model runs on, as models.model_program says: claude, codex, antigravity, apple or pi. */
 fun program(model: String?): String = when {
@@ -493,8 +502,8 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
         }
         if (prog in SUBSCRIBED || lists(hostId, "set_permission_mode")) { // (a host that keeps
             // claude's modes whatever the program: a phone's agents)
-            val modes = if (prog == "codex") CODEX_MODES else MODES
-            val mode = asked["mode"] ?: listed("mode") ?: "default"
+            val modes = programModes(prog)
+            val mode = programMode(prog, asked["mode"] ?: listed("mode") ?: "default")
             Picker(modes.firstOrNull { it.first == mode }?.second ?: mode, Wording.ChatHeader.modeTip, modes.map { it.second to it.first },
                 mode) { v ->
                 val was = modes.firstOrNull { it.first == mode }?.second ?: mode
@@ -713,14 +722,16 @@ fun StartPickers(hostId: String?, model: String?, effort: String?, mode: String,
         Row(Modifier.heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
             ModelPicker(now?.name ?: "Its default model", choices, now?.value) { v ->
                 val m = chosen(choices, v)
-                set(v, effort?.takeIf { m != null && it in m.efforts }, if (program(v) == "codex") "default" else mode)
+                set(v, effort?.takeIf { m != null && it in m.efforts }, if (program(v) == "codex") "default" else programMode(program(v), mode))
             }
             val efforts = now?.efforts.orEmpty()
             if (efforts.isNotEmpty()) Picker(EFFORT_LABELS[effort] ?: Wording.MetaSettings.effort, Wording.ChatHeader.effortTip,
                 efforts.map { (EFFORT_LABELS[it] ?: it) to it }, effort) { set(model, it, mode) }
         }
-        val modes = if (program(now?.value ?: model) == "codex") CODEX_MODES else MODES
-        Picker(modes.firstOrNull { it.first == mode }?.second ?: mode, Wording.ChatHeader.modeTip, modes.map { it.second to it.first },
-            mode) { set(model, effort, it) }
+        val prog = program(now?.value ?: model)
+        val modes = programModes(prog)
+        val shown = programMode(prog, mode)
+        Picker(modes.firstOrNull { it.first == shown }?.second ?: shown, Wording.ChatHeader.modeTip, modes.map { it.second to it.first },
+            shown) { set(model, effort, it) }
     }
 }

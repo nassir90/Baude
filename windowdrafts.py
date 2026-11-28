@@ -1234,7 +1234,7 @@ class WindowDrafts:
         """Show the permission and effort controls available for this backend."""
         program = model_program(self.model)
         self.effort_dd.set_visible(program == "claude" or self.effort_dd.get_sensitive())
-        self.mode_dd.set_visible(program in ("claude", "codex") or self.host_lists("set_permission_mode"))
+        self.mode_dd.set_visible(program in ("claude", "codex", "antigravity") or self.host_lists("set_permission_mode"))
         self.sync_mode(self.mode)
 
     def host_lists(self, op):
@@ -1685,12 +1685,12 @@ class WindowDrafts:
 
     def sync_mode(self, mode):
         program = model_program(self.model)
-        choices = modelslib.CODEX_MODES if program == "codex" else MODES
+        choices = modelslib.program_modes(program) or MODES
         values = [value for value, _label in choices]
         if self.mode_dd.values != values:
             self.mode_dd.set_choices(choices)
-        if mode and program == "codex":
-            mode = modelslib.codex_mode(mode)
+        if mode and program in ("codex", "antigravity"):
+            mode = modelslib.program_mode(program, mode)
         elif mode and program != "claude" and not self.host_lists("set_permission_mode"):
             mode = "default"
         if mode:

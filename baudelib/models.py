@@ -328,6 +328,30 @@ def codex_mode(mode):
     return mode if isinstance(mode, str) and mode in CODEX_MODE_VALUES else "default"
 
 
+# (Baude's value, label). agy acp's own session modes, by Baude's names for them (ANTIGRAVITY_NATIVE); Bypass
+# permissions is Baude's: agy runs in its Default mode and Baude allows each permission it asks for.
+ANTIGRAVITY_MODES = [("default", wording.say("mode_effort.manual")),
+                     ("acceptEdits", wording.say("mode_effort.accept_edits")),
+                     ("plan", wording.say("mode_effort.plan")), ("auto", wording.say("mode_effort.auto")),
+                     ("bypassPermissions", wording.say("mode_effort.bypass"))]
+ANTIGRAVITY_NATIVE = {"default": "default", "acceptEdits": "accept-edits", "plan": "plan", "auto": "auto",
+                      "bypassPermissions": "default"}
+
+
+def antigravity_mode(mode):
+    return mode if isinstance(mode, str) and mode in ANTIGRAVITY_NATIVE else "default"
+
+
+def program_modes(program):
+    """The permission modes a chat on program can be set to, as (value, label); None for Claude's own (claude.MODES)."""
+    return CODEX_MODES if program == "codex" else ANTIGRAVITY_MODES if program == "antigravity" else None
+
+
+def program_mode(program, mode):
+    """mode, as one program offers: codex's and agy's unknown ones (another program's) as Manual."""
+    return codex_mode(mode) if program == "codex" else antigravity_mode(mode) if program == "antigravity" else mode
+
+
 CODEX_DEFAULT = {"value": "codex/default", "displayName": "Codex (default model)"}
 
 
@@ -601,8 +625,7 @@ def launch(model, mode, effort, session_id=None, resumed=False):
         from baudelib.claude import claude_exe, has_flag  # browser use, in the browser you're signed in to; off with
         if has_flag(claude_exe(), "--chrome"):             # BAUDE_CHROME=0, and for a claude too old to know it)
             extra = (*extra, "--chrome")
-    if p["name"] == "codex":
-        mode = codex_mode(mode)
+    mode = program_mode(p["name"], mode)
     return {"program": p["name"], "exe": exe, "missing": bool(p["exe"]) and exe is None,
             "mode": mode if p["modes"] else "default",
             "effort": effort if p["effort"] else None, "resume": resume, "extra": extra}

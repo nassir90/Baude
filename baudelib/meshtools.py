@@ -18,7 +18,7 @@ NAME = "mesh"  # (its tools are mcp__mesh__hosts, ...)
 META = "Meta"  # (a head's Meta, which is no chat on a host: what its messages are from, as a phone's Meta chat is)
 SUBAGENT_MODES = ("auto", "acceptEdits", "default", "plan")  # (a subagent's: Auto at most; its host holds it to these)
 WAIT_S, WAIT_MAX_S = 600, 3600  # (a subagent's or a chat's reply waited for this long, by default and at most)
-ASK_S = wire.CONSTANTS["ASK_S"]  # (a subagent asking a permission no one's there to give: refused after this long)
+ASK_S = wire.CONSTANTS["ASK_S"]  # (no longer a subagent's: its asks wait for its user, BaudeInternal#323)
 TEXT_MAX = 20000  # (characters of a reply, or of what a chat said, given back)
 BACK_S = 120  # (a host gone from the mesh, restarting say, as a subagent's started or its answer's waited for: waited
 # for this long to come back, and tried again)
@@ -37,7 +37,7 @@ SCHEMAS = {
     "start_subagent": ("Start a new chat (a subagent) on a host of the mesh, with one of its models, give it a task "
                        "and, unless wait is false, wait for its answer. It runs as a chat there (listed in Baude), in "
                        "cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at "
-                       "most); it can't ask you for permissions, so what it does ask is refused after a minute. Its "
+                       "most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its "
                        "id and its host's come back, to message it again (message_chat).",
                        {"prompt": {"type": "string", "description": "The task, said in full: it doesn't see this chat"},
                         "host": {"type": "string", "description": "A host's id or name (hosts); this one if none"},
@@ -484,7 +484,7 @@ class Mesh:
         waited for. Its host out of reach, or gone as it's started (restarting, say): reached again and started again
         (BACK_S), unless it took it before it went (_started: the start's own start_key)."""
         params = {"op": "start", "prompt": a["prompt"], "title": a.get("title") or " ".join(a["prompt"].split())[:60],
-                  "mode": a.get("mode") or "auto", "ask_timeout": ASK_S, "ask_default": "deny",
+                  "mode": a.get("mode") or "auto",
                   "attach": True, "answers": False, "start_key": str(uuid.uuid4()), "req": 1}
         for k in ("model", "cwd", "browser_profile"):
             if a.get(k):

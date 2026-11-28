@@ -522,7 +522,7 @@ class Subagents(generated.Area):
             return Obj(got, host=here().get("id"))
         me = bot() or {}
         start = {"op": "start", "prompt": str(prompt), "title": title or " ".join(str(prompt).split())[:60],
-                 "mode": mode or "auto", "ask_timeout": 60, "ask_default": "deny", "attach": bool(wait),
+                 "mode": mode or "auto", "attach": bool(wait),
                  "answers": False, **({"spawned_by": me["id"], "as": me["id"]} if me.get("id") else {}),
                  **{k: v for k, v in (("cwd", cwd), ("model", model)) if v},
                  **({"account": account} if account is not None else {})}

@@ -1,4 +1,4 @@
 {
-  "description": "A subagent asking a permission no one's there to give (a mesh tool's start's ask_timeout): refused after this long, in seconds.",
+  "description": "No longer used by the mesh's tools: a subagent's permission asks wait for its user (BaudeInternal#323). Kept for older hosts that still send it.",
   "const": 60
 }

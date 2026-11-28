@@ -298,7 +298,7 @@ def agent(prompt, wait=True, cwd=None, model=None, title=None, mode=None, timeou
         print(f"agent: {prompt}", flush=True)
         return {"session": None, "text": None if not wait else "(a stand-in answer)", "failed": False}
     start = {"op": "start", "prompt": str(prompt), "title": title or " ".join(str(prompt).split())[:60],
-             "mode": mode or "auto", "ask_timeout": 60, "ask_default": "deny", "attach": bool(wait), "answers": False,
+             "mode": mode or "auto", "attach": bool(wait), "answers": False,
              "spawned_by": os.environ.get("BAUDE_SPAWNED_BY", ""),
              "task_run": {"run": run, "token": os.environ.get("BAUDE_TASK_TOKEN", "")},
              **{k: v for k, v in (("cwd", cwd), ("model", str(model) if model else None),

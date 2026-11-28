@@ -6,7 +6,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from baudelib import accounts, toolnames, wire
+from baudelib import accounts, models, toolnames, wire
 from baudelib.antigravity import (AntigravityProc, content_blocks, discover, model_options, normalize_tool,
                                   supported_version)
 
@@ -24,10 +24,14 @@ for line in sys.stdin:
         send({"id": rid, "result": {"protocolVersion": 1, "agentCapabilities":
               {"loadSession": True, "sessionCapabilities": {"resume": {}}}}})
     elif method in ("session/new", "session/load", "session/resume"):
-        send({"id": rid, "result": {"sessionId": "ag-123", "modes": {"availableModes": [{"id": "auto"}]},
+        send({"id": rid, "result": {"sessionId": "ag-123", "modes": {"currentModeId": "default", "availableModes":
+              [{"id": m} for m in ("default", "accept-edits", "auto", "plan")]},
               "configOptions": [{"id": "model", "type": "select", "options":
                                  [{"value": "gemini-3", "name": "Gemini 3"}]}]}})
     elif method in ("session/set_mode", "session/set_config_option"):
+        if method == "session/set_mode" and len(sys.argv) > 2:
+            with open(sys.argv[2], "a") as log:
+                log.write(msg["params"]["modeId"] + " ")
         send({"id": rid, "result": {}})
     elif method == "session/prompt":
         prompt_id = rid
@@ -191,6 +195,48 @@ class AntigravityTests(unittest.TestCase):
             self.assertEqual(toolnames.normalize_call(name, inp), (name, inp))
             self.assertEqual(toolnames.label(name).startswith("Mesh") or toolnames.label(name) == name, True)
         self.assertEqual(toolnames.normalize_call("pwd", {"CommandLine": "pwd"})[0], "Bash")
+
+    def test_permission_modes(self):
+        """Each of Baude's modes reaches agy as its own session mode; Bypass allows agy's asks without asking."""
+        self.assertEqual(models.program_mode("antigravity", "dontAsk"), "default")
+        self.assertEqual(models.program_mode("antigravity", "auto"), "auto")
+        with tempfile.TemporaryDirectory() as folder:
+            executable, log = os.path.join(folder, "agy"), os.path.join(folder, "modes.log")
+            with open(executable, "w") as file:
+                file.write(FAKE.replace("#!/usr/bin/env python3", "#!/usr/bin/env python3\nimport sys\n"
+                                        f"sys.argv[1:] = ['acp', {log!r}]"))
+            os.chmod(executable, 0o700)
+            events, answered, finished = [], threading.Event(), threading.Event()
+            replies = {}
+
+            def received(_proc, msg):
+                events.append(msg)
+                if msg["type"] == "control_response":
+                    replies[msg["response"]["request_id"]] = msg["response"]
+                    answered.set()
+                if msg["type"] == "result":
+                    finished.set()
+
+            proc = AntigravityProc(received, lambda _code: None, folder, "antigravity/gemini-3", exe=executable,
+                                   mode="acceptEdits")
+            try:
+                self.assertTrue(answered.wait(5))
+                self.assertEqual(replies[proc.init_rid]["response"]["current_permission_mode"], "acceptEdits")
+                for rid, mode in (("m1", "plan"), ("m2", "dontAsk"), ("m3", "bypassPermissions")):
+                    answered.clear()
+                    proc.send({"type": "control_request", "request_id": rid,
+                               "request": {"subtype": "set_permission_mode", "mode": mode}})
+                    self.assertTrue(answered.wait(5))
+                self.assertEqual([replies[r]["subtype"] for r in ("m1", "m2", "m3")], ["success", "error", "success"])
+                self.assertEqual(proc.mode, "bypassPermissions")
+                proc.send({"type": "user", "message": {"role": "user", "content": "Hi"}})
+                self.assertTrue(finished.wait(5))
+                self.assertFalse(any(e["type"] == "control_request" for e in events))
+                self.assertEqual(next(e for e in events if e["type"] == "result")["subtype"], "success")
+                with open(log) as file:
+                    self.assertEqual(file.read().split(), ["accept-edits", "plan", "default"])
+            finally:
+                proc.kill()
 
 
 if __name__ == "__main__":

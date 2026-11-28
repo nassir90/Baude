@@ -541,6 +541,10 @@ class ServerSessions:
         ):
             return conn.send({"op": "claude", "session": s.id, "msg": {"type": "control_response", "response": {
                 "subtype": "error", "request_id": rid, "error": "Unsupported Codex permission mode"}}})
+        if sub == "set_permission_mode" and models.model_program(s.meta.get("model")) == "antigravity" and \
+                models.antigravity_mode(request.get("mode")) != request.get("mode"):
+            return conn.send({"op": "claude", "session": s.id, "msg": {"type": "control_response", "response": {
+                "subtype": "error", "request_id": rid, "error": "Antigravity does not support that permission mode"}}})
         if sub in SETTINGS:
             key, field = SETTINGS[sub]
             undo = (key, s.meta.get(key), request.get(field) or s.meta.get(key))  # (put back if claude says no)

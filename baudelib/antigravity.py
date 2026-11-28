@@ -81,6 +81,169 @@ def _tool_output(update):
     return output
 
 
+def brain_dir(home=None):
+    """Where agy keeps its conversations (each in brain/<id>/, its subagents' among them): an account's isolated
+    Gemini directory's (home: run with --app-data-dir antigravity-acp), else the CLI's own sign-in's."""
+    if home:
+        return os.path.join(os.path.abspath(os.path.expanduser(home)), "antigravity-acp", "brain")
+    return os.path.join(os.path.expanduser("~/.gemini"), "antigravity-cli", "brain")
+
+
+def _arg(value):
+    """One of a step's tool call's arguments, as agy writes them (JSON-encoded again: '"/tmp/a.txt"'), decoded."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+class Subagents:
+    """agy's subagents, which it doesn't tell over ACP past the call that starts one (invoke_subagent: an Agent card),
+    followed in its own records instead and told as Claude Code tells its own (BaudeInternal#341): task_started for
+    the call (a local_agent: a row in the side panel's Subagents), then each of the subagent's steps as a message of
+    its (parent_tool_use_id: the call's id), and task_notification once it's sent its report back (its summary). Its
+    conversation's found in the parent's brain/<id>/.system_generated/subagents/*.json (its role, its id), its steps
+    read from brain/<its id>/.system_generated/logs/transcript.jsonl as they're written, on a thread of its own."""
+
+    POLL_S = 1.0
+
+    def __init__(self, proc, brain):
+        self.proc, self.brain = proc, brain
+        self.calls = {}  # tool call id -> {task, role, since, conv, offset, tools: [ids waiting for results], done}
+        self.taken = set()  # (subagent conversations matched to a call)
+        self.lock = threading.Lock()
+        self.thread, self.stopped = None, threading.Event()
+
+    def started(self, tool_id, inp):
+        task = f"agy-{tool_id}"
+        with self.lock:
+            self.calls[tool_id] = {"task": task, "role": inp.get("description") or "", "since": time.time(),
+                                   "conv": None, "offset": 0, "tools": [], "done": False}
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._watch, daemon=True, name="agy-subagents")
+                self.thread.start()
+        self.proc.emit("system", subtype="task_started", task_id=task, tool_use_id=tool_id, task_type="local_agent",
+                       description=inp.get("description") or "Subagent",
+                       **({"subagent_type": inp["subagent_type"]} if inp.get("subagent_type") else {}),
+                       **({"prompt": inp["prompt"]} if isinstance(inp.get("prompt"), str) else {}))
+
+    def stop(self):
+        self.stopped.set()
+
+    def _watch(self):
+        while not self.stopped.wait(self.POLL_S):
+            with self.lock:
+                open_calls = [(k, c) for k, c in self.calls.items() if not c["done"]]
+            if not open_calls:
+                continue
+            for tool_id, call in open_calls:
+                try:
+                    if call["conv"] is None:
+                        call["conv"] = self._find(call)
+                    if call["conv"] is not None:
+                        self._read(tool_id, call)
+                except (OSError, ValueError) as e:  # (its records not there, or half written: looked at again)
+                    self.proc.log_error(f"agy subagent {tool_id}: {e}") if hasattr(self.proc, "log_error") else None
+
+    def _find(self, call):
+        """The subagent conversation a call started: the parent's newest subagent record, of the call's role, made
+        since it was called (a little before: clocks), that no other call has."""
+        thread = self.proc.thread
+        if not thread:
+            return None
+        folder = os.path.join(self.brain, thread, ".system_generated", "subagents")
+        found = []
+        try:
+            names = os.listdir(folder)
+        except OSError:
+            return None
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(folder, name)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    rec = json.load(f)
+                made = os.path.getmtime(path)
+            except (OSError, ValueError):
+                continue
+            conv = rec.get("conversationId")
+            role = (rec.get("subagentDescriptor") or {}).get("role") or ""
+            if isinstance(conv, str) and conv not in self.taken and made >= call["since"] - 5 and \
+                    (not call["role"] or role == call["role"]):
+                found.append((made, conv))
+        if not found:
+            return None
+        conv = min(found)[1]  # (the first made since: calls are matched in the order they're made)
+        self.taken.add(conv)
+        return conv
+
+    def _read(self, tool_id, call):
+        path = os.path.join(self.brain, call["conv"], ".system_generated", "logs", "transcript.jsonl")
+        try:
+            with open(path, "rb") as f:
+                f.seek(call["offset"])
+                data = f.read()
+        except FileNotFoundError:
+            return
+        end = data.rfind(b"\n")
+        if end < 0:
+            return
+        call["offset"] += end + 1
+        for line in data[:end].splitlines():
+            try:
+                step = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(step, dict):
+                self._step(tool_id, call, step)
+
+    def _step(self, tool_id, call, step):
+        """One of a subagent's steps, told as its message: the model's words and tool calls (PLANNER_RESPONSE), a
+        tool's result (the GENERIC step after it), and its report sent back (send_message: its summary, the task
+        over). What the system says to it (its prompt, reminders) isn't: its prompt's at the top already."""
+        kind, at = step.get("type"), step.get("step_index")
+        emit = self.proc.emit
+        if kind == "PLANNER_RESPONSE":
+            content = []
+            if isinstance(step.get("content"), str) and step["content"].strip():
+                content.append({"type": "text", "text": step["content"]})
+            for i, tc in enumerate(step.get("tool_calls") or []):
+                if not isinstance(tc, dict):
+                    continue
+                args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+                args = {k: _arg(v) for k, v in args.items()}
+                raw = tc.get("name") or "tool"
+                if raw == "send_message" and isinstance(args.get("Message"), str):
+                    call["report"] = args["Message"]
+                name, inp = toolnames.normalize_call(raw, args, None, titled=True) if raw != "send_message" \
+                    else ("SendMessage", {"message": args.get("Message"), "to": args.get("Recipient")})
+                cid = f"{tool_id}:{at}:{i}"
+                call["tools"].append(cid)
+                content.append({"type": "tool_use", "id": cid, "name": name, "input": inp})
+            if content:
+                emit("assistant", parent_tool_use_id=tool_id,
+                     message={"id": f"{tool_id}:{at}", "role": "assistant", "content": content})
+        elif kind == "GENERIC" and call["tools"]:
+            cid = call["tools"].pop(0)
+            text = step.get("error") if step.get("status") == "ERROR" else step.get("content")
+            emit("user", parent_tool_use_id=tool_id, message={"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": cid, "content": str(text or "")[-32_000:],
+                 "is_error": step.get("status") == "ERROR"}]})
+            if call.get("report") is not None and not call["tools"]:
+                self._over(tool_id, call)
+
+    def _over(self, tool_id, call, status="completed"):
+        with self.lock:
+            if call["done"]:
+                return
+            call["done"] = True
+        self.proc.emit("system", subtype="task_notification", task_id=call["task"], tool_use_id=tool_id,
+                       status=status, **({"summary": call["report"]} if call.get("report") else {}))
+
+
 class AntigravityProc(ClaudeProc):
     """Translate ACP notifications and RPC responses to Baude's Claude-shaped host events."""
 
@@ -120,6 +283,7 @@ class AntigravityProc(ClaudeProc):
         if home:
             args += ["--gemini-dir", os.path.abspath(os.path.expanduser(home)),
                      "--app-data-dir", "antigravity-acp"]
+        self.subagents = Subagents(self, brain_dir(home))  # (agy's subagents, followed in its own records: #341)
         self.p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True,
                                   env=os.environ | (env or {}))
@@ -409,6 +573,8 @@ class AntigravityProc(ClaudeProc):
             self.tools[tool_id] = name
             self.emit("assistant", message={"id": tool_id, "role": "assistant", "content": [
                 {"type": "tool_use", "id": tool_id, "name": name, "input": inp}]})
+            if name == "Agent":
+                self.subagents.started(tool_id, inp)
         if update.get("status") in ("completed", "failed"):
             output = _tool_output(update)
             if len(output) > 32_000:
@@ -511,6 +677,7 @@ class AntigravityProc(ClaudeProc):
 
     def kill(self):
         self.stopping = True
+        self.subagents.stop()
         if self.p.poll() is None:
             try:
                 os.killpg(self.p.pid, signal.SIGTERM)

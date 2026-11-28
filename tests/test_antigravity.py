@@ -131,6 +131,78 @@ class AntigravityTests(unittest.TestCase):
             finally:
                 proc.kill()
 
+    def test_subagents_followed_from_agy_records(self):
+        """agy's subagent (invoke_subagent: an Agent card) shows as Claude Code's do: task_started, its steps as its
+        messages (parent_tool_use_id), and task_notification with its report, read from agy's own records of it, which
+        it doesn't send over ACP (BaudeInternal#341)."""
+        call = {"title": "Run invoke_subagent", "kind": "other", "rawInput": {
+            "Model": "inherit", "Prompt": "Read readme.txt and report its second line.", "Role": "File Reader",
+            "TypeName": "self"}}
+        hook = '        send({"id": 900, "method": "session/request_permission", "params":'
+        fake = FAKE.replace(hook, '        send({"method": "session/update", "params": {"sessionId": "ag-123", "update":'
+                            ' {"sessionUpdate": "tool_call", "toolCallId": "sub-1", "status": "completed", **CALL}}})\n'
+                            + hook).replace(
+            "prompt_id = None", "prompt_id = None\nCALL = json.loads(" + repr(json.dumps(call)) + ")")
+        with tempfile.TemporaryDirectory() as folder:
+            brain = os.path.join(folder, "antigravity-acp", "brain")
+            subs = os.path.join(brain, "ag-123", ".system_generated", "subagents")
+            logs = os.path.join(brain, "conv-sub", ".system_generated", "logs")
+            os.makedirs(subs)
+            os.makedirs(logs)
+            with open(os.path.join(subs, "conv-sub.json"), "w") as f:
+                json.dump({"conversationId": "conv-sub", "subagentDescriptor": {"typeName": "self",
+                           "role": "File Reader"}, "state": "SUBAGENT_STATE_ALIVE", "spawnStepIndex": 4}, f)
+            steps = [
+                {"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "<SYSTEM_MESSAGE>..."},
+                {"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "content": "Reading it.",
+                 "tool_calls": [{"name": "read_file", "args": {"Path": '"/tmp/readme.txt"'}}]},
+                {"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE",
+                 "content": "1: line one\n2: the needle"},
+                {"step_index": 3, "source": "MODEL", "type": "PLANNER_RESPONSE", "tool_calls": [
+                    {"name": "send_message", "args": {"Message": '"The second line is: the needle"',
+                                                      "Recipient": '"ag-123"'}}]},
+                {"step_index": 4, "source": "MODEL", "type": "GENERIC", "status": "DONE", "content": "Message sent"},
+            ]
+            with open(os.path.join(logs, "transcript.jsonl"), "w") as f:
+                f.write("".join(json.dumps(x) + "\n" for x in steps))
+            executable = os.path.join(folder, "agy")
+            with open(executable, "w") as file:
+                file.write(fake)
+            os.chmod(executable, 0o700)
+            events = []
+            ready, over = threading.Event(), threading.Event()
+
+            def received(_proc, msg):
+                events.append(msg)
+                if msg["type"] == "control_request":
+                    _proc.send({"type": "control_response", "response": {"request_id": msg["request_id"],
+                                "subtype": "success", "response": {"behavior": "allow"}}})
+                if msg["type"] == "control_response":
+                    ready.set()
+                if msg.get("subtype") == "task_notification":
+                    over.set()
+
+            with patch.dict(os.environ, {"BAUDE_ANTIGRAVITY_HOME": folder}):
+                proc = AntigravityProc(received, lambda _code: None, folder, "antigravity/gemini-3", exe=executable)
+            try:
+                self.assertTrue(ready.wait(5))
+                proc.send({"type": "user", "message": {"role": "user", "content": "Hi"}})
+                self.assertTrue(over.wait(10), [e.get("subtype") or e["type"] for e in events])
+                started = next(e for e in events if e.get("subtype") == "task_started")
+                self.assertEqual((started["tool_use_id"], started["task_type"], started["description"]),
+                                 ("sub-1", "local_agent", "File Reader"))
+                inside = [e for e in events if e.get("parent_tool_use_id") == "sub-1"]
+                uses = [b for e in inside for b in e["message"]["content"] if b.get("type") == "tool_use"]
+                self.assertEqual((uses[0]["name"], uses[0]["input"].get("file_path")), ("Read", "/tmp/readme.txt"))
+                self.assertIn("Reading it.", json.dumps(inside))
+                results = [b for e in inside for b in e["message"]["content"] if b.get("type") == "tool_result"]
+                self.assertEqual(results[0]["tool_use_id"], uses[0]["id"])
+                self.assertIn("the needle", results[0]["content"])
+                note = next(e for e in events if e.get("subtype") == "task_notification")
+                self.assertEqual((note["status"], note["summary"]), ("completed", "The second line is: the needle"))
+            finally:
+                proc.kill()
+
     def test_tool_calls_named_as_tools(self):
         """agy's calls, as it sends them, reach Baude as the tools they are: a one-word name, the command and the
         file in the input, however long the title; its permission prompt names the same tool."""

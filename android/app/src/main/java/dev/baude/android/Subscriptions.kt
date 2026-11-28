@@ -237,6 +237,10 @@ fun SubscriptionsPage() {
                     Text(hostId?.let { Mesh.label(it) } ?: Wording.MeshVersions.none, style = Type.body, color = c.dim)
                 })
             }
+            if (host != null && host.error.value == null) BoxedList(listOf(Unit), "") { // (one Add for every kind, its
+                // kind picked next: BaudeInternal#328)
+                ButtonRow(Wording.Subscriptions.addSubscription, Adwaita.ListAdd) { dialog = "pick" to null }
+            }
             if (host != null) for ((provider, title) in HostAccounts.PROVIDERS) {
                 val error = host.error.value
                 val mine = host.accounts.value.filter { it.provider == provider }
@@ -266,11 +270,8 @@ fun SubscriptionsPage() {
                     // quota notice stops a turn as a limit does, BaudeInternal#346)
                     if (kind in listOf("disable", "auto", "resume")) host.switchPicked(kind, provider, a.id.orEmpty())
                     else dialog = kind to a }
-                val lacks = host.missing.value[provider] // (its program isn't on the host: what Dependencies says, no account to add)
-                BoxedList(listOf(Unit), "") {
-                    if (lacks != null) DepRow(lacks, depTitle(lacks, title))
-                    else ButtonRow(Wording.Subscriptions.addAccount, Adwaita.ListAdd) { dialog = "add" to provider }
-                }
+                val lacks = host.missing.value[provider] // (its program isn't on the host: what Dependencies says)
+                if (lacks != null) BoxedList(listOf(Unit), "") { DepRow(lacks, depTitle(lacks, title)) }
             }
         }
     }
@@ -279,6 +280,7 @@ fun SubscriptionsPage() {
     if (host == null) return
     val a = of as? Msg.Account
     when {
+        kind == "pick" -> PickKind(host, hostId?.let { Mesh.label(it) }.orEmpty(), close) { dialog = "add" to it }
         kind == "add" -> AddAccount(host, of as String, close)
         a == null -> close()
         kind == "rename" -> RenameAccount(host, a, close)
@@ -582,6 +584,33 @@ private fun send(host: HostAccounts, msg: Msg.Accounts, busy: (Boolean) -> Unit,
         busy(false)
         if (e != null) said(e) else done()
     }
+}
+
+/** Add Subscription…: which kind, each by its logo and name (one whose program isn't on the host greyed, said so),
+ * then that kind's own Add (subscriptionpage.Page.pick_kind). */
+@Composable
+private fun PickKind(host: HostAccounts, hostName: String, done: () -> Unit, picked: (String) -> Unit) {
+    val c = LocalBaude.current
+    AlertDialog(done, confirmButton = { Button(Wording.Common.cancel) { done() } },
+        title = { Text(Wording.Subscriptions.addHeading) }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                for ((provider, title) in HostAccounts.PROVIDERS) {
+                    val missing = host.missing.value[provider] != null
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).alpha(if (missing) 0.5f else 1f)
+                        .then(if (missing) Modifier else Modifier.clickable { picked(provider) })
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        modelLogo(when (provider) { "claude" -> "claude"; "codex" -> "gpt"; else -> "gemini" }, title)?.let {
+                            Icon(it, null, tint = c.fg, modifier = Modifier.size(18.dp.icon))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(title, style = Type.body, color = c.fg)
+                            if (missing) Text(Wording.Subscriptions.notInstalled(host = hostName), style = Type.body, color = c.dim)
+                        }
+                    }
+                }
+            }
+        })
 }
 
 @Composable

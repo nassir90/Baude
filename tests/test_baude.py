@@ -3216,6 +3216,33 @@ def test_dependencies_asked_again_when_shown(app):
         close(win)
 
 
+def test_add_subscription_picks_its_kind(app):
+    """Settings → Subscriptions has one Add Subscription…, which asks which kind (a program the host lacks greyed),
+    then goes on to that kind's own Add (BaudeInternal#328)."""
+    import subscriptionpage
+    win = app.window()
+    picked, old = [], subscriptionpage.add_claude
+    subscriptionpage.add_claude = lambda page: picked.append("claude")
+    try:
+        page = subscriptionpage.Page(win)
+        page.missing = {"codex": {"dep": "codex", "name": "Codex"}}
+        dlg = page.pick_kind()
+        pump(0.2)
+        rows = [r for r in walk(dlg) if isinstance(r, baude.Adw.ActionRow)]
+        assert [r.provider for r in rows] == ["claude", "codex", "antigravity"], [getattr(r, "provider", None) for r in rows]
+        codex = rows[1]
+        assert not codex.get_sensitive() and "Not installed" in codex.get_subtitle(), codex.get_subtitle()
+        rows[0].get_parent().emit("row-activated", rows[0])
+        pump(0.2)
+        assert picked == ["claude"], picked
+        adds = [r for r in walk(page) if isinstance(r, baude.Adw.ButtonRow)]
+        assert [r.get_title() for r in adds].count("Add Subscription…") == 1 and \
+            not any(r.get_title() == "Add account" for r in adds), [r.get_title() for r in adds]
+    finally:
+        subscriptionpage.add_claude = old
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

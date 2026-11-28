@@ -150,6 +150,9 @@ abstract class Screens(private val theme: String) {
         show { SettingsScreen({}, {}, page = 1) }
         laidOut()
         screen("05a-subscriptions")
+        tap(dev.baude.android.Wording.Subscriptions.addSubscription) // (which kind to add: BaudeInternal#328)
+        laidOut()
+        withMenus("05a-subscriptions-add-kind")
     }
 
     // (the same page scrolled to Codex: its CLI default's and Personal's usage, each limit with its bar)

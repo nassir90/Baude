@@ -708,7 +708,7 @@ object Mesh {
                 notified.add(rid)
                 if (inFront || (before == null && shown)) continue // (in front, or there as the app opened: seen)
                 val contact = contact(c.id, sid) ?: continue
-                val tool = ask.tool.orEmpty()
+                val tool = McpNames.normalizeCall(ask.tool.orEmpty(), ask.input).first
                 post(contact, if (tool == "AskUserQuestion") Wording.Asks.hasQuestionForYou(name = contact.name)
                     else Wording.Asks.waitingForTool(tool = toolTitle(tool).ifBlank { Wording.Asks.aTool }), "ask:$key/$rid")
             }

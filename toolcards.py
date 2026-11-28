@@ -569,6 +569,14 @@ class QuestionForm(Gtk.Box):
         self.send.set_sensitive(all(self.answers().values()))
 
 
+def _input_word(base):
+    """What a card's Input toggle says: a command's Command, a subagent's Prompt, an edit's Diff (a Write's is the
+    whole file it wrote, not a change: Input)."""
+    return wording.say("common.command") if base in ("Bash", "BashOutput", "PowerShell") \
+        else wording.say("common.prompt") if base in ("Task", "Agent") \
+        else wording.say("tool_calls.diff") if base in ("Edit", "MultiEdit") else wording.say("meta.input")
+
+
 class ToolCard(Gtk.Box):
     """One tool call. state: running -> done | error, or running -> background -> done | error
     when the CLI runs it as a background task (its result only says it started); running -> interrupted when its turn
@@ -601,11 +609,7 @@ class ToolCard(Gtk.Box):
         grid.attach(self.line, 0, 0, 1, 1)
         self.append(grid)
         base = self.base = name.split("__")[-1]
-        # (a Write's is the whole file it wrote, not a change: Input)
-        self.input_toggle = Disclosure(toggles, grid, 1, wording.say("common.command") if base in ("Bash", "BashOutput", "PowerShell")
-                                       else wording.say("common.prompt") if base in ("Task", "Agent")
-                                       else wording.say("tool_calls.diff") if base in ("Edit", "MultiEdit") else wording.say("meta.input"),
-                                       button=True)
+        self.input_toggle = Disclosure(toggles, grid, 1, _input_word(base), button=True)
         self.output_toggle = Disclosure(toggles, grid, 2, wording.say("meta.output"), button=True)
         self.output_toggle.set_visible(False)  # until there is output
         self.show_status()
@@ -737,8 +741,12 @@ class ToolCard(Gtk.Box):
 
     def set_input(self, inp, whole=True):
         """What it was given; whole: all of it (not yet, as a card's first drawn, before its input streams in)."""
-        _, normalized = toolnames.normalize_call(self._raw_name, inp if isinstance(inp, dict) else {})
+        name, normalized = toolnames.normalize_call(self._raw_name, inp if isinstance(inp, dict) else {})
         self.input = normalized if isinstance(normalized, dict) else {}
+        if name != self.name:  # (one kept by its ACP title, a whole command: the tool its input says it is)
+            TOOL_NAMES.add(name)
+            self.name, self.base = name, name.split("__")[-1]
+            self.input_toggle.set_label(_input_word(self.base))
         self.input_whole = whole
         self.refresh_header()
         # a plain Read's only input is the path, which the header already shows

@@ -1525,6 +1525,8 @@ def test_tool_views():
     assert toolcards.said_nothing("Edit", "The file was edited.", False), "agy's edit result: no Output (#354)"
     assert toolcards.said_nothing("Write", "The file was created.", False)
     assert not toolcards.said_nothing("Edit", "The file was edited, but it changed on disk first.", False)
+    assert toolcards.said_nothing("Codex file changes", "completed", False), "its status alone: no Output (#321)"
+    assert not toolcards.said_nothing("Codex file changes", "failed", False)
     lines = {l.get_text(): [c for c in l.get_css_classes() if c.startswith("diff-")]
              for l in find(edit, Gtk.Label) if any(c.startswith("diff-") for c in l.get_css_classes())}
     assert lines == {"a = 1": ["diff-del"], "a = 2": ["diff-add"]}, "red / green lines, no -/+ markers"

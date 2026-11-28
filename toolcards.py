@@ -499,7 +499,8 @@ def said_nothing(base, text, is_error):
     if is_error:
         return False
     return base in ("Edit", "MultiEdit", "Write") and bool(FILE_WRITTEN.fullmatch(text)) or \
-        base == "Skill" and bool(SKILL_LAUNCHED.fullmatch(text))
+        base == "Skill" and bool(SKILL_LAUNCHED.fullmatch(text)) or \
+        base == "Codex file changes" and text == "completed"  # (its status: its diffs are its Input, #321)
 
 
 class QuestionForm(Gtk.Box):

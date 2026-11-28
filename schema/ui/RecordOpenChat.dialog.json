@@ -16,7 +16,7 @@
     },
     {
       "name": "chat row",
-      "shows": "A boxed list of rows, newest used first (the last 80 transcripts Claude Code keeps, by when they were last typed in; those the Claude desktop app replaced with a continuation are left out; a transcript with no title is left out). Each row: the chat's title; under it a dimmed subtitle \"{folder} · {time ago}\" (the folder with ~ for home; \"No folder (Claude Desktop)\" for a desktop app's scratch workspace); hovering the time shows the full date and time. A chat written to within the last 3 minutes has a green bold \"live\" tag at the right.",
+      "shows": "A boxed list of rows, newest used first (the last 80 transcripts Claude Code keeps, by when they were last typed in; those the Claude desktop app replaced with a continuation are left out; a transcript with no title is left out). Each row: the chat's title (or its Bot's name for a Bot thread); under it a dimmed subtitle \"{folder} · {time ago}\" (the folder with ~ for home; \"No folder (Claude Desktop)\" for a desktop app's scratch workspace); hovering the time shows the full date and time. A chat written to within the last 3 minutes has a green bold \"live\" tag at the right.",
       "copy": ["chats.no_folder_desktop"],
       "text": ["live"],
       "actions": [
@@ -27,6 +27,14 @@
   "states": [
     {"name": "loading", "shows": "A spinner while the chats are listed."},
     {"name": "nothing matches", "shows": "The list is hidden (blank under the search box)."}
+  ],
+  "decisions": [
+    {
+      "said": "Bot threads in lists such as the pending daemon restart's Waiting For appear as their initial message instead of their Bot name (paraphrased)",
+      "rule": "Every app shows a Bot thread by its Bot name (never its initial message or underlying chat title) in Open a Chat…, ⌘K, @ and open chat tabs",
+      "decided": "2026-11-28",
+      "source": [{"issue": "BaudeInternal#317"}]
+    }
   ],
   "scenes": []
 }

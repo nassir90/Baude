@@ -1141,7 +1141,8 @@ class RestartBlocker(Obj):
         task (string): A task run's: its task's id.
         run (string): A task run's: its id.
         terminal (string): A terminal's: its id (terminal's attach).
-        name (string): The chat's title, the task's name, the agent's model, or the terminal's title.
+        name (string): The chat's title (or its Bot's name), the task's name, the agent's model, or the
+            terminal's title.
         waiting (boolean): A task run's: true while it waits for input (an ask of its Bot, asking); a restart
             would stop it.
         what (string): What it runs: the chat's oldest command, the agent run's chat's host, or the terminal's

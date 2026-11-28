@@ -330,7 +330,8 @@ def main():
     if args.command == "list":
         for s in [x for x in ask(args, {"op": "subscribe", "archived": args.archived})["sessions"] if not x.get("draft")]:
             print(f"{s['id']}  {s['state']:8}  {s.get('group') or '':12}  {s.get('model') or 'default':14}  "
-                  f"{s.get('title') or ''}  ({s.get('cwd')})" + ("  [archived]" if s.get("archived") else ""))
+                  f"{(s.get('bot') or {}).get('name') or s.get('title') or ''}  ({s.get('cwd')})"
+                  + ("  [archived]" if s.get("archived") else ""))
         return
     if args.command == "models":
         for m in ask(args, {"op": "subscribe"})["server"].get("models") or []:

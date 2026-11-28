@@ -14,6 +14,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402,F401
 
 import lookupgit  # noqa: E402
 from baudelib import wording  # noqa: E402
+import baudelib.client  # noqa: E402
 import baudelib.wire  # noqa: E402
 from widgets import insert_actions, pretty_path, settings_page  # noqa: E402
 from pickers import RefPalette  # noqa: E402
@@ -316,7 +317,8 @@ def restart_dialog(remote, parent, ask, see=None, held=None):
         box.set_placeholder(None if blockers else nothing)  # (kept out while there are rows: the last row's the list's
         # last child then, its foot rounded with no rule under it)
         for b in blockers:
-            title = b.get("name") or b.get("what") or ""
+            s = (getattr(remote, "sessions", None) or {}).get(b.get("session")) if b.get("kind") == "chat" else None
+            title = (baudelib.client.chat_name(s) if s and s.get("bot") else None) or b.get("name") or b.get("what") or ""
             row = Adw.ActionRow(title=title, title_lines=1, use_markup=False,
                                 tooltip_text="\n".join(dict.fromkeys(filter(None, (title, b.get("what"))))) or None)
             icon = Gtk.Image(icon_name="baude-waiting-symbolic" if b.get("waiting") else

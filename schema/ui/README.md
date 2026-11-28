@@ -70,11 +70,15 @@ An entry or a part may carry:
   view; back over the window it came from, its bar is as it was. The owner found an empty band at the top of the
   Kubernetes view moved out (2026-11-26). Source: `[{"issue": "BaudeInternal#250"}]`.
 - **A Bot has only its Name.** Wherever an app lists or shows a Bot (a sidebar or home row, the open chat's header and
-  window title, a notification, the macOS menu bar item, This phone, a share target, the @ and ⌘K lists, Meta's lists, captions and trash button, a sender), it shows the Bot's name and
-  nothing of the chat under it: no chat title, no second line. The name is set when the chat is made a Bot
-  (BotSettings.dialog.json) and changed with Rename… or Bot Settings…. A new entry that shows a Bot says so. The owner: "Bot's just have a Name. When you promote to a bot you have the option
-  of setting the Bot's new name." (2026-11-22). Source: `[{"session": "f24332de-9555-4279-8489-ffa7dbcf54c9", "message":
-  "30af64bb-6804-4040-984b-d3fd2a444e53"}]`.
+  window title, a notification, the macOS menu bar item, This phone, a share target, the @ and ⌘K lists, Meta's lists,
+  captions and trash button, a sender, a pending daemon restart's Waiting For list, a task run's chats, Record's Open a
+  Chat… and chat tabs), it shows the Bot's name and nothing of the chat under it: no chat title, no initial message, no
+  second line. The name is set when the chat is made a Bot (BotSettings.dialog.json) and changed with Rename… or Bot
+  Settings…. A new entry that shows a Bot says so. The owner: "Bot's just have a Name. When you promote to a bot you
+  have the option of setting the Bot's new name." (2026-11-22), and noted Bot threads appearing as their initial message
+  instead of their Bot name in lists such as pending daemon restarts (2026-11-28, paraphrased). Source: `[{"session":
+  "f24332de-9555-4279-8489-ffa7dbcf54c9", "message": "30af64bb-6804-4040-984b-d3fd2a444e53"}, {"issue":
+  "BaudeInternal#317"}]`.
 - **A Bot knows itself by its Name, and gets its tools as it's made.** Every host keeps a Bot's folder (its memory,
   picture and tasks) under the Bot's name, moved as it's renamed, so what its agent is told of itself and its folder
   says the name, never its chat's id. A chat made a Bot while its agent runs is given a Bot's tools and told who it

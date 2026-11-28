@@ -287,23 +287,26 @@ object HostSubscriptions {
     const val ACCOUNTS_MS = 30_000L
     const val PENDING_MS = 1_000L
     val listed = mutableStateMapOf<String, List<Msg.Account>>()
+    val disabled = mutableStateMapOf<String, Set<String>>()
     val antigravityCli = mutableStateMapOf<String, Boolean>()
     val antigravityCliPending = mutableStateMapOf<String, Boolean>()
     private val asked = HashMap<String, Long>()
 
-    fun ask(hostId: String) {
+    fun ask(hostId: String, force: Boolean = false) {
         val now = System.currentTimeMillis()
         val ttl = if (antigravityCliPending[hostId] == true) PENDING_MS else ACCOUNTS_MS
-        if (now - (asked[hostId] ?: 0L) < ttl) return
+        if (!force && now - (asked[hostId] ?: 0L) < ttl) return
         asked[hostId] = now
         Mesh.ask(hostId, Msg.Accounts(what = "list").json()) { r ->
-            if (r.optString("op") == Op.ACCOUNTS) {
-                val reply = Msg.AccountsReply.from(r)
-                reply.accounts?.let { listed[hostId] = it }
-                antigravityCli[hostId] = reply.antigravityCli == true
-                antigravityCliPending[hostId] = reply.antigravityCliPending == true
-            }
+            if (r.optString("op") == Op.ACCOUNTS) took(hostId, Msg.AccountsReply.from(r))
         }
+    }
+
+    fun took(hostId: String, reply: Msg.AccountsReply) {
+        reply.accounts?.let { listed[hostId] = it }
+        reply.disabled?.let { disabled[hostId] = it.toSet() }
+        if (reply.antigravityCli != null) antigravityCli[hostId] = reply.antigravityCli
+        antigravityCliPending[hostId] = reply.antigravityCliPending == true
     }
 }
 
@@ -401,11 +404,23 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
     val choices = meshModels(hostId, model)
     val now = chosen(choices, model ?: defaultModel(hostId))
     val prog = program(now?.value ?: model)
+    val listedAccount = listed("account").orEmpty()
+    val liveOff = s.accountDisabled
     val agPending = prog == "antigravity" && HostSubscriptions.antigravityCliPending[hostId] == true
     androidx.compose.runtime.LaunchedEffect(hostId, prog, agPending) { // (listed again as they age, as Baude's host_accounts does)
         while (prog in SUBSCRIBED) {
             HostSubscriptions.ask(hostId)
             kotlinx.coroutines.delay(if (agPending) HostSubscriptions.PENDING_MS + 100 else HostSubscriptions.ACCOUNTS_MS + 500)
+        }
+    }
+    var seenOff by remember(hostId, sid, prog, listedAccount) { mutableStateOf<Boolean?>(null) }
+    androidx.compose.runtime.LaunchedEffect(hostId, sid, prog, listedAccount, liveOff) {
+        if (prog in SUBSCRIBED && liveOff != null) {
+            val stale = s.accountGone != true && program(s.model) == prog && HostSubscriptions.disabled[hostId]?.let {
+                ((if (listedAccount.isEmpty()) HostAccounts.cliKey(prog) else listedAccount) in it) != liveOff
+            } == true
+            if (seenOff != null && seenOff != liveOff || seenOff == null && stale) HostSubscriptions.ask(hostId, force = true)
+            seenOff = liveOff
         }
     }
     ControlsRow(inBar) {
@@ -420,13 +435,22 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             // host's subscriptions for its model's provider, the CLI's own sign-in first where available: each a
             // provider, by its name alone, as Baude's sync_accounts lists them; not for a Claude Desktop chat its host
             // only lists: nothing of it runs there)
-            val on = if (gone) GONE_ACCOUNT else asked["account"] ?: listed("account").orEmpty()
+            val on = if (gone) GONE_ACCOUNT else asked["account"] ?: listedAccount
+            val off = HostSubscriptions.disabled[hostId].orEmpty()
+            val muted = buildSet {
+                if (cli && HostAccounts.cliKey(prog) in off) add("")
+                for (a in mine) if (a.id.orEmpty() in off) add(a.id.orEmpty())
+                if (s.accountGone != true && program(s.model) == prog && liveOff != null) {
+                    if (liveOff) add(listedAccount) else remove(listedAccount)
+                }
+            }
             fun named(id: String) = subs.firstOrNull { it.second == id }?.first
                 ?: if (cli) Wording.Subscriptions.cliDefault else Wording.Subscriptions.account
-            Picker(middleCut(named(on)), Wording.Subscriptions.accountTip, subs, on) { v ->
+            Picker(middleCut(named(on)), Wording.Subscriptions.accountTip, subs, on, muted = muted) { v ->
                 if (v == on || v == GONE_ACCOUNT) return@Picker
                 asked["account"] = v
                 Mesh.ask(hostId, Msg.Accounts(what = "use", session = sid, id = v).json()) { r ->
+                    if (r.optString("op") == Op.ACCOUNTS) HostSubscriptions.took(hostId, Msg.AccountsReply.from(r))
                     val e = if (r.optString("op") == Op.ERROR) Msg.Error.from(r).said else Msg.AccountsReply.from(r).error
                     if (!e.isNullOrBlank()) { asked.remove("account"); said(e) }
                     else said(Wording.Subscriptions.accountNote(name = named(v)))
@@ -536,10 +560,10 @@ private fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, ch
 fun middleCut(s: String) = if (s.length > 24) s.take(11) + "…" + s.takeLast(12) else s
 
 /** A dropdown as the header bar's (a flat button, its choice and ▾): its choices (label, value), the one picked
- * checked, those dimmed greyed and not to be picked. */
+ * checked, those dimmed greyed and not to be picked, those muted greyed and still there to pick. */
 @Composable
 fun Picker(face: String, tip: String, choices: List<Pair<String, String>>, picked: String?, enabled: Boolean = true,
-           dimmed: Set<String> = emptySet(), pick: (String) -> Unit) {
+           dimmed: Set<String> = emptySet(), muted: Set<String> = emptySet(), pick: (String) -> Unit) {
     val c = LocalBaude.current
     var open by remember { mutableStateOf(false) }
     Box {
@@ -551,7 +575,8 @@ fun Picker(face: String, tip: String, choices: List<Pair<String, String>>, picke
             Icon(Adwaita.PanDown, tip, tint = c.fg, modifier = Modifier.size(16.dp.icon))
         }
         Popover(open, { open = false }, ticks = Ticks.END) {
-            for ((label, value) in choices) MenuChoice(label, value == picked, enabled = value !in dimmed) { open = false; pick(value) }
+            for ((label, value) in choices) MenuChoice(label, value == picked, enabled = value !in dimmed,
+                textColor = if (value in muted) c.dim else null) { open = false; pick(value) }
         }
     }
 }

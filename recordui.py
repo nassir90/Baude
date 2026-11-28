@@ -35,8 +35,8 @@ import baudelib.serverstate  # noqa: E402  (the sessions this machine's host pro
 from baudelib.notes import data_dir  # noqa: E402,F401
 import meta  # noqa: E402  (Meta, the helper in the right bar: Baude's too, beside this file)
 from recordstore import (  # noqa: E402
-    CITE_SCHEME, HOME, LINK_RE, REF_RE, _NETWORK, book_folders, chat_transcripts, file_part, full_name, network, noun,
-    page_paths, parse_records, recent_sessions, session_facts, session_info, short_dir,
+    CITE_SCHEME, HOME, LINK_RE, REF_RE, _NETWORK, book_folders, bot_names, chat_transcripts, file_part, full_name,
+    network, noun, page_paths, parse_records, recent_sessions, session_facts, session_info, short_dir,
 )
 
 
@@ -453,6 +453,7 @@ class ChatNames(lookup.SearchSpace):
 
     def _read(self):
         chats = []
+        bots = bot_names()
         try:
             for p in chat_transcripts():
                 try:
@@ -461,10 +462,12 @@ class ChatNames(lookup.SearchSpace):
                     continue
                 known = self._info.get(p)
                 if known is None or known[:2] != (st.st_mtime, st.st_size):
-                    title, cwd, said = session_facts(p)
+                    title, cwd, said = session_facts(p, bots={})
                     known = self._info[p] = (st.st_mtime, st.st_size, title, cwd, said or st.st_mtime)
-                if known[2]:  # (used: when it was last typed in, what ⌘K's chats go by)
-                    chats.append({"path": p, "title": known[2], "cwd": known[3], "mtime": known[0], "used": known[4]})
+                sid = os.path.basename(p).removesuffix(".jsonl")
+                shown = bots.get(sid) or known[2]
+                if shown:  # (used: when it was last typed in, what ⌘K's chats go by)
+                    chats.append({"path": p, "title": shown, "cwd": known[3], "mtime": known[0], "used": known[4]})
             chats.sort(key=lambda c: -c["used"])
         finally:
             self.chats, self.at, self.reading = chats, time.time(), False

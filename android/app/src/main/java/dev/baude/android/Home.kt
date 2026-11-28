@@ -771,7 +771,9 @@ fun RestartBlockers(hostId: String, done: () -> Unit, see: (Msg.RestartBlocker) 
                         else -> Adwaita.UtilitiesTerminal
                         }
                     }, null, tint = if (b.waiting == true) c.warning else c.fg, modifier = Modifier.size(16.dp.icon))
-                    Text(b.name?.ifBlank { null } ?: b.what.orEmpty(), style = Type.body, color = c.fg, maxLines = 1,
+                    val s = if (b.kind == "chat") b.session?.let { Mesh.session(hostId, it) } else null
+                    val label = (if (s?.bot != null) chatName(s) else null) ?: b.name?.ifBlank { null } ?: b.what.orEmpty()
+                    Text(label, style = Type.body, color = c.fg, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     if (!b.session.isNullOrEmpty() || !b.terminal.isNullOrEmpty())
                         Button(Wording.Hosts.seeThread) { held = false; done(); see(b) }

@@ -1472,6 +1472,7 @@ accounts' answer: the accounts and defaults as they are after it, and whether th
 | `signed_in` | boolean |  | sign_in: its end, signed in. |
 | `claude_cli` | boolean |  | Whether the host has claude: a Claude account there is a folder signed in to with claude auth login; without it, a token from claude setup-token. |
 | `antigravity_cli` | boolean |  | Whether the host's Antigravity CLI default is signed in: clients show Antigravity's CLI default card, menu usage and chat account picker entry only when true. |
+| `antigravity_cli_pending` | boolean |  | Whether the host is still running its first check of whether Antigravity's CLI default is signed in. |
 | `codex_usage` | boolean |  | Whether the host reads a Codex subscription's usage (usage with provider codex, and last_usage's "codex"): a client shows Codex's CLI default card and Codex usage only where it does; an older host's usage read of "" is Claude's. |
 | `tracked` | object/null |  | The Antigravity account's locally tracked ACP context and reported cost. |
 | `tracked.context_used` | integer |  |  |
@@ -3680,7 +3681,7 @@ One thing a pending restart waits for: a chat whose agent is running a command, 
 | `task` | string |  | A task run's: its task's id. |
 | `run` | string |  | A task run's: its id. |
 | `terminal` | string |  | A terminal's: its id (terminal's attach). |
-| `name` | string | yes | The chat's title, the task's name, the agent's model, or the terminal's title. |
+| `name` | string | yes | The chat's title (or its Bot's name), the task's name, the agent's model, or the terminal's title. |
 | `waiting` | boolean |  | A task run's: true while it waits for input (an ask of its Bot, asking); a restart would stop it. |
 | `what` | string |  | What it runs: the chat's oldest command, the agent run's chat's host, or the terminal's program. |
 
@@ -4383,6 +4384,6 @@ Somewhere wire.reach can go: this machine's host process, one listening on anoth
 | `TERMINAL_KEEP_S` | `600` | A terminal (terminal op) no connection is attached to now: its program kept running this long to be attached to again, in seconds. |
 | `TERMINAL_KEPT_BYTES` | `262144` | What a terminal (terminal op) wrote lately, kept to show again on attach: this many bytes at most. |
 | `TTL` | `16` | A tunnel's passed through at most this many hosts (open's ttl). |
-| `VERSION` | `50` | The wire's version, as a host's hello says it. |
+| `VERSION` | `51` | The wire's version, as a host's hello says it. |
 | `ZOOM_MAX` | `1568` | A browser zoom's longest side, in pixels. |
 | `ZOOM_QUALITY` | `90` | A browser zoom's JPEG quality. |

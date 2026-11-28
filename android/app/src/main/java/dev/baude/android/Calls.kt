@@ -110,7 +110,8 @@ private val SKILL_LAUNCHED = Regex("""Launching skill: [^\n]+""")
 fun saidNothing(base: String, text: String, isError: Boolean): Boolean {
     if (isError) return false
     val t = text.trim()
-    return base in setOf("Edit", "MultiEdit", "Write") && FILE_WRITTEN.matches(t) || base == "Skill" && SKILL_LAUNCHED.matches(t)
+    return base in setOf("Edit", "MultiEdit", "Write") && FILE_WRITTEN.matches(t) || base == "Skill" && SKILL_LAUNCHED.matches(t) ||
+        base == "Codex file changes" && t == "completed" // (its status: its diffs are its Input, BaudeInternal#321)
 }
 
 /** A Bot's answer to its task's ask (toolcards.ANSWER_TASK): drawn as "Answered <task>". */

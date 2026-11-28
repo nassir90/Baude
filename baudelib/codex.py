@@ -49,12 +49,23 @@ QUIET_TARGETS = ("codex_analytics", "codex_otel", "codex_feedback")
 NOT_SUPPORTED = re.compile(r"The '([^']+)' model is not supported when using Codex with a ChatGPT account")
 
 
+# (its tracing log as plain text: "2026-11-28T13:37:40.022626Z ERROR codex_core::tools::router: error=apply_patch …")
+PLAIN_LOG = re.compile(r"^(?:\d{4}-\d\d-\d\dT\S+\s+)?(TRACE|DEBUG|INFO|WARN|ERROR)\s+([A-Za-z_][\w:]*):\s?(.*)$")
+
+
 def log_record(line):
-    """(level, target, fields) of one line of Codex's JSON tracing log, or None for any other line."""
+    """(level, target, fields) of one line of Codex's tracing log, JSON or plain text (its message, without the
+    error= its field's named), or None for any other line."""
     try:
         record = json.loads(line)
     except ValueError:
-        return None
+        m = PLAIN_LOG.match(line.strip())
+        if m is None:
+            return None
+        message = m.group(3)
+        if message.startswith("error="):
+            message = message[len("error="):]
+        return m.group(1), m.group(2), {"message": message}
     if not isinstance(record, dict) or str(record.get("level", "")).upper() not in LEVELS:
         return None
     fields = record.get("fields")
@@ -88,6 +99,20 @@ def stderr_notice(line, model=None):
     if record is None:
         return "raw", line
     level, target, fields = record
+    if continues(line):  # (what it's about, on the lines after: not part of its one line)
+        fields = {**fields, "message": str(fields.get("message", "")).rstrip().rstrip(":")}
+    return _notice(level, target, fields, model)
+
+
+def continues(line):
+    """Whether a line of Codex's plain-text log goes on in the lines after it (its message ends in ':', the patch's
+    lines it couldn't find, say, following as lines of their own): those aren't shown, as its one line says it."""
+    line = ANSI.sub("", line).rstrip()
+    return not line.lstrip().startswith("{") and PLAIN_LOG.match(line.strip()) is not None and line.endswith(":")
+
+
+def _notice(level, target, fields, model):
+    """(kind, text) for a log record of Codex's (stderr_notice), or None."""
     message = str(fields.get("message", ""))
     unsupported = NOT_SUPPORTED.search(message)
     if unsupported:
@@ -186,6 +211,9 @@ class AppServer(ClaudeProc):
             self.notice(line)
 
     def notice(self, line):
+        if getattr(self, "continuing", False) and log_record(ANSI.sub("", line).strip()) is None and line.strip():
+            return  # (the lines an error's ':' said follow: its one line says what's wrong, BaudeInternal#322)
+        self.continuing = continues(line)
         notice = stderr_notice(line, self.current_model())
         if notice is None:
             return

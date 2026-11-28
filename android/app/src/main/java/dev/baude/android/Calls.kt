@@ -43,6 +43,8 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
             }
         } else if (name == ANSWER_TASK && !isError && answerResult(text)?.also { answer = it } != null) {
             // (it went through: the card says what was answered, no Output to open)
+        } else if (text.isNotEmpty() && !isError && base == "WebSearch" && !text.trimStart().let { it.startsWith("{") || it.startsWith("[") }) {
+            outputs.add(Out(cut(text), markdown = true))
         } else if (text.isNotEmpty() && !saidNothing(base, text, isError)) {
             outputs.add(Out(cut(text), numbered = base == "Read" && input.optString("file_path").isNotBlank()))
         }
@@ -141,8 +143,9 @@ fun answerResult(text: String): JSONObject? {
 val MESH_CHAT_TOOLS = setOf("mcp__mesh__start_subagent", "mcp__mesh__message_chat")
 
 /** A call's input line, as Baude's summarize_tool makes it: Claude's description, or what it touches. */
-fun summary(name: String, input: JSONObject?): String {
-    input ?: return ""
+fun summary(rawName: String, rawInput: JSONObject?): String {
+    val (name, input) = McpNames.normalizeCall(rawName, rawInput)
+    if (rawInput == null && name == rawName) return ""
     fun first(v: String) = v.trim().lines().firstOrNull().orEmpty().take(120)
     val qs = input.optJSONArray("questions")
     if (name == "AskUserQuestion" && qs != null && qs.length() > 0 && qs.optJSONObject(0) != null) {
@@ -190,7 +193,8 @@ fun took(calls: ChatCalls, lines: MutableList<Line>, line: Line) {
         "call" -> {
             val o = JSONObject(line.text)
             val id = o.optString("id")
-            calls.byId[id] = Call(id, o.optString("name"), o.optJSONObject("input") ?: JSONObject())
+            val (name, input) = McpNames.normalizeCall(o.optString("name"), o.optJSONObject("input"))
+            calls.byId[id] = Call(id, name, input)
             lines.add(Line("call", id, line.uuid))
         }
         "result" -> {

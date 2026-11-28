@@ -51,7 +51,7 @@ import chatparts  # noqa: E402
 import pickers  # noqa: E402
 import theming  # noqa: E402
 import themelook  # noqa: E402
-from baudelib import codex, wire, wording  # noqa: E402
+from baudelib import codex, toolnames, wire, wording  # noqa: E402
 from baudelib import models as modelslib  # noqa: E402
 from baudelib import providers as providerslib  # noqa: E402
 from baudelib.claude import EFFORT_LABELS, MODELS  # noqa: E402
@@ -611,9 +611,10 @@ def transcript_report(head, path, limit=REPORT_ITEM, most=None):
                     if c.get("type") == "text" and (c.get("text") or "").strip():
                         out.append(c["text"].strip())
                     elif c.get("type") == "tool_use":
-                        calls[c.get("id")] = c.get("name")
-                        inp = json.dumps(c.get("input") or {}, ensure_ascii=False, indent=1)
-                        out.append(f"{wording.say('report.tool_call', name=c.get('name'))}\n{trimmed(inp, limit)}")
+                        name, inp_dict = toolnames.normalize_call(c.get("name") or "", c.get("input") or {})
+                        calls[c.get("id")] = name
+                        inp = json.dumps(inp_dict, ensure_ascii=False, indent=1)
+                        out.append(f"{wording.say('report.tool_call', name=name)}\n{trimmed(inp, limit)}")
                     elif c.get("type") == "tool_result":
                         res = c.get("content")
                         res = res if isinstance(res, str) else "\n".join(

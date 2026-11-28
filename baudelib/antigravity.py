@@ -100,6 +100,10 @@ class AntigravityProc(ClaudeProc):
         self.lock = threading.RLock()
         self.thread = None
         self.turn = False
+        self.prompts = set()  # (the turn's session/prompt requests not answered yet: its own and those steering it)
+        self.turn_error = None
+        self.turn_cancelled = False
+        self.split = False  # (a steer sent: what agy says next is a message of its own, after it)
         self.stopping = False
         self.last_text = ""
         self.text_parts = []
@@ -148,6 +152,7 @@ class AntigravityProc(ClaudeProc):
         with self.lock:
             self.pending[rid] = (success, failure)
         self.write({"id": rid, "method": method, "params": params})
+        return rid
 
     def _read_acp(self):
         for line in self.p.stdout:
@@ -283,6 +288,8 @@ class AntigravityProc(ClaudeProc):
             self.thought_parts = []
             self.tools = {}
             self.started_at = time.monotonic()
+            self.turn_error = None
+            self.turn_cancelled = False
         try:
             prompt = content_blocks((msg.get("message") or {}).get("content", ""))
         except ValueError as exc:
@@ -291,12 +298,53 @@ class AntigravityProc(ClaudeProc):
         if self.instructions:
             prompt.insert(0, {"type": "text", "text": self.instructions})
             self.instructions = None
-        self.rpc("session/prompt", {"sessionId": self.thread, "prompt": prompt}, self._prompt_done, self.finish)
+        self._prompt(prompt)
 
-    def _prompt_done(self, result):
-        reason = result.get("stopReason")
-        self.finish(None if reason in ("end_turn", "cancelled") else reason,
-                    interrupted=reason == "cancelled")
+    def steer(self, msg):
+        """A message sent while a turn's going given to it at once: agy takes a session/prompt that comes during its
+        turn into that turn (its steer), as the next thing the model reads, the answer to a question it asked in
+        the chat included. One agy refuses, or that can't be sent it, is kept for a turn of its own, as before (lock
+        held)."""
+        try:
+            prompt = content_blocks((msg.get("message") or {}).get("content", ""))
+        except ValueError:
+            self.inputs.append(msg)  # (its turn says why, once this one's over)
+            return
+        self.split = True
+        self._prompt(prompt, refused=msg)
+
+    def _prompt(self, prompt, refused=None):
+        """(a turn going) prompt sent as a session/prompt of the turn's; refused: the message to keep for a turn of
+        its own if agy won't take it (a steer), else the turn's own, whose failure is the turn's."""
+        rid = []
+
+        def done(result):
+            reason = result.get("stopReason")
+            self._prompt_over(rid[0], None if reason in ("end_turn", "cancelled") else reason, reason == "cancelled")
+
+        def failed(error):
+            if refused is not None:
+                with self.lock:
+                    self.inputs.append(refused)
+                self._prompt_over(rid[0], None, False)
+            else:
+                self._prompt_over(rid[0], error, False)
+
+        with self.lock:  # (held till the id's kept: its answer, on the reader thread, waits for it)
+            rid.append(self.rpc("session/prompt", {"sessionId": self.thread, "prompt": prompt}, done, failed))
+            self.prompts.add(rid[0])
+
+    def _prompt_over(self, rid, error, cancelled):
+        """One of the turn's session/prompt requests answered; the turn's over once all of them are (a steer agy took
+        after the turn it came at had ended is a turn of its own, run on in the same one)."""
+        with self.lock:
+            self.prompts.discard(rid)
+            self.turn_error = self.turn_error or error
+            self.turn_cancelled = self.turn_cancelled or cancelled
+            if self.prompts or not self.turn:
+                return
+            error, interrupted = self.turn_error, self.turn_cancelled and not self.turn_error
+        self.finish(error, interrupted=interrupted)
 
     def result(self, error=None, interrupted=False):
         self.emit("result", subtype="error_during_execution" if interrupted else "error" if error else "success",
@@ -318,6 +366,10 @@ class AntigravityProc(ClaudeProc):
         if block.get("type") != "text" or not block.get("text"):
             return
         text = block["text"]
+        if self.split:  # (the message sent at the turn comes before what agy says after it)
+            self.split = False
+            self._flush_thought()
+            self._flush_text()
         if thinking:
             self._flush_text()
             self.thought_parts.append(text)
@@ -411,7 +463,9 @@ class AntigravityProc(ClaudeProc):
     def send(self, msg):
         kind = msg.get("type")
         if kind == "user":
-            with self.lock:
+            with self.lock:  # (the turn's prompts checked and the steer sent at once: it can't end in between)
+                if self.turn and self.prompts:
+                    return self.steer(msg)
                 self.inputs.append(msg)
             self.advance()
         elif kind == "control_response":

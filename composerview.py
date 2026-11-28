@@ -12,7 +12,7 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
-from baudelib import tokens, wording  # noqa: E402
+from baudelib import tokens, wire, wording  # noqa: E402
 from widgets import code_scale, ensure_icons  # noqa: E402
 from markdownview import BULLET, INDENT_STEP, MarkdownView, SUB_BULLET, _ITEM, bullet_for, fence_spans  # noqa: E402
 
@@ -824,7 +824,10 @@ START_PROMPT_HEIGHT = 260  # (past this, the prompt a session was started with s
 def start_prompt_view(text, above=None):
     """The prompt a session was started with from outside, at the top of its chat (Baude's and Record's): a dim
     heading, the prompt as markdown (under above, its images, if any) in a box that scrolls once it's long, and a rule
-    under it."""
+    under it. Without the line its host put at its head for its agent, when another (a Bot, a chat) started it
+    (wire.said_by): it's drawn as a start prompt, never yours, whether or not its sender store's been fetched yet
+    (BaudeInternal#352)."""
+    text = wire.unsaid(text or "").strip()
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
     head = Gtk.Label(label=wording.say("chat_turns.started_with_prompt"), xalign=0)
     head.add_css_class("dim-label")

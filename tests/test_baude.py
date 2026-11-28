@@ -102,6 +102,7 @@ os.environ["FAKE_CLAUDE_LOG"] = os.path.join(TMP, "fake.log")
 
 import baude as _baude  # noqa: E402
 import baudelib.claude  # noqa: E402
+import baudelib.wire  # noqa: E402
 import baudelib.emissionlink  # noqa: E402
 import baudelib.transcripts  # noqa: E402
 import baudelib.models  # noqa: E402
@@ -3134,6 +3135,18 @@ def test_side_panel_empty_pills_alike(app):
         assert len(set(widths.values())) == 1 and widths["tasks"] > 0, widths
     finally:
         close(win)
+
+
+def test_start_prompt_without_sender_tag():
+    """A chat another started (a Bot's subagent) shows the prompt it was started with without the line its host put
+    at its head for its agent, even before its sender store's fetched (BaudeInternal#352)."""
+    import composerview
+    head = baudelib.wire.said_by({"kind": "bot", "name": "Baude Recovery", "host_name": "lab"}, "Fix the streaming bug")
+    assert head.startswith("<baude-sender")
+    view = composerview.start_prompt_view(head)
+    said = labels_text(view)
+    assert "baude-sender" not in said and "not from your user" not in said, said
+    assert "Fix the streaming bug" in said, said
 
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)

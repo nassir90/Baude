@@ -98,8 +98,26 @@ object McpNames {
         return if (first.length <= TITLE_MOST) first else first.take(TITLE_MOST - 1).trimEnd() + "…"
     }
 
+    private val stepStatus = mapOf("completed" to "completed", "complete" to "completed", "done" to "completed",
+        "finished" to "completed", "in_progress" to "in_progress", "in-progress" to "in_progress",
+        "running" to "in_progress", "active" to "in_progress", "current" to "in_progress")
+
+    /** agy's update_steps list ([{status, title}]) as TodoWrite's todos (toolnames._steps_todos), or null. */
+    private fun stepsTodos(steps: Any?): org.json.JSONArray? {
+        if (steps !is org.json.JSONArray || steps.length() == 0) return null
+        val out = org.json.JSONArray()
+        for (i in 0 until steps.length()) {
+            val s = steps.opt(i) as? JSONObject ?: return null
+            val title = s.opt("title") as? String ?: return null
+            val status = stepStatus[(s.opt("status")?.toString() ?: "").trim().lowercase()] ?: "pending"
+            out.put(JSONObject().put("content", title).put("status", status))
+        }
+        return out
+    }
+
     private fun antigravityInput(input: JSONObject, kind: String?): Pair<String, JSONObject>? {
         val keys = input.keys().asSequence().toSet()
+        if (keys == setOf("steps")) stepsTodos(input.opt("steps"))?.let { return "TodoWrite" to JSONObject().put("todos", it) }
         val t = antigravityTools.firstOrNull { keys.containsAll(it.needs) && (it.tool != "Read" || kind == null || kind == "read") }
             ?: return null
         val out = JSONObject()

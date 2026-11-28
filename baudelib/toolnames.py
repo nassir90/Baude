@@ -176,9 +176,26 @@ def _cut_title(title):
     return first if len(first) <= TITLE_MOST else first[:TITLE_MOST - 1].rstrip() + "…"
 
 
+_STEP_STATUS = {"completed": "completed", "complete": "completed", "done": "completed", "finished": "completed",
+                "in_progress": "in_progress", "in-progress": "in_progress", "running": "in_progress",
+                "active": "in_progress", "current": "in_progress"}
+
+
+def _steps_todos(steps):
+    """agy's update_steps list ([{status, title}]) as TodoWrite's todos, or None for anything else."""
+    if not isinstance(steps, list) or not steps or not all(isinstance(s, dict) and isinstance(s.get("title"), str)
+                                                          for s in steps):
+        return None
+    return [{"content": s["title"], "status": _STEP_STATUS.get(str(s.get("status") or "").strip().lower(), "pending")}
+            for s in steps]
+
+
 def _antigravity_input(inp, kind=None):
     """(the tool Claude Code calls for it, its input in that tool's words) for an Antigravity tool's arguments, or
-    None for arguments no Antigravity tool of the known ones takes."""
+    None for arguments no Antigravity tool of the known ones takes. agy's own step list (update_steps: steps) is
+    TodoWrite's, as its card shows one."""
+    if inp.keys() == {"steps"} and (todos := _steps_todos(inp["steps"])) is not None:
+        return "TodoWrite", {"todos": todos}
     for tool, needs, keys in _ANTIGRAVITY_TOOLS:
         if needs <= inp.keys() and (tool != "Read" or kind in (None, "read")):
             out = {keys.get(k, k): v for k, v in inp.items()}

@@ -195,6 +195,12 @@ class AntigravityTests(unittest.TestCase):
             self.assertEqual(toolnames.normalize_call(name, inp), (name, inp))
             self.assertEqual(toolnames.label(name).startswith("Mesh") or toolnames.label(name) == name, True)
         self.assertEqual(toolnames.normalize_call("pwd", {"CommandLine": "pwd"})[0], "Bash")
+        steps = {"steps": [{"status": "done", "title": "Read the file"}, {"status": "in_progress", "title": "Edit it"},
+                           {"status": "todo", "title": "Check"}]}  # (agy's own step list, as it sent it live)
+        self.assertEqual(normalize_tool({"title": "Run update_steps", "kind": "other", "rawInput": steps}),
+                         ("TodoWrite", {"todos": [{"content": "Read the file", "status": "completed"},
+                                                  {"content": "Edit it", "status": "in_progress"},
+                                                  {"content": "Check", "status": "pending"}]}))
 
     def test_permission_modes(self):
         """Each of Baude's modes reaches agy as its own session mode; Bypass allows agy's asks without asking."""

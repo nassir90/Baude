@@ -2,6 +2,10 @@ package dev.baude.android
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -251,10 +255,30 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
         if (offline != null) GreyBanner(if (m.edits > 0) "$offline Your changes are saved once it's back."
             else Wording.BotMemory.lastSaved(said = offline))
         Box(Modifier.fillMaxSize().inside(c)) {
-            if (pending.isEmpty()) {
-                BasicTextField(m.seen, { m.edit(it) }, textStyle = Type.body.copy(color = c.fg),
-                    cursorBrush = SolidColor(c.accentBg), modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                        .padding(horizontal = Gap.chatH, vertical = Gap.chatV))
+            if (pending.isEmpty()) { // (drawn as it reads, its Markdown formatted; Edit, or a tap, for its text:
+                // BaudeInternal#350)
+                var editing by remember(hostId, sid) { mutableStateOf(false) }
+                val focus = remember { FocusRequester() }
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = Gap.chatH, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.End) {
+                        Button(if (editing) Wording.Common.done else Wording.BotMemory.edit, suggested = editing) {
+                            editing = !editing
+                        }
+                    }
+                    if (editing) {
+                        BasicTextField(m.seen, { m.edit(it) }, textStyle = Type.body.copy(color = c.fg),
+                            cursorBrush = SolidColor(c.accentBg), modifier = Modifier.fillMaxSize().focusRequester(focus)
+                                .verticalScroll(rememberScrollState()).padding(horizontal = Gap.chatH, vertical = Gap.chatV))
+                        LaunchedEffect(Unit) { focus.requestFocus() }
+                    } else {
+                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { editing = true }
+                            .padding(horizontal = Gap.chatH, vertical = Gap.chatV)) {
+                            Prose(m.seen)
+                        }
+                    }
+                }
                 return@Box
             }
             // its changes where they are, each to accept or reject; what's around them yours to edit

@@ -259,6 +259,19 @@ abstract class Screens(private val theme: String) {
         withMenus("05y-subscriptions-antigravity-menu")
     }
 
+    // (a Bot's Memory page: its notes drawn as they read, headings, lists and code formatted; Edit at the top)
+    @Test fun botMemoryFormatted() {
+        val md = "# Owner\n\nChinaza works on **Baude**.\n\n## In progress\n\n- Fix the `agy` tool names\n" +
+            "- Deploy the phone build\n\n> Keep updates short.\n"
+        val m = dev.baude.android.MemoryState.of("h1", "a")
+        m.base = md
+        m.text = md
+        m.seen = md
+        show { dev.baude.android.MemoryPage("h1", "a", false) }
+        laidOut()
+        withMenus("05za-bot-memory-formatted")
+    }
+
     // (an Antigravity chat's header, its permission-mode picker open: agy's modes and Bypass permissions, on Auto)
     @Test fun antigravityModes() {
         antigravityFixture()

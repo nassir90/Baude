@@ -21,7 +21,7 @@ import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos
 import refkinds  # noqa: E402
 import markdownview  # noqa: E402
 import chatparts  # noqa: E402
-from baudelib import wording  # noqa: E402  (its words, Baude's: schema/copy)
+from baudelib import models, wording  # noqa: E402  (what runs a model; its words, Baude's: schema/copy)
 from baudelib.transcripts import (  # noqa: E402
     ref_epoch, rewind_mark, started_outside, strip_reminders, task_notification, typed_at,
 )
@@ -1048,22 +1048,26 @@ def session_path(session):
                      for p in glob.glob(os.path.join(glob.escape(root), "*", session + ".jsonl"))), None)
 
 
+def _bot_transcript_id(meta, local=True):
+    """The filename stem (.jsonl) of a Bot's active transcript as Record reads it: a remote mirror uses its session id
+    (Remote.mirror), a local server-kept transcript uses its session id (Session.transcript), and a local Claude
+    transcript uses cli_id when set, else its session id."""
+    if not local or not models.program(meta.get("model"))["transcript"]:
+        return meta.get("id")
+    return meta.get("cli_id") or meta.get("id")
+
+
 def bot_names():
-    """{session id or cli_id: Bot's name} for every Bot kept on this machine or listed on the network."""
+    """{transcript stem: Bot's name} for every Bot kept on this machine or listed on the network."""
     out = {}
     for meta in baudelib.serverstate.kept_sessions():
-        if isinstance(bot := meta.get("bot"), dict) and bot:
-            name = bot.get("name") or "Bot"
-            for key in (meta.get("id"), meta.get("cli_id")):
-                if key:
-                    out[key] = name
+        if isinstance(bot := meta.get("bot"), dict) and bot and (key := _bot_transcript_id(meta)):
+            out[key] = bot.get("name") or "Bot"
     if _NETWORK:
         for s in network().sessions():
-            if isinstance(bot := s.get("bot"), dict) and bot:
-                name = bot.get("name") or "Bot"
-                for key in (s.get("id"), s.get("cli_id")):
-                    if key:
-                        out[key] = name
+            local = bool(getattr(s.get("server"), "local", False))
+            if isinstance(bot := s.get("bot"), dict) and bot and (key := _bot_transcript_id(s, local=local)):
+                out[key] = bot.get("name") or "Bot"
     return out
 
 
@@ -1073,11 +1077,15 @@ def bot_name_of(sid):
         return None
     if _NETWORK:
         for s in network().sessions():
-            if sid in (s.get("id"), s.get("cli_id")) and isinstance(bot := s.get("bot"), dict) and bot:
+            local = bool(getattr(s.get("server"), "local", False))
+            if isinstance(bot := s.get("bot"), dict) and bot and _bot_transcript_id(s, local=local) == sid:
                 return bot.get("name") or "Bot"
     meta = baudelib.serverstate.kept_session(sid)
-    if meta is not None and isinstance(bot := meta.get("bot"), dict) and bot:
+    if meta is not None and isinstance(bot := meta.get("bot"), dict) and bot and _bot_transcript_id(meta) == sid:
         return bot.get("name") or "Bot"
+    for meta in baudelib.serverstate.kept_sessions():
+        if isinstance(bot := meta.get("bot"), dict) and bot and _bot_transcript_id(meta) == sid:
+            return bot.get("name") or "Bot"
     return None
 
 

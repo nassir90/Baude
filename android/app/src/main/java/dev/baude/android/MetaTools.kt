@@ -603,7 +603,7 @@ object MetaTools {
                 val (h, s) = find(args.optString("chat")) ?: return no(notFound(listOf(args.optString("chat"))))
                 val to = args.optString("title").split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
                 if (to.isEmpty()) return no("A title is needed.")
-                val before = s.title?.ifBlank { null } ?: ""
+                val before = chatName(s) ?: ""
                 if (to == before) return ok("It's called that already.")
                 rename(h, s.id.orEmpty(), to) { e ->
                     if (e != null) return@rename no("Couldn't rename it: $e")

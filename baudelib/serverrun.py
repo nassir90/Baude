@@ -197,7 +197,7 @@ class ServerRunning:
         """(lock held) What a restart waits for (as every head lists it: RestartBlocker): each chat whose agent's
         running a command (its oldest), each task's run, each agent run here for a chat on another host (an Apple or
         pi model's), and each terminal here someone's attached to."""
-        chats = [{"kind": "chat", "session": s.id, "name": s.listing()["title"] or "", "what": cmds[0]["what"]}
+        chats = [{"kind": "chat", "session": s.id, "name": s.chat_name() or "", "what": cmds[0]["what"]}
                  for s in self.sessions.values() if (cmds := s.commands())]
         agents = []
         for run in self.agent_runs.values():

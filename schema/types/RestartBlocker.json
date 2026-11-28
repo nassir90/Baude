@@ -29,7 +29,7 @@
     },
     "name": {
       "type": "string",
-      "description": "The chat's title, the task's name, the agent's model, or the terminal's title."
+      "description": "The chat's title (or its Bot's name), the task's name, the agent's model, or the terminal's title."
     },
     "waiting": {
       "type": "boolean",

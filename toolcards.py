@@ -268,8 +268,9 @@ def tool_input_view(name, inp):
             add(_path_label(change["path"], ""))
             add(CodeBlock(change.get("diff") or "", "diff"))
         rest = _kv_rows(inp, skip=("changes",))
-    elif base == "Edit" and "file_path" in inp:
-        add(_path_label(inp["file_path"], wording.say("tool_calls.all_occurrences") if inp.get("replace_all") else ""))
+    elif base == "Edit" and "file_path" in inp:  # (its path: the header's, and its hunk's, not a line of its own too)
+        if inp.get("replace_all"):
+            add(sel_label(html.escape(wording.say("tool_calls.all_occurrences"))))
         add(diff_block(inp.get("old_string"), inp.get("new_string"), inp["file_path"]))
         rest = None
     elif base == "MultiEdit" and "file_path" in inp:
@@ -480,10 +481,12 @@ class ThinkingView(Gtk.Box):
 
 
 # Claude Code's whole result for an edit or a write that went through: the path and that it worked, and maybe that
-# the file is in its context. The card says all that already, in its name, its summary and its border. (Anything more,
-# a note that the file changed on disk, say, isn't matched: it's shown.)
+# the file is in its context; Antigravity's, that it was (BaudeInternal#354). The card says all that already, in its
+# name, its summary and its border. (Anything more, a note that the file changed on disk, say, isn't matched: it's
+# shown.)
 FILE_WRITTEN = re.compile(r"(?:The file (?:(?! \()[^\n])+ has been updated successfully\."
-                          r"|File created successfully at: (?:(?! \()[^\n])+)"
+                          r"|File created successfully at: (?:(?! \()[^\n])+"
+                          r"|The file was (?:edited|created|written|updated)\.?)"
                           r"(?:\s+\(file state is current in your context[^()\n]*\))?")
 # (and a Skill's, that it started: the card's name and summary say which; what it was given is its Input)
 SKILL_LAUNCHED = re.compile(r"Launching skill: [^\n]+")
@@ -749,9 +752,11 @@ class ToolCard(Gtk.Box):
             self.input_toggle.set_label(_input_word(self.base))
         self.input_whole = whole
         self.refresh_header()
-        # a plain Read's only input is the path, which the header already shows
+        # a plain Read's only input is the path, which the header already shows; a WebSearch's, its query
+        # (BaudeInternal#354)
         redundant = self.name == "Read" and not (self.input.get("offset") or self.input.get("limit") or
-                                                 self.input.get("pages"))
+                                                 self.input.get("pages")) or \
+            self.name == "WebSearch" and bool(self.input) and set(self.input) <= {"query"}
         self.input_toggle.set_visible(not redundant)
         # (no buttons, as an image's Read: nor their place, so the summary is a space after the name)
         self.toggles.set_visible(not redundant or self.output_toggle.get_visible())

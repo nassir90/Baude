@@ -94,7 +94,9 @@ fun ToolCard(call: Call, ask: Ask?, answer: @Composable (Ask) -> Unit, view: ((C
     val input = call.input
     fun set(k: String) = input.opt(k).let { it is Number && it.toDouble() != 0.0 || it is String && it.isNotEmpty() || it == true }
     val plainRead = call.name == "Read" && !set("offset") && !set("limit") && !set("pages")
-    val inputShown = !plainRead
+    // (a WebSearch's only input its query, which the header already shows: BaudeInternal#354)
+    val queryOnly = call.name == "WebSearch" && input.length() > 0 && input.keys().asSequence().all { it == "query" }
+    val inputShown = !plainRead && !queryOnly
     val outputShown = call.outputs.isNotEmpty() && (!call.subagent || state == "error")
     val inputOpen = (call.inputOpen || asking && call.base != "AskUserQuestion") && inputShown
     val movable = background != null && call.base in BACKGROUNDABLE && state == "running" && !asking && !call.moving
@@ -238,8 +240,8 @@ fun InputView(name: String, input: JSONObject) {
                 }
                 KvRows(input, setOf("changes"))
             }
-            base == "Edit" && input.has("file_path") -> {
-                PathLabel(input.said("file_path"), if (input.optBoolean("replace_all")) Wording.ToolCalls.allOccurrences else "")
+            base == "Edit" && input.has("file_path") -> { // (its path: the header's and its hunk's, not a line too)
+                if (input.optBoolean("replace_all")) Text(Wording.ToolCalls.allOccurrences, style = Type.body, color = LocalBaude.current.dim)
                 Hunk(input.said("old_string"), input.said("new_string"), input.said("file_path"))
             }
             base == "MultiEdit" && input.has("file_path") -> {

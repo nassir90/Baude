@@ -36,6 +36,7 @@ CATALOGUE_WAIT_S = 30  # (a folder's catalogue being made: waited for this long 
 CATALOGUE_LIMIT = 20000  # (files sent of a folder's, at most: its other names all are)
 RENAME_S = 15  # (what a claude asked to rename its session is given to answer: then it's done without it)
 CONTEXT_EVERY_S = 1.0  # (through a turn, its agent's asked how much of its window it's used at most this often)
+SHARED_BROWSER = {"id": "chats", "name": "Chats"}  # (the browser profile every chat of no Bot's shares: browser_as)
 SUBAGENT_FILES = (".jsonl", ".meta.json")  # (in a subagents folder: each subagent's transcript, and what it's for)
 # (what a client may set on a session whose claude isn't running: kept for when it runs, said to be done)
 SETTINGS = {"set_model": ("model", "model"), "set_permission_mode": ("mode", "mode")}
@@ -390,10 +391,28 @@ class Session:
             pass
         return out
 
+    def bot_of(self):
+        """The Bot this chat is of ({id, name, host}): its own, a Bot's; else the one it was started under (bot_of, as
+        the chat that started it said it); None for a chat of no Bot's (BaudeInternal#339)."""
+        if self.meta.get("bot"):
+            return {"id": self.id, "name": self.meta["bot"].get("name") or "Bot", "host": self.server.me["id"]}
+        got = self.meta.get("bot_of")
+        return got if isinstance(got, dict) and isinstance(got.get("id"), str) else None
+
+    def browser_as(self):
+        """The browser profile this chat's browser tools drive, as {id, name} (emissionlink.call_bot's): a Bot's own;
+        a named one it was started with (browser_profile); its Bot's, a Bot's chat's; else the chats' shared one
+        (SHARED_BROWSER), every other chat's (BaudeInternal#338)."""
+        named = self.meta.get("browser_profile")
+        if isinstance(named, str) and named.strip():
+            return {"id": "profile:" + " ".join(named.split())[:60], "name": " ".join(named.split())[:60]}
+        bot = self.bot_of()
+        return {"id": bot["id"], "name": bot["name"]} if bot is not None else dict(SHARED_BROWSER)
+
     def mesh_tools(self):
         """Has its agent the mesh's tools (baudelib.meshtools): a Bot's, and a head's Meta's (its chat run with the
         head's own tools: start's app_tools); no other chat's."""
-        return bool(self.meta.get("bot")) or self.app_tools is not None
+        return bool(self.meta.get("bot")) or self.app_tools is not None or self.bot_of() is not None
 
     def bot_listing(self):
         """A Bot's name, and when its picture last changed (None: no picture): what a head draws it with."""

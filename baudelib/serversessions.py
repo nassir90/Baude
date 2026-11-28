@@ -114,6 +114,14 @@ class ServerSessions:
             # (its accounts: the chat's it's forked from or asked of, or that spawned it here; else the defaults)
             parent = origin or (self.sessions.get(meta["spawned_by"]) if meta["spawned_by"] else None)
             meta["profiles"] = dict(parent.meta.get("profiles", {})) if parent else accounts.defaults()
+            bot_of = params.get("bot_of")  # (the Bot it's of: as the chat that started it said, on any host; else
+            if not (isinstance(bot_of, dict) and wire.is_id(bot_of.get("id") or "")):  # its parent's here)
+                bot_of = parent.bot_of() if parent is not None and meta["spawned_by"] else None
+            if bot_of is not None:  # (a Bot's chat's subchat: the Bot's tools, browser and all, BaudeInternal#339)
+                meta["bot_of"] = {"id": bot_of["id"], "name": " ".join(str(bot_of.get("name") or "Bot").split())[:60],
+                                  **({"host": bot_of["host"]} if isinstance(bot_of.get("host"), str) else {})}
+            if isinstance(params.get("browser_profile"), str) and params["browser_profile"].strip():
+                meta["browser_profile"] = " ".join(params["browser_profile"].split())[:60]  # (a named one: #338)
             if account is not None:  # (one asked for: in place of the one it'd take, for its model's provider)
                 meta["profiles"][models.model_program(model)] = account
             s = Session(self, meta)
@@ -352,13 +360,19 @@ class ServerSessions:
             rules = [f"mcp__{chattools.NAME}__{t}" for t in chattools.SCHEMAS]
         else:
             servers, rules = {}, []
+        def server(cmd):
+            bot = s.bot_of()
+            return {"command": sys.executable, "args": [agentproxy.HEADLESS, cmd, "--socket",
+                                                       os.path.abspath(self.socket_path)],
+                    "env": {"BAUDE_SESSION": s.id, "BAUDE_BROWSER_AS": json.dumps(s.browser_as()),
+                            **({"BAUDE_BOT_OF": json.dumps(bot)} if bot is not None else {})}}
+        if program in TOOLED and not s.meta.get("ephemeral"):  # (a browser, every chat's: a Bot's own profile, its
+            servers[emissiontools.NAME] = server("emission-tools")  # chats' its, any other's the chats' shared one:
+            # browser_as, BaudeInternal#338)
         if s.mesh_tools() and program in TOOLED:  # (the mesh's tools: baudelib.meshtools, here)
-            for name, cmd in [(meshtools.NAME, "mesh-tools")] + (  # (a Bot's browser too: its own Emission profile,
-                    [(emissiontools.NAME, "emission-tools"), (multiplextools.NAME, "multiplex-tools")]  # on any host;
-                    if s.meta.get("bot") else []):                                                       # its terminals)
-                servers[name] = {"command": sys.executable, "args": [agentproxy.HEADLESS, cmd, "--socket",
-                                                                     os.path.abspath(self.socket_path)],
-                                 "env": {"BAUDE_SESSION": s.id}}
+            for name, cmd in [(meshtools.NAME, "mesh-tools")] + (  # (a Bot's terminals too)
+                    [(multiplextools.NAME, "multiplex-tools")] if s.meta.get("bot") else []):
+                servers[name] = server(cmd)
             rules += [f"mcp__{meshtools.NAME}__{t}" for t in meshtools.SCHEMAS  # (never asked about, a Bot's or Meta's;
                       if t not in meshtools.ASKED]                          # but those that run code here, as Bash is)
             if s.meta.get("bot"):

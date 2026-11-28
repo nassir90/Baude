@@ -1,0 +1,65 @@
+"""Which tools a chat's agent gets of its host, and whose browser profile they drive (baudelib/serversessions.py's
+agent_tools, Session.browser_as and bot_of)."""
+import json
+import os
+import sys
+import types
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from baudelib import emissiontools, meshtools  # noqa: E402
+from baudelib.serversessions import ServerSessions  # noqa: E402
+from baudelib.serverstate import SHARED_BROWSER, Session  # noqa: E402
+
+
+def session(sid, **meta):
+    s = object.__new__(Session)
+    s.meta, s.app_tools = {"id": sid, **meta}, None
+    s.server = types.SimpleNamespace(me={"id": "host-a"})
+    return s
+
+
+class ChatToolsTests(unittest.TestCase):
+    def test_whose_browser(self):
+        """A Bot drives its own profile; a chat it started, the Bot's; a chat started with a named one, that; any
+        other chat, the chats' shared one (BaudeInternal#338, #339)."""
+        bot = session("bot-1", bot={"name": "Ada"})
+        self.assertEqual(bot.browser_as(), {"id": "bot-1", "name": "Ada"})
+        child = session("c-1", bot_of={"id": "bot-1", "name": "Ada", "host": "host-b"})
+        self.assertEqual(child.browser_as(), {"id": "bot-1", "name": "Ada"})
+        self.assertTrue(child.mesh_tools(), "a Bot's subchat has the mesh's tools, its tasks among them")
+        plain = session("p-1")
+        self.assertEqual(plain.browser_as(), SHARED_BROWSER)
+        self.assertFalse(plain.mesh_tools())
+        named = session("n-1", browser_profile="Work  account", bot_of={"id": "bot-1", "name": "Ada"})
+        self.assertEqual(named.browser_as(), {"id": "profile:Work account", "name": "Work account"})
+
+    def test_every_chat_has_a_browser(self):
+        """Every chat's agent has the browser tools, told whose profile to drive; a Bot's subchat's mesh tools are
+        told its Bot too; a side question has none."""
+        server = object.__new__(ServerSessions)
+        server.socket_path = "/tmp/x.sock"
+        servers, _rules = server.agent_tools(session("p-1"), "claude")
+        env = servers[emissiontools.NAME]["env"]
+        self.assertEqual(json.loads(env["BAUDE_BROWSER_AS"]), SHARED_BROWSER)
+        self.assertNotIn(meshtools.NAME, servers)
+        child = session("c-1", bot_of={"id": "bot-1", "name": "Ada", "host": "host-b"})
+        servers, _rules = server.agent_tools(child, "claude")
+        self.assertEqual(json.loads(servers[meshtools.NAME]["env"]["BAUDE_BOT_OF"])["id"], "bot-1")
+        servers, _rules = server.agent_tools(session("e-1", ephemeral=True), "claude")
+        self.assertNotIn(emissiontools.NAME, servers)
+
+    def test_subagent_carries_its_bot(self):
+        """A chat started from a Bot's chat's tools (start_subagent) says which Bot it's of, so it's that Bot's
+        wherever it runs (#339)."""
+        os.environ["BAUDE_BOT_OF"] = json.dumps({"id": "bot-1", "name": "Ada", "host": "host-b"})
+        try:
+            self.assertEqual(meshtools.bot_lineage()["id"], "bot-1")
+        finally:
+            del os.environ["BAUDE_BOT_OF"]
+        self.assertIsNone(meshtools.bot_lineage())
+
+
+if __name__ == "__main__":
+    unittest.main()

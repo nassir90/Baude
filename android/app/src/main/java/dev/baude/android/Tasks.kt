@@ -561,7 +561,7 @@ private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, tas
         if (chats.isNotEmpty()) {
             GroupHeading(Wording.Tasks.startedChats)
             BoxedList(chats, "") { s ->
-                ActionRow(s.title.orEmpty().ifBlank { Wording.Tasks.task }, null, onClick = { openChat(s.id.orEmpty()) },
+                ActionRow(chatName(s) ?: Wording.Tasks.task, null, onClick = { openChat(s.id.orEmpty()) },
                     prefix = { StatusDot(if (s.state == "working") "working" else "done", s.state == "waiting" || !s.asks.isNullOrEmpty()) },
                     suffix = { Icon(Adwaita.GoNext, null, tint = c.dim, modifier = Modifier.size(16.dp.icon)) })
             }
@@ -581,7 +581,7 @@ private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, tas
                 when (l.kind) {
                     "out", "err" -> LogBlock(p, LogWrap.on)
                     "ask", "answer", "agent" -> Column(Modifier.fillMaxWidth().card(c), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        val chat = chats.firstOrNull { it.id == l.session }?.title?.ifBlank { null } ?: Wording.Tasks.aChat
+                        val chat = chats.firstOrNull { it.id == l.session }?.let(::chatName) ?: Wording.Tasks.aChat
                         Text(when {
                             l.kind == "agent" && (l.over ?: if (l.error == true) "failed" else "finished") == "stopped" ->
                                 Wording.Tasks.agentStopped(name = chat)

@@ -434,6 +434,12 @@ class Session:
         key = self.subscription()
         return key is not None and accounts.disabled(key)
 
+    def chat_name(self):
+        """What this session is called wherever it's named: a Bot's name alone, else its title (None if it has none)."""
+        if (bot := self.meta.get("bot")):
+            return bot.get("name") or "Bot"
+        return self.listing()["title"]
+
     def listing(self):
         info = self.info or {}
         size, mtime = self.stat or (0, None)

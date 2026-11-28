@@ -1048,15 +1048,51 @@ def session_path(session):
                      for p in glob.glob(os.path.join(glob.escape(root), "*", session + ".jsonl"))), None)
 
 
+def bot_names():
+    """{session id or cli_id: Bot's name} for every Bot kept on this machine or listed on the network."""
+    out = {}
+    for meta in baudelib.serverstate.kept_sessions():
+        if isinstance(bot := meta.get("bot"), dict) and bot:
+            name = bot.get("name") or "Bot"
+            for key in (meta.get("id"), meta.get("cli_id")):
+                if key:
+                    out[key] = name
+    if _NETWORK:
+        for s in network().sessions():
+            if isinstance(bot := s.get("bot"), dict) and bot:
+                name = bot.get("name") or "Bot"
+                for key in (s.get("id"), s.get("cli_id")):
+                    if key:
+                        out[key] = name
+    return out
+
+
+def bot_name_of(sid):
+    """A Bot's name for transcript id sid (this machine's host sessions, or the network's), else None."""
+    if not sid:
+        return None
+    if _NETWORK:
+        for s in network().sessions():
+            if sid in (s.get("id"), s.get("cli_id")) and isinstance(bot := s.get("bot"), dict) and bot:
+                return bot.get("name") or "Bot"
+    meta = baudelib.serverstate.kept_session(sid)
+    if meta is not None and isinstance(bot := meta.get("bot"), dict) and bot:
+        return bot.get("name") or "Bot"
+    return None
+
+
 def session_info(path):
-    """(title, cwd) of a transcript, from its first and last 256 KB."""
+    """(title, cwd) of a transcript, from its first and last 256 KB; a Bot's name if the transcript is a Bot's."""
     return session_facts(path)[:2]
 
 
-def session_facts(path):
+def session_facts(path, bots=None):
     """(title, cwd, when it was last typed in) of a transcript, the first two from its first and last 256 KB, the last
-    as epoch seconds (typed_at: read back from the end till there's one, refkinds.last_typed), else None."""
+    as epoch seconds (typed_at: read back from the end till there's one, refkinds.last_typed), else None. For a Bot's
+    transcript, its title is the Bot's name (bots: prebuilt map from bot_names(), else looked up)."""
     title = first = cwd = said = None
+    sid = os.path.basename(path or "").removesuffix(".jsonl")
+    bot = bots.get(sid) if bots is not None else bot_name_of(sid)
     try:
         size = os.path.getsize(path)
         with open(path, "rb") as f:
@@ -1086,7 +1122,7 @@ def session_facts(path):
                 t = _text_of((d.get("message") or {}).get("content")).strip()
                 if not _is_noise(t):
                     first = t
-    title = title or (first or "").split("\n")[0][:90] or "Untitled chat"
+    title = bot or title or (first or "").split("\n")[0][:90] or "Untitled chat"
     return title, cwd, ref_epoch(said) if said or not tail else refkinds.last_typed(path)
 
 
@@ -1146,9 +1182,10 @@ def chat_transcripts():
 def recent_sessions(limit=80):
     paths = chat_transcripts()
     paths.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    bots = bot_names()
     out = []
     for p in paths[:limit]:
-        title, cwd, said = session_facts(p)
+        title, cwd, said = session_facts(p, bots=bots)
         if title:
             mtime = os.path.getmtime(p)
             # (used: when it was last typed in, what the list goes by; the file's time moves with every reply)

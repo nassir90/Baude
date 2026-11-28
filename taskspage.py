@@ -14,6 +14,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 
 from baudelib import wire, wording  # noqa: E402
+from baudelib.client import chat_name  # noqa: E402
 from baudelib.tasks import LOG_SHOWN, MAX_EVERY, MIN_EVERY, number_of  # noqa: E402
 from markdownview import CodeBlock  # noqa: E402
 from panels import natural_height  # noqa: E402
@@ -532,7 +533,7 @@ class TasksPage(Gtk.Box):
         def state(x):
             return "waiting" if x.get("state") == "waiting" or x.get("asks") else \
                 "working" if x.get("state") == "working" else "done"
-        return [(c, listed[c].get("title") or wording.say("tasks.task"), state(listed[c]))
+        return [(c, chat_name(listed[c]) or wording.say("tasks.task"), state(listed[c]))
                 for c in (self.run or {}).get("chats") or () if c in listed]
 
     def started(self, chats):
@@ -595,7 +596,7 @@ class TasksPage(Gtk.Box):
             return
         if k in ("ask", "answer", "agent"):
             bot = self.bot or wording.say("sidebar.bot")
-            chat = ((getattr(self.remote, "sessions", None) or {}).get(x.get("session")) or {}).get("title") or \
+            chat = chat_name((getattr(self.remote, "sessions", None) or {}).get(x.get("session")) or {}) or \
                 wording.say("tasks.a_chat")
             over = x.get("over") or ("failed" if x.get("error") else "finished")
             head_text = wording.say({"failed": "tasks.agent_failed", "stopped": "tasks.agent_stopped"}.get(

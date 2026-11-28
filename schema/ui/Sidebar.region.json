@@ -524,7 +524,7 @@
       "actions": [
         {
           "by": "click Details",
-          "does": "Opens \"Waiting For\": a row for each chat running a command (a terminal icon, the chat's title), each task running (a play icon, the task's name; one waiting for input, the hourglass in the warning colour, its tooltip saying so), each agent run for a chat on another host (a gear icon, the model) and each terminal someone's attached to (a keyboard icon, its title), each row with a See Thread button, or \"Nothing running\"; the restart is paused while it's open. The rows are one rounded list ending at its last row, a rule only between rows. On desktop each row is one line: a title too long is cut with … and shown in full in its tooltip. Restart (suggested) lets go of the pause, and the daemon restarts once nothing is running; Force Restart (destructive) restarts it now, what's running stopped, turns cut short and their queued follow-ups sent again once it's back. Closing it lets go of the pause (only while the restart is still pending). See Thread closes it and shows that chat, run page or terminal, the restart still paused, and the toast back reading \"Daemon restart paused\"; dismissing that toast, or the window closing, lets go of it. On the phone the pause is sent again as its connection comes back while it's open, and let go of as it leaves the screen without See Thread."
+          "does": "Opens \"Waiting For\": a row for each chat running a command (a terminal icon, the chat's title, or its Bot's name), each task running (a play icon, the task's name; one waiting for input, the hourglass in the warning colour, its tooltip saying so), each agent run for a chat on another host (a gear icon, the model) and each terminal someone's attached to (a keyboard icon, its title), each row with a See Thread button, or \"Nothing running\"; the restart is paused while it's open. The rows are one rounded list ending at its last row, a rule only between rows. On desktop each row is one line: a title too long is cut with … and shown in full in its tooltip. Restart (suggested) lets go of the pause, and the daemon restarts once nothing is running; Force Restart (destructive) restarts it now, what's running stopped, turns cut short and their queued follow-ups sent again once it's back. Closing it lets go of the pause (only while the restart is still pending). See Thread closes it and shows that chat, run page or terminal, the restart still paused, and the toast back reading \"Daemon restart paused\"; dismissing that toast, or the window closing, lets go of it. On the phone the pause is sent again as its connection comes back while it's open, and let go of as it leaves the screen without See Thread."
         },
         {
           "by": "dismiss (or 10 s go by)",
@@ -595,6 +595,16 @@
           "source": [
             {
               "issue": "BaudeInternal#293"
+            }
+          ]
+        },
+        {
+          "said": "Bot threads in lists such as the pending daemon restart's Waiting For appear as their initial message instead of their Bot name (paraphrased)",
+          "rule": "Every host reports a Bot's name (never its underlying chat's title or initial message) in its pending restart blockers and anywhere a session is named on the wire, and every app shows a Bot by its Bot name in \"Waiting For\" and other session lists",
+          "decided": "2026-11-28",
+          "source": [
+            {
+              "issue": "BaudeInternal#317"
             }
           ]
         }

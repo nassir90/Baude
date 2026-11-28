@@ -677,7 +677,7 @@ class Mesh:
         where, s = self.find(a["session"], a.get("host"))
         named = self.named(where)
         return {**self.ask(where, a["session"], a["text"], a.get("wait", True), a.get("timeout_s") or WAIT_S,
-                           title=s.get("title")), **named}
+                           title=(s.get("bot") or {}).get("name") or s.get("title")), **named}
 
 
 PROVIDERS = ("claude", "codex", "antigravity")  # (accounts.PROVIDERS: the providers a subscription is of)

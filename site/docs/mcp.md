@@ -32,7 +32,7 @@ The Claude and Codex subscriptions a host's chats run on (every reachable host's
 
 ### `start_subagent`
 
-Start a new chat (a subagent) on a host of the mesh, with one of its models, give it a task and, unless wait is false, wait for its answer. It runs as a chat there (listed in Baude), in cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at most); it can't ask you for permissions, so what it does ask is refused after a minute. Its id and its host's come back, to message it again (message_chat).
+Start a new chat (a subagent) on a host of the mesh, with one of its models, give it a task and, unless wait is false, wait for its answer. It runs as a chat there (listed in Baude), in cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its id and its host's come back, to message it again (message_chat).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -4359,7 +4359,7 @@ Somewhere wire.reach can go: this machine's host process, one listening on anoth
 | Name | Value | What it is |
 |---|---|---|
 | `AGENT_CALLS_MAX` | `40` | Tool calls in one agent turn run on a phone, at most; then the model's asked to answer in words. |
-| `ASK_S` | `60` | A subagent asking a permission no one's there to give (a mesh tool's start's ask_timeout): refused after this long, in seconds. |
+| `ASK_S` | `60` | No longer used by the mesh's tools: a subagent's permission asks wait for its user (BaudeInternal#323). Kept for older hosts that still send it. |
 | `BACKLOG` | `32` | A model's files' messages waiting to go out, on a link or a connection, before more are read. |
 | `BATCH_CHARS` | `60000` | A browser batch's whole answer, in characters, at most, its pictures counted as their tokens' worth. |
 | `BATCH_MAX` | `25` | A browser batch's actions, at most. |

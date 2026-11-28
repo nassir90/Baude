@@ -244,7 +244,7 @@ abstract class Screens(private val theme: String) {
         withMenus("05b-subscriptions-menu")
     }
 
-    // (Settings → Subscriptions scrolled to Antigravity: its CLI default's and Studio's latest context as a bar with
+    // (Settings → Subscriptions scrolled to Antigravity: its CLI default's and Studio's quotas as bars (no latest context) with
     // its reported cost, Lab's with no chat yet; then the CLI default's ⋮ (Disable alone);
     // then Add account, Login and Folder)
     @Test fun subscriptionsAntigravity() {

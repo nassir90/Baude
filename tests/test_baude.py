@@ -3194,6 +3194,26 @@ def test_draft_on_a_model_not_here_starts_on_default(app):
         close(win)
 
 
+def test_dependencies_asked_again_when_shown(app):
+    """Settings → Dependencies asks its host again each time it's shown (something installed since: BaudeInternal#329),
+    not twice as it's built and shown at once."""
+    import depsview
+    win = app.window()
+    asked, old = [], depsview.ask
+    depsview.ask = lambda where, done, msg=None: msg is None and asked.append(where)
+    try:
+        page = depsview.Page(win)
+        assert len(asked) == 1, asked
+        page.emit("map")
+        assert len(asked) == 1, "shown as it's built: not asked twice"
+        page.asked -= depsview.ASKED_S + 1
+        page.emit("map")
+        assert len(asked) == 2, "shown again later: asked again"
+    finally:
+        depsview.ask = old
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

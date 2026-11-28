@@ -274,6 +274,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         app_menu.append(wording.say("window.ongoing_feedback"), "win.fixes")
         app_menu.append(wording.say("code_apart.restart_app", app="Baude"), "win.restart")
         app_menu.append(wording.say("code_apart.restart_daemon"), "win.restartdaemon")
+        app_menu.append(wording.say("code_apart.quit_app", app="Baude"), "win.quitall")  # (a full shutdown)
         menu.append_section(None, app_menu)
         self.main_menu = menu
         menu_btn = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu,
@@ -344,6 +345,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         restart_daemon = Gio.SimpleAction.new("restartdaemon", None)  # (as the banner's Restart Daemon)
         restart_daemon.connect("activate", lambda *_: self.restart_host())
         self.add_action(restart_daemon)
+        quit_all = Gio.SimpleAction.new("quitall", None)  # (☰ → Quit Baude: Baude, its daemon and Emission)
+        quit_all.connect("activate", lambda *_: self.get_application().quit_everything(self))
+        self.add_action(quit_all)
 
         # transcript
         chat_h, chat_v = tokens.px("gap.chat-h"), tokens.px("gap.chat-v")

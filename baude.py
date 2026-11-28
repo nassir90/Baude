@@ -30,6 +30,7 @@ import baudelib.bins  # (the commands in ~/.local/bin, kept up to date as it sta
 import baudelib.notifier  # (its notifications on macOS, posted by an app of its own: see baudelib/notifier.py)
 import baudelib.client  # noqa: E402  (servers on the network and their sessions: see baudelib/client.py)
 import baudelib.hosts  # noqa: E402  (this machine's host process, started when it's wanted: see baudelib/hosts.py)
+import baudelib.emissionlink  # noqa: E402  (each Emission running here, told to quit: Quit Baude)
 from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 
 
@@ -224,6 +225,56 @@ class BaudeApp(Adw.Application):
             if (bar := getattr(getattr(w, "sidebar", None), "update_bar", None)) is not None:
                 bar.say(why, u.why if u is not None and not u.pending() else None, u is not None and u.busy)
                 w.sidebar.restart_toasts.say(restart, new=w is front)
+
+    def quit_everything(self, win):
+        """☰ → Quit Baude: a full shutdown. This machine's host process (the daemon: its claudes stopped, their chats
+        kept for next time, as its quit does), every Emission running here, then Baude, every window. What it would
+        stop (a command Baude's own claude's running, one the daemon's chats are) said first, and asked; nothing
+        running: at once. A daemon that won't stop said (code_apart.quit_failed), and Baude left running."""
+        own = [w for each in self.windows() for w in each.restart_blockers()
+               if w not in (wording.say("window.blocker_using"), wording.say("window.blocker_dialog"))]
+
+        def ask(why, go):
+            dlg = Adw.AlertDialog(heading=wording.say("code_apart.quit_heading", app="Baude"),
+                                  default_response="cancel", close_response="cancel",
+                                  body=wording.say("code_apart.quit_body", app="Baude") + "\n" +
+                                  "\n".join(f"• {w}" for w in dict.fromkeys(why)))
+            dlg.add_response("cancel", wording.say("common.cancel"))
+            dlg.add_response("quit", wording.say("code_apart.quit"))
+            dlg.set_response_appearance("quit", Adw.ResponseAppearance.DESTRUCTIVE)
+            dlg.connect("response", lambda _d, r: r == "quit" and go())
+            dlg.present(win)
+
+        def last():  # (the daemon gone, or none: every Emission, then Baude)
+            def emissions():
+                for info in baudelib.emissionlink.running():
+                    if info.get("profile"):
+                        try:
+                            baudelib.emissionlink.call(info["profile"], {"op": "quit"}, timeout=3)
+                        except (OSError, ValueError):
+                            pass  # (one gone meanwhile, or not answering: nothing more to do for it)
+                GLib.idle_add(lambda: self.quit() and False)
+            threading.Thread(target=emissions, daemon=True, name="quit-emission").start()
+
+        def daemon(confirmed):
+            host = local_host()
+            if host is None:
+                return last()
+
+            def got(reply):
+                if reply.get("op") == "busy" and not confirmed:
+                    said = [f"{THIS_MACHINE}'s host process: {c.get('what') or 'a command'}"
+                            for c in reply.get("commands") or []] or [f"{THIS_MACHINE}'s host process"]
+                    return ask(own + said, lambda: daemon(True))
+                if reply.get("op") in ("error", "busy"):
+                    why = baudelib.wire.said(reply) or reply.get("op") or "?"
+                    return widgets.toast(win.sidebar, wording.say("code_apart.quit_failed", why=why))
+                last()
+            host.request({"op": "quit", **({} if confirmed else {"if_idle": True})}, got)
+
+        if own:
+            return ask(own, lambda: daemon(True))
+        daemon(False)
 
     def update_now(self, win):
         """The bar clicked: restarted now. Nothing running: straight away; what's running, stopped: said first, and

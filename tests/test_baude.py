@@ -102,6 +102,7 @@ os.environ["FAKE_CLAUDE_LOG"] = os.path.join(TMP, "fake.log")
 
 import baude as _baude  # noqa: E402
 import baudelib.claude  # noqa: E402
+import baudelib.emissionlink  # noqa: E402
 import baudelib.transcripts  # noqa: E402
 import baudelib.models  # noqa: E402
 import codeview  # noqa: E402
@@ -3053,6 +3054,68 @@ def test_restart_while_watching_busy_session(app):
         win.busy = False
         close(win)
 
+
+
+def test_quit_everything(app):
+    """☰ → Quit Baude (BaudeInternal#331): this machine's daemon told to quit, every Emission too, then Baude. Nothing
+    running: at once, the daemon asked only if it's idle. A command running in it: asked first, Cancel leaving all
+    as it was, Quit stopping it. A daemon that won't stop: said, and Baude left open."""
+    win = app.window()
+    sent, quits, emission_quits = [], [], []
+    replies = []
+
+    class Host:
+        info = {}
+
+        def request(self, msg, then):
+            sent.append(msg)
+            then(replies.pop(0))
+    old = (_baude.local_host, baudelib.emissionlink.running, baudelib.emissionlink.call)
+    _baude.local_host = lambda: Host()
+    baudelib.emissionlink.running = lambda timeout=2: [{"profile": "p1"}, {"profile": "p2"}, {"pid": 9}]
+    baudelib.emissionlink.call = lambda pid, msg, timeout=60: emission_quits.append((pid, msg)) or {"ok": True}
+    app.app.quit = lambda: quits.append(True)
+    try:
+        last = win.main_menu.get_item_link(win.main_menu.get_n_items() - 1, "section")
+        actions = [last.get_item_attribute_value(i, "action", None).get_string() for i in range(last.get_n_items())]
+        assert actions[-2:] == ["win.restartdaemon", "win.quitall"], actions
+        replies.append({"op": "quitting"})
+        win.activate_action("win.quitall", None)
+        wait_for(lambda: quits, "Baude to quit")
+        assert sent == [{"op": "quit", "if_idle": True}], sent
+        assert emission_quits == [("p1", {"op": "quit"}), ("p2", {"op": "quit"})], emission_quits
+
+        sent.clear(), quits.clear(), emission_quits.clear()
+        replies.append({"op": "busy", "sessions": ["s1"], "commands": [{"session": "s1", "what": "make test"}]})
+        win.activate_action("win.quitall", None)
+        wait_for(lambda: isinstance(win.get_visible_dialog(), baude.Adw.AlertDialog), "Quit Baude? to be asked")
+        dlg = win.get_visible_dialog()
+        assert "make test" in dlg.get_body(), dlg.get_body()
+        dlg.emit("response", "cancel")
+        dlg.close()
+        pump(0.2)
+        assert not quits and not emission_quits and sent == [{"op": "quit", "if_idle": True}], "Cancel: nothing stopped"
+
+        sent.clear()
+        replies.append({"op": "busy", "sessions": ["s1"], "commands": [{"session": "s1", "what": "make test"}]})
+        replies.append({"op": "quitting"})
+        win.activate_action("win.quitall", None)
+        wait_for(lambda: isinstance(win.get_visible_dialog(), baude.Adw.AlertDialog), "Quit Baude? to be asked")
+        dlg = win.get_visible_dialog()
+        dlg.emit("response", "quit")
+        dlg.close()
+        wait_for(lambda: quits, "Baude to quit, once asked")
+        assert sent == [{"op": "quit", "if_idle": True}, {"op": "quit"}], sent
+
+        sent.clear(), quits.clear(), emission_quits.clear()
+        replies.append({"op": "error", "error": "not allowed"})
+        win.activate_action("win.quitall", None)
+        pump(0.5)
+        assert not quits and not emission_quits, "a daemon that won't stop: Baude stays"
+    finally:
+        _baude.local_host, baudelib.emissionlink.running, baudelib.emissionlink.call = old
+        del app.app.quit
+        close(win)
 
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)

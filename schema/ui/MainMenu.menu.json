@@ -1,5 +1,5 @@
 {
-  "description": "The ☰ menu at the right end of the Baude main window's header bar, in sections with a rule between them as Record's: the chat's (Open in Record…, Copy Transcript for an Issue, Read-only session), the view's (Full-width text), the views over the window (Kubernetes, Docker, Databases, Terminal, Browser), the usage of the subscription the chat runs under, the app's (Settings…, Changelog, Mesh, Send Feedback…, Ongoing Feedback, Restart Baude, Restart Daemon). Items beside a check mark are toggles.",
+  "description": "The ☰ menu at the right end of the Baude main window's header bar, in sections with a rule between them as Record's: the chat's (Open in Record…, Copy Transcript for an Issue, Read-only session), the view's (Full-width text), the views over the window (Kubernetes, Docker, Databases, Terminal, Browser), the usage of the subscription the chat runs under, the app's (Settings…, Changelog, Mesh, Send Feedback…, Ongoing Feedback, Restart Baude, Restart Daemon, Quit Baude). Items beside a check mark are toggles.",
   "apps": [
     "baude"
   ],
@@ -20,7 +20,8 @@
     "baudelib/emissionlink.py:open_window",
     "menufamily.py:FamilyRow",
     "menufamily.py:open_family",
-    "terminalpane.py:TerminalView.open"
+    "terminalpane.py:TerminalView.open",
+    "baude.py:BaudeApp.quit_everything"
   ],
   "copy": [
     "window",
@@ -522,7 +523,7 @@
     },
     {
       "name": "Restart Daemon",
-      "shows": "Last row, \"Restart Daemon\", right under Restart Baude. The same restart as the banner's Restart Daemon button.",
+      "shows": "Row \"Restart Daemon\", right under Restart Baude. The same restart as the banner's Restart Daemon button.",
       "copy": [
         "code_apart.restart_daemon",
         "hosts.restart_waiting",
@@ -547,6 +548,40 @@
           "source": [
             {
               "issue": "BaudeInternal#177"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Quit Baude",
+      "shows": "Last row, \"Quit Baude\", right under Restart Daemon.",
+      "copy": [
+        "code_apart.quit_app",
+        "code_apart.quit_heading",
+        "code_apart.quit_body",
+        "code_apart.quit",
+        "code_apart.quit_failed"
+      ],
+      "phone": {
+        "does": "nothing",
+        "why": "The phone's host runs inside the app, and Android ends the app's processes itself.",
+        "decided": "2026-11-28"
+      },
+      "actions": [
+        {
+          "by": "click",
+          "does": "A full shutdown: this machine's host process (daemon) stops, its claudes with it (their chats kept and resumed as they're next written to), every Emission running here quits, then Baude, every window. When a command is running (in a chat of Baude's own or of the daemon's), first asks: heading \"Quit Baude?\", body \"Baude, its daemon and Emission all stop. These are stopped too, and their chats can be continued after:\" and a bulleted list of them, buttons Cancel and \"Quit\" (red). Nothing running: no confirmation. A daemon that won't stop: toast \"Couldn't stop the daemon: <why>\", and Baude stays open."
+        }
+      ],
+      "decisions": [
+        {
+          "said": "In addition to Restart Baude, Restart Daemon there needs to be an option for Quit Baude which should terminate the daemon, emission processes .etc (i.e. full shutdown).",
+          "rule": "Baude's main menu has Quit Baude, a full shutdown of Baude, its daemon and Emission, right under Restart Daemon",
+          "decided": "2026-11-28",
+          "source": [
+            {
+              "issue": "BaudeInternal#331"
             }
           ]
         }

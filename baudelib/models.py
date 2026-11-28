@@ -494,7 +494,7 @@ def pi_exe():
 # sent at a turn is taken into it as it goes on (apple-claude's model answers in one call: it takes it after)
 PROGRAMS = {
     "antigravity": {"exe": "antigravity_exe", "modes": True, "effort": False, "first": None,
-                    "resumes": True, "transcript": False, "steers": False},
+                    "resumes": True, "transcript": False, "steers": True},
     "codex": {"exe": "codex_exe", "modes": True, "effort": True, "first": None, "resumes": True,
               "transcript": False, "steers": True},
     "claude": {"exe": None, "modes": True, "effort": True, "first": "--session-id", "resumes": True,

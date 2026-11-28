@@ -79,7 +79,7 @@ def _(app):
 
 
 @scene("39i-antigravity-subscriptions", "Settings → Subscriptions with Antigravity's CLI default and a named account, "
-                                          "the account's latest context as a bar and its reported cost",
+                                          "the account's quotas as bars and its reported cost, no latest context",
        size=(1200 + SIDEBAR, H))
 def _(app):
     return antigravity_subscriptions(app)[0]

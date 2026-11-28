@@ -1525,6 +1525,8 @@ def test_tool_views():
     assert toolcards.said_nothing("Edit", "The file was edited.", False), "agy's edit result: no Output (#354)"
     assert toolcards.said_nothing("Write", "The file was created.", False)
     assert not toolcards.said_nothing("Edit", "The file was edited, but it changed on disk first.", False)
+    assert toolcards.said_nothing("Codex file changes", "completed", False), "its status alone: no Output (#321)"
+    assert not toolcards.said_nothing("Codex file changes", "failed", False)
     lines = {l.get_text(): [c for c in l.get_css_classes() if c.startswith("diff-")]
              for l in find(edit, Gtk.Label) if any(c.startswith("diff-") for c in l.get_css_classes())}
     assert lines == {"a = 1": ["diff-del"], "a = 2": ["diff-add"]}, "red / green lines, no -/+ markers"
@@ -3134,6 +3136,16 @@ def test_quit_everything(app):
         close(win)
 
 
+def test_antigravity_usage_has_no_latest_context():
+    """An Antigravity subscription's usage (BaudeInternal#343): its quotas as a limit's bars and its reported cost,
+    never its latest context."""
+    import subscriptionpage
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    subscriptionpage.usage_lines(box, {"limits": [("gemini", "Gemini", 40.0, None)],
+                                       "tracked": {"context_used": 43820, "context_size": 200000, "cost_usd": 0.5}})
+    said = labels_text(box)
+    assert "Context" not in said and "tokens" not in said, said
+    assert "40%" in said and "0.5000" in said, said
 def test_side_panel_empty_pills_alike(app):
     """The side panel's empty lists (a Bot's Tasks among them) are as wide as each other: their pills alike
     (BaudeInternal#355)."""
@@ -3162,6 +3174,47 @@ def test_start_prompt_without_sender_tag():
     said = labels_text(view)
     assert "baude-sender" not in said and "not from your user" not in said, said
     assert "Fix the streaming bug" in said, said
+
+def test_draft_on_a_model_not_here_starts_on_default(app):
+    """A new chat whose model the host can't run (picked for another host: BaudeInternal#351) starts there all the
+    same, on its default model, not refused with "<host> can't run <model>"."""
+    win = app.window()
+    notes = []
+    try:
+        old_note = win.note
+        win.note = lambda text, *a, **k: notes.append(text)
+        win.model = "antigravity/gemini-4-neon-not-here"
+        win.session_id, win.remote, win.proc = None, None, None
+        win.start_draft()
+        wait_for(lambda: win.session_id, "the draft to start")
+        assert not any("can't run" in n or "didn't start a chat" in n for n in notes), notes
+        listed = win.remote.sessions[win.session_id]
+        assert "not-here" not in str(listed.get("model")), listed
+        wait_for(lambda: win.model != "antigravity/gemini-4-neon-not-here", "its picker to show the model it's on")
+    finally:
+        win.note = old_note
+        close(win)
+
+
+def test_dependencies_asked_again_when_shown(app):
+    """Settings → Dependencies asks its host again each time it's shown (something installed since: BaudeInternal#329),
+    not twice as it's built and shown at once."""
+    import depsview
+    win = app.window()
+    asked, old = [], depsview.ask
+    depsview.ask = lambda where, done, msg=None: msg is None and asked.append(where)
+    try:
+        page = depsview.Page(win)
+        assert len(asked) == 1, asked
+        page.emit("map")
+        assert len(asked) == 1, "shown as it's built: not asked twice"
+        page.asked -= depsview.ASKED_S + 1
+        page.emit("map")
+        assert len(asked) == 2, "shown again later: asked again"
+    finally:
+        depsview.ask = old
+        close(win)
+
 
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)

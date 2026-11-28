@@ -633,6 +633,11 @@ class WindowProc:
             return
         self.remote, self.session_id, self.desktop_chat = r, reply["session"]["id"], False
         r.sessions[self.session_id] = reply["session"]  # (listed before it next says what it has)
+        if self.model and reply["session"].get("model") != self.model:  # (a model this host can't run, picked for
+            self.model = reply["session"].get("model") or None  # another: the one it started the draft on, in its
+            self.sync_providers()  # picker, BaudeInternal#351)
+            self.sync_effort_choices()
+            self.sync_local()
         self.resume_pending, self.view_path = False, None
         MarkdownView.base_dir = self.run_cwd
         self.start_remote_proc()

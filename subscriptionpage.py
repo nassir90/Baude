@@ -15,6 +15,7 @@ import html
 import os
 import re
 import threading
+import time
 
 from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
@@ -195,6 +196,7 @@ class Page(Adw.PreferencesPage):
             self.lists[provider] = cards
         self.fill()
         self.ask({"what": "list"})
+        self.listed_at = time.monotonic()
         self.connect("map", self.shown_now)
         self.connect("unmap", self.hidden)
 
@@ -409,7 +411,12 @@ class Page(Adw.PreferencesPage):
                   "id": "" if key in (CODEX_CLI, ANTIGRAVITY_CLI) else key, "on": on}, then)
 
     def shown_now(self, *_):
-        """The page in front: its subscriptions' usage read now and every USAGE_S till it isn't."""
+        """The page in front: its subscriptions' usage read now and every USAGE_S till it isn't; its list asked for
+        again, with what the host has of each provider's program (something installed since it was last asked:
+        BaudeInternal#329), unless it was just now."""
+        if time.monotonic() - getattr(self, "listed_at", 0.0) >= 2:
+            self.listed_at = time.monotonic()
+            self.ask({"what": "list"})
         self.read_usage(self.usage_ids())
         self.watch_pending()
         window = self.get_root()
@@ -494,8 +501,8 @@ def _read(reply):
 def usage_lines(box, read, narrow=None, as_of=None):
     """read (a subscription's limits [(key, name, percent, resets)], an Antigravity subscription's tracked usage
     {context_used, context_size, cost_usd}, or what to say instead) drawn into box: a line for each limit, its name and
-    percentage, its bar under it (Antigravity's: Latest Context, its tokens of its window's and its bar, then its
-    reported cost dim) (a Subscriptions card's, and ☰'s usage row's); as_of (where
+    percentage, its bar under it (Antigravity's: its quotas, then its reported cost dim; not its latest context, which
+    says nothing of the subscription: BaudeInternal#343) (a Subscriptions card's, and ☰'s usage row's); as_of (where
     they're as its chats' turns last said them: when), Last update <how long ago> dim under them. narrow (☰'s:
     its width in characters, MenuUsage.fit's): no word asks for more width than the row's, a limit's name cut with …
     where it doesn't fit, what's said instead wrapped within it."""
@@ -507,11 +514,6 @@ def usage_lines(box, read, narrow=None, as_of=None):
                  percent / 100, narrow)
         tracked = read.get("tracked") if "tracked" in read else read
         tracked = tracked if isinstance(tracked, dict) else {}
-        used, size = tracked.get("context_used"), tracked.get("context_size")
-        if isinstance(used, int) and isinstance(size, int) and size > 0:
-            _bar(box, wording.say("subscriptions.antigravity_context"),
-                 wording.say("subscriptions.antigravity_tokens", used=f"{used:,}", size=f"{size:,}"), used / size,
-                 narrow)
         if isinstance(tracked.get("cost_usd"), (int, float)):
             box.append(Gtk.Label(label=wording.say("subscriptions.antigravity_cost",
                                                     cost=f"{tracked['cost_usd']:.4f}"), xalign=0, wrap=True,
@@ -532,8 +534,7 @@ def usage_lines(box, read, narrow=None, as_of=None):
 
 
 def _bar(box, name, amount, fraction, narrow):
-    """A line of name and amount (dim, at its end) with a bar under it filled fraction of the way: a limit's, or an
-    Antigravity subscription's latest context (its tokens of its window's)."""
+    """A line of name and amount (dim, at its end) with a bar under it filled fraction of the way: a limit's."""
     line = Gtk.Box(spacing=8)
     line.append(Gtk.Label(label=name, xalign=0, hexpand=True,
                           **({"ellipsize": 3, "max_width_chars": 1} if narrow else {"wrap": True})))

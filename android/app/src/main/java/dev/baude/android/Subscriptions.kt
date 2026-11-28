@@ -324,8 +324,8 @@ private fun SubscriptionCard(name: String, a: Msg.Account?, usage: HostAccounts.
 
 /** A subscription's usage (a Subscriptions card's, and ⋮'s usage row's): a line for each limit, its name and percentage,
  * its bar under it, and where they're as its chats' turns last said them, Last update <how long ago> dim under them;
- * an Antigravity subscription's tracked usage, Latest Context with its tokens of its window's and its bar, then its
- * reported cost dim; else what was said instead. Till it's read, what the host last read (last, or an Antigravity
+ * an Antigravity subscription's quotas the same way, then its reported cost dim (not its latest context:
+ * BaudeInternal#343); else what was said instead. Till it's read, what the host last read (last, or an Antigravity
  * subscription's lastTracked) greyed (Checking… where it has none). */
 @Composable
 private fun UsageBars(usage: HostAccounts.Usage?, last: List<HostAccounts.Limit>?, modifier: Modifier = Modifier,
@@ -336,27 +336,25 @@ private fun UsageBars(usage: HostAccounts.Usage?, last: List<HostAccounts.Limit>
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val tracked = if (stale) lastTracked else usage?.tracked
         val limits = if (stale) last else usage?.limits
-        if (tracked != null) {
-            val (used, size) = tracked.used to tracked.size
-            if (used != null && size != null && size > 0)
-                UsageBar(Wording.Subscriptions.antigravityContext, Wording.Subscriptions.antigravityTokens(
-                    used = "%,d".format(java.util.Locale.ROOT, used), size = "%,d".format(java.util.Locale.ROOT, size)),
-                    used.toDouble() / size)
-            tracked.cost?.let { Text(Wording.Subscriptions.antigravityCost(cost = "%.4f".format(java.util.Locale.ROOT, it)),
-                style = Type.body, color = c.dim) }
+        // (Antigravity's latest context isn't shown: it says nothing of the subscription, BaudeInternal#343; its
+        // cost is, under its quotas when it has them)
+        val cost = tracked?.cost?.let { Wording.Subscriptions.antigravityCost(cost = "%.4f".format(java.util.Locale.ROOT, it)) }
+        if (limits == null && cost != null) {
+            Text(cost, style = Type.body, color = c.dim)
             return@Column
         }
         if (limits == null) Text(usage?.said ?: Wording.Subscriptions.checking, style = Type.body, color = c.dim)
         else for (l in limits) UsageBar(limitLabel(l), if (l.name.isBlank()) null // (blank: ⋮'s placeholder, its height only)
             else Wording.Subscriptions.usagePercent(percent = "%.4g".format(java.util.Locale.ROOT, l.percent).trimEnd('0').trimEnd('.')),
             l.percent / 100)
+        if (cost != null) Text(cost, style = Type.body, color = c.dim)
         val asOf = if (stale) null else usage?.asOf
         if (limits != null && asOf != null) Text(Wording.Subscriptions.lastUpdate(ago = ago(asOf)), style = Type.body, color = c.dim)
     }
 }
 
 /** A line of name and amount (dim, at its end) with a bar under it filled fraction of the way (subscriptionpage._bar):
- * a limit's, or an Antigravity subscription's latest context (its tokens of its window's). */
+ * a limit's. */
 @Composable
 private fun UsageBar(name: String, amount: String?, fraction: Double) {
     val c = LocalBaude.current

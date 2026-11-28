@@ -53,6 +53,9 @@ class ServerSessions:
         if src and cwd != os.path.realpath(src.meta["cwd"]):  # (claude finds what it resumes by its folder)
             raise ValueError(wording.say("host_errors.fork_folder", path=src.meta["cwd"]))
         model = model or (src.meta.get("model") if src else None)
+        if params.get("draft") and model and not self.can_run(model):  # (a draft's run nothing yet: one picked on
+            model = None  # another host, its model not here, starts on this one's default, which it lists, never
+            # refused: BaudeInternal#351)
         came = None
         if params.get("task_run") is not None:  # (a task's run's: nested under its Bot, kept in its record, judged as
             with self.lock:                     # the member that ran it, its first turn's end told its Bot)

@@ -3,6 +3,7 @@ place when one it needs isn't there (☰ → Terminal without VTE, Kubernetes wi
 without Docker, the Git page without git; the phone's MissingDep the same), and Settings → Dependencies (Page: the host
 picked beside New session's, as its deps op says them, under what needs them, then its deciders: decidersview)."""
 import threading
+import time
 
 from gi.repository import Adw, GLib, Gtk, Pango
 
@@ -68,6 +69,9 @@ class Missing(Gtk.ScrolledWindow):
                 root.activate_action("win.restart", None)
         elif self.again is not None:
             self.again()
+
+
+ASKED_S = 2  # (s an answer's taken as current: a page shown again after it, asked again)
 
 
 def ask(where, done, msg=None):
@@ -159,7 +163,17 @@ class Page(Adw.PreferencesPage):
         import decidersview
         self.deciders = decidersview.Group(where)  # (last, under the groups)
         self.add(self.deciders)
-        ask(where, self.took)
+        self.where, self.asked = where, 0.0
+        self.look()
+        self.connect("map", lambda *_: self.look())  # (looked at again each time it's shown: something installed
+        # since, BaudeInternal#329)
+
+    def look(self):
+        """What the host has, asked again: not if it was asked just now (the page built as it's shown)."""
+        if time.monotonic() - self.asked < ASKED_S:
+            return
+        self.asked = time.monotonic()
+        ask(self.where, self.took)
 
     def took(self, reply):
         for group in self.groups:

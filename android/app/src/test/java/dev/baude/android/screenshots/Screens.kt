@@ -970,7 +970,7 @@ abstract class Screens(private val theme: String) {
                     org.json.JSONObject().put("id", "g1").put("provider", "antigravity").put("name", "Studio").put("kind", "profile"),
                     org.json.JSONObject().put("id", "g2").put("provider", "antigravity").put("name", "Lab").put("kind", "profile"))))
                 .put("defaults", org.json.JSONObject().put("claude", "w1").put("codex", "").put("antigravity", "g1"))
-                .put("claude_cli", true).put("codex_usage", true)
+                .put("claude_cli", true).put("antigravity_cli", true).put("codex_usage", true)
                 .put("antigravity_usage", org.json.JSONObject().put("antigravity", tracked(18_204, 1_048_576, 0.0312))
                     .put("g1", tracked(40_000, 200_000, 0.4)))
                 .apply {

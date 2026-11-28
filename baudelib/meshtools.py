@@ -682,12 +682,13 @@ class Mesh:
 
 PROVIDERS = ("claude", "codex", "antigravity")  # (accounts.PROVIDERS: the providers a subscription is of)
 CODEX = "codex/"  # (a Codex model's value's start: models.model_program's)
+ANTIGRAVITY = "antigravity/"
 
 
 def subscriptions_of(info, got):
     """A host's subscriptions (its hello's info; got: its accounts list's answer), each with the models of the host's
-    it runs: its CLI's own sign-in (id "") for each provider whose program the host has, then its accounts. An error
-    the answer says, ValueError."""
+    it runs: its CLI's own sign-in (id "") for each provider whose program the host has (Antigravity's only when
+    signed in), then its accounts. An error the answer says, ValueError."""
     if got.get("error"):
         raise ValueError(got["error"])
     other = {m.get("value") for p in info.get("providers") or [] for m in p.get("models") or []}
@@ -695,15 +696,18 @@ def subscriptions_of(info, got):
     for m in info.get("models") or []:
         v = m.get("value")
         if isinstance(v, str) and v not in other and not v.startswith("agent/"):  # (a provider's, another member's)
-            runs["codex" if v.startswith(CODEX) else "claude"].append(v)
+            runs["codex" if v.startswith(CODEX) else "antigravity" if v.startswith(ANTIGRAVITY) else "claude"].append(v)
     defaults, off = got.get("defaults") or {}, set(got.get("disabled") or ())
+    missing = got.get("missing") or {}
     has = {"claude": bool(got.get("claude_cli")) or bool(runs["claude"]),
-           "codex": "codex" not in (got.get("missing") or {})}
+           "codex": "codex" not in missing,
+           "antigravity": "antigravity" not in missing and bool(got.get("antigravity_cli"))}
     cli = [{"id": "", "provider": p, "name": wording.say("subscriptions.cli_default"), "kind": "cli"}
            for p in PROVIDERS if has[p]]
     return [{**{k: a.get(k) for k in ("id", "provider", "name", "kind")},
              "default": defaults.get(a["provider"], "") == a["id"],
-             "disabled": (a["id"] or ("codex" if a["provider"] == "codex" else "")) in off,
+             "disabled": (a["id"] or ("codex" if a["provider"] == "codex" else
+                                      "antigravity" if a["provider"] == "antigravity" else "")) in off,
              "models": runs.get(a["provider"]) or []}
             for a in cli + [a for a in got.get("accounts") or [] if a.get("provider") in PROVIDERS]]
 

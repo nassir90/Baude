@@ -110,7 +110,7 @@ class Account(Obj):
     credential never leaves the host.
 
         id (string): Its id on its host (what a session's kept with).
-        provider ('claude' | 'codex'): Whose subscription it is.
+        provider ('claude' | 'codex' | 'antigravity'): Whose subscription it is.
         name (string): Its name, the user's, unique for its provider on its host.
         kind ('folder' | 'token' | 'profile'): folder: a Claude account that is a config folder of its own on
             its host (CLAUDE_CONFIG_DIR), signed in to with claude auth login run there with it (signed in again
@@ -1141,7 +1141,8 @@ class RestartBlocker(Obj):
         task (string): A task run's: its task's id.
         run (string): A task run's: its id.
         terminal (string): A terminal's: its id (terminal's attach).
-        name (string): The chat's title, the task's name, the agent's model, or the terminal's title.
+        name (string): The chat's title (or its Bot's name), the task's name, the agent's model, or the
+            terminal's title.
         waiting (boolean): A task run's: true while it waits for input (an ask of its Bot, asking); a restart
             would stop it.
         what (string): What it runs: the chat's oldest command, the agent run's chat's host, or the terminal's
@@ -2007,9 +2008,15 @@ class AccountsReply(Obj):
         signed_in (boolean): sign_in: its end, signed in.
         claude_cli (boolean): Whether the host has claude: a Claude account there is a folder signed in to with
             claude auth login; without it, a token from claude setup-token.
+        antigravity_cli (boolean): Whether the host's Antigravity CLI default is signed in: clients show
+            Antigravity's CLI default card, menu usage and chat account picker entry only when true.
+        antigravity_cli_pending (boolean): Whether the host is still running its first check of whether
+            Antigravity's CLI default is signed in.
         codex_usage (boolean): Whether the host reads a Codex subscription's usage (usage with provider codex,
             and last_usage's "codex"): a client shows Codex's CLI default card and Codex usage only where it
             does; an older host's usage read of "" is Claude's.
+        tracked (object or None): The Antigravity account's locally tracked ACP context and reported cost.
+        antigravity_usage (object): Last tracked ACP usage for each Antigravity account.
         missing (object): What the host lacks of a provider's program, by provider (codex: its Codex CLI, as
             deps says it); a provider that's there isn't in it. Shown in place of Add account.
         disabled (array of string): The subscriptions disabled on the host, by usage key (an account's id, ""
@@ -3738,8 +3745,8 @@ class Ops(Area):
 
             what ('list' | 'add' | 'rename' | 'token' | 'remove' | 'disable' | 'auto_disable' | 'auto_resume' |
                 'use' | 'usage' | 'sign_in' | 'code' | 'callback'): What to do.
-            provider ('claude' | 'codex'): add, sign_in (a new account): whose. usage, disable, auto_disable and
-                auto_resume with id "": whose CLI's own sign-in (Claude's where left out).
+            provider ('claude' | 'codex' | 'antigravity'): add, sign_in (a new account): whose. usage, disable,
+                auto_disable and auto_resume with id "": whose CLI's own sign-in (Claude's where left out).
             id (string): rename, token, remove, disable, auto_disable, auto_resume, use, usage, sign_in: the
                 account ("" for the CLI's own sign-in, disable, auto_disable, auto_resume, use and usage only).
             session (string): use: the chat whose account it is, one of the host's sessions whose model is the

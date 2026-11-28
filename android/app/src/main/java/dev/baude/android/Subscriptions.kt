@@ -74,6 +74,8 @@ class HostAccounts(val hostId: String) {
     val tracked = mutableStateOf<Map<String, Tracked>>(emptyMap()) // (each Antigravity subscription's tracked usage, as the host's list says it)
     val codexUsage = mutableStateOf(false) // (whether the host reads Codex usage: an older host's reads of Codex's CLI default are Claude's)
     val claudeCli = mutableStateOf(true) // (whether the host has claude: without it, a Claude account is a token)
+    val antigravityCli = mutableStateOf(false) // (whether the host's Antigravity CLI default is signed in)
+    val antigravityCliPending = mutableStateOf(false) // (whether the host is still probing Antigravity's CLI default)
     val missing = mutableStateOf<Map<String, Msg.Dep>>(emptyMap()) // (a provider's program the host lacks, by provider)
     val disabled = mutableStateOf<Set<String>>(emptySet()) // (subscriptions disabled on the host, by usage key)
     val auto = mutableStateOf<Set<String>>(emptySet()) // (those disabled as they're exhausted, by usage key)
@@ -108,9 +110,13 @@ class HostAccounts(val hostId: String) {
             (if (cliCard("antigravity")) listOf(ANTIGRAVITY_CLI) else emptyList()) +
             accounts.value.filter { it.provider == "antigravity" }.map { it.id.orEmpty() }
 
-    /** Whether a provider's CLI's own sign-in has a card: the host has its program (Codex's: and reads its usage). */
-    fun cliCard(provider: String) = if (provider == "claude") claudeCli.value
-        else provider !in missing.value && (provider == "antigravity" || codexUsage.value)
+    /** Whether a provider's CLI's own sign-in has a card: the host has its program (Codex's: and reads its usage;
+     * Antigravity's: and its CLI default is signed in). */
+    fun cliCard(provider: String) = when (provider) {
+        "claude" -> claudeCli.value
+        "antigravity" -> provider !in missing.value && antigravityCli.value
+        else -> provider !in missing.value && codexUsage.value
+    }
 
     /** Whether a usage key is an Antigravity subscription's. */
     fun antigravity(key: String) = key == ANTIGRAVITY_CLI || accounts.value.any { it.provider == "antigravity" && it.id == key }
@@ -152,6 +158,8 @@ class HostAccounts(val hostId: String) {
         g.accounts?.let { accounts.value = it }
         g.defaults?.let { d -> defaults.value = d.keys().asSequence().associateWith { d.optString(it) } }
         g.claudeCli?.let { claudeCli.value = it }
+        antigravityCli.value = g.antigravityCli == true
+        antigravityCliPending.value = g.antigravityCliPending == true
         codexUsage.value = g.codexUsage == true
         missing.value = g.missing.orEmpty()
         disabled.value = g.disabled.orEmpty().toSet()
@@ -201,7 +209,18 @@ fun SubscriptionsPage() {
         Mesh.ask(h.hostId, Msg.Accounts(what = "list").json()) { r -> h.took(r)?.let { e -> h.error.value = e } }
     }
     val ids = host?.usageIds().orEmpty()
+    val agPending = host?.antigravityCliPending?.value == true
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(hostId, agPending, lifecycle) {
+        val h = host ?: return@LaunchedEffect
+        if (!agPending) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (h.antigravityCliPending.value) {
+                delay(1_000L)
+                Mesh.ask(h.hostId, Msg.Accounts(what = "list").json()) { r -> h.took(r) }
+            }
+        }
+    }
     LaunchedEffect(hostId, ids, lifecycle) {
         val h = host ?: return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { // (the app in front: read at once, then every USAGE_S)

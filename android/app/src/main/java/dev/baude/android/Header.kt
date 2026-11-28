@@ -285,13 +285,17 @@ private const val GONE_ACCOUNT = "\u0000gone" // (the provider picker's value fo
  * again once they're ACCOUNTS_MS old: what a chat's provider picker lists for a Claude, Codex or Antigravity model. */
 object HostSubscriptions {
     const val ACCOUNTS_MS = 30_000L
+    const val PENDING_MS = 1_000L
     val listed = mutableStateMapOf<String, List<Msg.Account>>()
     val disabled = mutableStateMapOf<String, Set<String>>()
+    val antigravityCli = mutableStateMapOf<String, Boolean>()
+    val antigravityCliPending = mutableStateMapOf<String, Boolean>()
     private val asked = HashMap<String, Long>()
 
     fun ask(hostId: String, force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (!force && now - (asked[hostId] ?: 0L) < ACCOUNTS_MS) return
+        val ttl = if (antigravityCliPending[hostId] == true) PENDING_MS else ACCOUNTS_MS
+        if (!force && now - (asked[hostId] ?: 0L) < ttl) return
         asked[hostId] = now
         Mesh.ask(hostId, Msg.Accounts(what = "list").json()) { r ->
             if (r.optString("op") == Op.ACCOUNTS) took(hostId, Msg.AccountsReply.from(r))
@@ -301,6 +305,8 @@ object HostSubscriptions {
     fun took(hostId: String, reply: Msg.AccountsReply) {
         reply.accounts?.let { listed[hostId] = it }
         reply.disabled?.let { disabled[hostId] = it.toSet() }
+        if (reply.antigravityCli != null) antigravityCli[hostId] = reply.antigravityCli
+        antigravityCliPending[hostId] = reply.antigravityCliPending == true
     }
 }
 
@@ -400,8 +406,12 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
     val prog = program(now?.value ?: model)
     val listedAccount = listed("account").orEmpty()
     val liveOff = s.accountDisabled
-    androidx.compose.runtime.LaunchedEffect(hostId, prog) { // (listed again as they age, as Baude's host_accounts does)
-        while (prog in SUBSCRIBED) { HostSubscriptions.ask(hostId); kotlinx.coroutines.delay(HostSubscriptions.ACCOUNTS_MS + 500) }
+    val agPending = prog == "antigravity" && HostSubscriptions.antigravityCliPending[hostId] == true
+    androidx.compose.runtime.LaunchedEffect(hostId, prog, agPending) { // (listed again as they age, as Baude's host_accounts does)
+        while (prog in SUBSCRIBED) {
+            HostSubscriptions.ask(hostId)
+            kotlinx.coroutines.delay(if (agPending) HostSubscriptions.PENDING_MS + 100 else HostSubscriptions.ACCOUNTS_MS + 500)
+        }
     }
     var seenOff by remember(hostId, sid, prog, listedAccount) { mutableStateOf<Boolean?>(null) }
     androidx.compose.runtime.LaunchedEffect(hostId, sid, prog, listedAccount, liveOff) {
@@ -416,23 +426,26 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
     ControlsRow(inBar) {
         val copies = copiesOf(hostId, model)
         val mine = HostSubscriptions.listed[hostId].orEmpty().filter { it.provider == prog }
-        if (copies.isEmpty() && prog in SUBSCRIBED && mine.isNotEmpty() && s.takenUp != false) { // (its
-            // host's subscriptions for its model's provider, the CLI's own sign-in first: each a provider, by its name
-            // alone, as Baude's sync_accounts lists them; not for a Claude Desktop chat its host only lists: nothing
-            // of it runs there)
-            val gone = asked["account"] == null && s.accountGone == true // (on an account since removed: said so)
+        val cli = prog != "antigravity" || HostSubscriptions.antigravityCli[hostId] == true
+        val gone = asked["account"] == null && s.accountGone == true // (on an account since removed: said so)
+        val subs = (if (cli) listOf(Wording.Subscriptions.cliDefault to "") else emptyList()) +
+            mine.map { it.name.orEmpty() to it.id.orEmpty() } +
+            if (gone) listOf(Wording.Subscriptions.removedAccount to GONE_ACCOUNT) else emptyList()
+        if (copies.isEmpty() && prog in SUBSCRIBED && subs.size > 1 && s.takenUp != false) { // (its
+            // host's subscriptions for its model's provider, the CLI's own sign-in first where available: each a
+            // provider, by its name alone, as Baude's sync_accounts lists them; not for a Claude Desktop chat its host
+            // only lists: nothing of it runs there)
             val on = if (gone) GONE_ACCOUNT else asked["account"] ?: listedAccount
-            val subs = listOf(Wording.Subscriptions.cliDefault to "") + mine.map { it.name.orEmpty() to it.id.orEmpty() } +
-                if (gone) listOf(Wording.Subscriptions.removedAccount to GONE_ACCOUNT) else emptyList()
             val off = HostSubscriptions.disabled[hostId].orEmpty()
             val muted = buildSet {
-                if (HostAccounts.cliKey(prog) in off) add("")
+                if (cli && HostAccounts.cliKey(prog) in off) add("")
                 for (a in mine) if (a.id.orEmpty() in off) add(a.id.orEmpty())
                 if (s.accountGone != true && program(s.model) == prog && liveOff != null) {
                     if (liveOff) add(listedAccount) else remove(listedAccount)
                 }
             }
-            fun named(id: String) = subs.firstOrNull { it.second == id }?.first ?: Wording.Subscriptions.cliDefault
+            fun named(id: String) = subs.firstOrNull { it.second == id }?.first
+                ?: if (cli) Wording.Subscriptions.cliDefault else Wording.Subscriptions.account
             Picker(middleCut(named(on)), Wording.Subscriptions.accountTip, subs, on, muted = muted) { v ->
                 if (v == on || v == GONE_ACCOUNT) return@Picker
                 asked["account"] = v

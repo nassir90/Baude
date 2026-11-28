@@ -474,17 +474,28 @@ class AntigravityProc(ClaudeProc):
                 self.p.kill()
 
 
-def discover(exe, cwd, profile=""):
-    """Ask a disposable ACP session for this account's available models."""
+def probe(exe, cwd, profile="", timeout=90):
+    """Ask a disposable ACP session whether this account is signed in and what models it offers."""
     import tempfile
     with tempfile.TemporaryDirectory(prefix="baude-antigravity-") as folder:
-        result = []
+        result, authed = [], [False]
         ready = threading.Event()
-        proc = AntigravityProc(lambda _p, msg: ready.set() if msg.get("type") == "control_response" else None,
-                               lambda _code: ready.set(), folder, "antigravity/default", exe=exe,
+
+        def received(_proc, msg):
+            if msg.get("type") == "control_response":
+                if (msg.get("response") or {}).get("subtype") == "success":
+                    authed[0] = True
+                ready.set()
+
+        proc = AntigravityProc(received, lambda _code: ready.set(), folder, "antigravity/default", exe=exe,
                                on_models=lambda choices: result.extend(choices), profile=profile)
         try:
-            ready.wait(90)
-            return result
+            ready.wait(timeout)
+            return authed[0], result
         finally:
             proc.kill()
+
+
+def discover(exe, cwd, profile=""):
+    """Ask a disposable ACP session for this account's available models."""
+    return probe(exe, cwd, profile)[1]

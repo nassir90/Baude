@@ -3117,6 +3117,18 @@ def test_quit_everything(app):
         del app.app.quit
         close(win)
 
+
+def test_antigravity_usage_has_no_latest_context():
+    """An Antigravity subscription's usage (BaudeInternal#343): its quotas as a limit's bars and its reported cost,
+    never its latest context."""
+    import subscriptionpage
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    subscriptionpage.usage_lines(box, {"limits": [("gemini", "Gemini", 40.0, None)],
+                                       "tracked": {"context_used": 43820, "context_size": 200000, "cost_usd": 0.5}})
+    said = labels_text(box)
+    assert "Context" not in said and "tokens" not in said, said
+    assert "40%" in said and "0.5000" in said, said
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

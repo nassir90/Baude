@@ -371,8 +371,8 @@ class Page(Adw.PreferencesPage):
         limit_actions = [("auto", wording.say("subscriptions.auto_disable"),
                           lambda page, _a: page.switch("auto_disable", provider, key, key not in page.auto)),
                          ("resume", wording.say("subscriptions.auto_resume"),
-                          lambda page, _a: page.switch("auto_resume", provider, key, key not in page.resumes))] \
-            if provider != "antigravity" else []
+                          lambda page, _a: page.switch("auto_resume", provider, key, key not in page.resumes))]
+        # (Antigravity's too: its quota notice stops a turn as Claude's and Codex's limits do, BaudeInternal#346)
         sections = [[("rename", wording.say("common.rename_ellipsis"), rename),
                      ("again", wording.say("subscriptions.replace_token") if account["kind"] == "token" else
                       wording.say("subscriptions.sign_in_again"), sign_in_again)] if account else [],

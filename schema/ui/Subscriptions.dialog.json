@@ -250,6 +250,16 @@
                   "issue": "BaudeInternal#332"
                 }
               ]
+            },
+            {
+              "said": "This message from gemini models needs to be handled better: ⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h50m55s. … In general exhaustionacros models needs to be handled better and become more unified.",
+              "rule": "Every app's Antigravity cards have Auto Disable on Exhaustion and Auto Resume on Reset in their ⋮, as Claude's and Codex's do: agy's quota notice ends its turn as a usage limit's (an error, resumed as the quota resets where Auto Resume is on, the subscription disabled where Auto Disable is)",
+              "decided": "2026-11-28",
+              "source": [
+                {
+                  "issue": "BaudeInternal#346"
+                }
+              ]
             }
           ]
         },

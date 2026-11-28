@@ -252,17 +252,18 @@ fun SubscriptionsPage() {
                     continue
                 }
                 val cli = HostAccounts.cliKey(provider)
-                val limited = provider != "antigravity" // (Antigravity's provider says no limits: nothing to disable or resume on)
+                val limited = provider != "antigravity" // (Antigravity's card's usage, till read: what the host tracked of it)
                 // (an Antigravity card's, till the page's own read answers: what the host's list tracked of it)
                 fun usage(key: String) = host.usage[key] ?: if (limited) null
                     else host.tracked.value[key]?.let { HostAccounts.Usage(null, null, tracked = it) }
                 if (host.cliCard(provider))
                     SubscriptionCard(Wording.Subscriptions.cliDefault, null, usage(cli), host.last.value[cli], true,
-                        cli in host.disabled.value, cli in host.auto.value, cli in host.resumes.value, limited) { kind ->
+                        cli in host.disabled.value, cli in host.auto.value, cli in host.resumes.value, true) { kind ->
                         host.switchPicked(kind, provider, cli) }
                 for (a in mine) SubscriptionCard(a.name.orEmpty(), a, usage(a.id.orEmpty()), host.last.value[a.id.orEmpty()],
                     provider != "codex" || host.codexUsage.value, a.id.orEmpty() in host.disabled.value,
-                    a.id.orEmpty() in host.auto.value, a.id.orEmpty() in host.resumes.value, limited) { kind ->
+                    a.id.orEmpty() in host.auto.value, a.id.orEmpty() in host.resumes.value, true) { kind -> // (Antigravity's too: its
+                    // quota notice stops a turn as a limit does, BaudeInternal#346)
                     if (kind in listOf("disable", "auto", "resume")) host.switchPicked(kind, provider, a.id.orEmpty())
                     else dialog = kind to a }
                 val lacks = host.missing.value[provider] // (its program isn't on the host: what Dependencies says, no account to add)

@@ -956,28 +956,36 @@ class WindowSignal:
                               select=select)
 
     def open_inbox(self, select=True):
-        """The Inbox row: its tab, opened or shown (inboxview.InboxPage)."""
-        return self.tabs.open(("inbox",), lambda: inboxview.InboxPage(self), wording.say("inbox.title"),
-                              icon="mail-unread-symbolic", tooltip=wording.say("inbox.tip"), select=select)
+        """The Inbox row: its page in the main area, in place of the chat's tabs (main_stack), its list the first of its
+        own tabs, pinned (inboxview.InboxPage; each ask opened in a tab after it: open_ask). BaudeInternal#326."""
+        page = self.inbox_tabs.open(("inbox",), lambda: inboxview.InboxPage(self), wording.say("inbox.title"),
+                                    icon="mail-unread-symbolic", tooltip=wording.say("inbox.tip"), pinned=True,
+                                    select=select)
+        if select and self.main_stack.get_visible_child_name() != "inbox":
+            self.main_stack.set_visible_child_name("inbox")
+            self.inbox_header(True)
+        return page
 
     def open_ask(self, host_key, aid, select=True):
         """An ask of the Inbox in a tab of its own (inboxview.AskPage), titled with its task's name; None if its host
         doesn't have it now."""
-        if (page := self.tabs.get(("ask", host_key, aid))) is not None:
-            self.tabs.show(("ask", host_key, aid))
+        self.open_inbox(select=select)  # (an ask's tab is the Inbox page's, after its list)
+        if (page := self.inbox_tabs.get(("ask", host_key, aid))) is not None:
+            if select:
+                self.inbox_tabs.show(("ask", host_key, aid))
             return page
         ask = inboxview.find_ask(host_key, aid)
         if ask is None:
             return None
         self.inbox_selected = (host_key, aid)
-        return self.tabs.open(("ask", host_key, aid), lambda: inboxview.AskPage(self, ask),
-                              inboxview.asker(ask) or wording.say("inbox.title"), icon="alarm-symbolic",
-                              select=select)
+        return self.inbox_tabs.open(("ask", host_key, aid), lambda: inboxview.AskPage(self, ask),
+                                    inboxview.asker(ask) or wording.say("inbox.title"), icon="alarm-symbolic",
+                                    select=select)
 
     def selected_ask(self):
         """The ask Meta helps with: the one whose tab is shown, else the one last touched in the Inbox. (ask, its
         AskView or None), or None."""
-        page = self.tabs.current()
+        page = self.inbox_tabs.current() if self.main_stack.get_visible_child_name() == "inbox" else None
         if isinstance(page, inboxview.AskPage):
             ask = inboxview.find_ask(page.key, page.aid)
             return (ask, page.view) if ask is not None else None
@@ -988,9 +996,9 @@ class WindowSignal:
         if ask is None:
             return None
         view = None
-        if (tab := self.tabs.get(("ask", *picked))) is not None:
+        if (tab := self.inbox_tabs.get(("ask", *picked))) is not None:
             view = tab.view
-        elif (inbox := self.tabs.get(("inbox",))) is not None and picked in inbox.cards:
+        elif (inbox := self.inbox_tabs.get(("inbox",))) is not None and picked in inbox.cards:
             view = inbox.cards[picked].view
         return ask, view
 
@@ -998,7 +1006,7 @@ class WindowSignal:
         """The network changed: the Inbox row's count, the Inbox's tab and each ask's, as the hosts say them now."""
         if (row := getattr(getattr(self, "sidebar", None), "inbox_row", None)) is not None:
             row.refresh()
-        for child in self.tabs.children():
+        for child in self.inbox_tabs.children():
             if isinstance(child, (inboxview.InboxPage, inboxview.AskPage)):
                 child.refresh()
 

@@ -1,5 +1,5 @@
 {
-  "description": "The Inbox: what's waiting on the person, from every host the app sees. First the asks tasks and chats' models have raised, newest first, each a card expanded in place but cut a few lines down, its form and buttons always shown; then Pending requests (chats waiting on a permission) and Running (chats at a turn). Full width.",
+  "description": "The Inbox: a page of its own in the main area, in place of the chat's tabs (as Ongoing Feedback's tab isn't), with tabs of its own: its list first, pinned (✉), each ask opened in a tab after it. The header says Inbox, without the chat's pickers. A chat picked in the sidebar shows the chat's tabs again; the Inbox's tabs are kept for next time. The Inbox: what's waiting on the person, from every host the app sees. First the asks tasks and chats' models have raised, newest first, each a card expanded in place but cut a few lines down, its form and buttons always shown; then Pending requests (chats waiting on a permission) and Running (chats at a turn). Full width.",
   "apps": [
     "baude",
     "phone"
@@ -267,6 +267,16 @@
         {
           "session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685",
           "message": "75fb87b9-c080-453a-b592-ecb49dea4fb6"
+        }
+      ]
+    },
+    {
+      "said": "now the best idea seems to have something like ongoing feedback, but instead of the base chat being the left tab, the \"email\" icon is the left tab and specific inbox items are in the tabs if that makes sense. Soe inbox=own page. On the inobbox page you cano open tabs for mail icons.",
+      "rule": "The Inbox is a page of its own in place of the chat's tabs, with its own tab bar: its list the pinned ✉ tab first, each ask a tab after it; never a tab in the chat's bar",
+      "decided": "2026-11-28",
+      "source": [
+        {
+          "issue": "BaudeInternal#326"
         }
       ]
     }

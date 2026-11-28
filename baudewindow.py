@@ -470,6 +470,14 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
                        pinned=True)  # (Claude's logo)
         # (the chat: the inside, set into the frame the bar, the sessions and the panel are)
         widgets.inside(self.tabs, under_bar=True)
+        # the Inbox: a page of its own in the main area, in place of the chat's tabs while it's shown (open_inbox),
+        # with tabs of its own: the Inbox's list pinned first (✉), each ask opened in a tab after it (BaudeInternal#326)
+        self.inbox_tabs = panels.MainTabs(reopen=self.reopen_tab)
+        self.inbox_tabs.prepend(self.inbox_tabs.bar)
+        widgets.inside(self.inbox_tabs, under_bar=True)
+        self.main_stack = Gtk.Stack(hexpand=True, vexpand=True)
+        self.main_stack.add_named(self.tabs, "chat")
+        self.main_stack.add_named(self.inbox_tabs, "inbox")
         self.banner = Adw.Banner(revealed=False, use_markup=True)  # (its titles: banner_text's markup)
         self.banner.connect("button-clicked", lambda *_: self.new_chat_on_host() if self.banner_kind == "missing" else
                             self.act_host_apart() if self.banner_kind == "apart" else None)
@@ -503,7 +511,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         # composer): the panel never goes over the chat, nor does the sessions' rule push it under the panel
         self.panel.set_visible(False)
         self.panel.set_size_request(320, -1)
-        self.split = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=self.tabs,
+        self.split = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=self.main_stack,
                                           end_child=self.panel, resize_start_child=True, resize_end_child=False,
                                           shrink_start_child=False, shrink_end_child=False, wide_handle=False))
         self.split.add_css_class("main-split")
@@ -571,9 +579,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
                              # (⌘K / Ctrl+K: every name in the glossary, searched, as an editor's command palette)
                              (PALETTE_KEY, lambda: RefPalette(self).present(self)),
                              (SETTINGS_KEY, self.open_settings),
-                             (zoom_keys("w"), lambda: self.tabs.close_current()),  # (a code tab: the chat stays)
-                             (widgets.NAV_KEYS["back"], lambda: self.tabs.back()),  # (⌥⌘ ← → ↑: a browser's
-                             (widgets.NAV_KEYS["forward"], lambda: self.tabs.forward()),  # back, forward, up)
+                             (zoom_keys("w"), lambda: self.shown_tabs().close_current()),  # (a code tab: the chat
+                             (widgets.NAV_KEYS["back"], lambda: self.shown_tabs().back()),  # stays; ⌥⌘ ← → ↑: a
+                             (widgets.NAV_KEYS["forward"], lambda: self.shown_tabs().forward()),  # browser's back, forward, up)
                              (widgets.NAV_KEYS["up"], lambda: self.go_up()),
                              (zoom_keys("plus", "<Shift>plus", "equal", "KP_Add"),
                               lambda: self.zoom_schema(+1) or self.zoom_code(+1) or

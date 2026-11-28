@@ -131,6 +131,54 @@ class AntigravityTests(unittest.TestCase):
             finally:
                 proc.kill()
 
+    def test_quota_notice_ends_turn_as_usage_limit(self):
+        """agy's quota notice, said as a reply, ends the turn as a usage limit's (an error, when it resets kept for its
+        resume), and auto-disables its subscription where that's on (BaudeInternal#346)."""
+        from baudelib.antigravity import quota_reset
+        notice = ("⚠ Individual quota reached. Please upgrade your subscription to increase your limits. "
+                  "Resets in 3h50m55s.")
+        self.assertEqual(quota_reset(notice, now=1000), 1000 + 3 * 3600 + 50 * 60 + 55)
+        self.assertEqual(quota_reset("Individual quota reached. Resets in 4m35s.", now=0), 4 * 60 + 35)
+        self.assertIsNone(quota_reset("Your quota is fine. Here's the plan."))
+        self.assertIsNone(quota_reset("Individual quota reached."))  # (no time said: not taken as one)
+        fake = FAKE.replace('"text": "Hello"', '"text": ' + repr(notice).replace("'", '"'))
+        with tempfile.TemporaryDirectory() as folder, \
+                patch("baudelib.accounts.settings_path", return_value=os.path.join(folder, "settings.json")):
+            accounts._cache.clear()
+            accounts.set_switch(accounts.usage_key("antigravity", ""), auto_disable=True)
+            executable = os.path.join(folder, "agy")
+            with open(executable, "w") as file:
+                file.write(fake)
+            os.chmod(executable, 0o700)
+            events, disabled = [], []
+            ready, finished = threading.Event(), threading.Event()
+
+            def received(_proc, msg):
+                events.append(msg)
+                if msg["type"] == "control_request":
+                    _proc.send({"type": "control_response", "response": {"request_id": msg["request_id"],
+                                "subtype": "success", "response": {"behavior": "allow"}}})
+                if msg["type"] == "control_response":
+                    ready.set()
+                if msg["type"] == "result":
+                    finished.set()
+
+            proc = AntigravityProc(received, lambda _code: None, folder, "antigravity/gemini-3", exe=executable)
+            proc.on_disabled = lambda key, reset: disabled.append(key)
+            try:
+                self.assertTrue(ready.wait(5))
+                proc.send({"type": "user", "message": {"role": "user", "content": "Hi"}})
+                self.assertTrue(finished.wait(5))
+                result = next(e for e in events if e["type"] == "result")
+                self.assertTrue(result["is_error"])
+                self.assertEqual(result["subtype"], "error")
+                self.assertIn("quota reached", result["result"])
+                self.assertIsNotNone(proc.limit_reset)
+                self.assertEqual(disabled, [accounts.usage_key("antigravity", "")])
+            finally:
+                proc.kill()
+                accounts._cache.clear()
+
     def test_tool_calls_named_as_tools(self):
         """agy's calls, as it sends them, reach Baude as the tools they are: a one-word name, the command and the
         file in the input, however long the title; its permission prompt names the same tool."""

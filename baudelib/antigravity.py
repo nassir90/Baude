@@ -53,6 +53,21 @@ _WEB_SEARCH_NAMES = frozenset({"search_web", "web_search", "websearch", "search 
                                "web search", "google_web_search"})
 
 
+# (agy's word that its subscription's quota is used up, said as a reply of the model's, its turn ending as any does:
+# "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 3h50m55s.")
+QUOTA_SAID = re.compile(r"quota reached\b[^\n]*?\bResets in\s+(?:(?P<h>\d+)h)?\s*(?:(?P<m>\d+)m)?\s*(?:(?P<s>\d+)s)?",
+                        re.I)
+
+
+def quota_reset(text, now=None):
+    """When the quota agy's reply says is used up resets (seconds since 1970), or None if it doesn't say one is: its
+    quota notice ("… quota reached … Resets in 3h50m55s"), the whole of what it said or the end of it."""
+    m = QUOTA_SAID.search(text or "") if isinstance(text, str) else None
+    if m is None or not any(m.group(k) for k in ("h", "m", "s")):
+        return None
+    return (time.time() if now is None else now) + int(m["h"] or 0) * 3600 + int(m["m"] or 0) * 60 + int(m["s"] or 0)
+
+
 def normalize_tool(update):
     """Map an ACP tool_call or request_permission object to Baude's canonical (name, input): its title says what the
     call does (a whole command, "File notes.txt"), so the name is the tool its arguments and kind say it is."""
@@ -355,11 +370,29 @@ class AntigravityProc(ClaudeProc):
     def finish(self, error=None, interrupted=False):
         self._flush_thought()
         self._flush_text()
+        if not error and not interrupted and (reset := quota_reset(self.last_text)) is not None:
+            error = self.quota_used_up(reset)  # (its quota notice: the turn a usage limit's stopped, as Claude's
+            # and Codex's are, BaudeInternal#346)
         with self.lock:
             self.turn = False
             self.asks.clear()
         self.result(error, interrupted)
         self.advance()
+
+    def quota_used_up(self, reset):
+        """agy said its subscription's quota is used up, till reset: the turn's error, its notice, as a usage limit's
+        (limit_reset: its chat resumed once it resets, where its subscription's Auto Resume on Reset is on); the
+        subscription disabled by itself, where its Auto Disable on Exhaustion is (its host's chats on it stopped)."""
+        import sqlite3
+        from baudelib import hostresume
+        self.limit_reset = reset
+        key = accounts.usage_key("antigravity", self.profile)
+        try:
+            if accounts.exhausted(key, hostresume.after(reset)) and self.on_disabled is not None:
+                self.on_disabled(key, reset)
+        except (OSError, sqlite3.Error):
+            pass
+        return self.last_text.strip()
 
     def _text(self, update, thinking=False):
         block = update.get("content") or {}

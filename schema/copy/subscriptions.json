@@ -79,6 +79,9 @@
     "auto_disable": "Auto Disable on Exhaustion",
     "auto_resume": "Auto Resume on Reset",
     "disabled": "Disabled",
-    "disabled_chat": "Subscription {$name} is disabled"
+    "disabled_chat": "Subscription {$name} is disabled",
+    "add_subscription": "Add Subscription…",
+    "add_heading": "Add a Subscription",
+    "not_installed": "Not installed on {$host}"
   }
 }

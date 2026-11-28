@@ -178,6 +178,11 @@ class Page(Adw.PreferencesPage):
         host.add_suffix(Gtk.Label(label=self.host, css_classes=["dim-label"]))
         top.add(host)
         self.add(top)
+        adding = Adw.PreferencesGroup()  # (one Add for every kind, the kind picked next: BaudeInternal#328)
+        add = Adw.ButtonRow(title=wording.say("subscriptions.add_subscription"), end_icon_name="list-add-symbolic")
+        add.connect("activated", lambda _row: self.pick_kind())
+        adding.add(add)
+        self.add(adding)
         for provider, title, logo in PROVIDERS:
             group = Adw.PreferencesGroup()
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -310,16 +315,34 @@ class Page(Adw.PreferencesPage):
                 cards.append(self.card(provider, None))
             for account in mine:
                 cards.append(self.card(provider, account))
-            rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
-            if (dep := self.missing.get(provider)) is not None:  # (its program isn't on the host: no account to add)
+            if (dep := self.missing.get(provider)) is not None:  # (its program isn't on the host: how to get it)
                 from depsview import row
+                rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
                 rows.append(row(dep, deps.title(dep, title_of(provider))))
+                cards.append(rows)
+
+    def pick_kind(self):
+        """Add Subscription…: which kind, each by its logo and name (one whose program isn't on the host greyed, said
+        so), then that kind's own Add."""
+        adders = {"claude": add_claude, "codex": add_codex, "antigravity": add_antigravity}
+        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        dlg = Adw.AlertDialog(heading=wording.say("subscriptions.add_heading"), extra_child=rows,
+                              close_response="cancel", default_response="cancel")
+        dlg.add_response("cancel", wording.say("common.cancel"))
+        for provider, title, logo in PROVIDERS:
+            missing = self.missing.get(provider) is not None
+            row = Adw.ActionRow(title=wording.say(title), activatable=not missing, sensitive=not missing)
+            row.add_prefix(Gtk.Image.new_from_file(os.path.join(icons.folder("models"),
+                                                                f"baude-model-{logo}-symbolic.svg")))
+            if missing:
+                row.set_subtitle(GLib.markup_escape_text(wording.say("subscriptions.not_installed", host=self.host)))
             else:
-                add = Adw.ButtonRow(title=wording.say("subscriptions.add_account"), end_icon_name="list-add-symbolic")
-                add.connect("activated", lambda _row, p=provider: {
-                    "claude": add_claude, "codex": add_codex, "antigravity": add_antigravity}[p](self))
-                rows.append(add)
-            cards.append(rows)
+                row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+            row.provider = provider
+            rows.append(row)
+        rows.connect("row-activated", lambda _l, row: (dlg.close(), adders[row.provider](self)))
+        dlg.present(self.get_root())
+        return dlg
 
     def card(self, provider, account):
         """A subscription's card: its name, Disabled where it is, and ⋮ (an account's: Rename…, Sign In Again… or

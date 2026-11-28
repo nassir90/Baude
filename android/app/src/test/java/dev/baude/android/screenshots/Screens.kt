@@ -259,6 +259,20 @@ abstract class Screens(private val theme: String) {
         withMenus("05y-subscriptions-antigravity-menu")
     }
 
+    // (an Antigravity chat's header, its permission-mode picker open: agy's modes and Bypass permissions, on Auto)
+    @Test fun antigravityModes() {
+        antigravityFixture()
+        val now = System.currentTimeMillis() / 1000.0
+        Mesh.sessions["h1"] = listOf(Msg.Session(id = "a", title = "Tidy the release notes", cwd = "/home/dev/garden",
+            updated = now - 60, said = now - 60, created = now - 660, state = "idle", model = "antigravity/gemini-3.8-flash",
+            mode = "auto"))
+        show { androidx.compose.foundation.layout.Row { dev.baude.android.ChatControls("h1", "a", {}, { _, _ -> }) } }
+        laidOut()
+        tap(dev.baude.android.Wording.ChatHeader.modeTip)
+        laidOut()
+        withMenus("05z-antigravity-modes")
+    }
+
     @Test fun subscriptionsAntigravityAdd() {
         antigravityFixture()
         val host = dev.baude.android.HostAccounts(Mesh.hosts.first().id)

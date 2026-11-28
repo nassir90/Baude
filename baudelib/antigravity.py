@@ -16,7 +16,7 @@ import time
 import uuid
 
 from baudelib.claude import ClaudeProc
-from baudelib.models import antigravity_choices, antigravity_exe
+from baudelib.models import ANTIGRAVITY_NATIVE, antigravity_choices, antigravity_exe
 from baudelib import accounts, toolnames
 
 
@@ -233,21 +233,30 @@ class AntigravityProc(ClaudeProc):
         if not self.thread:
             return self._failed("Antigravity did not return a session ID")
         self._set_config(result.get("configOptions") or [])
-        self.available_modes = ((result.get("modes") or {}).get("availableModes") or [])
-        if self.mode == "auto" and not any(m.get("id") == "auto" for m in self.available_modes):
-            return self._failed("This Antigravity runtime does not offer Auto mode")
-        if self.mode not in ("default", "auto", "bypassPermissions"):
-            return self._failed(f"Unsupported Antigravity permission mode: {self.mode}")
+        modes = result.get("modes") or {}
+        self.available_modes = modes.get("availableModes") or []
+        if (why := self._unoffered(self.mode)) is not None:
+            return self._failed(why)
         def ready():
             self.emit("system", subtype="init", session_id=self.thread, model=self.model)
             self.reply(self.init_rid, {"current_permission_mode": self.mode, "commands": [],
                                        "applied": {"model": self.model, "effort": None}})
             self.advance()
-        if self.mode == "auto":
-            self.rpc("session/set_mode", {"sessionId": self.thread, "modeId": "auto"},
+        native = ANTIGRAVITY_NATIVE[self.mode]
+        if native != (modes.get("currentModeId") or "default"):  # (agy opens and resumes each session in Default)
+            self.rpc("session/set_mode", {"sessionId": self.thread, "modeId": native},
                      lambda _result: self._select_model(ready), self._failed)
         else:
             self._select_model(ready)
+
+    def _unoffered(self, mode):
+        """Why this agy can't run in Baude's permission mode, or None when it can."""
+        native = ANTIGRAVITY_NATIVE.get(mode)
+        if native is None:
+            return f"Unsupported Antigravity permission mode: {mode}"
+        if native != "default" and not any(m.get("id") == native for m in self.available_modes):
+            return f"This Antigravity runtime does not offer {native} mode"
+        return None
 
     def _set_config(self, options):
         self.config = options
@@ -394,7 +403,8 @@ class AntigravityProc(ClaudeProc):
             tool = params.get("toolCall") or {}
             options = params.get("options") or []
             if self.mode == "bypassPermissions":
-                choice = next((o for o in options if o.get("kind") == "allow_once"), None)
+                choice = next((o for o in options if o.get("kind") == "allow_once"), None) or \
+                    next((o for o in options if o.get("kind") == "allow_always"), None)
                 if choice:
                     self.write({"id": rid, "result": {"outcome": {"outcome": "selected",
                                                                "optionId": choice["optionId"]}}})
@@ -443,11 +453,9 @@ class AntigravityProc(ClaudeProc):
             self._select_model(lambda: self.reply(rid), lambda error: self.reply(rid, error=error))
         elif subtype == "set_permission_mode":
             wanted = request.get("mode") or "default"
-            if wanted not in ("default", "auto", "bypassPermissions") or wanted == "auto" and not any(
-                    m.get("id") == "auto" for m in self.available_modes):
+            if self._unoffered(wanted) is not None:
                 return self.reply(rid, error="Antigravity does not support that permission mode")
-            native = "auto" if wanted == "auto" else "default"
-            self.rpc("session/set_mode", {"sessionId": self.thread, "modeId": native},
+            self.rpc("session/set_mode", {"sessionId": self.thread, "modeId": ANTIGRAVITY_NATIVE[wanted]},
                      lambda _result: (setattr(self, "mode", wanted), self.reply(rid)),
                      lambda error: self.reply(rid, error=error))
         elif subtype == "apply_flag_settings":

@@ -416,6 +416,8 @@ class ServerRunning:
                 self.conns.discard(conn)
                 self.hold_restart(conn, False)  # (a head gone: its pause with it)
                 for s in list(self.sessions.values()):
+                    if conn in s.viewers and s.id not in conn.mute:  # (one who answers gone: back soon, perhaps, a
+                        s.answerer_left = time.monotonic()  # connection dropped as a host restarts: ask_timer waits)
                     s.viewers.discard(conn)
                     s.live.discard(conn)
                     s.waiting_init = [w for w in s.waiting_init if w[0] is not conn]

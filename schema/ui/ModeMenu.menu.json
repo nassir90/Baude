@@ -2,7 +2,7 @@
   "description": "The header's permission-mode drop-down: a plain list of the modes the chat's program offers, a tick on the current one, opened centred under its button.",
   "apps": ["baude"],
   "opens": ["header mode picker"],
-  "code": ["pickers.py:ChoiceDropDown", "windowdrafts.py:WindowDrafts.on_mode_changed", "windowdrafts.py:WindowDrafts.mode_refused", "windowdrafts.py:WindowDrafts.sync_mode", "baudelib/claude.py:MODES", "baudelib/models.py:CODEX_MODES"],
+  "code": ["pickers.py:ChoiceDropDown", "windowdrafts.py:WindowDrafts.on_mode_changed", "windowdrafts.py:WindowDrafts.mode_refused", "windowdrafts.py:WindowDrafts.sync_mode", "baudelib/claude.py:MODES", "baudelib/models.py:CODEX_MODES", "baudelib/models.py:ANTIGRAVITY_MODES"],
   "copy": ["mode_effort", "chat_header"],
   "parts": [
     {
@@ -21,6 +21,14 @@
       "name": "Codex modes",
       "shows": "Three rows for a Codex model: Manual, Auto, Bypass Permissions. A Codex chat starts on Manual.",
       "copy": ["mode_effort.manual", "mode_effort.auto", "mode_effort.codex_bypass"]
+    },
+    {
+      "name": "Antigravity modes",
+      "shows": "Five rows for an Antigravity model: Manual, Accept edits, Plan, Auto, Bypass permissions. Manual, Accept edits, Plan and Auto are agy's own session modes; under Bypass permissions Baude allows every permission agy asks for. An Antigravity chat starts on Auto.",
+      "copy": ["mode_effort.manual", "mode_effort.accept_edits", "mode_effort.plan", "mode_effort.auto", "mode_effort.bypass"],
+      "decisions": [
+        {"said": "Gemini models keep asking permission for each file edit; they need a Manual / Auto / Bypass choice the owner can set (paraphrased)", "rule": "Every app shows the permission-mode picker on Antigravity chats, with the modes agy offers plus Bypass permissions, and starts a new Antigravity chat in Auto.", "decided": "2026-11-28", "source": [{"issue": "BaudeInternal#345"}]}
+      ]
     }
   ],
   "states": [

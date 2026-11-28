@@ -43,6 +43,7 @@ def writable_config(mode, writable, read_only=False):
 
 
 LEVELS = ("TRACE", "DEBUG", "INFO", "WARN", "ERROR")
+MAX_IMAGE = 8 << 20  # (bytes of a picture Codex looked at, at most, shown in its chat)
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Codex's own housekeeping (usage reporting, telemetry): nothing the user can do about it, at any level.
 QUIET_TARGETS = ("codex_analytics", "codex_otel", "codex_feedback")
@@ -706,6 +707,24 @@ class CodexProc(AppServer):
             self.assistant(item_id, {"type": "text", "text": item["text"]})
         elif kind == "reasoning" and completed and item.get("summary"):
             self.assistant(item_id, {"type": "thinking", "thinking": "\n".join(item["summary"])})
+        elif kind == "contextCompaction":  # (its conversation compacted: marked in the chat as Claude Code's is, #324)
+            if not completed:
+                self.emit("system", subtype="status", status="compacting")
+            else:
+                self.emit("system", subtype="status", status=None, compact_result="success")
+                self.emit("system", subtype="compact_boundary", compact_metadata={"trigger": "auto"})
+        elif kind == "imageView" and completed:  # (a picture it looked at: shown, as Claude Code's Read of one is)
+            self.view_image(item_id, item.get("path"))
+        elif kind == "webSearch" and completed:
+            query = item.get("query") or ((item.get("action") or {}).get("query") if isinstance(item.get("action"), dict)
+                                          else "") or ""
+            if item_id not in self.tools:
+                self.tools.add(item_id)
+                self.assistant(item_id, {"type": "tool_use", "id": item_id, "name": "WebSearch", "input": {"query": query}})
+            found = [r for r in item.get("results") or [] if isinstance(r, dict)]
+            said = "\n".join(f"- [{r.get('title') or r.get('url')}]({r.get('url')})" for r in found if r.get("url"))
+            self.emit("user", message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": item_id,
+                                                                     "content": said, "is_error": False}]})
         elif (entry := tool(item)) is not None:
             name, inp, output = entry
             if kind == "fileChange" and not completed:
@@ -720,6 +739,29 @@ class CodexProc(AppServer):
                     "type": "tool_result", "tool_use_id": item_id, "content": output,
                     "is_error": item.get("status") in ("failed", "declined") or bool(item.get("exitCode")),
                 }]})
+
+    def view_image(self, item_id, path):
+        """Codex looked at a picture (its imageView): a Read of it, the picture its result, as Claude Code's Read of an
+        image is; one that can't be read, said so."""
+        import base64
+        import mimetypes
+        if item_id in self.tools or not isinstance(path, str):
+            return
+        self.tools.add(item_id)
+        self.assistant(item_id, {"type": "tool_use", "id": item_id, "name": "Read", "input": {"file_path": path}})
+        kind = mimetypes.guess_type(path)[0] or "image/png"
+        try:
+            with open(path, "rb") as f:
+                data = f.read(MAX_IMAGE + 1)
+            if len(data) > MAX_IMAGE:
+                raise OSError(f"{os.path.basename(path)} is too large to show")
+            content = [{"type": "image", "source": {"type": "base64", "media_type": kind,
+                                                    "data": base64.b64encode(data).decode()}}]
+            error = False
+        except OSError as e:
+            content, error = str(e), True
+        self.emit("user", message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": item_id,
+                                                                 "content": content, "is_error": error}]})
 
     def approval(self, method, rid, params):
         if method == "item/commandExecution/requestApproval" and params.get("networkApprovalContext"):

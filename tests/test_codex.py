@@ -37,5 +37,37 @@ class CodexStderrTests(unittest.TestCase):
         self.assertEqual(shown, [codex.stderr_notice(PLAIN)[1], "a crash, said raw"])
 
 
+class CodexItemTests(unittest.TestCase):
+    def proc(self):
+        proc = object.__new__(codex.CodexProc)
+        proc.tools, proc.patches, proc.emitted = set(), {}, []
+        proc.emit = lambda kind, **fields: proc.emitted.append({"type": kind, **fields})
+        return proc
+
+    def test_compaction_marked(self):
+        """Codex compacting its conversation is marked in the chat as Claude Code's compaction is (#324)."""
+        proc = self.proc()
+        proc.item({"type": "contextCompaction", "id": "c1"}, False)
+        proc.item({"type": "contextCompaction", "id": "c1"}, True)
+        self.assertEqual([(e.get("subtype"), e.get("status")) for e in proc.emitted],
+                         [("status", "compacting"), ("status", None), ("compact_boundary", None)])
+
+    def test_image_viewed_shown(self):
+        """A picture Codex looked at (imageView) is a Read whose result is the picture (#324)."""
+        import tempfile
+        proc = self.proc()
+        with tempfile.NamedTemporaryFile(suffix=".png") as f:
+            f.write(b"\x89PNG\r\n\x1a\nfake")
+            f.flush()
+            proc.item({"type": "imageView", "id": "v1", "path": f.name}, True)
+        use = proc.emitted[0]["message"]["content"][0]
+        self.assertEqual((use["name"], use["input"]["file_path"]), ("Read", f.name))
+        result = proc.emitted[1]["message"]["content"][0]
+        self.assertEqual(result["content"][0]["type"], "image")
+        self.assertEqual(result["content"][0]["source"]["media_type"], "image/png")
+        proc.item({"type": "imageView", "id": "v2", "path": "/no/such.png"}, True)
+        self.assertTrue(proc.emitted[-1]["message"]["content"][0]["is_error"])
+
+
 if __name__ == "__main__":
     unittest.main()

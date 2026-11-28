@@ -42,6 +42,10 @@ SCHEMAS = {
                        {"prompt": {"type": "string", "description": "The task, said in full: it doesn't see this chat"},
                         "host": {"type": "string", "description": "A host's id or name (hosts); this one if none"},
                         "model": {"type": "string", "description": "A model's value on that host (hosts)"},
+                        "browser_profile": {"type": "string",
+                                            "description": "The browser profile its browser tools drive, by name "
+                                                           "(one of yours for another account, say); none: yours, "
+                                                           "a Bot's, or the chats' shared one"},
                         "account": {"type": "string",
                                     "description": "The subscription it runs on, of those that host has for its "
                                                    "model's provider (subscriptions: an id or a name; \"\" for the "
@@ -482,9 +486,11 @@ class Mesh:
         params = {"op": "start", "prompt": a["prompt"], "title": a.get("title") or " ".join(a["prompt"].split())[:60],
                   "mode": a.get("mode") or "auto", "ask_timeout": ASK_S, "ask_default": "deny",
                   "attach": True, "answers": False, "start_key": str(uuid.uuid4()), "req": 1}
-        for k in ("model", "cwd"):
+        for k in ("model", "cwd", "browser_profile"):
             if a.get(k):
                 params[k] = a[k]
+        if (bot_of := bot_lineage()) is not None:  # (a Bot's chat's, or its subchat's: the Bot's still, BaudeInternal#339)
+            params["bot_of"] = bot_of
         if a.get("account") is not None:
             params["account"] = a["account"]
         where, wait, timeout_s = self.where(a.get("host")), a.get("wait", True), a.get("timeout_s") or WAIT_S
@@ -840,3 +846,13 @@ def serve_tools(name, schemas, call, rfile=None, wfile=None, started=None):
 
 if __name__ == "__main__":
     serve(os.environ.get("BAUDE_SESSION"))
+
+
+def bot_lineage():
+    """The Bot this agent's chat is of, as its host said as it started it (BAUDE_BOT_OF: {id, name, host}): the
+    Bot's own chat, or a chat it (or one of its) started, on any host; None for a chat of no Bot's."""
+    try:
+        got = json.loads(os.environ.get("BAUDE_BOT_OF") or "null")
+    except ValueError:
+        return None
+    return got if isinstance(got, dict) and isinstance(got.get("id"), str) else None

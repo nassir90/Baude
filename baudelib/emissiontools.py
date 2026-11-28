@@ -1,4 +1,6 @@
-"""A Bot's browser tools: an MCP server on stdin and stdout (as baudelib.meshtools is), run on the Bot's host. Each
+"""A chat's browser tools: an MCP server on stdin and stdout (as baudelib.meshtools is), run on the chat's host. Every
+chat has them (BaudeInternal#338): a Bot drives its own profile, a chat of a Bot's that Bot's, one started with a named
+profile that, any other chat the chats' shared one (Session.browser_as; BAUDE_BROWSER_AS). Each
 call drives the Bot's own Emission profile on a host of the mesh (this one if none's named): through that host's
 process (wire's emission op), which starts Emission there for the Bot when it isn't running. A Bot only ever reaches
 its own profile; the sites it's signed in to are the ones its owner signed in to there, or copied in. Each is called
@@ -112,6 +114,18 @@ class Browser:
         self.me = me
         self.mesh = meshtools.Mesh(me, socket)
         self.name = None
+        try:  # (the profile its host said it drives: a Bot's own, a named one, the chats' shared one; BaudeInternal#338)
+            self.as_ = json.loads(os.environ.get("BAUDE_BROWSER_AS") or "null")
+        except ValueError:
+            self.as_ = None
+        if not (isinstance(self.as_, dict) and isinstance(self.as_.get("id"), str)):
+            self.as_ = None
+
+    def identity(self):
+        """Whose profile it drives, as the emission op takes it ({id, name})."""
+        if self.as_ is not None:
+            return {"id": self.as_["id"], "name": self.as_.get("name") or "Chats"}
+        return {"id": self.me, "name": self.bot_name()}
 
     def bot_name(self):
         if self.name is None:
@@ -122,15 +136,15 @@ class Browser:
         return self.name or "Bot"
 
     def call(self, tool, args):
-        if not self.me:
-            raise ValueError("these tools are a Bot's (its chat's id wasn't given)")
+        if not self.me and self.as_ is None:
+            raise ValueError("these tools are a chat's (its chat's id wasn't given)")
         args = dict(args)
         where = self.mesh.where(args.pop("host", None))
-        got = self.mesh.request(where, {"op": "emission", "bot": {"id": self.me, "name": self.bot_name()},
+        got = self.mesh.request(where, {"op": "emission", "bot": self.identity(),
                                         "call": request(tool, args)}, timeout=WAIT_S)
         result = answered(got.get("result") or {})
         if tool == "tabs_context" and args.get("sites"):
-            sites = self.mesh.request(where, {"op": "emission", "bot": {"id": self.me, "name": self.bot_name()},
+            sites = self.mesh.request(where, {"op": "emission", "bot": self.identity(),
                                               "call": {"op": "sites"}}, timeout=WAIT_S).get("result") or {}
             result["sites"] = sites.get("sites", [])
         return result

@@ -141,26 +141,120 @@ def web_search(name):
     return None
 
 
-def normalize_call(name, inp=None):
-    """Canonical (name, input) for a tool call: an Antigravity ACP web-search title becomes
-    ('WebSearch', input with unescaped query and optional domain); any other call is unchanged."""
+# (Antigravity's own tools, as agy's ACP calls give their arguments (rawInput): the tool Claude Code calls for the same
+# thing, the keys that say it's that one, and each argument as that tool names it; any other argument kept as it came)
+_ANTIGRAVITY_TOOLS = (
+    ("Bash", {"CommandLine"}, {"CommandLine": "command", "toolSummary": "description", "Cwd": "cwd"}),
+    ("Edit", {"Path", "Target", "Replacement"}, {"Path": "file_path", "Target": "old_string",
+                                                 "Replacement": "new_string"}),
+    ("Write", {"Path", "Content"}, {"Path": "file_path", "Content": "content"}),
+    ("Agent", {"Prompt", "TypeName"}, {"Prompt": "prompt", "Role": "description", "TypeName": "subagent_type"}),
+    ("Read", {"Path"}, {"Path": "file_path"}),
+)
+# (an ACP tool call's kind, when its arguments don't say which tool it is: the name its card goes by)
+_KIND_NAMES = {"read": "Read", "edit": "Edit", "delete": "Delete", "move": "Move", "search": "Search",
+               "execute": "Bash", "think": "Think", "fetch": "WebFetch", "switch_mode": "Mode"}
+_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_NOT_WEB_SEARCH = frozenset({"path", "file_path", "pattern", "directory", "dir", "url", "SearchPath", "Directory",
+                             "TargetFile", "AbsolutePath"})  # (a search of files, not the web)
+TITLE_MOST = 40  # (a title that names a call nothing else names: at most this long)
+
+
+def is_title(name, inp=None):
+    """Whether a call's name is a sentence about it rather than a tool's name: ACP's title, which says what the call
+    does ("ls -la && echo done", "File notes.txt", "notes.txt"), where a tool's name is one word of letters, digits, _
+    and - (Bash, mcp__mesh__tasks); or one of its own arguments (a command "pwd", its title)."""
+    if not isinstance(name, str):
+        return False
+    return _NAME.fullmatch(name) is None or isinstance(inp, dict) and not name.startswith("mcp__") and \
+        any(isinstance(v, str) and v.strip() == name.strip() for v in inp.values())
+
+
+def _cut_title(title):
+    """A title's first line, at most TITLE_MOST characters (… where cut)."""
+    first = title.strip().splitlines()[0].strip() if title.strip() else ""
+    return first if len(first) <= TITLE_MOST else first[:TITLE_MOST - 1].rstrip() + "…"
+
+
+_STEP_STATUS = {"completed": "completed", "complete": "completed", "done": "completed", "finished": "completed",
+                "in_progress": "in_progress", "in-progress": "in_progress", "running": "in_progress",
+                "active": "in_progress", "current": "in_progress"}
+
+
+def _steps_todos(steps):
+    """agy's update_steps list ([{status, title}]) as TodoWrite's todos, or None for anything else."""
+    if not isinstance(steps, list) or not steps or not all(isinstance(s, dict) and isinstance(s.get("title"), str)
+                                                          for s in steps):
+        return None
+    return [{"content": s["title"], "status": _STEP_STATUS.get(str(s.get("status") or "").strip().lower(), "pending")}
+            for s in steps]
+
+
+def _antigravity_input(inp, kind=None):
+    """(the tool Claude Code calls for it, its input in that tool's words) for an Antigravity tool's arguments, or
+    None for arguments no Antigravity tool of the known ones takes. agy's own step list (update_steps: steps) is
+    TodoWrite's, as its card shows one."""
+    if inp.keys() == {"steps"} and (todos := _steps_todos(inp["steps"])) is not None:
+        return "TodoWrite", {"todos": todos}
+    for tool, needs, keys in _ANTIGRAVITY_TOOLS:
+        if needs <= inp.keys() and (tool != "Read" or kind in (None, "read")):
+            out = {keys.get(k, k): v for k, v in inp.items()}
+            if tool == "Read" and isinstance(inp.get("StartLine"), int):  # (its lines, as Read's offset and limit)
+                out["offset"] = out.pop("StartLine")
+                if isinstance(inp.get("EndLine"), int) and inp["EndLine"] >= inp["StartLine"]:
+                    out["limit"] = inp["EndLine"] - inp["StartLine"] + 1
+                    out.pop("EndLine")
+            return tool, out
+    return None
+
+
+def normalize_call(name, inp=None, kind=None, titled=None):
+    """Canonical (name, input) for a tool call. A call named by a title (is_title: an ACP agent's, as Antigravity
+    sends them, or one a chat kept from before) gets a tool's name: the tool Claude Code calls for what its arguments
+    say (Antigravity's run_command → Bash, its command as Bash's), else its ACP kind's (kind, when known); the
+    title is kept as its description, when it has none. titled: whether name is a title (an ACP call's always is),
+    else is_title's guess. An Antigravity web-search title ('"<quoted query>" on Web' or 'on <domain>') becomes
+    WebSearch with the unescaped query (and domain). Any other call is unchanged."""
     parsed = web_search(name)
-    if parsed is None:
+    if parsed is not None:
+        query, domain = parsed
+        out = dict(inp) if isinstance(inp, dict) else {}
+        if not (isinstance(out.get("query"), str) and out["query"].strip()) and query:
+            out["query"] = query
+        if domain and not (isinstance(out.get("domain"), str) and out["domain"].strip()):
+            out["domain"] = domain
+        return "WebSearch", out
+    if not isinstance(inp, dict) or not (is_title(name, inp) if titled is None else titled):
         return name, inp if isinstance(inp, dict) else ({} if inp is None else inp)
-    query, domain = parsed
-    out = dict(inp) if isinstance(inp, dict) else {}
-    if not (isinstance(out.get("query"), str) and out["query"].strip()) and query:
-        out["query"] = query
-    if domain and not (isinstance(out.get("domain"), str) and out["domain"].strip()):
-        out["domain"] = domain
-    return "WebSearch", out
+    got = _antigravity_input(inp, kind)
+    if got is not None:
+        return got
+    if titled is None and _NAME.fullmatch(name):  # (a tool's name after all: one of its arguments by chance)
+        return name, inp
+    if isinstance(inp.get("query"), str) and inp["query"].strip() and kind in ("search", "fetch", None) \
+            and not (_NOT_WEB_SEARCH & inp.keys()) \
+            and (kind is not None or not inp.keys() - {"query", "domain"}):
+        return "WebSearch", dict(inp)
+    if kind not in _KIND_NAMES and _NAME.fullmatch(name):  # (an ACP call titled with a tool's name: kept)
+        return name, inp
+    out = dict(inp)
+    title = name.strip()
+    tool = _KIND_NAMES.get(kind)
+    if tool is None:  # (nothing says which tool: its title's first line, cut, the whole of it the description)
+        tool = _cut_title(title)
+    if title and title != tool and not (isinstance(out.get("description"), str) and out["description"].strip()):
+        out["description"] = title
+    return tool, out
 
 
 def label(name, unnamed="MCP"):
     """A tool's name as it's shown: an MCP server's as "Server / Tool" (unnamed: what a server known only by an id is
-    called), an Antigravity web search title as "WebSearch", any other as it is."""
+    called), an Antigravity web search title as "WebSearch", a title (is_title: a call kept by its ACP title, a whole
+    command) cut to its first line and TITLE_MOST characters, any other as it is."""
     if web_search(name) is not None:
         return "WebSearch"
+    if is_title(name):
+        return _cut_title(name)
     got = describe(name)
     if got is None:
         return name

@@ -640,17 +640,18 @@ fun Asked(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Claude")
             Text(Wording.Asks.hasQuestion(name = name), style = Type.bold, color = c.fg)
         } else {
             val said = summary(ask.tool, ask.input)
+            val (tool, input) = McpNames.normalizeCall(ask.tool, ask.input) // (one kept by its title: the tool its input says)
             SelectionContainer {
                 Text(androidx.compose.ui.text.buildAnnotatedString {
                     withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) {
-                        append(Wording.Asks.allowTool(tool = toolTitle(ask.tool)))
+                        append(Wording.Asks.allowTool(tool = toolTitle(tool)))
                     }
                     if (said.isNotEmpty()) withStyle(androidx.compose.ui.text.SpanStyle(color = c.fg.copy(alpha = c.fg.alpha * 0.6f))) {
                         append("  $said")
                     }
                 }, style = Type.body, color = c.fg)
             }
-            SelectionContainer { InputView(ask.tool, ask.input) }
+            SelectionContainer { InputView(tool, input) }
         }
         AskButtons(chat, ask, alwaysOffered, name)
     }
@@ -675,7 +676,7 @@ fun AskButtons(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Cla
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(Wording.Common.allow, suggested = true, enabled = writes) { Mesh.answer(chat, ask, allow = true) }
             // (a plan's agreed to each time)
-            if (alwaysOffered && ask.tool != "ExitPlanMode") Button(Wording.Asks.alwaysAllow(tool = toolTitle(ask.tool)),
+            if (alwaysOffered && ask.tool != "ExitPlanMode") Button(Wording.Asks.alwaysAllow(tool = toolTitle(McpNames.normalizeCall(ask.tool, ask.input).first)),
                 enabled = writes) {
                 Mesh.answer(chat, ask, allow = true, always = true)
             }

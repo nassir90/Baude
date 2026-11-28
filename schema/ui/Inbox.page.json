@@ -85,7 +85,7 @@
     },
     {
       "name": "Pending requests",
-      "shows": "A group heading, then one row per chat waiting on a permission, drawn as the sidebar's rows (the Bot's picture or the chat's title, the yellow dot) with a tag saying what it asks (\"Allow Bash?\"). Left out when there are none.",
+      "shows": "A group heading, then one row per chat waiting on a permission, drawn as the sidebar's rows (the Bot's picture or the chat's title, the yellow dot) with a tag saying what it asks (\"Allow Bash?\"): the tool, named as its card names it, on one line cut with … however long the call's arguments are. Left out when there are none.",
       "copy": [
         "inbox.pending_requests",
         "asks.allow_tool"
@@ -94,6 +94,18 @@
         {
           "by": "click a row",
           "does": "Opens that chat, as the sidebar does."
+        }
+      ],
+      "decisions": [
+        {
+          "said": "Pending requests in the Inbox look bad for Gemini-like requests whose arguments are paragraphs long (paraphrased)",
+          "rule": "Every app's Pending requests tag names the tool (\"Allow Bash?\"), never the call's arguments, on one line cut with ….",
+          "decided": "2026-11-28",
+          "source": [
+            {
+              "issue": "BaudeInternal#344"
+            }
+          ]
         }
       ]
     },

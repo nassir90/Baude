@@ -390,3 +390,32 @@ def _(app):
     T.wait_for(lambda: win.session_id == sid, "the chat open")
     T.pump(2)
     return win
+
+
+AGY_SCRIPT = ("for i in 1 2 3; do\n  echo \"step $i: checking that the upload retries back off before the next attempt\"\n"
+              "  sleep 1\ndone\ngit status --short && git diff --stat")
+
+
+@scene("inbox-pending-antigravity", "The Inbox's Pending requests: a chat whose call asks by its ACP title, a whole "
+                                    "multi-line script, as Antigravity names one", size=SIZE)
+def _(app):
+    win = base(app, keys=("review",))
+    server = P.NET["lab"][0]
+    with server.lock:
+        sid = P.NET["ids"]["Write the release notes for 2.4"]
+        s = server.sessions[sid]
+        s.asks["perm-agy"] = {"request": {"subtype": "can_use_tool", "tool_name": AGY_SCRIPT,
+                                          "input": {"CommandLine": AGY_SCRIPT, "toolSummary": "Step through the retry checks"}}}
+        server.changed()
+
+    def gone(*_):
+        with server.lock:
+            s.asks.pop("perm-agy", None)
+            server.changed()
+    win.connect("unrealize", gone)
+    from sessionlist import network
+    T.wait_for(lambda: any(x.get("asks") for x in network().sessions()), "the ask listed", 20)
+    page = win.open_inbox()
+    T.pump(1.5)
+    tall(win, page, page.col)
+    return win

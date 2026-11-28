@@ -22,7 +22,7 @@ import imageviews  # noqa: E402
 import markdownview  # noqa: E402
 import pickers  # noqa: E402
 from baudelib import providers as providerslib  # noqa: E402
-from baudelib import tokens, wording  # noqa: E402
+from baudelib import tokens, toolnames, wording  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
 from baudelib.tasks import number_of  # noqa: E402
 from sessionlist import bot_picture, network, remote_info  # noqa: E402
@@ -868,8 +868,11 @@ class InboxPage(Gtk.ScrolledWindow):
                 info = remote_info(s)
                 row = sidebar.session_row(info)
                 if group is pending:
-                    tool = (s["asks"][0].get("tool") or wording.say("asks.a_tool"))
-                    tag = Gtk.Label(label=wording.say("asks.allow_tool", tool=tool), valign=Gtk.Align.CENTER)
+                    first = s["asks"][0]
+                    tool = toolnames.normalize_call(first.get("tool") or "", first.get("input"))[0]
+                    tool = toolnames.label(tool, wording.say("tool_calls.mcp")) if tool else wording.say("asks.a_tool")
+                    tag = Gtk.Label(label=wording.say("asks.allow_tool", tool=tool), valign=Gtk.Align.CENTER,
+                                    ellipsize=Pango.EllipsizeMode.END, max_width_chars=30)
                     tag.add_css_class("row-tag")
                     row.get_child().insert_child_after(tag, row.get_child().get_first_child()) \
                         if row.get_child().get_first_child() is not None else row.get_child().append(tag)

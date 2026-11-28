@@ -207,7 +207,7 @@ fun Button(label: String, suggested: Boolean = false, destructive: Boolean = fal
             .clickable(enabled = enabled, onClick = onClick.tapping(label)).padding(horizontal = 16.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, style = Type.bold, color = when {
+        Text(label, style = Type.bold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = when {
             suggested -> c.accentFg
             destructive -> c.destructive
             else -> c.fg

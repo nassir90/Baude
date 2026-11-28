@@ -51,25 +51,17 @@ def supported_version(value):
 
 _WEB_SEARCH_NAMES = frozenset({"search_web", "web_search", "websearch", "search web", "search the web",
                                "web search", "google_web_search"})
-_NON_WEB_SEARCH_KEYS = frozenset({"path", "file_path", "pattern", "directory", "dir", "url",
-                                  "SearchPath", "Directory", "TargetFile", "AbsolutePath"})
 
 
 def normalize_tool(update):
-    """Map an ACP tool_call or request_permission object to Baude's canonical (name, input)."""
+    """Map an ACP tool_call or request_permission object to Baude's canonical (name, input): its title says what the
+    call does (a whole command, "File notes.txt"), so the name is the tool its arguments and kind say it is."""
     title = update.get("title") or "Antigravity tool"
     inp = update.get("rawInput") or {}
     inp = dict(inp) if isinstance(inp, dict) else {"input": inp}
-    name, inp = toolnames.normalize_call(title, inp)
-    if name == "WebSearch":
-        return name, inp
-    if title.strip().lower() in _WEB_SEARCH_NAMES or (
-        update.get("kind") in ("search", "fetch")
-        and isinstance(inp.get("query"), str) and inp["query"].strip()
-        and not (_NON_WEB_SEARCH_KEYS & inp.keys())
-    ):
+    if title.strip().lower() in _WEB_SEARCH_NAMES:
         return "WebSearch", inp
-    return title, inp
+    return toolnames.normalize_call(title, inp, update.get("kind"), titled=True)
 
 
 def _tool_output(update):

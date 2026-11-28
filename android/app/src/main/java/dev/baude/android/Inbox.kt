@@ -322,7 +322,8 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     if (pending.isNotEmpty()) {
                         item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests) }
                         items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
-                            val tool = item.s.asks?.firstOrNull()?.tool.orEmpty()
+                            val first = item.s.asks?.firstOrNull()
+                            val tool = McpNames.normalizeCall(first?.tool.orEmpty(), first?.input).first
                             Box(Modifier.padding(horizontal = Gap.inside)) {
                                 ChatRow(item, Wording.Asks.allowTool(tool = toolTitle(tool).ifBlank { Wording.Asks.aTool })) {
                                     open(item.hostId, item.id)

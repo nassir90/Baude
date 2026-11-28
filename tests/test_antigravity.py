@@ -6,8 +6,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from baudelib import accounts, models, wire
-from baudelib.antigravity import AntigravityProc, content_blocks, discover, model_options, supported_version
+from baudelib import accounts, models, toolnames, wire
+from baudelib.antigravity import (AntigravityProc, content_blocks, discover, model_options, normalize_tool,
+                                  supported_version)
 
 
 FAKE = '''#!/usr/bin/env python3
@@ -45,6 +46,30 @@ for line in sys.stdin:
               {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hello"}}}})
         send({"id": prompt_id, "result": {"stopReason": "end_turn"}})
 '''
+
+SCRIPT = "for i in 1 2 3; do\n  echo \"step $i\"\ndone\ngit status --short"
+# (agy's ACP tool calls as it sends them: the title says what the call does, rawInput is its tool's own arguments)
+AGY_CALLS = [
+    {"title": "gh pr list -R o/r --state merged --limit 30", "kind": "execute",
+     "rawInput": {"CommandLine": "gh pr list -R o/r --state merged --limit 30", "WaitMsBeforeAsync": 10000,
+                  "BypassSandbox": True, "toolSummary": "List recently merged PRs"}},
+    {"title": "File ../notes.txt", "kind": "read", "rawInput": {"Path": "/tmp/notes.txt", "StartLine": 3, "EndLine": 9}},
+    {"title": "notes.txt", "kind": "edit", "rawInput": {"Path": "/tmp/notes.txt", "Target": "world", "Replacement": "there"}},
+    {"title": "plan.md", "kind": "edit", "rawInput": {"Path": "/tmp/plan.md", "Content": "Tea.\n", "Overwrite": False}},
+    {"title": '"tea \\"history\\"" on Web', "kind": "search", "rawInput": {"query": 'tea "history"'}},
+    {"title": "Find hello in the folder", "kind": "search", "rawInput": {"Query": "hello", "SearchPath": "/tmp"}},
+    {"title": "A paragraph-long title about something agy did " * 6, "kind": "other", "rawInput": {"x": 1}},
+    {"title": SCRIPT, "kind": "execute", "rawInput": {"CommandLine": SCRIPT, "toolSummary": "Step through"}},
+]
+
+TOOLS_FAKE = FAKE.replace('''        send({"id": 900, "method": "session/request_permission", "params":
+              {"sessionId": "ag-123", "toolCall": {"toolCallId": "call-1", "title": "Run command",
+               "rawInput": {"CommandLine": "true"}}, "options":''', '''        for i, call in enumerate(CALLS):
+            send({"method": "session/update", "params": {"sessionId": "ag-123", "update":
+                  {"sessionUpdate": "tool_call", "toolCallId": f"t{i}", "status": "completed", **call}}})
+        send({"id": 900, "method": "session/request_permission", "params":
+              {"sessionId": "ag-123", "toolCall": {"toolCallId": "call-1", **CALLS[-1]}, "options":''').replace(
+    "prompt_id = None", "prompt_id = None\nCALLS = json.loads(" + repr(json.dumps(AGY_CALLS)) + ")")
 
 
 class AntigravityTests(unittest.TestCase):
@@ -105,6 +130,77 @@ class AntigravityTests(unittest.TestCase):
                 self.assertEqual(next(e for e in events if e["type"] == "result")["subtype"], "success")
             finally:
                 proc.kill()
+
+    def test_tool_calls_named_as_tools(self):
+        """agy's calls, as it sends them, reach Baude as the tools they are: a one-word name, the command and the
+        file in the input, however long the title; its permission prompt names the same tool."""
+        with tempfile.TemporaryDirectory() as folder:
+            executable = os.path.join(folder, "agy")
+            with open(executable, "w") as file:
+                file.write(TOOLS_FAKE)
+            os.chmod(executable, 0o700)
+            events, asked = [], []
+            ready, finished = threading.Event(), threading.Event()
+
+            def received(proc, msg):
+                events.append(msg)
+                if msg["type"] == "control_request":
+                    asked.append(msg["request"])
+                    proc.send({"type": "control_response", "response": {"request_id": msg["request_id"],
+                               "subtype": "success", "response": {"behavior": "allow"}}})
+                if msg["type"] == "control_response":
+                    ready.set()
+                if msg["type"] == "result":
+                    finished.set()
+
+            proc = AntigravityProc(received, lambda _code: None, folder, "antigravity/gemini-3", exe=executable)
+            try:
+                self.assertTrue(ready.wait(5))
+                proc.send({"type": "user", "message": {"role": "user", "content": "Hi"}})
+                self.assertTrue(finished.wait(5))
+            finally:
+                proc.kill()
+            calls = [b for e in events if e["type"] == "assistant" for b in e["message"]["content"]
+                     if b.get("type") == "tool_use"]
+            self.assertEqual(len(calls), len(AGY_CALLS))
+            for call, sent in zip(calls, AGY_CALLS):
+                if sent["kind"] != "other":  # (nothing says which tool: its title, cut, as below)
+                    self.assertFalse(toolnames.is_title(call["name"]), call["name"])
+                self.assertNotIn("\n", call["name"])
+                self.assertLessEqual(len(toolnames.label(call["name"])), toolnames.TITLE_MOST)
+            bash = calls[0]
+            self.assertEqual(bash["input"]["command"], AGY_CALLS[0]["rawInput"]["CommandLine"])
+            self.assertEqual(bash["input"]["description"], AGY_CALLS[0]["rawInput"]["toolSummary"])
+            self.assertEqual((calls[1]["input"]["file_path"], calls[1]["input"]["offset"], calls[1]["input"]["limit"]),
+                             ("/tmp/notes.txt", 3, 7))
+            self.assertEqual((calls[2]["input"]["old_string"], calls[2]["input"]["new_string"]), ("world", "there"))
+            self.assertEqual(calls[3]["input"]["content"], "Tea.\n")
+            self.assertEqual(calls[4]["input"]["query"], 'tea "history"')
+            self.assertEqual(len(asked), 1)
+            self.assertEqual(asked[0]["tool_use_id"], "call-1")
+            self.assertEqual(asked[0]["tool_name"], calls[-1]["name"])
+            self.assertEqual(asked[0]["input"]["command"], SCRIPT)
+
+    def test_kept_titles_read_as_tools(self):
+        """A chat kept from before, its calls named by agy's titles, reads as the same tools; names that are tools'
+        own (Claude Code's, MCP's) stay as they are."""
+        for call in AGY_CALLS:
+            live = normalize_tool(call)
+            kept = toolnames.normalize_call(call["title"], call["rawInput"])
+            self.assertFalse(toolnames.is_title(kept[0]) and len(kept[0]) > toolnames.TITLE_MOST, kept)
+            if call["kind"] in ("execute", "read") or "Path" in call["rawInput"]:
+                self.assertEqual(kept, live)
+        for name, inp in (("Bash", {"command": "ls"}), ("mcp__mesh__tasks", {"Path": "x"}),
+                          ("Read", {"file_path": "/a"}), ("AskUserQuestion", {"questions": []})):
+            self.assertEqual(toolnames.normalize_call(name, inp), (name, inp))
+            self.assertEqual(toolnames.label(name).startswith("Mesh") or toolnames.label(name) == name, True)
+        self.assertEqual(toolnames.normalize_call("pwd", {"CommandLine": "pwd"})[0], "Bash")
+        steps = {"steps": [{"status": "done", "title": "Read the file"}, {"status": "in_progress", "title": "Edit it"},
+                           {"status": "todo", "title": "Check"}]}  # (agy's own step list, as it sent it live)
+        self.assertEqual(normalize_tool({"title": "Run update_steps", "kind": "other", "rawInput": steps}),
+                         ("TodoWrite", {"todos": [{"content": "Read the file", "status": "completed"},
+                                                  {"content": "Edit it", "status": "in_progress"},
+                                                  {"content": "Check", "status": "pending"}]}))
 
     def test_permission_modes(self):
         """Each of Baude's modes reaches agy as its own session mode; Bypass allows agy's asks without asking."""

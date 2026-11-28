@@ -261,7 +261,7 @@ abstract class Screens(private val theme: String) {
 
     // (a Bot's Memory page: its notes drawn as they read, headings, lists and code formatted; Edit at the top)
     @Test fun botMemoryFormatted() {
-        val md = "# Owner\n\nChinaza works on **Baude**.\n\n## In progress\n\n- Fix the `agy` tool names\n" +
+        val md = "# Owner\n\nAda works on **Garden**.\n\n## In progress\n\n- Fix the `agy` tool names\n" +
             "- Deploy the phone build\n\n> Keep updates short.\n"
         val m = dev.baude.android.MemoryState.of("h1", "a")
         m.base = md

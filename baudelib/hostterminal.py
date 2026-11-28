@@ -8,6 +8,7 @@ import errno
 import fcntl
 import os
 import pty
+import re
 import signal
 import struct
 import termios
@@ -28,6 +29,25 @@ def _size(fd, columns, rows):
         fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", max(1, rows), max(1, columns), 0, 0))
     except OSError:
         pass
+
+
+# (what a program asks the terminal it's in, which the terminal answers by typing in: its device attributes, version,
+# cursor's place, a mode's state, its colours, a capability; in what's replayed to one attaching, answered again, the
+# program long past waiting, the answer lands in what's typed: "❯ >|VTE(8401)", BaudeInternal#248)
+QUERIES = re.compile(rb"\x1b\[[>=?]?[0-9;]*c"          # DA1, DA2, DA3
+                     rb"|\x1b\[>[0-9]*q"                # XTVERSION
+                     rb"|\x1b\[\??[56]n"                # DSR, cursor position
+                     rb"|\x1b\[\??[0-9;]*\$p"          # DECRQM
+                     rb"|\x1b\[1[0-9]t"                 # window size reports
+                     rb"|\x1b\][0-9]+;\?(?:\x07|\x1b\\)"  # OSC colour queries
+                     rb"|\x1bP\+q[0-9A-Fa-f;]*(?:\x07|\x1b\\)"  # XTGETTCAP
+                     rb"|\x1bP\$q[^\x1b\x07]*(?:\x07|\x1b\\)")  # DECRQSS
+
+
+def unasked(data):
+    """What's replayed of a terminal, without what its program asked of the terminal it was in (QUERIES): drawn
+    again, not answered again."""
+    return QUERIES.sub(b"", data)
 
 
 class HostTerminal:
@@ -99,7 +119,7 @@ class HostTerminal:
         conn.terminal = self
         conn.send({"op": "terminal_opened", "req": req, "id": self.id, "title": self.title, "argv": self.argv,
                    "cwd": self.cwd})
-        if kept:
+        if kept := unasked(kept):  # (replayed: drawn, its program's questions to the terminal not asked again)
             conn.send({"op": "terminal_out", "req": req, "data": base64.b64encode(kept).decode()})
         if self.status is not None:
             conn.send({"op": "terminal_end", "req": req, "status": self.status})

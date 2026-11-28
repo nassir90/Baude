@@ -285,19 +285,23 @@ private const val GONE_ACCOUNT = "\u0000gone" // (the provider picker's value fo
  * again once they're ACCOUNTS_MS old: what a chat's provider picker lists for a Claude, Codex or Antigravity model. */
 object HostSubscriptions {
     const val ACCOUNTS_MS = 30_000L
+    const val PENDING_MS = 1_000L
     val listed = mutableStateMapOf<String, List<Msg.Account>>()
     val antigravityCli = mutableStateMapOf<String, Boolean>()
+    val antigravityCliPending = mutableStateMapOf<String, Boolean>()
     private val asked = HashMap<String, Long>()
 
     fun ask(hostId: String) {
         val now = System.currentTimeMillis()
-        if (now - (asked[hostId] ?: 0L) < ACCOUNTS_MS) return
+        val ttl = if (antigravityCliPending[hostId] == true) PENDING_MS else ACCOUNTS_MS
+        if (now - (asked[hostId] ?: 0L) < ttl) return
         asked[hostId] = now
         Mesh.ask(hostId, Msg.Accounts(what = "list").json()) { r ->
             if (r.optString("op") == Op.ACCOUNTS) {
                 val reply = Msg.AccountsReply.from(r)
                 reply.accounts?.let { listed[hostId] = it }
                 antigravityCli[hostId] = reply.antigravityCli == true
+                antigravityCliPending[hostId] = reply.antigravityCliPending == true
             }
         }
     }
@@ -397,8 +401,12 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
     val choices = meshModels(hostId, model)
     val now = chosen(choices, model ?: defaultModel(hostId))
     val prog = program(now?.value ?: model)
-    androidx.compose.runtime.LaunchedEffect(hostId, prog) { // (listed again as they age, as Baude's host_accounts does)
-        while (prog in SUBSCRIBED) { HostSubscriptions.ask(hostId); kotlinx.coroutines.delay(HostSubscriptions.ACCOUNTS_MS + 500) }
+    val agPending = prog == "antigravity" && HostSubscriptions.antigravityCliPending[hostId] == true
+    androidx.compose.runtime.LaunchedEffect(hostId, prog, agPending) { // (listed again as they age, as Baude's host_accounts does)
+        while (prog in SUBSCRIBED) {
+            HostSubscriptions.ask(hostId)
+            kotlinx.coroutines.delay(if (agPending) HostSubscriptions.PENDING_MS + 100 else HostSubscriptions.ACCOUNTS_MS + 500)
+        }
     }
     ControlsRow(inBar) {
         val copies = copiesOf(hostId, model)

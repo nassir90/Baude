@@ -628,11 +628,14 @@ class HostPicker(Gtk.MenuButton):
         self.set_menu_model(menu)
         self.select(self.value())
 
-    def select(self, key):
-        """Show key as picked (None, or one not listed: nothing), without on_pick."""
+    def select(self, key, fallback=""):
+        """Show key as picked (None, or one not listed: fallback), without on_pick."""
         self.quiet = True
         try:
-            self.action.change_state(GLib.Variant.new_string(key if key in self.labels else ""))
+            picked = key if key in self.labels else ""
+            self.action.change_state(GLib.Variant.new_string(picked))
+            if not picked:
+                self.shown.set_label(fallback)
         finally:
             self.quiet = False
 

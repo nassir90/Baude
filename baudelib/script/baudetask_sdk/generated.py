@@ -2009,6 +2009,8 @@ class AccountsReply(Obj):
             claude auth login; without it, a token from claude setup-token.
         antigravity_cli (boolean): Whether the host's Antigravity CLI default is signed in: clients show
             Antigravity's CLI default card, menu usage and chat account picker entry only when true.
+        antigravity_cli_pending (boolean): Whether the host is still running its first check of whether
+            Antigravity's CLI default is signed in.
         codex_usage (boolean): Whether the host reads a Codex subscription's usage (usage with provider codex,
             and last_usage's "codex"): a client shows Codex's CLI default card and Codex usage only where it
             does; an older host's usage read of "" is Claude's.

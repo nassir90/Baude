@@ -23,6 +23,7 @@ from baudelib import deps, icons, tokens, wire, wording
 PROVIDERS = (("claude", "report.claude", "claude"), ("codex", "programs.codex", "openai"),
              ("antigravity", "programs.antigravity", "gemini"))
 USAGE_S = 30  # (how often a shown page reads its subscriptions' usage again)
+PENDING_S = 1  # (how soon to re-list while the host is still checking Antigravity's CLI default)
 CODEX_CLI = "codex"  # (Codex's CLI's own sign-in's usage key, as its host says it: accounts.CODEX_CLI)
 ANTIGRAVITY_CLI = "antigravity"
 MENU_USAGE_W = tokens.px("subscriptions.menu-usage-width")  # (☰'s usage row's least width: MenuUsage.fit)
@@ -163,6 +164,7 @@ class Page(Adw.PreferencesPage):
         self.where, self.host = win.terminal_host()
         self.here = wire.is_local(self.where)  # (the host's this machine's: a sign-in's page opened here at once)
         self.accounts, self.claude_cli, self.antigravity_cli, self.missing = [], True, False, {}
+        self.ag_pending, self.pending_timer = False, None
         self.disabled, self.auto = set(), set()  # (subscriptions disabled, and auto-disabling as they're exhausted: usage keys)
         self.resumes = set()  # (those resuming their chats a usage limit stopped as it resets: usage keys)
         self.codex_usage = False  # (whether the host reads Codex usage: an older host's reads of Codex's CLI default are Claude's)
@@ -223,6 +225,7 @@ class Page(Adw.PreferencesPage):
                     self.fill_bars(profile)
         self.claude_cli = reply.get("claude_cli", self.claude_cli)
         self.antigravity_cli = bool(reply.get("antigravity_cli"))
+        self.ag_pending = bool(reply.get("antigravity_cli_pending"))
         self.missing = reply.get("missing") or {}
         self.codex_usage = bool(reply.get("codex_usage"))
         self.tracked = reply.get("antigravity_usage") or {}
@@ -230,6 +233,10 @@ class Page(Adw.PreferencesPage):
         self.resumes = set(reply.get("auto_resume") or ())
         if self.drawn() != self.shown:
             self.fill()
+        if self.ag_pending:
+            self.watch_pending()
+        else:
+            self.stop_pending()
         if self.get_mapped():
             self.read_usage([p for p in self.usage_ids() if p not in self.usage])
 
@@ -380,10 +387,26 @@ class Page(Adw.PreferencesPage):
     def shown_now(self, *_):
         """The page in front: its subscriptions' usage read now and every USAGE_S till it isn't."""
         self.read_usage(self.usage_ids())
+        self.watch_pending()
         window = self.get_root()
         if window is not None and self.window_watch is None:
             self.window_watch = (window, window.connect("notify::is-active", self.window_changed))
         self.window_changed()
+
+    def watch_pending(self):
+        if self.ag_pending and self.pending_timer is None and self.get_mapped():
+            self.pending_timer = GLib.timeout_add(PENDING_S * 1000, self.retry_pending)
+
+    def stop_pending(self):
+        if self.pending_timer is not None:
+            GLib.source_remove(self.pending_timer)
+            self.pending_timer = None
+
+    def retry_pending(self):
+        self.pending_timer = None
+        if self.ag_pending and self.get_mapped():
+            self.ask({"what": "list"})
+        return False
 
     def window_changed(self, *_):
         """The timer runs only while the page's window is in front (not minimised or hidden behind others)."""
@@ -401,6 +424,7 @@ class Page(Adw.PreferencesPage):
 
     def hidden(self, *_):
         self.stop_timer()
+        self.stop_pending()
         if self.window_watch is not None:
             window, handler = self.window_watch
             window.disconnect(handler)
@@ -543,9 +567,10 @@ class MenuUsage(Gtk.Button):
         self.set_child(inside)
         self.inside, self.chars = inside, 1
         self.read_at, self.target, self.ticket, self.profile, self.none_for = 0.0, None, 0, None, None
+        self.pending_timer = None
         self.connect("clicked", MenuUsage._clicked, popover)
         popover.connect("show", lambda *_: self.refresh())
-        popover.connect("closed", lambda p: p.get_child().set_size_request(-1, -1))  # (held while open: shown)
+        popover.connect("closed", lambda p: (self.stop_pending(), p.get_child().set_size_request(-1, -1)))  # (held while open: shown)
         self.set_visible(False)
 
     @staticmethod
@@ -584,6 +609,7 @@ class MenuUsage(Gtk.Button):
             self.fit()
         if time.monotonic() - self.read_at < USAGE_S:
             return
+        self.stop_pending()
         self.ticket += 1
         ticket = self.ticket
         self.read_at = time.monotonic()  # (asked: not again till USAGE_S has passed, whatever it answers)
@@ -647,9 +673,17 @@ class MenuUsage(Gtk.Button):
             provider not in (reply.get("missing") or {}) and \
             (bool(reply.get("antigravity_cli")) if provider == "antigravity" else bool(reply.get("codex_usage")))
         if account is None and not cli:
+            if provider == "antigravity" and reply.get("antigravity_cli_pending"):
+                self.none_for = None
+                self.read_at = 0.0
+                self.shown(False)
+                self.retry_pending(ticket, target)
+                return False
+            self.stop_pending()
             self.none_for = target
             self.shown(False)
             return False
+        self.stop_pending()
         self.none_for = None
         was, self.profile = self.profile, profile
         self.name.set_label(account["name"] if account else wording.say("subscriptions.cli_default"))
@@ -677,6 +711,23 @@ class MenuUsage(Gtk.Button):
         self.show_read(read if isinstance(read, (list, dict)) else None,
                        None if isinstance(read, (list, dict)) else read, as_of=as_of)
         return False
+
+    def stop_pending(self):
+        if self.pending_timer is not None:
+            GLib.source_remove(self.pending_timer)
+            self.pending_timer = None
+
+    def retry_pending(self, ticket, target):
+        self.stop_pending()
+        if not self.popover.get_mapped():
+            return
+
+        def again():
+            self.pending_timer = None
+            if self.popover.get_mapped() and self.current(ticket, target):
+                Ask(target[0], {"what": "list"}, lambda reply: self.listed(ticket, target, reply))
+            return False
+        self.pending_timer = GLib.timeout_add(PENDING_S * 1000, again)
 
     def show_read(self, limits, said, stale=False, as_of=None):
         self.bars.set_opacity(STALE_OPACITY if stale else 1)

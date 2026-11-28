@@ -213,7 +213,12 @@ class Server(ServerRunning, ServerSessions):
     def antigravity_models(self, profile=None):
         exe = models.antigravity_exe()
         if not exe:
+            with self.lock:
+                self.antigravity_cli_authed = False
+                self.antigravity_cli_checked.set()
             return []
+        if profile is None and self.antigravity_cli_pending():
+            self.antigravity_cli_signed_in()
         profile = accounts.selected("antigravity") if profile is None else profile
         with self.lock:
             if profile not in self.antigravity_refreshing and time.monotonic() >= self.antigravity_refresh_at.get(profile, 0):
@@ -254,7 +259,7 @@ class Server(ServerRunning, ServerSessions):
     def antigravity_cli_pending(self):
         return not self.antigravity_cli_checked.is_set()
 
-    def antigravity_cli_signed_in(self, wait=0):
+    def antigravity_cli_signed_in(self):
         """Whether the host's Antigravity CLI default is signed in, starting a background probe when stale."""
         exe = models.antigravity_exe()
         if not exe:
@@ -266,10 +271,6 @@ class Server(ServerRunning, ServerSessions):
             if "" not in self.antigravity_refreshing and time.monotonic() >= self.antigravity_refresh_at.get("", 0):
                 self.antigravity_refreshing.add("")
                 threading.Thread(target=self.refresh_antigravity_models, args=(exe, ""), daemon=True).start()
-            checked = self.antigravity_cli_checked.is_set()
-        if wait and not checked:
-            self.antigravity_cli_checked.wait(wait)
-        with self.lock:
             return bool(self.antigravity_cli_authed)
 
     def antigravity_signed_in(self, profile=""):

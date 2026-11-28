@@ -110,7 +110,7 @@ def antigravity_subscriptions(app):
     dialog = win.open_settings()
     page = next(p for p in T.find(dialog, subscriptionpage.Page))
     dialog.set_visible_page(page)
-    T.wait_for(lambda: page.accounts and page.shown is not None, "Antigravity accounts", 20)
+    T.wait_for(lambda: page.accounts and page.shown is not None and not page.ag_pending, "Antigravity accounts", 20)
     T.pump(0.5)
     scroller = next(w for w in walk(page) if isinstance(w, Gtk.ScrolledWindow))
     scroller.get_vadjustment().set_value(scroller.get_vadjustment().get_upper())

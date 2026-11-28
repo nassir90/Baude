@@ -38,6 +38,7 @@ class ServerRunning:
         threading.Thread(target=self._emissions, daemon=True, name="emissions").start()
         threading.Thread(target=self._multiplexes, daemon=True, name="multiplexes").start()
         self.mesh.start()
+        self.antigravity_cli_signed_in()
         counters.count_programs()  # (each program this process starts counted)
         self.telemetry.start()
         with self.lock:  # (waits its agents were at as it last stopped, which stopped them: answered for them)

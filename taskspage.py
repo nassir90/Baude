@@ -18,7 +18,7 @@ from baudelib.client import chat_name  # noqa: E402
 from baudelib.tasks import LOG_SHOWN, MAX_EVERY, MIN_EVERY, number_of  # noqa: E402
 from markdownview import CodeBlock  # noqa: E402
 from panels import natural_height  # noqa: E402
-from widgets import Spinner, load_settings, save_settings, themed_icon  # noqa: E402
+from widgets import INSIDE_GAP, Spinner, load_settings, save_settings, themed_icon  # noqa: E402
 
 PAGE = wording.say("tasks.title")
 DAY_NAMES = tuple(wording.say(f"tasks.{d}") for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"))
@@ -184,8 +184,10 @@ class TasksPage(Gtk.Box):
         self.append(self.stack)
         # the list
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, margin_start=10, margin_end=10, margin_top=10,
-                                valign=Gtk.Align.START)
+        # (edge to edge on its left, a gap on its right, as the side panel's other lists are: its empty pill as wide as
+        # theirs, BaudeInternal#355)
+        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, margin_start=0, margin_end=INSIDE_GAP,
+                                margin_top=10, valign=Gtk.Align.START)
         self.list.add_css_class("boxed-list")
         empty = Gtk.Label(label=wording.say("tasks.no_tasks"), margin_top=24, margin_bottom=24)
         empty.add_css_class("dim-label")

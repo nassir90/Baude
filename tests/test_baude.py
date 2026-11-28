@@ -3117,6 +3117,24 @@ def test_quit_everything(app):
         del app.app.quit
         close(win)
 
+
+def test_side_panel_empty_pills_alike(app):
+    """The side panel's empty lists (a Bot's Tasks among them) are as wide as each other: their pills alike
+    (BaudeInternal#355)."""
+    win = app.window()
+    try:
+        win.panel_btn.set_active(True)
+        win.panel.bot_changed({"bot": {"name": "B", "id": "b1"}, "id": win.session_id})
+        widths = {}
+        for page, lst in (("agents", win.panel.agent_list), ("processes", win.panel.proc_list),
+                          ("tasks", win.panel.tasks.list)):
+            win.panel.stack.set_visible_child_name(page)
+            pump(0.3)
+            widths[page] = lst.get_width()
+        assert len(set(widths.values())) == 1 and widths["tasks"] > 0, widths
+    finally:
+        close(win)
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

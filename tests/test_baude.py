@@ -3173,6 +3173,27 @@ def test_start_prompt_without_sender_tag():
     assert "baude-sender" not in said and "not from your user" not in said, said
     assert "Fix the streaming bug" in said, said
 
+def test_draft_on_a_model_not_here_starts_on_default(app):
+    """A new chat whose model the host can't run (picked for another host: BaudeInternal#351) starts there all the
+    same, on its default model, not refused with "<host> can't run <model>"."""
+    win = app.window()
+    notes = []
+    try:
+        old_note = win.note
+        win.note = lambda text, *a, **k: notes.append(text)
+        win.model = "antigravity/gemini-4-neon-not-here"
+        win.session_id, win.remote, win.proc = None, None, None
+        win.start_draft()
+        wait_for(lambda: win.session_id, "the draft to start")
+        assert not any("can't run" in n or "didn't start a chat" in n for n in notes), notes
+        listed = win.remote.sessions[win.session_id]
+        assert "not-here" not in str(listed.get("model")), listed
+        wait_for(lambda: win.model != "antigravity/gemini-4-neon-not-here", "its picker to show the model it's on")
+    finally:
+        win.note = old_note
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

@@ -1323,12 +1323,23 @@ class WindowRemote:
         missing = self.remote is not None and self.proc is None and self.missing_session == self.session_id
         apart = self.host_apart_said()  # (this Mac's host process on other code: said when nothing of the chat's is)
         off = self.subscription_off()
-        prev_off = getattr(self, "shown_subscription_off", None)
-        self.shown_subscription_off = off
-        if prev_off is not None and prev_off != off:
+        program = model_program(self.model)
+        account_id = (self.chat_account_info() or {}).get("id") or ""
+        shown_off = (self.remote, self.session_id, program, account_id)
+        prev = getattr(self, "shown_subscription_off", None)
+        self.shown_subscription_off = (shown_off, off)
+        if prev is not None and prev[0] == shown_off and prev[1] != off:
             if self.remote is not None:
-                self.remote.accounts_said = None
+                self.refresh_host_accounts(self.remote, force=True)
             self.sync_providers()
+        elif self.remote is not None and (prev is None or prev[0] != shown_off) and \
+                program in ("claude", "codex", "antigravity") and not self.chat_account_gone():
+            said = getattr(self.remote, "accounts_said", None)
+            if said is not None:
+                from baudelib import accounts as accountslib
+                cached = accountslib.usage_key(program, account_id) in (said[2] if len(said) > 2 else set())
+                if cached != off:
+                    self.refresh_host_accounts(self.remote, force=True)
         kind = "gone" if gone else "missing" if missing else "live" if live else "drop" if dropped else \
             "disabled" if off else "retry" if self.retrying is not None else "apart" if apart is not None else None
         self.banner_kind = kind

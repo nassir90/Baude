@@ -289,9 +289,9 @@ object HostSubscriptions {
     val disabled = mutableStateMapOf<String, Set<String>>()
     private val asked = HashMap<String, Long>()
 
-    fun ask(hostId: String) {
+    fun ask(hostId: String, force: Boolean = false) {
         val now = System.currentTimeMillis()
-        if (now - (asked[hostId] ?: 0L) < ACCOUNTS_MS) return
+        if (!force && now - (asked[hostId] ?: 0L) < ACCOUNTS_MS) return
         asked[hostId] = now
         Mesh.ask(hostId, Msg.Accounts(what = "list").json()) { r ->
             if (r.optString("op") == Op.ACCOUNTS) took(hostId, Msg.AccountsReply.from(r))
@@ -398,8 +398,20 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
     val choices = meshModels(hostId, model)
     val now = chosen(choices, model ?: defaultModel(hostId))
     val prog = program(now?.value ?: model)
+    val listedAccount = listed("account").orEmpty()
+    val liveOff = s.accountDisabled
     androidx.compose.runtime.LaunchedEffect(hostId, prog) { // (listed again as they age, as Baude's host_accounts does)
         while (prog in SUBSCRIBED) { HostSubscriptions.ask(hostId); kotlinx.coroutines.delay(HostSubscriptions.ACCOUNTS_MS + 500) }
+    }
+    var seenOff by remember(hostId, sid, prog, listedAccount) { mutableStateOf<Boolean?>(null) }
+    androidx.compose.runtime.LaunchedEffect(hostId, sid, prog, listedAccount, liveOff) {
+        if (prog in SUBSCRIBED && liveOff != null) {
+            val stale = s.accountGone != true && program(s.model) == prog && HostSubscriptions.disabled[hostId]?.let {
+                ((if (listedAccount.isEmpty()) HostAccounts.cliKey(prog) else listedAccount) in it) != liveOff
+            } == true
+            if (seenOff != null && seenOff != liveOff || seenOff == null && stale) HostSubscriptions.ask(hostId, force = true)
+            seenOff = liveOff
+        }
     }
     ControlsRow(inBar) {
         val copies = copiesOf(hostId, model)
@@ -409,13 +421,16 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             // alone, as Baude's sync_accounts lists them; not for a Claude Desktop chat its host only lists: nothing
             // of it runs there)
             val gone = asked["account"] == null && s.accountGone == true // (on an account since removed: said so)
-            val on = if (gone) GONE_ACCOUNT else asked["account"] ?: listed("account").orEmpty()
+            val on = if (gone) GONE_ACCOUNT else asked["account"] ?: listedAccount
             val subs = listOf(Wording.Subscriptions.cliDefault to "") + mine.map { it.name.orEmpty() to it.id.orEmpty() } +
                 if (gone) listOf(Wording.Subscriptions.removedAccount to GONE_ACCOUNT) else emptyList()
             val off = HostSubscriptions.disabled[hostId].orEmpty()
             val muted = buildSet {
                 if (HostAccounts.cliKey(prog) in off) add("")
                 for (a in mine) if (a.id.orEmpty() in off) add(a.id.orEmpty())
+                if (s.accountGone != true && program(s.model) == prog && liveOff != null) {
+                    if (liveOff) add(listedAccount) else remove(listedAccount)
+                }
             }
             fun named(id: String) = subs.firstOrNull { it.second == id }?.first ?: Wording.Subscriptions.cliDefault
             Picker(middleCut(named(on)), Wording.Subscriptions.accountTip, subs, on, muted = muted) { v ->

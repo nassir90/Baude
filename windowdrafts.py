@@ -1474,14 +1474,26 @@ class WindowDrafts:
             except OSError:
                 return [], set()
         said = getattr(host, "accounts_said", None)
-        if (said is None or GLib.get_monotonic_time() / 1e6 - said[0] >= self.ACCOUNTS_S) and \
-                not getattr(host, "accounts_asking", False):
-            host.accounts_asking = True
+        if said is None or GLib.get_monotonic_time() / 1e6 - said[0] >= self.ACCOUNTS_S:
+            self.refresh_host_accounts(host)
+        return (said[1], said[2] if len(said) > 2 else set()) if said else ([], set())
 
-            def answered(reply, host=host, was=said):
-                host.accounts_asking = False  # (answered, refused, or the connection gone: asked again next time)
-                if reply.get("op") != "accounts":
-                    return
+    def refresh_host_accounts(self, host, force=False):
+        """Ask host for its latest accounts and disabled switches while keeping its cached list; with force=True, an
+        in-flight request is followed by one more once it returns so a transition during it isn't missed."""
+        if getattr(host, "accounts_asking", False):
+            if force:
+                host.accounts_reask = True
+            return
+        host.accounts_asking = True
+        host.accounts_reask = False
+
+        def answered(reply, host=host):
+            host.accounts_asking = False  # (answered, refused, or the connection gone: asked again next time)
+            reask = getattr(host, "accounts_reask", False)
+            host.accounts_reask = False
+            if reply.get("op") == "accounts":
+                was = getattr(host, "accounts_said", None)
                 listed = [a for a in reply.get("accounts") or [] if isinstance(a, dict) and a.get("id")]
                 disabled = set(reply.get("disabled") or ())
                 host.accounts_said = (GLib.get_monotonic_time() / 1e6, listed, disabled)
@@ -1490,8 +1502,9 @@ class WindowDrafts:
                         (getattr(self, "agent_draft", None) or {}).get("host") is host) and \
                         self.get_application() is not None:
                     self.sync_providers()
-            host.request({"op": "accounts", "what": "list"}, answered)
-        return (said[1], said[2] if len(said) > 2 else set()) if said else ([], set())
+            if reask and self.get_application() is not None:
+                self.refresh_host_accounts(host)
+        host.request({"op": "accounts", "what": "list"}, answered)
 
     def sync_accounts(self, shown):
         """The provider picker as the chat's subscriptions, the CLI's own sign-in and each account: shown (its model)
@@ -1509,14 +1522,21 @@ class WindowDrafts:
         mine = [a for a in listed if a.get("provider") == program]
         if not mine:  # (the CLI's own sign-in alone: nothing else to pick)
             return
-        on = ((getattr(self, "agent_draft", None) or {}).get("account") if getattr(self, "agent_draft", None)
-              is not None else (self.chat_account_info() or {}).get("id")) or ""
+        draft = getattr(self, "agent_draft", None)
+        on = (draft.get("account") if draft is not None else (self.chat_account_info() or {}).get("id")) or ""
         choices = [(self.ACCOUNT, wording.say("subscriptions.cli_default"))] + \
             [(self.ACCOUNT + a["id"], a["name"]) for a in mine]
-        if self.chat_account_gone():
+        gone = self.chat_account_gone()
+        if gone:
             on = self.ACCOUNT_GONE
             choices.append((on, wording.say("subscriptions.removed_account")))
         from baudelib import accounts as accountslib
+        if draft is None and self.remote is not None and self.session_id and not gone:
+            session = self.remote.sessions.get(self.session_id)
+            if isinstance(session, dict) and "account_disabled" in session and \
+                    model_program(session.get("model") or self.model) == program:
+                key = accountslib.usage_key(program, on)
+                disabled = (disabled | {key}) if session["account_disabled"] else (disabled - {key})
         dimmed = {self.ACCOUNT + profile for profile in ("", *(a["id"] for a in mine))
                   if accountslib.usage_key(program, profile) in disabled}
         self.provider_dd.set_choices([(None, choices)], dimmed=dimmed)
@@ -1569,6 +1589,10 @@ class WindowDrafts:
                 if isinstance(listed, dict):  # (as its host lists it next: taken now)
                     listed["account"] = next((a for a in self.host_accounts() if a["id"] == profile), None)
                     listed["account_gone"] = False
+                    if reply.get("op") == "accounts" and "disabled" in reply:
+                        from baudelib import accounts as accountslib
+                        listed["account_disabled"] = accountslib.usage_key(
+                            model_program(listed.get("model") or self.model), profile) in set(reply.get("disabled") or ())
             self.sync_providers()
         self.remote.request({"op": "accounts", "what": "use", "session": self.session_id, "id": profile}, answered)
 

@@ -26,6 +26,9 @@ FOLLOW_UP_WAIT = 30  # (s a claude's given to begin the turn a follow-up sent at
 TOOLED = ("claude", "pi", "codex")  # (the programs given the host's MCP servers: agent_tools)
 
 
+ANSWERER_BACK_S = 120  # (s one who answers a chat's asks, gone, is waited for still: ask_timer)
+
+
 class ServerSessions:
     """Server's sessions: starting one, its claude, what's said to it and by it, who from, and reading it."""
 
@@ -862,12 +865,15 @@ class ServerSessions:
 
     def ask_timer(self, s, proc, rid):
         """(lock held) A permission asked, answered as the session says (ask_default) once it's waited ask_timeout with
-        nobody attached to answer it (someone's there: they're given as long again)."""
+        nobody attached to answer it (someone's there: they're given as long again; one who was, till ANSWERER_BACK_S
+        ago, as long again too: their connection's dropped, a host restarting, say, and they're back in a moment:
+        BaudeInternal#323)."""
         def due():
             with self.lock:
                 if rid not in s.asks or proc is not s.proc:
                     return
-                if any(s.id not in v.mute for v in s.viewers):  # (someone's there who answers: given as long again)
+                if any(s.id not in v.mute for v in s.viewers) or \
+                        time.monotonic() - getattr(s, "answerer_left", float("-inf")) < ANSWERER_BACK_S:
                     return self.ask_timer(s, proc, rid)
                 ask = s.asks.pop(rid)
                 allow = s.meta.get("ask_default") == "allow"

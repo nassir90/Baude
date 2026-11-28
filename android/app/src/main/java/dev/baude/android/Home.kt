@@ -890,7 +890,8 @@ private fun RowMenu(item: Item, open: Boolean, pressed: Offset, height: Int, dis
 @Composable
 private fun RowTag(text: String) {
     val c = LocalBaude.current
-    Text(text, style = Type.caption, color = c.dim, modifier = Modifier.clip(RoundedCornerShape(4.dp))
+    Text(text, style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.widthIn(max = 180.dp).clip(RoundedCornerShape(4.dp))
         .background(c.raised).padding(horizontal = 5.dp))
 }
 

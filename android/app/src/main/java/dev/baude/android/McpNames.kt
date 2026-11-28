@@ -63,21 +63,94 @@ object McpNames {
         return null
     }
 
-    /** Canonical (name, input) for a tool call: an Antigravity ACP web-search title becomes
-     * ("WebSearch", input with unescaped query and optional domain); any other call is unchanged. */
-    fun normalizeCall(name: String, input: JSONObject?): Pair<String, JSONObject> {
-        val base = input ?: JSONObject()
-        val parsed = webSearch(name) ?: return name to base
-        val out = JSONObject(base.toString())
-        val (query, domain) = parsed
-        if ((out.opt("query") as? String).isNullOrBlank() && query.isNotEmpty()) out.put("query", query)
-        if (!domain.isNullOrBlank() && (out.opt("domain") as? String).isNullOrBlank()) out.put("domain", domain)
-        return "WebSearch" to out
+    /** Antigravity's own tools, as agy's ACP calls give their arguments (rawInput): the tool Claude Code calls for the
+     * same thing, the keys that say it's that one, and each argument as that tool names it; any other kept as it came. */
+    private class AgTool(val tool: String, val needs: Set<String>, val keys: Map<String, String>)
+    private val antigravityTools = listOf(
+        AgTool("Bash", setOf("CommandLine"), mapOf("CommandLine" to "command", "toolSummary" to "description", "Cwd" to "cwd")),
+        AgTool("Edit", setOf("Path", "Target", "Replacement"),
+            mapOf("Path" to "file_path", "Target" to "old_string", "Replacement" to "new_string")),
+        AgTool("Write", setOf("Path", "Content"), mapOf("Path" to "file_path", "Content" to "content")),
+        AgTool("Agent", setOf("Prompt", "TypeName"), mapOf("Prompt" to "prompt", "Role" to "description", "TypeName" to "subagent_type")),
+        AgTool("Read", setOf("Path"), mapOf("Path" to "file_path")),
+    )
+    /** An ACP tool call's kind, when its arguments don't say which tool it is: the name its card goes by. */
+    private val kindNames = mapOf("read" to "Read", "edit" to "Edit", "delete" to "Delete", "move" to "Move",
+        "search" to "Search", "execute" to "Bash", "think" to "Think", "fetch" to "WebFetch", "switch_mode" to "Mode")
+    private val notWebSearch = setOf("path", "file_path", "pattern", "directory", "dir", "url", "SearchPath", "Directory",
+        "TargetFile", "AbsolutePath")
+    private val toolName = Regex("[A-Za-z0-9_-]{1,64}")
+    /** A title that names a call nothing else names: at most this long. */
+    const val TITLE_MOST = 40
+
+    /** Whether a call's name is a sentence about it rather than a tool's name: ACP's title, which says what the call
+     * does ("ls -la && echo done", "File notes.txt", "notes.txt"), where a tool's name is one word of letters, digits, _
+     * and - (Bash, mcp__mesh__tasks); or one of its own arguments (a command "pwd", its title). */
+    fun isTitle(name: String, input: JSONObject? = null): Boolean {
+        if (!toolName.matches(name)) return true
+        if (input == null || name.startsWith("mcp__")) return false
+        return input.keys().asSequence().any { (input.opt(it) as? String)?.trim() == name.trim() }
     }
 
-    /** "Server / Tool" for an MCP server's tool, "WebSearch" for an Antigravity web search title, any other as it is. */
+    /** A title's first line, at most TITLE_MOST characters (… where cut). */
+    private fun cutTitle(title: String): String {
+        val first = title.trim().lines().firstOrNull()?.trim().orEmpty()
+        return if (first.length <= TITLE_MOST) first else first.take(TITLE_MOST - 1).trimEnd() + "…"
+    }
+
+    private fun antigravityInput(input: JSONObject, kind: String?): Pair<String, JSONObject>? {
+        val keys = input.keys().asSequence().toSet()
+        val t = antigravityTools.firstOrNull { keys.containsAll(it.needs) && (it.tool != "Read" || kind == null || kind == "read") }
+            ?: return null
+        val out = JSONObject()
+        for (k in keys) out.put(t.keys[k] ?: k, input.opt(k))
+        val start = input.opt("StartLine")
+        if (t.tool == "Read" && start is Int) { // (its lines, as Read's offset and limit)
+            out.remove("StartLine")
+            out.put("offset", start)
+            val end = input.opt("EndLine")
+            if (end is Int && end >= start) {
+                out.remove("EndLine")
+                out.put("limit", end - start + 1)
+            }
+        }
+        return t.tool to out
+    }
+
+    /** Canonical (name, input) for a tool call (baudelib/toolnames.normalize_call). A call named by a title (isTitle:
+     * an ACP agent's, as Antigravity sends them, or one a chat kept from before) gets a tool's name: the tool Claude
+     * Code calls for what its arguments say (Antigravity's run_command → Bash, its command as Bash's), else its ACP
+     * kind's; the title is kept as its description, when it has none. titled: whether name is a title, else
+     * isTitle's guess. An Antigravity web-search title ('"<quoted query>" on Web' or 'on <domain>') becomes WebSearch
+     * with the unescaped query (and domain). Any other call is unchanged. */
+    fun normalizeCall(name: String, input: JSONObject?, kind: String? = null, titled: Boolean? = null): Pair<String, JSONObject> {
+        val base = input ?: JSONObject()
+        webSearch(name)?.let { (query, domain) ->
+            val out = JSONObject(base.toString())
+            if ((out.opt("query") as? String).isNullOrBlank() && query.isNotEmpty()) out.put("query", query)
+            if (!domain.isNullOrBlank() && (out.opt("domain") as? String).isNullOrBlank()) out.put("domain", domain)
+            return "WebSearch" to out
+        }
+        if (input == null || !(titled ?: isTitle(name, input))) return name to base
+        antigravityInput(input, kind)?.let { return it }
+        if (titled == null && toolName.matches(name)) return name to input // (a tool's name after all: one of its arguments by chance)
+        val keys = input.keys().asSequence().toSet()
+        if ((input.opt("query") as? String)?.isNotBlank() == true && kind in setOf("search", "fetch", null) &&
+            keys.none { it in notWebSearch } && (kind != null || (keys - setOf("query", "domain")).isEmpty()))
+            return "WebSearch" to JSONObject(input.toString())
+        if (kind !in kindNames && toolName.matches(name)) return name to input // (an ACP call titled with a tool's name: kept)
+        val out = JSONObject(input.toString())
+        val title = name.trim()
+        val tool = kindNames[kind] ?: cutTitle(title) // (nothing says which tool: its title's first line, cut)
+        if (title.isNotEmpty() && title != tool && (out.opt("description") as? String).isNullOrBlank()) out.put("description", title)
+        return tool to out
+    }
+
+    /** "Server / Tool" for an MCP server's tool, "WebSearch" for an Antigravity web search title, a title (isTitle: a
+     * call kept by its ACP title, a whole command) cut to its first line and TITLE_MOST characters, any other as it is. */
     fun label(name: String): String {
         if (webSearch(name) != null) return "WebSearch"
+        if (isTitle(name)) return cutTitle(name)
         return describe(name)?.let { (source, title) -> "${source ?: Wording.ToolCalls.mcp} / $title" } ?: name
     }
 

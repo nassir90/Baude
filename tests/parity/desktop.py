@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.join(ROOT, "tests"))
 sys.path.insert(0, HERE)
 
 import argparse  # noqa: E402
+import types  # noqa: E402
 import re  # noqa: E402
 import time  # noqa: E402
 import types  # noqa: E402
@@ -212,6 +213,9 @@ def open_chat(app, sc):
         card = win.tool_cards[sc["ask"]]
         if card.state == "interrupted":  # (a finished chat's call with no result: asking now)
             card.set_state("running")
+        if win.proc is None:  # (a chat opened from its history has no claude running: one that only takes the asks)
+            win.proc = types.SimpleNamespace(asks={}, respond=lambda *_a: None, alive=lambda: True,
+                                       kill=lambda: None)
         win.permission_card(f"perm-{sc['ask']}", card.name, card.input, sc["ask"])
         T.pump(0.4)
     if sc.get("page"):

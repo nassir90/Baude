@@ -33,7 +33,7 @@
     },
     {
       "name": "buttons",
-      "shows": "One row, 6px apart: \"Allow\" (accent, suggested), \"Always allow <Tool title>\" (plain; e.g. \"Always allow Bash\", \"Always allow Create issue\"), \"Deny\" (red, destructive). Always allow is left out for models that ask every call (Apple's model, a model run on this Mac) unless the chat's host keeps an always-allowed list.",
+      "shows": "One row, 6px apart: \"Allow\" (accent, suggested), \"Always allow <Tool title>\" (plain; e.g. \"Always allow Bash\", \"Always allow Create issue\"), \"Deny\" (red, destructive). Always allow is left out for models that ask every call (Apple's model, a model run on this Mac) unless the chat's host keeps an always-allowed list. Each button's words are one line, cut with … rather than widening the row; Always allow names the tool the call is (\"Always allow Bash\" for an agent's shell command, however long the command), never the command or script itself.",
       "copy": [
         "common.allow",
         "asks.always_allow",
@@ -53,6 +53,18 @@
         {
           "by": "click Deny",
           "does": "Claude is told \"The user denied this tool use.\"; the buttons go and the card's summary gains \"· denied\". With no card, a quiet note \"denied <tool name>\" is added."
+        }
+      ],
+      "decisions": [
+        {
+          "said": "On the phone, because of how Gemini's command names are handled, the Always allow button is huge and holds a whole script; Always allow should never have held a script (paraphrased)",
+          "rule": "Every app's Always allow names the tool (Bash), not the call's command; its button stays one line, cut with … if it would be wider.",
+          "decided": "2026-11-28",
+          "source": [
+            {
+              "issue": "BaudeInternal#349"
+            }
+          ]
         }
       ]
     }

@@ -19,6 +19,7 @@ import baudelib.client  # noqa: E402  (servers on the network and their sessions
 import baudelib.hosts  # noqa: E402  (this machine's host process, started when it's wanted: see baudelib/hosts.py)
 from baudelib import worktree as worktreelib  # noqa: E402  (a chat's worktree that's gone: made again from its branch)
 from baudelib import providers as providerslib  # noqa: E402  (every app's model names)
+from baudelib import toolnames  # noqa: E402
 from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 from baudelib.models import model_program  # noqa: E402,F401
 
@@ -1707,6 +1708,7 @@ class WindowRemote:
         row = Gtk.Box(spacing=6)
         box = None
         asking = name == "AskUserQuestion" and isinstance(inp.get("questions"), list)
+        shown = tool_label(toolnames.normalize_call(name, inp)[0])  # (one kept by its title: the tool its input says)
         if card is None:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             box.add_css_class("perm-card")
@@ -1714,9 +1716,8 @@ class WindowRemote:
             box.append(sel_label(f"<b>{html.escape(wording.say('asks.has_question', name='Claude'))}</b>"))
             box.append(row)
         elif card is None:
-            what = tool_label(name)
             summary = summarize_tool(name, inp)
-            box.append(sel_label(f"<b>{html.escape(wording.say('asks.allow_tool', tool=what))}</b>" +
+            box.append(sel_label(f"<b>{html.escape(wording.say('asks.allow_tool', tool=shown))}</b>" +
                                  (f"  <span alpha='60%'>{html.escape(summary)}</span>" if summary else "")))
             box.append(tool_input_view(name, inp))
             box.append(row)
@@ -1767,7 +1768,7 @@ class WindowRemote:
                                       tool=tool_label(name)))
 
         choices = [(wording.say("common.allow"), "allow", False, "suggested-action"),
-                   (wording.say("asks.always_allow", tool=tool_label(name)), "allow", True, None),
+                   (wording.say("asks.always_allow", tool=shown), "allow", True, None),
                    (wording.say("common.deny"), "deny", False, "destructive-action")]
         if model_program(self.model) != "claude" and not self.host_lists("always_allow"):  # (Apple's model, or one on
             del choices[1]  # this Mac: each call asked, no always; a host's that keeps it, as a phone's: offered)
@@ -1779,6 +1780,8 @@ class WindowRemote:
         row.set_sensitive(self.writes_chat())  # (one its host lets this head only read: nothing to answer with)
         for label, beh, always, css in choices:
             b = Gtk.Button(label=label)
+            b.get_child().set_ellipsize(Pango.EllipsizeMode.END)  # (a long tool's name: cut, the button no wider)
+            b.get_child().set_max_width_chars(48)
             if css:
                 b.add_css_class(css)
             b.connect("clicked", decide, beh, always)

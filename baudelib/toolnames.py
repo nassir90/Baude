@@ -4,6 +4,7 @@ it says it and the tool's title. Where they come from, best first: Baude's own s
 them in its initialize and tools/list, as MCP's title); the servers a host's claude said it has (its system init's
 mcp_servers, by their names as configured: "claude.ai Slack"), which the host keeps and says in its info's tool_names
 for its heads; and only then the name itself made words. No GTK."""
+import json
 import re
 
 # (Baude's own MCP servers, by the name each is configured as: its title)
@@ -109,9 +110,57 @@ def describe(name):
     return source, title
 
 
+_WEB_SEARCH_TITLE = re.compile(r'\A("(?:[^"\\]|\\.)*")\s+on\s+(\S+)\Z', re.S)
+_WEB_SEARCH_DOMAIN = re.compile(r"(?:https?://)?[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
+def _unquote(quoted):
+    """Undo JSON or Go %q double-quoting around a string."""
+    try:
+        value = json.loads(quoted)
+        if isinstance(value, str):
+            return value
+    except ValueError:
+        pass
+    return re.sub(r"\\(.)", lambda m: {"n": "\n", "r": "\r", "t": "\t"}.get(m.group(1), m.group(1)), quoted[1:-1])
+
+
+def web_search(name):
+    """An Antigravity ACP web-search title ('"<quoted query>" on Web' or 'on <domain>'):
+    (unescaped query, domain or None), or None for any other tool name."""
+    if not isinstance(name, str):
+        return None
+    m = _WEB_SEARCH_TITLE.fullmatch(name.strip())
+    if not m:
+        return None
+    target = m.group(2).strip()
+    if target.lower() == "web":
+        return _unquote(m.group(1)), None
+    if _WEB_SEARCH_DOMAIN.fullmatch(target):
+        return _unquote(m.group(1)), target
+    return None
+
+
+def normalize_call(name, inp=None):
+    """Canonical (name, input) for a tool call: an Antigravity ACP web-search title becomes
+    ('WebSearch', input with unescaped query and optional domain); any other call is unchanged."""
+    parsed = web_search(name)
+    if parsed is None:
+        return name, inp if isinstance(inp, dict) else ({} if inp is None else inp)
+    query, domain = parsed
+    out = dict(inp) if isinstance(inp, dict) else {}
+    if not (isinstance(out.get("query"), str) and out["query"].strip()) and query:
+        out["query"] = query
+    if domain and not (isinstance(out.get("domain"), str) and out["domain"].strip()):
+        out["domain"] = domain
+    return "WebSearch", out
+
+
 def label(name, unnamed="MCP"):
     """A tool's name as it's shown: an MCP server's as "Server / Tool" (unnamed: what a server known only by an id is
-    called), any other as it is."""
+    called), an Antigravity web search title as "WebSearch", any other as it is."""
+    if web_search(name) is not None:
+        return "WebSearch"
     got = describe(name)
     if got is None:
         return name

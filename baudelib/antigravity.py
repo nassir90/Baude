@@ -17,7 +17,7 @@ import uuid
 
 from baudelib.claude import ClaudeProc
 from baudelib.models import antigravity_choices, antigravity_exe
-from baudelib import accounts
+from baudelib import accounts, toolnames
 
 
 def content_blocks(content):
@@ -47,6 +47,46 @@ def supported_version(value):
     """agy 1.5.1 is the first release that serves non-allowlisted ACP clients."""
     match = re.match(r"^(?:v|agy_acp_server_)?(\d+)\.(\d+)\.(\d+)", value or "")
     return match is None or tuple(map(int, match.groups())) >= (1, 5, 1)
+
+
+_WEB_SEARCH_NAMES = frozenset({"search_web", "web_search", "websearch", "search web", "search the web",
+                               "web search", "google_web_search"})
+_NON_WEB_SEARCH_KEYS = frozenset({"path", "file_path", "pattern", "directory", "dir", "url",
+                                  "SearchPath", "Directory", "TargetFile", "AbsolutePath"})
+
+
+def normalize_tool(update):
+    """Map an ACP tool_call or request_permission object to Baude's canonical (name, input)."""
+    title = update.get("title") or "Antigravity tool"
+    inp = update.get("rawInput") or {}
+    inp = dict(inp) if isinstance(inp, dict) else {"input": inp}
+    name, inp = toolnames.normalize_call(title, inp)
+    if name == "WebSearch":
+        return name, inp
+    if title.strip().lower() in _WEB_SEARCH_NAMES or (
+        update.get("kind") in ("search", "fetch")
+        and isinstance(inp.get("query"), str) and inp["query"].strip()
+        and not (_NON_WEB_SEARCH_KEYS & inp.keys())
+    ):
+        return "WebSearch", inp
+    return title, inp
+
+
+def _tool_output(update):
+    parts = []
+    for part in update.get("content") or ():
+        if not isinstance(part, dict):
+            continue
+        inner = part.get("content")
+        if isinstance(inner, dict) and isinstance(inner.get("text"), str) and inner["text"]:
+            parts.append(inner["text"])
+        elif isinstance(part.get("text"), str) and part["text"]:
+            parts.append(part["text"])
+    output = "\n".join(parts)
+    if not output and update.get("rawOutput") is not None:
+        raw = update["rawOutput"]
+        output = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False, indent=2)
+    return output
 
 
 class AntigravityProc(ClaudeProc):
@@ -312,20 +352,12 @@ class AntigravityProc(ClaudeProc):
         if tool_id not in self.tools:
             self._flush_thought()
             self._flush_text()
-            name = update.get("title") or "Antigravity tool"
-            inp = update.get("rawInput") or {}
-            if not isinstance(inp, dict):
-                inp = {"input": inp}
+            name, inp = normalize_tool(update)
             self.tools[tool_id] = name
             self.emit("assistant", message={"id": tool_id, "role": "assistant", "content": [
                 {"type": "tool_use", "id": tool_id, "name": name, "input": inp}]})
         if update.get("status") in ("completed", "failed"):
-            content = update.get("content") or []
-            output = "\n".join((part.get("content") or {}).get("text", "") for part in content
-                               if isinstance(part, dict) and isinstance(part.get("content"), dict))
-            if not output and update.get("rawOutput") is not None:
-                raw = update["rawOutput"]
-                output = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
+            output = _tool_output(update)
             if len(output) > 32_000:
                 output = "[Earlier output truncated]\n" + output[-32_000:]
             self.emit("user", message={"role": "user", "content": [{"type": "tool_result",
@@ -368,9 +400,9 @@ class AntigravityProc(ClaudeProc):
                                                                "optionId": choice["optionId"]}}})
                     return
             self.asks[rid] = options
+            name, inp = normalize_tool(tool)
             self.emit("control_request", request_id=rid, request={"subtype": "can_use_tool",
-                      "tool_name": tool.get("title") or "Antigravity tool",
-                      "input": tool.get("rawInput") or {}, "tool_use_id": tool.get("toolCallId")})
+                      "tool_name": name, "input": inp, "tool_use_id": tool.get("toolCallId")})
         elif "id" in message:
             self.write({"id": message["id"], "error": {"code": -32601, "message": "Method not supported"}})
 

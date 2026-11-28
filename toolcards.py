@@ -163,6 +163,7 @@ def answer_result(text):
 def summarize_tool(name, inp):
     """One line for a tool card header: what the call is for (Claude's description), or failing that,
     what it touches (a path, a pattern, a URL). A command without a description gets nothing."""
+    name, inp = toolnames.normalize_call(name, inp)
     if not isinstance(inp, dict):
         return ""
     if name == "AskUserQuestion" and isinstance(inp.get("questions"), list) and inp["questions"] \
@@ -251,6 +252,7 @@ def tool_label(name):
 
 def tool_input_view(name, inp):
     """A readable rendering of a tool call's input."""
+    name, inp = toolnames.normalize_call(name, inp)
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
     if not isinstance(inp, dict) or not inp:
         return box
@@ -575,6 +577,8 @@ class ToolCard(Gtk.Box):
     def __init__(self, name, tool_id):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.add_css_class("tool-card")
+        self._raw_name = name
+        name, _ = toolnames.normalize_call(name)
         TOOL_NAMES.add(name)  # (a tool this chat called: Signal can name it)
         self.name, self.tool_id, self.partial_json, self.input = name, tool_id, "", {}
         self.state, self.task, self.decision, self.listeners = "running", None, None, []
@@ -709,7 +713,7 @@ class ToolCard(Gtk.Box):
             s = answer_line({"answer": self.answer.get("values"), "text": self.answer.get("text")})
         title = wording.say("tool_calls.answered_task", task=self.answer["task"]) if self.answer is not None else \
             tool_label(self.name)
-        if self.answer is not None:  # (a task's name, however long: cut, the chat no wider for it)
+        if self.answer is not None or len(title) > 40:  # (a long name: cut, the chat no wider for it)
             self.title.set_ellipsize(Pango.EllipsizeMode.END)
             self.title.set_max_width_chars(40)
         self.title.set_markup(f"<b>{html.escape(title)}</b>")
@@ -733,7 +737,8 @@ class ToolCard(Gtk.Box):
 
     def set_input(self, inp, whole=True):
         """What it was given; whole: all of it (not yet, as a card's first drawn, before its input streams in)."""
-        self.input = inp if isinstance(inp, dict) else {}
+        _, normalized = toolnames.normalize_call(self._raw_name, inp if isinstance(inp, dict) else {})
+        self.input = normalized if isinstance(normalized, dict) else {}
         self.input_whole = whole
         self.refresh_header()
         # a plain Read's only input is the path, which the header already shows
@@ -787,7 +792,10 @@ class ToolCard(Gtk.Box):
         pending, self.pending_output = self.pending_output, []
         read = self.input.get("file_path") if self.base == "Read" else None  # (a file's lines: its code, numbered)
         for shown, lang in pending:
-            self.result_box.append(CodeBlock(shown, lang, path=read or "", numbered=bool(read)))
+            if lang == "__markdown__":
+                self.result_box.append(MarkdownView(shown))
+            else:
+                self.result_box.append(CodeBlock(shown, lang, path=read or "", numbered=bool(read)))
 
     def add_partial_json(self, chunk):
         self.partial_json += chunk
@@ -825,6 +833,8 @@ class ToolCard(Gtk.Box):
                 self.show_output()
         elif self.name == ANSWER_TASK and not is_error and (got := answer_result(text)) is not None:
             self.answer = got  # (it went through: the card says what was answered, no Output to open)
+        elif text and not is_error and self.base == "WebSearch" and not text.lstrip().startswith(("{", "[")):
+            self.add_output_text(text, "__markdown__")
         elif text and not said_nothing(self.base, text, is_error):  # (it went through: no Output to open)
             self.add_output_text(text)
         for data in images:

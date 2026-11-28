@@ -158,9 +158,10 @@ private fun report(head: List<Pair<String, String>>, read: String?, why: String 
         for (b in blocks(content)) when (b.optString("type")) {
             "text" -> b.optString("text").trim().takeIf { it.isNotEmpty() }?.let { out.add(it) }
             "tool_use" -> {
-                calls[b.optString("id")] = b.optString("name")
-                val input = (b.optJSONObject("input") ?: JSONObject()).toString(1).replace("\\/", "/")
-                out.add(Wording.Report.toolCall(name = b.optString("name")) + "\n" + trimmed(input, ITEM))
+                val (name, inpObj) = McpNames.normalizeCall(b.optString("name"), b.optJSONObject("input"))
+                calls[b.optString("id")] = name
+                val input = inpObj.toString(1).replace("\\/", "/")
+                out.add(Wording.Report.toolCall(name = name) + "\n" + trimmed(input, ITEM))
             }
             "tool_result" -> {
                 val res = b.opt("content").let { r ->

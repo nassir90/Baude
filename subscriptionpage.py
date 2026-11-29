@@ -1,8 +1,11 @@
-"""Settings → Subscriptions (Baude's and Record's; the phone's SubscriptionsScreen the same): the Claude and Codex
-subscription accounts kept on the host picked beside New session (win.terminal_host, as ☰ → Terminal, Kubernetes and
-Databases are), changed there through its accounts op (hostaccounts): for each provider, a card per subscription (Disabled where it is; ⋮: an account's Rename…, Sign In Again… or Replace
-Token…, Remove…, and every card's Disable or Enable, Auto Disable on Exhaustion and Auto Resume on Reset; each card with its usage as a bar per limit, read every USAGE_S while the page is shown in the window in front), and Add
-account (where the host lacks the provider's program, what Settings → Dependencies says of it instead: depsview.row).
+"""Settings → Subscriptions (Baude's and Record's; the phone's SubscriptionsScreen the same): the Claude, Codex and Antigravity
+subscription accounts kept on the hosts picked (the host picked beside New session by default), changed there through
+each host's accounts op (hostaccounts): a ledger, a row per subscription (its provider's logo, name, its host's tag
+where it isn't under its host's heading, Disabled where it is; its limits as context bars with when they reset,
+subscriptionparts; ⋮: an account's Rename…, Sign In Again… or Replace Token…, Remove…, and every row's Disable or
+Enable, Auto Disable on Exhaustion and Auto Resume on Reset), read every USAGE_S while the page is shown in the window in
+front, grouped by host or provider (Group By), sorted by usage or time to reset (Sort By), the exhausted last; and Add
+Subscription… (where the host lacks the provider's program, greyed: Settings → Dependencies says what it needs).
 A Claude account is signed in to with claude auth login run on
 the host with the account's own folder: the page to open shown as a link, and a box for the code it shows; or added
 with a pasted token from claude setup-token or an Anthropic API key (the only way where the host has no claude), or an
@@ -20,6 +23,7 @@ import time
 from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
 from baudelib import deps, icons, tokens, wire, wording
+from subscriptionparts import clock_24h, limit_label, limit_lines  # noqa: F401  (limit_label: the page's, as ever)
 
 PROVIDERS = (("claude", "report.claude", "claude"), ("codex", "programs.codex", "openai"),
              ("antigravity", "programs.antigravity", "gemini"))
@@ -27,6 +31,8 @@ USAGE_S = 30  # (how often a shown page reads its subscriptions' usage again)
 PENDING_S = 1  # (how soon to re-list while the host is still checking Antigravity's CLI default)
 CODEX_CLI = "codex"  # (Codex's CLI's own sign-in's usage key, as its host says it: accounts.CODEX_CLI)
 ANTIGRAVITY_CLI = "antigravity"
+LEDGER_W = 460  # (a row's limits, two to a line: their width)
+SORTS = {"usage": "subscriptions.sort_usage", "reset": "subscriptions.sort_reset"}  # (Sort By's: its most used limit, its first reset)
 MENU_USAGE_W = tokens.px("subscriptions.menu-usage-width")  # (☰'s usage row's least width: MenuUsage.fit)
 STALE_OPACITY = tokens.number("subscriptions.stale-opacity")  # (a card's usage as the host last read it, till the page's own read answers)
 
@@ -44,34 +50,6 @@ def provider_heading(title, logo):
     label.add_css_class("heading")
     heading.append(label)
     return heading
-
-
-def clock_24h():
-    """Whether the desktop shows the time of day on a 24-hour clock: its own setting where it has one, else its locale's."""
-    source = Gio.SettingsSchemaSource.get_default()
-    if source is not None and source.lookup("org.gnome.desktop.interface", True) is not None:
-        setting = Gio.Settings.new("org.gnome.desktop.interface").get_string("clock-format")
-        if setting in ("12h", "24h"):
-            return setting == "24h"
-    return not GLib.DateTime.new_now_local().format("%p")
-
-
-def limit_label(key, name, resets):
-    """A limit's name over its bar, with when it resets in the viewer's local time and clock: Five Hour Limit (Resets
-    3:00 PM), Weekly Limit (Resets Friday 3:00 PM), or just the time where it resets today."""
-    if resets is None:
-        return name
-    when = GLib.DateTime.new_from_unix_local(int(resets))
-    time = when.format("%H:%M" if clock_24h() else "%-I:%M %p")
-    today = when.format("%Y-%m-%d") == GLib.DateTime.new_now_local().format("%Y-%m-%d")
-    day = when.format("%A")
-    if key == "five_hour":
-        return wording.say("subscriptions.five_hour_limit", time=time)
-    if key == "seven_day":
-        return wording.say("subscriptions.weekly_limit_today", time=time) if today else \
-            wording.say("subscriptions.weekly_limit", day=day, time=time)
-    return wording.say("subscriptions.other_limit_today", name=name, time=time) if today else \
-        wording.say("subscriptions.other_limit", name=name, day=day, time=time)
 
 
 def resume_line(at):
@@ -190,15 +168,23 @@ class Page(Adw.PreferencesPage):
                 clamp.set_tightening_threshold(100_000)
         self.win, self.sections = win, []
         top = Adw.PreferencesGroup()
-        self.by_host = Gtk.ToggleButton(label=wording.say("subscriptions.by_host"), valign=Gtk.Align.CENTER)
-        self.by_provider = Gtk.ToggleButton(label=wording.say("subscriptions.by_provider"), valign=Gtk.Align.CENTER,
+        self.by_host = Gtk.ToggleButton(label=wording.say("new_session.host"), valign=Gtk.Align.CENTER)
+        self.by_provider = Gtk.ToggleButton(label=wording.say("meta_settings.provider"), valign=Gtk.Align.CENTER,
                                             group=self.by_host)
         views = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER)
         views.append(self.by_host)
         views.append(self.by_provider)
+        self.sorts = {key: Gtk.Button(valign=Gtk.Align.CENTER) for key in SORTS}
+        sorts = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER)
+        for key, button in self.sorts.items():  # (each pressed: ascending, descending, then neither: by name)
+            button.connect("clicked", lambda _b, key=key: self.set_sort(key))
+            sorts.append(button)
         self.hosts_btn = Gtk.MenuButton(valign=Gtk.Align.CENTER, tooltip_text=wording.say("subscriptions.hosts"))
-        bar = Gtk.Box(spacing=8)  # (no card round it: the view's toggles at the left, the hosts' menu at the right, #375)
-        bar.append(views)
+        bar = Gtk.Box(spacing=8)  # (no card round it: Group By and Sort By at the left, the hosts' menu at the right, #375)
+        for said, choice in (("subscriptions.group_by", views), ("subscriptions.sort_by", sorts)):
+            bar.append(Gtk.Label(label=wording.say(said), css_classes=["dim-label"], valign=Gtk.Align.CENTER,
+                                 margin_start=0 if choice is views else 10))
+            bar.append(choice)
         bar.append(Gtk.Box(hexpand=True))
         self.add_btn = Gtk.Button(label=wording.say("subscriptions.add_subscription"), valign=Gtk.Align.CENTER,
                                   css_classes=["suggested-action"])  # (one Add for every host and kind: #384)
@@ -210,13 +196,16 @@ class Page(Adw.PreferencesPage):
         self.body_group = Adw.PreferencesGroup()
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
         self.body_group.add(self.body)
+        self.holder = Gtk.Box()  # (the shown hosts' sections, drawing nothing themselves: their rows go in body)
+        self.body_group.add(self.holder)
         self.add(self.body_group)
         self.spare = Gtk.Box(visible=False)  # (a host's subscriptions to add to when it isn't shown: never seen)
         self.body_group.add(self.spare)
-        self.spares = {}
+        self.spares, self.lists, self.laid, self.arranging = {}, [], None, None
         (self.by_provider if self.view() == "provider" else self.by_host).set_active(True)
         for button, view in ((self.by_host, "host"), (self.by_provider, "provider")):
             button.connect("toggled", lambda b, view=view: b.get_active() and self.set_view(view))
+        self.sync_sorts()
         self.make_menu()
         self.show_sections()
 
@@ -227,7 +216,32 @@ class Page(Adw.PreferencesPage):
     def set_view(self, view):
         from widgets import save_settings
         save_settings(subscription_view=view)
-        self.show_sections()
+        self.arrange()
+
+    def sort(self):
+        """How the rows are sorted (settings.json's subscription_sort): (SORTS' key, descending), else None: by name."""
+        from widgets import load_settings
+        got = load_settings().get("subscription_sort")
+        return (got.lstrip("-"), got.startswith("-")) if isinstance(got, str) and got.lstrip("-") in SORTS else None
+
+    def set_sort(self, key):
+        """A sort pressed: ascending, descending if it was, then off (by name); another's, ascending."""
+        from widgets import save_settings
+        now = self.sort()
+        nxt = key if now is None or now[0] != key else ("-" + key) if not now[1] else None
+        save_settings(subscription_sort=nxt)
+        self.sync_sorts()
+        self.arrange()
+
+    def sync_sorts(self):
+        """Each sort's button as it's on: its name with ↑ or ↓, shaded; else its name."""
+        now = self.sort()
+        for key, button in self.sorts.items():
+            name = wording.say(SORTS[key])
+            on = now is not None and now[0] == key
+            button.set_label(wording.say("subscriptions.sorted_down" if now[1] else "subscriptions.sorted_up", name=name)
+                             if on else name)
+            (button.add_css_class if on else button.remove_css_class)("sort-on")
 
     def default_key(self):
         """The host picked beside New session's key, as hosts_here has it (this machine's: local)."""
@@ -286,49 +300,100 @@ class Page(Adw.PreferencesPage):
                                  ", ".join(names.get(k, k) for k in picked) or wording.say("subscriptions.no_hosts"))
 
     def show_sections(self):
-        """Under the filter, by host (a section each, named when there's more than one) or by provider (a section
-        each, every host's cards named with it)."""
+        """A section for each host under the filter, its rows laid out by arrange."""
         hosts, picked = hosts_here(self.win), self.picked()
         shown = hosts if picked == "all" else [h for h in hosts if h[0] in picked]
         for section in self.sections:
             section.stop_timer()
-        while (child := self.body.get_first_child()) is not None:
-            self.body.remove(child)
+            self.holder.remove(section)
         self.sections = []
-        if self.view() == "provider":  # (BaudeInternal#401: the provider's heading once, then every host's cards
-            for provider, title, logo in PROVIDERS:  # under it, each named "<name> (<host>)")
-                group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-                group.append(provider_heading(title, logo))
-                sections = []
-                for _k, where, name in shown:
-                    section = HostSubscriptions(self.win, where, name, providers=(provider,),
-                                                named=len(shown) > 1)
-                    sections.append(section)
-                    group.append(section)
-                def seen(*_a, group=group, sections=sections):  # (a provider no host has: not drawn at all)
-                    group.set_visible(any(s.get_visible() for s in sections))
-                for section in sections:
-                    section.connect("notify::visible", seen)
-                seen()
-                self.sections.extend(sections)
-                self.body.append(group)
-            return
         for _k, where, name in shown:
-            section = HostSubscriptions(self.win, where, name, named=len(shown) > 1)
+            section = HostSubscriptions(self.win, where, name, named=len(shown) > 1, changed=self.arrange_soon)
             self.sections.append(section)
-            self.body.append(section)
+            self.holder.append(section)
+        self.arrange()
 
     def section_for(self, key):
-        """The host's subscriptions to add to: its section shown By Host, else one kept out of sight."""
+        """The host's subscriptions to add to: its section shown, else one kept out of sight."""
         where, name = next((w, n) for k, w, n in hosts_here(self.win) if k == key)
-        if self.view() == "host":
-            for section in self.sections:
-                if section.where == where:
-                    return section
+        for section in self.sections:
+            if section.where == where:
+                return section
         if key not in self.spares:
             self.spares[key] = HostSubscriptions(self.win, where, name)
             self.spare.append(self.spares[key])
         return self.spares[key]
+
+    def arrange_soon(self):
+        if self.arranging is None:
+            self.arranging = GLib.idle_add(self.arrange)
+
+    def groups(self):
+        """The rows as they're laid out: [(heading: (host name) or (provider, title, logo), or None, [row])]; each
+        host's (By Host) or provider's (By Provider), the hosts' in their order, a host's error first; the exhausted
+        ones last, under Exhausted (None: its own heading), each list sorted as picked."""
+        entries = [e for section in self.sections for e in section.entries]
+        sort = self.sort()
+
+        def order(e):
+            if sort is None:
+                return (e.name.casefold(), e.host)
+            value = e.most_used() if sort[0] == "usage" else e.next_reset()
+            if value is None or (sort[0] == "usage" and e.unread()):  # (unread, or no reset said: last either way)
+                return (1, 0, e.name.casefold(), e.host)
+            return (0, -value if sort[1] else value, e.name.casefold(), e.host)
+        live = [e for e in entries if not e.exhausted()]
+        out = []
+        if self.view() == "provider":
+            out += [(("error", s.host), [e.row for e in s.entries]) for s in self.sections if s.error_row]
+            for provider, title, logo in PROVIDERS:
+                mine = sorted((e for e in live if e.provider == provider), key=order)
+                if mine:
+                    out.append(((provider, title, logo), [e.row for e in mine]))
+        else:
+            for section in self.sections:
+                mine = sorted((e for e in live if e.section is section), key=order)
+                if mine:
+                    out.append((("host", section.host), [e.row for e in mine]))
+        spent = sorted((e for e in entries if e.exhausted() and not e.error), key=order)
+        if spent:
+            out.append((None, [e.row for e in spent]))
+        return out
+
+    def arrange(self):
+        """The rows laid out again (groups) where that's changed: each group's heading over its boxed list; a row's host
+        tag shown where its heading isn't its host's (more than one host shown; never this machine's)."""
+        self.arranging = None
+        groups = self.groups()
+        laid = [(h, [id(r) for r in rows]) for h, rows in groups]
+        if laid == self.laid:
+            return False
+        self.laid = laid
+        for rows in self.lists:
+            while (row := rows.get_first_child()) is not None:
+                rows.remove(row)
+        self.lists = []
+        while (child := self.body.get_first_child()) is not None:
+            self.body.remove(child)
+        many = len(self.sections) > 1
+        for heading, rows in groups:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            if heading is None:
+                box.append(Gtk.Label(label=wording.say("subscriptions.exhausted"), xalign=0, css_classes=["heading"]))
+            elif heading[0] in ("host", "error"):
+                if many:
+                    box.append(Gtk.Label(label=heading[1], xalign=0, css_classes=["title-4"]))
+            else:
+                box.append(provider_heading(heading[1], heading[2]))
+            listed = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+            for row in rows:
+                if getattr(row, "tag", None) is not None:
+                    row.tag.set_visible(many and not row.here and (heading is None or heading[0] != "host"))
+                listed.append(row)
+            box.append(listed)
+            self.lists.append(listed)
+            self.body.append(box)
+        return False
 
     def pick_kind(self):
         """Add Subscription… (BaudeInternal#384): the host (the first one shown, else the one picked beside New
@@ -385,7 +450,7 @@ class Page(Adw.PreferencesPage):
         return dlg
 
     def reread(self, where):
-        """Every section of the host (By Provider's, one per provider) read again: one was added to."""
+        """The host's section read again: one was added to."""
         for section in self.sections:
             if section.where == where:
                 section.ask({"what": "list"})
@@ -403,41 +468,27 @@ def _kept_key(where):
 
 
 class HostSubscriptions(Gtk.Box):
-    """A host's subscriptions on the page (where, name): its accounts as the host last said them, and each
-    subscription's usage (usage: its usage key, an account's id, "" for Claude's CLI's own sign-in and CODEX_CLI for
-    Codex's → its limits [(name, percent)], or what to say instead), read as the page is shown and every USAGE_S while
-    it is; till its first read answers, what the host last read (last: id → its limits), greyed. named: titled with its
-    host's name (more than one shown)."""
+    """A host's subscriptions on the page (where, name), drawing nothing itself: its accounts as the host last said
+    them, a ledger row each (entries: the Page lays them out), and each subscription's usage (usage: its usage key, an
+    account's id, "" for Claude's CLI's own sign-in and CODEX_CLI for Codex's → its limits [(key, name, percent,
+    resets)], or what to say instead), read as the page is shown and every USAGE_S while it is; till its first read
+    answers, what the host last read (last: id → its limits), greyed. changed(): its rows, or what they're sorted by,
+    changed."""
 
-    def __init__(self, win, where, host, named=False, providers=None):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=18)
-        self.where, self.host, self.named = where, host, named
-        self.providers = providers  # (By Provider's: only that provider's, its heading named with its host)
-        if named and providers is None:
-            title = Gtk.Label(label=host, xalign=0, css_classes=["title-4"])
-            self.append(title)
+    def __init__(self, win, where, host, named=False, changed=None):
+        super().__init__()
+        self.where, self.host, self.named, self.changed = where, host, named, changed or (lambda: None)
         self.here = wire.is_local(self.where)  # (the host's this machine's: a sign-in's page opened here at once)
         self.accounts, self.claude_cli, self.antigravity_cli, self.missing = [], True, False, {}
         self.ag_pending, self.pending_timer = False, None
         self.disabled, self.auto = set(), set()  # (subscriptions disabled, and auto-disabling as they're exhausted: usage keys)
         self.resumes = set()  # (those resuming their chats a usage limit stopped as it resets: usage keys)
         self.codex_usage = False  # (whether the host reads Codex usage: an older host's reads of Codex's CLI default are Claude's)
-        self.lists, self.usage, self.bars, self.reading, self.last = {}, {}, {}, set(), {}
+        self.usage, self.bars, self.reading, self.last = {}, {}, set(), {}
+        self.entries, self.error_row = [], None
         self.tracked = {}
         self.as_of = {}  # (a subscription's usage as its chats' turns last said it: when, by usage key)
         self.shown, self.timer, self.window_watch = None, None, None
-        for provider, title, logo in PROVIDERS:
-            if self.providers is not None and provider not in self.providers:
-                continue
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            said = wording.say(title)
-            if self.providers is None:  # (By Provider's heading is the page's, once for every host)
-                box.append(provider_heading(title, logo))
-            cards = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            box.append(cards)
-            box.update_property([Gtk.AccessibleProperty.LABEL], [said])
-            self.append(box)
-            self.lists[provider] = cards
         for field, value in (_KEPT.get(_kept_key(self.where)) or {}).items():  # (what's known of it already, #380)
             setattr(self, field, value)
         self.fill()
@@ -547,59 +598,64 @@ class HostSubscriptions(Gtk.Box):
                 self.disabled, self.auto, self.resumes)
 
     def fill(self, error=None):
+        """Its rows made again: a row for each subscription (each provider's CLI default first), else its error's."""
         self.shown = None if error else self.drawn()
-        self.bars = {}
-        for provider, cards in self.lists.items():
-            while (child := cards.get_first_child()) is not None:
-                cards.remove(child)
-            if error:
-                rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
-                rows.append(Adw.ActionRow(title=GLib.markup_escape_text(error), sensitive=False))
-                cards.append(rows)
-                continue
-            mine = [a for a in self.accounts if a["provider"] == provider]
-            if self.cli_card(provider):
-                cards.append(self.card(provider, None))
-            for account in mine:
-                cards.append(self.card(provider, account))
-            # (a provider the host has none of: not drawn at all, nor what it'd need; Dependencies says that, and Add
+        self.bars, self.entries, self.error_row = {}, [], None
+        if error:
+            self.error_row = Adw.ActionRow(title=GLib.markup_escape_text(error), sensitive=False)
+            self.entries = [Entry(self, None, None, error, self.error_row)]
+        else:
+            # (a provider the host has none of: no row at all, nor what it'd need; Dependencies says that, and Add
             # Subscription… greys what can't be added: BaudeInternal#381)
-            cards.get_parent().set_visible(cards.get_first_child() is not None)
-        self.set_visible(error is not None or
-                         any(c.get_first_child() is not None for c in self.lists.values()))
+            for provider, _title, _logo in PROVIDERS:
+                if self.cli_card(provider):
+                    self.entries.append(self.card(provider, None))
+                for account in self.accounts:
+                    if account["provider"] == provider:
+                        self.entries.append(self.card(provider, account))
+            for key in self.bars:
+                self.fill_bars(key, quiet=True)
+        self.changed()
 
     def card(self, provider, account):
-        """A subscription's card: its name, Disabled where it is, and ⋮ (an account's: Rename…, Sign In Again… or
-        Replace Token…; every card's: Disable or Enable, Auto Disable on Exhaustion, Auto Resume on Reset; an account's: Remove…), then its
-        usage: a bar for each limit with its percentage."""
+        """A subscription's ledger row (its Entry): its provider's logo, its name, its host's tag (shown where the row
+        isn't under its host's heading) and Disabled where it is, at its top left; its limits, two to a line, each the
+        context bar with its percentage and when it resets (limit_lines); ⋮ (an account's: Rename…, Sign In Again…
+        or Replace Token…; every row's: Disable or Enable, Auto Disable on Exhaustion, Auto Resume on Reset; an
+        account's: Remove…)."""
+        from widgets import host_tag
         key = account["id"] if account else "" if provider == "claude" else \
             ANTIGRAVITY_CLI if provider == "antigravity" else CODEX_CLI
-        card = Gtk.Box(css_classes=["card"])
-        inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, hexpand=True, margin_top=6, margin_bottom=12,
-                         margin_start=12, margin_end=6)
-        card.append(inside)
-        top = Gtk.Box(spacing=8, height_request=34)  # (as high with ⋮ as without)
         named = account["name"] if account else wording.say("subscriptions.cli_default")
-        if self.providers is not None and self.named:  # (By Provider, more than one host: whose it is)
-            named = wording.say("new_session.host_named", name=named, host=self.host)
-        name = Gtk.Label(label=named, xalign=0, hexpand=True, ellipsize=3)
-        top.append(name)
+        row = Adw.ActionRow(activatable=False)
+        who = Gtk.Box(spacing=8, valign=Gtk.Align.START, margin_top=12)
+        who.append(Gtk.Image.new_from_file(os.path.join(icons.folder("models"), "baude-model-%s-symbolic.svg" % next(
+            logo for p, _t, logo in PROVIDERS if p == provider))))
+        who.append(Gtk.Label(label=named, xalign=0, ellipsize=Pango.EllipsizeMode.END))
+        row.tag, row.here = host_tag(self.host, apart=True), self.here  # (this machine's: never tagged)
+        who.append(row.tag)
         if key in self.disabled:
-            top.append(Gtk.Label(label=wording.say("subscriptions.disabled"), css_classes=["dim-label"]))
-        top.append(self.account_menu(provider, key, account))
-        inside.append(top)
+            who.append(Gtk.Label(label=wording.say("subscriptions.disabled"), css_classes=["dim-label"]))
+        row.add_prefix(who)
+        row.update_property([Gtk.AccessibleProperty.LABEL], [named])
         if provider == "antigravity" or provider == "claude" or self.codex_usage:
-            bars = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_end=6)
-            inside.append(bars)
+            bars = Gtk.Grid(column_spacing=20, row_spacing=8, column_homogeneous=True, width_request=LEDGER_W,
+                            margin_top=10, margin_bottom=10, valign=Gtk.Align.CENTER)
+            bars.set_hexpand(False)  # (its bars' hexpand not taken up: every row's limits as wide, in line)
+            row.add_suffix(bars)
             self.bars[key] = bars
-            self.fill_bars(key)
-        return card
+        menu = self.account_menu(provider, key, account)
+        menu.set_valign(Gtk.Align.START)
+        menu.set_margin_top(6)
+        row.add_suffix(menu)
+        return Entry(self, provider, key, named, row)
 
-    def fill_bars(self, profile):
-        """A card's usage as last read: a bar for each limit, its name and percentage over it; else what was
-        said instead. Till it's first read here, the host's last reading greyed (Checking… where it has none)."""
+    def fill_bars(self, profile, quiet=False):
+        """A row's usage as last read (limit_lines); else what was said instead. Till it's first read here, the
+        host's last reading greyed (Checking… where it has none). What it's sorted by kept (quiet: not said)."""
         bars = self.bars.get(profile)
-        if bars is None:
+        entry = next((e for e in self.entries if e.key == profile), None)
+        if bars is None or entry is None:
             return
         read = self.usage.get(profile)
         stale = read is None and profile in self.last
@@ -610,7 +666,13 @@ class HostSubscriptions(Gtk.Box):
                                                   for a in self.accounts):
             tracked = self.tracked.get(profile)
             read = read if read is not None else (tracked if _has_cost(tracked) else None)
-        usage_lines(bars, read, as_of=None if stale else self.as_of.get(profile))
+        entry.limits = limit_lines(bars, read, as_of=None if stale else self.as_of.get(profile))
+        said = not entry.limits and bars.get_first_child() is not None and bars.get_first_child().get_next_sibling() is None
+        bars.set_valign(Gtk.Align.START if said else Gtk.Align.CENTER)  # (one line said instead: on a line with the
+        bars.set_margin_top(14 if said else 10)                         #  name and ⋮, the row no higher than that)
+        bars.set_margin_bottom(14 if said else 10)
+        if not quiet:
+            self.changed()
 
     def account_menu(self, provider, key, account):
         """A card's ⋮: an account's Rename… and Sign In Again… (Replace Token…); every card's Disable (Enable, where
@@ -754,55 +816,31 @@ def _read(reply):
                        if reply.get("after_turn") else "subscriptions.usage_unavailable"), None
 
 
-def usage_lines(box, read, narrow=None, as_of=None):
-    """read (a subscription's limits [(key, name, percent, resets)], an Antigravity subscription's tracked usage
-    {context_used, context_size, cost_usd}, or what to say instead) drawn into box: a line for each limit, its name and
-    percentage, its bar under it (Antigravity's: its quotas, then its reported cost dim; not its latest context, which
-    says nothing of the subscription: BaudeInternal#343) (a Subscriptions card's, and ☰'s usage row's); as_of (where
-    they're as its chats' turns last said them: when), Last update <how long ago> dim under them. narrow (☰'s:
-    its width in characters, MenuUsage.fit's): no word asks for more width than the row's, a limit's name cut with …
-    where it doesn't fit, what's said instead wrapped within it."""
-    while (child := box.get_first_child()) is not None:
-        box.remove(child)
-    if isinstance(read, dict):
-        limits = read.get("limits") or []
-        for key, name, percent, resets in limits:
-            _bar(box, limit_label(key, name, resets), wording.say("subscriptions.usage_percent", percent=f"{percent:g}"),
-                 percent / 100, narrow)
-        tracked = read.get("tracked") if "tracked" in read else read
-        tracked = tracked if isinstance(tracked, dict) else {}
-        if isinstance(tracked.get("cost_usd"), (int, float)):
-            box.append(Gtk.Label(label=wording.say("subscriptions.antigravity_cost",
-                                                    cost=f"{tracked['cost_usd']:.4f}"), xalign=0, wrap=True,
-                                 css_classes=["dim-label"]))
-        if limits and as_of is not None:
-            from widgets import say_time
-            before, _, after = wording.say("subscriptions.last_update", ago="\0").partition("\0")
-            box.append(say_time(Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"],
-                                          **({"max_width_chars": narrow} if narrow else {})), as_of, before, after))
-        return
-    if not isinstance(read, list):
-        box.append(Gtk.Label(label=read or wording.say("subscriptions.checking"), xalign=0, wrap=True,
-                             css_classes=["dim-label"], **({"max_width_chars": narrow} if narrow else {})))
-        return
-    for key, name, percent, resets in read:
-        _bar(box, limit_label(key, name, resets), wording.say("subscriptions.usage_percent", percent=f"{percent:g}"),
-             percent / 100, narrow)
-    if as_of is not None:
-        from widgets import say_time
-        before, _, after = wording.say("subscriptions.last_update", ago="\0").partition("\0")
-        box.append(say_time(Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"],
-                                      **({"max_width_chars": narrow} if narrow else {})), as_of, before, after))
+class Entry:
+    """A subscription as Subscriptions lays it out: its row, and what that's sorted and grouped by (its host's section,
+    provider, usage key, name, limits as last drawn [(key, name, percent, resets)]). An error's: no provider."""
 
+    def __init__(self, section, provider, key, name, row):
+        self.section, self.provider, self.key, self.name, self.row = section, provider, key, name, row
+        self.host, self.error, self.limits = section.host, provider is None, []
 
-def _bar(box, name, amount, fraction, narrow):
-    """A line of name and amount (dim, at its end) with a bar under it filled fraction of the way: a limit's."""
-    line = Gtk.Box(spacing=8)
-    line.append(Gtk.Label(label=name, xalign=0, hexpand=True,
-                          **({"ellipsize": 3, "max_width_chars": 1} if narrow else {"wrap": True})))
-    line.append(Gtk.Label(label=amount, css_classes=["dim-label", "numeric"]))
-    box.append(line)
-    box.append(Gtk.ProgressBar(fraction=max(0.0, min(1.0, fraction))))
+    def most_used(self):
+        """How much of its most used limit is used."""
+        return max((p for _k, _n, p, _r in self.limits), default=0)
+
+    def unread(self):
+        return not self.limits
+
+    def next_reset(self):
+        """When its first limit to reset resets (seconds since 1970), or None."""
+        now = time.time()
+        return min((r for *_x, r in self.limits if isinstance(r, (int, float)) and r > now), default=None)
+
+    def exhausted(self):
+        """Whether a limit that stops it is used up (accounts.limits_exhausted: Claude's whole subscription's, any of
+        Codex's or Antigravity's)."""
+        from baudelib import accounts
+        return not self.error and accounts.limits_exhausted([(k, p) for k, _n, p, _r in self.limits], self.provider)
 
 
 def open_subscriptions(win):
@@ -831,8 +869,8 @@ def usage_account(win):
 
 
 class MenuUsage(Gtk.Button):
-    """☰'s usage row (Baude's and Record's): the subscription the chat runs under (usage_account), its name, then each
-    limit's name, percentage and bar as its Subscriptions card has them, read as ☰ opens (again once USAGE_S has
+    """☰'s usage row (Baude's and Record's): the subscription the chat runs under (usage_account), its name, then its
+    limits one to a line as its Subscriptions row has them (limit_lines), read as ☰ opens (again once USAGE_S has
     passed, after an answer or an error, or at once for another subscription); the host's last reading greyed till then,
     else a placeholder as high as two limits. It's in ☰ as ☰ opens, as wide as the longest limit a host can say needs
     at the viewer's clock and text size (fit; MENU_USAGE_W at least) whatever it shows (a longer name cut with …), so the
@@ -848,7 +886,7 @@ class MenuUsage(Gtk.Button):
         self.popover, self.section = popover, section
         inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=4, margin_bottom=4)
         self.name = Gtk.Label(xalign=0, ellipsize=3, max_width_chars=1, css_classes=["heading"])
-        self.bars = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.bars = Gtk.Grid(row_spacing=6)
         inside.append(self.name)
         inside.append(self.bars)
         self.set_child(inside)
@@ -904,37 +942,29 @@ class MenuUsage(Gtk.Button):
 
     def fit(self):
         """Its width (as it's in ☰, at the viewer's text size), for good: room for the longest limit line a host can
-        say at the viewer's clock, Weekly Limit (Resets <the longest day's name> <the widest time>) and 100%, as
-        usage_lines draws it, beside its padding; MENU_USAGE_W at least."""
-        clock = "%H:%M" if clock_24h() else "%-I:%M %p"
-        days = [GLib.DateTime.new_local(2026, 11, 23 + i, 12, 0, 0).format("%A") for i in range(7)]
-        times = [GLib.DateTime.new_local(2026, 11, 23, h, 59, 0).format(clock) for h in (0, 10, 12, 20, 22, 23)]
-        probe = Gtk.Label()
-        longest = max((wording.say("subscriptions.weekly_limit", day=d, time=t) for d in days for t in times),
-                      key=lambda text: (probe.set_label(text), probe.measure(Gtk.Orientation.HORIZONTAL, -1)[1])[1])
-        line = Gtk.Box(spacing=8)  # (a line as usage_lines draws it, its name on one line)
-        line.append(Gtk.Label(label=longest))
-        line.append(Gtk.Label(label=wording.say("subscriptions.usage_percent", percent="100"),
-                              css_classes=["dim-label", "numeric"]))
+        say, Week and resets in 2h 59m as limit_lines draws it, beside its padding; MENU_USAGE_W at least."""
+        line = Gtk.Box(spacing=6)  # (a line as limit_lines draws it)
+        line.append(Gtk.Label(label=wording.say("subscriptions.week"), css_classes=["caption"]))
+        line.append(Gtk.Label(label=wording.say("subscriptions.resets_in", time=wording.say(
+            "time.hours_minutes", hours=2, minutes=59)), css_classes=["caption"]))
         self.set_size_request(-1, -1)
         pad = self.measure(Gtk.Orientation.HORIZONTAL, -1)[1] - self.inside.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
         text = max(MENU_USAGE_W - pad, line.measure(Gtk.Orientation.HORIZONTAL, -1)[1])
         self.set_size_request(pad + text, -1)
-        probe.set_label("")
-        probe.add_css_class("dim-label")
+        probe = Gtk.Label(css_classes=["dim-label"])
         metrics = probe.get_pango_context().get_metrics(None, None)  # (as a label counts its characters)
         char = max(metrics.get_approximate_char_width(), metrics.get_approximate_digit_width()) / Pango.SCALE
-        self.chars = max(1, int(text / char))  # (what's said in its place wraps within it: usage_lines)
+        self.chars = max(1, int(text / char))  # (what's said in its place wraps within it: limit_lines)
 
     def placeholder(self):
         """Till the first answer: Checking… over two empty limits, as high as two limits are."""
         self.name.set_label(wording.say("subscriptions.checking"))
         self.name.set_visible(True)
-        usage_lines(self.bars, [("", " ", 0, None)] * 2, narrow=self.chars)
-        for child in list(_children(self.bars)):
-            if isinstance(child, Gtk.Box):
-                for label in _children(child):
-                    label.set_opacity(0)  # (no 0%: only the line's height kept)
+        limit_lines(self.bars, [("", " ", 0, None)] * 2, columns=1, narrow=self.chars)
+        for cell in list(_children(self.bars)):
+            line, meter = cell.get_first_child(), cell.get_last_child()
+            line.set_opacity(0)  # (no name nor 0%: only the line's height kept)
+            meter.set_text("")
         self.bars.set_opacity(STALE_OPACITY)
 
     def current(self, ticket, target):
@@ -1018,7 +1048,7 @@ class MenuUsage(Gtk.Button):
 
     def show_read(self, limits, said, stale=False, as_of=None):
         self.bars.set_opacity(STALE_OPACITY if stale else 1)
-        usage_lines(self.bars, limits if limits is not None else said, narrow=self.chars, as_of=as_of)
+        limit_lines(self.bars, limits if limits is not None else said, as_of=as_of, columns=1, narrow=self.chars)
         self.name.set_visible(bool(self.name.get_label()))
         self.shown(True)
 

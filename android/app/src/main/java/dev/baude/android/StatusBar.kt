@@ -232,6 +232,14 @@ fun ContextMeter(shown: ContextShown, full: Boolean, text: Color) {
     }
 }
 
+/** A host's name, verbatim, in a faint rounded box, as a chat's status bar shows the host it lives on (widgets.host_tag). */
+@Composable
+fun HostTag(name: String, color: Color, modifier: Modifier = Modifier) {
+    val c = LocalBaude.current
+    Text(name, style = Type.mono.copy(fontSize = Type.caption.fontSize), color = color, maxLines = 1,
+        modifier = modifier.clip(RoundedCornerShape(4.dp)).background(c.fg.copy(alpha = 0.10f)).padding(horizontal = 5.dp))
+}
+
 /** The thin bar under a chat's box (BaudeWindow's status bar): the working dots, the chat's host, its folder and last
  * turn, the background tasks button, what it's spent, the context meter. */
 @Composable
@@ -281,9 +289,7 @@ fun StatusBar(chat: Chat, openPage: (String) -> Unit) {
             WorkingDots(dots, ((now - chat.activityAt) / 1000).coerceAtLeast(0))
         }
         Box(Modifier.layoutId("host")) {
-            Text(Mesh.label(at), style = Type.mono.copy(fontSize = Type.caption.fontSize), color = text, maxLines = 1,
-                modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(c.fg.copy(alpha = 0.10f)).padding(horizontal = 5.dp)
-                    .tip((if (address != null) Wording.StatusBar.hostTipAt(address = address) else Wording.StatusBar.hostTip) +
+            HostTag(Mesh.label(at), text, Modifier.tip((if (address != null) Wording.StatusBar.hostTipAt(address = address) else Wording.StatusBar.hostTip) +
                         (session?.account?.name?.let { "\n" + Wording.Subscriptions.accountLine(name = it) } ?: "")))
         }
         val cwd = session?.cwd.orEmpty()

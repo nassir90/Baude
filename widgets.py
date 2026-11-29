@@ -864,6 +864,13 @@ def put_caret(view, caret):
         buf.select_range(buf.get_iter_at_offset(caret[0]), buf.get_iter_at_offset(caret[1]))
 
 
+def host_tag(name, apart=False):
+    """A host's name, verbatim, in a faint rounded box, as a chat's status bar shows the host it lives on. apart: on
+    its own (not in the status bar, whose smaller, dimmer text it takes)."""
+    return Gtk.Label(label=name, valign=Gtk.Align.CENTER,
+                     css_classes=["host-tag", "chat-host", "mono", *(["apart"] if apart else [])])
+
+
 def walk(widget):
     """widget and all its descendants, in document order."""
     yield widget

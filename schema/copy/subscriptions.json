@@ -85,8 +85,18 @@
     "not_installed": "Not installed on {$host}",
     "hosts": "Hosts",
     "all_hosts": "All hosts",
-    "by_host": "By Host",
-    "by_provider": "By Provider",
-    "no_hosts": "No hosts"
+    "no_hosts": "No hosts",
+    "group_by": "Group By",
+    "sort_by": "Sort By",
+    "sort_usage": "Usage",
+    "sort_reset": "Time to Reset",
+    "sorted_up": "{$name} ↑",
+    "sorted_down": "{$name} ↓",
+    "exhausted": "Exhausted",
+    "five_hour": "5h",
+    "week": "Week",
+    "neon": "Neon",
+    "extra_usage": "Extra usage",
+    "resets_in": "resets in {$time}"
   }
 }

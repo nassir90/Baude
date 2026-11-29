@@ -439,7 +439,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.working_dots = widgets.WorkingDots()
         statusbar.append(self.working_dots)
         # (left of the path: the host the chat lives on, by its name, verbatim: local for this machine)
-        self.host_label = Gtk.Label(label=THIS_MACHINE, css_classes=["chat-host", "mono"])
+        self.host_label = widgets.host_tag(THIS_MACHINE)
         statusbar.append(self.host_label)
         statusbar.append(self.status)
         self.tasks_btn = Gtk.Button(visible=False, tooltip_text=wording.say("status_bar.tasks"))

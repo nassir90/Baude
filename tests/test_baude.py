@@ -3146,13 +3146,22 @@ def test_quit_everything(app):
 def test_antigravity_usage_has_no_latest_context():
     """An Antigravity subscription's usage (BaudeInternal#343): its quotas as a limit's bars and its reported cost,
     never its latest context."""
-    import subscriptionpage
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-    subscriptionpage.usage_lines(box, {"limits": [("gemini", "Gemini", 40.0, None)],
-                                       "tracked": {"context_used": 43820, "context_size": 200000, "cost_usd": 0.5}})
+    import chatparts
+    import subscriptionparts
+    box = Gtk.Grid()
+    subscriptionparts.limit_lines(box, {"limits": [("gemini_5_hour", "Gemini 5 hour", 40.0, None)],
+                                        "tracked": {"context_used": 43820, "context_size": 200000, "cost_usd": 0.5}})
     said = labels_text(box)
     assert "Context" not in said and "tokens" not in said, said
-    assert "40%" in said and "0.5000" in said, said
+    assert "Neon" in said and "5h" in said and "0.5000" in said, said
+    assert [m.text for m in walk(box) if isinstance(m, chatparts.ContextMeter)] == ["40%"]
+    grid = Gtk.Grid()  # (a Claude model's own limits under its name, extra usage under its own; one alone: the whole width)
+    subscriptionparts.limit_lines(grid, [("seven_day", "Seven day", 35.0, None), ("seven_day_opus", "Seven day opus", 70.0, None),
+                                         ("seven_day_overage", "Seven day overage", 15.0, None)])
+    said = labels_text(grid)
+    assert "Opus" in said and "Extra usage" in said and "opus" not in said, said
+    cells = [c for c in walk(grid) if isinstance(c, chatparts.ContextMeter)]
+    assert all(grid.query_child(c.get_parent())[2] == 2 for c in cells), "each alone on its line: both columns"
 def test_side_panel_empty_pills_alike(app):
     """The side panel's empty lists (a Bot's Tasks among them) are as wide as each other: their pills alike
     (BaudeInternal#355)."""
@@ -3457,8 +3466,8 @@ def test_apps_restart_onto_a_mesh_update(app):
 
 def test_subscriptions_host_filter(app):
     """Settings → Subscriptions (BaudeInternal#318, #371): the host picked beside New session's by default; All hosts,
-    or two picked, a section each, named; By Provider, a section per provider per host, its heading named with its
-    host; ticking a host leaves the menu as it is (made once); the pick and the view kept."""
+    or two picked, a section each, named; Group By Provider, still a section per host; ticking a host leaves the menu
+    as it is (made once); the pick and the view kept."""
     import subscriptionpage
     import widgets
     win = app.window()
@@ -3474,7 +3483,7 @@ def test_subscriptions_host_filter(app):
         assert page.hosts_btn.get_popover() is popover, "the menu made once: left open as it's ticked"
         assert [s.host for s in page.sections] == ["local", "Lab"] and page.sections[1].named
         page.by_provider.set_active(True)
-        assert [(s.providers, s.host) for s in page.sections][:2] == [(("claude",), "local"), (("claude",), "Lab")]
+        assert [s.host for s in page.sections] == ["local", "Lab"], "a section a host, grouped by provider all the same"
         page.every.set_active(True)
         assert page.hosts_btn.get_label() == "All hosts"
         assert all(c.get_sensitive() for c in page.checks.values()), "All hosts locks none of them (#383)"
@@ -3676,9 +3685,8 @@ def test_subscriptions_kept_and_empty_providers_hidden(app):
     try:
         section = subscriptionpage.HostSubscriptions(win, where, "Lab")
         assert [a["id"] for a in section.accounts] == ["acc1"], "drawn from what was last read"
-        shown = {p: cards.get_parent().get_visible() for p, cards in section.lists.items()}
-        assert shown == {"claude": False, "codex": True, "antigravity": False}, shown
-        assert "isn't installed" not in labels_text(section), "no Dependencies row"
+        assert [(e.provider, e.name) for e in section.entries] == [("codex", "Work")], "a row for it only"
+        assert not any("isn't installed" in labels_text(e.row) for e in section.entries), "no Dependencies row"
     finally:
         subscriptionpage.HostSubscriptions.ask = old
         subscriptionpage._KEPT.pop(subscriptionpage._kept_key(where), None)
@@ -4226,6 +4234,75 @@ def test_inbox_dismissed_folded_under_days(app):
         assert not page.dismissed_box.get_visible() and baude.load_settings()["inbox_dismissed_open"] is False
     finally:
         baude.save_settings(inbox_dismissed_open=False)
+        close(win)
+
+
+def test_subscriptions_ledger(app):
+    """Settings → Subscriptions as a ledger: a row a subscription, its limits as context bars with when they reset;
+    grouped by host or provider, sorted by usage or time to reset (each pressed: ascending, descending, off: by name); the exhausted
+    under Exhausted, last; another host's row tagged with it where it isn't under its host's heading."""
+    import time as _time
+    import chatparts
+    import subscriptionpage
+    import widgets
+    win = app.window()
+    hosts = [("local", {"via": "local"}, "local"), ("lab", {"via": "ssh", "dest": "lab"}, "lab")]
+    now = _time.time()
+
+    def lim(five, week):
+        return [{"key": "five_hour", "name": "Five hour", "percent": five, "resets": now + 60 * week},
+                {"key": "seven_day", "name": "Seven day", "percent": week, "resets": now + 86400 * (week / 10)}]
+    accounts = {"local": [("a1", "Zed", lim(80, 20)), ("a2", "Amber", lim(10, 30))],
+                "lab": [("b1", "Moss", lim(5, 10)), ("b2", "Fern", lim(100, 40))]}
+
+    def ask(self, msg, then=None):
+        mine = accounts[next(k for k, w, _n in hosts if w == self.where)]
+        if msg["what"] == "list":
+            self.took({"accounts": [{"id": i, "provider": "claude", "name": n, "kind": "folder"} for i, n, _u in mine],
+                       "claude_cli": False, "missing": {}})
+        elif msg["what"] == "usage":
+            self.reading.discard(msg.get("id"))
+            then({"usage": next(u for i, _n, u in mine if i == msg.get("id"))})
+    old, old_hosts = subscriptionpage.HostSubscriptions.ask, subscriptionpage.hosts_here
+    subscriptionpage.HostSubscriptions.ask, subscriptionpage.hosts_here = ask, lambda _w: hosts
+    widgets.save_settings(subscription_hosts="all", subscription_view=None, subscription_sort=None)
+    try:
+        page = subscriptionpage.Page(win)
+        for section in page.sections:
+            section.read_usage(section.usage_ids())
+        page.arrange()
+
+        def names():
+            return [[next(e.name for s in page.sections for e in s.entries if e.row is r) for r in rows]
+                    for _h, rows in page.groups()]
+        assert names() == [["Amber", "Zed"], ["Moss"], ["Fern"]], names()
+        page.sorts["usage"].emit("clicked")
+        assert page.sort() == ("usage", False) and names()[0] == ["Amber", "Zed"], names()
+        assert page.sorts["usage"].get_label() == "Usage ↑"
+        page.sorts["usage"].emit("clicked")
+        assert page.sort() == ("usage", True) and names()[0] == ["Zed", "Amber"], "most used first"
+        assert page.sorts["usage"].get_label() == "Usage ↓"
+        page.sorts["usage"].emit("clicked")
+        assert page.sort() is None and page.sorts["usage"].get_label() == "Usage", "pressed a third time: by name"
+        page.sorts["reset"].emit("clicked")
+        assert page.sort() == ("reset", False) and names()[0] == ["Zed", "Amber"], "Zed's resets first"
+        page.sorts["usage"].emit("clicked")
+        assert page.sort() == ("usage", False) and page.sorts["reset"].get_label() == "Time to Reset", "another: ascending"
+        page.sorts["usage"].emit("clicked")
+        page.sorts["usage"].emit("clicked")
+        page.by_provider.set_active(True)
+        assert names() == [["Amber", "Moss", "Zed"], ["Fern"]], names()
+        moss = next(e.row for s in page.sections for e in s.entries if e.name == "Moss")
+        amber = next(e.row for s in page.sections for e in s.entries if e.name == "Amber")
+        assert moss.tag.get_visible() and moss.tag.get_label() == "lab" and not amber.tag.get_visible()
+        meters = [m.text for m in walk(amber) if isinstance(m, chatparts.ContextMeter)]
+        assert meters == ["10%", "30%"], meters
+        assert "resets in 29m" in labels_text(amber) or "resets in 30m" in labels_text(amber), labels_text(amber)
+        page.by_host.set_active(True)
+        assert "Exhausted" in labels_text(page.body) and "lab" in labels_text(page.body)
+    finally:
+        subscriptionpage.HostSubscriptions.ask, subscriptionpage.hosts_here = old, old_hosts
+        widgets.save_settings(subscription_hosts=None, subscription_view=None, subscription_sort=None)
         close(win)
 
 

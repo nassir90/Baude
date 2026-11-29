@@ -142,9 +142,10 @@ def grouped(listed):
 
 
 class Page(Adw.PreferencesPage):
-    """Settings → Dependencies: the host picked beside New session (as Subscriptions has it), then what its features
-    and its machine's apps need and whether it's there, a group for each thing that needs them (Providers, Git and
-    GitHub, Kubernetes, …), as its deps op says them."""
+    """Settings → Dependencies: the Hosts filter (hostfilter, BaudeInternal#318: the host picked beside New session
+    till others are picked), then for each host picked what its features and its machine's apps need and whether it's
+    there, a group for each thing that needs them (Providers, Git and GitHub, Kubernetes, …), as its deps op says
+    them, under the host's name when there's more than one; Deciders last, the first host's."""
 
     def __init__(self, win):
         super().__init__(title=wording.say("deps.title"), icon_name="package-x-generic-symbolic")
@@ -153,20 +154,51 @@ class Page(Adw.PreferencesPage):
             if isinstance(clamp, Adw.Clamp):
                 clamp.set_maximum_size(100_000)
                 clamp.set_tightening_threshold(100_000)
-        where, host = win.terminal_host()
+        import hostfilter
+        self.win = win
         top = Adw.PreferencesGroup()
-        name = Adw.ActionRow(title=wording.say("new_session.host"))
-        name.add_suffix(Gtk.Label(label=host, css_classes=["dim-label"]))
-        top.add(name)
+        bar = Gtk.Box(spacing=8)
+        bar.append(Gtk.Box(hexpand=True))
+        self.hosts = hostfilter.HostsFilter(win, "deps_hosts", self.show_hosts)
+        bar.append(self.hosts)
+        top.add(bar)
         self.add(top)
-        self.groups = []  # (the groups shown, once the host's answered)
+        self.sections, self.deciders = [], None
+        self.show_hosts()
+        self.connect("map", lambda *_: [s.look() for s in self.sections])  # (looked at again each time it's shown:
+        # something installed since, BaudeInternal#329)
+
+    def show_hosts(self):
+        """A section for each host picked, Deciders last (the first's)."""
         import decidersview
-        self.deciders = decidersview.Group(where)  # (last, under the groups)
+        for section in self.sections:
+            section.drop()
+        if self.deciders is not None:
+            self.remove(self.deciders)
+        shown = self.hosts.shown()
+        self.deciders = decidersview.Group(shown[0][1]) if shown else Adw.PreferencesGroup()
         self.add(self.deciders)
-        self.where, self.asked = where, 0.0
+        self.sections = [HostDeps(self, where, name, named=len(shown) > 1) for _k, where, name in shown]
+
+
+class HostDeps:
+    """A host's dependencies on the page: its groups, put over Deciders in the order the hosts are shown (an empty
+    group, end, marks where its groups go), under its name (named)."""
+
+    def __init__(self, page, where, host, named=False):
+        self.page, self.where, self.host, self.asked = page, where, host, 0.0
+        self.groups = []
+        self.head = Adw.PreferencesGroup(title=GLib.markup_escape_text(host), visible=named)
+        self.end = Adw.PreferencesGroup(visible=False)
+        for g in (self.head, self.end):
+            g.insert_before(page.deciders.get_parent(), page.deciders)
         self.look()
-        self.connect("map", lambda *_: self.look())  # (looked at again each time it's shown: something installed
-        # since, BaudeInternal#329)
+
+    def drop(self):
+        for g in [self.head, *self.groups, self.end]:
+            if g.get_parent() is not None:
+                g.get_parent().remove(g)
+        self.groups = []
 
     def look(self):
         """What the host has, asked again: not if it was asked just now (the page built as it's shown)."""
@@ -176,8 +208,10 @@ class Page(Adw.PreferencesPage):
         ask(self.where, self.took)
 
     def took(self, reply):
+        if self.end.get_parent() is None:  # (dropped meanwhile: another host picked)
+            return False
         for group in self.groups:
-            self.remove(group)
+            group.get_parent().remove(group)
         self.groups = []
         if reply.get("error"):
             group = Adw.PreferencesGroup()
@@ -188,7 +222,6 @@ class Page(Adw.PreferencesPage):
             for dep in listed:
                 group.add(row(dep))
             self.groups.append(group)
-        for group in self.groups:  # (over Deciders, which stays where it is: what's being typed in it keeps its
-            # place, and the page where it's scrolled to)
-            group.insert_before(self.deciders.get_parent(), self.deciders)
+        for group in self.groups:  # (before its end: its own place among the hosts')
+            group.insert_before(self.end.get_parent(), self.end)
         return False

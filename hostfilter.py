@@ -1,0 +1,85 @@
+"""hostfilter — Settings' Hosts filter (BaudeInternal#318, #383): a menu with All hosts and a check for each host
+reached now, the host picked beside New session till others are picked, the pick kept by its page (settings.json's
+<key>). Ticking leaves the menu open; All hosts goes between all and none; one unticked from all leaves the rest;
+every one ticked is All hosts again. Subscriptions has its own (subscriptionpage.Page); Dependencies and Access use
+this."""
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Gtk  # noqa: E402
+
+from baudelib import wording  # noqa: E402
+
+
+def hosts_here(win):
+    """The hosts there are to pick, as [(key, where, name)]: this machine's first, then each other one reached now."""
+    from sessionlist import THIS_MACHINE, network, remote_name
+    out = [("local", {"via": "local"}, THIS_MACHINE)]
+    try:
+        remotes = network().remotes()
+    except Exception:  # noqa: BLE001 (no network yet: this machine's only)
+        remotes = []
+    for r in remotes:
+        if r.state == "alive" and not r.mine and not r.phone:
+            out.append((r.key, r.where, remote_name(r)))
+    return out
+
+
+class HostsFilter(Gtk.MenuButton):
+    """The Hosts menu (key: its pick's setting): changed(), each time the hosts picked change. shown(): the hosts to
+    show, [(key, where, name)]."""
+
+    def __init__(self, win, key, changed):
+        super().__init__(valign=Gtk.Align.CENTER, tooltip_text=wording.say("subscriptions.hosts"))
+        self.win, self.key, self.changed, self.syncing = win, key, changed, False
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6, margin_start=6,
+                      margin_end=6)
+        self.every = Gtk.CheckButton(label=wording.say("subscriptions.all_hosts"))
+        self.every.connect("toggled", lambda b: not self.syncing and self.pick("all" if b.get_active() else []))
+        box.append(self.every)
+        self.checks = {}
+        for k, _where, name in hosts_here(win):
+            check = Gtk.CheckButton(label=name)
+            check.connect("toggled", lambda b, k=k: not self.syncing and self.toggled(k, b.get_active()))
+            box.append(check)
+            self.checks[k] = check
+        self.set_popover(Gtk.Popover(child=box))
+        self.sync()
+
+    def default_key(self):
+        where, name = self.win.terminal_host()
+        return next((k for k, w, n in hosts_here(self.win) if w == where or n == name), "local")
+
+    def picked(self):
+        from widgets import load_settings
+        got = load_settings().get(self.key)
+        return got if got == "all" or isinstance(got, list) else [self.default_key()]
+
+    def shown(self):
+        hosts, picked = hosts_here(self.win), self.picked()
+        return hosts if picked == "all" else [h for h in hosts if h[0] in picked]
+
+    def pick(self, keys):
+        from widgets import save_settings
+        save_settings(**{self.key: keys})
+        self.sync()
+        self.changed()
+
+    def toggled(self, key, on):
+        picked = self.picked()
+        now = set(self.checks) if picked == "all" else set(picked)
+        now = (now | {key}) if on else (now - {key})
+        self.pick("all" if now >= set(self.checks) else sorted(now))
+
+    def sync(self):
+        picked, self.syncing = self.picked(), True
+        try:
+            self.every.set_active(picked == "all")
+            for k, check in self.checks.items():
+                check.set_active(picked == "all" or k in picked)
+        finally:
+            self.syncing = False
+        names = {k: n for k, _w, n in hosts_here(self.win)}
+        self.set_label(wording.say("subscriptions.all_hosts") if picked == "all" else
+                       ", ".join(names.get(k, k) for k in picked) or wording.say("subscriptions.no_hosts"))

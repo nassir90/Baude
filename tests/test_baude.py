@@ -4526,6 +4526,41 @@ def test_kept_drafts_never_written_out_twice(app):
         close(win)
 
 
+def test_inbox_cut_ask_previews_its_pictures(app):
+    """A cut ask with pictures: its text without them, then one row of a few previews (three, four if portrait, "+n"
+    on the last for the rest) ending in Show more; its picture buttons plain buttons; Show more, all of it as it was,
+    Show less back. One with none: as it was."""
+    import scenes_inbox
+    import inboxview
+    win = scenes_inbox.base(app, keys=("logo", "digest", "screens"))
+    try:
+        page = win.open_inbox()
+        pump(0.5)
+        views = {aid: c.view for (_k, aid), c in page.cards.items()}
+
+        def row(view):
+            return next((w for w in find(view.body_box, inboxview.Previews)), None)
+
+        def shown(view):
+            return [k for k in row(view).kids if isinstance(k, Gtk.Overlay)]
+        digest, screens, logo = views["scenedigest"], views["scenescreens"], views["scenelogo"]
+        assert len(shown(digest)) == 3 and "+1" in labels_text(row(digest)), "three landscape, +1 for the fourth"
+        assert len(shown(screens)) == 4 and "+1" in labels_text(row(screens)), "four portrait, +1 for the fifth"
+        assert not list(find(digest.md, inboxview.WidePicture)), "no picture in its text"
+        assert labels_text(row(logo)).strip().endswith("Show more")
+        assert not logo.pictures_row.get_visible() and all(b.get_visible() for b in logo.twins.values())
+        logo.set_opened(True)
+        pump(0.2)
+        assert row(logo) is None and logo.pictures_row.get_visible() and not any(b.get_visible() for b in logo.twins.values())
+        assert "Show less" in labels_text(logo.body_box)
+        logo.set_opened(False)
+        pump(0.2)
+        assert row(logo) is not None and not logo.pictures_row.get_visible()
+        assert inboxview.previewed({"body": "no pictures", "pictures": [], "buttons": [{"label": "OK"}]}) == []
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

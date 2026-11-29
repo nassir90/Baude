@@ -948,11 +948,6 @@ object Mesh {
     const val DRAFT_RETRY_MS = HostDraft.RETRY_MS
     const val DRAFT_RETRIES = HostDraft.RETRIES
 
-    /** f on the main thread in ms. */
-    fun later(ms: Long, f: () -> Unit) {
-        main.postDelayed(f, ms)
-    }
-
     /** chat's box bound to its HostDraft: its text, its host's connection, the chat open. */
     fun bindDraft(chat: Chat) {
         val d = chat.sync

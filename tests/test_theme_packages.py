@@ -23,6 +23,7 @@ class ThemePackages(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.was = os.environ.get("XDG_DATA_HOME")
         os.environ["XDG_DATA_HOME"] = self.dir
+        os.environ["BAUDE_THEME_SITE"] = "0"  # (no look at the real site as themes are listed)
         self.pkg = os.path.join(self.dir, "Lanterns.baudetheme")
         shutil.copyfile(SAMPLE, self.pkg)
 
@@ -75,6 +76,55 @@ class ThemePackages(unittest.TestCase):
         self.assertNotIn("package", themes.theme("Plain"))
         with self.assertRaises(ValueError):
             themes.package_part("Plain")
+
+
+    def _with(self, version, compat=None, extra=b""):
+        """The sample package as another version (its manifest's version and baude changed), at a path of its own."""
+        out = os.path.join(self.dir, f"Lanterns-{version}.baudetheme")
+        with zipfile.ZipFile(self.pkg) as zin, zipfile.ZipFile(out, "w") as z:
+            for n in zin.namelist():
+                data = zin.read(n)
+                if n == "manifest.json":
+                    m = json.loads(data)
+                    m["version"] = version
+                    if compat is not None:
+                        m["baude"] = compat
+                    data = json.dumps(m).encode()
+                z.writestr(n, data)
+            if extra:
+                z.writestr("notes.txt", extra)
+        return out
+
+    def test_compat_listed_and_versions_ordered(self):
+        themes.install_package(self._with("2", {"wire_min": 55}))
+        self.assertEqual(themes.theme("Lanterns")["package"]["baude"], {"wire_min": 55})
+        self.assertTrue(themes.newer("2026.11.29.1915", "2025.12.1"))
+        self.assertTrue(themes.newer("1.10", "1.9"))
+        self.assertFalse(themes.newer("1", "1"))
+        self.assertTrue(themes.newer("1", ""))
+        self.assertTrue(themes.works({"wire_min": 55}, 55))
+        self.assertFalse(themes.works({"wire_min": 56}, 55))
+        self.assertFalse(themes.works({"wire_max": 54}, 55))
+
+    def test_site_index_published_and_taken_up(self):
+        sys.path.insert(0, os.path.join(HERE, "..", "site"))
+        import build_shots
+        site = os.path.join(self.dir, "site-themes")
+        os.makedirs(site)
+        shutil.copyfile(self._with("3", {"wire_min": 1}, b"three"), os.path.join(site, "a.baudetheme"))
+        shutil.copyfile(self._with("9", {"wire_min": 10_000}, b"nine"), os.path.join(site, "b.baudetheme"))  # (too new for any host)
+        out = os.path.join(self.dir, "public")
+        os.makedirs(out)
+        listed = build_shots.publish_themes(site, out)
+        self.assertEqual(sorted(t["version"] for t in listed), ["3", "9"])
+        index = json.load(open(os.path.join(out, "themes.json")))["themes"]
+        self.assertEqual({t["url"] for t in index}, {"themes/Lanterns-3.baudetheme", "themes/Lanterns-9.baudetheme"})
+        # (a host with version 1 here takes 3 from the site, not 9, which wants a newer Baude)
+        themes.install_package(self.pkg)
+        fetch = lambda url: open(os.path.join(out, url.split("https://site.test/")[1]), "rb").read()
+        self.assertEqual(themes.site_update("https://site.test/themes.json", fetch), ["Lanterns"])
+        self.assertEqual(themes.theme("Lanterns")["package"]["version"], "3")
+        self.assertEqual(themes.site_update("https://site.test/themes.json", fetch), [])  # (up to date: nothing)
 
 
 if __name__ == "__main__":

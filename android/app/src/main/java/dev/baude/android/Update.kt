@@ -32,7 +32,8 @@ import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
 
-/** Kept up to date from the Baude site, as Baude is from git (update.py): FEED, the site's word on its latest build
+/** Kept up to date from the Baude site (SiteIndex, whose themes SiteThemes keeps up to date in the same looks), as
+ * Baude is from git (update.py): FEED, the site's word on its latest build
  * (build_shots.py's baude-android.json: its versionCode, the APK beside it, its size and sha256), looked at as the
  * app starts, each time it's back in front (CHECK_MS apart at most) and every hour in the background (UpdateJob). A
  * newer build's downloaded by itself on a network that isn't metered (on one that is, once Update's tapped, unless
@@ -44,7 +45,7 @@ import java.util.concurrent.Executors
  * (asked for straight away the first time, and the install carried on as you come back). Android closes the app to
  * replace it: the new build says "Baude updated" in a notification that opens it again. */
 object Update {
-    const val FEED = "https://mpts.ie/apps/baude/baude-android.json"
+    const val FEED = SiteIndex.APP
     private const val CHECK_MS = 60_000L // (in front: how often the feed's looked at, at most)
     private const val JOB = 0x0BA0DE // (UpdateJob's)
     private const val NOTE = 0x0BA0DE // (A new version is ready's notification, then Baude updated's)
@@ -103,6 +104,8 @@ object Update {
         }
         looked = now
         work.execute {
+            // (the site's themes looked at with the app: SiteThemes, each installed here kept up to date)
+            try { SiteThemes.look(app) } catch (e: Exception) { android.util.Log.w("baude", "themes: $e") }
             try {
                 look(app, user)
             } catch (e: Exception) { // (offline, the site down, a download cut short: looked at again later)
@@ -228,16 +231,7 @@ object Update {
      * offered. What didn't check out is kept (prefs, by its sha256): one that can't be installed over this one
      * ("wrong") never downloaded again, one that wasn't what the feed said ("bad") tried again later and later. */
     private fun look(app: Context, user: Boolean) {
-        val conn = URL(FEED).openConnection() as HttpURLConnection
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 15_000
-        conn.setRequestProperty("Cache-Control", "no-cache")
-        val feed = try {
-            if (conn.responseCode != 200) throw java.io.IOException("the feed: HTTP ${conn.responseCode}")
-            JSONObject(conn.inputStream.bufferedReader().readText())
-        } finally {
-            conn.disconnect()
-        }
+        val feed = SiteIndex.json(FEED)
         val version = feed.getLong("versionCode")
         val sha = feed.getString("sha256").lowercase()
         val size = feed.getLong("size")

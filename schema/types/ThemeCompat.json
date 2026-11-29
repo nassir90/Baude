@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "The Baude wire versions a theme package works with (its manifest's baude): an app takes a package, or an update of it, only if its own wire version is in the range.",
+  "properties": {
+    "wire_min": {
+      "type": "integer",
+      "description": "The oldest wire version it works with; left out: any."
+    },
+    "wire_max": {
+      "type": "integer",
+      "description": "The newest wire version it works with; left out: any newer one too."
+    }
+  },
+  "additionalProperties": false
+}

@@ -438,7 +438,11 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                 } else {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                         .padding(horizontal = Gap.chatH, vertical = 12.dp)) {
-                        AskView(host, a, inList = false, under = c.inside, gone = now == null, answered = back)
+                        AskView(host, a, inList = false, under = c.inside, gone = now == null, answered = back, actions = false)
+                    }
+                    Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())
+                        .padding(horizontal = Gap.chatH, vertical = 8.dp)) { // (pinned under the body as it scrolls: #640)
+                        AskActions(host, a, gone = now == null, answered = back)
                     }
                     val bot = (if (Inbox.chats(a)) Inbox.asker(host, a).ifBlank { null } else null) ?: a.bot?.ifBlank { null }
                         ?: Mesh.contact(host, a.session.orEmpty())?.name ?: Wording.Sidebar.bot
@@ -535,8 +539,33 @@ private val CUT_AT = 160.dp
  * waiting while it's open; answered: a button of it pressed here, and taken. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color, gone: Boolean = false, answered: () -> Unit = {}) {
+private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color, gone: Boolean = false, answered: () -> Unit = {},
+                    actions: Boolean = true) {
     val c = LocalBaude.current
+    val id = a.id.orEmpty()
+    val all = a.versions.orEmpty()
+    if (all.isEmpty()) return
+    val k = Inbox.key(host, id)
+    val at = (Inbox.versions[k] ?: all.lastIndex).coerceIn(0, all.lastIndex)
+    val v = all[at]
+    val stopped = a.status == "stopped"
+    val pictures = remember(k, at, v) { VersionPictures(host, id, at + 1, v) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        FromRow(host, a, all, at)
+        val body = if (stopped) strikeFirstHeading(v.body.orEmpty()) else v.body.orEmpty()
+        CompositionLocalProvider(LocalMarkdownPictures provides pictures) {
+            Box(Modifier.alpha(if (stopped) 0.55f else 1f)) { Cut(inList, under) { MarkdownView(body, under = under) } }
+        }
+        if (gone) Text(Wording.Inbox.gone, style = Type.body, color = c.dim)
+        for (cm in a.comments.orEmpty()) Comment(host, id, cm) // (what you wrote in its box, as bubbles: #639)
+        if (actions) AskActions(host, a, gone, answered)
+    }
+}
+
+/** An ask's proposal, form and buttons (and Route to): under its body, or, on its own screen, pinned under the body
+ * as it scrolls (#640). */
+@Composable
+internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, answered: () -> Unit = {}) {
     val id = a.id.orEmpty()
     val all = a.versions.orEmpty()
     if (all.isEmpty()) return
@@ -547,15 +576,7 @@ private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color
     val stopped = a.status == "stopped"
     val live = a.status == "waiting" && !gone && latest
     val values = Inbox.form(host, a, all.last())
-    val pictures = remember(k, at, v) { VersionPictures(host, id, at + 1, v) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        FromRow(host, a, all, at)
-        val body = if (stopped) strikeFirstHeading(v.body.orEmpty()) else v.body.orEmpty()
-        CompositionLocalProvider(LocalMarkdownPictures provides pictures) {
-            Box(Modifier.alpha(if (stopped) 0.55f else 1f)) { Cut(inList, under) { MarkdownView(body, under = under) } }
-        }
-        if (gone) Text(Wording.Inbox.gone, style = Type.body, color = c.dim)
-        for (cm in a.comments.orEmpty()) Comment(host, id, cm) // (what you wrote in its box, as bubbles: #639)
         a.proposal?.takeIf { live || it.status == "answering" && !stopped }?.let { Proposal(host, id, it, v) }
         if (!v.form.isNullOrEmpty()) FormRows(v, values, enabled = live)
         val suggested = a.proposal?.takeIf { it.status == "ready" }?.button?.toInt()

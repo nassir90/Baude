@@ -4736,6 +4736,27 @@ def test_inbox_ask_video_plays_and_steps(app):
         close(win)
 
 
+
+def test_inbox_ask_never_folded_into_tool_calls(app):
+    """An agent's Inbox ask (ask_user, revise_ask) is never hidden in a › N tool calls fold: it stands on its own and
+    ends the run of calls before it."""
+    import toolcards
+    win = app.window()
+    try:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for i, name in enumerate(("Bash", "Read", "mcp__chat__ask_user", "Bash", "Grep")):
+            win.add_activity(box, toolcards.ToolCard(name, f"t{i}"))
+        kids = []
+        child = box.get_first_child()
+        while child is not None:
+            kids.append(child)
+            child = child.get_next_sibling()
+        assert [type(k).__name__ for k in kids] == ["ToolGroup", "ToolCard", "ToolGroup"], kids
+        assert kids[1].name == "mcp__chat__ask_user"
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

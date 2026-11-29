@@ -29,7 +29,7 @@ from widgets import ZOOM_MAX, ZOOM_MIN, fmt_scale, pretty_path, save_settings  #
 from markdownview import MarkdownView, link_markup, sel_label  # noqa: E402,F401
 from signalnames import Signal  # noqa: E402
 from toolcards import (  # noqa: E402
-    STOP_SAID_RE, ThinkingView, ThoughtGroup, ToolCard, ToolGroup, api_error_label, html_title, summarize_tool,
+    ASKS_PERSON, STOP_SAID_RE, ThinkingView, ThoughtGroup, ToolCard, ToolGroup, api_error_label, html_title, summarize_tool,
     task_note_widget,
 )
 from chatinput import Attachment, attachment_widget  # noqa: E402
@@ -96,15 +96,15 @@ class WindowView:
 
     def add_activity(self, target, widget):
         last = target.get_last_child()
-        if isinstance(widget, MeshCard):
-            target.append(widget)
+        if isinstance(widget, MeshCard) or getattr(widget, "name", None) in ASKS_PERSON:  # (an Inbox ask: never folded
+            target.append(widget)                                                      # away, it ends a run)
             return widget
         if isinstance(last, ToolGroup):
             last.add_item(widget)
             return widget
         # the run of tool cards at the end of the container (narration between them splits it)
         run, child = [], last
-        while isinstance(child, ToolCard) and not isinstance(child, MeshCard):
+        while isinstance(child, ToolCard) and not isinstance(child, MeshCard) and child.name not in ASKS_PERSON:
             run.insert(0, child)
             child = child.get_prev_sibling()
         if isinstance(widget, ToolCard) and any(isinstance(w, ToolCard) for w in run):

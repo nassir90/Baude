@@ -532,7 +532,8 @@ fun ThoughtGroup(thoughts: List<Line>, key: String, calls: ChatCalls, streaming:
 }
 
 /** A chat's lines as items: runs of two or more calls as a group, a lone call as a card, elided Gemini thoughts as a
- * ThoughtGroup (› N Thoughts), every other line as line draws it. A mesh call's card isn't grouped; it ends a run. */
+ * ThoughtGroup (› N Thoughts), every other line as line draws it. A mesh call's card, or an Inbox ask's (ASKS_PERSON),
+ * isn't grouped; it ends a run. */
 fun LazyListScope.drawn(lines: List<Line>, calls: ChatCalls, asking: (Call) -> Ask? = { null }, answer: @Composable (Ask) -> Unit = {},
                         view: ((Call) -> Unit)? = null, background: ((Call) -> Unit)? = null, chatModel: String? = null,
                         line: @Composable (Line) -> Unit) {
@@ -557,7 +558,7 @@ fun LazyListScope.drawn(lines: List<Line>, calls: ChatCalls, asking: (Call) -> A
             i++
             continue
         }
-        if (call.name in MESH_CHAT_TOOLS) {
+        if (call.name in MESH_CHAT_TOOLS || call.name in ASKS_PERSON) { // (an Inbox ask: never folded away)
             item { ToolCard(call, asking(call), answer, view, background) }
             i++
             continue
@@ -565,7 +566,7 @@ fun LazyListScope.drawn(lines: List<Line>, calls: ChatCalls, asking: (Call) -> A
         val run = ArrayList<Call>()
         while (i < lines.size && lines[i].kind == "call") {
             val next = calls.byId[lines[i].text] ?: break
-            if (next.name in MESH_CHAT_TOOLS) break
+            if (next.name in MESH_CHAT_TOOLS || next.name in ASKS_PERSON) break
             run.add(next)
             i++
         }
@@ -591,7 +592,7 @@ fun itemOf(lines: List<Line>, calls: ChatCalls, id: String, chatModel: String? =
             i++
             continue
         }
-        if (call.name in MESH_CHAT_TOOLS) {
+        if (call.name in MESH_CHAT_TOOLS || call.name in ASKS_PERSON) { // (an Inbox ask: never folded away)
             if (call.id == id) return item to null
             item++
             i++
@@ -600,7 +601,7 @@ fun itemOf(lines: List<Line>, calls: ChatCalls, id: String, chatModel: String? =
         val run = ArrayList<Call>()
         while (i < lines.size && lines[i].kind == "call") {
             val next = calls.byId[lines[i].text] ?: break
-            if (next.name in MESH_CHAT_TOOLS) break
+            if (next.name in MESH_CHAT_TOOLS || next.name in ASKS_PERSON) break
             run.add(next)
             i++
         }

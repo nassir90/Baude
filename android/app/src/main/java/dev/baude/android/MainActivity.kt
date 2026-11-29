@@ -205,12 +205,13 @@ class MainActivity : ComponentActivity() {
 
     /** What Send Feedback says it's about: the screen, and a chat's session, folder and host. */
     private fun feedbackContext(now: List<String>): List<String> {
-        if (now.size < 3) return listOf("screen: " + feedbackReturn.firstOrNull().orEmpty().ifBlank { "contacts" })
-        val s = Mesh.session(now[1], now[2])
+        val chat = if (now.size >= 3) now else feedbackReturn.takeIf { it.firstOrNull() == "chat" && it.size >= 3 }
+        if (chat == null) return listOf("screen: " + feedbackReturn.firstOrNull().orEmpty().ifBlank { "contacts" })
+        val s = Mesh.session(chat[1], chat[2])
         return listOfNotNull("screen: " + feedbackReturn.firstOrNull().orEmpty(),
             "Chat: " + (s?.bot?.let { "Bot ${it.name.orEmpty()}" }
             ?: s?.title?.ifBlank { null } ?: Wording.Common.untitled),
-            "session: ${now[2]}", s?.cwd?.ifBlank { null }?.let { "folder: $it" }, "host: ${Mesh.label(now[1])}")
+            "session: ${chat[2]}", s?.cwd?.ifBlank { null }?.let { "folder: $it" }, "host: ${Mesh.label(chat[1])}")
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

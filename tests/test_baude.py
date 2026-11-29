@@ -3217,11 +3217,35 @@ def test_dependencies_asked_again_when_shown(app):
         assert len(asked) == 1, asked
         page.emit("map")
         assert len(asked) == 1, "shown as it's built: not asked twice"
-        page.asked -= depsview.ASKED_S + 1
+        page.sections[0].asked -= depsview.ASKED_S + 1
         page.emit("map")
         assert len(asked) == 2, "shown again later: asked again"
     finally:
         depsview.ask = old
+        close(win)
+
+
+def test_dependencies_by_host(app):
+    """Settings → Dependencies' Hosts filter (host-fluid Settings, BaudeInternal#318): the host picked beside New
+    session's by default, unnamed; two picked, a section each, named, each asked of its own host."""
+    import depsview
+    import hostfilter
+    import widgets
+    win = app.window()
+    hosts = [("local", {"via": "local"}, "local"), ("lab", {"via": "ssh", "dest": "lab"}, "lab")]
+    asked, old = [], (depsview.ask, hostfilter.hosts_here)
+    depsview.ask = lambda where, done, msg=None: msg is None and asked.append(where)
+    hostfilter.hosts_here = lambda _w: hosts
+    widgets.save_settings(deps_hosts=None)
+    try:
+        page = depsview.Page(win)
+        assert [s.host for s in page.sections] == ["local"] and not page.sections[0].head.get_visible()
+        page.hosts.checks["lab"].set_active(True)
+        assert [s.host for s in page.sections] == ["local", "lab"] and page.sections[1].head.get_visible()
+        assert {"via": "ssh", "dest": "lab"} in asked, asked
+    finally:
+        depsview.ask, hostfilter.hosts_here = old
+        widgets.save_settings(deps_hosts=None)
         close(win)
 
 

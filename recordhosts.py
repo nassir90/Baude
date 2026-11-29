@@ -25,7 +25,8 @@ from baudelib import notes  # noqa: E402  (this machine's notebooks, as its host
 import fixview  # noqa: E402  (☰ → Ongoing Feedback, as Baude's)
 import viewers  # noqa: E402  (Baude's viewers, in Record's window: beside this file)
 from recordstore import (  # noqa: E402
-    HERE_HOST, HOME, Store, THIS_MACHINE, TO_LEARN, _NETWORK, add_to_learn, base_name, book, full_name, host_key,
+    BOT_BOOK, BOTS_HERE, HERE_HOST, HOME, Store, THIS_MACHINE, TO_LEARN, _NETWORK, add_to_learn, base_name, book,
+    full_name, host_key,
     local_remote, network, ref_text, remote_name, short_dir,
 )
 from recordui import ChatDialog, NotesNames, search_spaces  # noqa: E402
@@ -47,6 +48,9 @@ class RecordHosts:
         (local), then every other known, by its name (one that's gone or deactivated too: picked, it says so,
         show_host_state); and the one picked, by the name it had, while it isn't known."""
         out, seen = [(HERE_HOST, THIS_MACHINE)], {HERE_HOST}
+        if _NETWORK and local_remote() is not None:  # (this machine's Bots' docs: its host process's, #356)
+            out.append((BOTS_HERE, wording.say("bot_memory.bots_here", host=THIS_MACHINE)))
+            seen.add(BOTS_HERE)
         for r in sorted(network().remotes() if _NETWORK else (), key=lambda r: remote_name(r).lower()):
             if not baudelib.client.wire.takes(r.info, "notes"):  # (a phone's keeps none; one not heard from yet: listed)
                 continue
@@ -79,6 +83,8 @@ class RecordHosts:
         """A host's Remote, by its key, there or not (None for this machine, or one not known)."""
         if key == HERE_HOST or not _NETWORK:
             return None
+        if key == BOTS_HERE:  # (this machine's host process: its Bots' docs)
+            return local_remote()
         return next((r for r in network().remotes() if host_key(r) == key), None)
 
     @staticmethod
@@ -330,7 +336,22 @@ class RecordHosts:
         self.host_dd.select(key)
         self.show_host_state()
 
+    def open_notebook(self, key, notebook_id):
+        """A host's notebook opened, once it's listed (Open in Record, Baude's Memory page: a Bot's docs, #356)."""
+        self.want_notebook = notebook_id
+        if self.store.host == key:
+            return self.open_first()
+        self.pick_host(key)
+
     def open_first(self):
+        want, self.want_notebook = getattr(self, "want_notebook", None), None
+        i = 0
+        while want is not None and (row := self.notebook_list.get_row_at_index(i)) is not None:
+            if row.notebook.get("id") == want:
+                return self.notebook_list.select_row(row)
+            i += 1
+        if want is not None and self.store.host in self.store.loading:
+            self.want_notebook = want  # (not listed yet: opened once it is)
         first = self.notebook_list.get_row_at_index(0)
         if first is not None:
             self.notebook_list.select_row(first)
@@ -380,6 +401,10 @@ class RecordHosts:
                 return
             books = [b for b in reply.get("notebooks") or () if isinstance(b, dict) and isinstance(b.get("id"), str)
                      and isinstance(b.get("pages"), dict)]
+            if key == BOTS_HERE:  # (this machine's host process's listing: only its Bots' docs, its notebooks the
+                books = [b for b in books if b["id"].startswith(BOT_BOOK)]  # records.json shown as this machine's)
+                if "ids" in reply:
+                    reply = {**reply, "ids": [i for i in reply["ids"] if str(i).startswith(BOT_BOOK)]}
             first = key in store.loading
             ids = [i for i in reply.get("ids") or () if isinstance(i, str)] if "ids" in reply else None
             have_now, sent_ids = store.remote_base.get(key) or {}, {b["id"] for b in books}
@@ -450,6 +475,8 @@ class RecordHosts:
     def edits_remote(self, key):
         """The Remote the edits of a host's notebooks are asked of (this machine's host process for this machine's),
         or None if it isn't there now."""
+        if key == BOTS_HERE:
+            return None  # (a Bot's docs have no edits waiting on them: theirs are the Bot's, in its own git)
         r = local_remote() if key == HERE_HOST else self.host_remote(key)
         return r if self.reachable(r) else None
 

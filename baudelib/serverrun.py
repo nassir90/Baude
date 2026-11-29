@@ -1713,6 +1713,54 @@ class ServerRunning:
         except subprocess.CalledProcessError as e:
             raise OSError(e.stderr.decode(errors="replace") or str(e)) from e
 
+    BOT_BOOK = "bot:"  # (a Bot's docs as a notebook of this host's, for Record: its id, then the Bot's session's)
+
+    def bot_notebooks(self):
+        """Every Bot's docs here as Record's notebooks are (notes.shared's): {id: bot:<its session>, name: the Bot's,
+        pages: {a page's name: its text}}, its pages as Record's (Work.md and Work/Plans.md: Work, Work:Plans)."""
+        with self.lock:
+            bots = [(s.id, s.meta["bot"].get("name") or "Bot", bot_dir(self.state_dir, s.meta))
+                    for s in self.sessions.values() if s.meta.get("bot") and not s.meta.get("archived")]
+        out = []
+        for sid, name, folder in bots:
+            docs, pages = os.path.join(folder, "docs"), {}
+            for root, dirs, files in os.walk(docs, followlinks=False):
+                dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+                for f in files:
+                    path = os.path.join(root, f)
+                    if f.endswith(".md") and not f.startswith(".") and not os.path.islink(path):
+                        page = os.path.relpath(path, docs)[:-3].replace(os.sep, ":")
+                        try:
+                            with open(path, encoding="utf-8") as fh:
+                                pages[page] = fh.read()
+                        except (OSError, UnicodeDecodeError):
+                            continue
+            out.append({"id": self.BOT_BOOK + sid, "name": f"{name} (Bot)", "pages": pages})
+        return out
+
+    def write_bot_notebooks(self, changes):
+        """Record's changes to Bots' docs (notes' write, ids bot:<session>): each page written to its file, or deleted
+        (None); a page renamed comes as one deleted and one written. The ids done."""
+        done = []
+        for c in changes:
+            sid = c["id"][len(self.BOT_BOOK):]
+            with self.lock:
+                s = self.sessions.get(sid)
+            if s is None or not s.meta.get("bot"):
+                continue
+            for page, text in (c.get("pages") or {}).items():
+                path = page.replace(":", "/") + ".md"
+                if text is None:
+                    folder = bot_dir(self.state_dir, s.meta)
+                    target = os.path.join(self.docs_folder(folder), *path.split("/"))
+                    if os.path.isfile(target) and not os.path.islink(target) and page != "memory":
+                        os.remove(target)
+                        self.version_docs(folder)
+                else:
+                    self.bot_docs(s, {"action": "write", "path": path, "text": text})
+            done.append(c["id"])
+        return done
+
     def bot_docs(self, s, msg):
         """A Bot's docs tree, or one UTF-8 document read or written within it."""
         if not s.meta.get("bot"):

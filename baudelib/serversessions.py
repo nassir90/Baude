@@ -17,7 +17,7 @@ from baudelib import (
 )
 from baudelib.serverstate import (
     AGENT_TOOLS, CATALOGUE_LIMIT, CATALOGUE_WAIT_S, CHECK_SOCKET_S, CLAUDE_OPTIONS, COMMAND_TOOLS, CONTEXT_EVERY_S,
-    FILE_LIMIT, GRACE_MOST, RENAME_S, SETTINGS, Session, TAKEN, TRANSCRIPT_CHUNK, _said, _what, _write_json, bot_system,
+    FILE_LIMIT, GRACE_MOST, RENAME_S, SETTINGS, Session, TAKEN, TRANSCRIPT_CHUNK, _said, _what, _write_json, bot_dir, bot_system,
     clean_env, context_kept, context_listing, note_acting,
 )
 
@@ -1533,6 +1533,22 @@ class ServerSessions:
         return s.proc is not None and not s.busy and not s.asks and not s.live and not s.meta.get("ephemeral") and \
             not getattr(s.proc, "stopping", False) and models.program(s.meta.get("model"))["resumes"]
 
+    def docs_key(self):
+        """Bots' docs as written last, in a word (their files' times and sizes): another once one's written."""
+        import hashlib
+        with self.lock:
+            folders = [bot_dir(self.state_dir, s.meta) for s in self.sessions.values() if s.meta.get("bot")]
+        h = hashlib.sha1()
+        for folder in sorted(folders):
+            for root, _dirs, files in os.walk(os.path.join(folder, "docs")):
+                for f in sorted(files):
+                    try:
+                        st = os.stat(os.path.join(root, f))
+                    except OSError:
+                        continue
+                    h.update(f"{root}/{f}:{st.st_mtime_ns}:{st.st_size};".encode())
+        return h.hexdigest()[:12]
+
     def _notes(self):
         """The notes ops, one at a time in the order they came (a change after another applied after it, a listing
         after the changes asked for before it)."""
@@ -1541,9 +1557,21 @@ class ServerSessions:
             try:
                 if msg.get("op") in notes.EDIT_OPS:  # (an edit to a page here)
                     kind, out = notes.edit_op(msg)
-                else:  # (a write's moved pages: their edits moved too)
-                    kind, out = "notes", (notes.write(msg.get("changes"), msg.get("moved"))
-                                          if msg.get("action") == "write" else notes.listing(msg.get("have")))
+                elif msg.get("action") == "write":  # (a write's moved pages: their edits moved too; a Bot's docs'
+                    changes = msg.get("changes")                # changes written to its docs: #356)
+                    bots = [c for c in changes if isinstance(c, dict) and str(c.get("id")).startswith(self.BOT_BOOK)] \
+                        if notes.changes_ok(changes) else []
+                    kind, out = "notes", notes.write([c for c in changes if c not in bots] if bots else changes,
+                                                     msg.get("moved"))
+                    if bots and "error" not in out:
+                        out["done"] = list(out.get("done") or []) + self.write_bot_notebooks(bots)
+                else:  # (a listing: Record's notebooks here, then each Bot's docs as one of them)
+                    kind, out = "notes", notes.listing(msg.get("have"))
+                    if "error" not in out:
+                        have = msg.get("have") if isinstance(msg.get("have"), dict) else {}
+                        books = self.bot_notebooks()
+                        out["notebooks"] = out["notebooks"] + [b for b in books if have.get(b["id"]) != notes.digest(b)]
+                        out["ids"] = list(out.get("ids") or []) + [b["id"] for b in books]
                 if (seen := notes.edits_stamp()) != self.edits_seen:  # (the info's edits said anew, if they changed)
                     with self.lock:
                         self.edits_seen, self.dirty = seen, True
@@ -1554,9 +1582,10 @@ class ServerSessions:
     def _look(self, pinged):
         """One look (_watch): (when subscribers were last pinged). Record's notebooks here written since the last:
         subscribers told too (info's notes), so a Record elsewhere showing them lists them again."""
-        if (written := notes.file_key()) != self.notes_file:  # (read again only once it's written)
+        written = (notes.file_key(), self.docs_key())  # (Bots' docs too: listed as notebooks, #356)
+        if written != self.notes_file:  # (read again only once it's written)
             self.notes_file = written
-            if (seen := notes.stamp()) != self.notes_seen:
+            if (seen := notes.stamp() + ":" + written[1]) != self.notes_seen:
                 with self.lock:
                     self.notes_seen, self.dirty = seen, True
         with self.lock:

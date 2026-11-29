@@ -15,6 +15,8 @@
     "docs": "docs",
     "all_docs": "All of the Bot's docs",
     "empty_folder": "Nothing in this folder yet",
-    "couldnt_load_doc": "Couldn't open that doc: {$why}"
+    "couldnt_load_doc": "Couldn't open that doc: {$why}",
+    "bots_here": "{$host}'s Bots",
+    "open_in_record": "Open in Record"
   }
 }

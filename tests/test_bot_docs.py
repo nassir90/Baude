@@ -14,6 +14,49 @@ from baudelib.serverstate import bot_dir
 
 
 class BotDocsTests(unittest.TestCase):
+    def test_docs_as_notebooks(self):
+        """A Bot's docs are one of its host's notebooks for Record (#356): its pages as Record's (Guide.md,
+        Guide/Style.md: Guide, Guide:Style), and Record's changes to it written to its files."""
+        with tempfile.TemporaryDirectory(prefix="baude-docs-") as tmp, \
+                mock.patch.dict(os.environ, {"RECORD_DATA": os.path.join(tmp, "record")}):
+            srv = Server(state_dir=os.path.join(tmp, "state"), name="docs-host", log=lambda _t: None,
+                         socket_path=os.path.join(tmp, "host.sock"))
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            ch, _ = wire.connect_local(srv.socket_path)
+            number = 0
+
+            def ask(**msg):
+                nonlocal number
+                number += 1
+                ch.send({**msg, "req": number})
+                while (got := ch.reply()) is not None:
+                    if got.get("req") == number:
+                        return got
+                self.fail("host closed")
+
+            try:
+                cwd = os.path.join(tmp, "work")
+                os.mkdir(cwd)
+                sid = ask(op="start", prompt="", cwd=cwd, draft=True)["session"]["id"]
+                ask(op="bot", session=sid, bot={"name": "Helper"})
+                ask(op="bot_docs", session=sid, action="write", path="Guide.md", text="# Guide")
+                ask(op="bot_docs", session=sid, action="write", path="Guide/Style.md", text="# Style")
+                listed = ask(op="notes")
+                book = next(b for b in listed["notebooks"] if b["id"] == "bot:" + sid)
+                self.assertEqual(book["name"], "Helper (Bot)")
+                self.assertEqual(book["pages"], {"memory": "", "Guide": "# Guide", "Guide:Style": "# Style"})
+                self.assertIn("bot:" + sid, listed["ids"])
+                got = ask(op="notes", action="write", changes=[{"id": "bot:" + sid, "pages": {
+                    "Guide:Style": "# Style\nplain", "Guide:New": "new", "Guide": None}}])
+                self.assertIn("bot:" + sid, got["done"])
+                self.assertEqual(ask(op="bot_docs", session=sid, action="read", path="Guide/Style.md")["text"],
+                                 "# Style\nplain")
+                self.assertEqual(ask(op="bot_docs", session=sid, action="read", path="Guide/New.md")["text"], "new")
+                self.assertEqual(ask(op="bot_docs", session=sid, action="read", path="Guide.md")["op"], "error")
+            finally:
+                ch.close()
+                srv.shutdown()
+
     def test_docs(self):
         with tempfile.TemporaryDirectory(prefix="baude-docs-") as tmp:
             srv = Server(state_dir=os.path.join(tmp, "state"), name="docs-host", log=lambda _t: None,

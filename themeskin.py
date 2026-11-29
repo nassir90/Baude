@@ -106,6 +106,15 @@ def dress_sidebar(sb):
     """sb's rows (SessionSidebar's, just filled) drawn as the skin's cards and titles, or as Baude's own again.
     Each top-level chat and the sub-chats under it are one card, in pieces (a row each)."""
     sk = _state["skin"]
+    row = getattr(sb, "inbox_row", None)  # (the Inbox row: red foil, or a blob, as the skin's inbox and inboxRow say)
+    if row is not None:
+        surfaces = (sk or {}).get("surfaces") or {}
+        row.remove_css_class("skin-foil")
+        row.remove_css_class("skin-blob-row")
+        if sk is not None and surfaces.get("inboxRow", surfaces.get("inbox")) == "blob" and sk.get("blob"):
+            row.add_css_class("skin-blob-row")
+        elif sk is not None and surfaces.get("inbox") == "foil":
+            row.add_css_class("skin-foil")
     top = getattr(sb, "top_box", None)  # (the search's surface: glass, or a blob of liquid glass)
     if top is not None:
         look = ((sk or {}).get("surfaces") or {}).get("search") if sk is not None else None
@@ -408,6 +417,17 @@ def css(pkg):
 .session-sidebar .skin-glass entry {{ background-color: rgba(255,255,255,0.1); }}
 .session-sidebar .skin-glass entry text {{ background: none; }}
 """)
+    # the Inbox row: red foil with a gold rule inset, as the phone's (skin.json's foil)
+    foil = sk.get("foil") or {}
+    add(f"""
+.session-sidebar button.skin-foil {{ background-image: radial-gradient(circle at 20% 0%, {rgba(foil.get('from'), '#a3141c')},
+    {rgba(foil.get('to'), '#5e0b10')} 120%); border-radius: {float(foil.get('radius', 6))}px;
+  outline: 1.5px solid {rgba(foil.get('rule'), '#e6bd5a')}; outline-offset: -5px;
+  box-shadow: inset 0 0 0 7px transparent, 0 3px 6px rgba(0,0,0,0.45); min-height: 34px; margin: 2px 0; }}
+.session-sidebar button.skin-foil label, .session-sidebar button.skin-foil image {{ color: {rgba(foil.get('ink'), '#f7dc8a')}; }}
+.session-sidebar button.skin-foil label {{ {title_font} font-size: {1.2 if title else 1}em; }}
+.session-sidebar button.skin-foil:hover {{ filter: brightness(1.08); }}
+""")
     # the Inbox's asks: postcards (or blobs, below)
     if ((sk.get("surfaces") or {}).get("inbox") != "blob" or not sk.get("blob")):
         add(f"""
@@ -445,6 +465,14 @@ def css(pkg):
 .session-sidebar .skin-blob {{ {look} border-radius: {b_r}px; padding: 6px; }}
 .session-sidebar .skin-blob label, .session-sidebar .skin-blob image {{ color: {b_ink}; }}
 .session-sidebar .skin-blob entry {{ background-color: rgba(255,255,255,0.45); color: {b_ink}; }}
+""")
+        row_fill = blob.get("inbox") or fill
+        add(f"""
+.session-sidebar button.skin-blob-row {{ {look} border-radius: {b_r}px; min-height: 32px; margin: 2px 0;
+  background-image: linear-gradient(to bottom, {gloss} 0, rgba(255,255,255,0) 45%),
+    linear-gradient(to bottom, {rgba(row_fill[0], f0)}, {rgba(row_fill[-1], f1)}); }}
+.session-sidebar button.skin-blob-row label, .session-sidebar button.skin-blob-row image {{
+  color: {rgba(blob.get('inboxInk'), b_ink)}; }}
 """)
         for i, tint in enumerate((blob.get("tints") or [])[:TINTS]):
             add(f"{R}.card-blob.blob-tint-{i} {{ background-image: radial-gradient(circle at 16px 9px, "

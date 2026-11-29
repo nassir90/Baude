@@ -274,7 +274,7 @@ def let_go_restart(remote):
         remote.request({"op": "restart", "do": "free"}, lambda _r: None)
 
 
-def restart_dialog(remote, parent, ask, see=None, held=None, initial=None):
+def restart_dialog(remote, parent, ask, see=None, held=None, initial=None, finished=None):
     """Restart Daemon: what remote's pending restart waits for (each chat running a command, each task's run, each
     agent run there for a chat elsewhere, each terminal there someone's attached to), the restart held while it's open
     (restart pause: every head shows it paused). Restart: it restarts once nothing's running; Force Restart: now, what's
@@ -304,6 +304,8 @@ def restart_dialog(remote, parent, ask, see=None, held=None, initial=None):
         see(b)
         if held is not None:
             held()
+        if finished is not None:
+            finished()
 
     def draw():
         if not state["open"]:
@@ -357,6 +359,8 @@ def restart_dialog(remote, parent, ask, see=None, held=None, initial=None):
             GLib.source_remove(tick)
             dlg.force_close()
         let_go_restart(remote)
+        if finished is not None:
+            finished()
         return False
     closing = parent.connect("close-request", parent_closed)
     parent.restart_closing, parent.restart_held = closing, parent_closed
@@ -374,6 +378,8 @@ def restart_dialog(remote, parent, ask, see=None, held=None, initial=None):
             ask(response == "force")
         else:
             let_go_restart(remote)
+        if finished is not None:
+            finished()
     dlg.connect("response", answered)
     remote.request({"op": "restart", "do": "pause"}, lambda _r: None)
     dlg.present(parent)
@@ -485,6 +491,7 @@ def mesh_dialog(net):
     toasts = Adw.ToastOverlay(child=view)
     dialog = Adw.Dialog(title=wording.say("mesh_versions.title"), content_width=640, content_height=720, child=toasts)
     shown = {"got": object(), "open": True}
+    pending, showing = [], [False]
 
     def remote(key):
         return next((r for r in net.remotes() if r.key == key), None)
@@ -501,6 +508,23 @@ def mesh_dialog(net):
     def behind(m):
         return any((x or {}).get("behind") for x in [m["daemon"], *(x for _c, x in m["apps"])])
 
+    def show_update_blockers():
+        if showing[0] or not pending or not shown["open"]:
+            return
+        parent = dialog.get_root()
+        if parent is None:
+            return
+        r, state = pending.pop(0)
+        showing[0] = True
+
+        def finished():
+            showing[0] = False
+            GLib.idle_add(lambda: show_update_blockers() and False)
+
+        restart_dialog(r, parent, lambda now: ask_restart(r, now, lambda text:
+                       toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=6))),
+                       initial=state, finished=finished)
+
     def update(m):
         """A machine's Update (BaudeInternal#312): its host brings its checkout up to date and restarts onto it once
         nothing's running there, and the apps on it once they're idle; said in a toast."""
@@ -514,11 +538,8 @@ def mesh_dialog(net):
                             why=baudelib.wire.said(reply) or reply.get("op") or "?")
             toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(said), timeout=6))
             if reply.get("op") == "updating" and reply.get("restart"):
-                parent = dialog.get_root()
-                if parent is not None:
-                    restart_dialog(r, parent, lambda now: ask_restart(r, now, lambda text:
-                                   toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=6))),
-                                   initial=reply["restart"])
+                pending.append((r, reply["restart"]))
+                show_update_blockers()
         r.request({"op": "update"}, lambda reply: GLib.idle_add(lambda: got(reply) and False))
 
     update_all = Gtk.Button(label=wording.say("mesh_versions.update_all"), css_classes=["suggested-action"],

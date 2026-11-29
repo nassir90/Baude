@@ -42,12 +42,12 @@ private fun behind(m: Machine) = (m.daemon.behind ?: 0) > 0 || m.heads.any { (it
 
 /** A machine's Update (meshui's, BaudeInternal#312): its host brings its checkout up to date and restarts onto it once
  * nothing's running there, and the apps on it once they're idle; said in a toast. */
-private fun update(m: Machine, waiting: (String) -> Unit) {
+private fun update(m: Machine, waiting: (String, Msg.RestartState) -> Unit) {
     val conn = m.conn ?: return
     Mesh.ask(conn, org.json.JSONObject().put("op", "update")) { r ->
         toast(if (r.optString("op") == "updating") Wording.MeshVersions.updating(host = m.name)
             else Wording.MeshVersions.updateFailed(host = m.name, why = Msg.Error.from(r).said.orEmpty().ifBlank { r.optString("op") }))
-        if (r.optString("op") == "updating" && !r.isNull("restart")) waiting(conn)
+        if (r.optString("op") == "updating") r.optJSONObject("restart")?.let { waiting(conn, Msg.RestartState.from(it)) }
     }
 }
 
@@ -141,7 +141,7 @@ fun MeshScreen(back: () -> Unit, open: ((String, String) -> Unit)? = null, tool:
     var log by remember { mutableStateOf<String?>(null) }
     var renaming by remember { mutableStateOf<Machine?>(null) }
     var removing by remember { mutableStateOf<Machine?>(null) }
-    var blockers by remember { mutableStateOf<String?>(null) }
+    val blockers = remember { androidx.compose.runtime.mutableStateListOf<Pair<String, Msg.RestartState>>() }
     log?.let {
         androidx.activity.compose.BackHandler { log = null }
         ChangelogScreen(it) { log = null }
@@ -150,12 +150,12 @@ fun MeshScreen(back: () -> Unit, open: ((String, String) -> Unit)? = null, tool:
     Column(Modifier.fillMaxSize().background(c.frame)) {
         Bar(Wording.MeshVersions.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) },
             end = { if (machines.any(::updatable)) Button(Wording.MeshVersions.updateAll, suggested = true) {
-                machines.filter(::updatable).forEach { update(it) { host -> blockers = host } } } })
+                machines.filter(::updatable).forEach { update(it) { host, state -> blockers.add(host to state) } } } })
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             for (m in machines) Column(Modifier.alpha(if (m.down != null) 0.55f else 1f)) { // (greyed, as the picker has it)
                 Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { Heading(m.name) }
-                    if (updatable(m)) Button(Wording.UpdateBar.update) { update(m) { host -> blockers = host } }
+                    if (updatable(m)) Button(Wording.UpdateBar.update) { update(m) { host, state -> blockers.add(host to state) } }
                     if (m.conn != null) Menu(listOf(Wording.Common.renameEllipsis to { renaming = m },
                         Wording.Common.removeEllipsis to { removing = m }))
                 }
@@ -205,8 +205,8 @@ fun MeshScreen(back: () -> Unit, open: ((String, String) -> Unit)? = null, tool:
             confirmButton = { Button(Wording.Common.remove, destructive = true) { Mesh.remove(conn); removing = null } },
             dismissButton = { Button(Wording.Common.cancel) { removing = null } })
     }
-    blockers?.let { host ->
-        RestartBlockers(host, done = { blockers = null }, see = if (open == null || tool == null) null else { b ->
+    blockers.firstOrNull()?.let { (host, state) ->
+        RestartBlockers(host, done = { blockers.removeAt(0) }, initial = state, see = if (open == null || tool == null) null else { b ->
             when (b.kind) {
                 "terminal" -> { Terms.wanted[host] = b.terminal.orEmpty(); tool("terminal", host) }
                 else -> open(b.host?.ifBlank { null } ?: host, b.session.orEmpty())

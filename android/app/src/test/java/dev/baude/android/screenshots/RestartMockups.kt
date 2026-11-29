@@ -145,13 +145,13 @@ abstract class RestartMockups(private val theme: String) {
         fun all(n: androidx.compose.ui.semantics.SemanticsNode): List<androidx.compose.ui.semantics.SemanticsNode> =
             listOf(n) + n.children.flatMap { all(it) }
         val act = androidx.compose.ui.semantics.SemanticsActions.OnClick
-        fun hits() = views.drop(views.indexOf(activity.window.decorView)).flatMap(::roots).map { r ->
+        fun hits() = views.drop(views.indexOf(activity.window.decorView)).flatMap(::roots).flatMap { r ->
             all(r.semanticsOwner.rootSemanticsNode).filter { n ->
                 val c = n.config
                 c.contains(act) && (c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == label } ||
                     c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }.contains(label))
             }
-        }.lastOrNull { it.isNotEmpty() }.orEmpty()
+        }
         repeat(20) { if (hits().isEmpty()) settle() }
         hits().first().config[act].action!!.invoke()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()

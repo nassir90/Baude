@@ -3973,7 +3973,7 @@ def test_bot_docs_breadcrumb_and_tree(app):
         assert page.crumb_labels() == ["docs", "/", "Home"], page.crumb_labels()
         win.show_panel(True)
         win.panel.stack.set_visible_child(page)
-        snapshot(page, "bot_docs_home")
+        snapshot(win, "bot_docs_home")
         assert not page.has_css_class("baude-inside") and page.main.has_css_class("baude-inside")
         assert [r.page for r in iter_children(page.tree)] == ["Guides", "Guides:Style", "Home", "Notes",
                                                              "Notes:Deep", "Notes:Deep:X"]
@@ -3985,7 +3985,7 @@ def test_bot_docs_breadcrumb_and_tree(app):
         page.tree_btn.set_active(True)
         assert page.tree_scroll.get_visible() and page.tree_scroll.has_css_class("session-sidebar")
         pump(0.2)
-        snapshot(page, "bot_docs_home_tree")
+        snapshot(win, "bot_docs_home_tree")
         heights = {r.get_height() for r in iter_children(page.tree)}
         assert max(heights) <= 30, heights  # (Record's compact rows, not libadwaita's tall ones)
         page.pick("Guides:Style")

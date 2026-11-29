@@ -76,8 +76,8 @@ class MainActivity : ComponentActivity() {
                     else back()
                 }
                 Box(Modifier.fillMaxSize()) {
-                // (a theme's scene, behind Home and the Inbox: drawn only while one of them is up)
-                SideEffect { ThemeScene.shot.value = when (now[0]) { "contacts" -> "home"; "inbox" -> "inbox"; else -> null } }
+                // (a theme's scene, behind Home, the Inbox and a chat: drawn only while one of them is up)
+                SideEffect { ThemeScene.shot.value = when (now[0]) { "contacts" -> "home"; "inbox" -> "inbox"; "chat" -> "chat"; else -> null } }
                 SceneBackdrop()
                 when (now[0]) {
                     "chat" -> androidx.compose.runtime.key(now[1], now[2]) { // (another chat: its own pages, from Chat)

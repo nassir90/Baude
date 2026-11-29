@@ -123,6 +123,12 @@ class SceneView(ctx: Context, val pkg: ThemePackage, events: SceneRenderer.Event
         if (renderer.still) { renderer.drawnFrames = 0; start() } else requestRender()
     }
 
+    /** The UI's glass panes over it (left, top, right, bottom, corner radius, in this view's px): frosted. */
+    fun frost(panes: List<FloatArray>) {
+        renderer.frost = panes
+        if (renderer.still) { renderer.drawnFrames = 0; start() } else requestRender()
+    }
+
     fun shot(name: String) {
         renderer.shot = name
         if (renderer.still) { renderer.drawnFrames = 0; start() } else requestRender()

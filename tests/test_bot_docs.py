@@ -1,6 +1,7 @@
 """A Bot's docs through running hosts, including earlier memory and path safety."""
 import json
 import os
+from pathlib import Path
 import subprocess
 import tempfile
 import threading
@@ -98,6 +99,37 @@ class BotDocsTests(unittest.TestCase):
                 entries = ask(op="bot_docs", session=sid, action="list")["entries"]
                 self.assertIn({"path": "guide/style.md", "directory": False}, entries)
                 self.assertIn({"path": "guide", "directory": True}, entries)
+                def review(action, **fields):
+                    return ask(op="bot_docs", session=sid, action=action, review=True, **fields)
+
+                style = "guide/style.md"
+                self.assertEqual(review("list")["changes"], {"memory.md": "edited", style: "added"})
+                added = review("read", path=style)
+                self.assertEqual(added["change"], "added")
+                self.assertIsNone(review("review", path=style, revision=added["revision"], decision=True)["change"])
+                file = Path(folder, "docs", style)
+                file.write_text("First change\nUse concise PRs\nSecond change")
+                changed = review("read", path=style)
+                self.assertEqual(changed["seen"], "Use concise PRs")
+                self.assertEqual(review("review", path=style, revision=added["revision"], text="", seen="")["op"], "error")
+                partial = review("review", path=style, revision=changed["revision"], text=changed["text"],
+                                 seen="First change\nUse concise PRs")
+                self.assertEqual(partial["change"], "edited")
+                review("review", path=style, revision=partial["revision"], text=partial["seen"], seen=partial["seen"])
+                renamed = "guide/review.md"
+                file.rename(file.with_name("review.md"))
+                self.assertEqual(review("list")["changes"][renamed], "moved")
+                moved = review("read", path=renamed)
+                self.assertEqual(moved["from"], style)
+                review("review", path=renamed, revision=moved["revision"], decision=False)
+                self.assertTrue(file.exists())
+                self.assertFalse(file.with_name("review.md").exists())
+                file.unlink()
+                removed = review("read", path=style)
+                self.assertEqual(removed["change"], "removed")
+                review("review", path=style, revision=removed["revision"], decision=False)
+                self.assertEqual(file.read_text(), "First change\nUse concise PRs")
+                self.assertEqual(review("list")["changes"], {"memory.md": "edited"})
                 history = subprocess.check_output(["git", "-C", folder, "log", "--format=%s", "--", "docs"],
                                                   text=True)
                 self.assertIn("Update Bot docs", history)

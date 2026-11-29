@@ -66,7 +66,7 @@ fun DocsReviewBar(n: Int, index: Int, status: String?, enabled: Boolean, target:
         false -> Wording.BotMemory.rejectHolding(n = n)
         null -> status ?: Wording.BotMemory.changesPosition(n = n, index = index + 1)
     }
-    BoxWithConstraints(Modifier.fillMaxWidth().background(c.fg.copy(alpha = Tokens.Diff.dockAlpha.toFloat()))
+    BoxWithConstraints(Modifier.fillMaxWidth().background(c.fg.copy(alpha = Tokens.light.diff.dockAlpha.toFloat()))
         .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 6.dp)) {
         val narrow = maxWidth < 345.dp
         val actions: @Composable () -> Unit = {
@@ -104,7 +104,7 @@ private fun HoldDecision(accept: Boolean, enabled: Boolean, target: Any?, holdin
                     val start = withFrameNanos { it }
                     while (fill < 1f) {
                         fill = withFrameNanos {
-                            ((it - start) / (Tokens.Diff.holdMs * 1_000_000)).toFloat().coerceIn(0f, 1f)
+                            ((it - start) / (Tokens.light.diff.holdMs * 1_000_000)).toFloat().coerceIn(0f, 1f)
                         }
                         if (fill > 0.14f) onHold(true)
                     }
@@ -125,7 +125,7 @@ private fun HoldDecision(accept: Boolean, enabled: Boolean, target: Any?, holdin
             action(false)
             true
         } else false
-    }.focusable().semantics {
+    }.focusable().semantics(mergeDescendants = true) {
         role = Role.Button
         onClick(tap) { action(false); true }
         customActions = listOf(CustomAccessibilityAction(all) { action(true); true })

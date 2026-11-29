@@ -1382,7 +1382,9 @@ class ServerRunning:
             else:
                 folder = self.name_bot_folder(s, name)
             s.meta["bot"] = {"name": name, "since": (was or {}).get("since") or time.time()}
-            self.docs_folder(folder)
+            docs = self.docs_folder(folder)
+            if was is None:
+                docsreview.Review(docs)
             if not os.path.exists(os.path.join(folder, "memory.seen.md")):
                 _write_text(os.path.join(folder, "memory.seen.md"), "")
             pic = os.path.join(folder, "picture")

@@ -1515,7 +1515,7 @@ abstract class Screens(private val theme: String) {
         screen("inbox-thread-whole")
     }
 
-    // (a Bot's memory with a change of its waiting: drawn as Record draws one, Accept and Reject under it)
+    // (a Bot's memory with pending changes and its review controls at the bottom)
     @Test fun botMemoryChange() {
         val seen = "# Owner\n\nAda works on **Garden**.\n\n## In progress\n\n- Fix the `agy` tool names\n- Deploy the phone build\n"
         val text = "# Owner\n\nAda works on **Garden** and **Baude**.\n\n## In progress\n\n- Fix the `agy` tool names\n" +
@@ -1524,9 +1524,20 @@ abstract class Screens(private val theme: String) {
         m.base = text
         m.text = text
         m.seen = seen
+        val d = dev.baude.android.DocsState.of("h1", "a")
+        d.pages = listOf("Deploys", "Guides", "Guides:Style", "memory", "Old", "People")
+        d.files = d.pages.toSet()
+        d.marks = mapOf("Deploys" to "added", "Guides:Style" to "edited", "Old" to "removed", "People" to "moved")
         show { dev.baude.android.MemoryPage("h1", "a", false) }
         laidOut()
         screen("05zb-bot-memory-change")
+        tap(dev.baude.android.Wording.BotMemory.allDocs)
+        laidOut()
+        screen("05zb-bot-memory-tree")
+        tap(dev.baude.android.Wording.BotMemory.allDocs)
+        tap(dev.baude.android.Wording.BotMemory.nextChange)
+        tap(dev.baude.android.Wording.BotMemory.accept)
+        org.junit.Assert.assertEquals(1, m.pending.size)
     }
 
     @Test @Config(qualifiers = "+h1300dp") fun inboxAskPictureButtons() {

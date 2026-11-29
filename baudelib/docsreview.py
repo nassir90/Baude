@@ -6,7 +6,6 @@ from pathlib import Path
 import tempfile
 
 from baudelib import wording
-from baudelib.serverstate import _write_json
 
 MEMORY = "memory.md"
 MAX_BYTES = 1 << 20
@@ -34,6 +33,10 @@ def text_at(path):
 def write_doc(path, text):
     if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Bot doc text must be at most 1 MiB")
+    replace_text(path, text)
+
+
+def replace_text(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                      prefix=".doc-", delete=False) as f:
@@ -50,18 +53,25 @@ class Review:
     def __init__(self, docs):
         self.docs = Path(docs)
         self.snapshot = self.docs.parent / "docs.seen.json"
-        self.current = {}
+        self.current, self.skipped = {}, set()
         for root, dirs, files in os.walk(docs, followlinks=False):
             dirs[:] = [d for d in dirs if not Path(root, d).is_symlink()]
             for file in files:
                 path = Path(root, file)
                 name = path.relative_to(self.docs).as_posix()
-                try:
-                    if name != MEMORY and file.endswith(".md") and not path.is_symlink() and path.is_file() \
-                            and path.stat().st_size <= MAX_BYTES and (text := text_at(path)) is not None:
-                        self.current[name] = text
-                except (FileNotFoundError, UnicodeDecodeError):
+                if name == MEMORY or not file.endswith(".md") or path.is_symlink() or not path.is_file():
                     continue
+                try:
+                    if path.stat().st_size > MAX_BYTES:
+                        self.skipped.add(name)
+                    elif (text := text_at(path)) is not None:
+                        self.current[name] = text
+                except FileNotFoundError:
+                    continue
+                except UnicodeDecodeError:
+                    self.skipped.add(name)
+        if self.snapshot.is_symlink():
+            raise ValueError("Bot docs snapshot cannot be a link")
         try:
             with self.snapshot.open(encoding="utf-8") as f:
                 self.seen = json.load(f)
@@ -70,7 +80,7 @@ class Review:
             self.save()
 
         added = self.current.keys() - self.seen.keys()
-        removed = self.seen.keys() - self.current.keys()
+        removed = self.seen.keys() - self.current.keys() - self.skipped
         old_paths, new_paths = {}, {}
         for name in removed:
             old_paths.setdefault(self.seen[name], []).append(name)
@@ -81,12 +91,12 @@ class Review:
         self.moved_from = set(self.moves.values())
 
     def save(self):
-        _write_json(self.snapshot, self.seen)
+        replace_text(self.snapshot, json.dumps(self.seen, ensure_ascii=False))
 
     def changes(self):
         out = {}
         for name in sorted(self.current.keys() | self.seen.keys()):
-            if name in self.moved_from:
+            if name in self.moved_from or name in self.skipped:
                 continue
             if name in self.moves:
                 out[name] = "moved"
@@ -106,6 +116,8 @@ class Review:
         source = self.moves.get(name)
         text = text_at(path)
         seen = self.seen.get(source or name)
+        if name in self.skipped:
+            return {"path": name, "text": text or ""}
         kind = ("moved" if source else "removed" if text is None and seen is not None else
                 "added" if text is not None and seen is None else "edited" if text != seen else None)
         encoded = json.dumps([name, text, seen, source, name in self.moved_from]).encode()
@@ -114,7 +126,7 @@ class Review:
 
     def decide(self, msg, name, path):
         before = self.read(name, path)
-        if msg.get("revision") != before["revision"] or name in self.moved_from:
+        if not msg.get("revision") or msg["revision"] != before.get("revision") or name in self.moved_from:
             raise ValueError(wording.say("host_errors.doc_changed"))
         kind, decision = before["change"], msg.get("decision")
         source = before["from"]

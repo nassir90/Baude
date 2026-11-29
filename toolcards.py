@@ -904,6 +904,8 @@ class ToolCard(Gtk.Box):
             self.grid.remove(self.ask_view)
         self.ask_view = inboxview.AskInChat(aid)
         self.grid.attach(self.ask_view, 0, 5, 1, 1)
+        self.line.set_visible(False)  # (the ask in the call's place, not in its card: drawn as a call is itself)
+        self.add_css_class("ask-call")
 
     def bind_task(self, task):
         """The CLI turned this call into a background task (a command or a subagent)."""

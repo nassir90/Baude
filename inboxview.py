@@ -55,6 +55,9 @@ def css():
              f"button.ask-{c}:active {{ background-image: image(alpha(black, 0.12)); }}" for c in COLOURS]
     rules.append(f"""
 .ask-card {{ padding: 14px 16px 16px 16px; }}
+.ask-in-chat > .ask-card {{ background: none; box-shadow: none; border: 1px solid @baude_rule;
+    border-radius: {tokens.px("radius.card")}px; }}  /* (in its chat: drawn as a tool call is, the inside's colour in it
+    and the rule's border, as Meta's settings are Settings' turned inside out) */
 .ask-picture {{ border-radius: 12px; }}
 .sender-from link {{ color: inherit; text-decoration: none; }}  /* (#378: opens its chat, as it's clicked; not drawn as a link) */
 .ask-picture-frame {{ border-radius: 12px; border: 1px solid alpha(currentColor, 0.12); }}
@@ -1172,7 +1175,7 @@ class AskInChat(Gtk.Box):
     Inbox, Answered in its place. Followed while it's in the window (the network's changes)."""
 
     def __init__(self, aid):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["ask-in-chat"], margin_top=6)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["ask-in-chat"])
         self.aid, self.card, self.seen = aid, None, False
         self.done = Gtk.Label(xalign=0, css_classes=["dim-label"], visible=False,
                               label=wording.say("inbox.answered_in_chat"))

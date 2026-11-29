@@ -874,7 +874,7 @@ private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color
                 }
             }
         }
-        if (tasting) Previews(host, id, at + 1, previews) { opened = true }
+        if (tasting) Previews(host, id, at + 1, previews, numbered(v)) { opened = true }
         else if (previews.isNotEmpty()) ShowMore(Wording.Inbox.showLess) { opened = false }
         if (gone) Text(Wording.Inbox.gone, style = Type.body, color = c.dim)
         val since = all.last().at?.toDouble() ?: 0.0 // (what you wrote to this version: the rest's in its thread)
@@ -923,7 +923,9 @@ internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, an
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
             itemVerticalAlignment = Alignment.CenterVertically) {
-            for ((i, b) in plain) AskButton(b, enabled = live, suggested = live && suggested == i) { press(i) }
+            val numbers = numbered(v)
+            for ((i, b) in plain) AskButton(b, enabled = live, suggested = live && suggested == i,
+                number = b.picture?.let { numbers[it] }) { press(i) }
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     DismissButton(host, id, live, answered)
@@ -1057,6 +1059,20 @@ internal fun previewed(v: Msg.InboxVersion): List<Triple<String, String, Msg.Inb
         .map { (name, alt) -> Triple(name, alt.ifBlank { name }, listed.getValue(name)) }
 }
 
+/** {picture: its number} for a version's picture buttons, 1, 2, 3 as they come (inboxview.numbered): what ties a
+ * preview to its plain button while the ask's cut. */
+internal fun numbered(v: Msg.InboxVersion): Map<String, Int> =
+    v.buttons.orEmpty().mapNotNull { it.picture?.ifBlank { null } }.withIndex().associate { (i, p) -> p to i + 1 }
+
+/** A picture button's number, a small dark pill (on its preview, and on its plain button while the ask's cut). */
+@Composable
+private fun NumberBadge(n: Int, modifier: Modifier = Modifier) {
+    Box(modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)).widthIn(min = 18.dp)
+        .padding(horizontal = 5.dp, vertical = 1.dp), contentAlignment = Alignment.Center) {
+        Text(n.toString(), style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = Color.White)
+    }
+}
+
 /** An ask's Markdown with its pictures taken out (a table's cell of one left empty). */
 private fun withoutPictures(md: String, v: Msg.InboxVersion): String {
     val listed = v.pictures.orEmpty().mapNotNull { it.name }.toSet()
@@ -1069,7 +1085,7 @@ private fun withoutPictures(md: String, v: Msg.InboxVersion): String {
  * that, the pictures narrowed alike, cropped. */
 @Composable
 private fun Previews(host: String, id: String, version: Int, previews: List<Triple<String, String, Msg.InboxPicture>>,
-                     more: () -> Unit) {
+                     numbers: Map<String, Int> = emptyMap(), more: (() -> Unit)? = null) {
     val c = LocalBaude.current
     val portrait = previews.size >= PREVIEWS_PORTRAIT &&
         previews.take(PREVIEWS_PORTRAIT).all { (it.third.height?.toFloat() ?: 0f) > (it.third.width?.toFloat() ?: 0f) }
@@ -1089,13 +1105,14 @@ private fun Previews(host: String, id: String, version: Int, previews: List<Trip
             val rest = previews.size - shown.size
             @Composable fun inside() {
                 if (got != null) AskMedia(got, alt, ContentScale.Crop, Modifier.fillMaxSize())
+                numbers[name]?.let { NumberBadge(it, Modifier.padding(5.dp)) }
                 if (i == shown.lastIndex && rest > 0) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.5f)),
                     contentAlignment = Alignment.Center) { Text(Wording.Git.added(n = rest), style = Type.bold, color = Color.White) }
             }
             if (got == null || got.isVideo) Box(frame) { inside() }
             else Box(frame) { ImageTouch("ask:$k") { Box(Modifier.fillMaxSize()) { inside() } } }
         }
-        ShowMore(Wording.Git.showMore, onClick = more)
+        if (more != null) ShowMore(Wording.Git.showMore, onClick = more)
     }
 }
 
@@ -1152,7 +1169,8 @@ private fun buttonColours(style: String?): Pair<Color, Color> {
 /** One of the ask's buttons, sized to its label (wide: as wide as what it's in): its style's colours; suggested (a
  * model would press it), ringed in the accent. */
 @Composable
-private fun AskButton(b: Msg.InboxButton, enabled: Boolean, suggested: Boolean, wide: Boolean = false, onClick: () -> Unit) {
+private fun AskButton(b: Msg.InboxButton, enabled: Boolean, suggested: Boolean, wide: Boolean = false, number: Int? = null,
+                      onClick: () -> Unit) {
     val c = LocalBaude.current
     val (fill, text) = buttonColours(b.style)
     val shape = RoundedCornerShape(8.dp)
@@ -1161,7 +1179,10 @@ private fun AskButton(b: Msg.InboxButton, enabled: Boolean, suggested: Boolean, 
     Box(width.then(ring).alpha(if (enabled) 1f else 0.4f)) {
         Box(width.clip(shape).background(fill)
             .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-            Text(b.label.orEmpty(), style = Type.bold, color = text, textAlign = TextAlign.Center)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                number?.let { NumberBadge(it) } // (a picture button's, plain while its ask's cut: its preview's number)
+                Text(b.label.orEmpty(), style = Type.bold, color = text, textAlign = TextAlign.Center)
+            }
         }
     }
 }
@@ -1368,10 +1389,12 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim)
         }
+        val previews = remember(v) { previewed(v) } // (a taste of its pictures over what was done: "+n", no Show more)
+        if (previews.isNotEmpty()) Box(Modifier.padding(vertical = 6.dp)) {
+            Previews(host, a.id.orEmpty(), a.versions.orEmpty().size, previews, numbered(v))
+        }
         if (note != null) Text(note, style = Type.body, color = c.dim, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         else Comment(host, a.id.orEmpty(), queued ?: JSONObject().put("text", said).put("pending", false))
-        val previews = remember(v) { previewed(v) } // (a taste of its pictures, Show more opening it)
-        if (previews.isNotEmpty()) Box(Modifier.padding(top = 8.dp)) { Previews(host, a.id.orEmpty(), a.versions.orEmpty().size, previews, open) }
     }
 }
 

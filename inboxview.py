@@ -69,6 +69,8 @@ def css():
 .sender-from link {{ color: inherit; text-decoration: none; }}  /* (#378: opens its chat, as it's clicked; not drawn as a link) */
 .ask-picture-frame {{ border-radius: 12px; border: 1px solid alpha(currentColor, 0.12); }}
 .ask-preview {{ border-radius: 10px; border: 1px solid alpha(currentColor, 0.12); }}
+.ask-number {{ min-width: 18px; padding: 0 5px; border-radius: 99px; font-size: 0.8em; font-weight: bold;
+    background-color: alpha(black, 0.6); color: white; }}
 .ask-preview-more {{ background-color: alpha(black, 0.5); color: white; font-weight: bold; font-size: 1.2em; }}
 .ask-picture-frame picture:hover {{ filter: brightness(0.94); }}
 .picture-view {{ margin: 8px; padding: 6px; border-radius: 99px; background-color: alpha(black, 0.55); color: white; }}
@@ -156,6 +158,16 @@ def previewed(v):
             seen.add(name)
             out.append((name, alt or name, listed[name]))
     return out
+
+
+def numbered(v):
+    """{picture: its number} for a version's picture buttons, 1, 2, 3 as they come: what ties a preview to its plain
+    button while the ask's cut."""
+    return {b["picture"]: i for i, b in enumerate((b for b in v.get("buttons") or [] if b.get("picture")), 1)}
+
+
+def number_badge(n):
+    return Gtk.Label(label=str(n), css_classes=["ask-number"], valign=Gtk.Align.CENTER)
 
 
 def without_pictures(text, listed):
@@ -497,11 +509,12 @@ class Cut(Gtk.Widget):
 class Previews(Gtk.Widget):
     """A cut ask's pictures, a taste: PREVIEWS of them at most (PREVIEWS_PORTRAIT if those are all portrait), each
     PREVIEW_TALL tall and as wide as its shape (cropped to PREVIEW_SHAPES), "+n" on the last where there are more;
-    then its Show more, at the row's end. Narrower than all that: the pictures narrowed alike, cropped."""
+    a picture button's, its number (numbers) in its corner, as its plain button has it; then its Show more (if any), at
+    the row's end. Narrower than all that: the pictures narrowed alike, cropped."""
 
     GAP = 8
 
-    def __init__(self, ask, n, pictures, show):
+    def __init__(self, ask, n, pictures, show=None, numbers=None):
         super().__init__(hexpand=True)
         portrait = len(pictures) >= PREVIEWS_PORTRAIT and all(
             (m.get("height") or 0) > (m.get("width") or 0) for _n, _a, m in pictures[:PREVIEWS_PORTRAIT])
@@ -514,6 +527,14 @@ class Previews(Gtk.Widget):
             pic = Gtk.Video(autoplay=True, loop=True) if meta.get("mime") == "video/mp4" else \
                 Gtk.Picture(can_shrink=True, content_fit=Gtk.ContentFit.COVER, alternative_text=alt)
             frame = Gtk.Overlay(child=pic, overflow=Gtk.Overflow.HIDDEN, css_classes=["ask-preview"])
+            if name in (numbers or {}):
+                badge = number_badge(numbers[name])
+                badge.set_halign(Gtk.Align.START)
+                badge.set_valign(Gtk.Align.START)
+                badge.set_margin_start(5)
+                badge.set_margin_top(5)
+                badge.set_can_target(False)
+                frame.add_overlay(badge)
             if i == len(shown) - 1 and len(pictures) > len(shown):
                 frame.add_overlay(Gtk.Label(label=wording.say("git.added", n=len(pictures) - len(shown)),
                                             css_classes=["ask-preview-more"], can_target=False))
@@ -527,6 +548,7 @@ class Previews(Gtk.Widget):
                     pass
             picture(ask, n, name, got)
             self.add(frame, width)
+        show = show or Gtk.Box()  # (none: the pictures alone, "+n" saying there's more)
         show.set_valign(Gtk.Align.CENTER)
         self.add(show, None)
 
@@ -806,7 +828,7 @@ class AskView(Gtk.Box):
             show.set_label(wording.say("inbox.show_less" if self.opened else "git.show_more"))
             show.connect("clicked", lambda *_: self.set_opened(not self.opened))
             self.body_box.append(clip)
-            self.body_box.append(Previews(self.ask, self.shown_n, self.previews, show) if tasting else show)
+            self.body_box.append(Previews(self.ask, self.shown_n, self.previews, show, numbered(v)) if tasting else show)
             return
 
         def toggle(*_):
@@ -866,7 +888,10 @@ class AskView(Gtk.Box):
                 grid.append(unit)
                 made.append(btn)
                 if self.cutting:
-                    twin = self.twins[i] = Gtk.Button(label=b["label"], valign=Gtk.Align.START, visible=False)
+                    inside = Gtk.Box(spacing=8)
+                    inside.append(number_badge(numbered(v)[b["picture"]]))
+                    inside.append(Gtk.Label(label=b["label"]))
+                    twin = self.twins[i] = Gtk.Button(child=inside, valign=Gtk.Align.START, visible=False)
                     wrap.append(twin)
                     made.append(twin)
             else:
@@ -1040,7 +1065,7 @@ class AskCard(Gtk.Box):
     def __init__(self, win, ask, opened):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["card", "ask-card"])
         from sessionsidebar import StatusDot
-        self.win, self.ask, self.opened = win, ask, opened
+        self.win, self.ask = win, ask
         head = Gtk.Box(spacing=8)
         self.title_label = pickers.FadeLabel(xalign=0, css_classes=["heading"], hexpand=True)
         self.title_label.set_cursor_from_name("pointer")
@@ -1087,18 +1112,16 @@ class AskCard(Gtk.Box):
 
     def done_summary(self, ask):
         """An answered ask's last word, not the ask: what was said (written, or the button pressed) as a bubble, Queued
-        with Send now while its asker's yet to take it; else Dismissed (without telling), or Withdrawn. Then a taste
-        of its pictures, Show more opening it (as its title does)."""
+        with Send now while its asker's yet to take it; else Dismissed (without telling), or Withdrawn; a taste of its
+        pictures over it ("+n" for the rest: no Show more, its title opens it)."""
         box = self.summary
         box.set_spacing(10)
         while (child := box.get_first_child()) is not None:
             box.remove(child)
-        self.said(ask)
         shown = previewed(latest(ask))
         if shown:
-            more = Gtk.Button(label=wording.say("git.show_more"), css_classes=["flat"])
-            more.connect("clicked", lambda *_: self.opened(self.ask))
-            box.append(Previews(ask, len(ask["versions"]), shown, more))
+            box.append(Previews(ask, len(ask["versions"]), shown, numbers=numbered(latest(ask))))
+        self.said(ask)
 
     def said(self, ask):
         box = self.summary

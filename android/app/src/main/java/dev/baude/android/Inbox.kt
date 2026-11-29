@@ -1,6 +1,15 @@
 package dev.baude.android
 
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.graphics.drawable.AnimatedImageDrawable
+import android.media.MediaPlayer
+import android.os.Build
+import android.view.Surface
+import android.view.TextureView
+import android.widget.ImageView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -41,6 +50,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,6 +71,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -68,15 +79,66 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
+import java.io.File
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-/** A picture of an ask's, fetched (inbox_picture): drawn, and its bytes for the large view. */
-class AskPicture(val bitmap: ImageBitmap, val bytes: ByteArray)
+/** A picture or silent looping video of an ask's, fetched (inbox_picture): its bitmap (still images, GIF fallback),
+ * its raw bytes (animated GIFs, MP4 videos, and the large view), and its MIME type. */
+class AskPicture(val bitmap: ImageBitmap?, val bytes: ByteArray, val mime: String = "") {
+    val isVideo: Boolean get() = mime == "video/mp4"
+    val isGif: Boolean get() = mime == "image/gif"
+}
+
+/** MIME type of fetched ask media from the reply header, falling back to magic bytes (baudelib/inbox.py's mime_of). */
+internal fun askMediaMime(mime: String?, bytes: ByteArray): String {
+    mime?.trim()?.takeIf { it.isNotEmpty() }?.let { return it.lowercase(Locale.ROOT) }
+    if (bytes.size >= 12 && bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
+        bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte()) return "video/mp4"
+    if (bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+        bytes[2] == 'F'.code.toByte() && bytes[3] == '8'.code.toByte() &&
+        (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) && bytes[5] == 'a'.code.toByte()) return "image/gif"
+    return ""
+}
+
+/** Height-to-width ratio for an ask picture or video (decoded bitmap, else host metadata, else 16:9 for MP4 or fallback). */
+internal fun askMediaRatio(got: AskPicture?, meta: Msg.InboxPicture?, fallback: Float): Float {
+    got?.bitmap?.let { if (it.width > 0 && it.height > 0) return it.height.toFloat() / it.width }
+    meta?.width?.toFloat()?.takeIf { it > 0 }?.let { w ->
+        meta.height?.toFloat()?.takeIf { it > 0 }?.let { h -> return h / w }
+    }
+    return if (got?.isVideo == true || meta?.mime == "video/mp4") 9f / 16f else fallback
+}
+
+/** Center-fit (scaleX, scaleY) for a TextureView of size viewW x viewH displaying a video of videoW x videoH. */
+internal fun fitVideoScale(viewW: Int, viewH: Int, videoW: Int, videoH: Int): Pair<Float, Float> {
+    if (viewW <= 0 || viewH <= 0 || videoW <= 0 || videoH <= 0) return 1f to 1f
+    val videoRatio = videoW.toFloat() / videoH
+    val viewRatio = viewW.toFloat() / viewH
+    return if (videoRatio > viewRatio) 1f to (viewRatio / videoRatio) else (videoRatio / viewRatio) to 1f
+}
+
+/** Content-addressed cache file for an MP4 ask clip so MediaPlayer can stream it without rewriting on recomposition. */
+internal fun askVideoFile(cacheDir: File, bytes: ByteArray): File {
+    val hash = MessageDigest.getInstance("SHA-256").digest(bytes).take(8).joinToString("") { "%02x".format(it) }
+    val dir = File(cacheDir, "ask-media").apply { mkdirs() }
+    val target = File(dir, "$hash.mp4")
+    if (target.isFile && target.length() == bytes.size.toLong()) return target
+    val tmp = File(dir, "$hash-${System.nanoTime()}.tmp")
+    tmp.writeBytes(bytes)
+    if (!tmp.renameTo(target)) {
+        target.writeBytes(bytes)
+        tmp.delete()
+    }
+    return target
+}
 
 /** The Inbox as this app has it (Inbox.page.json): every host's asks of a person (inbox, once a link's up; then
  * inbox_changed), the form each ask's filled with so far, its pictures as they're fetched, and the ask open (or last
@@ -221,10 +283,17 @@ object Inbox {
         fetching.add(k)
         Mesh.ask(host, Msg.InboxPictureGet(ask = id, version = version, name = name).json()) { r ->
             fetching.remove(k)
-            val bytes = if (r.optString("op") != Op.INBOX_PICTURE_DATA) null
-                else try { Base64.getDecoder().decode(Msg.InboxPictureReply.from(r).data.orEmpty()) } catch (_: Exception) { null }
-            val bmp = bytes?.let(::decoded)
-            if (bytes == null || bmp == null) failed[k] = true else pictures[k] = AskPicture(bmp.asImageBitmap(), bytes)
+            if (r.optString("op") != Op.INBOX_PICTURE_DATA) { failed[k] = true; return@ask }
+            val reply = Msg.InboxPictureReply.from(r)
+            val bytes = try { Base64.getDecoder().decode(reply.data.orEmpty()) } catch (_: Exception) { null }
+            if (bytes == null || bytes.isEmpty()) { failed[k] = true; return@ask }
+            val mime = askMediaMime(reply.mime, bytes)
+            if (mime == "video/mp4") {
+                pictures[k] = AskPicture(null, bytes, mime)
+            } else {
+                val bmp = decoded(bytes)
+                if (bmp == null) failed[k] = true else pictures[k] = AskPicture(bmp.asImageBitmap(), bytes, mime)
+            }
         }
     }
 
@@ -502,7 +571,7 @@ private fun askItems(key: String): List<ViewItem> {
     }
     if (k.substringAfterLast("/") !in named) named[k.substringAfterLast("/")] = k.substringAfterLast("/")
     return named.mapNotNull { (name, title) ->
-        Inbox.pictures["$version/$name"]?.let { ViewItem("ask:$version/$name", it.bytes, null, null, title, null) }
+        Inbox.pictures["$version/$name"]?.takeIf { !it.isVideo }?.let { ViewItem("ask:$version/$name", it.bytes, null, null, title, null) }
     }
 }
 
@@ -532,18 +601,142 @@ private class VersionPictures(val host: String, val id: String, val version: Int
         LaunchedEffect(k) { Inbox.fetch(host, id, version, src) }
         val got = Inbox.pictures[k]
         val m = meta(src)
-        val ratio = got?.let { it.bitmap.height.toFloat() / it.bitmap.width } ?: m?.let { p ->
-            p.width?.toFloat()?.takeIf { it > 0 }?.let { w -> p.height?.toFloat()?.takeIf { it > 0 }?.div(w) } } ?: 0.5f
+        val ratio = askMediaRatio(got, m, 0.5f)
         if (Inbox.failed[k] == true || (m == null && got == null)) {
             Text(Wording.Inbox.noPicture, style = Type.caption, color = c.dim)
             return
         }
         val shape = RoundedCornerShape(radius)
-        if (got == null) Box(Modifier.width(width).height(width * ratio).clip(shape).background(c.raised))
-        else ImageTouch("ask:$k") {
-            Image(got.bitmap, alt.ifBlank { Wording.Inbox.picture }, contentScale = ContentScale.FillBounds,
-                modifier = Modifier.width(width).height(width * ratio).clip(shape))
+        val box = Modifier.width(width).height(width * ratio).clip(shape)
+        when {
+            got == null -> Box(box.background(c.raised))
+            got.isVideo -> AskMedia(got, alt.ifBlank { Wording.Inbox.picture }, ContentScale.Fit, box.background(c.raised))
+            else -> ImageTouch("ask:$k") {
+                AskMedia(got, alt.ifBlank { Wording.Inbox.picture }, ContentScale.FillBounds, box)
+            }
         }
+    }
+}
+
+/** Play an ask's MP4 silently on a loop, animate a GIF on API 28+, or draw a still picture (inboxview.py's show_media). */
+@Composable
+private fun AskMedia(pic: AskPicture, alt: String, contentScale: ContentScale, modifier: Modifier) {
+    if (pic.isVideo) {
+        AskVideo(pic.bytes, alt, modifier)
+        return
+    }
+    if (pic.isGif && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val drawable = remember(pic) {
+            try {
+                ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(pic.bytes)))
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        if (drawable is AnimatedImageDrawable) {
+            drawable.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+            DisposableEffect(drawable) {
+                drawable.start()
+                onDispose { drawable.stop() }
+            }
+            AndroidView(
+                factory = { ctx ->
+                    ImageView(ctx).apply {
+                        scaleType = if (contentScale == ContentScale.FillBounds) ImageView.ScaleType.FIT_XY else ImageView.ScaleType.FIT_CENTER
+                        contentDescription = alt
+                        setImageDrawable(drawable)
+                    }
+                },
+                update = { iv ->
+                    iv.scaleType = if (contentScale == ContentScale.FillBounds) ImageView.ScaleType.FIT_XY else ImageView.ScaleType.FIT_CENTER
+                    iv.contentDescription = alt
+                    if (iv.drawable !== drawable) iv.setImageDrawable(drawable)
+                    if (!drawable.isRunning) drawable.start()
+                },
+                modifier = modifier,
+            )
+            return
+        }
+    }
+    pic.bitmap?.let { Image(it, alt, contentScale = contentScale, modifier = modifier) }
+}
+
+/** Silent, autoplaying, looping MP4 clip on a TextureView so Compose clipping (rounded corners, Cut, scrolling) works. */
+@Composable
+private fun AskVideo(bytes: ByteArray, alt: String, modifier: Modifier) {
+    val ctx = LocalContext.current
+    val file = remember(bytes) {
+        try { askVideoFile(ctx.cacheDir, bytes) } catch (_: Throwable) { null }
+    } ?: return
+    val holder = remember(file) {
+        object {
+            var player: MediaPlayer? = null
+            var surface: Surface? = null
+            var videoW = 0
+            var videoH = 0
+            fun applyTransform(view: TextureView) {
+                val (sx, sy) = fitVideoScale(view.width, view.height, videoW, videoH)
+                val m = Matrix()
+                m.setScale(sx, sy, view.width / 2f, view.height / 2f)
+                view.setTransform(m)
+            }
+            fun release() {
+                player?.let { try { it.stop() } catch (_: Throwable) {}; try { it.release() } catch (_: Throwable) {} }
+                player = null
+                surface?.let { try { it.release() } catch (_: Throwable) {} }
+                surface = null
+            }
+            fun start(view: TextureView, st: SurfaceTexture) {
+                release()
+                val s = Surface(st)
+                surface = s
+                val mp = MediaPlayer()
+                player = mp
+                try {
+                    mp.setDataSource(file.path)
+                    mp.setSurface(s)
+                    mp.isLooping = true
+                    mp.setVolume(0f, 0f)
+                    mp.setOnVideoSizeChangedListener { _, w, h ->
+                        videoW = w; videoH = h
+                        applyTransform(view)
+                    }
+                    mp.setOnPreparedListener { p ->
+                        p.isLooping = true
+                        p.setVolume(0f, 0f)
+                        p.start()
+                    }
+                    mp.setOnErrorListener { _, _, _ -> true }
+                    mp.prepareAsync()
+                } catch (_: Throwable) {
+                    release()
+                }
+            }
+        }
+    }
+    DisposableEffect(holder) {
+        onDispose { holder.release() }
+    }
+    key(file) {
+        AndroidView(
+            factory = { c ->
+                TextureView(c).apply {
+                    isOpaque = false
+                    contentDescription = alt
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) { holder.start(this@apply, st) }
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) { holder.applyTransform(this@apply) }
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean { holder.release(); return true }
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                    }
+                }
+            },
+            update = { tv ->
+                tv.contentDescription = alt
+                if (holder.player == null && tv.isAvailable) tv.surfaceTexture?.let { holder.start(tv, it) }
+            },
+            modifier = modifier,
+        )
     }
 }
 
@@ -782,21 +975,22 @@ private fun PictureButton(host: String, id: String, version: Int, v: Msg.InboxVe
     LaunchedEffect(k) { Inbox.fetch(host, id, version, pic) }
     val got = Inbox.pictures[k]
     val m = v.pictures.orEmpty().firstOrNull { it.name == pic }
-    val ratio = (got?.let { it.bitmap.height.toFloat() / it.bitmap.width }
-        ?: m?.let { p -> p.width?.toFloat()?.takeIf { it > 0 }?.let { w -> p.height?.toFloat()?.takeIf { it > 0 }?.div(w) } } ?: 1f)
-        .coerceIn(0.2f, PICTURE_TALL)
+    val ratio = askMediaRatio(got, m, 1f).coerceIn(0.2f, PICTURE_TALL)
     val frameShape = RoundedCornerShape(12.dp)
+    val alt = b.label.orEmpty().ifBlank { Wording.Inbox.picture }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val frame = Modifier.fillMaxWidth().aspectRatio(1f / ratio).clip(frameShape).background(c.raised)
             .border(1.dp, c.fg.copy(alpha = 0.12f), frameShape)
-        if (got == null) Box(frame)
-        else ImageTouch("ask:$k") {
-            Box(frame) {
-                Image(got.bitmap, b.label.orEmpty().ifBlank { Wording.Inbox.picture }, contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize())
-                Box(Modifier.align(Alignment.TopEnd).padding(6.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                    .padding(4.dp)) {
-                    Icon(Adwaita.SystemSearch, null, tint = Color.White, modifier = Modifier.size(14.dp))
+        when {
+            got == null -> Box(frame)
+            got.isVideo -> Box(frame) { AskMedia(got, alt, ContentScale.Fit, Modifier.fillMaxSize()) }
+            else -> ImageTouch("ask:$k") {
+                Box(frame) {
+                    AskMedia(got, alt, ContentScale.Fit, Modifier.fillMaxSize())
+                    Box(Modifier.align(Alignment.TopEnd).padding(6.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                        .padding(4.dp)) {
+                        Icon(Adwaita.SystemSearch, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
                 }
             }
         }

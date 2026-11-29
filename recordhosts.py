@@ -61,6 +61,32 @@ class RecordHosts:
             out.append((self.store.picked, self.store.picked_name or self.store.picked))
         return out
 
+    def picker_hosts(self):
+        """[(key, name)]: the hosts in the dropdown: note_hosts', this machine's Bots' docs not apart from it (they're
+        its Bots, under its notebooks: sidebar_books)."""
+        return [(k, n) for k, n in self.note_hosts() if k != BOTS_HERE]
+
+    @staticmethod
+    def view_key(key):
+        """The host in the dropdown a host's notebooks are under (this machine's, for its Bots' docs)."""
+        return HERE_HOST if key == BOTS_HERE else key
+
+    def shown_halves(self):
+        """The hosts listed beside the one shown: this machine's Bots' docs, with its notebooks."""
+        here = self.view_key(self.store.host) == HERE_HOST and _NETWORK and local_remote() is not None
+        return (BOTS_HERE,) if here else ()
+
+    def switch_half(self, key):
+        """This machine's notebooks or its Bots' docs, the other picked from the left bar: shown, the list as it is
+        (both are this machine's: show_host lists anew)."""
+        store = self.store
+        if key == store.host:
+            return
+        store.flush()  # (what's typed: saved, or sent to the host it's on)
+        store.host, store.host_name = key, dict(self.note_hosts()).get(key, THIS_MACHINE)
+        store.mirror_pages()
+        self.fetch_edits(key)
+
     def place(self):
         """Where you are, as Meta's told it: host / notebook / page (the page in the tab shown, if it's one)."""
         if self.current is None:
@@ -112,9 +138,9 @@ class RecordHosts:
         for r in network().remotes():  # (the one picked, known by another key now: by that one)
             if store.picked != HERE_HOST and store.picked in getattr(r, "was", ()) and host_key(r) != store.picked:
                 self.rekey_host(store.picked, host_key(r))
-        hosts = self.note_hosts()
+        hosts = self.picker_hosts()
         self.host_dd.set_choices(hosts)
-        self.host_dd.select(store.picked)
+        self.host_dd.select(self.view_key(store.picked))
         self.host_dd.set_dimmed({host_key(r) for r in network().remotes()  # (out of reach: greyed, and picked, why's
                                  if r.state == "dead" and not r.deactivated and not r.mine})  # said: host_state)
         (self.host_dd.add_css_class if len(hosts) == 1 else self.host_dd.remove_css_class)("one-provider")  # (dimmed:
@@ -122,12 +148,12 @@ class RecordHosts:
         if store.host != HERE_HOST and (r := self.host_remote(store.host)) is not None \
                 and remote_name(r) != store.host_name:
             store.host_name = store.picked_name = remote_name(r)
-        for key in {store.host, *store.remote_base} - {HERE_HOST}:  # (each host listed here: live)
+        for key in {store.host, *store.remote_base, *self.shown_halves()} - {HERE_HOST}:  # (each host listed here:
             r = self.host_remote(key)
             up = self.reachable(r)
             if up and (not self.host_up.get(key) or (r.info.get("notes") or "") != self.notes_seen.get(key)):
                 self.list_notes(key)  # (back, or its notebooks written since they were listed: listed again; what
-            self.host_up[key] = up  # it didn't take sent first)
+            self.host_up[key] = up  # it didn't take sent first; live)
         for key in {HERE_HOST, store.host}:  # (the edits waiting on the pages shown, and this machine's: as they change)
             r = self.edits_remote(key)
             if r is not None and (key not in self.edits_seen or r.info.get("edits") != self.edits_seen[key]):
@@ -136,6 +162,7 @@ class RecordHosts:
             if self.edits_remote(key) is not None:  # (there again: what it wasn't told, told it)
                 self.send_unsent(key)
         self.show_host_state()
+        self.bot_pictures()  # (the Bots' sessions listed: their pictures)
 
     def restart_host(self, then=None, joining=0, now=False):
         """This machine's host process stopped and started again, as Baude's Restart Daemon does: kept by it as its
@@ -309,6 +336,8 @@ class RecordHosts:
         and while it's gone."""
         self.store.picked, self.store.picked_name = key, dict(self.note_hosts()).get(key, THIS_MACHINE)
         self.store.save()
+        if self.view_key(key) == self.view_key(self.store.host) and key == HERE_HOST:
+            return  # (this machine picked again while one of its Bots' docs is open: what's shown stays)
         if key != HERE_HOST:
             self.start_network()
         self.show_host(key)
@@ -320,7 +349,7 @@ class RecordHosts:
         if key == store.host:
             return
         store.flush()  # (what's typed: saved, or sent to the host it's on)
-        self.notebook_list.unselect_all()
+        self.unselect_books()
         if self.current is not None:
             self._show(None)
         store.host, store.host_name = key, dict(self.note_hosts()).get(key, store.picked_name)
@@ -332,8 +361,10 @@ class RecordHosts:
             self.host_up[key] = self.reachable(self.host_remote(key))
             self.list_notes(key)
         self.fetch_edits(key)
+        for half in self.shown_halves():  # (this machine's Bots' docs, with its notebooks)
+            self.list_notes(half)
         self.open_first()
-        self.host_dd.select(key)
+        self.host_dd.select(self.view_key(key))
         self.show_host_state()
 
     def open_notebook(self, key, notebook_id):
@@ -345,16 +376,13 @@ class RecordHosts:
 
     def open_first(self):
         want, self.want_notebook = getattr(self, "want_notebook", None), None
-        i = 0
-        while want is not None and (row := self.notebook_list.get_row_at_index(i)) is not None:
-            if row.notebook.get("id") == want:
-                return self.notebook_list.select_row(row)
-            i += 1
+        rows = self.book_rows()
+        if want is not None and (row := next((r for r in rows if r.notebook.get("id") == want), None)) is not None:
+            return self.select_row(row)
         if want is not None and self.store.host in self.store.loading:
             self.want_notebook = want  # (not listed yet: opened once it is)
-        first = self.notebook_list.get_row_at_index(0)
-        if first is not None:
-            self.notebook_list.select_row(first)
+        if rows:
+            self.select_row(rows[0])
         else:
             self._show(None)
 
@@ -417,6 +445,8 @@ class RecordHosts:
             merged = store.take(key, remote_name(r), [notes.shared(b) for b in books], ids)
             if key == store.host:
                 self.notes_changed(first)
+            elif key in self.shown_halves():  # (this machine's Bots' docs, beside its notebooks)
+                self.books_changed()
             if merged:  # (changed here and there: what's merged sent to it)
                 store.save()
             if (r.info.get("notes") or "") != self.notes_seen.get(key):  # (written again while it was listed)
@@ -469,6 +499,8 @@ class RecordHosts:
         self.store.apply_here(changes)
         if self.store.host == HERE_HOST:
             self.notes_changed()
+        elif self.store.host == BOTS_HERE:  # (a Bot's docs open: this machine's notebooks beside them, as they are)
+            self.books_changed()
         return True
 
     # ---- the edits proposed to a host's notebooks' pages: kept by that host (wire: edits, edit_*), shown here
@@ -629,7 +661,7 @@ class RecordHosts:
         self.books_changed()
         self.show_title()  # (the open one renamed on its host, or from another machine)
         if self.current is not None and not any(t is self.current for t in self.store.notebooks):
-            self.notebook_list.unselect_all()
+            self.unselect_books()
             self._show(None)
             return
         if self.current is None:
@@ -655,6 +687,7 @@ class RecordHosts:
     def new_notebook(self):
         """New Notebook (Ctrl+N): a new one, to name. While one made with New is still blank (Store.is_blank), that one
         again, not another: blank ones don't pile up, as Baude lists a new chat only once it's begun."""
+        self.switch_half(self.view_key(self.store.host))  # (a Bot's docs open: a notebook of this machine's)
         blank = next((t for t in self.store.notebooks if Store.is_blank(t)), None)
         if blank is None:
             self.store.new(self.free_name())
@@ -719,9 +752,8 @@ class RecordHosts:
             if r == "delete":
                 self.store.delete(notebook)
                 self.fill_sidebar()
-                first = self.notebook_list.get_row_at_index(0)
-                if first:
-                    self.notebook_list.select_row(first)
+                if rows := self.book_rows():
+                    self.select_row(rows[0])
                 else:
                     self._show(None)
         d.connect("response", done)

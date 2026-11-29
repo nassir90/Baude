@@ -36,8 +36,11 @@ import update  # noqa: E402  (a new version from git, restarted onto once idle, 
 import meta  # noqa: E402  (Meta, the helper in the right bar: Baude's too, beside this file)
 import metalook  # noqa: E402
 import spelling  # noqa: E402  (the pages' spelling and grammar, as they're written: beside this file)
+import imageviews  # noqa: E402  (a Bot's picture, shaded as Baude's left bar has it)
+import sessionlist  # noqa: E402  (a Bot's picture, from its host: bot_picture)
+from baudelib import tokens  # noqa: E402  (its measures, Baude's: schema/tokens)
 from recordstore import (  # noqa: E402
-    HERE_HOST, HOME, Store, THIS_MACHINE, apps_place, book, file_part, full_name, install, installed,
+    BOT_BOOK, BOTS_HERE, HERE_HOST, HOME, _NETWORK, bot_book_name, is_bot_book, Store, THIS_MACHINE, apps_place, book, file_part, full_name, install, installed,
     local_remote, network, noun, parse_citation, remote_name, restart_path, session_info, session_path, short_dir, short_page,
     uninstall,
 )
@@ -208,8 +211,9 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.books_head.set_margin_start(12)
         self.books_head.set_margin_end(8)
         self.books_head.set_margin_top(10)
-        # (beside it, before its +: the host whose notebooks are listed, by its name (this machine's local), as Baude's
-        # New session has its hosts; kept in records.json, shown once that host's there: pick_host, on_network)
+        # (the host whose notebooks are listed, by its name (this machine's local), as Baude's New session has its
+        # hosts, in the window's bar right of the notebooks' toggle; kept in records.json, shown once that host's
+        # there: pick_host, on_network)
         self.host_dd = pickers.ellipsize_dropdown(pickers.ChoiceDropDown(
             [(HERE_HOST, THIS_MACHINE)], f"The host whose {book(plural=True).lower()} are listed", self.pick_host), 12)
         self.host_dd.add_css_class("flat")
@@ -218,11 +222,9 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         if (popup := next((w for w in widgets.walk(self.host_dd) if isinstance(w, Gtk.Popover)), None)) is not None:
             popup.connect("show", lambda *_: (self.start_network(), network().look()))  # (opened: the hosts looked
             # for, one started a moment ago offered)
-        self.books_head.insert_child_after(self.host_dd, self.books_head.arrow.get_next_sibling())
         right = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)  # (right-click: Deactivate: host_menu)
         right.connect("pressed", lambda _g, _n, x, y: not (popup and popup.get_visible()) and self.host_menu(x, y))
         self.host_dd.add_controller(right)
-        self.books_head.name.set_ellipsize(Pango.EllipsizeMode.NONE)  # (Notebooks whole: the host's name gives way)
         self.sends, self.sent = {}, {}  # (by host: changes sent it, not answered yet; sent it at all, this run)
         self.list_again, self.asked = set(), set()  # (hosts to list once what's sent is answered; being listed)
         self.host_up, self.net_on = {}, False  # (by host: there, as last seen; the hosts looked for: start_network)
@@ -245,6 +247,24 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.books_reveal = Gtk.Revealer(child=self.books_scroll, transition_type=Gtk.RevealerTransitionType.NONE,
                                          reveal_child=not self.store.books_folded)
         books.append(self.books_reveal)
+        # (under them, the host's Bots' docs, a notebook each, by the Bot's picture as Baude's left bar has it: shown
+        # while there are some: fill_sidebar)
+        self.bots_head = markdownview.group_header(wording.say("common.bots"), self.store.bots_folded,
+                                                   lambda: self.fold_bots(not self.store.bots_folded))
+        self.bots_head.set_margin_start(12)
+        self.bots_head.set_margin_end(8)
+        self.bots_head.set_margin_top(10)
+        self.bots_head.set_visible(False)
+        books.append(self.bots_head)
+        self.bot_list = Gtk.ListBox()
+        self.bot_list.add_css_class("navigation-sidebar")
+        self.bot_list.add_css_class("notebook-sidebar")
+        self.bot_list.connect("row-selected", self._selected)
+        self.bots_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=self.bot_list,
+                                              propagate_natural_height=True)
+        self.bots_reveal = Gtk.Revealer(child=self.bots_scroll, transition_type=Gtk.RevealerTransitionType.NONE,
+                                        reveal_child=not self.store.bots_folded, visible=False)
+        books.append(self.bots_reveal)
         side.set_content(books)
         # (at the foot, under a rule from the notebooks: Update, while a new version waits: update_waiting; each
         # host's pending daemon restart, toasted: show_restart)
@@ -273,6 +293,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         # and ☰ at its end. Nothing a side bar's dragged over hides them
         head = Adw.HeaderBar()
         head.pack_start(side_toggle)
+        head.pack_start(self.host_dd)
         # (the name in the text's own weight, as Baude's chat's is: .title for a GTK theme's title bar)
         self.title_label = Gtk.Label(max_width_chars=48, ellipsize=Pango.EllipsizeMode.END,
                                      css_classes=["title", "baude-title"])
@@ -436,9 +457,8 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.set_content(self.toasts)
         self.fill_sidebar()
         chats = list(self.store.chats)  # (taken first: showing a notebook keeps what's open, and none is yet)
-        first = self.notebook_list.get_row_at_index(0)
-        if first:
-            self.notebook_list.select_row(first)
+        if rows := self.book_rows():
+            self.select_row(rows[0])
         else:
             self._show(None)
             self.chat.show(None)  # (Meta's conversation, as it was left)
@@ -449,8 +469,8 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.connect("close-request", self._closing)
         self.connect("notify::is-active", Window._activated)  # (a plain function: no closure over the window)
         self.store.sender = self.send_notes
-        self.host_dd.set_choices(self.note_hosts())
-        self.host_dd.select(self.store.picked)
+        self.host_dd.set_choices(self.picker_hosts())
+        self.host_dd.select(self.view_key(self.store.picked))
         self.start_network()  # (this machine's host process too: the edits waiting on its notebooks' pages are its)
         self.start_host_here()  # (started if it isn't running, and its edits fetched once it's there)
         if self.store.picked != HERE_HOST:  # (another host picked when it last closed: its notebooks, there or not)
@@ -492,15 +512,25 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.store.save()
         self.left_sizes()
 
+    def fold_bots(self, folded):
+        """The Bots' list folded away, or shown again; kept."""
+        self.store.bots_folded = folded
+        self.bots_reveal.set_reveal_child(not folded)
+        self.bots_head.set_collapsed(folded)
+        self.store.save()
+        self.left_sizes()
+
     def left_sizes(self):
         """The left column's height shared: the pages take what's spare while they're shown, the notebooks their
         own height, up to a few rows' (more scroll); with the pages folded, the notebooks what's spare."""
         if not hasattr(self, "books_scroll"):
             return
         pages = not self.store.pages_folded
-        self.books_scroll.set_max_content_height(240 if pages else -1)
-        self.books_scroll.set_vexpand(not pages)
-        self.books_reveal.set_vexpand(not pages and not self.store.books_folded)
+        for scroll, reveal, folded in ((self.books_scroll, self.books_reveal, self.store.books_folded),
+                                       (self.bots_scroll, self.bots_reveal, self.store.bots_folded)):
+            scroll.set_max_content_height(240 if pages else -1)
+            scroll.set_vexpand(not pages)
+            reveal.set_vexpand(not pages and not folded)
 
     @staticmethod
     def _sidebar_toggle():
@@ -730,7 +760,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
 
     def capture_areas(self):
         """The window's parts, by name, for the text a feedback capture records."""
-        areas = {self.notebook_list: "notebooks", self.pages.index: "pages", self.chat: "conversation",
+        areas = {self.notebook_list: "notebooks", self.bot_list: "Bots", self.pages.index: "pages", self.chat: "conversation",
                  self.kube: "Kubernetes", self.docker: "Docker", self.schema: "databases", self.lightbox: "image",
                  self.terminal: "terminal"}
         for child in self.tabs.children():
@@ -891,10 +921,18 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         win.git_page.pulls_changed()
 
     # sidebar
-    def _row(self, t):
+    def _row(self, t, host=None):
         row = Gtk.ListBoxRow()
-        row.notebook = t
+        row.notebook, row.host = t, host  # (host: which half of this machine's it's in, else None: sidebar_books)
         box = Gtk.Box(spacing=6, margin_start=6, margin_end=4)  # (a line, as a page's in the pages' list)
+        if is_bot_book(t):  # (a Bot's docs: its picture first, its initials till it has one, as Baude's left bar's)
+            box.set_spacing(tokens.px("gap.avatar-gap"))
+            avatar = Adw.Avatar(size=tokens.px("gap.avatar"), text=bot_book_name(t), show_initials=True,
+                                valign=Gtk.Align.CENTER)
+            sessionlist.bot_picture(self.bot_info(t, host),
+                                    lambda tex: tex is not None and avatar.set_custom_image(tex))
+            box.append(imageviews.shaded_picture(avatar))
+            row.avatar = avatar
         row.name = pickers.FadeLabel(xalign=0, hexpand=True)  # (too long: it fades where it's cut)
         box.append(row.name)
         row.set_child(box)
@@ -919,47 +957,102 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         pop.popup()
 
     def _fill_row(self, row):
-        row.name.set_text(full_name(row.notebook))
+        row.name.set_text(bot_book_name(row.notebook) if is_bot_book(row.notebook) else full_name(row.notebook))
         row.name.set_attributes(None)
         chat = getattr(self, "chat", None)
         if chat is not None and (mark := chat.marks("notebook").get(row.notebook.get("id"))) is not None:
             metalook.mark_row(row, ("notebook", row.notebook.get("id")), mark, chat, row.name, inline=False)
 
+    @staticmethod
+    def list_rows(lb):
+        out, i = [], 0
+        while (r := lb.get_row_at_index(i)) is not None:
+            out.append(r)
+            i += 1
+        return out
+
+    def book_rows(self):
+        """Every row of the left bar's notebooks, the Bots' after the others'."""
+        return self.list_rows(self.notebook_list) + self.list_rows(self.bot_list)
+
+    def bot_info(self, notebook, host=None):
+        """A Bot's docs' notebook's Bot, as sessionlist.bot_picture takes it: its session on its host, as listed."""
+        sid = notebook["id"][len(BOT_BOOK):]
+        r = self.host_remote(host or self.store.host)
+        s = next((s for s in network().sessions() if s["id"] == sid and (r is None or s["server"] is r)), None) \
+            if _NETWORK else None
+        return {"id": sid, "bot": (s or {}).get("bot"), "remote": s and s["server"]}
+
+    def bot_pictures(self):
+        """The Bots' rows' pictures, those come since they were drawn (their sessions listed after their docs)."""
+        for r in self.list_rows(self.bot_list):
+            if not getattr(r, "pictured", False) and hasattr(r, "avatar"):
+                def shown(tex, r=r):
+                    if tex is not None:
+                        r.pictured = True
+                        r.avatar.set_custom_image(tex)
+                sessionlist.bot_picture(self.bot_info(r.notebook, r.host), shown)
+
+    def select_row(self, row):
+        """A notebook's row selected, in whichever of the two lists it's in."""
+        if row is not None:
+            row.get_parent().select_row(row)
+
+    def unselect_books(self):
+        self.notebook_list.unselect_all()
+        self.bot_list.unselect_all()
+
+    def sidebar_books(self):
+        """[(notebook, host)], [(notebook, host)]: the host picked's notebooks, and its Bots' docs. This machine's:
+        records.json's (host HERE_HOST), and its host process's Bots' (BOTS_HERE); another's: its own, its Bots'
+        among them (host None: the one shown)."""
+        store = self.store
+        if self.view_key(store.host) == HERE_HOST:
+            return ([(t, HERE_HOST) for t in store.local],
+                    [(t, BOTS_HERE) for t in store.remote.get(BOTS_HERE) or () if is_bot_book(t)])
+        books = store.notebooks
+        return [(t, None) for t in books if not is_bot_book(t)], [(t, None) for t in books if is_bot_book(t)]
+
     def mark_books(self):
         """The notebooks' rows as Meta's marks have them now (one it made, green, till it's kept or undone)."""
-        i = 0
-        while (r := self.notebook_list.get_row_at_index(i)) is not None:
+        for r in self.book_rows():
             self._fill_row(r)
-            i += 1
 
     def books_changed(self):
-        """The notebooks' list as the store has them now (Meta made one, or took it away again): rows added and gone
+        """The notebooks' lists as the store has them now (Meta made one, or took it away again): rows added and gone
         in place, so the one open stays selected; their marks again."""
-        rows, i = {}, 0
-        while (r := self.notebook_list.get_row_at_index(i)) is not None:
-            rows[id(r.notebook)] = r
-            i += 1
-        keep = {id(t) for t in self.store.notebooks}
-        for key, r in rows.items():
-            if key not in keep:
-                self.notebook_list.remove(r)
-        for i, t in enumerate(self.store.notebooks):
-            if id(t) not in rows:
-                self.notebook_list.insert(self._row(t), i)
+        for lb, want in zip((self.notebook_list, self.bot_list), self.sidebar_books()):
+            rows = {id(r.notebook): r for r in self.list_rows(lb)}
+            keep = {id(t) for t, _h in want}
+            for key, r in rows.items():
+                if key not in keep:
+                    lb.remove(r)
+            for i, (t, host) in enumerate(want):
+                if id(t) in rows:
+                    rows[id(t)].host = host
+                else:
+                    lb.insert(self._row(t, host), i)
+        self.show_bots()
         self.mark_books()
 
     def fill_sidebar(self):
-        while (r := self.notebook_list.get_row_at_index(0)) is not None:
-            self.notebook_list.remove(r)
-        for t in self.store.notebooks:
-            self.notebook_list.append(self._row(t))
+        for lb, want in zip((self.notebook_list, self.bot_list), self.sidebar_books()):
+            while (r := lb.get_row_at_index(0)) is not None:
+                lb.remove(r)
+            for t, host in want:
+                lb.append(self._row(t, host))
+        self.show_bots()
+
+    def show_bots(self):
+        """The Bots' heading and list, while the host shown has any."""
+        some = self.bot_list.get_row_at_index(0) is not None
+        self.bots_head.set_visible(some)
+        self.bots_reveal.set_visible(some)
 
     def refresh_sidebar_row(self, notebook):
-        i = 0
-        while (r := self.notebook_list.get_row_at_index(i)) is not None:
+        for r in self.book_rows():
             if r.notebook is notebook:
                 self._fill_row(r)
-            i += 1
         if notebook is self.current:  # (renamed here: the bar's name too)
             self.show_title()
 
@@ -970,9 +1063,16 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.title_label.set_tooltip_text(
             wording.say("window.rename_tip", thing=book().lower()) if self.current else None)
 
-    def _selected(self, _lb, row):
+    def _selected(self, lb, row):
         if getattr(self, "freeing", False):  # (its list let go of as the closed window's freed: nothing's shown)
             return
+        other = self.bot_list if lb is self.notebook_list else self.notebook_list
+        if row is None and other.get_selected_row() is not None:
+            return  # (the other list's row picked: this one let go of it)
+        if row is not None:
+            other.unselect_all()
+            if row.host is not None:  # (this machine's: records.json's, or its Bots', whichever's picked)
+                self.switch_half(row.host)
         self._show(row.notebook if row else None)
 
     def _show(self, notebook):
@@ -1401,11 +1501,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
                 child.stop()
 
     def select(self, tid):
-        i = 0
-        while (row := self.notebook_list.get_row_at_index(i)) is not None and row.notebook["id"] != tid:
-            i += 1
-        if row is not None:
-            self.notebook_list.select_row(row)
+        self.select_row(next((r for r in self.book_rows() if r.notebook["id"] == tid), None))
 
     def _toast(self, toast):
         self.toasts.add_toast(toast)

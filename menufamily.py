@@ -82,7 +82,7 @@ def hosts(win):
         side = win.sidebar
         return side.new_hosts(), side.shown_host(), {k for k, _name, note in side.known_hosts() if note == "gone"}
     from recordstore import _NETWORK, HERE_HOST, host_key, network
-    return win.note_hosts(), win.store.picked or HERE_HOST, {
+    return win.picker_hosts(), win.view_key(win.store.picked or HERE_HOST), {
         host_key(r) for r in (network().remotes() if _NETWORK else ())
         if r.state == "dead" and not r.deactivated and not r.mine}
 

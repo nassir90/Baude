@@ -309,7 +309,7 @@ class RecordTools:
             if nb["pages"] != data["expect"] or nb.get("messages"):
                 raise ValueError(f"{full_name(nb)} changed since; undo what came after first")
             if nb is self.win.current:
-                self.win.notebook_list.unselect_all()
+                self.win.unselect_books()
             books = store.books_of(store.host_of(nb))
             books[:] = [t for t in books if t is not nb]
         store.save()

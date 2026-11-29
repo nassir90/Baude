@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "What a process holds of one kind, in a memory snapshot: a Python type's objects (Baude's, Record's, the host's), or one of the phone's app's caches and lists.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "The type's (module.Class; builtins' bare) or the cache's name."
+    },
+    "count": {
+      "type": "integer",
+      "description": "How many it holds."
+    },
+    "bytes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "About how many bytes they take (a Python type's measured from one object in 64, scaled up; null: not known)."
+    },
+    "count_change": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Its count's change since the snapshot before (null: the first; a rolled-up row's, added up over its span)."
+    },
+    "bytes_change": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Its bytes' change since the snapshot before, as count_change."
+    }
+  },
+  "required": [
+    "name",
+    "count"
+  ],
+  "additionalProperties": false
+}

@@ -50,6 +50,13 @@
       },
       "description": "Its line profiles."
     },
+    "memory": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetryMemory.json"
+      },
+      "description": "Its processes' memory snapshots."
+    },
     "errors": {
       "type": "array",
       "items": {
@@ -92,7 +99,8 @@
           "profiles",
           "counters",
           "errors",
-          "counted"
+          "counted",
+          "memory"
         ]
       },
       "description": "Each list cut short by limit (the latest kept): a read is never cut short without saying so."

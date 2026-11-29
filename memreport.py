@@ -47,11 +47,17 @@ def _purgeable(libc):
     return stats
 
 
+_LIBC = []
+
+
 def memory():
-    """{"footprint", "malloc", "blocks", "purgeable"}, in MB (blocks: how many malloc has out). footprint is what
-    Activity Monitor shows (Linux: RSS and swap); malloc doesn't count memory freed but kept for reuse, so it shows
-    growth exactly. purgeable (macOS): malloc's caches the system may take back (_purgeable), not in malloc's."""
-    libc = ctypes.CDLL(ctypes.util.find_library("c"))
+    """{"footprint", "malloc", "blocks", "purgeable"}, in MB (blocks: how many malloc has out), and "rss", in bytes.
+    footprint is what Activity Monitor shows (Linux: RSS and swap); malloc doesn't count memory freed but kept for
+    reuse, so it shows growth exactly. purgeable (macOS): malloc's caches the system may take back (_purgeable), not
+    in malloc's."""
+    if not _LIBC:  # (found once: Linux's find_library runs ldconfig)
+        _LIBC.append(ctypes.CDLL(ctypes.util.find_library("c")))
+    libc = _LIBC[0]
     if sys.platform == "darwin":
         info, count = _VmInfo(), ctypes.c_uint(ctypes.sizeof(_VmInfo) // 4)
         ok = libc.task_info(ctypes.c_uint.in_dll(libc, "mach_task_self_"), 22, ctypes.byref(info),
@@ -60,7 +66,8 @@ def memory():
         libc.malloc_zone_statistics(None, ctypes.byref(stats))
         return {"footprint": info.phys_footprint / 2**20 if ok else 0.0,
                 "malloc": (stats.size_in_use - cache.size_in_use) / 2**20,
-                "blocks": stats.blocks_in_use - cache.blocks_in_use, "purgeable": cache.size_in_use / 2**20}
+                "blocks": stats.blocks_in_use - cache.blocks_in_use, "purgeable": cache.size_in_use / 2**20,
+                "rss": info.resident_size if ok else 0}
     got = {}
     try:
         with open("/proc/self/status") as f:
@@ -73,7 +80,7 @@ def memory():
     except (OSError, AttributeError):
         used, blocks = 0.0, 0
     return {"footprint": got.get("VmRSS", 0) + got.get("VmSwap", 0), "malloc": used, "blocks": blocks,
-            "purgeable": 0.0}
+            "purgeable": 0.0, "rss": int(got.get("VmRSS", 0) * 2**20)}
 
 
 _LAST = {"kinds": None, "snapshot": None, "n": 0}

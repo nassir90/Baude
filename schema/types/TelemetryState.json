@@ -15,6 +15,10 @@
       "type": "boolean",
       "description": "Line profiling on: each process profiles its functions while telemetry's on too (off unless switched on)."
     },
+    "trace_memory": {
+      "type": "boolean",
+      "description": "Memory traced: each process's memory snapshots keep the lines that allocated most (off unless switched on; an older host says nothing)."
+    },
     "profiling": {
       "type": "array",
       "items": {

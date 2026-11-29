@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "What a process held, in a memory snapshot taken while telemetry is on: every 30 seconds with someone at its machine (every 2 minutes with nobody; the phone's app's every 30 seconds in front, every 2 minutes behind, none while it's frozen); older ones rolled up, a row each 10 minutes after a day and a row an hour after a week.",
+  "properties": {
+    "at": {
+      "type": "number",
+      "description": "When, in seconds since the epoch."
+    },
+    "app": {
+      "enum": [
+        "host",
+        "baude",
+        "record",
+        "phone"
+      ],
+      "description": "Whose: the host's process, Baude's, Record's, or the phone's app (its host too)."
+    },
+    "pid": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Its process id."
+    },
+    "took": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "How long the snapshot took, in seconds (a Python process's off its main loop, letting it run between)."
+    },
+    "objects": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "A Python process's objects that the garbage collector follows (null: a phone)."
+    },
+    "trim": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The phone's: the last level Android asked its app to trim its memory to (ComponentCallbacks2's onTrimMemory), since it started (null: none yet)."
+    },
+    "totals": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetryTotal.json"
+      },
+      "description": "Its memory totals."
+    },
+    "held": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetryHeld.json"
+      },
+      "description": "What it holds: a Python process's 25 most numerous types and 25 largest, and the 10 that changed most since the snapshot before; the phone's app's caches and lists, each."
+    },
+    "sites": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetrySite.json"
+      },
+      "description": "While memory's traced (trace_memory): the 25 lines that allocated most of what it holds (left out while it isn't)."
+    },
+    "commit": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The commit its code is (its first 12 characters)."
+    },
+    "wire": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The wire's version its code speaks."
+    },
+    "span": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "A rolled-up row's: the seconds it stands for (600, 3600), from at on; its totals and objects their mean, its types and sites as its last snapshot had them with their changes added up (null: one snapshot)."
+    }
+  },
+  "required": [
+    "at",
+    "app"
+  ],
+  "additionalProperties": false
+}

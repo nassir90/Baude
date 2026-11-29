@@ -3,7 +3,8 @@ phone's Telemetry.kt the same), and Settings → Telemetry, which shows what a h
 that host's telemetry is on (its Info's telemetry, followed as it changes), each chat opened, coming in front or
 leaving it and each turn sent (a turn's end is its host's to keep: one source for it), by its host's id and its
 session's id, told at once with its own time; its errors and its counts (uitrack's); and line profiles of what the host says this app profiles
-(lineprofile), every PROFILE_S, while its line profiling is on too. While it's off nothing is looked at or sent.
+(lineprofile), every PROFILE_S, while its line profiling is on too; what it holds (memsnap's snapshots, off its main
+loop) every MEMORY_S (AWAY_MEMORY_S with nobody at the machine), told on their own. While it's off nothing is looked at or sent.
 Nothing is sent anywhere but this machine's host. watch(win, app, network) is the one hook a window needs; look and
 turn_sent are the chat's."""
 import datetime
@@ -13,11 +14,13 @@ import weakref
 
 from gi.repository import Adw, GLib, Gtk, Pango
 
-from baudelib import counters, errorbook, funccount, lineprofile, providers, telemetry, uiindex, wire, wording
+from baudelib import counters, errorbook, funccount, lineprofile, memsnap, providers, telemetry, uiindex, wire, wording
 import uitrack
 import widgets
 
 PROFILE_S = 30  # (how often what's profiled here is told)
+MEMORY_S, AWAY_MEMORY_S = telemetry.PROCS_S, telemetry.AWAY_PROCS_S  # (how often what it holds is told: as its host
+# samples processes)
 QUEUE_MAX = 1000  # (events kept for a host that isn't there yet)
 FRONT_IDLE_S = 300  # (no input for this long, or the screen locked, or the display asleep: nobody's at the chat in front)
 AWAY_LOOK_S = 5  # (how often whether anyone's still at the chat in front is looked at)
@@ -29,7 +32,7 @@ LOGO_PX = 16  # (as big as a model's logo)
 PROFILED = ("host", "baude", "record")
 WEEKS = 53  # (the tokens' grid: a year, a column a week)
 LINES_SHOWN = 10
-GROUPS = ("error", "tokens", "models", "machine", "processes", "used", "slowest", "errors", "links", "profiling", "lines")  # (the page's, in
+GROUPS = ("error", "tokens", "models", "machine", "processes", "memory", "used", "slowest", "errors", "links", "profiling", "lines")  # (the page's, in
 # this order)
 ERRORS_SHOWN = 20  # (the latest to happen)
 COUNTS_SHOWN = 10  # (Most Used's and Slowest's rows)
@@ -96,6 +99,9 @@ class Recorder:
         self.picked = []  # (the counts that picked what's profiled now)
         self.away_timer = None  # (looking at whether anyone's at the chat in front, while it's on)
         self.count_timer = None  # (what's counted told every counters.FLUSH_S, while it's on)
+        self.snapper, self.memory_timer, self.memory_at = memsnap.Snapper(name), None, 0.0  # (what it holds, told
+        # every MEMORY_S while it's on)
+        self.keeps_memory = False  # (its host keeps them: an older one would refuse them)
         self.errors_due, self.known = False, False  # (this process's errors to be told in a moment; whether its
         # host's telemetry is known: errors before it held, not dropped)
         network.listen(self.heard)
@@ -137,6 +143,7 @@ class Recorder:
                     self.look(win)
                 self.away_timer = GLib.timeout_add_seconds(AWAY_LOOK_S, self.look_away)
                 self.count_timer = GLib.timeout_add_seconds(counters.FLUSH_S, self.tell_counts)
+                self.memory_timer = GLib.timeout_add_seconds(MEMORY_S, self.tell_memory)
             else:
                 self.queue.clear()
                 errorbook.BOOK.take()
@@ -148,6 +155,9 @@ class Recorder:
                 if self.count_timer is not None:
                     GLib.source_remove(self.count_timer)
                     self.count_timer = None
+                if self.memory_timer is not None:
+                    GLib.source_remove(self.memory_timer)
+                    self.memory_timer = None
                 uitrack.counts_now()  # (what was counted till now: not kept)
         elif on and pid != self.host_pid:
             self.hello()  # (a host started again: its samples of this process begin again)
@@ -159,6 +169,8 @@ class Recorder:
         mine = next((p for p in t.get("profiling") or [] if p.get("app") == self.name), {})
         functions = (mine.get("functions") or []) if on and t.get("line_profiling") else []
         funccount.switch(bool(on and t.get("line_profiling")))  # (counted only to aim line profiling)
+        memsnap.trace(bool(on and t.get("trace_memory")))
+        self.keeps_memory = "trace_memory" in t  # (a host that keeps snapshots says whether memory's traced)
         if functions != self.profiler.functions:
             self.profile(functions, mine.get("picked") or [])
 
@@ -225,6 +237,23 @@ class Recorder:
         if (row := uitrack.counts_now()) is not None:
             self.send({"counters": {**row, "app": self.name}}, lambda ok: ok or counters.COUNTERS.give_back(row))
         return True
+
+    def tell_memory(self):
+        """Every MEMORY_S while it's on (AWAY_MEMORY_S with nobody at the machine): a snapshot of what this process
+        holds, taken off the main loop and told on its own, to a host that keeps them."""
+        if not self.on:
+            self.memory_timer = None
+            return False
+        if not self.keeps_memory or widgets.user_present(FRONT_IDLE_S) is False and time.monotonic() - self.memory_at < AWAY_MEMORY_S - 1:
+            return True
+        self.memory_at = time.monotonic()
+        self.snapper.soon(lambda r: GLib.idle_add(self.told_memory, r))
+        return True
+
+    def told_memory(self, r):
+        if self.on:
+            self.send({"memory": r}, lambda _ok: None)
+        return False
 
     def errors_soon(self):
         """(any thread) This process has an error: told in a moment, with any meanwhile."""
@@ -573,6 +602,37 @@ def proc_table(procs, history, sort, resort):
     return frame
 
 
+def said_bytes(n):
+    """A size, a change in one too: kB under a MB."""
+    sign = "+" if n > 0 else "−" if n < 0 else ""
+    n = abs(n)
+    return sign + (said_size(n) if n >= 1 << 20 else wording.say("images.size_kb", kb=f"{n / 1024:.0f}"))
+
+
+def memory_said(p):
+    """A process's Memory row's subtitle (memsnap.by_process's p): its memory (the phone's total PSS, else its
+    resident) and its Python objects, or the last trim level its phone asked for."""
+    t = p["totals"]
+    size = said_size(t.get("pss_total") or t.get("rss") or t.get("footprint"))
+    if p.get("objects") is not None:
+        return wording.say("telemetry.memory_objects", size=size, objects=memsnap.said_count(p["objects"]))
+    if p.get("trim") is not None:
+        return f"{size} · " + wording.say("telemetry.memory_trim", level=str(p["trim"]))
+    return size
+
+
+def memory_children(p):
+    """A process's Memory rows, opened: what grew most (or that nothing did), its lines allocating, then its totals."""
+    out = [row(name, wording.say("telemetry.memory_grew", count=memsnap.said_count(c), size=said_bytes(b)), mono=True,
+               fit=True) for name, c, b in p["grew"]]
+    if not out:
+        out.append(row(wording.say("telemetry.nothing_grew"), sensitive=False))
+    out += [row(s["where"], wording.say("telemetry.memory_grew", count=memsnap.said_count(s.get("count_change") or 0),
+                                        size=said_bytes(s["bytes_change"])), mono=True, fit=True) for s in p["sites"]]
+    out += [row(k, said_bytes(v).lstrip("+"), mono=True) for k, v in p["totals"].items()]
+    return out
+
+
 def where_said(screen, part):
     """A schema/ui entity and its part, as an error's screen and part say them."""
     return " · ".join(x for x in (screen, part) if x) or "–"
@@ -771,6 +831,8 @@ class Page(Adw.PreferencesPage):
         self.errors_shown = self.counts_shown = self.links_shown = None
         self.error_rows = {}  # (the Errors group's rows, by app and fingerprint)
         self.procs, self.proc_history, self.proc_sort, self.procs_at = [], {}, "cpu", None  # (history: pid -> [(at, cpu, rss)])
+        self.snapshots, self.memory_rows, self.trace_row = {}, {}, None  # (memory snapshots over the last
+        # PROCS_HISTORY_S, by their process and time; Memory's expander a process, made once)
         self.grid = TokenGrid()
         self.refresh = GLib.timeout_add_seconds(REFRESH_S, self.tick)
         self.connect("destroy", lambda *_: GLib.source_remove(self.refresh))
@@ -786,6 +848,7 @@ class Page(Adw.PreferencesPage):
                 self.read_errors()
                 self.read_counts()
                 self.read_links()
+                self.read_memory()
                 if self.state.get("line_profiling"):
                     self.read({"from": now - 3600, "what": ["profiles"], "limit": 500}, self.took_profiles)
         return True
@@ -824,6 +887,49 @@ class Page(Adw.PreferencesPage):
             self.group("links", wording.say("telemetry.links"), [link_row(r) for r in rows])
         else:
             self.drop("links")
+        return False
+
+    def read_memory(self):
+        now = time.time()
+        seen = max((at for (_proc, at) in self.snapshots), default=0)
+        self.read({"from": max(seen, now - PROCS_HISTORY_S), "what": ["memory"], "limit": 400}, self.took_memory)
+
+    def took_memory(self, reply):
+        """Memory: a row a process, as its latest snapshot has it (its memory, its objects), opening to what grew
+        most over the last PROCS_HISTORY_S (and its lines allocating, while memory's traced), then its totals; Trace
+        Memory first. Nothing from a host that keeps none (an older one)."""
+        if reply.get("error"):
+            return False
+        for r in reply.get("memory") or []:
+            self.snapshots[((r.get("app"), r.get("pid")), r["at"])] = r
+        since = time.time() - PROCS_HISTORY_S
+        self.snapshots = {k: r for k, r in self.snapshots.items() if k[1] >= since}
+        procs = memsnap.by_process([self.snapshots[k] for k in sorted(self.snapshots, key=lambda k: k[1])])
+        if self.trace_row is None:
+            self.trace_row = Adw.SwitchRow(title=wording.say("telemetry.trace_memory"))
+            self.trace_row.connect("notify::active",
+                                   lambda r, _p: self.taking or self.set({"trace_memory": r.get_active()}))
+            self.took_state(reply)
+        if not procs:
+            self.drop("memory")
+            return False
+        rows = [self.trace_row]
+        for p, name in proc_names(procs):
+            key = (p["app"], p["pid"])
+            if key not in self.memory_rows:
+                ex = Adw.ExpanderRow(title=GLib.markup_escape_text(name))
+                ex.add_prefix(logo(p["app"]))
+                self.memory_rows[key] = (ex, [])
+            ex, children = self.memory_rows[key]
+            ex.set_subtitle(GLib.markup_escape_text(memory_said(p)))
+            for c in children:
+                ex.remove(c)
+            children[:] = memory_children(p)
+            for c in children:
+                ex.add_row(c)
+            rows.append(ex)
+        if self.rows.get("memory") != rows:
+            self.group("memory", wording.say("bot_memory.title"), rows)
         return False
 
     def read_errors(self):
@@ -882,6 +988,7 @@ class Page(Adw.PreferencesPage):
         self.read_errors()
         self.read_counts()
         self.read_links()
+        self.read_memory()
 
     def group(self, key, title, rows=()):
         """The group key shown, titled, with rows (in place of those it had)."""
@@ -921,6 +1028,12 @@ class Page(Adw.PreferencesPage):
             self.group("machine", None, [row(wording.say("telemetry.off"), sensitive=False)])
             self.drop("processes")
         self.show_profiling()
+        if self.trace_row is not None:
+            self.taking = True
+            self.trace_row.set_active(bool(self.state.get("trace_memory")))
+            self.taking = False
+            self.trace_row.set_sensitive(bool(self.state.get("on")))
+            self.trace_row.set_visible("trace_memory" in self.state)
         return False
 
     def switched(self):

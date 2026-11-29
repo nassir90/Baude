@@ -1,13 +1,14 @@
 """telemetry — a host's: what the apps on its machine saw done in chats (the telemetry op's events, each kept as it's
 told, at its own time), samples of its machine every SAMPLE_S (load, memory, swap, memory pressure, and the CPU and memory of
 its own process and of each app's on it: Baude's, Record's, Emission's, Multiplex's), and line profiles (lineprofile:
-its own, and those its apps send), and the errors of every process on its machine (errorbook's: its own, and those its
+its own, and those its apps send), what its own process and Baude's and Record's hold (memsnap's snapshots, with
+its processes' samples; memory traced too while trace_memory's switched on), and the errors of every process on its machine (errorbook's: its own, and those its
 apps tell it), each row with the commit and wire version of the code that made it, while it's on; all read back over a stretch by telemetry_read, from any member of the
 mesh, and switched by telemetry_set (Settings → Telemetry, any head). Line profiling is switched on and off there too;
 what each process profiles is picked from what its counts show took the user's time (baudelib.aim, again every
 aim.ROTATE_S) unless telemetry_set names others for it (python3 -m
 baudelib.telemetry profile, from any member of the mesh). Kept in the host's state folder only,
-telemetry/<events|metrics|profiles|counters|links>/YYYY-MM-DD.jsonl (the day of each line's time, this machine's),
+telemetry/<events|metrics|profiles|counters|links|memory>/YYYY-MM-DD.jsonl (the day of each line's time, this machine's),
 telemetry/errors.json (each error once, by its process and fingerprint), and
 telemetry/state.json (on, line profiling on, and what's named in place of a process's defaults). Nothing here sends it
 anywhere else.
@@ -24,7 +25,7 @@ import sys
 import threading
 import time
 
-from baudelib import aim, counters, deps, errorbook, funccount, lineprofile, uiindex, wire
+from baudelib import aim, counters, deps, errorbook, funccount, lineprofile, memsnap, uiindex, wire
 
 SAMPLE_S = 5  # (how often the machine is sampled while it's on, someone at it)
 PROCS_S = 30  # (how often its processes are, with it)
@@ -33,7 +34,10 @@ AWAY_IDLE_S = 300  # (no input for this long: nobody's at it)
 MINUTE_AFTER_DAYS, HOUR_AFTER_DAYS = 1, 7  # (samples older than this rolled up to a row a minute, then a row an hour;
 # counts, already a row a minute, to a row an hour)
 PROFILE_S = 30  # (how often what's profiled is saved)
-KEEP_DAYS = {"events": 400, "metrics": 90, "profiles": 30, "errors": 90, "counters": 90, "links": 90}  # (events back a year: the tokens' grid;
+MEMORY_SPANS = (600, 3600)  # (memory snapshots rolled up after MINUTE_AFTER_DAYS to a row each 10 minutes, after
+# HOUR_AFTER_DAYS to a row an hour: they're bigger than samples)
+KEEP_DAYS = {"events": 400, "metrics": 90, "profiles": 30, "errors": 90, "counters": 90, "links": 90,
+             "memory": 90}  # (events back a year: the tokens' grid;
 # an error since it last happened)
 ERRORS_FLUSH_S = 1  # (errors written this long after one comes, those meanwhile with it)
 ERRORS_KEPT = 1000  # (errors kept: the latest by when they last happened)
@@ -452,6 +456,8 @@ class Telemetry:
             kept = {}
         self.on = kept.get("on") is not False  # (on unless switched off)
         self.profiling = kept.get("line_profiling") is True  # (off unless switched on: it slows what it times)
+        self.tracing = kept.get("trace_memory") is True  # (memory traced: off unless switched on, as profiling)
+        self.memory = memsnap.Snapper("host")  # (the host process's own snapshots, with its processes)
         named = kept.get("named") if isinstance(kept.get("named"), dict) else {}
         self.named = {a: [f for f in named[a] if isinstance(f, str)] for a in PROFILED
                       if isinstance(named.get(a), list)}  # (what's named in place of a process's defaults)
@@ -494,6 +500,7 @@ class Telemetry:
         picked = self.profiled_picks
         self.profiled_picks = [] if "host" in self.named else list(self.picked.get("host") or [])
         funccount.switch(self.on and self.profiling)
+        memsnap.trace(self.on and self.tracing)
         if (last := self.profiler.set(self.functions("host") if self.on and self.profiling else [])) is not None:
             self._write("profiles", [{**last, "picked": picked}])
 
@@ -527,7 +534,8 @@ class Telemetry:
         profiling = [{"app": a, "functions": self.functions(a), "default": a not in self.named,
                       "picked": [] if a in self.named else list(self.picked.get(a) or []),
                       "error": self.profiler.error if a == "host" else self.errors.get(a)} for a in PROFILED]
-        return {"on": self.on, "line_profiler": self.has_lp, "line_profiling": self.profiling, "profiling": profiling}
+        return {"on": self.on, "line_profiler": self.has_lp, "line_profiling": self.profiling, "profiling": profiling,
+                "trace_memory": self.tracing}
 
     def set(self, msg):
         """telemetry_set's: on or off, line profiling on or off, and what a process profiles (named, or its
@@ -546,6 +554,8 @@ class Telemetry:
             self.profiling = msg["line_profiling"]
             if self.profiling:
                 self.aim()
+        if isinstance(msg.get("trace_memory"), bool):
+            self.tracing = msg["trace_memory"]
         app = msg.get("app")
         if app in PROFILED and msg.get("default") is True:
             self.named.pop(app, None)
@@ -558,7 +568,8 @@ class Telemetry:
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
         tmp = os.path.join(self.dir, "state.json.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"on": self.on, "line_profiling": self.profiling, "named": self.named}, f)
+            json.dump({"on": self.on, "line_profiling": self.profiling, "named": self.named,
+                       "trace_memory": self.tracing}, f)
         os.replace(tmp, os.path.join(self.dir, "state.json"))
         self.changed()
         return self.state()
@@ -600,6 +611,8 @@ class Telemetry:
             self._write("counters", [c])
         if app in PROFILED and (p := profile_of(msg.get("profile"), app, ver)) is not None:
             self._write("profiles", [p])
+        if app in PROFILED and (m := memsnap.memory_of(msg.get("memory"), app, ver)) is not None:
+            self._write("memory", [m])
 
     def turn(self, session_id, msg, model, effort, began):
         """A turn of a session of this host's ended (its result, msg): kept as the host's own turn_ended, with its
@@ -737,7 +750,7 @@ class Telemetry:
 
     def _prune(self, today):
         """(lock held) Day files older than they're kept, gone; old samples and counts rolled up."""
-        for kind in ("metrics", "counters"):
+        for kind in ("metrics", "counters", "memory"):
             try:
                 names = sorted(os.listdir(os.path.join(self.dir, kind)))
             except OSError:
@@ -748,6 +761,8 @@ class Telemetry:
                 except ValueError:
                     continue
                 span = 3600 if age > HOUR_AFTER_DAYS else 60 if age > MINUTE_AFTER_DAYS and kind == "metrics" else 0
+                if kind == "memory":
+                    span = MEMORY_SPANS[1] if age > HOUR_AFTER_DAYS else MEMORY_SPANS[0] if age > MINUTE_AFTER_DAYS else 0
                 if span:
                     try:
                         roll_file(os.path.join(self.dir, kind, name), kind, span)
@@ -851,6 +866,8 @@ class Telemetry:
                 if with_procs:
                     procs_at = time.monotonic()
                 self._write("metrics", [self.sample(procs=with_procs)])
+                if with_procs:
+                    self._write("memory", [self.memory.take()])
                 if time.monotonic() - profiled >= PROFILE_S:
                     profiled = time.monotonic()
                     if (p := self.profiler.snapshot()) is not None:
@@ -868,7 +885,7 @@ class Telemetry:
         while day <= last:
             try:
                 path = os.path.join(self.dir, kind, f"{day.isoformat()}.jsonl")
-                if kind == "metrics":  # (written in time order: only its end since start read, as the page's tick is)
+                if kind in ("metrics", "memory"):  # (written in time order: only its end since start read, as the page's tick is)
                     lines = tail_since(path, start)
                 else:
                     with open(path, encoding="utf-8") as f:
@@ -894,7 +911,7 @@ class Telemetry:
         what = [w for w in msg.get("what") or [] if w in WHAT]
         self.has_lp = deps.present("line_profiler")
         out, cut = {"host": host_id, "state": self.state()}, []
-        for kind in ("events", "links", "metrics", "profiles", "counters"):
+        for kind in ("events", "links", "metrics", "profiles", "counters", "memory"):
             if kind in what:
                 rows = self.rows(kind, start, end, 0)
                 if len(rows) > limit:  # (the latest kept, and said: never cut short silently)
@@ -1014,7 +1031,7 @@ def roll_file(path, kind, span):
                 rows.append(r)
     if not rows or all((r.get("span") or 0) >= span for r in rows):
         return
-    rolled = (roll_samples if kind == "metrics" else roll_counts)(rows, span)
+    rolled = {"metrics": roll_samples, "memory": memsnap.roll}.get(kind, roll_counts)(rows, span)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rolled))
@@ -1218,6 +1235,9 @@ def gather(start, end=None, what=("events", "metrics", "profiles", "usage", "err
     if "links" in what:
         out["links"] = sorted(({**r, "from_host": hid} for hid, rep in hosts.items() for r in rep.get("links") or []),
                               key=lambda r: r["at"])
+    if "memory" in what:
+        out["memory"] = sorted(({**r, "from_host": hid} for hid, rep in hosts.items() for r in rep.get("memory") or []),
+                               key=lambda r: r["at"])
     if "counters" in what:
         out["counters"] = sorted(({**r, "from_host": hid} for hid, rep in hosts.items()
                                   for r in rep.get("counters") or []), key=lambda r: r["at"])

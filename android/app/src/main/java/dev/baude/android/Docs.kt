@@ -177,7 +177,7 @@ private fun DocText(d: DocsState) {
     }
 }
 
-/** docs › folder › … › doc along the bottom, scrolling sideways, and the tree's button at its end. */
+/** docs / folder / … / doc along the bottom, scrolling sideways, and the tree's button at its end. */
 @Composable
 private fun DocsBar(d: DocsState, tree: Boolean, toggle: () -> Unit, pick: (DocEntry) -> Unit) {
     val c = LocalBaude.current
@@ -186,7 +186,7 @@ private fun DocsBar(d: DocsState, tree: Boolean, toggle: () -> Unit, pick: (DocE
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             for ((i, level) in levels.withIndex()) {
-                if (i > 0) Text("›", style = Type.body, color = c.dim)
+                if (i > 0) Text("/", style = Type.body, color = c.dim)
                 var open by remember(level) { mutableStateOf(false) }
                 Box {
                     Text(if (level.isEmpty()) Wording.BotMemory.docs else level.substringAfterLast('/'), style = Type.body,
@@ -199,7 +199,7 @@ private fun DocsBar(d: DocsState, tree: Boolean, toggle: () -> Unit, pick: (DocE
                 }
             }
             if (d.atDir == null) {
-                Text("›", style = Type.body, color = c.dim)
+                Text("/", style = Type.body, color = c.dim)
                 Text(shown.substringAfterLast('/'), style = Type.title, color = c.fg, modifier = Modifier.padding(horizontal = 8.dp))
             }
         }

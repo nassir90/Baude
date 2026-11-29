@@ -63,7 +63,7 @@ data class Page(val key: String, val title: String, val icon: ImageVector)
  * Bot's (bot_of), on the Bot's host (none named: the chat's own), BaudeInternal#400; null for a chat of no Bot's. */
 fun memoryOf(hostId: String, sid: String, s: Msg.Session?): Pair<String, String>? =
     if (s?.bot != null) hostId to sid
-    else s?.botOf?.takeIf { isId(it.id) }?.let { (it.host?.takeIf(::isId) ?: hostId) to it.id }
+    else s?.botOf?.let { of -> of.id?.takeIf(::isId)?.let { (of.host?.takeIf(::isId) ?: hostId) to it } }
 
 /** The pages a chat has, in Baude's side panel's order: a Bot's tasks only while it's a Bot, its memory too (and a
  * Bot's subchat's, its Bot's: memoryHost, the Bot's host); each only where its host takes what it asks of it

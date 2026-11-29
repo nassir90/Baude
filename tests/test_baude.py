@@ -3382,7 +3382,7 @@ def test_mesh_update_restart_dialog(app):
     import sessionlist
     win = app.window()
     asked, pictured, shown = [], [], []
-    state = {"by": "update", "paused": False, "blockers": [
+    restart_state = {"by": "update", "paused": False, "blockers": [
         {"kind": "chat", "session": "child", "name": "Check the build", "what": "make test"}]}
 
     class Host:
@@ -3390,7 +3390,7 @@ def test_mesh_update_restart_dialog(app):
         mine = False
         state = "alive"
         deactivated = False
-        info = {"id": "host", "restart": state}
+        info = {"id": "host", "restart": restart_state}
         sessions = {"bot": {"id": "bot", "bot": {"name": "Helper"}},
                     "child": {"id": "child", "bot_of": {"id": "bot"}}}
 
@@ -3399,7 +3399,7 @@ def test_mesh_update_restart_dialog(app):
 
         def request(self, msg, then):
             asked.append(msg)
-            then({"op": "updating", "restart": state} if msg["op"] == "update" else {"op": "restart_pending"})
+            then({"op": "updating", "restart": restart_state} if msg["op"] == "update" else {"op": "restart_pending"})
 
     host = Host()
     machine = {"id": "host", "name": "Build box", "key": None, "down": None, "phone": False,

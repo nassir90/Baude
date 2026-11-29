@@ -246,9 +246,8 @@ button.sort-on { background: alpha(currentColor, 0.15); }
 .md-image { border-radius: 6px; }
 .tool-path { opacity: 0.85; }
 levelbar block.filled { background-color: @accent_bg_color; }
-levelbar block.ctx-mid { background-color: @warning_color; }
-levelbar block.ctx-high { background-color: @error_color; }
-levelbar.context-meter trough, levelbar.context-meter block { min-height: 16px; border-radius: 4px; }
+levelbar block.ctx-mid, levelbar block.ctx-high { background-color: @accent_bg_color; }
+levelbar.context-meter trough, levelbar.context-meter block { min-height: 16px; border-radius: 6px; }
 .session-row { padding: {gap.sidebar-row-v} {gap.sidebar-row-h}; }
 /* a compact list: rows 28px apart instead of libadwaita's 38 */
 .session-sidebar list.navigation-sidebar > row { min-height: 26px; padding-top: 1px; padding-bottom: 1px;

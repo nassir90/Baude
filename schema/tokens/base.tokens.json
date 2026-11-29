@@ -217,7 +217,7 @@
       "$description": "A code block (.codeblock), and a command to copy (.kube-error-fix).",
       "$value": {"value": 6, "unit": "px"}
     },
-    "context-meter": {"$description": "The context bar (.context-meter).", "$value": {"value": 4, "unit": "px"}},
+    "context-meter": {"$description": "The context bar (.context-meter).", "$value": {"value": 6, "unit": "px"}},
     "status": {"$description": "A feedback's status pill (.fix-status).", "$value": {"value": 4, "unit": "px"}},
     "popover": {"$description": "A popover, a menu, a dialog on the phone.", "$value": {"value": 12, "unit": "px"}}
   },

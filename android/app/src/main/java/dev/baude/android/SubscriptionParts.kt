@@ -33,12 +33,12 @@ import kotlin.math.floor
 private val FAMILIES = listOf("gemini_" to Wording.Subscriptions.neon, "claude_gpt_" to Wording.Report.claude)
 
 /** A limit as the context bar (ContextMeter): used fraction of it, its percentage (text) at its start, over the fill in
- * the window's colour and after it in the text's; amber past 60%, red past 85%; as wide as it's given. */
+ * the window's colour and after it in the text's; the accent's fill; as wide as it's given. */
 @Composable
 fun UsageMeter(fraction: Double, text: String) {
     val c = LocalBaude.current
     val value = fraction.toFloat().coerceIn(0f, 1f)
-    val fill = when { value > 0.85f -> c.error; value > 0.6f -> c.warning; else -> c.accentBg }
+    val fill = c.accentBg // (the accent, however full: no amber or red)
     val small = Type.caption.copy(fontSize = Type.caption.fontSize * 0.8f, fontFeatureSettings = "tnum")
     fun androidx.compose.ui.graphics.drawscope.DrawScope.edge() = floor(size.width * value)
     fun androidx.compose.ui.graphics.drawscope.DrawScope.fillFrom() = if (layoutDirection == LayoutDirection.Rtl) size.width - edge() else 0f

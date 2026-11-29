@@ -196,7 +196,7 @@ private fun runsFree(model: String?): Boolean {
 }
 
 /** The context's word and its bar (chatparts.ContextUsage): the count drawn in the bar, in the window's colour over the
- * fill and in the text's after it; the fill the accent, amber past 60 %, red past 85 %. */
+ * fill and in the text's after it; the fill the accent. */
 @Composable
 fun ContextMeter(shown: ContextShown, full: Boolean, text: Color) {
     val c = LocalBaude.current
@@ -204,11 +204,7 @@ fun ContextMeter(shown: ContextShown, full: Boolean, text: Color) {
         if (shown.text == null) Text(shown.label, style = Type.caption, color = text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         val count = shown.text ?: return@Row
         val value = if (full) 1f else shown.value
-        val fill = when {
-            value > 0.85f -> c.error
-            value > 0.6f -> c.warning
-            else -> c.accentBg
-        }
+        val fill = c.accentBg // (the accent, however full: no amber or red)
         val small = Type.caption.copy(fontSize = Type.caption.fontSize * 0.8f, fontFeatureSettings = "tnum")
         // (the fill's edge, and each colour's span of the count, in the bar's own width: the count's centred in it)
         fun DrawScope.edge() = floor(size.width * value)

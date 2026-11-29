@@ -202,7 +202,8 @@ class ContextMeter(Gtk.LevelBar):
 
 
 def meter_levels(bar):
-    """A meter's colours as the context bar's: amber past 60%, red past 85%."""
+    """A meter's levels as the context bar's (60%, 85%, full), every one the accent: no amber or red (the person's
+    accent, however full)."""
     for name in ("low", "high", "full"):
         bar.remove_offset_value(name)
     bar.add_offset_value("ctx-low", 0.6)

@@ -185,6 +185,18 @@ abstract class Screens(private val theme: String) {
 
     // (the home screen's ⋮ with its usage row: Work's, the account a new chat on workshop takes; then, the host not
     // answering yet, its placeholder; each the menu's width written beside its picture)
+    // (the usage bar at levels from empty to full: the accent throughout, for review)
+    @Test fun usageLevels() {
+        show {
+            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                for (p in listOf(5, 30, 55, 70, 90, 100)) dev.baude.android.UsageMeter(p / 100.0, "$p%")
+            }
+        }
+        laidOut()
+        screen("05t-usage-levels")
+    }
+
     @Test fun menuUsage() = menuUsageScene("05m-menu-usage", listing = true)
 
     @Test fun menuUsageLoading() = menuUsageScene("05n-menu-usage-loading", listing = false)

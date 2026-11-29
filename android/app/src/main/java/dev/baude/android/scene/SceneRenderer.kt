@@ -121,6 +121,9 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     private lateinit var down: Program
     private lateinit var up: Program
     private lateinit var composite: Program
+    private lateinit var stringProgram: Program
+    private var stringVao = 0
+    private var stringVbo = 0
 
     // camera
     private val camPos = floatArrayOf(0f, 2.9f, 8.6f)
@@ -150,6 +153,10 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     private var ready = false
     private var announced = false
     @Volatile var veil = 0f
+    /** Measuring: each frame waited for (glFinish), so its time is the GPU's as well as the CPU's. */
+    @Volatile var measure = false
+    /** Frames drawn since it was last asked to be still (a still frame's drawn a few times, to settle, then stops). */
+    @Volatile var drawnFrames = 0
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         try {
@@ -169,7 +176,17 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             down = Gl.program(Shaders.QUAD_VS, Shaders.DOWN_FS)
             up = Gl.program(Shaders.QUAD_VS, Shaders.UP_FS)
             composite = Gl.program(Shaders.QUAD_VS, Shaders.COMPOSITE_FS)
+            stringProgram = Gl.program(Shaders.STRING_VS, Shaders.STRING_FS)
+            stringVao = Gl.gen(::glGenVertexArrays)
+            glBindVertexArray(stringVao)
+            stringVbo = Gl.gen(::glGenBuffers)
+            glBindBuffer(GL_ARRAY_BUFFER, stringVbo)
+            glBufferData(GL_ARRAY_BUFFER, STRING_SEGMENTS * 2 * 4 * 4 + 64, null, GL_DYNAMIC_DRAW)
+            glEnableVertexAttribArray(0)
+            glVertexAttribPointer(0, 4, GL_FLOAT, false, 0, 0)
+            glBindVertexArray(0)
             load()
+            renderScale = scene.optDouble("renderScale", renderScale.toDouble()).toFloat().coerceIn(0.3f, 1f)
             ready = true
         } catch (e: Throwable) {
             Log.e(Gl.TAG, "the scene couldn't be loaded", e)
@@ -271,6 +288,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             scene.put("_slot", s)
         }
         scene.optJSONObject("shadow")?.let { shadowSize = it.optInt("size", 1024) }
+        look = readLook()
         shadowMap()
         scene.optJSONObject("camera")?.let { c -> shotOf(c, true) }
         pending?.let { applyItems(it) }
@@ -291,6 +309,9 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         fun lin(v: Int) = Math.pow(v / 255.0, 2.2).toFloat()
         return floatArrayOf(lin(android.graphics.Color.red(c)), lin(android.graphics.Color.green(c)), lin(android.graphics.Color.blue(c)))
     }
+
+    private val colors = HashMap<String, FloatArray>()
+    private fun colorCached(hex: String) = colors.getOrPut(hex) { color(hex) }
 
     private fun linearArray(o: JSONObject, key: String, fallback: FloatArray): FloatArray {
         val v = o.opt(key) ?: return fallback
@@ -548,7 +569,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     // ---- slots
 
     private fun applyItems(items: List<SlotItem>) {
-        val spec = scene.optJSONObject("_slot") ?: return Unit.also { Log.w(Gl.TAG, "no slots for ${items.size} items") }
+        val spec = scene.optJSONObject("_slot") ?: return
         val max = spec.optInt("max", 12)
         val want = items.take(max)
         val keep = slots.associateBy { it.key }
@@ -563,7 +584,6 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             old.body?.let { physics?.bodies?.remove(it) }
         }
         slots.clear(); slots += next
-        Log.i(Gl.TAG, "slots: ${slots.size} of ${items.size} (${slots.sumOf { it.draws.size }} draws)")
     }
 
     private fun newSlot(spec: JSONObject, key: String, index: Int): Slot {
@@ -663,13 +683,21 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         last = now
         if (still) time = scene.optDouble("stillTime", 4.0) else time += dt * timeScale
         val t = time.toFloat()
-        physics?.let { ph -> if (!still) ph.step(dt) else repeat(90) { ph.step(1 / 60f) } }
+        // (still: the presents settled at once, in one go, unless one's being pulled about)
+        physics?.let { ph -> if (!still || ph.pull != null) ph.step(dt) else if (drawnFrames < 3) repeat(90) { ph.step(1 / 60f) } }
         camera(dt)
         animate(t)
         slotsFrame(t)
-        shadowPass(t)
+        // (the shadows drawn again only while something casting one moves: a present awake, else every 4th frame for
+        // the needles' stirring; a still frame draws them once)
+        lightCount = lightsNow(t)
+        val moving = physics?.bodies?.any { !it.asleep } == true || physics?.pull != null
+        if (moving || still || frameNo % 4 == 0) shadowPass(t)
+        frameNo++
         mainPass(t)
         post()
+        if (measure) glFinish()
+        drawnFrames++
         if (!announced) { announced = true; events.drawn() }
         stats(t0)
     }
@@ -700,6 +728,8 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         view = Mat.lookAt(camPos, camAt)
         proj = Mat.perspective(min(fov, 100f), aspect, c.optDouble("near", 0.1).toFloat(), c.optDouble("far", 1200.0).toFloat())
         viewProj = Mat.mul(proj, view)
+        camRight[0] = view[0]; camRight[1] = view[4]; camRight[2] = view[8]
+        camUp[0] = view[1]; camUp[1] = view[5]; camUp[2] = view[9]
         pickViewProj = viewProj.copyOf()
         pickCam = camPos.copyOf()
         val sun = scene.optJSONObject("sun") ?: JSONObject()
@@ -793,18 +823,10 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         triCount += prim.triangles * max(1, d.instCount)
     }
 
+    /** A draw's own uniforms, and the frame's once a frame on each program it uses. */
     private fun common(p: Program, t: Float, mat: Surf) {
-        p.f("uTime", t)
+        if (stamped[p] != frameNo) { stamped[p] = frameNo; frameUniforms(p, t) }
         p.v4("uParams", mat.m.params)
-        p.v3("uCamPos", camPos)
-        p.v3("uCamRight", floatArrayOf(view[0], view[4], view[8]))
-        p.v3("uCamUp", floatArrayOf(view[1], view[5], view[9]))
-        p.m4("uView", view)
-        p.m4("uViewProj", viewProj)
-        p.m4("uProj", proj)
-        p.v2("uViewport", rw.toFloat(), rh.toFloat())
-        p.v3("uLight", sunDir)
-        p.m4("uLightVP", lightVP)
     }
 
     private fun allDraws(): Sequence<Draw> = draws.asSequence() + slots.asSequence().flatMap { it.draws.asSequence() }
@@ -837,7 +859,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     private fun mainPass(t: Float) {
         glBindFramebuffer(GL_FRAMEBUFFER, if (msFbo != 0) msFbo else sceneFbo)
         glViewport(0, 0, rw, rh)
-        val bg = linearArray(scene, "background", floatArrayOf(0.002f, 0.004f, 0.02f))
+        val bg = look.background
         glClearColor(bg[0], bg[1], bg[2], 1f)
         glDepthMask(true)
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
@@ -866,6 +888,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             if (d.mat.m.additive) glBlendFunc(GL_ONE, GL_ONE) else glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
             current = drawSurface(d, t, current)
         }
+        drawString()
         glDisable(GL_BLEND)
         glDepthMask(true)
         if (msFbo != 0) {
@@ -873,6 +896,46 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER, sceneFbo)
             glBlitFramebuffer(0, 0, rw, rh, 0, 0, rw, rh, GL_COLOR_BUFFER_BIT, GL_NEAREST)
         }
+    }
+
+    /** The string from where a present's held to the finger, pinched in the middle as it's stretched. */
+    private fun drawString() {
+        val ph = physics ?: return
+        val pl = ph.pull ?: return
+        val a = pl.body.world(pl.local)
+        val b = pl.target
+        val d = floatArrayOf(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        val len = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+        if (len < 1e-3f) return
+        val taut = min(len / ph.stretch, 1f)
+        val pinch = 0.85f * taut
+        val data = FloatArray(STRING_SEGMENTS * 2 * 4)
+        for (i in 0 until STRING_SEGMENTS) {
+            val t = i / (STRING_SEGMENTS - 1f)
+            val sag = (1 - taut) * 0.25f * len * 4 * t * (1 - t)
+            val p = floatArrayOf(a[0] + d[0] * t, a[1] + d[1] * t - sag, a[2] + d[2] * t)
+            val v = floatArrayOf(camPos[0] - p[0], camPos[1] - p[1], camPos[2] - p[2])
+            val side = Mat.norm(Physics.cross(d, v))
+            val sp = sin(Math.PI.toFloat() * t)
+            val r = 0.022f * (1 - pinch * sp * sp) + 0.004f
+            for ((k, sgn) in listOf(-1f, 1f).withIndex()) {
+                val o = (i * 2 + k) * 4
+                data[o] = p[0] + side[0] * r * sgn; data[o + 1] = p[1] + side[1] * r * sgn; data[o + 2] = p[2] + side[2] * r * sgn
+                data[o + 3] = sgn
+            }
+        }
+        glBindBuffer(GL_ARRAY_BUFFER, stringVbo)
+        glBufferSubData(GL_ARRAY_BUFFER, 0, data.size * 4, Gl.floats(data))
+        stringProgram.use()
+        stringProgram.m4("uViewProj", viewProj)
+        stringProgram.f("uTaut", taut)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
+        glDepthMask(false)
+        glDisable(GL_CULL_FACE)
+        glBindVertexArray(stringVao)
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, STRING_SEGMENTS * 2)
+        glBindVertexArray(0)
     }
 
     private val pointPos = FloatArray(MAX_LIGHTS * 4)
@@ -890,8 +953,8 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
                 val k = t / period + phase
                 val step = floor(k).toInt()
                 val f = k - step
-                val a = color(pal.getString(Math.floorMod(step, pal.length())))
-                val b = color(pal.getString(Math.floorMod(step + 1, pal.length())))
+                val a = colorCached(pal.getString(Math.floorMod(step, pal.length())))
+                val b = colorCached(pal.getString(Math.floorMod(step + 1, pal.length())))
                 val x = ((f - 0.82f) / 0.18f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
                 c = FloatArray(3) { a[it] + (b[it] - a[it]) * x }
             }
@@ -903,14 +966,12 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     }
 
     private var lightCount = 0
+    private var frameNo = 0
 
     private fun drawSurface(d: Draw, t: Float, was: Program?): Program {
         val m = d.mat.m
         val p = program(d.mat.hook, false)
-        if (p !== was) {
-            p.use()
-            frameUniforms(p, t)
-        }
+        if (p !== was) p.use()
         common(p, t, d.mat)
         p.tex("uBaseTex", 0, if (d.tex != 0) d.tex else d.mat.base)
         p.tex("uMrTex", 1, d.mat.mr)
@@ -924,7 +985,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         p.v3("uEmissive", if (m.emissiveTex != null && m.emissive.all { it == 0f }) floatArrayOf(1f, 1f, 1f) else m.emissive)
         p.f("uCutoff", m.alphaCutoff ?: -1f)
         p.f("uUnlit", if (m.unlit) 1f else 0f)
-        p.f("uFogOn", if (m.fog && scene.has("fog")) 1f else 0f)
+        p.f("uFogOn", if (m.fog && look.fog) 1f else 0f)
         glDepthMask(m.depthWrite)
         if (m.doubleSided) glDisable(GL_CULL_FACE) else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK) }
         bindDraw(p, d)
@@ -932,51 +993,79 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         return p
     }
 
-    private fun frameUniforms(p: Program, t: Float) {
+    /** The scene's lighting as numbers, read from scene.json once (Look.of). */
+    private class Look(val sun: FloatArray, val sky: FloatArray, val ground: FloatArray, val zenith: FloatArray,
+                       val horizon: FloatArray, val envGround: FloatArray, val envIntensity: Float, val fogColor: FloatArray,
+                       val fogDensity: Float, val fog: Boolean, val bloomStrength: Float, val bloomRadius: Float,
+                       val threshold: Float, val exposure: Float, val background: FloatArray)
+
+    private lateinit var look: Look
+
+    private fun readLook(): Look {
         val sun = scene.optJSONObject("sun") ?: JSONObject()
-        val sc = color(sun.optString("color", "#c4d4ff"))
-        val si = sun.optDouble("intensity", 1.5).toFloat()
-        p.v3("uSunColor", floatArrayOf(sc[0] * si, sc[1] * si, sc[2] * si))
-        p.tex("uShadowMap", 4, shadowTex)
-        p.f("uShadowOn", 1f)
-        p.v2("uShadowTexel", 1f / shadowSize, 1f / shadowSize)
+        val sc = color(sun.optString("color", "#c4d4ff")); val si = sun.optDouble("intensity", 1.5).toFloat()
         val hemi = scene.optJSONObject("hemisphere") ?: JSONObject()
         val hi = hemi.optDouble("intensity", 0.55).toFloat()
         val sky = color(hemi.optString("sky", "#3a4f8f")); val ground = color(hemi.optString("ground", "#c8d4f0"))
-        p.v3("uSkyColor", FloatArray(3) { sky[it] * hi })
-        p.v3("uGroundColor", FloatArray(3) { ground[it] * hi })
         val env = scene.optJSONObject("environment") ?: JSONObject()
-        p.v3("uEnvZenith", linearArray(env, "zenith", floatArrayOf(0.01f, 0.02f, 0.07f)))
-        p.v3("uEnvHorizon", linearArray(env, "horizon", floatArrayOf(0.05f, 0.08f, 0.17f)))
-        p.v3("uEnvGround", linearArray(env, "ground", floatArrayOf(0.42f, 0.45f, 0.52f)))
-        p.f("uEnvIntensity", env.optDouble("intensity", 0.8).toFloat())
         val fog = scene.optJSONObject("fog") ?: JSONObject()
-        p.v3("uFogColor", linearArray(fog, "color", floatArrayOf(0.01f, 0.03f, 0.12f)))
-        p.f("uFogDensity", fog.optDouble("density", 0.0).toFloat())
-        if (p === lastLightProgram && lastLightTime == t) return
-        lightCount = lightsNow(t)
+        val bloom = scene.optJSONObject("bloom") ?: JSONObject()
+        return Look(FloatArray(3) { sc[it] * si }, FloatArray(3) { sky[it] * hi }, FloatArray(3) { ground[it] * hi },
+            linearArray(env, "zenith", floatArrayOf(0.01f, 0.02f, 0.07f)), linearArray(env, "horizon", floatArrayOf(0.05f, 0.08f, 0.17f)),
+            linearArray(env, "ground", floatArrayOf(0.42f, 0.45f, 0.52f)), env.optDouble("intensity", 0.8).toFloat(),
+            linearArray(fog, "color", floatArrayOf(0.01f, 0.03f, 0.12f)), fog.optDouble("density", 0.0).toFloat(), scene.has("fog"),
+            bloom.optDouble("strength", 0.85).toFloat(), bloom.optDouble("radius", 0.5).toFloat(),
+            bloom.optDouble("threshold", 1.0).toFloat(), scene.optDouble("exposure", 1.0).toFloat(),
+            linearArray(scene, "background", floatArrayOf(0.002f, 0.004f, 0.02f)))
+    }
+
+    /** What's the same for every draw of a frame, set once a frame on each program. */
+    private fun frameUniforms(p: Program, t: Float) {
+        val l = look
+        p.v3("uSunColor", l.sun)
+        p.tex("uShadowMap", 4, shadowTex)
+        p.f("uShadowOn", 1f)
+        p.v2("uShadowTexel", 1f / shadowSize, 1f / shadowSize)
+        p.v3("uSkyColor", l.sky)
+        p.v3("uGroundColor", l.ground)
+        p.v3("uEnvZenith", l.zenith)
+        p.v3("uEnvHorizon", l.horizon)
+        p.v3("uEnvGround", l.envGround)
+        p.f("uEnvIntensity", l.envIntensity)
+        p.v3("uFogColor", l.fogColor)
+        p.f("uFogDensity", l.fogDensity)
         p.i("uPointCount", lightCount)
         p.v4a("uPointPos", pointPos, lightCount)
         p.v4a("uPointColor", pointCol, lightCount)
+        p.f("uTime", t)
+        p.v3("uCamPos", camPos)
+        p.v3("uCamRight", camRight)
+        p.v3("uCamUp", camUp)
+        p.m4("uView", view)
+        p.m4("uViewProj", viewProj)
+        p.m4("uProj", proj)
+        p.v2("uViewport", rw.toFloat(), rh.toFloat())
+        p.v3("uLight", sunDir)
+        p.m4("uLightVP", lightVP)
     }
 
-    private var lastLightProgram: Program? = null
-    private var lastLightTime = -1f
+    private val camRight = FloatArray(3)
+    private val camUp = FloatArray(3)
+    private val stamped = HashMap<Program, Int>()
 
     private fun post() {
         glDisable(GL_DEPTH_TEST)
         glDisable(GL_CULL_FACE)
         glDisable(GL_BLEND)
         glBindVertexArray(quadVao)
-        val bloom = scene.optJSONObject("bloom") ?: JSONObject()
-        val strength = bloom.optDouble("strength", 0.85).toFloat()
+        val strength = look.bloomStrength
         if (bloomLevels > 0 && strength > 0f) {
             bright.use()
             glBindFramebuffer(GL_FRAMEBUFFER, bloomFbo[0])
             glViewport(0, 0, bloomW[0], bloomH[0])
             bright.tex("uTex", 0, sceneTex)
             bright.v2("uTexel", 1f / rw, 1f / rh)
-            bright.f("uThreshold", bloom.optDouble("threshold", 1.0).toFloat() * (if (hdr) 1f else 0.8f))
+            bright.f("uThreshold", look.threshold * (if (hdr) 1f else 0.8f))
             glDrawArrays(GL_TRIANGLES, 0, 3)
             down.use()
             for (i in 1 until bloomLevels) {
@@ -989,7 +1078,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             up.use()
             glEnable(GL_BLEND)
             glBlendFunc(GL_ONE, GL_ONE)
-            up.f("uRadius", 0.5f + bloom.optDouble("radius", 0.5).toFloat() * 1.5f)
+            up.f("uRadius", 0.5f + look.bloomRadius * 1.5f)
             for (i in bloomLevels - 1 downTo 1) {
                 glBindFramebuffer(GL_FRAMEBUFFER, bloomFbo[i - 1])
                 glViewport(0, 0, bloomW[i - 1], bloomH[i - 1])
@@ -1005,7 +1094,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         composite.tex("uScene", 0, sceneTex)
         composite.tex("uBloom", 1, if (bloomLevels > 0) bloomTex[0] else black)
         composite.f("uBloomStrength", if (bloomLevels > 0) strength / max(1, bloomLevels - 1).toFloat() * 2f else 0f)
-        composite.f("uExposure", scene.optDouble("exposure", 1.0).toFloat())
+        composite.f("uExposure", look.exposure)
         composite.f("uVeil", veil)
         composite.v3("uVeilColor", floatArrayOf(0.01f, 0.03f, 0.1f))
         glDrawArrays(GL_TRIANGLES, 0, 3)
@@ -1022,12 +1111,12 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         if (now - statsAt >= 2000) {
             val s = Stats(frames * 1000f / (now - statsAt), frameMsSum / frames, worst, drawCount, triCount, rw, rh, samples, hdr)
             events.stats(s)
-            if (Log.isLoggable(Gl.TAG, Log.DEBUG) || true) Log.d(Gl.TAG, "bodies: " + slots.mapNotNull { it.body }.joinToString { b -> "(%.1f,%.1f,%.1f)".format(b.p[0], b.p[1], b.p[2]) })
             frames = 0; frameMsSum = 0f; worst = 0f; statsAt = now
         }
     }
 
     companion object {
         const val MAX_LIGHTS = 8
+        const val STRING_SEGMENTS = 24
     }
 }

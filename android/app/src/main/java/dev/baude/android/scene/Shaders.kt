@@ -265,6 +265,27 @@ void main() {
 }
 """
 
+    /** The string a present's pulled on: a ribbon facing the camera, gold when slack, red as it's stretched. */
+    const val STRING_VS = """#version 300 es
+layout(location = 0) in vec4 aPos;
+uniform mat4 uViewProj;
+out float vSide;
+void main() { vSide = aPos.w; gl_Position = uViewProj * vec4(aPos.xyz, 1.0); }
+"""
+
+    const val STRING_FS = """#version 300 es
+precision highp float;
+in float vSide;
+uniform float uTaut;
+out vec4 outColor;
+void main() {
+    vec3 calm = vec3(0.95, 0.82, 0.45), taut = vec3(0.75, 0.12, 0.1);
+    vec3 c = mix(calm, taut, smoothstep(0.4, 1.0, uTaut)) * 1.6;
+    float a = 1.0 - smoothstep(0.6, 1.0, abs(vSide));
+    outColor = vec4(c * a, a);
+}
+"""
+
     const val QUAD_VS = """#version 300 es
 layout(location = 0) in vec2 aPos;
 out vec2 vUv;

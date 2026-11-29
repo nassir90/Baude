@@ -12,8 +12,8 @@ import android.util.Log
 import android.view.Choreographer
 
 /** A theme's scene as a view: a GLSurfaceView (behind the window, the app's UI drawn over it) that draws only while
- * it's shown and the app's in front. It draws a still frame, once, and stops while Battery Saver is on or animations
- * are off (Settings → Accessibility → Remove animations); otherwise as fast as the screen asks, at most fps (30
+ * it's shown and the app's in front. It draws a still frame (a few times, till it's settled) and stops while Battery
+ * Saver is on or animations are off (Settings → Accessibility → Remove animations); otherwise as fast as the screen asks, at most fps (30
  * at rest, 60 while a present's held). */
 @SuppressLint("ViewConstructor")
 class SceneView(ctx: Context, val pkg: ThemePackage, events: SceneRenderer.Events) : GLSurfaceView(ctx), Choreographer.FrameCallback {
@@ -66,7 +66,8 @@ class SceneView(ctx: Context, val pkg: ThemePackage, events: SceneRenderer.Event
     fun refresh() {
         val still = stillWanted()
         renderer.still = still
-        if (still) { stop(); requestRender() } else start()
+        renderer.drawnFrames = 0
+        start() // (still: till a few frames are drawn, then it stops)
     }
 
     private fun start() {
@@ -83,6 +84,7 @@ class SceneView(ctx: Context, val pkg: ThemePackage, events: SceneRenderer.Event
 
     override fun doFrame(frameTimeNanos: Long) {
         if (!running) return
+        if (renderer.still && !active && renderer.drawnFrames >= 3) { running = false; return }
         val fps = if (active) activeFps else restFps
         val interval = 1_000_000_000L / fps
         if (frameTimeNanos - lastFrame >= interval - 4_000_000L) {
@@ -96,17 +98,17 @@ class SceneView(ctx: Context, val pkg: ThemePackage, events: SceneRenderer.Event
     fun touch(action: Int, x: Float, y: Float) {
         active = action == 0 || action == 2
         queueEvent { renderer.touch(action, x, y) }
-        if (renderer.still) requestRender()
+        if (renderer.still) { renderer.drawnFrames = 0; start() } // (a present moved while still: drawn till it rests)
     }
 
     fun items(list: List<SceneRenderer.SlotItem>) {
         renderer.setItems(list)
-        requestRender()
+        if (renderer.still) { renderer.drawnFrames = 0; start() } else requestRender()
     }
 
     fun shot(name: String) {
         renderer.shot = name
-        requestRender()
+        if (renderer.still) { renderer.drawnFrames = 0; start() } else requestRender()
     }
 
     /** Whether a present is under (x, y), as last drawn. */

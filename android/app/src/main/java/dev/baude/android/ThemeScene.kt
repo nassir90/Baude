@@ -147,6 +147,8 @@ object ThemeScene {
     var open: (String, String) -> Unit = { _, _ -> }
 
     val demo = mutableStateOf<List<SceneRenderer.SlotItem>?>(null)
+    /** Debug builds: the scene drawn as fast as it can, each frame waited for, to measure it (theme_measure). */
+    var measure = false
 
     /** Stand-in chats on the first host, in a debug build only (adb: am start ... --es theme_demo 1), for screenshots
      * on an emulator whose host can't be reached: two Bots, and chats in two folders. */
@@ -241,7 +243,7 @@ fun SceneBackdrop() {
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs); view.shown(false) }
     }
-    DisposableEffect(view) { ThemeScene.view = view; onDispose { if (ThemeScene.view === view) ThemeScene.view = null } }
+    DisposableEffect(view) { if (ThemeScene.measure) { view.restFps = 120; view.renderer.measure = true }; ThemeScene.view = view; onDispose { if (ThemeScene.view === view) ThemeScene.view = null } }
     LaunchedEffect(shot) {
         if (shot != null) { view.shot(shot); if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.shown(true) }
         else view.shown(false)

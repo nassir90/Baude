@@ -852,7 +852,7 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
             if (dead) Icon(Adwaita.NoConnection, Wording.Sidebar.noConnection, tint = c.dim, modifier = Modifier.size(16.dp.icon))
             else HeldTag(s)
             tag?.let { RowTag(it) }
-            StatusDot(if (dead || off) "" else Mesh.dot(s), !dead && !off && (!s.asks.isNullOrEmpty() || s.state == "waiting"))
+            StatusDot(if (dead || off) "" else Mesh.dot(s), !dead && !off && (!s.asks.isNullOrEmpty() || Mesh.dot(s) == "waiting"))
             MarkNote(mark)
         }
         RowMenu(item, menu, pressed, height) { menu = false }

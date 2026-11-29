@@ -24,6 +24,7 @@
     "dismissed_said": "The person dismissed it without answering. If this is important, you can raise it again.",
     "you_dismissed": "You dismissed it",
     "version_n": "Version {$n}",
+    "more_versions": "{$n} more versions",
     "dismiss_tip": "Close it without answering: its asker is told, and may raise it again if it matters",
     "withdrawn": "Withdrawn by its asker",
     "you_wrote": "You wrote: {$text}",

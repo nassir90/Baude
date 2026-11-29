@@ -1150,7 +1150,17 @@ class AskPage(Gtk.Box):
         older = list(range(1, len(ask["versions"])))
         if THREAD_ORDER != "above":
             older.reverse()
+        folded = older[1:-1] if len(older) > 3 and not getattr(self, "thread_open", False) else []  # (a long
+        # thread's middle folded to one line, as a mail's is: its first and its last before this one shown)
         for n in older:
+            if n in folded:
+                if n == folded[0]:
+                    more = Gtk.Button(label=wording.say("inbox.more_versions", n=str(len(folded))),
+                                      css_classes=["flat", "ask-thread-more"], halign=Gtk.Align.START)
+                    more.connect("clicked", lambda *_: (setattr(self, "thread_open", True), self.draw_thread(
+                        find_ask(self.key, self.aid) or ask)))
+                    self.thread.append(more)
+                continue
             v = ask["versions"][n - 1]
             exp = Gtk.Expander(css_classes=["ask-thread-item"])
             head = Gtk.Box(spacing=8)

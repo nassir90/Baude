@@ -3,7 +3,11 @@
 change green and red with Accept and Reject on it, against what you've accepted (memory.seen.md, beside it on its
 host). What you write, accept or reject is saved to its host a moment after, as long as the Bot hasn't written in it
 since it was read; if it has, the host says so with what it wrote, and what you did is put in with that (merge) and
-saved."""
+saved.
+
+Its other docs (BaudeInternal#356: docs/ in the Bot's folder, its memory memory.md among them) are reached from the
+breadcrumb over it (each folder's segment a menu of what's in that folder) or the tree beside it (☰ at the breadcrumb's
+end), each read and saved whole through the bot_docs op; a host without docs shows only the memory."""
 import difflib
 import time
 import uuid
@@ -19,6 +23,7 @@ from baudelib import wire, wording  # noqa: E402
 from baudelib.client import UNREACHED  # noqa: E402
 
 PAGE = "Memory"
+MEMORY = "memory.md"  # (the memory's path in the Bot's docs)
 SAVE_MS = 600  # (what's typed, saved this long after the last key)
 TRIES = 3  # (a save the Bot's writing came before: sent again on what it wrote, this many times in all)
 _css_loaded = False
@@ -191,15 +196,35 @@ class BotMemory(Gtk.Box):
         self.after = {}  # (what's written in a Bot's memory left while a save of it was answered: {asked: (text, seen)},
         # sent once it is)
         self.failed = False  # (the last read failed: read again when it's shown again)
+        self.entries, self.doc, self.at_dir = [], None, None  # (its docs as listed; the one shown, None: the memory;
+        self.doc_base, self.doc_asked, self.doc_saving = None, 0, None  # a folder picked in the breadcrumb)
+        self.bar = Gtk.Box(spacing=4, margin_start=8, margin_end=6, margin_top=4, margin_bottom=4, visible=False)
+        self.crumbs = Gtk.Box(spacing=0)
+        self.bar.append(Gtk.ScrolledWindow(child=self.crumbs, hexpand=True, vscrollbar_policy=Gtk.PolicyType.NEVER,
+                                           hscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_height=True))
+        self.tree_btn = Gtk.ToggleButton(icon_name="view-list-symbolic", css_classes=["flat"],
+                                         tooltip_text=wording.say("bot_memory.all_docs"), valign=Gtk.Align.CENTER)
+        self.tree_btn.connect("toggled", lambda b: self.tree_scroll.set_visible(b.get_active()))
+        self.bar.append(self.tree_btn)
+        self.append(self.bar)
+        body = Gtk.Box(vexpand=True)
+        self.tree = Gtk.ListBox(css_classes=["navigation-sidebar"])
+        self.tree.connect("row-activated", lambda _l, row: self.pick(row.path, row.directory))
+        self.tree_scroll = Gtk.ScrolledWindow(child=self.tree, width_request=200, visible=False,
+                                              hscrollbar_policy=Gtk.PolicyType.NEVER)
+        body.append(self.tree_scroll)
+        self.main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+        body.append(self.main)
+        self.append(body)
         self.offline = Gtk.Label(wrap=True, xalign=0, visible=False)  # (its host not reached: said above the memory,
         self.offline.add_css_class("memory-offline")                # greyed below it, as it was last read)
         grey = Gtk.CssProvider()
         grey.load_from_string(".memory-offline { background: alpha(currentColor, 0.08); color: alpha(currentColor, "
                               "0.75); padding: 8px 12px; }")
         self.offline.get_style_context().add_provider(grey, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        self.append(self.offline)
+        self.main.append(self.offline)
         self.empty = Adw.StatusPage(icon_name="document-edit-symbolic", vexpand=True)
-        self.append(self.empty)
+        self.main.append(self.empty)
         self._status()
 
     def _ensure_editor(self):
@@ -222,7 +247,7 @@ class BotMemory(Gtk.Box):
         self.editor = diaryeditor.DiaryEditor(self.host, self.notebook, PAGE)
         self.editor.title.get_parent().set_visible(False)  # (its name the panel's, on its tab)
         self.editor.set_vexpand(True)
-        self.append(self.editor)
+        self.main.append(self.editor)
         self.fit_width()
 
     def fit_width(self):
@@ -276,8 +301,13 @@ class BotMemory(Gtk.Box):
             self.after[self.asked] = (self.written(), self.editor.kept())
         else:
             self.flush()  # (another chat: what's written in this one saved first)
+        self.flush_doc()
         self.asked += 1  # (what's asked and saved for the Bot shown before: let be as it's answered)
         self.sid, self.remote = (sid, remote) if bot else (None, None)
+        self.entries, self.doc, self.at_dir, self.doc_base = [], None, None, None
+        self.bar.set_visible(False)
+        self.tree_scroll.set_visible(False)
+        self.tree_btn.set_active(False)
         self.base, self.again, self.sending = None, False, 0
         if self.editor is not None:
             self.notebook["pages"][PAGE] = ""
@@ -288,11 +318,13 @@ class BotMemory(Gtk.Box):
             self.empty.set_visible(False)
         if bot:
             self._ask()
+            self.list_docs()
 
     def refresh(self):
         """Read again (a turn of the Bot's ended: it may have written in it), once what's written here is saved."""
         if self.sid is None or self.remote is None:
             return
+        self.list_docs()
         if self.dirty or self.saving is not None or self.sending:
             self.again = True
             if self.saving is None and not self.sending:
@@ -323,6 +355,8 @@ class BotMemory(Gtk.Box):
         seen = text if seen is None else seen  # (a host that keeps no seen: what's there taken as accepted)
         self.base = {"text": text, "seen": seen, "mtime": reply.get("mtime")}
         self.path = reply.get("path") or self.path
+        if self.doc is not None:
+            return  # (another doc shown: the memory's kept for when it's picked again)
         self._ensure_editor()
         ed = self.editor
         if not (ed.get_sensitive() and ed.kept() == seen and self.written() == text):
@@ -356,6 +390,11 @@ class BotMemory(Gtk.Box):
     def save_soon(self):
         if self.sid is None or self.editor is None or self.editor.loading or not self.editor.get_sensitive():
             return
+        if self.doc is not None:
+            if self.doc_saving is not None:
+                GLib.source_remove(self.doc_saving)
+            self.doc_saving = GLib.timeout_add(SAVE_MS, self.flush_doc)
+            return
         self.dirty = True
         if self.saving is not None:
             GLib.source_remove(self.saving)
@@ -369,6 +408,8 @@ class BotMemory(Gtk.Box):
     def flush(self):
         """What's written, accepted and rejected, saved to the Bot's host now (if anything is, and its host is there;
         one save at a time, the next sent as the one before is answered)."""
+        if self.doc is not None:
+            return self.flush_doc()
         if self.saving is not None:
             GLib.source_remove(self.saving)
         self.saving = None
@@ -431,6 +472,153 @@ class BotMemory(Gtk.Box):
         if self.again:
             self.again = False
             self._ask()
+
+    # ---- its docs (BaudeInternal#356)
+    def list_docs(self):
+        """Its docs listed from its host: the breadcrumb and the tree drawn from them (a host without docs: neither)."""
+        asked, sid = self.asked, self.sid
+        self.remote.request({"op": "bot_docs", "session": sid, "action": "list"},
+                            lambda r: asked == self.asked and self._listed(r))
+
+    def _listed(self, reply):
+        if reply.get("op") != "bot_docs":
+            self.entries = []
+            self.bar.set_visible(False)
+            self.tree_scroll.set_visible(False)
+            return
+        self.entries = reply.get("entries") or []
+        self.bar.set_visible(True)
+        self.draw_crumbs()
+        self.draw_tree()
+
+    def shown_path(self):
+        return self.doc or MEMORY
+
+    def children(self, folder):
+        """What's in a folder of its docs ("" its top), folders first, each {path, directory}."""
+        def parent(p):
+            return p.rpartition("/")[0]
+        return sorted((e for e in self.entries if parent(e["path"]) == folder),
+                      key=lambda e: (not e["directory"], e["path"].lower()))
+
+    def draw_crumbs(self):
+        """docs › a folder › … › the doc: each folder's a menu of what's in it; a folder picked, its menu opened."""
+        while (child := self.crumbs.get_first_child()) is not None:
+            self.crumbs.remove(child)
+        folder = self.at_dir if self.at_dir is not None else self.shown_path().rpartition("/")[0]
+        parts = folder.split("/") if folder else []
+        last = None
+        for i in range(len(parts) + 1):
+            here = "/".join(parts[:i])
+            if i:
+                self.crumbs.append(Gtk.Label(label="›", css_classes=["dim-label"]))
+            last = Gtk.MenuButton(label=parts[i - 1] if i else wording.say("bot_memory.docs"),
+                                  css_classes=["flat"], popover=self.level_menu(here))
+            last.folder = here
+            self.crumbs.append(last)
+        if self.at_dir is None:
+            self.crumbs.append(Gtk.Label(label="›", css_classes=["dim-label"]))
+            self.crumbs.append(Gtk.Label(label=self.shown_path().rpartition("/")[2], margin_start=6, margin_end=6,
+                                         css_classes=["heading"]))
+        return last
+
+    def level_menu(self, folder):
+        """A folder's menu: what's in it, a folder opened in the breadcrumb, a doc shown."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        pop = Gtk.Popover(child=box)
+        for e in self.children(folder):
+            name = e["path"].rpartition("/")[2]
+            b = Gtk.Button(css_classes=["flat"])
+            row = Gtk.Box(spacing=8)
+            row.append(Gtk.Image.new_from_icon_name("folder-symbolic" if e["directory"] else "text-x-generic-symbolic"))
+            row.append(Gtk.Label(label=name, xalign=0))
+            b.set_child(row)
+            b.connect("clicked", lambda _b, e=e: (pop.popdown(), self.pick(e["path"], e["directory"])))
+            box.append(b)
+        if box.get_first_child() is None:
+            box.append(Gtk.Label(label=wording.say("bot_memory.empty_folder"), css_classes=["dim-label"],
+                                 margin_top=6, margin_bottom=6, margin_start=8, margin_end=8))
+        return pop
+
+    def draw_tree(self):
+        """Every doc and folder, indented by depth; the one shown picked."""
+        while (child := self.tree.get_first_child()) is not None:
+            self.tree.remove(child)
+
+        def add(folder, depth):
+            for e in self.children(folder):
+                row = Gtk.ListBoxRow()
+                line = Gtk.Box(spacing=6, margin_start=6 + 14 * depth)
+                line.append(Gtk.Image.new_from_icon_name("folder-symbolic" if e["directory"] else
+                                                         "text-x-generic-symbolic"))
+                line.append(Gtk.Label(label=e["path"].rpartition("/")[2], xalign=0, ellipsize=3))
+                row.set_child(line)
+                row.path, row.directory = e["path"], e["directory"]
+                self.tree.append(row)
+                if e["path"] == self.shown_path():
+                    self.tree.select_row(row)
+                if e["directory"]:
+                    add(e["path"], depth + 1)
+        add("", 0)
+
+    def pick(self, path, directory=False):
+        """A doc shown (its memory, or another, read whole from its host), or a folder opened in the breadcrumb."""
+        if directory:
+            self.at_dir = path
+            last = self.draw_crumbs()
+            if last is not None:
+                last.popup()
+            return
+        self.at_dir = None
+        if path == self.shown_path():
+            return self.draw_crumbs()
+        self.flush()  # (what's written in the one shown saved first)
+        self.doc = None if path == MEMORY else path
+        self.draw_crumbs()
+        self.draw_tree()
+        if self.editor is not None:
+            self.editor.set_sensitive(False)
+        if self.doc is None:
+            if self.base is not None:
+                self.notebook["pages"][PAGE] = ""
+                self._take({"text": self.base["text"], "seen": self.base["seen"], "mtime": self.base["mtime"]})
+            self._ask()
+            return
+        self.doc_asked += 1
+        asked, at = self.doc_asked, self.doc
+        self.remote.request({"op": "bot_docs", "session": self.sid, "action": "read", "path": at},
+                            lambda r: asked == self.doc_asked and self._doc_read(at, r))
+
+    def _doc_read(self, path, reply):
+        if reply.get("op") != "bot_docs":
+            widgets.toast(self, wording.say("bot_memory.couldnt_load_doc",
+                                            why=wire.said(reply) or wording.say("bot_memory.no_reason")))
+            return
+        self._ensure_editor()
+        self.doc_base = reply.get("text") or ""
+        self.notebook["pages"][PAGE] = self.doc_base
+        self.notebook["messages"] = []
+        self.editor.reload(pending=True)
+        self.editor.set_sensitive(True)
+        self.editor.set_visible(True)
+        self.empty.set_visible(False)
+
+    def flush_doc(self):
+        """The doc shown (not the memory) saved whole to the Bot's host, if it's changed."""
+        if self.doc_saving is not None:
+            GLib.source_remove(self.doc_saving)
+        self.doc_saving = None
+        if self.doc is None or self.editor is None or self.doc_base is None or self.remote is None:
+            return False
+        text = self.editor.kept()
+        if text == self.doc_base:
+            return False
+        self.doc_base = text
+        self.remote.request({"op": "bot_docs", "session": self.sid, "action": "write", "path": self.doc,
+                             "text": text},
+                            lambda r: r.get("op") != "bot_docs" and widgets.toast(self, wording.say(
+                                "bot_memory.couldnt_save", why=wire.said(r) or wording.say("bot_memory.no_reason"))))
+        return False
 
     def stop(self):
         """Its window closing: what's written saved now, and the editor's timers stopped."""

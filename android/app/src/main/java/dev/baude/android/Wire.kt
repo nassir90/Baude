@@ -612,7 +612,9 @@ open class Connection(
      * hasn't, said in the log, isn't sent). */
     open fun send(msg: JSONObject): Boolean {
         val q = writes ?: return false
-        Traces.onto(msg, info?.traces == true).optJSONObject("trace")?.let { lastTrace = it.optString("id") }
+        // (traced only once it's up on this try: info's from the last one till its hello's answered, and a member's
+        // relay goes to its via-host, which may not take traces)
+        Traces.onto(msg, state == "up" && info?.traces == true).optJSONObject("trace")?.let { lastTrace = it.optString("id") }
         val line = checked(msg) ?: return true
         q.put((line.toString() + "\n").toByteArray(Charsets.UTF_8))
         return true

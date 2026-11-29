@@ -655,6 +655,33 @@ abstract class Screens(private val theme: String) {
         screen("40i-telemetry-links")
     }
 
+    // (the same page's Memory: each process's memory and Python objects as its latest snapshot has them, Baude's
+    // opened to what grew most over the last 10 minutes, then its totals; Trace Memory off)
+    @Test fun telemetryMemory() {
+        telemetryFixture(memory = true)
+        show { SettingsScreen({}, {}, page = 3) }
+        laidOut()
+        tap(dev.baude.android.Wording.MeshVersions.baude)
+        laidOut()
+        scrollUnder(dev.baude.android.Wording.Telemetry.traceMemory, topOf(dev.baude.android.Wording.Telemetry.traceMemory) - 260f)
+        laidOut()
+        screen("40j-telemetry-memory")
+    }
+
+    /** Where the first thing on screen with these words is, from the top of its window, in pixels. */
+    private fun topOf(text: String): Float {
+        fun roots(v: android.view.View): List<androidx.compose.ui.node.RootForTest> = when (v) {
+            is androidx.compose.ui.node.RootForTest -> listOf(v)
+            is android.view.ViewGroup -> (0 until v.childCount).flatMap { roots(v.getChildAt(it)) }
+            else -> emptyList()
+        }
+        fun all(n: androidx.compose.ui.semantics.SemanticsNode): List<androidx.compose.ui.semantics.SemanticsNode> =
+            listOf(n) + n.children.flatMap { all(it) }
+        return windows().flatMap(::roots).flatMap { all(it.semanticsOwner.unmergedRootSemanticsNode) }.first { n ->
+            n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == text }
+        }.boundsInRoot.top
+    }
+
     // (the foot on a host without line_profiler: what's missing and how it's installed, in Line Profiling's place)
     @Test fun telemetryNoProfiler() {
         telemetryFixture(profiler = false)
@@ -843,7 +870,7 @@ abstract class Screens(private val theme: String) {
         }
     }
 
-    private fun telemetryFixture(profiler: Boolean = true) {
+    private fun telemetryFixture(profiler: Boolean = true, memory: Boolean = false) {
         FixtureConnection.up(activity, Mesh.hosts.first()) { m ->
             if (m.optString("op") == "deps") return@up org.json.JSONObject().put("op", "deps").put("req", m.opt("req"))
                 .put("deps", org.json.JSONArray(listOf(org.json.JSONObject().put("dep", "line_profiler").put("name", "line_profiler")
@@ -852,6 +879,7 @@ abstract class Screens(private val theme: String) {
             val now = System.currentTimeMillis() / 1000.0
             val rng = java.util.Random(7)
             val state = org.json.JSONObject().put("on", true).put("line_profiler", profiler).put("line_profiling", true)
+                .apply { if (memory) put("trace_memory", false) }
                 .put("profiling", org.json.JSONArray(listOf(org.json.JSONObject().put("app", "host").put("default", true)
                     .put("functions", org.json.JSONArray(listOf("baudelib.telemetry.Telemetry.sample"))))))
             val out = org.json.JSONObject().put("op", "telemetry_read").put("req", m.opt("req")).put("host", Mesh.hosts.first().id)
@@ -922,6 +950,30 @@ abstract class Screens(private val theme: String) {
                     "chat_left").mapIndexed { i, k -> org.json.JSONObject().put("at", now - 900 + i * 60).put("app", "baude")
                         .put("kind", k).put("host", Mesh.hosts.first().id).put("session", "c1a7e4f0-0000-4000-8000-000000000001")
                         .apply { if (k == "turn_ended") put("seconds", 131.4) } }))
+                "memory" -> if (memory) { // (the host's process, Baude's and Record's: a snapshot each 30 seconds over the last
+                    // 10 minutes, as tests/scenes_telemetry.py's)
+                    val grow = mapOf("baude" to listOf(listOf("dict", 182_000, 90, 240), listOf("list", 96_000, 40, 120),
+                        listOf("windowview.ChatItem", 4_100, 12, 3), listOf("gi.repository.Gtk.Label", 2_900, 8, 2),
+                        listOf("function", 41_000, 120, 0), listOf("tuple", 60_000, 64, 0), listOf("cell", 22_000, 48, 1)),
+                        "record" to listOf(listOf("dict", 64_000, 90, 0), listOf("recordstore.Entry", 12_500, 200, 25),
+                            listOf("list", 30_000, 40, 0)),
+                        "host" to listOf(listOf("dict", 40_000, 90, 0), listOf("list", 21_000, 40, 0)))
+                    out.put("memory", org.json.JSONArray((0 until 20).flatMap { i ->
+                        listOf(Triple("host", 101, 148L shl 20), Triple("baude", 102, 612L shl 20), Triple("record", 103, 288L shl 20)).map { (app, pid, rss) ->
+                            val held = grow.getValue(app).map { (n, c, b, d) -> org.json.JSONObject().put("name", n as String)
+                                .put("count", (c as Int) + i * (d as Int)).put("bytes", (c + i * d).toLong() * (b as Int))
+                                .put("count_change", if (i > 0) d else org.json.JSONObject.NULL)
+                                .put("bytes_change", if (i > 0) d * b else org.json.JSONObject.NULL) }
+                            org.json.JSONObject().put("at", now - 600 + i * 30).put("app", app).put("pid", pid).put("took", 0.04)
+                                .put("objects", grow.getValue(app).sumOf { (_, c, _, d) -> (c as Int) + i * (d as Int) })
+                                .put("totals", org.json.JSONArray(listOf(
+                                    org.json.JSONObject().put("name", "rss").put("bytes", rss + if (app == "baude") i * (3L shl 20) else 0L),
+                                    org.json.JSONObject().put("name", "footprint").put("bytes", rss - (40L shl 20)),
+                                    org.json.JSONObject().put("name", "malloc").put("bytes", rss / 3))))
+                                .put("held", org.json.JSONArray(held))
+                        }
+                    }))
+                }
                 "metrics" -> out.put("metrics", org.json.JSONArray(listOf(org.json.JSONObject().put("at", now)
                     .put("load", org.json.JSONArray(listOf(2.41, 2.10, 1.98))).put("memory_total", 17_179_869_184L)
                     .put("memory_used", 11_811_160_064L)

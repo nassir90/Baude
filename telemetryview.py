@@ -606,7 +606,7 @@ def said_bytes(n):
     """A size, a change in one too: kB under a MB."""
     sign = "+" if n > 0 else "−" if n < 0 else ""
     n = abs(n)
-    return sign + (said_size(n) if n >= 1 << 20 else wording.say("images.size_kb", kb=f"{n / 1024:.0f}"))
+    return sign + (said_size(n) if n >= 1 << 20 else wording.say("images.size_kb", kb=f"{n / 1024:.1f}" if n < 10240 else f"{n / 1024:.0f}"))
 
 
 def memory_said(p):

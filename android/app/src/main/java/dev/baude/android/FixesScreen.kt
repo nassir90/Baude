@@ -63,6 +63,7 @@ import java.util.Locale
 
 /** A fix's images, decoded, by path: they never change. */
 private val shots = LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(24)
+    .also { c -> MemorySnap.hold("fixes.shots") { MemorySnap.Held(c.size().toLong()) } }
 
 private fun statusLabel(status: String): String = when (status) {
     "open" -> Wording.Common.open

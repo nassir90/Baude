@@ -30,6 +30,9 @@ object LinkCache {
         tmp.renameTo(f)
     }
 
+    /** The sessions it holds to keep (MemorySnap's). */
+    fun held(): Long = synchronized(this) { latest.values.sumOf { it.size }.toLong() }
+
     /** The sessions each of hosts last listed (none kept: none). */
     fun sessions(hosts: Collection<String>): Map<String, List<Msg.Session>> {
         val f = File(root ?: return emptyMap(), "sessions.json")

@@ -77,6 +77,7 @@ interface MarkdownPictures {
 val LocalMarkdownPictures = androidx.compose.runtime.staticCompositionLocalOf<MarkdownPictures?> { null }
 
 private val blocksCache = LruCache<String, List<Block>>(256)
+    .also { c -> MemorySnap.hold("markdown.blocks") { MemorySnap.Held(c.size().toLong()) } }
 
 /** markdownBlocks, kept by text (a long chat's items that scroll back in aren't parsed again). */
 fun cachedBlocks(text: String): List<Block> = blocksCache.get(text) ?: markdownBlocks(text).also { blocksCache.put(text, it) }
@@ -378,6 +379,7 @@ internal fun annotate(markup: String, accent: Color, open: (String) -> Unit, fil
     }
 
 private val inlineCache = LruCache<List<Any?>, AnnotatedString>(1024)
+    .also { c -> MemorySnap.hold("markdown.inline") { MemorySnap.Held(c.size().toLong()) } }
 
 /** A text's inline markdown (each line of it its own), as styled text; drawn again when the paths it names are
  * learned of. */

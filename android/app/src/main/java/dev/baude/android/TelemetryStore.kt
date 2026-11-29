@@ -17,8 +17,9 @@ import java.util.concurrent.TimeUnit
 
 /** This phone's host's telemetry (baudelib/telemetry.py, the same): what this app saw done in chats (the telemetry
  * op's events), its links' drops, failed tries and comebacks and what the phone did (its links), its own turns' ends, samples of the phone and this app's process every SAMPLE_S while it's on, read
- * back over a stretch by telemetry_read and switched by telemetry_set. Kept in the app's folder, phone/telemetry/
- * <events|metrics|counters|links>/YYYY-MM-DD.jsonl (this phone's time) and phone/telemetry/state.json. The phone has no Python: it
+ * back over a stretch by telemetry_read and switched by telemetry_set; what the app holds (MemorySnap's snapshots) with its
+ * process's samples. Kept in the app's folder, phone/telemetry/
+ * <events|metrics|counters|links|memory>/YYYY-MM-DD.jsonl (this phone's time) and phone/telemetry/state.json. The phone has no Python: it
  * profiles nothing. Nothing here is sent anywhere. */
 object TelemetryStore {
     private const val SAMPLE_S = 5L
@@ -26,7 +27,7 @@ object TelemetryStore {
     private const val LIMIT = 5000
     private const val ERRORS_KEPT = 1000 // (errors kept: the latest by when they last happened)
     private val KEEP = mapOf("events" to 400L, "metrics" to 30L, "profiles" to 30L, "errors" to 90L, "counters" to 90L,
-        "links" to 90L)
+        "links" to 90L, "memory" to 90L)
     private val LINK_KINDS = setOf("down", "failed", "up", "front", "back", "screen_on", "screen_off", "idle_on", "idle_off",
         "network", "frozen")
     private val LINK_PLACES = setOf("direct", "lan", "relay", "mesh")
@@ -63,6 +64,7 @@ object TelemetryStore {
     fun start(phoneRoot: File, id: String) {
         root = phoneRoot
         hostId = id
+        MemorySnap.start(PhoneHost.ctx)
         on = try { JSONObject(File(dir(), "state.json").readText()).optBoolean("on", true) } catch (_: Exception) { true }
         if (on) run()
         PhoneErrors.crashed()?.let { if (on) keepErrors(listOf(it), "phone", null) }
@@ -247,6 +249,11 @@ object TelemetryStore {
                 val span = if (d.plusDays(7).isBefore(today)) 3600 else if (d.plusDays(1).isBefore(today)) 60 else 0
                 if (span > 0) try { roll(f, span) } catch (_: Exception) {}
             }
+            for (f in File(dir(), "memory").listFiles().orEmpty()) { // (old snapshots: a row each 10 minutes, then an hour)
+                val d = try { LocalDate.parse(f.name.removeSuffix(".jsonl")) } catch (_: Exception) { continue }
+                val span = if (d.plusDays(7).isBefore(today)) 3600 else if (d.plusDays(1).isBefore(today)) 600 else 0
+                if (span > 0) try { rollMemory(f, span) } catch (_: Exception) {}
+            }
             for ((k, days) in KEEP) for (f in File(dir(), k).listFiles().orEmpty()) {
                 val d = try { LocalDate.parse(f.name.removeSuffix(".jsonl")) } catch (_: Exception) { continue }
                 if (d.plusDays(days).isBefore(today)) f.delete()
@@ -279,6 +286,39 @@ object TelemetryStore {
         tmp.renameTo(f)
     }
 
+    /** A day file of memory snapshots rolled up to a row each span seconds a process (memsnap.roll, the same), unless
+     * it is: the totals their mean, the trim level the worst, what's held as the last had it, its changes added up. */
+    private fun rollMemory(f: File, span: Int) {
+        val rows = f.readLines().mapNotNull { try { JSONObject(it) } catch (_: Exception) { null } }
+        if (rows.isEmpty() || rows.all { it.optInt("span", 0) >= span }) return
+        File(f.path + ".tmp").apply { writeText(rollMemory(rows, span).joinToString("") { "$it\n" }) }.renameTo(f)
+    }
+
+    fun rollMemory(rows: List<JSONObject>, span: Int): List<JSONObject> = rows.sortedBy { it.getDouble("at") }
+        .groupBy { listOf((it.getDouble("at") / span).toLong(), it.optString("app"), it.opt("pid")?.toString(),
+            it.opt("commit")?.toString(), it.opt("wire")?.toString()) }.entries
+        .sortedWith(compareBy({ it.key[0] as Long }, { it.key.drop(1).toString() })).map { (key, these) ->
+            val last = these.last()
+            val o = JSONObject().put("at", (key[0] as Long) * span).put("span", span).put("app", last.optString("app"))
+                .put("commit", last.opt("commit") ?: JSONObject.NULL).put("wire", last.opt("wire") ?: JSONObject.NULL)
+            last.opt("pid")?.let { o.put("pid", it) }
+            these.mapNotNull { (it.opt("took") as? Number)?.toDouble() }.takeIf { it.isNotEmpty() }?.let { o.put("took", Math.round(it.average() * 1e4) / 1e4) }
+            these.mapNotNull { (it.opt("trim") as? Number)?.toInt() }.maxOrNull()?.let { o.put("trim", it) }
+            val totals = LinkedHashMap<String, MutableList<Long>>()
+            for (r in these) for (t in r.optJSONArray("totals").list()) totals.getOrPut(t.optString("name")) { ArrayList() }.add(t.optLong("bytes"))
+            o.put("totals", JSONArray(totals.map { (n, bs) -> JSONObject().put("name", n).put("bytes", bs.sum() / bs.size) }))
+            val held = LinkedHashMap<String, JSONObject>()
+            for (r in these) for (h in r.optJSONArray("held").list()) {
+                val got = held[h.optString("name")]
+                val x = JSONObject(h.toString())
+                for (k in listOf("count_change", "bytes_change")) if (got != null && !got.isNull(k) && got.has(k))
+                    x.put(k, got.getLong(k) + (if (x.isNull(k)) 0L else x.optLong(k)))
+                held[h.optString("name")] = x
+            }
+            val lastNames = last.optJSONArray("held").list().map { it.optString("name") }.toSet()
+            o.put("held", JSONArray(held.values.filter { it.optString("name") in lastNames || it.optLong("count_change", 0) != 0L }))
+        }
+
     private var ticks = 0L
 
     /** Every SAMPLE_S: the phone sampled (every 6th tick with this app in the background: nobody's at it), its
@@ -287,7 +327,9 @@ object TelemetryStore {
         val away = !Telemetry.inFront()
         ticks++
         if (away && ticks % 6 != 0L) return
-        sampleNow(ticks % (if (away) PROCS_TICKS * 4 else PROCS_TICKS) == 0L || cpuBefore == null)
+        val procs = ticks % (if (away) PROCS_TICKS * 4 else PROCS_TICKS) == 0L || cpuBefore == null
+        sampleNow(procs)
+        if (procs) try { write("memory", listOf(MemorySnap.take())) } catch (_: Exception) {} // (what it holds, with them)
     }
 
     /** One sample: the phone's memory, swap and low memory, and (procs) this app's process (its host too) CPU and
@@ -357,7 +399,7 @@ object TelemetryStore {
             if (all.size > limit) cut.add(kind)
             return JSONArray(if (all.size <= limit) all else if (latestLast) all.subList(all.size - limit, all.size) else all.take(limit))
         }
-        for (kind in listOf("events", "links", "metrics", "profiles", "counters")) if (kind in what) out.add(kind to capped(kind, rows(kind, start, end, 0)))
+        for (kind in listOf("events", "links", "metrics", "profiles", "counters", "memory")) if (kind in what) out.add(kind to capped(kind, rows(kind, start, end, 0)))
         if ("usage" in what) out.add("usage" to usage(rows("events", start, end, 0)))
         if ("errors" in what) out.add("errors" to capped("errors", errorRows(start, end, Int.MAX_VALUE), false))
         if ("counted" in what) out.add("counted" to capped("counted", counted(rows("counters", start, end, 0)), false))

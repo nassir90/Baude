@@ -165,7 +165,7 @@ class Shown(unittest.TestCase):
             self.skipTest("no GTK here")
         p = memsnap.by_process([snap(1, 10, None), snap(2, 15, 5, objects=1_234_567)])[0]
         self.assertEqual(telemetryview.memory_said(p), f"{telemetryview.said_size(1_234_567_000)} · 1.2M Objects")
-        self.assertEqual(telemetryview.said_bytes(64 * 1024), "+64 kB")
+        self.assertEqual(telemetryview.said_bytes(64 * 1024), "+64.0 kB")
 
 
 if __name__ == "__main__":

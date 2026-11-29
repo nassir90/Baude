@@ -82,6 +82,9 @@ class SidebarMenu:
         self.actions.lookup_action("archive").set_enabled(not active)
         self.actions.lookup_action("rotate").set_enabled(not active)
         self.actions.lookup_action("demote").set_enabled(not active)
+        if info.get("bot") and any(a == "make_bot" for _l, a in items):  # (a Bot's: in groups, BaudeInternal#385)
+            self.menu = self.menu_at(self.bot_menu(info, sid, dict((a, l) for l, a in items if a)), row, x, y)
+            return
         for label, action in items:
             if action is None:
                 menu.append_submenu(label, self.group_submenu(info))
@@ -90,6 +93,42 @@ class SidebarMenu:
             item.set_action_and_target_value(f"sb.{action}", sid)
             menu.append_item(item)
         self.menu = self.menu_at(menu, row, x, y)
+
+    def bot_menu(self, info, sid, has):
+        """A Bot's ⋮, in groups (has: action → label, those it offers): New session, Bot Settings…, Edit (Rename…,
+        Change Photo…), Turn Back into a Chat; Demote, Rotate; Move to Group, Access…, Stop; Archive, Move to Trash."""
+        menu = Gio.Menu()
+
+        def section(entries):
+            part = Gio.Menu()
+            for entry in entries:
+                if isinstance(entry, Gio.MenuItem):
+                    part.append_item(entry)
+                    continue
+                action = entry
+                if action not in has:
+                    continue
+                item = Gio.MenuItem.new(has[action], None)
+                item.set_action_and_target_value(f"sb.{action}", sid)
+                part.append_item(item)
+            if part.get_n_items():
+                menu.append_section(None, part)
+        edit = Gio.Menu()
+        for label, action in ((wording.say("common.rename_ellipsis"), "rename"),
+                              (wording.say("sidebar.change_photo"), "make_bot")):
+            if action in has:
+                item = Gio.MenuItem.new(label, None)
+                item.set_action_and_target_value(f"sb.{action}", sid)
+                edit.append_item(item)
+        section(["new_session", "make_bot",
+                 *([Gio.MenuItem.new_submenu(wording.say("bot_memory.edit"), edit)] if edit.get_n_items() else []),
+                 "unbot"])
+        section(["demote", "rotate"])
+        moves = [Gio.MenuItem.new_submenu(wording.say("sidebar.move_to_group"), self.group_submenu(info)), "access",
+                 "stop"]
+        section(moves)
+        section(["archive", "unarchive", "trash", "hide"])
+        return menu
 
     def group_submenu(self, info):
         """A chat's Move to Group: each group, its own ticked, then No Group; and New Group…, which it's moved to."""

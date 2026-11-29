@@ -42,6 +42,7 @@
     "rename_bot": "Rename Bot",
     "host_didnt_rename": "{$host} didn't rename it: {$why}",
     "desktop_group": "Desktop",
-    "demote": "Demote to a Chat"
+    "demote": "Demote",
+    "change_photo": "Change Photo…"
   }
 }

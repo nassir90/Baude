@@ -1352,6 +1352,21 @@ abstract class Screens(private val theme: String) {
         screen("inbox-14-chat-list")
     }
 
+    // (asks shown in the chats that made them: no sender (#397); a short one whole, no Show more (#396); one with
+    // pictures cut, Show more under it)
+    @Test @Config(qualifiers = "+h1600dp") fun inboxAskInChat() {
+        inboxFixture(chat = true)
+        show {
+            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {
+                dev.baude.android.AskInChat("chat")
+                dev.baude.android.AskInChat("logo")
+            }
+        }
+        laidOut()
+        screen("inbox-16-ask-in-chat")
+    }
+
     @Test @Config(qualifiers = "+h1500dp") fun inboxChatStopped() {
         inboxFixture(chat = true, stopped = true)
         show { dev.baude.android.AskScreen("h1", "chat", {}) }

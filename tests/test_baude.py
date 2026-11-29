@@ -4033,6 +4033,32 @@ def test_agents_ask_shown_in_its_chat(app):
         close(win)
 
 
+def test_every_chat_has_a_browser_page(app):
+    """Every chat on a host has a Browser page (BaudeInternal#338): a Bot's watches its own, another the profile its
+    tools drive (its listing's browser: the chats' shared one most often); a chat on no host has none."""
+    import browserpane
+    win = app.window()
+    try:
+        host = object()
+        chat = {"id": "11111111-1111-4111-8111-111111111111", "remote": host, "browser": {"id": "chats", "name": "Chats"}}
+        bot = {"id": "22222222-2222-4222-8222-222222222222", "remote": host, "bot": {"name": "Helper"}}
+        assert browserpane.whose_for(chat) == {"id": "chats", "name": "Chats"}
+        assert browserpane.whose_for({**chat, "browser": None}) == {"id": "chats", "name": "Chats"}
+        assert browserpane.whose_for(bot) == {"id": bot["id"], "name": "Helper"}
+        assert browserpane.whose_for({"id": chat["id"], "remote": None}) is None
+        old = win.panel.browser.show
+        win.panel.browser.show = lambda info: None
+        try:
+            win.panel.bot_changed(chat)
+            assert win.panel.browser_page.get_visible()
+            win.panel.bot_changed({"id": chat["id"], "remote": None})
+            assert not win.panel.browser_page.get_visible()
+        finally:
+            win.panel.browser.show = old
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

@@ -146,6 +146,12 @@
       "type": ["string", "null"],
       "description": "The session it was forked from."
     },
+    "browser": {
+      "type": ["object", "null"],
+      "description": "The browser profile its browser tools drive ({id, name}: a Bot's own, a named one, its Bot's, or the chats' shared one): what a head's Browser page watches for it.",
+      "properties": {"id": {"type": "string"}, "name": {"type": "string"}},
+      "required": ["id", "name"]
+    },
     "spawned_by": {
       "type": ["string", "null"],
       "description": "The chat whose mesh tools started it (start's spawned_by), or the Bot whose task's run started it."

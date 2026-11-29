@@ -1246,6 +1246,8 @@ class Session(Obj):
             its agent's stopped; null till it's said.
         on_phone (boolean): A Bot's browser is on a phone now.
         fork_from (string or None): The session it was forked from.
+        browser (object or None): The browser profile its browser tools drive ({id, name}: a Bot's own, a named
+            one, its Bot's, or the chats' shared one): what a head's Browser page watches for it.
         spawned_by (string or None): The chat whose mesh tools started it (start's spawned_by), or the Bot whose
             task's run started it.
         bot_child_archive_at (number or None): A finished chat a Bot started: when its host will archive it

@@ -57,11 +57,15 @@ object Fixes {
     private fun noteItem(n: JSONObject): JSONObject {
         val text = n.optString("text")
         val first = text.lines().map { it.trim().trimStart('#').trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
-        val title = if (first.length <= 90) first else first.take(89).trimEnd() + "…"
+        val title = if (first.isEmpty()) Wording.Feedback.title else if (first.length <= 90) first else first.take(89).trimEnd() + "…"
         val at = n.optLong("kept") / 1000.0
         val id = n.optString("id")
+        val context = n.optJSONArray("context")?.strings().orEmpty()
+        val body = text.substringAfter('\n', "").trim() +
+            (if (context.isEmpty()) "" else "\n\n## Context\n\n" + context.joinToString("\n") { "- $it" })
         return JSONObject().put("number", id).put("key", id).put("title", title)
-            .put("body", text.substringAfter('\n', "").trim()).put("author", "").put("url", "").put("created", at)
+            .put("body", body.trim()).put("captures", n.optJSONArray("captures") ?: JSONArray())
+            .put("author", "").put("url", "").put("created", at)
             .put("updated", at).put("pr", JSONObject.NULL).put("thread", JSONArray()).put("rounds", 0)
             .put("working", JSONObject.NULL).put("here", false).put("error", JSONObject.NULL).put("status", "saved")
     }

@@ -1,0 +1,42 @@
+{
+  "description": "The phone's Send Feedback pane: a note with context and screen captures, saved on the phone until a host can file its issue. The host keeps captures with the note as Baude's desktop does.",
+  "apps": ["phone"],
+  "opens": ["☰ → Send Feedback…", "Settings → Send Feedback…", "the + button in Ongoing Feedback"],
+  "code": ["android/app/src/main/java/dev/baude/android/Feedback.kt:FeedbackScreen", "android/app/src/main/java/dev/baude/android/MainActivity.kt:takeFeedbackCapture", "baudelib/serverrun.py:ServerRunning.feedback"],
+  "copy": ["feedback", "fixes", "common"],
+  "parts": [
+    {
+      "name": "Header bar",
+      "shows": "Feedback title, Cancel and suggested Save. Save is enabled with a note or at least one capture. Cancel discards the draft.",
+      "copy": ["feedback.title", "common.cancel", "common.save"]
+    },
+    {
+      "name": "Capture strip",
+      "shows": "A horizontally scrolling row of captures above the note. Each image is the phone's own app screen and has a Remove this capture action.",
+      "copy": ["feedback.remove_capture"]
+    },
+    {
+      "name": "Note box",
+      "shows": "A rounded card with the chat composer's markdown formatting and list editing. The draft stays while a capture is taken.",
+      "copy": ["feedback.title"]
+    },
+    {
+      "name": "Add screen capture",
+      "shows": "Below the note, Add a screen capture returns to the screen that opened Feedback. A bottom bar on that screen has Cancel and Capture. Capture hides the bar, waits for the screen to redraw, takes its image and reopens the draft. Up to four captures can be attached.",
+      "copy": ["feedback.add_capture", "feedback.capture", "common.cancel"]
+    },
+    {
+      "name": "Saved note and context",
+      "shows": "Save keeps the note, its screen, chat, session, folder, host and phone context, and its captures in the phone outbox. A reachable host files it on GitHub; the host keeps capture-N.png, feedback.md, captures.json and issue.json in its feedback folder. The issue refers to each capture without uploading the picture. Saved phone notes in Ongoing Feedback show their context and images.",
+      "copy": ["feedback.saved", "feedback.saved_filing", "feedback.filed", "fixes.captures"]
+    }
+  ],
+  "states": [
+    {"name": "empty", "shows": "Save is disabled."},
+    {"name": "capturing", "shows": "The prior app screen is visible with the capture bar; Cancel returns to the draft."},
+    {"name": "waiting to upload", "shows": "The outbox keeps text, context and captures until a host files the issue."}
+  ],
+  "decisions": [
+    {"said": "Mobile send feedback menu is pretty anemic ... feedback items don't allow attaching context on mobile. Please add the send feedback pane to the UI schema.", "rule": "The phone's Feedback pane lets a person attach the current app screen and context; the host keeps images with the note as the desktop does", "decided": "2026-11-29", "source": [{"issue": "BaudeInternal#348"}]}
+  ]
+}

@@ -107,6 +107,7 @@ object Outbox {
     /** Each note kept and not filed yet: its id, its text, and when it was kept (ms). */
     fun listed(): List<JSONObject> = notes().filter { !it.has("filed") }.map { o ->
         JSONObject().put("id", o.optString("id")).put("text", o.optString("text"))
+            .put("context", o.optJSONArray("context") ?: JSONArray())
             .put("captures", o.optJSONArray("captures") ?: JSONArray()).put("kept", o.optLong("kept", o.optLong("tried")))
     }
 
@@ -227,7 +228,9 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
                         .drawBehind { look.drawBlocks(this, layout, c.fg.copy(alpha = c.fg.alpha * 0.07f), Tokens.Radius.code, 2.dp,
                             c.fg.copy(alpha = c.fg.alpha * Tokens.Markdown.quoteRuleOpacity.toFloat()), 0.dp) }
                         .focusRequester(focus)
-                        .onPreviewKeyEvent { e -> composerKey(e, field, composer)?.let { field = it; text = it.text; true } ?: false })
+                        .onPreviewKeyEvent { e -> composerKey(e, field, composer)?.let {
+                            field = it; text = it.text; FeedbackDraft.text = text; true
+                        } ?: false })
             }
             Spacer(Modifier.height(12.dp))
             Button(Wording.Feedback.addCapture, enabled = FeedbackDraft.captures.size < 4) {

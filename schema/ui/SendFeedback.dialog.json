@@ -2,8 +2,7 @@
   "description": "Send Feedback: a small dialog (560 px wide, title \"Feedback\") for writing a note, an issue or a suggestion, optionally with screen captures of the app window; with the Capture bar at the bottom of the window while a capture is pending, and the Mark regions dialog over a capture. Baude's and Record's. Saved notes are listed in Ongoing Feedback and, when GitHub is signed in, filed as an issue.",
   "apps": [
     "baude",
-    "record",
-    "phone"
+    "record"
   ],
   "opens": [
     "☰ → Send Feedback…",
@@ -17,15 +16,8 @@
     "feedback.py:RegionEditor",
     "feedback.py:save_feedback",
     "feedback.py:file_soon",
-    "feedback.py:capture_window",
-    "android/app/src/main/java/dev/baude/android/Feedback.kt:FeedbackScreen",
-    "android/app/src/main/java/dev/baude/android/MainActivity.kt:takeFeedbackCapture",
-    "baudelib/serverrun.py:ServerRunning.feedback"
+    "feedback.py:capture_window"
   ],
-  "phone": {
-    "shows": "A full-screen Feedback pane with a markdown note box and Save; its capture strip shows the phone's own screen images. Add a screen capture returns to the screen that opened Feedback and shows a bottom bar with Cancel and Capture. Capture hides the bar, takes the current app screen, and returns to the draft. Each image can be removed. The note carries its chat, session, folder, host and phone context; captures are kept in the host's feedback folder with the note and referred to in its GitHub issue without uploading the images.",
-    "decisions": [{"said": "Mobile send feedback menu is pretty anemic ... feedback items don't allow attaching context on mobile. Please add the send feedback pane to the UI schema.", "rule": "The phone's Send Feedback pane lets a person attach the current app screen and context; the host keeps the capture with the saved note as the desktop does", "decided": "2026-11-29", "source": [{"issue": "BaudeInternal#348"}]}]
-  },
   "copy": [
     "feedback",
     "feedback_regions",

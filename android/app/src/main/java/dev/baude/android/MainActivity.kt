@@ -61,7 +61,10 @@ class MainActivity : ComponentActivity() {
                 val now = screen.value
                 SideEffect { Telemetry.screen = now } // (the screen shown, for Telemetry: a chat's, its host and session)
                 // (Hosts too: back to the home screen; something shared, not sent: back to the app it's from)
-                BackHandler(now[0] != "contacts" || Shares.pending.value != null) { back() }
+                BackHandler(now[0] != "contacts" || Shares.pending.value != null || feedbackCapturePending.value) {
+                    if (feedbackCapturePending.value) { feedbackCapturePending.value = false; screen.value = feedbackRoute }
+                    else back()
+                }
                 Box(Modifier.fillMaxSize()) {
                 when (now[0]) {
                     "chat" -> androidx.compose.runtime.key(now[1], now[2]) { // (another chat: its own pages, from Chat)
@@ -130,6 +133,7 @@ class MainActivity : ComponentActivity() {
         if (to[0] == "feedback" && now[0] != "feedback") {
             feedbackReturn = now
             feedbackRoute = to
+            feedbackCapturePending.value = false
         }
         if ((now[0] == "chat" || now[0] in OVER && now.size >= 3) && to[0] != "chat" && to[0] !in OVER) Mesh.close()
         screen.value = if (to[0] == "contacts") listOf("contacts") else to
@@ -148,6 +152,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun takeFeedbackCapture() {
+        feedbackReturn = screen.value
         feedbackCapturePending.value = false
         window.decorView.postDelayed({
             val view = window.decorView
@@ -163,6 +168,7 @@ class MainActivity : ComponentActivity() {
 
     private fun back() {
         val now = screen.value
+        if (now[0] == "feedback") FeedbackDraft.clear()
         if (now[0] == "feedback" && now.last() == "fixes") { // (Send Feedback from Ongoing Feedback: back to it)
             screen.value = listOf("fixes") + now.drop(1).dropLast(1)
             return
@@ -193,9 +199,10 @@ class MainActivity : ComponentActivity() {
 
     /** What Send Feedback says it's about: the screen, and a chat's session, folder and host. */
     private fun feedbackContext(now: List<String>): List<String> {
-        if (now.size < 3) return listOf("Home screen")
+        if (now.size < 3) return listOf("screen: " + feedbackReturn.firstOrNull().orEmpty().ifBlank { "contacts" })
         val s = Mesh.session(now[1], now[2])
-        return listOfNotNull("Chat: " + (s?.bot?.let { "Bot ${it.name.orEmpty()}" }
+        return listOfNotNull("screen: " + feedbackReturn.firstOrNull().orEmpty(),
+            "Chat: " + (s?.bot?.let { "Bot ${it.name.orEmpty()}" }
             ?: s?.title?.ifBlank { null } ?: Wording.Common.untitled),
             "session: ${now[2]}", s?.cwd?.ifBlank { null }?.let { "folder: $it" }, "host: ${Mesh.label(now[1])}")
     }

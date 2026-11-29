@@ -1,6 +1,7 @@
 package dev.baude.android
 
 import android.graphics.BitmapFactory
+import android.util.Base64
 import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
@@ -169,7 +170,9 @@ private fun androidx.compose.foundation.layout.ColumnScope.Listing(all: List<JSO
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         StatusPill(row.optString("status"))
                         val where = Fixes.location(row).let { if (it.isEmpty()) "" else "$it · " }
-                        Text(where + ago(row.optDouble("updated").toLong()), style = Type.caption, color = c.dim, maxLines = 1,
+                        val captures = row.optJSONArray("captures")?.length() ?: 0
+                        Text(where + ago(row.optDouble("updated").toLong()) +
+                            (if (captures > 0) Wording.Fixes.captures(n = captures) else ""), style = Type.caption, color = c.dim, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -216,6 +219,18 @@ private fun Detail(item: JSONObject, reply: String, setReply: (String) -> Unit) 
                     }
                 }
                 item.optString("body").takeIf { it.isNotEmpty() }?.let { Said(it) }
+                val captures = item.optJSONArray("captures")
+                for (i in 0 until (captures?.length() ?: 0)) {
+                    val encoded = captures!!.optJSONObject(i)?.optString("png").orEmpty()
+                    val image = remember(encoded) {
+                        try {
+                            val bytes = Base64.decode(encoded, Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                        } catch (_: Exception) { null }
+                    }
+                    if (image != null) Image(image, Wording.Feedback.capture, Modifier.fillMaxWidth(),
+                        contentScale = ContentScale.Fit)
+                }
                 val thread = item.optJSONArray("thread")
                 for (i in 0 until (thread?.length() ?: 0)) {
                     val e = thread!!.getJSONObject(i)

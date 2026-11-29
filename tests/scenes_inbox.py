@@ -367,12 +367,12 @@ def viewed(app, key, step=0):
 
 @scene("inbox-ask-tour", "An ask with a portrait video in its body and on a picture button, playing", size=SIZE)
 def _(app):
-    return opened(app, "tour")[0]
+    return opened(app, "tour", keys=("tour",))[0]
 
 
 def tour_viewed(app, step=0):
     """The tour ask's body picture clicked open in the large view, then stepped on (→) step times: its video next."""
-    win, page = opened(app, "tour", whole=False)
+    win, page = opened(app, "tour", whole=False, keys=("tour",))
     pic = next(w for w in T.walk(page.view) if getattr(w, "image_actions", None) is not None)
     pic.image_actions.view()
     T.pump(0.5)

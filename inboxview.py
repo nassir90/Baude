@@ -1213,6 +1213,7 @@ _CLAMPS = weakref.WeakSet()  # (every Inbox page's clamp: ☰ → Full-width tex
 def clamped(child):
     """child in a column as wide as the chat's (gap.chat-max), or the whole pane with ☰ → Full-width text on."""
     clamp = Adw.Clamp(child=child)
+    clamp.inbox = True  # (its wrapper kept with it while it lives: else the WeakSet loses it at once)
     _CLAMPS.add(clamp)
     full_width(bool(load_settings().get("full_width")), (clamp,))
     return clamp

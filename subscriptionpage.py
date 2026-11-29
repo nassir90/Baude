@@ -168,9 +168,8 @@ class Page(Adw.PreferencesPage):
                 clamp.set_tightening_threshold(100_000)
         self.win, self.sections = win, []
         top = Adw.PreferencesGroup()
-        self.by_host = Gtk.ToggleButton(label=wording.say("new_session.host"), valign=Gtk.Align.CENTER)
-        self.by_provider = Gtk.ToggleButton(label=wording.say("meta_settings.provider"), valign=Gtk.Align.CENTER,
-                                            group=self.by_host)
+        self.by_host = Gtk.Button(label=wording.say("new_session.host"), valign=Gtk.Align.CENTER)
+        self.by_provider = Gtk.Button(label=wording.say("meta_settings.provider"), valign=Gtk.Align.CENTER)
         views = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER)
         views.append(self.by_host)
         views.append(self.by_provider)
@@ -202,21 +201,31 @@ class Page(Adw.PreferencesPage):
         self.spare = Gtk.Box(visible=False)  # (a host's subscriptions to add to when it isn't shown: never seen)
         self.body_group.add(self.spare)
         self.spares, self.lists, self.laid, self.arranging = {}, [], None, None
-        (self.by_provider if self.view() == "provider" else self.by_host).set_active(True)
-        for button, view in ((self.by_host, "host"), (self.by_provider, "provider")):
-            button.connect("toggled", lambda b, view=view: b.get_active() and self.set_view(view))
+        for button, view in ((self.by_host, "host"), (self.by_provider, "provider")):  # (the one on pressed again: off,
+            button.connect("clicked", lambda _b, view=view: self.set_view(view))       # not grouped, #701's follow-up)
+        self.sync_views()
         self.sync_sorts()
         self.make_menu()
         self.show_sections()
 
     def view(self):
+        """How the rows are grouped (settings.json's subscription_view): "host", "provider", or "none" (one list)."""
         from widgets import load_settings
-        return "provider" if load_settings().get("subscription_view") == "provider" else "host"
+        got = load_settings().get("subscription_view")
+        return got if got in ("provider", "none") else "host"
 
     def set_view(self, view):
+        """Group By's Host or Provider pressed: grouped so; pressed again while it's on, not grouped at all."""
         from widgets import save_settings
-        save_settings(subscription_view=view)
+        save_settings(subscription_view="none" if self.view() == view else view)
+        self.sync_views()
         self.arrange()
+
+    def sync_views(self):
+        """Group By's buttons as the sorts' are: the one on shaded."""
+        now = self.view()
+        for button, view in ((self.by_host, "host"), (self.by_provider, "provider")):
+            (button.add_css_class if view == now else button.remove_css_class)("sort-on")
 
     def sort(self):
         """How the rows are sorted (settings.json's subscription_sort): (SORTS' key, descending), else None: by name."""
@@ -338,13 +347,18 @@ class Page(Adw.PreferencesPage):
         def order(e):
             if sort is None:
                 return (e.name.casefold(), e.host)
-            value = e.most_used() if sort[0] == "usage" else e.next_reset()
+            value = e.weekly_used() if sort[0] == "usage" else e.next_reset()
             if value is None or (sort[0] == "usage" and e.unread()):  # (unread, or no reset said: last either way)
                 return (1, 0, e.name.casefold(), e.host)
             return (0, -value if sort[1] else value, e.name.casefold(), e.host)
         live = [e for e in entries if not e.exhausted()]
         out = []
-        if self.view() == "provider":
+        if self.view() == "none":  # (not grouped: one list, every host's, a host's error first)
+            out += [(("error", s.host), [e.row for e in s.entries]) for s in self.sections if s.error_row]
+            mine = sorted(live, key=order)
+            if mine:
+                out.append((("all",), [e.row for e in mine]))
+        elif self.view() == "provider":
             out += [(("error", s.host), [e.row for e in s.entries]) for s in self.sections if s.error_row]
             for provider, title, logo in PROVIDERS:
                 mine = sorted((e for e in live if e.provider == provider), key=order)
@@ -380,6 +394,8 @@ class Page(Adw.PreferencesPage):
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             if heading is None:
                 box.append(Gtk.Label(label=wording.say("subscriptions.exhausted"), xalign=0, css_classes=["heading"]))
+            elif heading[0] == "all":
+                pass  # (not grouped: no heading)
             elif heading[0] in ("host", "error"):
                 if many:
                     box.append(Gtk.Label(label=heading[1], xalign=0, css_classes=["title-4"]))
@@ -639,10 +655,10 @@ class HostSubscriptions(Gtk.Box):
         row.add_prefix(who)
         row.update_property([Gtk.AccessibleProperty.LABEL], [named])
         if provider == "antigravity" or provider == "claude" or self.codex_usage:
-            bars = Gtk.Grid(column_spacing=20, row_spacing=8, column_homogeneous=True, width_request=LEDGER_W,
+            bars = Gtk.Grid(column_spacing=20, row_spacing=8, column_homogeneous=True,
                             margin_top=10, margin_bottom=10, valign=Gtk.Align.CENTER)
             bars.set_hexpand(False)  # (its bars' hexpand not taken up: every row's limits as wide, in line)
-            row.add_suffix(bars)
+            row.add_suffix(LedgerBars(bars))
             self.bars[key] = bars
         menu = self.account_menu(provider, key, account)
         menu.set_valign(Gtk.Align.START)
@@ -816,6 +832,26 @@ def _read(reply):
                        if reply.get("after_turn") else "subscriptions.usage_unavailable"), None
 
 
+class LedgerBars(Gtk.Widget):
+    """A row's limits LEDGER_W wide where there's room, every row's in line; narrower where there isn't, never pushing
+    Settings past its window (#701's follow-up)."""
+
+    def __init__(self, child):
+        super().__init__(valign=Gtk.Align.CENTER)
+        from chatparts import WidthLayout
+        self.set_layout_manager(WidthLayout())
+        child.set_parent(self)
+        self.child = child
+
+    def width_of(self, least, natural):
+        return least, max(natural, LEDGER_W)
+
+    def do_dispose(self):
+        if self.child is not None:
+            self.child.unparent()
+            self.child = None
+
+
 class Entry:
     """A subscription as Subscriptions lays it out: its row, and what that's sorted and grouped by (its host's section,
     provider, usage key, name, limits as last drawn [(key, name, percent, resets)]). An error's: no provider."""
@@ -827,6 +863,12 @@ class Entry:
     def most_used(self):
         """How much of its most used limit is used."""
         return max((p for _k, _n, p, _r in self.limits), default=0)
+
+    def weekly_used(self):
+        """How much of its week is used (what Sort By Usage goes by: the week says how much it's really been used, the
+        5 hours only lately); its most used limit where it has no weekly one."""
+        weekly = [p for k, _n, p, _r in self.limits if "seven_day" in (k or "") or "week" in (k or "")]
+        return max(weekly) if weekly else self.most_used()
 
     def unread(self):
         return not self.limits

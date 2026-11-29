@@ -208,8 +208,9 @@ object SubscriptionPrefs {
         if (v.isEmpty()) emptySet() else v.split("\n").toSet() }
     fun setHosts(ctx: android.content.Context, v: Set<String>?) = prefs(ctx).edit().apply {
         if (v == null) remove("hosts") else putString("hosts", v.joinToString("\n")) }.apply()
-    fun byProvider(ctx: android.content.Context) = prefs(ctx).getString("view", "host") == "provider"
-    fun setByProvider(ctx: android.content.Context, on: Boolean) = prefs(ctx).edit().putString("view", if (on) "provider" else "host").apply()
+    /** How the rows are grouped (subscription_view): "host", "provider", or "none" (one list). */
+    fun view(ctx: android.content.Context) = prefs(ctx).getString("view", "host").takeIf { it == "provider" || it == "none" } ?: "host"
+    fun setView(ctx: android.content.Context, v: String) = prefs(ctx).edit().putString("view", v).apply()
     /** How the rows are sorted (subscription_sort): "usage" or "reset", "-" before it descending; else null: by name. */
     fun sort(ctx: android.content.Context) = prefs(ctx).getString("sort", null)?.takeIf { it.trimStart('-') in listOf("usage", "reset") }
     fun setSort(ctx: android.content.Context, v: String?) = prefs(ctx).edit().apply { if (v == null) remove("sort") else putString("sort", v) }.apply()
@@ -254,7 +255,7 @@ fun SubscriptionsPage() {
     Mesh.tick.value
     val all = subscriptionHosts()
     var picks by remember { mutableStateOf(SubscriptionPrefs.hosts(ctx)) }
-    var byProvider by remember { mutableStateOf(SubscriptionPrefs.byProvider(ctx)) }
+    var view by remember { mutableStateOf(SubscriptionPrefs.view(ctx)) }
     val default = picked()?.takeIf { it != "phone" } ?: all.firstOrNull()
     val shown = picks.let { p -> when { p == null -> listOfNotNull(default); "all" in p -> all; else -> all.filter { it in p } } }
     val accounts = remember { mutableStateMapOf<String, HostAccounts>() }
@@ -267,8 +268,9 @@ fun SubscriptionsPage() {
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(Wording.Subscriptions.groupBy, style = Type.body, color = c.dim, modifier = Modifier.widthIn(min = 64.dp))
-            Segments(listOf(Wording.NewSession.host, Wording.MetaSettings.provider), if (byProvider) 1 else 0) {
-                byProvider = it == 1; SubscriptionPrefs.setByProvider(ctx, byProvider)
+            Segments(listOf(Wording.NewSession.host, Wording.MetaSettings.provider), listOf("host", "provider").indexOf(view)) {
+                val v = listOf("host", "provider")[it] // (the one on tapped again: off, not grouped)
+                view = if (view == v) "none" else v; SubscriptionPrefs.setView(ctx, view)
             }
             Spacer(Modifier.weight(1f))
             var filter by remember { mutableStateOf(false) }
@@ -309,7 +311,7 @@ fun SubscriptionsPage() {
                     dialog = Triple("pick", null, shown.firstOrNull() ?: default ?: all.first())
                 }
             }
-            Ledger(shown.map { of(it) }, byProvider, sort) { k, a, h -> dialog = Triple(k, a, h) }
+            Ledger(shown.map { of(it) }, view, sort) { k, a, h -> dialog = Triple(k, a, h) }
         }
     }
     val (kind, thing, at) = dialog ?: return
@@ -379,15 +381,17 @@ private fun Segments(names: List<String>, picked: Int, pick: (Int) -> Unit) {
 private class Entry(val host: HostAccounts, val provider: String, val key: String, val name: String, val account: Msg.Account?) {
     val limits get() = host.usage[key]?.limits ?: host.last.value[key]
     fun mostUsed() = limits?.maxOfOrNull { it.percent } ?: 0.0
+    /** Its week's use (Sort By Usage's: the week says how much it's really been used); its most used where it has none. */
+    fun weeklyUsed() = limits?.filter { "seven_day" in it.key || "week" in it.key }?.maxOfOrNull { it.percent } ?: mostUsed()
     fun nextReset(): Double? { val now = System.currentTimeMillis() / 1000.0; return limits?.mapNotNull { it.resets }?.filter { it > now }?.minOrNull() }
     fun exhausted() = exhausted(limits, provider)
 }
 
 /** The subscriptions of the hosts shown as a ledger (subscriptionpage.Page.groups): each host's (byProvider false,
- * named when there's more than one) or each provider's, a row each, sorted (sort: "usage" by its most used limit,
+ * named when there's more than one), each provider's, or one list (view "none"), a row each, sorted (sort: "usage" by its week's use,
  * "reset" by its first reset, "-" before it descending; else by name); the exhausted last, under Exhausted; a host's error at its place. */
 @Composable
-private fun Ledger(hosts: List<HostAccounts>, byProvider: Boolean, sort: String?, open: (String, Any?, String) -> Unit) {
+private fun Ledger(hosts: List<HostAccounts>, view: String, sort: String?, open: (String, Any?, String) -> Unit) {
     val c = LocalBaude.current
     val many = hosts.size > 1
     val entries = hosts.filter { it.error.value == null }.flatMap { h ->
@@ -401,7 +405,7 @@ private fun Ledger(hosts: List<HostAccounts>, byProvider: Boolean, sort: String?
         null -> byName
         else -> { // (unread, or no reset said: last either way)
             val down = sort.startsWith("-")
-            fun value(e: Entry): Double? = if (k == "usage") e.limits?.let { e.mostUsed() } else e.nextReset()
+            fun value(e: Entry): Double? = if (k == "usage") e.limits?.let { e.weeklyUsed() } else e.nextReset()
             compareBy<Entry> { if (value(it) == null) 1 else 0 }
                 .thenBy { value(it)?.let { v -> if (down) -v else v } ?: 0.0 }.then(byName)
         }
@@ -411,7 +415,10 @@ private fun Ledger(hosts: List<HostAccounts>, byProvider: Boolean, sort: String?
         if (many) Text(Mesh.label(h.hostId), style = Type.title, color = c.fg, modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 2.dp))
         BoxedList(listOf(Unit), "") { ActionRow(e, null) }
     }
-    if (byProvider) for ((provider, title) in HostAccounts.PROVIDERS) {
+    if (view == "none") { // (not grouped: one list, every host's)
+        val mine = live.sortedWith(order)
+        if (mine.isNotEmpty()) BoxedList(mine, "") { LedgerRow(it, tagged = many, open = open) }
+    } else if (view == "provider") for ((provider, title) in HostAccounts.PROVIDERS) {
         val mine = live.filter { it.provider == provider }.sortedWith(order)
         if (mine.isEmpty()) continue
         ProviderHeading(provider, title)

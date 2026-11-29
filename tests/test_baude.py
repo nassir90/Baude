@@ -3482,7 +3482,7 @@ def test_subscriptions_host_filter(app):
         page.checks["lab"].set_active(True)
         assert page.hosts_btn.get_popover() is popover, "the menu made once: left open as it's ticked"
         assert [s.host for s in page.sections] == ["local", "Lab"] and page.sections[1].named
-        page.by_provider.set_active(True)
+        page.by_provider.emit("clicked")
         assert [s.host for s in page.sections] == ["local", "Lab"], "a section a host, grouped by provider all the same"
         page.every.set_active(True)
         assert page.hosts_btn.get_label() == "All hosts"
@@ -4277,10 +4277,10 @@ def test_subscriptions_ledger(app):
                     for _h, rows in page.groups()]
         assert names() == [["Amber", "Zed"], ["Moss"], ["Fern"]], names()
         page.sorts["usage"].emit("clicked")
-        assert page.sort() == ("usage", False) and names()[0] == ["Amber", "Zed"], names()
+        assert page.sort() == ("usage", False) and names()[0] == ["Zed", "Amber"], "by the week's use, not the 5 hours'"
         assert page.sorts["usage"].get_label() == "Usage ↑"
         page.sorts["usage"].emit("clicked")
-        assert page.sort() == ("usage", True) and names()[0] == ["Zed", "Amber"], "most used first"
+        assert page.sort() == ("usage", True) and names()[0] == ["Amber", "Zed"], "the week's most used first"
         assert page.sorts["usage"].get_label() == "Usage ↓"
         page.sorts["usage"].emit("clicked")
         assert page.sort() is None and page.sorts["usage"].get_label() == "Usage", "pressed a third time: by name"
@@ -4290,7 +4290,7 @@ def test_subscriptions_ledger(app):
         assert page.sort() == ("usage", False) and page.sorts["reset"].get_label() == "Time to Reset", "another: ascending"
         page.sorts["usage"].emit("clicked")
         page.sorts["usage"].emit("clicked")
-        page.by_provider.set_active(True)
+        page.by_provider.emit("clicked")
         assert names() == [["Amber", "Moss", "Zed"], ["Fern"]], names()
         moss = next(e.row for s in page.sections for e in s.entries if e.name == "Moss")
         amber = next(e.row for s in page.sections for e in s.entries if e.name == "Amber")
@@ -4298,7 +4298,11 @@ def test_subscriptions_ledger(app):
         meters = [m.text for m in walk(amber) if isinstance(m, chatparts.ContextMeter)]
         assert meters == ["10%", "30%"], meters
         assert "resets in 29m" in labels_text(amber) or "resets in 30m" in labels_text(amber), labels_text(amber)
-        page.by_host.set_active(True)
+        page.by_provider.emit("clicked")
+        assert page.view() == "none" and names() == [["Amber", "Moss", "Zed"], ["Fern"]], "pressed again: not grouped"
+        assert "Claude" not in labels_text(page.body) and not page.by_provider.has_css_class("sort-on")
+        page.by_host.emit("clicked")
+        assert page.view() == "host" and page.by_host.has_css_class("sort-on")
         assert "Exhausted" in labels_text(page.body) and "lab" in labels_text(page.body)
     finally:
         subscriptionpage.HostSubscriptions.ask, subscriptionpage.hosts_here = old, old_hosts

@@ -834,28 +834,29 @@ private fun ProposalDismiss(onClick: () -> Unit) {
 }
 
 
-/** An ask a chat's agent made (inboxview.AskInChat): as the Inbox's list shows it, the whole of it cut a few lines down
- * with Show more; once it's answered (out of the Inbox), Answered in its place. */
+/** Is an ask in the Inbox now (waiting or stopped: AskInChat's to show in its call's place)? */
+fun inInbox(id: String) = Inbox.all().any { it.second.id == id }
+
+/** An ask a chat's agent made (inboxview.AskInChat), in its call's place while it's in the Inbox: as the Inbox's list
+ * shows it, drawn as a tool call is (no fill, the rule's border: Meta's settings as Settings' turned inside out), the
+ * whole of it cut a few lines down with Show more. */
 @Composable
 fun AskInChat(id: String) {
     val c = LocalBaude.current
     Mesh.tick.value
-    val found = Inbox.all().firstOrNull { it.second.id == id }
-    var seen by remember(id) { mutableStateOf(false) }
+    val (h, a) = Inbox.all().firstOrNull { it.second.id == id } ?: return
+    val v = a.versions?.lastOrNull() ?: return
     var open by remember(id) { mutableStateOf(false) }
-    if (found == null) {
-        if (seen) Text(Wording.Inbox.answeredInChat, style = Type.body, color = c.dim, modifier = Modifier.padding(top = 6.dp))
-        return
-    }
-    LaunchedEffect(id) { seen = true }
-    val (h, a) = found
-    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-        Box(if (open) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = 220.dp).clipToBounds()) {
-            Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true)) {
-                AskCard(h, a) { Inbox.openAsk?.invoke(h, id) }
-            }
+    Column(Modifier.fillMaxWidth().border(1.dp, c.rule, RoundedCornerShape(Gap.cardRadius))
+        .padding(horizontal = Gap.cardH, vertical = Gap.cardV)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FadedLine(askTitle(v), Type.bold, c.fg, c.inside, Modifier.weight(1f).clickable { Inbox.openAsk?.invoke(h, id) })
+            Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
+        }
+        Box(if (open) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds()) {
+            Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true)) { AskView(h, a, inList = true, under = c.inside) }
         }
         Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.body, color = c.accentBg,
-            modifier = Modifier.clickable { open = !open }.padding(horizontal = Gap.inside, vertical = 8.dp))
+            modifier = Modifier.clickable { open = !open }.padding(vertical = 8.dp))
     }
 }

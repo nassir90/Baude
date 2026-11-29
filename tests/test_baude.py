@@ -2050,14 +2050,16 @@ def test_stop_background_task(app):
         assert win.panel.get_visible() and win.panel.stack.get_visible_child_name() == "processes"
         pump(1.3)  # the panel polls the output file while open
         assert "building" in win.panel.proc_rows["bg1"].output.code
-        assert win.panel.proc_rows["bg1"].get_mapped() and win.panel.proc_rows["bg1"].get_height() > 20
-        spinner = win.panel.proc_rows["bg1"].status.icon
+        row = win.panel.proc_rows["bg1"]
+        assert row.get_mapped() and row.get_height() > 20
+        assert isinstance(row.head.get_parent(), Gtk.ListBox), "Adw.ActionRow requires a Gtk.ListBox parent"
+        spinner = row.status.icon
         assert isinstance(spinner, baude.Spinner) and spinner.get_mapped() and spinner.get_width() == 16, \
             "the running row shows its spinner"
-        win.panel.proc_rows["bg1"].stop.emit("clicked")
+        row.stop.emit("clicked")
         wait_for(lambda: any('"stop_task"' in l and '"bg1"' in l for l in fake_log()), "stop_task sent")
         wait_for(lambda: win.tool_cards["toolu_bg1"].state == "error", "card shows the task was killed")
-        assert "killed" in win.panel.proc_rows["bg1"].get_subtitle()
+        assert "killed" in row.get_subtitle()
         snapshot(win, "stopped_task")
     finally:
         close(win)

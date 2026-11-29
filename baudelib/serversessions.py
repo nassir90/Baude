@@ -889,8 +889,10 @@ class ServerSessions:
         running in the background (is_backgrounded, run_in_background, or in one), which goes on past it. True if
         that's changed."""
         kind, changed = msg.get("type"), False
-        content = (msg.get("message") or {}).get("content")
-        blocks = [c for c in content if isinstance(c, dict)] if isinstance(content, list) else []
+        blocks = []
+        if kind in ("assistant", "user") and isinstance(message := msg.get("message"), dict):
+            if isinstance(content := message.get("content"), list):
+                blocks = [c for c in content if isinstance(c, dict)]
         if kind == "assistant":
             for c in blocks:
                 if c.get("type") != "tool_use" or not isinstance(c.get("id"), str):

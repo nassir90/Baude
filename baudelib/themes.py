@@ -8,6 +8,10 @@ dark. A theme sets colours only, and only libadwaita's and baude's (the groups e
 measures are made as it's built. What it comes to is worked out here, for every app alike: each colour that isn't
 Baude's own, light and dark, as #rrggbb or #rrggbbaa (a colour another is made of, set, makes that one too). No GTK.
 
+A theme.css styles the apps' own classes (theming.CSS has them) and GTK's; a few are there for themes alone: the
+sessions sidebar itself is .baude-sidebar (.session-sidebar is its rows' look, which others share) and the Inbox is
+.inbox-page. Pictures go in as data: URLs (url("data:image/jpeg;base64,...")), the file staying under SIZE_MAX.
+
 A theme may keep a package too, <name>/package.baudetheme: a zip of manifest.json (its name, version, credits, what
 its skin and scene are), tokens.json and theme.css (read from it where the folder has none of its own), colours.json
 (its colours worked out, for a phone with no host), skin.json, skin/ and fonts/ (the look of the phone's own views)

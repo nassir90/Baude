@@ -35,6 +35,11 @@ _BACKGROUNDED_RE = re.compile(r"Command (?:running in background|was manually ba
 _ASYNC_AGENT_RE = re.compile(r"agentId: (\w+)")
 
 
+def _id(v):
+    """A tool call's id as claude says it (track's): None if it isn't a string (a key it can't be)."""
+    return v if isinstance(v, str) else None
+
+
 class ServerSessions:
     """Server's sessions: starting one, its claude, what's said to it and by it, who from, and reading it."""
 
@@ -802,8 +807,15 @@ class ServerSessions:
                     (acting := note_acting(s.acting_by, msg, s.streamed)) != s.acting:
                 s.acting = acting
                 self.changed()
-            if kind in ("assistant", "user", "system", "result") and self.track(s, msg):
-                self.changed()
+            if kind in ("assistant", "user", "system", "result"):
+                try:
+                    tracked = self.track(s, msg)
+                except Exception as e:  # noqa: BLE001 (shaped otherwise: what it runs left as it was, the rest of it
+                    tracked = False  # still handled, and the reader thread kept going)
+                    errorbook.caught()
+                    self.log(f"{s.id}: tracking a {kind}: {type(e).__name__}: {e}")
+                if tracked:
+                    self.changed()
             if kind == "result" and s.id in self.cutting and self.stopped.is_set() and msg.get("subtype") == "success":
                 self.cutting.discard(s.id)  # (it ended as it was stopped: not cut after all)
                 s.meta.pop("cut", None)
@@ -889,6 +901,7 @@ class ServerSessions:
         running in the background (is_backgrounded, run_in_background, or in one), which goes on past it. True if
         that's changed."""
         kind, changed = msg.get("type"), False
+        parent = _id(msg.get("parent_tool_use_id"))
         blocks = []
         if kind in ("assistant", "user") and isinstance(message := msg.get("message"), dict):
             if isinstance(content := message.get("content"), list):
@@ -899,23 +912,22 @@ class ServerSessions:
                     continue
                 inp = c.get("input") if isinstance(c.get("input"), dict) else {}
                 if c.get("name") in AGENT_TOOLS:
-                    s.agent_calls[c["id"]] = (msg.get("parent_tool_use_id"), inp.get("run_in_background") is True)
+                    s.agent_calls[c["id"]] = (parent, inp.get("run_in_background") is True)
                 elif c.get("name") in COMMAND_TOOLS and c["id"] not in s.calls:
                     s.calls[c["id"]] = {"id": c["id"], "what": _what(inp.get("description"), inp.get("command")),
-                                        "since": time.time(), "background": False,
-                                        "parent": msg.get("parent_tool_use_id")}
+                                        "since": time.time(), "background": False, "parent": parent}
                     changed = True
         elif kind == "user":
             for c in blocks:
                 if c.get("type") != "tool_result":
                     continue
-                tid_call = c.get("tool_use_id")
+                tid_call = _id(c.get("tool_use_id"))
                 call = s.calls.pop(tid_call, None)
                 if call is not None:
                     changed = True
                 raw = c.get("content")
                 parts = raw if isinstance(raw, list) else [raw]
-                text = "\n".join(p.get("text", "") if isinstance(p, dict) else str(p or "") for p in parts)
+                text = "\n".join(str((p.get("text") if isinstance(p, dict) else p) or "") for p in parts)
                 if call is not None and (m := _BACKGROUNDED_RE.search(text)) and m.group(1) not in s.tasks:
                     s.tasks[m.group(1)] = {"id": m.group(1), "what": call["what"], "since": call["since"],
                                            "background": True}
@@ -927,14 +939,14 @@ class ServerSessions:
                     changed = True
         elif kind == "system" and isinstance(tid := msg.get("task_id"), str):
             if msg.get("subtype") == "task_started" and msg.get("task_type") == "local_agent":
-                tool = msg.get("tool_use_id")
+                tool = _id(msg.get("tool_use_id"))
                 changed |= tid not in s.agent_tasks
                 s.agent_tasks[tid] = tool
-                parent, background = s.agent_calls.get(tool) or (None, False)
-                if tool is not None and (msg.get("is_backgrounded") or background or s.in_background_agent(parent)):
+                over, background = s.agent_calls.get(tool) or (None, False)
+                if tool is not None and (msg.get("is_backgrounded") or background or s.in_background_agent(over)):
                     s.background_agents.add(tool)  # (its calls go on past the turn's result)
             elif msg.get("subtype") == "task_started" and tid not in s.tasks:
-                call = s.calls.get(msg.get("tool_use_id")) or {}  # (a Bash run in the background: its call's)
+                call = s.calls.get(_id(msg.get("tool_use_id"))) or {}  # (a Bash run in the background: its call's)
                 s.tasks[tid] = {"id": tid, "what": _what(msg.get("description")) or call.get("what") or "a task",
                                 "since": call.get("since") or time.time(), "background": True}
                 changed = True

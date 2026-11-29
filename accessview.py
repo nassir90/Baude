@@ -423,8 +423,8 @@ def ask(where, msg, done):
 
 
 class Page(Adw.PreferencesPage):
-    """Settings → Access: the host picked beside New session (as Telemetry has it), then a row for each of its
-    capabilities, their names in one column, Read and Write in the next, the fields filling the rest."""
+    """Settings → Access: the hosts picked, each one's capabilities and Host Groups, under its name when more than
+    one is shown."""
 
     def __init__(self, win):
         super().__init__(title=wording.say("access.title"), icon_name="dialog-password-symbolic")
@@ -433,12 +433,48 @@ class Page(Adw.PreferencesPage):
             if isinstance(clamp, Adw.Clamp):
                 clamp.set_maximum_size(100_000)
                 clamp.set_tightening_threshold(100_000)
-        self.where, host = win.terminal_host()
+        import hostfilter
         top = Adw.PreferencesGroup()
-        name = Adw.ActionRow(title=wording.say("new_session.host"))
-        name.add_suffix(Gtk.Label(label=host, css_classes=["dim-label"]))
-        top.add(name)
+        bar = Gtk.Box(spacing=8)
+        bar.append(Gtk.Box(hexpand=True))
+        self.hosts = hostfilter.HostsFilter(win, "access_hosts", self.show_hosts)
+        bar.append(self.hosts)
+        top.add(bar)
         self.add(top)
+        self.sections = []
+        self.show_hosts()
+
+    @property
+    def first(self):
+        """The first shown host, for callers of Access's original single-host page."""
+        return self.sections[0] if self.sections else None
+
+    @property
+    def rows(self):
+        return self.first.rows if self.first else {}
+
+    @property
+    def group_rows(self):
+        return self.first.group_rows if self.first else []
+
+    def edit_group(self, name):
+        return self.first.edit_group(name) if self.first else None
+
+    def show_hosts(self):
+        """Replace the sections with one for each host picked."""
+        for section in self.sections:
+            section.drop()
+        shown = self.hosts.shown()
+        self.sections = [HostAccess(self, where, name, named=len(shown) > 1) for _key, where, name in shown]
+
+
+class HostAccess:
+    """One host's capability rows and Host Groups, with requests sent to that host."""
+
+    def __init__(self, page, where, host, named=False):
+        self.page, self.where, self.host = page, where, host
+        self.head = Adw.PreferencesGroup(title=GLib.markup_escape_text(host), visible=named)
+        page.add(self.head)
         self.group = Adw.PreferencesGroup()
         columns = (Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL), Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL))
         self.rows = {cap: row(cap, lambda name, rule, done: ask(
@@ -446,20 +482,26 @@ class Page(Adw.PreferencesPage):
             for cap in access.CAPABILITIES}
         for shown in self.rows.values():
             self.group.add(shown)
-        self.add(self.group)
+        page.add(self.group)
         # (its groups of hosts, which a rule can name in place of each of them: BaudeInternal#319)
         self.groups_group = Adw.PreferencesGroup(title=wording.say("access.groups"))
-        self.add(self.groups_group)
+        page.add(self.groups_group)
         self.groups, self.hosts, self.group_rows = {}, [], []
         self.error = None
         ask(self.where, {"op": "access"}, self.took)
 
+    def drop(self):
+        for group in (self.head, self.group, self.groups_group):
+            self.page.remove(group)
+
     def took(self, reply):
+        if self.group.get_parent() is None:  # (dropped meanwhile: another host picked)
+            return False
         if "op" not in reply or reply["op"] == "error":
             from baudelib import wire
             if self.groups and "op" in reply:  # (a change to its groups refused: said, the page as it was)
                 from widgets import toast
-                toast(self, wording.say("access.failed", why=wire.said(reply)))
+                toast(self.group, wording.say("access.failed", why=wire.said(reply)))
                 return False
             text = wire.said(reply) if "op" in reply else reply.get("error") or ""
             self.error = Adw.ActionRow(title=GLib.markup_escape_text(text), sensitive=False)
@@ -524,7 +566,7 @@ class Page(Adw.PreferencesPage):
                 groups[entry.get_text().strip()] = [k for k, c in checks.items() if c.get_active()]
             ask(self.where, {"op": "access_set", "groups": groups}, self.took)
         dlg.connect("response", answered)
-        dlg.present(self.get_root())
+        dlg.present(self.page.get_root())
         return dlg
 
 

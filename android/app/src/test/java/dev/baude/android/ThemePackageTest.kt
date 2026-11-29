@@ -1,0 +1,59 @@
+package dev.baude.android
+
+import androidx.test.core.app.ApplicationProvider
+import dev.baude.android.scene.Glb
+import dev.baude.android.scene.ThemePackage
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+/** A theme package installed from its file (tools/themes/sample.py's Lanterns): unpacked, its scene's model read
+ * with its instances and hook, its colours worked out as a host's theme's, and drawn when it's picked. */
+@RunWith(RobolectricTestRunner::class)
+class ThemePackageTest {
+    private val ctx get() = ApplicationProvider.getApplicationContext<android.content.Context>()
+
+    private fun lanterns() = javaClass.getResourceAsStream("/themes/Lanterns.baudetheme")!!
+
+    @Test fun installsAndReads() {
+        val pkg = ThemePackage.install(ctx, lanterns()).getOrThrow()
+        assertEquals("Lanterns", pkg.name)
+        assertEquals(64, pkg.sha256.length)
+        val scene = pkg.scene!!
+        val glb = Glb.read(pkg.file(scene.getJSONObject("models").getString("pond"))!!.readBytes())
+        val lanterns = glb.nodes.first { it.name == "lanterns" }
+        assertEquals(3, lanterns.instances?.count)
+        assertEquals("lantern", glb.materials[glb.meshes[lanterns.mesh!!].primitives[0].material].hook)
+        assertNotNull(glb.nodeNamed("cube0"))
+        assertTrue(pkg.text(scene.getJSONObject("shaders").getString("lantern"))!!.contains("surfaceHook"))
+        assertEquals("#d97333", ThemeScene.colours(pkg).dark?.get("libadwaita.accent_bg_color"))
+        assertEquals(listOf("Lanterns"), ThemePackage.installed(ctx).map { it.name })
+    }
+
+    @Test fun pickedIsDrawn() {
+        val pkg = ThemePackage.install(ctx, lanterns()).getOrThrow()
+        Settings.load(ctx)
+        ThemeScene.use(ctx, pkg)
+        assertEquals("Lanterns", ThemeScene.active.value?.name)
+        assertEquals("glass", ThemeScene.skin.value?.look("search"))
+        ThemeScene.remove(ctx, "Lanterns")
+        assertEquals(null, ThemeScene.active.value)
+    }
+
+    @Test fun refusesFilesOutsideItself() {
+        val bytes = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { z ->
+                z.putNextEntry(ZipEntry("manifest.json")); z.write("""{"name":"Bad"}""".toByteArray())
+                z.putNextEntry(ZipEntry("../escape.txt")); z.write("x".toByteArray())
+            }
+        }.toByteArray()
+        assertTrue(ThemePackage.install(ctx, bytes.inputStream()).isFailure)
+        assertTrue(ThemePackage.installed(ctx).none { it.name == "Bad" })
+    }
+}

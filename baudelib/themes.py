@@ -75,7 +75,86 @@ def files(name):
                 out["tokens"] = json.loads(text)
             except ValueError as e:
                 raise ValueError(f"{name}'s {f} isn't JSON: {e}") from None
+    if out["tokens"] is None and os.path.isfile(pkg := os.path.join(where, PACKAGE_FILE)):
+        out["tokens"] = package_tokens(pkg)
     return out
+
+
+def package_manifest(path):
+    """A package's manifest.json, read from the zip at path. ValueError if it isn't a package."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            return json.loads(z.read("manifest.json"))
+    except (zipfile.BadZipFile, KeyError, ValueError, OSError) as e:
+        raise ValueError(f"{os.path.basename(path)} isn't a theme package (a zip with manifest.json): {e}") from None
+
+
+def package_tokens(path):
+    """The tokens.json a package carries (the file its manifest's tokens names), or None with none."""
+    which = package_manifest(path).get("tokens") or TOKENS_FILE
+    try:
+        with zipfile.ZipFile(path) as z:
+            text = z.read(which)
+    except KeyError:
+        return None
+    if len(text) > SIZE_MAX:
+        raise ValueError(f"The package's {which} is over {SIZE_MAX // 1024} KB.")
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        raise ValueError(f"The package's {which} isn't JSON: {e}") from None
+
+
+_digests = {}
+
+
+def _digest(path):
+    """A package's sha256 (hex), kept by its size and time so a listing doesn't read it again each time."""
+    st = os.stat(path)
+    key = (st.st_size, st.st_mtime_ns)
+    if path not in _digests or _digests[path][0] != key:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        _digests[path] = (key, h.hexdigest())
+    return _digests[path][1]
+
+
+def package_info(name):
+    """What a theme's listing says of its package ({size, sha256, version}), or None with none."""
+    path = os.path.join(folder(), check_name(name), PACKAGE_FILE)
+    if not os.path.isfile(path):
+        return None
+    m = package_manifest(path)
+    return {"size": os.path.getsize(path), "sha256": _digest(path), "version": str(m.get("version") or "")}
+
+
+def package_piece(name, offset=0, length=None):
+    """A piece of a theme's package (the theme_file op): {name, offset, size, sha256, data (base64)}, at most
+    CHUNK_MAX from offset; data's empty past its end."""
+    path = os.path.join(folder(), check_name(name), PACKAGE_FILE)
+    if not os.path.isfile(path):
+        raise ValueError(f"{name} has no package.")
+    offset = offset if isinstance(offset, int) and offset >= 0 else 0
+    length = min(length if isinstance(length, int) and length > 0 else CHUNK_MAX, CHUNK_MAX)
+    size = os.path.getsize(path)
+    with open(path, "rb") as fh:
+        fh.seek(min(offset, size))
+        data = fh.read(length)
+    return {"name": name, "offset": offset, "size": size, "sha256": _digest(path),
+            "data": base64.b64encode(data).decode("ascii")}
+
+
+def install(path):
+    """A .baudetheme put in the themes folder, as the folder its manifest names (the theme's name)."""
+    name = check_name(str(package_manifest(path).get("name") or ""))
+    package_tokens(path)  # (its tokens, if any, read: one that isn't JSON is refused here)
+    where = os.path.join(folder(), name)
+    os.makedirs(where, exist_ok=True)
+    shutil.copyfile(path, os.path.join(where, PACKAGE_FILE + ".new"))
+    os.replace(os.path.join(where, PACKAGE_FILE + ".new"), os.path.join(where, PACKAGE_FILE))
+    return name
 
 
 def _sources(doc, context):

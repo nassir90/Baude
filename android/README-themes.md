@@ -1,0 +1,120 @@
+# Theme packages (the phone)
+
+A theme package is one file, `<name>.baudetheme`: a zip the phone installs and draws whole. It brings its
+colours, a skin for the app's surfaces and a 3D scene with its own models, textures and shaders, drawn with OpenGL
+ES 3 behind Home and the Inbox (`dev.baude.android.scene`). `tools/themes/sample.py` builds a small one, Lanterns,
+the tests install it.
+
+## Getting one onto the phone
+
+- **From a file:** Settings → Theme → Install from File, or open a `.baudetheme` from a file manager or a download
+  (Baude takes `VIEW` for it). It's unpacked into `files/themes/<name>/` and drawn at once.
+- **From a host:** put it in the host's themes folder, `python3 -m baudelib.themes install <file.baudetheme>`
+  (it lands in `$XDG_DATA_HOME/baude/themes/<name>/package.baudetheme`). The host's `themes` listing then gives
+  the theme a `package` (`{size, sha256, version}`); picking it in Settings → Theme fetches it with `theme_file`
+  (a MiB a piece, base64), checks its sha256 and installs it. A newer one on the host is fetched again when the
+  themes are next listed. The desktop apps take the package's `tokens.json` colours as they take any theme's.
+
+## What's in it
+
+```
+manifest.json     {"format": 1, "name", "title", "version", "description",
+                   "tokens": "tokens.json", "colours": "colours.json", "skin": "skin.json", "scene": "scene.json",
+                   "credits": [{"asset", "title", "author", "license", "url"?}]}
+tokens.json       the colours, as a host theme's tokens.json (schema/tokens' resolver format)
+colours.json      those colours worked out, {"light": {path: hex}, "dark": {...}} (baudelib.themes.colours):
+                  what a phone that installs it from a file draws
+skin.json         the app's surfaces' looks (below)
+scene.json        the scene (below)
+models/*.glb      glTF 2.0 binaries
+shaders/*.glsl    hooks (below)
+fonts/, skin/     the skin's fonts and pictures
+```
+
+## The scene
+
+`scene.json` places glTF models and says how they're lit, seen and played with:
+
+| key | what |
+|---|---|
+| `models` | name → `.glb` |
+| `shaders` | hook name → `.glsl` (a material names its hook in its glTF `extras.hook`) |
+| `place` | `[{model, node?, position, rotationY \| rotation, scale, offset?, hook?, animate?}]`; `offset` is applied before the rest (a model recentred); `hook` puts one on every material without its own |
+| `animate` | on a place: `[{node?, type, speed, amount, pivot?}]`, type `faceCamera` (yaw to the camera, plus a sway of `amount`), `spin`, `sway`, `bob`, `pulse` |
+| `camera` | `{fov, fitAspect, near, far, shots: {home, inbox, chat: {position, target, fov, portrait: {...}}}}`; a screen taller than `fitAspect` widens the view so the scene's width still fits; the camera eases between shots as the screen changes |
+| `sun` | the directional light: `{direction, color, intensity}`; `shadow`: `{size, extent, center}` (soft shadows, a 12-tap Poisson PCF) |
+| `hemisphere`, `environment` | the sky's and ground's light, and a sky gradient for reflections: `{zenith, horizon, ground, intensity}` |
+| `pointLights` | `[{position, color, intensity, distance, cycle?: {colors, period, phase}}]` (up to 8; `cycle` steps through colours, cross-fading) |
+| `fog` | `{color, density}` (exp²) |
+| `exposure`, `bloom`, `samples`, `renderScale`, `background` | ACES-filmic exposure; bloom `{strength, radius, threshold}` over HDR; MSAA samples; the scene's resolution against the screen's |
+| `physics` | `{ground, pillar: [x, z, r, top], bounds: [x0, x1, z0, z1]}` |
+| `slots` | things bound to the app's data: `[{bind: "chats", max, model, variants: [node, ...], layout: {r0, dr, spacing}, tag: {node, paper, ink, hole, width, height}, tap: "open", drag: {string: {stretch, force, damping, snap}}}]` |
+
+A slot makes one copy of a variant node for each chat (the variant picked by the chat's key), laid out in arcs
+facing the camera, each a box that falls and rests on the ground. Its `tag` node gets a texture of its own with
+the chat's name written on it in the skin's `label` font. A tap on one opens its chat; a drag pulls it about on a
+string (a spring with damping that snaps when stretched too far), drawn from where it's held to the finger.
+
+### Materials and hooks
+
+glTF's metallic-roughness PBR: base colour, metallic-roughness and normal maps, emission (with
+`KHR_materials_emissive_strength`), `KHR_materials_unlit`, alpha blend and mask, double-sided.
+`EXT_mesh_gpu_instancing` draws a node's mesh many times in one call. A `_CUSTOM` vec4 (per vertex, per instance,
+or both added) carries whatever a hook wants. A material's `extras` add `hook`, `params` (four numbers, `uParams`),
+`blend: "add"`, `order` (draw order among its kind), `fog: false`, `shadow: false`, `depthWrite`.
+
+A hook is GLSL ES 3.00 the engine puts into its shader. It may define either or both:
+
+```glsl
+#ifdef VERTEX_STAGE
+#define VERTEX_HOOK
+void vertexHook(inout Vertex v) { ... }        // v.position, v.normal (world), v.local, v.uv, v.color, v.custom
+#else
+#define SURFACE_HOOK
+void surfaceHook(inout Surface s, Frag f) { ... }  // s.albedo, alpha, metallic, roughness, normal, emissive, occlusion
+#endif
+```
+
+Both see `uTime`, `uParams`, `uCamPos`, `uCamRight`, `uCamUp`, `uView`, `uProj`, `uViewProj`, `uViewport` and
+`uLight`, and the helpers `hash11`, `hash21` and `srgbToLinear`. `SHADOW_PASS` is defined while the shadow map's drawn,
+so a vertex hook moves the shadow with the mesh. The engine lights in linear HDR; bloom catches what's brighter than
+the threshold.
+
+**Why hooks and data, not a script runtime.** A package's custom behaviour is GLSL that runs on the GPU for each
+vertex and pixel, plus the data-driven parts above: animations, colour cycles, slots, taps and the string. That's
+enough to say all of the Christmas theme. Its snowfall, stars, sky, needles stirring, twinkling bulbs, glowing
+filaments, chimney smoke and snow lying on roofs are each one hook; its tree, garland, candy canes and presents are
+glTF made by the package's own build script. An embedded JS or Lua runtime would add a megabyte or so to the APK
+and a per-frame bridge, for behaviour the GPU does better. The engine can take a runtime later, as one more
+kind of slot behaviour, if a theme needs logic the data can't say.
+
+## The skin
+
+`skin.json` gives each surface a look the app draws with the skin's colours, papers and fonts:
+
+```
+"surfaces": {"bot": "postcard", "folder": "kraft", "inbox": "foil", "toolCard": "postcard",
+             "search": "glass", "bottomBar": "shelf", "header": "header"}
+```
+
+- `postcard`: card stock (`paper`, a tiled `texture`), a perforated stamp top right (`stamp`, `stampInk`), a
+  postmark (`postmark`), a rule (`divider`); its content inked `ink`.
+- `kraft`: brown paper tied with twine (`paper`, `texture`, `twine`, `twineShadow`): a folder's header and its
+  chats are one parcel.
+- `foil`: red foil with a gold rule (`from`, `to`, `rule`, `ruleDark`, `ink`).
+- `glass`: see-through night (`fill`, `edge`, `radius`).
+- `shelf`: the bottom bar as a wooden shelf (`wood`, `tint`, `snow`) with a present for each page (`presents`:
+  pictures) and a gift tag with its name (`tag`, `tagInk`, `twine`).
+- `fonts`: `title` (bars, folder names, tags), `label` (the presents' tags in the scene).
+- `header`: titles over the scene, `ink` with a `shadow`.
+
+## How it behaves on the phone
+
+- It draws only while Home or the Inbox is shown and the app's in front: the GL thread is paused otherwise.
+- Battery Saver or Remove animations: a still frame, drawn till it's settled, then nothing until something
+  changes (a present pulled about is drawn till it rests).
+- At rest it's drawn at 30 fps, at 60 while a present's held. The shadow map is drawn again only while something
+  moves (every 4th frame otherwise).
+- It loads in a few seconds the first time. The sky's colours stand in for it until its first frame.
+- Debug builds take `--es theme_demo 1` (stand-in chats on the first host, for screenshots) and `--es theme_measure 1`
+  (as fast as it can, each frame waited for: CPU and GPU time in the `BaudeScene` log).

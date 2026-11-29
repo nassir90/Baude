@@ -3,8 +3,11 @@ package dev.baude.android
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
 /** An ask_user call's ask, from its result (toolcards.ask_made). */
+@RunWith(RobolectricTestRunner::class)
 class AskInChatTest {
     @Test fun askMade() {
         assertEquals("a1", askMade("{\"ask\": \"a1\", \"version\": 1, \"status\": \"waiting\"}"))

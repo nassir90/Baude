@@ -93,10 +93,10 @@ class ReconnectTest {
         }
     }
 
-    private inner class TestConn(val host: FakeHost, private val hold: Long = HOLD_MS) : Connection(
+    private inner class TestConn(val lab: FakeHost, private val hold: Long = HOLD_MS) : Connection(
         RuntimeEnvironment.getApplication(), Place.Direct(Host(id = "h1", name = "workshop", user = "dev", address = "workshop.example")),
         identify = { _, _ -> }, route = { null }, heard = { _, _ -> }, changed = {}) {
-        override fun open(): Pipe = host.open()
+        override fun open(): Pipe = lab.open()
         override val holdMs get() = hold
     }
 

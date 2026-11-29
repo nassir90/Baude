@@ -232,9 +232,16 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     val keyboard = WindowInsets.isImeVisible
     val bar = Modifier.onSizeChanged { barHeight = it.height }
         .onGloballyPositioned { pane.floor = if (keyboard) null else it.positionInWindow().y }
+    // (over a theme's scene: the bar see-through, its title in the skin's font; the pages on frosted glass, the scene
+    // blurred under them and tinted with the theme's own inside, drawing no ground of their own)
+    val over = LocalSkin.current != null && ThemeScene.active.value?.scene != null
+    val frosted = if (over) Modifier.sceneGlass().background(c.inside.copy(alpha = 0.55f)) else Modifier
+    val clear = androidx.compose.ui.graphics.Color.Transparent
+    val onGlass = if (over) c.copy(frame = clear, inside = clear, window = clear) else c
     androidx.compose.runtime.CompositionLocalProvider(LocalMenuPane provides pane) {
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().background(c.frame)) {
+    Column(Modifier.fillMaxSize().background(if (over) clear else c.frame)) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalOverScene provides over) {
         Bar(name, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) },
             lead = if (bot != null) ({ Avatar(name, contact?.let { Mesh.pictures[it.pictureKey] }, size = Tokens.Gap.avatar) }) else null,
             end = {
@@ -248,12 +255,13 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
                 ChatMenu(at, sid, feedback, screen, writes = chat.chrome.writes.value,
                     tool = { s, h -> if (h == at) screen(s) else tool(s, h) })
             })
-        androidx.compose.runtime.CompositionLocalProvider(LocalChatPlace provides place) {
-        if (split) SideBySide(Modifier.weight(1f).fillMaxWidth(), close = toggle, chat = { Page("chat", true, false) }) {
+        }
+        androidx.compose.runtime.CompositionLocalProvider(LocalChatPlace provides place, LocalBaude provides onGlass) {
+        if (split) SideBySide(Modifier.weight(1f).fillMaxWidth().then(frosted), close = toggle, chat = { Page("chat", true, false) }) {
             Box(Modifier.weight(1f).windowInsetsPadding(overBar)) { Page(side, true, true) }
             BottomBar(sideAll, sideAll.indexOfFirst { it.key == side }, bar) { side = sideAll[it].key }
         } else {
-            HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().windowInsetsPadding(overBar), key = { all[it].key },
+            HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().then(frosted).windowInsetsPadding(overBar), key = { all[it].key },
                 userScrollEnabled = all.getOrNull(pager.currentPage)?.key != "browser") { i ->
                 Page(all[i].key, pager.currentPage == i && !pager.isScrollInProgress, false)
             }

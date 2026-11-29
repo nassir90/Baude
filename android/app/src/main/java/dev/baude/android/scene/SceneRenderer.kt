@@ -120,6 +120,14 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     private var grab = false
     private var grabFbo = 0
     private var grabTex = 0
+    private val blurTex = IntArray(4) // (the scene halved and halved again, and back up: frosted glass's blur)
+    private val blurFbo = IntArray(4)
+    private val blurW = IntArray(4)
+    private val blurH = IntArray(4)
+    private var blurLevels = 0
+    /** The UI's glass panes over it (left, top, right, bottom, corner radius, in the view's px): the scene's blurred
+     * under each, as frosted glass. */
+    @Volatile var frost: List<FloatArray> = emptyList()
     private var shadowFbo = 0
     private var shadowTex = 0
     private var shadowSize = 1024
@@ -449,6 +457,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             glDeleteTextures(1, intArrayOf(sceneTex), 0)
             glDeleteFramebuffers(bloomLevels, bloomFbo, 0); glDeleteTextures(bloomLevels, bloomTex, 0)
             if (grabFbo != 0) { del(grabFbo); glDeleteTextures(1, intArrayOf(grabTex), 0); grabFbo = 0 }
+            glDeleteFramebuffers(blurLevels, blurFbo, 0); glDeleteTextures(blurLevels, blurTex, 0)
         }
         val format = if (hdr) GL_RGBA else GL_RGBA
         sceneTex = Gl.targetTexture(rw, rh, hdrInternal, format, hdrType)
@@ -486,6 +495,15 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             bloomFbo[bloomLevels] = Gl.framebuffer(bloomTex[bloomLevels])
             bloomW[bloomLevels] = w; bloomH[bloomLevels] = h
             bloomLevels++
+            w /= 2; h /= 2
+        }
+        w = max(1, rw / 2); h = max(1, rh / 2)
+        blurLevels = 0
+        while (blurLevels < 4 && w >= 4 && h >= 4) {
+            blurTex[blurLevels] = Gl.targetTexture(w, h, hdrInternal, format, hdrType)
+            blurFbo[blurLevels] = Gl.framebuffer(blurTex[blurLevels])
+            blurW[blurLevels] = w; blurH[blurLevels] = h
+            blurLevels++
             w /= 2; h /= 2
         }
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
@@ -1167,9 +1185,44 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             }
             glDisable(GL_BLEND)
         }
+        val panes = frost.take(8)
+        if (panes.isNotEmpty() && blurLevels > 1) { // (down from the scene, then back up, each level written over)
+            down.use()
+            var src = sceneTex; var sw = rw; var sh = rh
+            for (i in 0 until blurLevels) {
+                glBindFramebuffer(GL_FRAMEBUFFER, blurFbo[i])
+                glViewport(0, 0, blurW[i], blurH[i])
+                down.tex("uTex", 0, src)
+                down.v2("uTexel", 1f / sw, 1f / sh)
+                glDrawArrays(GL_TRIANGLES, 0, 3)
+                src = blurTex[i]; sw = blurW[i]; sh = blurH[i]
+            }
+            up.use()
+            up.f("uRadius", 1.5f)
+            for (i in blurLevels - 1 downTo 1) {
+                glBindFramebuffer(GL_FRAMEBUFFER, blurFbo[i - 1])
+                glViewport(0, 0, blurW[i - 1], blurH[i - 1])
+                up.tex("uTex", 0, blurTex[i])
+                up.v2("uTexel", 1f / blurW[i], 1f / blurH[i])
+                glDrawArrays(GL_TRIANGLES, 0, 3)
+            }
+        }
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
         glViewport(0, 0, width, height)
         composite.use()
+        val frosting = panes.isNotEmpty() && blurLevels > 1
+        composite.i("uFrostCount", if (frosting) panes.size else 0)
+        if (frosting) {
+            // (the panes in the surface's px, from its foot, as gl_FragCoord has them)
+            val rects = FloatArray(32); val radii = FloatArray(8)
+            for ((i, r) in panes.withIndex()) {
+                rects[i * 4] = r[0]; rects[i * 4 + 1] = height - r[3]; rects[i * 4 + 2] = r[2]; rects[i * 4 + 3] = height - r[1]
+                radii[i] = r[4]
+            }
+            composite.tex("uFrost", 2, blurTex[0])
+            composite.v4a("uFrostRect", rects, panes.size)
+            composite.fa("uFrostRadius", radii, panes.size)
+        }
         composite.tex("uScene", 0, sceneTex)
         composite.tex("uBloom", 1, if (bloomLevels > 0) bloomTex[0] else black)
         composite.f("uBloomStrength", if (bloomLevels > 0) strength / max(1, bloomLevels - 1).toFloat() * 2f else 0f)

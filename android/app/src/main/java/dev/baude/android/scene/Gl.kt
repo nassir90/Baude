@@ -157,6 +157,7 @@ internal class Program(val id: Int) {
     fun m3(name: String, m: FloatArray) { val l = loc(name); if (l >= 0) glUniformMatrix3fv(l, 1, false, m, 0) }
     fun v3a(name: String, a: FloatArray, n: Int) { val l = loc(name); if (l >= 0 && n > 0) glUniform3fv(l, n, a, 0) }
     fun v4a(name: String, a: FloatArray, n: Int) { val l = loc(name); if (l >= 0 && n > 0) glUniform4fv(l, n, a, 0) }
+    fun fa(name: String, a: FloatArray, n: Int) { val l = loc(name); if (l >= 0 && n > 0) glUniform1fv(l, n, a, 0) }
     fun tex(name: String, unit: Int, texture: Int, target: Int = GL_TEXTURE_2D) {
         val l = loc(name)
         if (l < 0) return

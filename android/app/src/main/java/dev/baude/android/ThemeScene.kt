@@ -189,6 +189,19 @@ object ThemeScene {
         return out
     }
 
+    /** The UI's glass panes over the scene, each its bounds in the window and its corners' radius (px): the scene's
+     * blurred under them (SceneRenderer.frost). */
+    private val glass = HashMap<Any, Pair<Rect, Float>>()
+
+    fun glass(key: Any, r: Rect?, radius: Float = 0f) {
+        if (r == null) glass.remove(key) else glass[key] = r to radius
+        frostNow()
+    }
+
+    /** The glass panes told to the scene's view (again: a new view's told them as it comes). */
+    fun frostNow() { view?.frost(glass.values.map { (b, rad) -> floatArrayOf(b.left, b.top, b.right, b.bottom, rad) }) }
+
+
     var open: (String, String) -> Unit = { _, _ -> }
 
     private val faces = HashMap<String, android.graphics.Bitmap>()
@@ -234,6 +247,15 @@ fun Modifier.coversScene(): Modifier = if (ThemeScene.active.value == null) this
     DisposableEffect(key) { onDispose { ThemeScene.cover(key, null) } }
     Modifier.onGloballyPositioned { ThemeScene.cover(key, it.boundsInWindow()) }
 })
+
+/** Frosted glass over the scene: the scene's blurred under it (while a scene's drawn; nothing otherwise). */
+fun Modifier.sceneGlass(radius: androidx.compose.ui.unit.Dp = 0.dp): Modifier =
+    if (ThemeScene.active.value?.scene == null) this else this.then(androidx.compose.ui.Modifier.composed {
+        val key = remember { Any() }
+        val px = with(androidx.compose.ui.platform.LocalDensity.current) { radius.toPx() }
+        DisposableEffect(key) { onDispose { ThemeScene.glass(key, null) } }
+        Modifier.onGloballyPositioned { ThemeScene.glass(key, it.boundsInWindow(), px) }
+    })
 
 /** Over the scene: a press on a present (and on nothing of the UI's) goes to the scene, the whole gesture; the rest
  * as before. */
@@ -299,7 +321,7 @@ fun SceneBackdrop() {
         owner.lifecycle.addObserver(obs)
         onDispose { owner.lifecycle.removeObserver(obs); view.shown(false) }
     }
-    DisposableEffect(view) { ThemeScene.view = view; onDispose { if (ThemeScene.view === view) ThemeScene.view = null } }
+    DisposableEffect(view) { ThemeScene.view = view; ThemeScene.frostNow(); onDispose { if (ThemeScene.view === view) ThemeScene.view = null } }
     LaunchedEffect(shot) {
         if (shot != null) { view.shot(shot); if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.shown(true) }
         else view.shown(false)

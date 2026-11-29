@@ -4028,6 +4028,7 @@ def test_agents_ask_shown_in_its_chat(app):
         ask["server"].inbox.pop(ask["id"])
         view.changed()
         assert view.card is None and view.done.get_visible()
+        assert card.line.get_visible() and not card.has_css_class("ask-call"), "answered: the call's own card back"
     finally:
         close(win)
 

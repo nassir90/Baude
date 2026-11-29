@@ -1174,9 +1174,10 @@ class AskInChat(Gtk.Box):
     its title, its body cut, its form and buttons, live), under the call's card; once it's answered, or gone from the
     Inbox, Answered in its place. Followed while it's in the window (the network's changes)."""
 
-    def __init__(self, aid):
+    def __init__(self, aid, shown=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["ask-in-chat"])
-        self.aid, self.card, self.seen = aid, None, False
+        self.aid, self.card, self.seen, self.shown = aid, None, False, shown  # (shown(on): its card in the call's
+        # place, or not: the call's own then, as it's out of the Inbox, answered)
         self.done = Gtk.Label(xalign=0, css_classes=["dim-label"], visible=False,
                               label=wording.say("inbox.answered_in_chat"))
         self.append(self.done)
@@ -1223,3 +1224,5 @@ class AskInChat(Gtk.Box):
             self.remove(self.card)
             self.card = None
         self.done.set_visible(ask is None and self.seen)
+        if self.shown is not None:
+            self.shown(self.card is not None)

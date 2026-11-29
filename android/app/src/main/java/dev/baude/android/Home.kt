@@ -293,28 +293,42 @@ fun sections(query: String): List<Section> {
         if (lost.isEmpty()) break
         lost.forEach { (h, s) -> kept.remove(key(h, s)) }
     }
+    // (archived chats — including a Bot's archived subchats and forks — go in the archived section, along with any
+    // subchats spawned by an archived session, matching Baude's sessionsidebar.py)
+    val archivedKeys = found.filter { (h, s) -> key(h, s) in kept && s.archived == true && metaMark(h, s.id.orEmpty()) == null }
+        .map { (h, s) -> key(h, s) }.toMutableSet()
+    while (true) {
+        val moved = found.filter { (h, s) -> key(h, s) in kept && key(h, s) !in archivedKeys && agent(h, s)?.let { key(it.first, it.second) } in archivedKeys }
+            .map { (h, s) -> key(h, s) }
+        if (moved.isEmpty()) break
+        archivedKeys.addAll(moved)
+    }
     // (nested under the one it forked from, on its host, or the agent that started it, wherever that is, if that's
-    // listed; in its own place otherwise)
-    fun parent(h: String, s: Msg.Session): Pair<String, Msg.Session>? {
-        s.forkFrom?.ifBlank { null }?.let { f -> byKey["$h/$f"]?.takeIf { it.second !== s && key(it.first, it.second) in kept }?.let { return it } }
-        return agent(h, s)?.takeIf { key(it.first, it.second) in kept }
+    // in the same bucket; in its own place otherwise)
+    fun buildTree(bucket: List<Pair<String, Msg.Session>>, into: MutableList<Item>) {
+        val inBucket = bucket.map { (h, s) -> key(h, s) }.toSet()
+        fun parent(h: String, s: Msg.Session): Pair<String, Msg.Session>? {
+            s.forkFrom?.ifBlank { null }?.let { f -> byKey["$h/$f"]?.takeIf { it.second !== s && key(it.first, it.second) in inBucket }?.let { return it } }
+            return agent(h, s)?.takeIf { key(it.first, it.second) in inBucket }
+        }
+        val children = HashMap<String, MutableList<Pair<String, Msg.Session>>>()
+        val top = ArrayList<Pair<String, Msg.Session>>()
+        for ((h, s) in bucket) {
+            val p = parent(h, s)
+            if (p != null) children.getOrPut(key(p.first, p.second)) { ArrayList() }.add(h to s) else top.add(h to s)
+        }
+        fun flat(h: String, s: Msg.Session, depth: Int, seen: MutableSet<String>) {
+            if (!seen.add(key(h, s))) return // (a loop of parents: each once)
+            into.add(Item(h, s, depth))
+            for ((ch, c) in children[key(h, s)].orEmpty().sortedByDescending { said(it.second) }) flat(ch, c, depth + 1, seen)
+        }
+        val seen = HashSet<String>()
+        for ((h, s) in top.sortedByDescending { said(it.second) }) flat(h, s, 0, seen)
+        for ((h, s) in bucket) if (key(h, s) !in seen) flat(h, s, 0, seen) // (in a loop of parents: in its own place)
     }
-    val children = HashMap<String, MutableList<Pair<String, Msg.Session>>>()
-    val top = ArrayList<Pair<String, Msg.Session>>()
-    for ((h, s) in found) {
-        if (key(h, s) !in kept) continue
-        val p = parent(h, s)
-        if (p != null) children.getOrPut(key(p.first, p.second)) { ArrayList() }.add(h to s) else top.add(h to s)
-    }
-    fun flat(h: String, s: Msg.Session, depth: Int, into: MutableList<Item>, seen: MutableSet<String>) {
-        if (!seen.add(key(h, s))) return // (a loop of parents: each once)
-        into.add(Item(h, s, depth))
-        for ((ch, c) in children[key(h, s)].orEmpty().sortedByDescending { said(it.second) }) flat(ch, c, depth + 1, into, seen)
-    }
-    val seen = HashSet<String>()
-    for ((h, s) in top.sortedByDescending { said(it.second) }) flat(h, s, 0, if (s.archived == true && metaMark(h, s.id.orEmpty()) == null) archived else live, seen)
-    for ((h, s) in found) if (key(h, s) in kept && key(h, s) !in seen) // (in a loop of parents: in its own place)
-        flat(h, s, 0, if (s.archived == true && metaMark(h, s.id.orEmpty()) == null) archived else live, seen)
+    val keptSessions = found.filter { (h, s) -> key(h, s) in kept }
+    buildTree(keptSessions.filter { (h, s) -> key(h, s) !in archivedKeys }, live)
+    buildTree(keptSessions.filter { (h, s) -> key(h, s) in archivedKeys }, archived)
     val out = ArrayList<Section>()
     fun runs(items: List<Item>): List<List<Item>> { // (each top-level row with its subtree)
         val r = ArrayList<MutableList<Item>>()

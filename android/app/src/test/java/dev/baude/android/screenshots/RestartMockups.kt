@@ -154,6 +154,7 @@ abstract class RestartMockups(private val theme: String) {
             }
         }
         repeat(20) { if (hits().isEmpty()) settle() }
+        check(hits().isNotEmpty()) { "No $label: ${words()}" }
         hits().first().config[act].action!!.invoke()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
         settle()

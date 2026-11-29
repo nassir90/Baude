@@ -265,6 +265,7 @@ object Meta {
         val ran = (since() + listOf(ran0)).filter { it.isNotEmpty() }.joinToString("\n\n").let { if (it.isEmpty()) "" else "$it\n\n" }
         val uuid = UUID.randomUUID().toString()
         c.lines.add(Line("you", text, uuid))
+        c.unacked[uuid] = true
         turns[uuid] = JSONObject().put("t", System.currentTimeMillis() / 1000.0)
         MetaTools.bundle = null
         MetaTools.turn++
@@ -370,6 +371,7 @@ object Meta {
                 Op.EXITED -> { c.thinking.value = false; endTurn(); shownNow() }
                 Op.CLAUDE -> {
                     val m = Msg.Claude.from(msg).msg ?: return@l
+                    c.heardAgent(m)
                     Ask.of(m)?.let { a -> if (c.asks.none { it.rid == a.rid }) c.asks.add(a) }
                     when (m.optString("type")) {
                         "system" -> m.optString("permissionMode").takeIf { it.isNotEmpty() }?.let { mode ->

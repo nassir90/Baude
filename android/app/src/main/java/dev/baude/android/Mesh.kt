@@ -87,6 +87,8 @@ class Chat(hostId: String, sid: String) {
     val ends = HashMap<String, Int>()         // (a record's uuid: how many lines were shown up to its end)
     val busy = mutableStateOf(false)
     val thinking = mutableStateOf(false)     // (at a turn, where its host doesn't list it: Meta's)
+    var activityAt by mutableStateOf(0L)     // (elapsed time of the agent's last word, call, or task update)
+    val unacked = mutableStateMapOf<String, Boolean>() // (sent here, till its model first speaks or calls)
     val said = mutableStateOf<String?>(null)
     val jump = mutableStateOf<String?>(null) // (a call to scroll to: Made by this chat, on the Git page)
     var reverting by mutableStateOf<Reverting?>(null) // (a revert asked, not made: the page for it may be left and come back to)
@@ -149,6 +151,14 @@ class Chat(hostId: String, sid: String) {
     var draftSent: Pair<String, Long>? = null // (this box's send, its save not taken yet: its id, and the epoch before it)
     var sender: ((String, List<Picked>) -> Unit)? = null // (one that's sent its own way: Meta's)
     val chrome = Chrome() // (what its status bar, banner and stop button keep)
+
+    fun heardAgent(m: JSONObject) {
+        val type = m.optString("type")
+        if (type in setOf("stream_event", "assistant", "user") ||
+            type == "system" && m.optString("subtype").startsWith("task_"))
+            activityAt = android.os.SystemClock.elapsedRealtime()
+        if (type in setOf("stream_event", "assistant") && m.isNull("parent_tool_use_id")) unacked.clear()
+    }
 
     fun send(text: String, files: List<Picked>, uuid: String? = null, taken: (() -> Unit)? = null) =
         sender?.invoke(text, files) ?: Mesh.send(this, text, files, uuid = uuid, taken = taken)
@@ -635,6 +645,7 @@ object Mesh {
                 Op.CLAUDE -> open?.let {
                     val said = Msg.Claude.from(msg)
                     if (it.hostId != c.id || it.sid != said.session.orEmpty()) return@let
+                    said.msg?.let(it::heardAgent)
                     said.msg?.let { m -> if (m.optString("type") == "system") task(it, m) }
                     streamed(it, said.msg)
                     if (said.msg?.optString("type") == "stream_event") return@let // (its text: no read)
@@ -1585,6 +1596,7 @@ object Mesh {
                 val kept = keep && open === chat
                 val sent = Outgoing(id, lines, text, files, kept)
                 chat.sent.add(sent)
+                chat.unacked[id] = true
                 if (kept) Queue.save(chat) // (kept on disk as tried till its host takes it: if the app's ended meanwhile,
                                            // it's sent again by its uuid, and taken once)
                 c.request(Msg.Input(session = chat.sid, msg = msg).json()) { r ->
@@ -1598,10 +1610,12 @@ object Mesh {
                             taken?.invoke()
                         } else if (went && kept) { // (its link went before its host answered: it may have been taken,
                             chat.sent.remove(sent) // so it goes again by its uuid, taken once)
+                            chat.unacked.remove(id)
                             if (open === chat) Queue.putBackTried(chat, Queued(text, files, id))
                         } else if (r.optString("op") == Op.ERROR) {
                             val e = Msg.Error.from(r)
                             chat.sent.remove(sent)
+                            chat.unacked.remove(id)
                             if (kept) Queue.taken(chat, id)
                             if (keep) Queue.addDraft(chat.hostId, chat.sid, text, files)
                             failed?.invoke()

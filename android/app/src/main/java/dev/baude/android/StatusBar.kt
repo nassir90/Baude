@@ -1,6 +1,7 @@
 package dev.baude.android
 
 import android.widget.Toast
+import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -80,15 +81,44 @@ fun dotsLit(mark: String, n: Int): AnnotatedString = buildAnnotatedString {
     withStyle(SpanStyle(color = Color.Transparent)) { append(mark.repeat(3 - n)) }
 }
 
-/** A turn running: •, ••, ••• and again; nothing, and no room, when it isn't (widgets.WorkingDots). */
-@Composable
-fun WorkingDots(working: Boolean) {
-    if (!working) return
-    val c = LocalBaude.current
-    val n = dotStep()
-    Text(dotsLit("•", n), style = Type.caption, color = c.fg.copy(alpha = c.fg.alpha * 0.75f), maxLines = 1,
-        modifier = Modifier.tip(Wording.Common.working))
+/** What an open turn's dots say (widgets.WorkingDots.set_state). */
+enum class DotsState { NONE, WORKING, ASKING, QUIET }
+
+const val ACTIVE_MS = 15_000L
+
+/** A turn's dots: only recent speech or an ongoing foreground call or subagent moves them. */
+fun dotsState(open: Boolean, asking: Boolean, activityAt: Long, now: Long, running: Boolean): DotsState = when {
+    !open -> DotsState.NONE
+    asking -> DotsState.ASKING
+    running || activityAt > 0 && now - activityAt < ACTIVE_MS -> DotsState.WORKING
+    else -> DotsState.QUIET
 }
+
+/** A turn running: •, ••, ••• and again; one amber dot when asked; three still grey dots when quiet. */
+@Composable
+fun WorkingDots(state: DotsState, quietSeconds: Long = 0L) {
+    if (state == DotsState.NONE) return
+    val c = LocalBaude.current
+    val mark = when (state) {
+        DotsState.WORKING -> dotsLit("•", dotStep())
+        DotsState.ASKING -> AnnotatedString("●")
+        else -> AnnotatedString("•••")
+    }
+    val color = when (state) {
+        DotsState.ASKING -> c.warning
+        DotsState.QUIET -> c.fg.copy(alpha = c.fg.alpha * 0.45f)
+        else -> c.fg.copy(alpha = c.fg.alpha * 0.75f)
+    }
+    val tip = when (state) {
+        DotsState.ASKING -> Wording.StatusBar.needsYou
+        DotsState.QUIET -> Wording.StatusBar.quiet(seconds = quietSeconds)
+        else -> Wording.Common.working
+    }
+    Text(mark, style = Type.caption, color = color, maxLines = 1, modifier = Modifier.tip(tip))
+}
+
+@Composable
+fun WorkingDots(working: Boolean) = WorkingDots(if (working) DotsState.WORKING else DotsState.NONE)
 
 /** The chat's context as its meter says it (chatparts.ContextUsage): the label, the bar's count and fill (none: no
  * bar), what its tooltip says. */
@@ -212,6 +242,18 @@ fun StatusBar(chat: Chat, openPage: (String) -> Unit) {
     val at = chat.hostId
     val session = Mesh.session(at, chat.sid)
     val working = isWorking(chat)
+    var now by remember(chat) { mutableStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(chat, working) {
+        if (working) chat.activityAt = SystemClock.elapsedRealtime()
+        while (working) {
+            delay(1000)
+            now = SystemClock.elapsedRealtime()
+        }
+    }
+    val asking = chat.asks.isNotEmpty() || !session?.asks.isNullOrEmpty()
+    val foreground = chat.calls.byId.values.any { it.state == "running" } ||
+        chat.agents.any { it.status.value == "running" } || runningTasks(chat.chrome).any { it.optString("task_type") == "local_agent" }
+    val dots = dotsState(working, asking, chat.activityAt, now, foreground)
     val window = session?.context?.maxTokens?.toInt()
     val used = session?.context?.totalTokens
     LaunchedEffect(window) { // (its window kept for the model's next session, as it's said: not as the model changes)
@@ -235,7 +277,9 @@ fun StatusBar(chat: Chat, openPage: (String) -> Unit) {
     val cost = ch.cost.value
     val shown = contextShown(chat)
     StatusRow(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
-        if (working) Box(Modifier.layoutId("dots")) { WorkingDots(working) }
+        if (dots != DotsState.NONE) Box(Modifier.layoutId("dots")) {
+            WorkingDots(dots, ((now - chat.activityAt) / 1000).coerceAtLeast(0))
+        }
         Box(Modifier.layoutId("host")) {
             Text(Mesh.label(at), style = Type.mono.copy(fontSize = Type.caption.fontSize), color = text, maxLines = 1,
                 modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(c.fg.copy(alpha = 0.10f)).padding(horizontal = 5.dp)

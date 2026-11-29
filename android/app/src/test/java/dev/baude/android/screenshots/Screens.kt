@@ -1236,13 +1236,54 @@ abstract class Screens(private val theme: String) {
         screen("inbox-5-proposal")
     }
 
-    @Test @Config(qualifiers = "+h1300dp") fun inboxAskHistory() {
+    // (an ask's thread (the owner's): Show Thread History opened at its foot, its earlier versions under Changes |
+    // Whole, drawn as Record draws a change, and what you wrote between them as bubbles)
+    private fun threadAsk() {
         inboxFixture()
-        show { dev.baude.android.AskScreen("h1", "review", {}) }
+        val now = System.currentTimeMillis() / 1000.0
+        val what = listOf("first draft", "fixed the empty week", "Mondays start the week", "added refunds")
+        val versions = what.mapIndexed { i, w ->
+            Msg.InboxVersion(at = now - (what.size - i) * 600.0, title = "Review #131: Orders chart",
+                body = "### #131 Orders chart, v${i + 1}\n\nWhat changed: **$w**.\n\n+${40 + i * 7} −${9 + i} in ${3 + i} files.",
+                pictures = emptyList(), buttons = listOf(Msg.InboxButton(label = "Merge", style = "green"),
+                    Msg.InboxButton(label = "Ask Bot to fix")), form = emptyList())
+        }
+        val comments = listOf("The week should start on Monday.", "Refunds are missing from the totals.").mapIndexed { i, t ->
+            org.json.JSONObject().put("id", "c$i").put("text", t).put("at", now - (what.size - 1 - i) * 600.0 + 60).put("pending", false)
+        }
+        dev.baude.android.Inbox.asks["h1"] = listOf(Msg.InboxAsk(id = "thread", session = "j", bot = "Juniper", task = "t-thread",
+            taskName = "Review pull requests", run = "r-thread", at = now - 2_400.0, status = "waiting", versions = versions,
+            comments = comments))
+        show { dev.baude.android.AskScreen("h1", "thread", {}) }
         laidOut()
-        tap(dev.baude.android.Wording.Inbox.more)
-        layOut()
-        withMenus("inbox-6-history")
+        tap("▸ " + dev.baude.android.Wording.Inbox.threadHistory)
+        laidOut()
+    }
+
+    @Test @Config(qualifiers = "+h2200dp") fun inboxThreadChanges() {
+        threadAsk()
+        screen("inbox-thread-changes")
+    }
+
+    @Test @Config(qualifiers = "+h2200dp") fun inboxThreadWhole() {
+        threadAsk()
+        tap(dev.baude.android.Wording.Inbox.whole)
+        laidOut()
+        screen("inbox-thread-whole")
+    }
+
+    // (a Bot's memory with a change of its waiting: drawn as Record draws one, Accept and Reject under it)
+    @Test fun botMemoryChange() {
+        val seen = "# Owner\n\nAda works on **Garden**.\n\n## In progress\n\n- Fix the `agy` tool names\n- Deploy the phone build\n"
+        val text = "# Owner\n\nAda works on **Garden** and **Baude**.\n\n## In progress\n\n- Fix the `agy` tool names\n" +
+            "- Deploy the phone build on Fridays\n- Review the Inbox thread\n"
+        val m = dev.baude.android.MemoryState.of("h1", "a")
+        m.base = text
+        m.text = text
+        m.seen = seen
+        show { dev.baude.android.MemoryPage("h1", "a", false) }
+        laidOut()
+        screen("05zb-bot-memory-change")
     }
 
     @Test @Config(qualifiers = "+h1300dp") fun inboxAskPictureButtons() {

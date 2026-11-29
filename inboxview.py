@@ -655,6 +655,7 @@ class AskView(Gtk.Box):
             menu.append(wording.say("common.remove"), "ask.remove")
         self.version_action.set_state(GLib.Variant.new_string(str(self.shown_n)))
         self.more.set_menu_model(menu)
+        self.more.set_visible(menu.get_n_items() > 0)  # (nothing in it: not there)
 
     def draw_body(self):
         while (c := self.body_box.get_first_child()) is not None:

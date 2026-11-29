@@ -895,7 +895,7 @@ private fun FromRow(host: String, a: Msg.InboxAsk, all: List<Msg.InboxVersion>, 
             style = Type.caption, color = c.dim, maxLines = 3, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).clickable(enabled = !a.session.isNullOrBlank()) { // (the asking chat, a
                 Inbox.openChat?.invoke(host, a.session.orEmpty()) })                         // task's Bot: #625)
-        Box {
+        if (a.status == "stopped") Box { // (its one item, Remove: its versions are its thread's, at its foot)
             IconButton(Adwaita.ViewMore, Wording.Inbox.more, side = 28.dp) { menu = true }
             Popover(menu, { menu = false }, ticks = Ticks.END) {
                 if (a.status == "stopped") { // (its versions: its thread, at its foot, not a menu)

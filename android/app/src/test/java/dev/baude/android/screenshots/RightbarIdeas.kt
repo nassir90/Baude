@@ -35,7 +35,7 @@ import java.io.File
 /** Right bar navigation studies, using the app's actual Compose theme and BottomBar. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35])
+@Config(sdk = [35], qualifiers = "w393dp-h852dp")
 class RightbarIdeas {
     private val out = File(System.getenv("RIGHTBAR_OUT")?.ifBlank { null } ?: "build/screenshots/rightbar")
 
@@ -110,7 +110,7 @@ class RightbarIdeas {
                     }
                 }
             }
-            BottomBar(pages, if (kind == "launcher") 2 else 1) { }
+            BottomBar(pages, if (kind == "launcher" || kind == "pins") 2 else 1) { }
         }
     }
 

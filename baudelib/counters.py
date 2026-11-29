@@ -208,15 +208,31 @@ def resolved(fn):
 
 
 _PATCHED = []
+GIT_COMMANDS = frozenset("add branch cat-file check-ignore checkout config diff fetch for-each-ref init log ls-files "
+                         "merge-base push remote rev-list rev-parse show show-ref status worktree".split())
 
 
 def program_of(args, shell=False):
-    """A program's name, as a count has it, from Popen's args."""
-    first = args if isinstance(args, (str, bytes, os.PathLike)) else args[0]
+    """A program's name from Popen's args, with the subcommand for known Git operations."""
+    single = isinstance(args, (str, bytes, os.PathLike))
+    first = args if single else args[0]
     first = os.fsdecode(first)
     if shell and isinstance(args, str):
         first = first.split()[0] if first.split() else first
-    return os.path.basename(first)
+    name = os.path.basename(first)
+    if name == "git" and not (single or shell):
+        options = iter(args[1:])
+        for arg in options:
+            arg = os.fsdecode(arg)
+            if arg in ("-C", "-c", "--git-dir", "--work-tree"):
+                next(options, None)
+            elif arg.startswith(("--git-dir=", "--work-tree=")) or arg == "--no-pager":
+                continue
+            else:
+                if arg in GIT_COMMANDS:
+                    return f"git {arg}"
+                break
+    return name
 
 
 def ended(returncode, timed_out=False):

@@ -23,7 +23,7 @@ import pickers  # noqa: E402
 from widgets import Ticker  # noqa: E402,F401
 from pickers import ChoiceDropDown  # noqa: E402  (a dropdown over (value, label): Record's hosts too)
 from widgets import (  # noqa: E402,F401
-    discard, ensure_icons, insert_actions, load_settings, pretty_path, save_settings, time_ago, toast, walk,
+    discard, ensure_icons, gone, insert_actions, load_settings, pretty_path, save_settings, time_ago, toast, walk,
 )
 from pickers import CheckList, TreeList, sidebar_action, ellipsize_dropdown  # noqa: E402,F401
 
@@ -961,7 +961,6 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         bot = info.get("bot") or {}
         name = bot.get("name") or wording.say("sidebar.bot")
         avatar = Adw.Avatar(size=tokens.px("gap.avatar"), text=name, show_initials=True, valign=Gtk.Align.CENTER)
-        bot_picture(info, lambda tex: tex is not None and avatar.set_custom_image(tex))
         box.append(imageviews.shaded_picture(avatar))
         title = pickers.FadeLabel(label=name, xalign=0, hexpand=True, valign=Gtk.Align.CENTER)
         title.add_css_class("bot-name")
@@ -988,6 +987,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
         click.connect("pressed", lambda g, n, x, y: self.show_menu(row, x, y))
         row.add_controller(click)
+        # The sidebar may have replaced and disposed this row while the host was fetching the picture.
+        bot_picture(info, lambda tex: tex is not None and not gone(row) and avatar.set_custom_image(tex))
         return row
 
     @staticmethod

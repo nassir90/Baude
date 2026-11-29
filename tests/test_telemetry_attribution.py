@@ -5,10 +5,12 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from baudelib import aim, counters, errorbook, telemetry  # noqa: E402
+import gitread  # noqa: E402
 
 
 class Window:
@@ -67,6 +69,37 @@ class ProgramTests(unittest.TestCase):
         self.assertNotIn("failures", bad["counts"][0])
         counters.COUNTERS.give_back(row)
         self.assertEqual(self.counted("false")["failures"], {"nonzero": 1})
+
+    def test_git_subcommands_are_attributed_without_operands(self):
+        self.assertEqual(counters.program_of(["/usr/bin/git", "-C", "/private/repo", "-c", "key=value",
+                                              "log", "private-branch"]), "git log")
+        self.assertEqual(counters.program_of([b"git", b"--git-dir=/private/repo", b"fetch", b"private-remote"]),
+                         "git fetch")
+        self.assertEqual(counters.program_of(["git", "private-alias", "private-branch"]), "git")
+        self.assertEqual(counters.program_of(["git", "log"], shell=True), "git")
+
+
+class GitHistoryTests(unittest.TestCase):
+    @patch("lookupgit.git_exe", return_value="git")
+    @patch("lookupgit.subprocess.run")
+    def test_history_retries_only_for_the_legacy_option(self, run, _git_exe):
+        option = "--diff-merges=first-parent"
+        run.side_effect = subprocess.TimeoutExpired("git log", 60)
+        self.assertEqual(gitread.git_log(os.getcwd(), ["main"]), [])
+        self.assertEqual(run.call_count, 1)
+
+        run.reset_mock(side_effect=True)
+        run.return_value = subprocess.CompletedProcess([], 128, b"", b"fatal: bad revision 'main'\n")
+        self.assertEqual(gitread.git_log(os.getcwd(), ["main"]), [])
+        self.assertEqual(run.call_count, 1)
+
+        run.reset_mock()
+        run.side_effect = [subprocess.CompletedProcess([], 128, b"", f"fatal: unrecognized argument: {option}\n".encode()),
+                           subprocess.CompletedProcess([], 0, b"", b"")]
+        self.assertEqual(gitread.git_log(os.getcwd(), ["main"]), [])
+        first, second = (call.args[0] for call in run.call_args_list)
+        self.assertIn(option, first)
+        self.assertEqual(second, [arg for arg in first if arg != option])
 
 
 class CallbackNameTests(unittest.TestCase):

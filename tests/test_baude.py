@@ -4019,6 +4019,9 @@ def test_agents_ask_shown_in_its_chat(app):
     class Net:
         listeners = []
 
+        def listen(self, fn):
+            self.listeners.append(fn)
+
         def asks(self):
             return list(asks)
     old = inboxview.network

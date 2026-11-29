@@ -14,13 +14,13 @@
     {
       "name": "Rename…",
       "shows": "Second section, not on Home: \"Rename…\"",
-      "copy": ["common.rename_ellipsis"],
+      "copy": ["common.rename"],
       "actions": [{"by": "click", "does": "Opens the page and puts the focus in its title with the whole title selected, to type the new name."}]
     },
     {
       "name": "Delete…",
       "shows": "Second section, not on Home: \"Delete…\"",
-      "copy": ["common.delete_ellipsis"],
+      "copy": ["common.delete"],
       "actions": [{"by": "click", "does": "Delete page dialog (RecordAlerts)."}]
     }
   ],

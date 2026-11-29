@@ -263,7 +263,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         usage = Gio.Menu()  # (the usage of the subscription the chat runs under: subscriptionpage.attach_menu_usage)
         menu.append_section(None, usage)
         app_menu = Gio.Menu()
-        item = Gio.MenuItem.new(wording.say("window.settings"), "win.settings")
+        item = Gio.MenuItem.new(wording.say("window.settings_title"), "win.settings")
         item.set_attribute_value("accel", GLib.Variant.new_string(SETTINGS_KEY))  # (its key, shown beside it)
         app_menu.append_item(item)
         app_menu.append(wording.say("changelog.title"), "win.changelog")

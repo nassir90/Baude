@@ -4175,7 +4175,7 @@ def test_inbox_dismissed_folded_under_days(app):
 
 def test_subscriptions_ledger(app):
     """Settings → Subscriptions as a ledger: a row a subscription, its limits as context bars with when they reset;
-    grouped by host or provider, sorted by most left or soonest reset (that pressed again: by name); the exhausted
+    grouped by host or provider, sorted by usage or time to reset (each pressed: ascending, descending, off: by name); the exhausted
     under Exhausted, last; another host's row tagged with it where it isn't under its host's heading."""
     import time as _time
     import chatparts
@@ -4212,13 +4212,20 @@ def test_subscriptions_ledger(app):
             return [[next(e.name for s in page.sections for e in s.entries if e.row is r) for r in rows]
                     for _h, rows in page.groups()]
         assert names() == [["Amber", "Zed"], ["Moss"], ["Fern"]], names()
-        page.sorts["left"].set_active(True)
-        assert names() == [["Amber", "Zed"], ["Moss"], ["Fern"]], names()
-        page.sorts["reset"].set_active(True)
-        assert not page.sorts["left"].get_active() and page.sort() == "reset"
-        assert names()[0] == ["Zed", "Amber"], "Zed's week resets first"
-        page.sorts["reset"].set_active(False)
-        assert page.sort() is None and names()[0] == ["Amber", "Zed"], "pressed again: by name"
+        page.sorts["usage"].emit("clicked")
+        assert page.sort() == ("usage", False) and names()[0] == ["Amber", "Zed"], names()
+        assert page.sorts["usage"].get_label() == "Usage ↑"
+        page.sorts["usage"].emit("clicked")
+        assert page.sort() == ("usage", True) and names()[0] == ["Zed", "Amber"], "most used first"
+        assert page.sorts["usage"].get_label() == "Usage ↓"
+        page.sorts["usage"].emit("clicked")
+        assert page.sort() is None and page.sorts["usage"].get_label() == "Usage", "pressed a third time: by name"
+        page.sorts["reset"].emit("clicked")
+        assert page.sort() == ("reset", False) and names()[0] == ["Zed", "Amber"], "Zed's resets first"
+        page.sorts["usage"].emit("clicked")
+        assert page.sort() == ("usage", False) and page.sorts["reset"].get_label() == "Time to Reset", "another: ascending"
+        page.sorts["usage"].emit("clicked")
+        page.sorts["usage"].emit("clicked")
         page.by_provider.set_active(True)
         assert names() == [["Amber", "Moss", "Zed"], ["Fern"]], names()
         moss = next(e.row for s in page.sections for e in s.entries if e.name == "Moss")

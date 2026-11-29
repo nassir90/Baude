@@ -189,6 +189,7 @@ row.entry.focused, row.spin.focused, editablelabel:focus-within { outline: none;
 .statusbar { padding: 4px 10px; font-size: 0.85em; opacity: 0.75; }
 .host-tag { padding: 0 5px; border-radius: 4px; background: alpha(currentColor, 0.1); }
 .host-tag.apart { font-size: 0.85em; opacity: 0.75; }
+button.sort-on { background: alpha(currentColor, 0.15); }
 .sysnote { font-size: {font.small}em; opacity: 0.6; }
 .compact-mark label.error { opacity: 1; }
 .summary-pin { background-color: @baude_inside; padding: 2px 0 4px; border-bottom: 1px solid @baude_rule; }  /* (over the chat's text as it scrolls under) */

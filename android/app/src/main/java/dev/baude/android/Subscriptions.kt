@@ -210,8 +210,8 @@ object SubscriptionPrefs {
         if (v == null) remove("hosts") else putString("hosts", v.joinToString("\n")) }.apply()
     fun byProvider(ctx: android.content.Context) = prefs(ctx).getString("view", "host") == "provider"
     fun setByProvider(ctx: android.content.Context, on: Boolean) = prefs(ctx).edit().putString("view", if (on) "provider" else "host").apply()
-    /** How the rows are sorted (subscription_sort): "left", "reset", else null: by name. */
-    fun sort(ctx: android.content.Context) = prefs(ctx).getString("sort", null)?.takeIf { it == "left" || it == "reset" }
+    /** How the rows are sorted (subscription_sort): "usage" or "reset", "-" before it descending; else null: by name. */
+    fun sort(ctx: android.content.Context) = prefs(ctx).getString("sort", null)?.takeIf { it.trimStart('-') in listOf("usage", "reset") }
     fun setSort(ctx: android.content.Context, v: String?) = prefs(ctx).edit().apply { if (v == null) remove("sort") else putString("sort", v) }.apply()
 }
 
@@ -292,9 +292,15 @@ fun SubscriptionsPage() {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(Wording.Subscriptions.sortBy, style = Type.body, color = c.dim, modifier = Modifier.widthIn(min = 64.dp))
-            val sorts = listOf("left", "reset") // (the one on tapped again, neither: by name)
-            Segments(listOf(Wording.Subscriptions.mostLeft, Wording.Subscriptions.resetsSoonest), sorts.indexOf(sort)) {
-                sort = sorts[it].takeIf { v -> v != sort }; SubscriptionPrefs.setSort(ctx, sort)
+            val sorts = listOf("usage" to Wording.Subscriptions.sortUsage, "reset" to Wording.Subscriptions.sortReset)
+            val on = sorts.indexOfFirst { it.first == sort?.trimStart('-') }
+            Segments(sorts.map { (k, name) -> when (sort) { // (each tapped: ascending, descending, then neither: by name)
+                k -> Wording.Subscriptions.sortedUp(name = name)
+                "-$k" -> Wording.Subscriptions.sortedDown(name = name)
+                else -> name
+            } }, on) {
+                val k = sorts[it].first
+                sort = when (sort) { k -> "-$k"; "-$k" -> null; else -> k }; SubscriptionPrefs.setSort(ctx, sort)
             }
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -372,14 +378,14 @@ private fun Segments(names: List<String>, picked: Int, pick: (Int) -> Unit) {
  * own sign-in's). */
 private class Entry(val host: HostAccounts, val provider: String, val key: String, val name: String, val account: Msg.Account?) {
     val limits get() = host.usage[key]?.limits ?: host.last.value[key]
-    fun mostUsed() = limits?.maxOfOrNull { it.percent } ?: 101.0
+    fun mostUsed() = limits?.maxOfOrNull { it.percent } ?: 0.0
     fun nextReset(): Double? { val now = System.currentTimeMillis() / 1000.0; return limits?.mapNotNull { it.resets }?.filter { it > now }?.minOrNull() }
     fun exhausted() = exhausted(limits, provider)
 }
 
 /** The subscriptions of the hosts shown as a ledger (subscriptionpage.Page.groups): each host's (byProvider false,
- * named when there's more than one) or each provider's, a row each, sorted (sort: "left", the most left first;
- * "reset", the soonest reset first; else by name); the exhausted last, under Exhausted; a host's error at its place. */
+ * named when there's more than one) or each provider's, a row each, sorted (sort: "usage" by its most used limit,
+ * "reset" by its first reset, "-" before it descending; else by name); the exhausted last, under Exhausted; a host's error at its place. */
 @Composable
 private fun Ledger(hosts: List<HostAccounts>, byProvider: Boolean, sort: String?, open: (String, Any?, String) -> Unit) {
     val c = LocalBaude.current
@@ -390,10 +396,15 @@ private fun Ledger(hosts: List<HostAccounts>, byProvider: Boolean, sort: String?
                 h.accounts.value.filter { it.provider == p }.map { Entry(h, p, it.id.orEmpty(), it.name.orEmpty(), it) }
         }
     }
-    val order: Comparator<Entry> = when (sort) {
-        "left" -> compareBy<Entry>({ it.mostUsed() }, { it.name.lowercase() }, { Mesh.label(it.host.hostId) })
-        "reset" -> compareBy<Entry>({ it.nextReset() ?: Double.MAX_VALUE }, { it.name.lowercase() }, { Mesh.label(it.host.hostId) })
-        else -> compareBy<Entry>({ it.name.lowercase() }, { Mesh.label(it.host.hostId) })
+    val byName = compareBy<Entry>({ it.name.lowercase() }, { Mesh.label(it.host.hostId) })
+    val order: Comparator<Entry> = when (val k = sort?.trimStart('-')) {
+        null -> byName
+        else -> { // (unread, or no reset said: last either way)
+            val down = sort.startsWith("-")
+            fun value(e: Entry): Double? = if (k == "usage") e.limits?.let { e.mostUsed() } else e.nextReset()
+            compareBy<Entry> { if (value(it) == null) 1 else 0 }
+                .thenBy { value(it)?.let { v -> if (down) -v else v } ?: 0.0 }.then(byName)
+        }
     }
     val live = entries.filter { !it.exhausted() }
     for (h in hosts) h.error.value?.let { e ->
@@ -436,10 +447,11 @@ private fun LedgerRow(e: Entry, tagged: Boolean, open: (String, Any?, String) ->
                 HostAccounts.PROVIDERS.first { it.first == e.provider }.second)?.let {
                 Icon(it, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
             }
-            Text(e.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-            if (tagged) HostTag(Mesh.label(h.hostId), c.dim)
-            if (off) Text(Wording.Subscriptions.disabled, style = Type.body, color = c.dim, maxLines = 1)
-            Spacer(Modifier.weight(1f))
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(e.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                if (tagged) HostTag(Mesh.label(h.hostId), c.dim)
+                if (off) Text(Wording.Subscriptions.disabled, style = Type.body, color = c.dim, maxLines = 1)
+            }
             AccountMenu(e.account, off, e.key in h.auto.value, e.key in h.resumes.value, true) { kind ->
                 if (kind in listOf("disable", "auto", "resume")) h.switchPicked(kind, e.provider, e.key) else open(kind, e.account, h.hostId)
             }

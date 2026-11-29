@@ -29,6 +29,7 @@ PENDING_S = 1  # (how soon to re-list while the host is still checking Antigravi
 CODEX_CLI = "codex"  # (Codex's CLI's own sign-in's usage key, as its host says it: accounts.CODEX_CLI)
 ANTIGRAVITY_CLI = "antigravity"
 LEDGER_W = 460  # (a row's limits, two to a line: their width)
+SORTS = {"usage": "subscriptions.sort_usage", "reset": "subscriptions.sort_reset"}  # (Sort By's: its most used limit, its first reset)
 MENU_USAGE_W = tokens.px("subscriptions.menu-usage-width")  # (☰'s usage row's least width: MenuUsage.fit)
 STALE_OPACITY = tokens.number("subscriptions.stale-opacity")  # (a card's usage as the host last read it, till the page's own read answers)
 
@@ -170,11 +171,10 @@ class Page(Adw.PreferencesPage):
         views = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER)
         views.append(self.by_host)
         views.append(self.by_provider)
-        self.sorts = {"left": Gtk.ToggleButton(label=wording.say("subscriptions.most_left"), valign=Gtk.Align.CENTER),
-                      "reset": Gtk.ToggleButton(label=wording.say("subscriptions.resets_soonest"),
-                                                valign=Gtk.Align.CENTER)}
+        self.sorts = {key: Gtk.Button(valign=Gtk.Align.CENTER) for key in SORTS}
         sorts = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER)
-        for button in self.sorts.values():  # (not a group: the one on pressed again, neither: by name, BaudeInternal)
+        for key, button in self.sorts.items():  # (each pressed: ascending, descending, then neither: by name)
+            button.connect("clicked", lambda _b, key=key: self.set_sort(key))
             sorts.append(button)
         self.hosts_btn = Gtk.MenuButton(valign=Gtk.Align.CENTER, tooltip_text=wording.say("subscriptions.hosts"))
         bar = Gtk.Box(spacing=8)  # (no card round it: Group By and Sort By at the left, the hosts' menu at the right, #375)
@@ -202,9 +202,7 @@ class Page(Adw.PreferencesPage):
         (self.by_provider if self.view() == "provider" else self.by_host).set_active(True)
         for button, view in ((self.by_host, "host"), (self.by_provider, "provider")):
             button.connect("toggled", lambda b, view=view: b.get_active() and self.set_view(view))
-        self.sorts.get(self.sort(), Gtk.ToggleButton()).set_active(True)
-        for key, button in self.sorts.items():
-            button.connect("toggled", lambda b, key=key: self.set_sort(key, b.get_active()))
+        self.sync_sorts()
         self.make_menu()
         self.show_sections()
 
@@ -218,22 +216,29 @@ class Page(Adw.PreferencesPage):
         self.arrange()
 
     def sort(self):
-        """How the rows are sorted (settings.json's subscription_sort): "left" (the most left first), "reset" (the
-        soonest reset first), else None: by name."""
+        """How the rows are sorted (settings.json's subscription_sort): (SORTS' key, descending), else None: by name."""
         from widgets import load_settings
         got = load_settings().get("subscription_sort")
-        return got if got in ("left", "reset") else None
+        return (got.lstrip("-"), got.startswith("-")) if isinstance(got, str) and got.lstrip("-") in SORTS else None
 
-    def set_sort(self, key, on):
-        """A sort pressed on (the other off) or, pressed again, off: by name."""
+    def set_sort(self, key):
+        """A sort pressed: ascending, descending if it was, then off (by name); another's, ascending."""
         from widgets import save_settings
-        if on:
-            for other, button in self.sorts.items():
-                if other != key and button.get_active():
-                    button.set_active(False)
-        if on or self.sort() == key:
-            save_settings(subscription_sort=key if on else None)
-            self.arrange()
+        now = self.sort()
+        nxt = key if now is None or now[0] != key else ("-" + key) if not now[1] else None
+        save_settings(subscription_sort=nxt)
+        self.sync_sorts()
+        self.arrange()
+
+    def sync_sorts(self):
+        """Each sort's button as it's on: its name with ↑ or ↓, shaded; else its name."""
+        now = self.sort()
+        for key, button in self.sorts.items():
+            name = wording.say(SORTS[key])
+            on = now is not None and now[0] == key
+            button.set_label(wording.say("subscriptions.sorted_down" if now[1] else "subscriptions.sorted_up", name=name)
+                             if on else name)
+            (button.add_css_class if on else button.remove_css_class)("sort-on")
 
     def default_key(self):
         """The host picked beside New session's key, as hosts_here has it (this machine's: local)."""
@@ -328,11 +333,12 @@ class Page(Adw.PreferencesPage):
         sort = self.sort()
 
         def order(e):
-            if sort == "left":
-                return (e.most_used(), e.name.casefold(), e.host)
-            if sort == "reset":
-                return (e.next_reset() or float("inf"), e.name.casefold(), e.host)
-            return (e.name.casefold(), e.host)
+            if sort is None:
+                return (e.name.casefold(), e.host)
+            value = e.most_used() if sort[0] == "usage" else e.next_reset()
+            if value is None or (sort[0] == "usage" and e.unread()):  # (unread, or no reset said: last either way)
+                return (1, 0, e.name.casefold(), e.host)
+            return (0, -value if sort[1] else value, e.name.casefold(), e.host)
         live = [e for e in entries if not e.exhausted()]
         out = []
         if self.view() == "provider":
@@ -816,8 +822,11 @@ class Entry:
         self.host, self.error, self.limits = section.host, provider is None, []
 
     def most_used(self):
-        """How much of its most used limit is used (most left first: least of it); unread, after every read one."""
-        return max((p for _k, _n, p, _r in self.limits), default=101)
+        """How much of its most used limit is used."""
+        return max((p for _k, _n, p, _r in self.limits), default=0)
+
+    def unread(self):
+        return not self.limits
 
     def next_reset(self):
         """When its first limit to reset resets (seconds since 1970), or None."""

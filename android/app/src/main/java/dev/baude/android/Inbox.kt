@@ -558,12 +558,8 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                 } else {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                         .padding(horizontal = Gap.chatH, vertical = 12.dp)) {
-                        AskView(host, a, inList = false, under = c.inside, gone = now == null, answered = back, actions = false)
-                    }
-                    Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())
-                        .padding(horizontal = Gap.chatH, vertical = 8.dp)) { // (pinned under the body as it scrolls: #640)
-                        AskActions(host, a, gone = now == null, answered = back)
-                    }
+                        AskView(host, a, inList = false, under = c.inside, gone = now == null, answered = back) // (its
+                    }                                       // form and buttons under its body: only the box you write in stays)
                     val bot = (if (Inbox.chats(a)) Inbox.asker(host, a).ifBlank { null } else null) ?: a.bot?.ifBlank { null }
                         ?: Mesh.contact(host, a.session.orEmpty())?.name ?: Wording.Sidebar.bot
                     if (!Inbox.chats(a) || a.status != "stopped") Box(Modifier.navigationBarsPadding()) {

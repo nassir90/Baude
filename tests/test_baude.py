@@ -3571,25 +3571,17 @@ def test_inbox_redraws_as_its_host_comes_back(app):
         close(win)
 
 
-def test_inbox_ask_footer_stays_in_reach(app):
-    """An ask's feedback stays at the foot while its long proposal scrolls (BaudeInternal#366)."""
+def test_inbox_ask_buttons_scroll_with_it(app):
+    """An ask's form and buttons are under its body and scroll with it; only the box you write in stays at the foot
+    (the owner: a pinned footer of picture buttons took a third of the screen)."""
     import scenes_inbox
     win = scenes_inbox.base(app, keys=("review",))
     try:
         win.open_inbox()
         page = win.open_ask(scenes_inbox.P.NET["lab"][1].key, "scenereview")
-        page.view.ask["versions"][-1]["body"] += "\n\n" + ("More detail about the proposed change.\n\n" * 100)
-        page.view.draw_body()
         pump(0.3)
-        assert page.view.form_box.get_parent() is page.actions
-        assert page.view.buttons_row.get_parent() is page.actions
-        adj = page.scroll.get_vadjustment()
-        assert adj.get_upper() > adj.get_page_size(), "the proposal scrolls"
-        before = page.actions.compute_bounds(page)[1].get_y()
-        adj.set_value(adj.get_upper() - adj.get_page_size())
-        pump(0.1)
-        after = page.actions.compute_bounds(page)[1].get_y()
-        assert abs(after - before) < 2, (before, after)
+        assert page.view.form_box.get_parent() is page.view and page.view.buttons_row.get_parent() is page.view
+        assert page.view.is_ancestor(page.scroll) and page.writing.get_parent() is page
     finally:
         close(win)
 

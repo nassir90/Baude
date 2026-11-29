@@ -1081,11 +1081,8 @@ class AskPage(Gtk.Box):
         self.view.set_margin_top(18)
         self.view.set_margin_start(28)
         self.view.set_margin_end(28)
-        self.actions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_start=28, margin_end=28,
-                               margin_top=12, margin_bottom=12)
-        for row in (self.view.form_box, self.view.pictures_row, self.view.buttons_row):
-            self.view.remove(row)
-            self.actions.append(row)
+        self.view.set_margin_bottom(18)  # (its form and buttons under its body, as it scrolls: only the box you
+        # write in stays at the foot)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.banner = Adw.Banner(title=wording.say("inbox.gone"), revealed=False)
         col.append(self.banner)
@@ -1099,10 +1096,6 @@ class AskPage(Gtk.Box):
         self.draw_thread(ask)
         self.scroll = Gtk.ScrolledWindow(child=col, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.append(self.scroll)
-        self.action_scroll = Gtk.ScrolledWindow(child=self.actions, max_content_height=360,
-                                                propagate_natural_height=True,
-                                                hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.append(self.action_scroll)
         bot = asker(ask) if not ask.get("run") else ask.get("bot") or "Bot"  # (the asking chat, or task's Bot)
         self.writing = composerview.Composer(send_tip=wording.say("inbox.send_to", bot=bot))
         self.writing.set_margin_start(20)

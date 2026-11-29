@@ -316,14 +316,22 @@ class WindowRemote:
     # ---- sessions on the network (baudelib.server): opened from their transcripts' mirrors here, steered through
     # their servers (start_remote_proc), started from the sidebar while a group on the network is shown
     def open_remote_soon(self, info):
-        """Open a network session once its transcript's here, what's new in it fetched from its server (sync_remote);
-        as it was last seen if its server's gone."""
+        """Open a cached network session at once; fetch an uncached one's transcript before showing it.
+        A cached one's new lines arrive in the background, or it opens as last seen if its host is gone."""
         r = info["remote"]
         self.opening_remote = info["id"]
         if r.state != "alive":
             if r.mine:  # (this machine's host process, gone after a long idle: started again, and taken up then)
                 self.local_server(lambda _r: None)
             self.switch_to(lambda: self.resume_session(info))
+            return
+
+        # A mirror already has a usable chat. Show it without waiting for the host to answer again;
+        # the ordinary network update fetches anything that arrived since its last listing.
+        if r.mirrored(info["id"]):
+            self.switch_to(lambda: self.resume_session(info))
+            if (r.sessions.get(info["id"]) or {}).get("size") != r.mirrored(info["id"]):
+                self.sync_remote(r, info["id"])
             return
 
         def fetched():
@@ -431,6 +439,7 @@ class WindowRemote:
         server (start_remote_proc) as Baude's own claude is. Its folder is this window's only when its server is on
         this machine: links to files elsewhere are fetched from it (open_remote_link)."""
         r = info["remote"]
+        opened = self.remote_opened = object()
         self.left_remote.pop(info["id"], None)  # (open here again: what it does is seen)
         self.draft_group = ""  # (a new chat's group: not another's)
         carry = getattr(self, "carry_box", None) == (info["id"], self.session_id)  # (the box for its new conversation)
@@ -464,10 +473,19 @@ class WindowRemote:
         self.default_mode()
         if r.state == "alive" and (r.sessions.get(info["id"]) or {}).get("state") in ("working", "waiting") \
                 and not self.live_elsewhere():  # (at a turn: live, as it goes on, Stop and all; attached once, so
-            self.begin_resume()  # what it asks is answered through the one that's attached)
+            sid = info["id"]
+            def attached():
+                if self.remote is r and self.session_id == sid and self.remote_opened is opened:
+                    self.begin_resume(synced=True, attach_async=True)
+            if (job := self.remote_syncing.get((r.key, sid))) is not None:
+                job["then"].append(attached)  # show the cached chat now, catch up before the live feed takes over
+            elif (r.sessions.get(sid) or {}).get("size") != r.mirrored(sid):
+                self.sync_remote(r, sid, attached)
+            else:
+                attached()
             self.set_busy(True)
         else:
-            self.restart_proc(resume=True)  # (start_remote_proc: what it asks, its models; all it says once you write)
+            self.restart_proc(resume=True, remote_async=True)  # (start_remote_proc: what it asks, its models; all it says once you write)
         if not carry:
             self.take_draft()
         self.apply_read_only()
@@ -1390,9 +1408,9 @@ class WindowRemote:
             self.update_session_state()
         return True
 
-    def begin_resume(self):
+    def begin_resume(self, synced=False, attach_async=False):
         """The first message: stop viewing, start `claude --resume` on the session."""
-        if self.remote is not None and self.remote.state == "alive" and self.view_path:
+        if not synced and self.remote is not None and self.remote.state == "alive" and self.view_path:
             # (a network session: what its server's written since it was last fetched, drawn now, not lost to the
             # live chat that takes over: the end of a turn answered while it was watched, say)
             self.remote.sync(self.session_id, timeout=3, subagents=False)  # (on the main loop: only what's drawn)
@@ -1411,7 +1429,7 @@ class WindowRemote:
         if left is not None:
             self.attach_proc(left)
             return
-        self.restart_proc(resume=True)
+        self.restart_proc(resume=True, remote_async=attach_async)
 
     def agent_running(self):
         """Is a network session's agent running on its host (listed working, waiting or idle, not stopped)?"""

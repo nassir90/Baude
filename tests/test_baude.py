@@ -3695,6 +3695,118 @@ def test_finished_bot_child_sidebar_dim(app):
         close(win)
 
 
+def test_cached_remote_switch_avoids_transcript_round_trip():
+    """A cached chat opens at once; only a stale mirror starts a fetch."""
+    from windowremote import WindowRemote
+    sid = "a0000000-0000-4000-8000-000000000001"
+    class Remote:
+        state = "alive"
+        sessions = {sid: {"size": 100}}
+
+        def __init__(self):
+            self.size = 100
+
+        def mirrored(self, _sid):
+            return self.size
+
+    class Window:
+        def __init__(self):
+            self.opened = []
+            self.synced = []
+
+        def switch_to(self, action, show=True):
+            self.opened.append(show)
+            action()
+
+        def resume_session(self, info):
+            self.shown = info["id"]
+
+        def sync_remote(self, remote, session, done=None):
+            self.synced.append((session, done))
+    r, win = Remote(), Window()
+    info = {"id": sid, "remote": r}
+    WindowRemote.open_remote_soon(win, info)
+    assert win.shown == sid and not win.synced
+    r.size = 80
+    WindowRemote.open_remote_soon(win, info)
+    assert win.shown == sid and len(win.synced) == 1 and win.synced[0][1] is None
+    r.size = 0
+    WindowRemote.open_remote_soon(win, info)
+    assert len(win.opened) == 2 and len(win.synced) == 2
+    win.synced[-1][1]()
+    assert win.opened[-1] is False and len(win.opened) == 3
+
+
+def test_remote_attach_does_not_hold_main_loop():
+    """Opening a remote chat schedules its connection and discards an obsolete attach."""
+    import threading
+    import windowproc
+    entered, release, killed, started = (threading.Event() for _ in range(4))
+    old = windowproc.RemoteProc
+
+    class Proc:
+        def __init__(self, *args, **kwargs):
+            self.owner = args[0].__self__
+            self.listing, self.asks, self.login = {"mode": "default"}, {}, None
+            entered.set()
+            assert release.wait(2)
+
+        def kill(self):
+            killed.set()
+
+        def start(self):
+            assert self.owner.proc is self
+            started.set()
+
+    class Window:
+        remote = types.SimpleNamespace(state="alive", mine=False, where={})
+        session_id = "a0000000-0000-4000-8000-000000000002"
+        proc = None
+        resume_pending = True
+        host_allowed = {}
+        drop_session = drop_running = None
+        total_cost = 0.0
+        pending = {}
+        start_remote_proc = windowproc.WindowProc.start_remote_proc
+
+        def allowed_in(self, _sid):
+            return set()
+
+        def apply_read_only(self):
+            pass
+
+        def reattached_draft(self):
+            pass
+
+        def update_status(self):
+            pass
+
+        def update_banner(self):
+            pass
+
+        def on_msg(self, *args):
+            pass
+
+        def on_exit(self, *args):
+            pass
+
+    windowproc.RemoteProc = Proc
+    try:
+        win = Window()
+        t = time.monotonic()
+        windowproc.WindowProc.start_remote_proc(win, async_=True)
+        assert time.monotonic() - t < 0.2
+        assert entered.wait(1)
+        win.session_id = "a0000000-0000-4000-8000-000000000003"
+        release.set()
+        wait_for(killed.is_set, "obsolete remote attach closed", timeout=2)
+        win.start_remote_proc(async_=True)
+        wait_for(started.is_set, "current remote attach starts after ownership", timeout=2)
+    finally:
+        release.set()
+        windowproc.RemoteProc = old
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

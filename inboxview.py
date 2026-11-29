@@ -67,7 +67,8 @@ def css():
 button.picture-press {{ padding: 8px 12px; font-weight: bold; }}
 .ask-gone {{ opacity: 0.55; }}
 .ask-proposal {{ padding: 8px 12px; border-radius: 10px; background-color: alpha(@accent_bg_color, 0.1); }}
-.ask-thread-item {{ padding: 10px 14px; border-radius: 10px; background-color: alpha(currentColor, 0.05); }}
+.ask-thread-item {{ padding: 10px 0 4px 0; border-top: 1px solid alpha(currentColor, 0.12); }}  /* (a version:
+   plain, a rule over it, not a pill) */
 .ask-comment {{ padding: 10px 14px; border-radius: 14px; background-color: alpha(@accent_bg_color, 0.14); }}
 button.ask-suggested {{ outline: 2px solid alpha(@accent_color, 0.8); outline-offset: 1px; }}
 """)

@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -1238,8 +1239,9 @@ private fun VersionItem(a: Msg.InboxAsk, n: Int, whole: Boolean) {
     val c = LocalBaude.current
     val all = a.versions.orEmpty()
     val v = all[n - 1]
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.fg.copy(alpha = 0.05f))
-        .padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().drawBehind { // (plain, a rule over it, not a pill)
+        drawLine(c.fg.copy(alpha = 0.12f), androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, 0f))
+    }.padding(top = 10.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(Wording.Inbox.versionN(n = n.toString()), style = Type.bold, color = c.fg)
             Text(askWhen(v.at?.toDouble()), style = Type.caption, color = c.dim)

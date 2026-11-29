@@ -775,7 +775,9 @@ object Mesh {
             else JSONObject().put("behavior", "deny").put("message", "The user denied this tool use.")
         val msg = JSONObject().put("type", "control_response").put("response", JSONObject().put("subtype", "success")
             .put("request_id", rid).put("response", response))
-        this.ask(hostId, Msg.Input(session = sid, msg = msg).json()) { r -> refused(r)?.let(::toast) }
+        this.ask(hostId, Msg.Input(session = sid, msg = msg).json()) { r ->
+            if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
+        }
     }
 
     val contacts: List<Contact>

@@ -4051,6 +4051,35 @@ def test_every_chat_has_a_browser_page(app):
         close(win)
 
 
+def test_inbox_shows_every_waiting_chat(app):
+    """A permission uses its call title and a restart-cut chat stays in the Inbox (BaudeInternal#402/#403)."""
+    import scenes_inbox
+    win = scenes_inbox.base(app, keys=())
+    server = scenes_inbox.P.NET["lab"][0]
+    with server.lock:
+        pending = server.sessions[scenes_inbox.P.NET["ids"]["Write the release notes for 2.4"]]
+        cut = server.sessions[scenes_inbox.P.NET["ids"]["List the files in the build folder"]]
+        pending.asks["perm-inbox-test"] = {"request": {"subtype": "can_use_tool", "tool_name": "Bash",
+                                                          "input": {"description": "Merge PR into main", "command": "git merge"}}}
+        cut.meta["cut"] = time.time()
+        server.changed()
+    try:
+        wait_for(lambda: any(s.get("cut") for s in scenes_inbox.inboxview.network().sessions()), "cut listed", 20)
+        page = win.open_inbox()
+        wait_for(lambda: len([r for r in iter_children(page.others) if getattr(r, "info", None)]) >= 2,
+                 "both waiting chats", 20)
+        labels = labels_text(page.others)
+        assert "Allow: Merge PR into main?" in labels
+        assert "Cut short by a restart" in labels
+        assert "Allow" in labels and "Deny" in labels
+    finally:
+        with server.lock:
+            pending.asks.pop("perm-inbox-test", None)
+            cut.meta.pop("cut", None)
+            server.changed()
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

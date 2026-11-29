@@ -1064,11 +1064,10 @@ internal fun previewed(v: Msg.InboxVersion): List<Triple<String, String, Msg.Inb
 internal fun numbered(v: Msg.InboxVersion): Map<String, Int> =
     v.buttons.orEmpty().mapNotNull { it.picture?.ifBlank { null } }.withIndex().associate { (i, p) -> p to i + 1 }
 
-/** A picture button's number, a small dark pill (on its preview, and on its plain button while the ask's cut). */
+/** A picture button's number, a small dark circle (on its preview, and on its plain button while the ask's cut). */
 @Composable
 private fun NumberBadge(n: Int, modifier: Modifier = Modifier) {
-    Box(modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)).widthIn(min = 18.dp)
-        .padding(horizontal = 5.dp, vertical = 1.dp), contentAlignment = Alignment.Center) {
+    Box(modifier.size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
         Text(n.toString(), style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = Color.White)
     }
 }

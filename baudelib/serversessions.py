@@ -506,6 +506,7 @@ class ServerSessions:
                 s.queued.append((msg.get("message") or {}, msg.get("uuid"), conn))
             elif at_turn:  # (claude's own to take into the turn, or after it: an account picked waits for it)
                 s.sent_at_turn = True
+                self.tell_said(s, msg.get("message") or {}, msg["uuid"], conn)
             else:
                 self.keep(s, "user", msg.get("message") or {}, msg.get("uuid"))
                 self.tell_said(s, msg.get("message") or {}, msg["uuid"], conn)

@@ -594,12 +594,12 @@ open class Connection(
         val noted = PhoneErrors.watching(msg, then)
         ownRefusal(msg.put("req", nextReq.getAndIncrement()))?.let { return noted(it) }
         val h = Held(msg, noted, System.nanoTime() + holdMs * 1_000_000)
-        if (holds()) hold(h) else ask(msg, noted, h)
+        if (holds()) hold(h) else ask(msg, h, noted)
     }
 
     /** A request sent now: its reply to then; not connected if there's no connection (held, if h's is one that's held,
      * and it's being made again). */
-    private fun ask(msg: JSONObject, then: (JSONObject) -> Unit, h: Held? = null) {
+    private fun ask(msg: JSONObject, h: Held? = null, then: (JSONObject) -> Unit) {
         val req = nextReq.getAndIncrement()
         calls[req] = then
         if (send(msg.put("req", req))) return
@@ -626,7 +626,7 @@ open class Connection(
     private fun flush() {
         while (!holds()) {
             val h = held.poll() ?: return
-            ask(h.msg, h.then, h)
+            ask(h.msg, h, h.then)
         }
     }
 

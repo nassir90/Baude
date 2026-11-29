@@ -1073,12 +1073,12 @@ abstract class Screens(private val theme: String) {
 
     @Test fun mesh() {
         versionsFixture()
-        render("06-mesh") { MeshScreen {} }
+        render("06-mesh") { MeshScreen(back = {}) }
     }
 
     @Test fun meshRename() {
         versionsFixture()
-        show { MeshScreen {} }
+        show { MeshScreen(back = {}) }
         tap("Menu")
         tap("Rename…")
         screen("06-mesh-rename")
@@ -1086,7 +1086,7 @@ abstract class Screens(private val theme: String) {
 
     @Test fun meshRemove() {
         versionsFixture()
-        show { MeshScreen {} }
+        show { MeshScreen(back = {}) }
         tap("Menu")
         tap("Remove…")
         screen("06-mesh-remove")

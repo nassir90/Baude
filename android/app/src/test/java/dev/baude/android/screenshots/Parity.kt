@@ -625,7 +625,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
             }
             name == "mesh" -> {
                 versionsFixture()
-                show { dev.baude.android.MeshScreen {} }
+                show { dev.baude.android.MeshScreen(back = {}) }
             }
             name == "phone" -> {
                 phoneFixture()

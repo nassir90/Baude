@@ -3226,30 +3226,34 @@ def test_dependencies_asked_again_when_shown(app):
 
 
 def test_add_subscription_picks_its_kind(app):
-    """Settings → Subscriptions has one Add Subscription…, which asks which kind (a program the host lacks greyed),
-    then goes on to that kind's own Add (BaudeInternal#328)."""
+    """Settings → Subscriptions has one Add Subscription… in its top bar (BaudeInternal#384), which asks which host
+    and which kind (a program the host lacks greyed), then goes on to that kind's own Add on that host (#328)."""
     import subscriptionpage
     win = app.window()
-    picked, old = [], subscriptionpage.add_claude
-    subscriptionpage.add_claude = lambda page: picked.append("claude")
+    picked, old, old_hosts = [], subscriptionpage.add_claude, subscriptionpage.hosts_here
+    subscriptionpage.add_claude = lambda section: picked.append(section.host)
+    subscriptionpage.hosts_here = lambda _w: [("local", {"via": "local"}, "local"), ("lab", {"via": "ssh", "dest": "lab"}, "lab")]
     try:
         outer = subscriptionpage.Page(win)
-        page = outer.sections[0]
-        page.missing = {"codex": {"dep": "codex", "name": "Codex"}}
-        dlg = page.pick_kind()
+        outer.sections[0].missing = {"codex": {"dep": "codex", "name": "Codex"}}
+        dlg = outer.pick_kind()
         pump(0.2)
-        rows = [r for r in walk(dlg) if isinstance(r, baude.Adw.ActionRow)]
+        host = next(r for r in walk(dlg) if isinstance(r, baude.Adw.ComboRow))
+        rows = [r for r in walk(dlg) if isinstance(r, baude.Adw.ActionRow) and hasattr(r, "provider")]
         assert [r.provider for r in rows] == ["claude", "codex", "antigravity"], [getattr(r, "provider", None) for r in rows]
         codex = rows[1]
         assert not codex.get_sensitive() and "Not installed" in codex.get_subtitle(), codex.get_subtitle()
+        host.set_selected(1)
+        pump(0.2)
+        assert dlg.section.host == "lab" and dlg.section not in outer.sections, dlg.section.host
+        assert not dlg.section.get_mapped()
         rows[0].get_parent().emit("row-activated", rows[0])
         pump(0.2)
-        assert picked == ["claude"], picked
-        adds = [r for r in walk(outer) if isinstance(r, baude.Adw.ButtonRow)]
-        assert [r.get_title() for r in adds].count("Add Subscription…") == 1 and \
-            not any(r.get_title() == "Add account" for r in adds), [r.get_title() for r in adds]
+        assert picked == ["lab"], picked
+        assert not any(isinstance(r, baude.Adw.ButtonRow) for s in outer.sections for r in walk(s))
+        assert outer.add_btn.get_label() == "Add Subscription…"
     finally:
-        subscriptionpage.add_claude = old
+        subscriptionpage.add_claude, subscriptionpage.hosts_here = old, old_hosts
         close(win)
 
 

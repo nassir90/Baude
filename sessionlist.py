@@ -578,6 +578,7 @@ def remote_info(s):
             "archived": bool(s.get("archived")), "bot": s.get("bot"), "rotated": s.get("rotated"),
             "desktop": bool(s.get("desktop")), "elsewhere": bool(s.get("elsewhere")),  # (Claude Desktop's; writing it now)
             "fork_from": s.get("fork_from"), "cli_id": s.get("cli_id"), "spawned_by": s.get("spawned_by"),
+            "bot_of": s.get("bot_of") if isinstance(s.get("bot_of"), dict) else None,  # (a Bot's subchat's Bot)
             "browser": s.get("browser") if isinstance(s.get("browser"), dict) else None,  # (whose: every chat's)
             "cut": bool(s.get("cut")),  # (cut short by a restart: waits on you to carry it on, #392)
             "bot_child_archive_at": s.get("bot_child_archive_at"),

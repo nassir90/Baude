@@ -43,6 +43,24 @@ def doc_pages(entries):
             n = n.rpartition(":")[0]
             names.add(n)
     return sorted(names, key=lambda n: [s.lower() for s in n.split(":")]), files
+
+
+def memory_of(info, remotes=()):
+    """Whose memory the open chat (the sidebar's info) has on its Memory page, as show takes it ({id, remote, bot}), or
+    None: a Bot's own; a Bot's subchat's, its Bot's (bot_of), on the Bot's host (one of remotes, the network's; none
+    named: the chat's own), BaudeInternal#400; None for a chat of no Bot's, or one whose Bot's host isn't known here."""
+    info = info or {}
+    if info.get("bot") or info.get("remote") is None:
+        return info if info.get("bot") else None
+    of = info.get("bot_of")
+    if not isinstance(of, dict) or not wire.is_id(of.get("id") or ""):
+        return None
+    host = of.get("host")
+    remote = info["remote"] if not host or host == info["remote"].key else next(
+        (r for r in remotes if r.key == host), None)
+    return {"id": of["id"], "remote": remote, "bot": {"name": of.get("name") or "Bot"}} if remote is not None else None
+
+
 SAVE_MS = 600  # (what's typed, saved this long after the last key)
 TRIES = 3  # (a save the Bot's writing came before: sent again on what it wrote, this many times in all)
 _css_loaded = False

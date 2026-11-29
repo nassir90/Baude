@@ -91,6 +91,7 @@ abstract class Screens(private val theme: String) {
         Mesh.pictures.clear()
         Pictures.authors(emptyMap())
         dev.baude.android.Inbox.clear()
+        dev.baude.android.FeedbackDraft.clear()
     }
 
     @Test fun home() = render("01-home") { HomeScreen() }
@@ -2686,6 +2687,13 @@ I rewrote byte-pair merging to work on one flat array instead of a list of strin
         again.lines.addAll(longChat())
         repeat(30) { frame() }
         activity.window.decorView.captureRoboImage("build/screenshots/$theme/49-chat-reopened-host-back.png")
+    }
+
+    /** Send Feedback: the note box with its flat + icon button at the bottom right, text kept clear of it. */
+    @Test fun sendFeedback() {
+        dev.baude.android.FeedbackDraft.clear()
+        dev.baude.android.FeedbackDraft.text = "The bottom bar wraps onto two lines when the keyboard opens on a narrow screen."
+        render("51-send-feedback") { dev.baude.android.FeedbackScreen(listOf("screen: contacts"), back = {}) }
     }
 
     /** The keyboard up, then partway down past the bottom bar (as it is mid-way through going down): the keyboard

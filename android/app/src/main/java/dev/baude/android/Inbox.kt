@@ -277,16 +277,37 @@ object Inbox {
     }
 
     /** One of an ask's pictures, fetched once (inbox_picture) and kept. */
+    private val tries = HashMap<String, Int>() // (a picture's fetches that failed so far: tried again a few times)
+    private const val TRIES = 4
+
+    /** A picture's fetch that failed: tried again a moment later (its host's link still being made, or gone a moment:
+     * a relayed one often is), twice as long each time, TRIES times; only then said it couldn't be fetched. */
+    private fun fetchFailed(k: String, again: () -> Unit) {
+        val n = (tries[k] ?: 0) + 1
+        tries[k] = n
+        if (n >= TRIES) { failed[k] = true; return }
+        Mesh.later(1_500L shl (n - 1)) { again() }
+    }
+
+    /** A picture that couldn't be fetched, asked for again (its "couldn't be fetched" tapped). */
+    fun retry(host: String, id: String, version: Int, name: String) {
+        val k = "${key(host, id)}/$version/$name"
+        failed.remove(k)
+        tries.remove(k)
+        fetch(host, id, version, name)
+    }
+
     fun fetch(host: String, id: String, version: Int, name: String) {
         val k = "${key(host, id)}/$version/$name"
         if (k in pictures || k in fetching || failed[k] == true) return
         fetching.add(k)
+        val again = { fetch(host, id, version, name) }
         Mesh.ask(host, Msg.InboxPictureGet(ask = id, version = version, name = name).json()) { r ->
             fetching.remove(k)
-            if (r.optString("op") != Op.INBOX_PICTURE_DATA) { failed[k] = true; return@ask }
+            if (r.optString("op") != Op.INBOX_PICTURE_DATA) { fetchFailed(k, again); return@ask }
             val reply = Msg.InboxPictureReply.from(r)
             val bytes = try { Base64.getDecoder().decode(reply.data.orEmpty()) } catch (_: Exception) { null }
-            if (bytes == null || bytes.isEmpty()) { failed[k] = true; return@ask }
+            if (bytes == null || bytes.isEmpty()) { fetchFailed(k, again); return@ask }
             val mime = askMediaMime(reply.mime, bytes)
             if (mime == "video/mp4") {
                 pictures[k] = AskPicture(null, bytes, mime)
@@ -631,7 +652,8 @@ private class VersionPictures(val host: String, val id: String, val version: Int
         val m = meta(src)
         val ratio = askMediaRatio(got, m, 0.5f)
         if (Inbox.failed[k] == true || (m == null && got == null)) {
-            Text(Wording.Inbox.noPicture, style = Type.caption, color = c.dim)
+            Text(Wording.Inbox.noPicture, style = Type.caption, color = c.dim, // (tapped: asked for again)
+                modifier = if (m != null) Modifier.clickable { Inbox.retry(host, id, version, src) } else Modifier)
             return
         }
         val shape = RoundedCornerShape(radius)

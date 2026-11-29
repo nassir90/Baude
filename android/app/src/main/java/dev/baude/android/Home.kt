@@ -475,7 +475,10 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                                 BotRow(item, kids) { open(item.hostId, item.id) }
                             }
                         else if (isBot(item)) BotRow(item, kids) { open(item.hostId, item.id) }
-                        else if (sec.key == "bots" || skin == null) SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
+                        else if (skin == null) SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
+                        else if (sec.key == "bots") Box(Modifier.padding(vertical = 2.dp).glass(skin, 8.dp)) { // (a Bot on a host
+                            SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }            // that's gone)
+                        }
                         else Parcel(skin, top = false, bottom = i == rows.lastIndex) {
                             SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
                         }

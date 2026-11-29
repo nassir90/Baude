@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.padding
@@ -1366,6 +1367,46 @@ abstract class Screens(private val theme: String) {
         show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
         laidOut()
         screen("inbox-waiting")
+    }
+
+    // ---- a theme package's skin over its scene (the sample, Lanterns, given postcards, foil and Home's cards; the
+    // scene itself, GL, isn't drawn here: a night-blue ground stands in for it)
+    private fun overScene(content: @Composable () -> Unit) {
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val pkg = dev.baude.android.scene.ThemePackage.install(ctx, javaClass.getResourceAsStream("/themes/Lanterns.baudetheme")!!).getOrThrow()
+        dev.baude.android.ThemeScene.active.value = pkg
+        dev.baude.android.Settings.theme.value = pkg.name // (picked: BaudeTheme's load keeps it)
+        val skin = dev.baude.android.Skin(pkg, org.json.JSONObject(
+            """{"surfaces": {"toolCard": "postcard", "inbox": "foil", "bot": "postcard"}, "cards": {"leaf": ["note", "tag", "kraft"]}}"""))
+        show {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
+                .then(androidx.compose.ui.Modifier.background(androidx.compose.ui.graphics.Color(0xFF13234F)))) {
+                androidx.compose.runtime.CompositionLocalProvider(dev.baude.android.LocalSkin provides skin) { content() }
+            }
+        }
+    }
+
+    @Test @Config(qualifiers = "+h1300dp") fun inboxOverScene() {
+        inboxFixture()
+        overScene { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-over-scene")
+        dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
+    }
+
+    @Test @Config(qualifiers = "+h1600dp") fun homeOverScene() {
+        fixtures()
+        val now = System.currentTimeMillis() / 1000.0
+        val h = Mesh.sessions.keys.first()
+        val list = Mesh.sessions.getValue(h)
+        val parent = list.first { it.bot == null }
+        Mesh.sessions[h] = list + listOf(
+            Msg.Session(id = "kid1", title = "Check the session cookie", cwd = parent.cwd, spawnedBy = parent.id, updated = now - 50, said = now - 50),
+            Msg.Session(id = "kid2", title = "Write a redirect test", cwd = parent.cwd, spawnedBy = parent.id, updated = now - 40, said = now - 40))
+        overScene { HomeScreen() }
+        laidOut()
+        screen("home-over-scene")
+        dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
     }
 
     // (BaudeInternal#399: Dismissed folded till it's opened, then a heading for each day)

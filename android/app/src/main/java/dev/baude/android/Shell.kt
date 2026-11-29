@@ -369,15 +369,27 @@ private fun ShelfBar(skin: Skin, pages: List<Page>, current: Int, modifier: Modi
             pages.forEachIndexed { i, p ->
                 val on = i == current
                 val lift by androidx.compose.animation.core.animateDpAsState(if (on) 7.dp else 0.dp)
-                Column(Modifier.width(66.dp).clip(RoundedCornerShape(8.dp)).clickable { pick(i) },
+                Column(Modifier.width(80.dp).clip(RoundedCornerShape(8.dp)).clickable { pick(i) },
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    Present(skin, i, Modifier.offset(y = 7.dp - lift).size(if (on) 50.dp else 44.dp))
-                    // its tag, hanging on the board's front: the page's icon and name
-                    Row(Modifier.padding(top = 2.dp).graphicsLayer { rotationZ = if (i % 2 == 0) -3f else 3f }
+                    // the present (a picture of it, rendered in 3D), the page's icon on a label on its front, a soft
+                    // shadow where it stands
+                    Box(Modifier.offset(y = 7.dp - lift), contentAlignment = Alignment.BottomCenter) {
+                        Box(Modifier.width(if (on) 70.dp else 64.dp).height(10.dp).offset(y = 3.dp)
+                            .background(androidx.compose.ui.graphics.Brush.radialGradient(
+                                listOf(androidx.compose.ui.graphics.Color(0x77000000), androidx.compose.ui.graphics.Color.Transparent)),
+                                androidx.compose.foundation.shape.CircleShape))
+                        Present(skin, i, Modifier.width(if (on) 74.dp else 68.dp)) {
+                            Box(Modifier.fillMaxSize().graphicsLayer { rotationZ = if (i % 2 == 0) -4f else 3f }
+                                .background(tag, RoundedCornerShape(4.dp)).border(0.5.dp, twine, RoundedCornerShape(4.dp)),
+                                contentAlignment = Alignment.Center) {
+                                Icon(p.icon, p.title, tint = ink, modifier = Modifier.fillMaxSize(0.66f))
+                            }
+                        }
+                    }
+                    // its name on a tag hanging on the board's front
+                    Row(Modifier.padding(top = 4.dp).graphicsLayer { rotationZ = if (i % 2 == 0) -3f else 3f }
                         .background(tag, RoundedCornerShape(3.dp)).border(0.5.dp, twine, RoundedCornerShape(3.dp))
-                        .padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Icon(p.icon, null, tint = ink, modifier = Modifier.size(10.dp))
+                        .padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(p.title, style = Type.caption.skinned(skin, 1.0f).copy(fontSize = 12.sp, lineHeight = 13.sp),
                             color = if (on) ink else ink.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }

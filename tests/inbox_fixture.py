@@ -355,6 +355,22 @@ def timings(path):
     s.write_to_png(path)
 
 
+# ---------------------------------------------------------------- 7. a coffee app's phone screens, portrait
+def app_screen(path, title, accent, rows):
+    W, H = 360, 740
+    s, c = canvas(W, H, "#fffaf2")
+    box(c, 0, 0, W, 120, accent)
+    text(c, 24, 76, title, 30, "#ffffff", True)
+    for i in range(rows):
+        y = 150 + i * 112
+        box(c, 20, y, W - 40, 96, "#ffffff", 16)
+        box(c, 36, y + 16, 64, 64, accent, 12)
+        lines(c, 116, y + 24, [170, 120], "#e3dccf", 12, 26)
+    box(c, 40, H - 84, W - 80, 52, "#2b3a55", 26)
+    text(c, W / 2, H - 50, "Order", 20, "#ffffff", True, anchor="center")
+    s.write_to_png(path)
+
+
 def make(OUT):  # noqa: N803
     """Every picture, written in OUT (made if it isn't there): OUT."""
     os.makedirs(OUT, exist_ok=True)
@@ -373,4 +389,8 @@ def make(OUT):  # noqa: N803
     meter(f"{OUT}/meter-home.png", 0.41, "#4b7bec")
     meter(f"{OUT}/meter-team.png", 0.17, "#1f9d63")
     timings(f"{OUT}/timings.png")
+    for i, (title, accent, rows) in enumerate((("Menu", "#2b3a55", 5), ("Your cup", "#d9472b", 3),
+                                              ("Rewards", "#1f9d63", 4), ("Shops", "#6b3f24", 5),
+                                              ("Account", "#8a6d3b", 2)), 1):
+        app_screen(f"{OUT}/app-{i}.png", title, accent, rows)
     return OUT

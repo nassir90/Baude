@@ -38,8 +38,12 @@ FADE = 48  # (px the cut fades over)
 PICTURE_BUTTON = 240  # (a picture button, at least, wide: as many to a row as fit, PICTURE_ROW at most)
 PICTURE_ROW = 3
 PICTURE_TALL = 1.25  # (a picture button's picture, at most, this many times as tall as it's wide)
+PREVIEW_TALL = 88  # (a cut ask's pictures, a taste of them in a row by its Show more: this tall)
+PREVIEWS, PREVIEWS_PORTRAIT = 3, 4  # (that many of them at most: four where they're all portrait)
+PREVIEW_SHAPES = (0.6, 1.6)  # (a preview as wide as its picture's shape has it, cropped to these widths to height)
 COLOURS = ("blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate")
 _IMAGE = re.compile(r"^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$")
+_ANY_IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 _PICTURES = {}  # ((host key, ask id, version, name): its bytes, as fetched) — the last PICTURES_KEPT
 _FETCHING = {}  # (the same key: what waits on it)
 PICTURES_KEPT = 64
@@ -64,6 +68,8 @@ def css():
 .ask-picture {{ border-radius: 12px; }}
 .sender-from link {{ color: inherit; text-decoration: none; }}  /* (#378: opens its chat, as it's clicked; not drawn as a link) */
 .ask-picture-frame {{ border-radius: 12px; border: 1px solid alpha(currentColor, 0.12); }}
+.ask-preview {{ border-radius: 10px; border: 1px solid alpha(currentColor, 0.12); }}
+.ask-preview-more {{ background-color: alpha(black, 0.5); color: white; font-weight: bold; font-size: 1.2em; }}
 .ask-picture-frame picture:hover {{ filter: brightness(0.94); }}
 .picture-view {{ margin: 8px; padding: 6px; border-radius: 99px; background-color: alpha(black, 0.55); color: white; }}
 button.picture-press {{ padding: 8px 12px; font-weight: bold; }}
@@ -137,6 +143,24 @@ def from_line(ask):
     if ask.get("run"):
         return wording.say("inbox.from_task", task=ask.get("task_name") or "", host=ask["server"].label)
     return wording.say("inbox.from_chat", chat=asker(ask), host=ask["server"].label)
+
+
+def previewed(v):
+    """A version's pictures, as a cut ask previews them: (name, alt, meta) of each in its body, then of its picture
+    buttons', in the order they come, each once."""
+    listed = {p["name"]: p for p in v.get("pictures") or []}
+    out, seen = [], set()
+    for alt, name in [(m.group(1), m.group(2)) for m in _ANY_IMAGE.finditer(v.get("body") or "")] + \
+            [(b["label"], b["picture"]) for b in v.get("buttons") or [] if b.get("picture")]:
+        if name in listed and name not in seen:
+            seen.add(name)
+            out.append((name, alt or name, listed[name]))
+    return out
+
+
+def without_pictures(text, listed):
+    """An ask's Markdown with its pictures taken out (a table's cell of one left empty)."""
+    return _ANY_IMAGE.sub(lambda m: "" if m.group(2) in listed else m.group(0), text)
 
 
 DRAFTS = {}  # ((host key, ask id): what's written in its box and not sent, kept as its tab's closed, or its chat's
@@ -470,6 +494,76 @@ class Cut(Gtk.Widget):
         return self.text_end is None or self.text_end(width) > self.height + 1
 
 
+class Previews(Gtk.Widget):
+    """A cut ask's pictures, a taste: PREVIEWS of them at most (PREVIEWS_PORTRAIT if those are all portrait), each
+    PREVIEW_TALL tall and as wide as its shape (cropped to PREVIEW_SHAPES), "+n" on the last where there are more;
+    then its Show more, at the row's end. Narrower than all that: the pictures narrowed alike, cropped."""
+
+    GAP = 8
+
+    def __init__(self, ask, n, pictures, show):
+        super().__init__(hexpand=True)
+        portrait = len(pictures) >= PREVIEWS_PORTRAIT and all(
+            (m.get("height") or 0) > (m.get("width") or 0) for _n, _a, m in pictures[:PREVIEWS_PORTRAIT])
+        shown = pictures[:PREVIEWS_PORTRAIT if portrait else PREVIEWS]
+        self.kids, self.widths = [], []
+        least, most = PREVIEW_SHAPES
+        for i, (name, alt, meta) in enumerate(shown):
+            w, h = meta.get("width") or 4, meta.get("height") or 3
+            width = round(PREVIEW_TALL * min(most, max(least, w / h)))
+            pic = Gtk.Video(autoplay=True, loop=True) if meta.get("mime") == "video/mp4" else \
+                Gtk.Picture(can_shrink=True, content_fit=Gtk.ContentFit.COVER, alternative_text=alt)
+            frame = Gtk.Overlay(child=pic, overflow=Gtk.Overflow.HIDDEN, css_classes=["ask-preview"])
+            if i == len(shown) - 1 and len(pictures) > len(shown):
+                frame.add_overlay(Gtk.Label(label=wording.say("git.added", n=len(pictures) - len(shown)),
+                                            css_classes=["ask-preview-more"], can_target=False))
+
+            def got(data, pic=pic, meta=meta, alt=alt):
+                if data is None:
+                    return
+                try:
+                    show_media(pic, data, meta, alt)
+                except GLib.Error:
+                    pass
+            picture(ask, n, name, got)
+            self.add(frame, width)
+        show.set_valign(Gtk.Align.CENTER)
+        self.add(show, None)
+
+    def add(self, child, width):
+        child.set_parent(self)
+        self.kids.append(child)
+        self.widths.append(width)
+
+    def do_dispose(self):
+        for k in self.kids:
+            k.unparent()
+        self.kids = []
+
+    def do_measure(self, orientation, for_size):
+        show = self.kids[-1].measure(orientation, -1)
+        if orientation == Gtk.Orientation.VERTICAL:
+            return max(PREVIEW_TALL, show[0]), max(PREVIEW_TALL, show[1]), -1, -1
+        pics = sum(self.widths[:-1]) + self.GAP * (len(self.kids) - 1)
+        return show[0] + self.GAP * (len(self.kids) - 1), show[1] + pics, -1, -1
+
+    def do_size_allocate(self, width, height, baseline):
+        show = self.kids[-1].measure(Gtk.Orientation.HORIZONTAL, -1)[1]
+        room = width - show - self.GAP * (len(self.kids) - 1)
+        wanted = sum(self.widths[:-1]) or 1
+        scale = min(1.0, max(0, room) / wanted)
+        x = 0
+        for k, w in zip(self.kids, self.widths):
+            box = Gdk.Rectangle()
+            if w is None:
+                tall = k.measure(Gtk.Orientation.VERTICAL, show)[1]
+                box.x, box.y, box.width, box.height = x, (height - tall) // 2, show, tall
+            else:
+                box.x, box.y, box.width, box.height = x, 0, max(1, int(w * scale)), PREVIEW_TALL
+            k.size_allocate(box, -1)
+            x += box.width + self.GAP
+
+
 def field_rows(form):
     """An ask's form as setting rows: {name: (row, read(), write(value))}. A text field fills its row's width (its
     label in it); a number's entry at the row's end; on/off a switch; a choice a drop-down."""
@@ -552,6 +646,7 @@ class AskView(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         css()
         self.win, self.ask, self.cutting = win, ask, cut
+        self.opened = False  # (cut, Show more pressed: all of it shown)
         self.shown_n = len(ask["versions"])  # (the version shown: History picks another)
         self.fields, self.drawn = {}, None
         self.no_sender = False  # (shown in the chat that asked: who it's from not said, #397)
@@ -635,7 +730,7 @@ class AskView(Gtk.Box):
         self.draw_proposal()
         self.draw_comments()
         for w in (self.form_box, self.buttons_row, self.route, getattr(self, "dismiss_btn", self.route),
-                  *self.button_widgets):  # (its pictures still open)
+                  *self.button_widgets, *self.twins.values()):  # (its pictures still open)
             w.set_sensitive(self.live())
 
     def draw_comments(self):
@@ -685,6 +780,10 @@ class AskView(Gtk.Box):
         if self.gone() and text == v["body"]:  # (its first heading, struck through)
             text = re.sub(r"^(#{1,6})\s+(.+)$", lambda m: f"{m.group(1)} ~~{m.group(2).strip()}~~", text, count=1,
                           flags=re.M)
+        self.previews = previewed(v) if self.cutting else []
+        tasting = bool(self.previews) and not self.opened  # (cut, with pictures: its text, then a taste of them)
+        if tasting:
+            text = without_pictures(text, {p["name"] for p in v["pictures"]})
         md = AskMarkdown({**self.ask, "versions": [*self.ask["versions"][:self.shown_n - 1], {**v, "body": text}]},
                          self.shown_n)
         md.add_css_class("zoomable")
@@ -698,17 +797,40 @@ class AskView(Gtk.Box):
                           visible=False)
 
         def cut_changed(cut):
-            show.set_visible(cut or clip.open)
+            show.set_visible(cut or clip.open or bool(self.previews))
             clip.queue_draw()  # (its fade: Cut's own, as it's cut or not)
         clip = Cut(md, CUT, cut_changed)
-        over = clip
+        clip.set_open(self.opened)
+        if self.previews:  # (Show more, or less: the whole ask, its pictures where they are, or the taste again)
+            show.set_visible(True)
+            show.set_label(wording.say("inbox.show_less" if self.opened else "git.show_more"))
+            show.connect("clicked", lambda *_: self.set_opened(not self.opened))
+            self.body_box.append(clip)
+            self.body_box.append(Previews(self.ask, self.shown_n, self.previews, show) if tasting else show)
+            return
 
         def toggle(*_):
             clip.set_open(not clip.open)
             show.set_label(wording.say("inbox.show_less" if clip.open else "git.show_more"))
         show.connect("clicked", toggle)
-        self.body_box.append(over)
+        self.body_box.append(clip)
         self.body_box.append(show)
+
+    def tasting(self):
+        """Cut, with pictures, Show more not pressed: its pictures a row of previews, its picture buttons plain."""
+        return bool(getattr(self, "previews", None)) and not self.opened
+
+    def set_opened(self, on):
+        self.opened = on
+        self.draw_body()
+        self.show_pictures()
+
+    def show_pictures(self):
+        """Its picture buttons as they are (tasting: their pictures out, each a plain button with the rest)."""
+        tasting = self.tasting()
+        self.pictures_row.set_visible(self.pictures_row.get_first_child() is not None and not tasting)
+        for b in self.twins.values():
+            b.set_visible(tasting)
 
     def draw_form(self, kept):
         while (c := self.form_box.get_first_child()) is not None:
@@ -736,23 +858,32 @@ class AskView(Gtk.Box):
         grid = PictureGrid(PICTURE_BUTTON, PICTURE_ROW, 12)
         wrap = Adw.WrapBox(child_spacing=8, line_spacing=8, hexpand=True)
         self.button_widgets = [None] * len(v["buttons"])
+        self.twins = {}  # (a picture button's plain twin, shown in its place while the ask's tasting: i: button)
         for i, b in enumerate(v["buttons"]):
+            made = []
             if b.get("picture"):
                 unit, btn = self.picture_button(b, self.shown_n)
                 grid.append(unit)
+                made.append(btn)
+                if self.cutting:
+                    twin = self.twins[i] = Gtk.Button(label=b["label"], valign=Gtk.Align.START, visible=False)
+                    wrap.append(twin)
+                    made.append(twin)
             else:
                 btn = Gtk.Button(label=b["label"], valign=Gtk.Align.START)
                 wrap.append(btn)
+                made.append(btn)
             style = b.get("style") or "secondary"
-            if style == "primary":
-                btn.add_css_class("suggested-action")
-            elif style in COLOURS:
-                btn.add_css_class(f"ask-{style}")
-            btn.connect("clicked", lambda _b, i=i: self.press(i))
+            for w in made:
+                if style == "primary":
+                    w.add_css_class("suggested-action")
+                elif style in COLOURS:
+                    w.add_css_class(f"ask-{style}")
+                w.connect("clicked", lambda _b, i=i: self.press(i))
             self.button_widgets[i] = btn
         if grid.kids:
             self.pictures_row.append(grid)
-        self.pictures_row.set_visible(bool(grid.kids))
+        self.show_pictures()
         self.buttons_row.append(wrap)
         route = Gtk.MenuButton(label=wording.say("inbox.route_to"), css_classes=["flat"], valign=Gtk.Align.START,
                                tooltip_text=wording.say("inbox.route_tip"), always_show_arrow=True)
@@ -802,7 +933,7 @@ class AskView(Gtk.Box):
         box = self.proposal
         while (c := box.get_first_child()) is not None:
             box.remove(c)
-        for b in getattr(self, "button_widgets", ()):
+        for b in (*getattr(self, "button_widgets", ()), *getattr(self, "twins", {}).values()):
             b.remove_css_class("ask-suggested")
         p = self.ask.get("proposal")
         if not p or not self.live():
@@ -828,6 +959,8 @@ class AskView(Gtk.Box):
                 text.append(Gtk.Label(label=p["text"], xalign=0, wrap=True))
             if isinstance(p.get("button"), int) and p["button"] < len(self.button_widgets):
                 self.button_widgets[p["button"]].add_css_class("ask-suggested")
+                if p["button"] in self.twins:
+                    self.twins[p["button"]].add_css_class("ask-suggested")
             key = (p.get("model"), p.get("button"), repr(p.get("values")))
             if getattr(self, "filled_from", None) != key:  # (filled once: what's typed after it, kept)
                 self.filled_from = key
@@ -1514,6 +1647,8 @@ class AskInChat(Gtk.Box):
             show.set_visible(cut or clip.open)
             clip.queue_draw()
         def text_end(width):
+            if view.previews:  # (its pictures: its own Show more, from a taste of them to the whole of it)
+                return 0
             end = 0
             for w in (view.top, view.body_box, view.comments_box, view.pictures_row):  # (its pictures too: what it's about)
                 if w.get_visible():

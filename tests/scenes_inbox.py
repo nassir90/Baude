@@ -112,6 +112,26 @@ Work ran out this morning; Home and Team have plenty left.
 | Home | 41% | Mon 06:00 | ![Home, last 7 days](use-home.png) |
 | Team | 17% | Mon 06:00 | ![Team, last 7 days](use-team.png) |
 """),
+    "screens": dict(
+        bot="Fern", task="Store listing", title="Kestrel app: store screenshots ready?", ago=1800,
+        buttons=[("Upload these", "primary"), ("Redo them", None)],
+        pictures=["app-1.png", "app-2.png", "app-3.png", "app-4.png", "app-5.png"],
+        body="""### Store screenshots ready?
+
+Five screens for the Kestrel Coffee app's store listing, at the phone's size.
+
+![Menu](app-1.png)
+
+![Your cup](app-2.png)
+
+![Rewards](app-3.png)
+
+![Shops](app-4.png)
+
+![Account](app-5.png)
+
+Upload them to replace the listing's screenshots, or have me redo them.
+"""),
 }
 ORDER = ("logo", "review", "limit", "digest", "deploy")
 
@@ -499,3 +519,25 @@ def _(app):
     T.pump(1)
     tall(win, page, page.col)
     return win
+
+
+def previews(app, keys, opened=False):
+    """The Inbox's list of just these asks: cut, a taste of each one's pictures by its Show more (opened: Show more
+    pressed on each)."""
+    win = base(app, keys)
+    page = win.open_inbox()
+    pictures(win)
+    for card in page.cards.values():
+        if opened and hasattr(card.view, "set_opened"):
+            card.view.set_opened(True)
+    pictures(win)
+    tall(win, page, page.col)
+    return win
+
+
+for _key in ("digest", "screens", "logo"):
+    for _how, _kw in (("", {}), ("-opened", {"opened": True})):
+        scene(f"inbox-previews-{_key}{_how}", f"The {_key} ask in the Inbox's list, "
+              + ("Show more pressed" if _how else "cut, a taste of its pictures"), size=SIZE)(
+            lambda app, k=_key, kw=_kw: previews(app, (k,), **kw))
+

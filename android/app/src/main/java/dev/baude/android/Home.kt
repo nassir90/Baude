@@ -847,7 +847,8 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             val title = chatName(s) ?: Wording.Common.untitled
             val mark = metaMark(item.hostId, item.id)
-            Text(markedName(title, mark?.how, mark != null), style = Type.body, color = if (dead || off) c.dim else c.fg,
+            Text(markedName(title, mark?.how, mark != null), style = Type.body, color = if (dead || off ||
+                s.botChildArchiveAt != null) c.dim else c.fg, // (a finished Bot subagent on its archive clock: greyed, #382)
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (dead) Icon(Adwaita.NoConnection, Wording.Sidebar.noConnection, tint = c.dim, modifier = Modifier.size(16.dp.icon))
             else HeldTag(s)

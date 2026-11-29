@@ -51,9 +51,6 @@ private fun wordLineDiff(old: String, new: String): String {
     val l = Array(n + 1) { IntArray(m + 1) }
     for (i in n - 1 downTo 0) for (j in m - 1 downTo 0)
         l[i][j] = if (x[i] == y[j]) l[i + 1][j + 1] + 1 else maxOf(l[i + 1][j], l[i][j + 1])
-    val words = x.count { it.isNotBlank() } + y.count { it.isNotBlank() }
-    if (words > 0 && 2 * l[0][0] < words / 2) // (more than half of it changed: the line taken out, then put in,
-        return mark(old, DEL_OPEN, DEL_CLOSE) + "  \n" + mark(new, INS_OPEN, INS_CLOSE) // whole, not a word here and there)
     val ops = ArrayList<Pair<Char, String>>() // ('=' same, '-' taken out, '+' put in), a token each
     var i = 0
     var j = 0
@@ -62,6 +59,10 @@ private fun wordLineDiff(old: String, new: String): String {
         else if (j < m && (i == n || l[i][j + 1] >= l[i + 1][j])) { ops.add('+' to y[j]); j++ }
         else { ops.add('-' to x[i]); i++ }
     }
+    val words = x.count { it.isNotBlank() } + y.count { it.isNotBlank() }
+    val kept = ops.count { it.first == '=' && it.second.isNotBlank() }
+    if (words > 0 && 4 * kept < 3 * words / 2) // (more than a quarter of its words changed: the line taken out, then
+        return mark(old, DEL_OPEN, DEL_CLOSE) + "  \n" + mark(new, INS_OPEN, INS_CLOSE) // put in, whole)
     // (a short run kept between two changes, spaces and a short word or two, taken into them: one change reads as
     // one, not a word here and there, as Record's do)
     val runs = ArrayList<Pair<Char, List<String>>>()

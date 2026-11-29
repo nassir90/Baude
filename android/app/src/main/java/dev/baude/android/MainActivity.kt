@@ -50,7 +50,13 @@ class MainActivity : ComponentActivity() {
         }
         Update.start(this) // (a newer build on the Baude site: downloaded and offered, Update at the home screen's foot)
         val kept = savedInstanceState?.getStringArrayList("screen")
-        if (kept != null && kept.isNotEmpty()) screen.value = kept // (turned, or dark mode switched: where it was)
+        if (kept != null && kept.isNotEmpty()) {
+            screen.value = kept // (turned, or dark mode switched: where it was)
+            if (kept[0] == "feedback") {
+                feedbackRoute = kept
+                feedbackReturn = if (kept.size >= 3) listOf("chat", kept[1], kept[2]) else listOf("contacts")
+            }
+        }
         else {
             if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
             opened(intent)

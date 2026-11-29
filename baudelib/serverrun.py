@@ -542,6 +542,8 @@ class ServerRunning:
         for cap in captures:
             if not isinstance(cap, dict) or not isinstance(cap.get("png"), str):
                 raise ValueError("feedback capture needs a PNG")
+            if len(cap["png"]) > ((wire.CONSTANTS["IMAGE_BYTES_MAX"] + 2) // 3) * 4:
+                raise ValueError("feedback capture exceeds the image limit")
             try:
                 png = base64.b64decode(cap["png"], validate=True)
             except (ValueError, base64.binascii.Error):

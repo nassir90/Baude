@@ -1142,8 +1142,7 @@ class InboxPage(Gtk.ScrolledWindow):
                     tag = Gtk.Label(label=wording.say("asks.allow_tool", tool=title), valign=Gtk.Align.CENTER,
                                     ellipsize=Pango.EllipsizeMode.END, max_width_chars=30)
                     tag.add_css_class("row-tag")
-                    row.get_child().insert_child_after(tag, row.get_child().get_first_child()) \
-                        if row.get_child().get_first_child() is not None else row.get_child().append(tag)
+                    before_dot(row, tag)
                     if first.get("tool") != "AskUserQuestion" and (remote := s.get("server")) is not None and remote.state == "alive":
                         for allow, label in ((True, wording.say("common.allow")), (False, wording.say("common.deny"))):
                             button = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["flat"])
@@ -1156,7 +1155,7 @@ class InboxPage(Gtk.ScrolledWindow):
                         tag = Gtk.Label(label=wording.say("cut_short.line"), valign=Gtk.Align.CENTER,
                                         ellipsize=Pango.EllipsizeMode.END, max_width_chars=30)
                         tag.add_css_class("row-tag")
-                        row.get_child().append(tag)
+                        before_dot(row, tag)
                         if (remote := s.get("server")) is not None and remote.state == "alive":  # (Continue, as Allow is)
                             go = Gtk.Button(label=wording.say("common.continue"), valign=Gtk.Align.CENTER,
                                             css_classes=["flat"])
@@ -1185,6 +1184,16 @@ class InboxPage(Gtk.ScrolledWindow):
         remote.request({"op": "input", "session": session["id"], "msg": {"type": "control_response",
                        "response": {"subtype": "success", "request_id": rid, "response": response}}},
                        lambda reply: toast(self, wording.say("inbox.not_waiting")) if reply.get("op") == "error" else None)
+
+
+def before_dot(row, w):
+    """w put in a listed chat's row just before its dot (after its name), as the phone's has its tag."""
+    dot = getattr(row, "dot", None)
+    box = row.get_child()
+    if dot is not None and dot.get_parent() is box:
+        box.insert_child_after(w, dot.get_prev_sibling())
+    else:
+        box.append(w)
 
 
 def nested(chats):

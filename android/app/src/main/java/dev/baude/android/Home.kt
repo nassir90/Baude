@@ -668,8 +668,7 @@ private fun folderKey(e: androidx.compose.ui.input.key.KeyEvent, k: FolderKeys):
 @Composable
 private fun HostBanner(text: String) {
     val c = LocalBaude.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp)).background(c.card)
-        .border(1.dp, c.rule, RoundedCornerShape(12.dp))) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).adwCard(c)) {
         Text(text, style = Type.body, color = c.dim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(12.dp))
     }
 }

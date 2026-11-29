@@ -141,7 +141,8 @@ object Inbox {
         asks.flatMap { (h, l) -> l.map { h to it } }.sortedByDescending { it.second.at?.toDouble() ?: 0.0 }
 
     /** How many asks are waiting on you, on every host. */
-    fun waiting(): Int = asks.values.sumOf { l -> l.count { it.status == "waiting" } }
+    /** How many asks wait on you: not those you've written back to since their latest version (inbox.needs_you, #362). */
+    fun waiting(): Int = asks.values.sumOf { l -> l.count { it.status == "waiting" && it.replied != it.versions?.lastOrNull()?.n } }
 
     /** The ask's form's values (its last version's fields, each its default till it's filled). */
     fun form(host: String, a: Msg.InboxAsk, v: Msg.InboxVersion): SnapshotStateMap<String, Any> {

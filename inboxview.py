@@ -58,7 +58,6 @@ def css():
 .ask-picture-frame picture:hover {{ filter: brightness(0.94); }}
 .picture-view {{ margin: 8px; padding: 6px; border-radius: 99px; background-color: alpha(black, 0.55); color: white; }}
 button.picture-press {{ padding: 8px 12px; font-weight: bold; }}
-.ask-fade {{ background-image: linear-gradient(alpha(@card_bg_color, 0), @card_bg_color); min-height: {FADE}px; }}
 .ask-gone {{ opacity: 0.55; }}
 .ask-proposal {{ padding: 8px 12px; border-radius: 10px; background-color: alpha(@accent_bg_color, 0.1); }}
 button.ask-suggested {{ outline: 2px solid alpha(@accent_color, 0.8); outline-offset: 1px; }}
@@ -90,7 +89,9 @@ def title_of(version):
 
 
 def waiting_count():
-    return sum(a.get("status") == "waiting" for a in network().asks())
+    """How many asks wait on you: not those you've written back to since their latest version (#362)."""
+    from baudelib.inbox import needs_you
+    return sum(needs_you(a) for a in network().asks())
 
 
 def find_ask(key, aid):
@@ -363,7 +364,29 @@ class Cut(Gtk.Widget):
             GLib.idle_add(lambda: (self.on_cut(cut), False)[1])
 
     def do_snapshot(self, snapshot):
+        """Cut: its child faded out over its last FADE px (a mask of the child itself, so it fades into whatever's
+        under it, never a band of the card's colour over it: BaudeInternal#357)."""
+        w, h = self.get_width(), self.get_height()
+        if not self.cut or self.open or h <= FADE:
+            self.snapshot_child(self.child, snapshot)
+            return
+        from gi.repository import Graphene, Gsk
+        snapshot.push_mask(Gsk.MaskMode.ALPHA)
+        top, bottom = Gdk.RGBA(), Gdk.RGBA()
+        top.parse("black")
+        bottom.parse("rgba(0,0,0,0)")
+        snapshot.append_color(top, Graphene.Rect().init(0, 0, w, h - FADE))
+        start, end = Graphene.Point(), Graphene.Point()
+        start.x, start.y, end.x, end.y = 0, h - FADE, 0, h
+        stops = []
+        for offset, color in ((0.0, top), (1.0, bottom)):
+            stop = Gsk.ColorStop()
+            stop.offset, stop.color = offset, color
+            stops.append(stop)
+        snapshot.append_linear_gradient(Graphene.Rect().init(0, h - FADE, w, FADE), start, end, stops)
+        snapshot.pop()
         self.snapshot_child(self.child, snapshot)
+        snapshot.pop()
 
     def set_open(self, on):
         self.open = on
@@ -406,8 +429,8 @@ def field_rows(form):
 
 
 def route_menu(ask, pick_model, pick_bot):
-    """Route to…'s popover: Have a model answer (the ask's host's models, as the model picker names them), then Send
-    to a Bot (that host's Bots)."""
+    """Route to…'s popover: Send to a Bot (that host's Bots), then Have a model answer (the ask's host's models, as the
+    model picker names them)."""
     r = ask["server"]
     view = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6)
     pop = Gtk.Popover(child=view, has_arrow=False)
@@ -424,6 +447,14 @@ def route_menu(ask, pick_model, pick_bot):
         b.connect("clicked", lambda *_: (pop.popdown(), fn()))
         view.append(b)
 
+    bots = sorted((s for s in r.sessions.values() if s.get("bot") and not s.get("archived")),
+                  key=lambda s: ((s.get("bot") or {}).get("name") or "").lower())
+    if bots:  # (the Bots first: BaudeInternal#360)
+        heading(wording.say("inbox.send_to_bot"))
+        for s in bots:
+            name = (s.get("bot") or {}).get("name") or chat_name(s) or "Bot"
+            item(avatar(remote_info({**s, "server": r}), name), name, lambda s=s: pick_bot(s["id"]))
+        view.append(Gtk.Separator(margin_top=4, margin_bottom=4))
     listed = r.info.get("models") or []
     models = [m for m in listed if isinstance(m, dict) and isinstance(m.get("value"), str)
               and m["value"] not in providerslib.DEFAULTS]
@@ -432,14 +463,6 @@ def route_menu(ask, pick_model, pick_bot):
         name = providerslib.model_name(m["value"], listed)
         icon = Gtk.Image(icon_name=pickers.model_icon(m["value"], name) or "baude-model-claude-symbolic")
         item(icon, name, lambda m=m: pick_model(m["value"]))
-    bots = sorted((s for s in r.sessions.values() if s.get("bot") and not s.get("archived")),
-                  key=lambda s: ((s.get("bot") or {}).get("name") or "").lower())
-    if bots:
-        view.append(Gtk.Separator(margin_top=4, margin_bottom=4))
-        heading(wording.say("inbox.send_to_bot"))
-        for s in bots:
-            name = (s.get("bot") or {}).get("name") or chat_name(s) or "Bot"
-            item(avatar(remote_info({**s, "server": r}), name), name, lambda s=s: pick_bot(s["id"]))
     return pop
 
 
@@ -459,6 +482,7 @@ class AskView(Gtk.Box):
         top.append(self.face)
         self.from_line = Gtk.Label(xalign=0, hexpand=True, valign=Gtk.Align.CENTER, ellipsize=Pango.EllipsizeMode.END)
         self.from_line.add_css_class("sender-from")
+        self.from_line.connect("activate-link", lambda *_: self.open_asker() or True)  # (#365)
         top.append(self.from_line)
         self.state = Gtk.Label(valign=Gtk.Align.CENTER, css_classes=["dim-label", "caption"], visible=False)
         top.append(self.state)
@@ -505,7 +529,8 @@ class AskView(Gtk.Box):
         if child is None and (ask.get("run") or ask.get("bot")):  # (a Bot's picture; a chat that isn't one, none)
             self.face.append(avatar(info, ask.get("bot")))
         self.face.set_visible(self.face.get_first_child() is not None)
-        self.from_line.set_label(from_line(ask))
+        self.from_line.set_markup(f'<a href="asker">{GLib.markup_escape_text(from_line(ask))}</a>'
+                                  if ask.get("session") else GLib.markup_escape_text(from_line(ask)))
         state = wording.say("inbox.not_answered" if ask.get("run") else "inbox.chat_stopped") if self.gone() else \
             wording.say("inbox.sent_to", bot=ask["sent_to_name"]) if ask.get("sent_to_name") else ""
         self.state.set_label(state)
@@ -555,21 +580,18 @@ class AskView(Gtk.Box):
         if not self.cutting:
             self.body_box.append(md)
             return
-        fade = Gtk.Box(valign=Gtk.Align.END, css_classes=["ask-fade"], can_target=False, visible=False)
         show = Gtk.Button(label=wording.say("git.show_more"), css_classes=["flat"], halign=Gtk.Align.START,
                           visible=False)
 
         def cut_changed(cut):
-            fade.set_visible(cut and not clip.open)
             show.set_visible(cut or clip.open)
+            clip.queue_draw()  # (its fade: Cut's own, as it's cut or not)
         clip = Cut(md, CUT, cut_changed)
-        over = Gtk.Overlay(child=clip)
-        over.add_overlay(fade)
+        over = clip
 
         def toggle(*_):
             clip.set_open(not clip.open)
             show.set_label(wording.say("inbox.show_less" if clip.open else "git.show_more"))
-            fade.set_visible(not clip.open and bool(clip.cut))
         show.connect("clicked", toggle)
         self.body_box.append(over)
         self.body_box.append(show)
@@ -734,11 +756,24 @@ class AskView(Gtk.Box):
                 done(reply)
         r.request(msg, got)
 
+    def open_asker(self):
+        """Its From line clicked: the chat that asked (a task's: its Bot's) opened, as the sidebar opens it."""
+        r, sid = self.ask["server"], self.ask.get("session")
+        listed = r.sessions.get(sid) if sid else None
+        if listed is None:
+            return
+        self.win.show_chat()
+        if sid != self.win.session_id:
+            self.win.open_remote_soon(remote_info({**listed, "server": r}))
+
+    concluded = None  # (what's done once a button's press is taken: an ask's tab closed, AskPage)
+
     def press(self, i):
         if not self.live():
             return
         self.request({"op": "inbox_press", "ask": self.ask["id"], "button": i, "values": self.values(),
-                      "version": self.ask["versions"][self.shown_n - 1].get("n")})
+                      "version": self.ask["versions"][self.shown_n - 1].get("n")},
+                     lambda _reply: self.concluded is not None and self.concluded())
 
 
 class AskCard(Gtk.Box):
@@ -780,7 +815,8 @@ class AskCard(Gtk.Box):
         self.title.set_tooltip_text(title)
         self.at.set_label(when(ask["at"]))
         self.at.set_visible(not gone)
-        self.dot.set_visible(not gone)
+        from baudelib.inbox import needs_you
+        self.dot.set_visible(not gone and needs_you(ask))  # (written back to: not waiting on you, #362)
         (self.add_css_class if gone else self.remove_css_class)("ask-gone-card")
         self.title_label.set_opacity(0.55 if gone else 1.0)
         self.view.update(ask)
@@ -892,6 +928,7 @@ class AskPage(Gtk.Box):
         css()
         self.win, self.key, self.aid = win, ask["server"].key, ask["id"]
         self.view = AskView(win, ask)
+        self.view.concluded = self.conclude  # (answered with a button: its tab closed, BaudeInternal#363)
         self.view.set_margin_top(18)
         self.view.set_margin_bottom(18)
         self.view.set_margin_start(28)
@@ -913,6 +950,12 @@ class AskPage(Gtk.Box):
         self.writing.input.add_controller(keys)
         self.append(self.writing)
         self.writing.set_visible(writes_to(ask))
+
+    def conclude(self):
+        """Answered with one of its buttons: its tab closed, the Inbox's list shown."""
+        tabs = getattr(self.win, "inbox_tabs", None)
+        if tabs is not None and tabs.get(("ask", self.key, self.aid)) is not None:
+            tabs.close(("ask", self.key, self.aid))
 
     def _key(self, _c, keyval, _code, state):
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and composerview.sends(state):

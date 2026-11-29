@@ -101,6 +101,13 @@
         }
       ],
       "description": "How it was answered."
+    },
+    "replied": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The version the person last wrote back to in its box (inbox_say): not needing them again till a newer version's put (BaudeInternal#362)."
     }
   },
   "required": [

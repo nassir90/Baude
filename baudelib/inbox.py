@@ -97,6 +97,11 @@ def shown(ask):
                          for v in ask["versions"]]}
 
 
+def needs_you(ask):
+    """Does an ask wait on its person: waiting, and not written back to since its latest version (replied)?"""
+    return ask.get("status") == "waiting" and ask.get("replied") != (ask.get("versions") or [{}])[-1].get("n")
+
+
 def title_of(version):
     """What an ask's called in the list: its title, else its body's first line that says something."""
     if version.get("title"):
@@ -284,7 +289,7 @@ class Inbox:
     def waiting(self):
         """How many asks wait (the menu bar's, and a restart's: what it would stop)."""
         with self.lock:
-            return sum(a["status"] == "waiting" for a in self.asks.values())
+            return sum(needs_you(a) for a in self.asks.values())
 
     # ---- a script's
     def _run_ask(self, msg):
@@ -639,6 +644,10 @@ class Inbox:
                 raise ValueError(wording.say("inbox.chat_archived"))
             srv.take_input(conn, s, {"type": "user", "uuid": str(uuid.uuid4()),
                                      "message": {"role": "user", "content": told}})
+        with self.lock:  # (written back to: theirs answered, till a newer version's put: BaudeInternal#362)
+            ask["replied"] = ask["versions"][-1].get("n")
+        self.save()
+        self.tell(ask)
         return {"ask": ask["id"]}
 
     def route(self, conn, msg):

@@ -1548,7 +1548,8 @@ class WindowRemote:
         self.permission_card(rid, name, inp, req.get("tool_use_id"))
         self.tell_desktop(self.session_id, wording.say("asks.has_question_for_you", name="Claude")
                           if name == "AskUserQuestion"
-                          else wording.say("asks.waiting_for_tool", tool=tool_label(name) if name else wording.say("asks.a_tool")))
+                          else wording.say("asks.allow_tool", tool=toolnames.permission_title(name, inp)
+                                           or wording.say("asks.a_tool")))
 
     def sign_in(self, args=(), ask=None, login=None):
         """/login (or a turn that failed for want of it: ask, its error; a host's chat's sign-in as its host has it:
@@ -1722,7 +1723,7 @@ class WindowRemote:
         row = Gtk.Box(spacing=6)
         box = None
         asking = name == "AskUserQuestion" and isinstance(inp.get("questions"), list)
-        shown = tool_label(toolnames.normalize_call(name, inp)[0])  # (one kept by its title: the tool its input says)
+        shown = toolnames.permission_title(name, inp) or wording.say("asks.a_tool")
         if card is None:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             box.add_css_class("perm-card")

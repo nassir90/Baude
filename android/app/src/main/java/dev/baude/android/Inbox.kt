@@ -217,7 +217,9 @@ object Inbox {
 
     /** How many asks are waiting on you, on every host. */
     /** How many asks wait on you: not those you've written back to since their latest version (inbox.needs_you, #362). */
-    fun waiting(): Int = asks.values.sumOf { l -> l.count { it.status == "waiting" && it.replied != it.versions?.lastOrNull()?.n } }
+    fun waiting(): Int = asks.values.sumOf { l -> l.count { it.status == "waiting" && it.replied != it.versions?.lastOrNull()?.n } } +
+        Mesh.sessions.values.sumOf { l -> l.count { it.archived != true && it.draft != true &&
+            (Mesh.dot(it) == "waiting" || !it.asks.isNullOrEmpty()) } }
 
     /** The ask's form's values (its last version's fields, each its default till it's filled). */
     fun form(host: String, a: Msg.InboxAsk, v: Msg.InboxVersion): SnapshotStateMap<String, Any> {
@@ -423,8 +425,8 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     val c = LocalBaude.current
     Mesh.tick.value
     val asks = Inbox.all()
-    val pending = chatsWhere { !it.asks.isNullOrEmpty() }
-    val running = chatsWhere { it.state == "working" && it.asks.isNullOrEmpty() }
+    val pending = chatsWhere { Mesh.dot(it) == "waiting" || !it.asks.isNullOrEmpty() }
+    val running = chatsWhere { it.state == "working" && Mesh.dot(it) != "waiting" && it.asks.isNullOrEmpty() }
     AskPictures {
     CompositionLocalProvider(LocalOpenChat provides open) {
     Box(Modifier.fillMaxSize().background(c.frame)) {
@@ -458,11 +460,21 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests) }
                         items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
                             val first = item.s.asks?.firstOrNull()
-                            val tool = McpNames.normalizeCall(first?.tool.orEmpty(), first?.input).first
-                            Box(Modifier.padding(horizontal = Gap.inside)) {
-                                ChatRow(item, Wording.Asks.allowTool(tool = toolTitle(tool).ifBlank { Wording.Asks.aTool })) {
-                                    open(item.hostId, item.id)
+                            Column(Modifier.padding(horizontal = Gap.inside)) {
+                                ChatRow(item, first?.let { Wording.Asks.allowTool(tool =
+                                    McpNames.permissionTitle(it.tool.orEmpty(), it.input).ifBlank { Wording.Asks.aTool }) }
+                                    ?: if (item.s.cut != null) Wording.CutShort.line else null) {
+                                        open(item.hostId, item.id)
                                 }
+                                if (first != null && first.tool != "AskUserQuestion" && Mesh.conn(item.hostId)?.state == "up")
+                                    Row(Modifier.padding(start = Gap.inside), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Button(Wording.Common.allow, suggested = true) {
+                                            Mesh.answerListed(item.hostId, item.id, first, true)
+                                        }
+                                        Button(Wording.Common.deny, destructive = true) {
+                                            Mesh.answerListed(item.hostId, item.id, first, false)
+                                        }
+                                    }
                             }
                         }
                     }

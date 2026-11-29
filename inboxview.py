@@ -99,9 +99,11 @@ def title_of(version):
 
 
 def waiting_count():
-    """How many asks wait on you: not those you've written back to since their latest version (#362)."""
+    """How many asks and chats wait on you across the mesh."""
     from baudelib.inbox import needs_you
-    return sum(needs_you(a) for a in network().asks())
+    return sum(needs_you(a) for a in network().asks()) + sum(
+        bool(s.get("state") == "waiting" or s.get("asks") or s.get("cut")) for s in network().sessions()
+        if not s.get("archived") and not s.get("draft"))
 
 
 def find_ask(key, aid):
@@ -1006,11 +1008,13 @@ class InboxPage(Gtk.ScrolledWindow):
 
     def fill_others(self):
         listed = [s for s in network().sessions() if not s.get("archived") and not s.get("draft")]
-        pending = [s for s in listed if s.get("asks")]
-        running = [s for s in listed if s.get("state") == "working" and not s.get("asks")]
+        pending = [s for s in listed if s.get("state") == "waiting" or s.get("asks") or s.get("cut")]
+        running = [s for s in listed if s.get("state") == "working" and s not in pending]
         def up(s):  # (its host there now or not: rows drawn while it was gone drawn again as it's back, #376)
             return getattr(s.get("server") or s.get("remote"), "state", None)
-        key = tuple((s["id"], s.get("state"), up(s), tuple(a.get("tool") or "" for a in s["asks"])) for s in pending) + \
+        key = tuple((s["id"], s.get("state"), s.get("cut"), up(s),
+                     tuple((a.get("request_id"), a.get("tool"), str(a.get("input"))) for a in s.get("asks") or []))
+                    for s in pending) + \
             ("|",) + tuple((s["id"], up(s)) for s in running)
         if key == self.others_key:
             return
@@ -1033,20 +1037,43 @@ class InboxPage(Gtk.ScrolledWindow):
                 row = sidebar.session_row(info, depth, last)
                 row.tree_parent = placed.get(s.get("spawned_by")) if depth else None
                 placed[s["id"]] = row
-                if group is pending:
+                if group is pending and s.get("asks"):
                     first = s["asks"][0]
-                    tool = toolnames.normalize_call(first.get("tool") or "", first.get("input"))[0]
-                    tool = toolnames.label(tool, wording.say("tool_calls.mcp")) if tool else wording.say("asks.a_tool")
-                    tag = Gtk.Label(label=wording.say("asks.allow_tool", tool=tool), valign=Gtk.Align.CENTER,
+                    title = toolnames.permission_title(first.get("tool") or "", first.get("input")) or wording.say("asks.a_tool")
+                    tag = Gtk.Label(label=wording.say("asks.allow_tool", tool=title), valign=Gtk.Align.CENTER,
                                     ellipsize=Pango.EllipsizeMode.END, max_width_chars=30)
                     tag.add_css_class("row-tag")
                     row.get_child().insert_child_after(tag, row.get_child().get_first_child()) \
                         if row.get_child().get_first_child() is not None else row.get_child().append(tag)
+                    if first.get("tool") != "AskUserQuestion" and (remote := s.get("server")) is not None and remote.state == "alive":
+                        for allow, label in ((True, wording.say("common.allow")), (False, wording.say("common.deny"))):
+                            button = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["flat"])
+                            button.connect("clicked", lambda _b, a=allow, session=s, request=first, host=remote:
+                                           self.answer_permission(host, session, request, a))
+                            row.get_child().append(button)
+                    row.dot.set_state("waiting")
+                elif group is pending:
+                    if s.get("cut"):
+                        tag = Gtk.Label(label=wording.say("cut_short.line"), valign=Gtk.Align.CENTER,
+                                        ellipsize=Pango.EllipsizeMode.END, max_width_chars=30)
+                        tag.add_css_class("row-tag")
+                        row.get_child().append(tag)
                     row.dot.set_state("waiting")
                 else:
                     row.dot.set_state("working")
                 row.info = info
                 self.others.append(row)
+
+    def answer_permission(self, remote, session, request, allow):
+        """Answer a listed permission on its host, then let its next listing remove the row's controls."""
+        rid = request.get("request_id")
+        if not rid or rid not in {a.get("request_id") for a in (remote.sessions.get(session["id"]) or {}).get("asks") or []}:
+            return
+        response = {"behavior": "allow"} if allow else \
+            {"behavior": "deny", "message": "The user denied this tool use."}
+        remote.request({"op": "input", "session": session["id"], "msg": {"type": "control_response",
+                       "response": {"subtype": "success", "request_id": rid, "response": response}}},
+                       lambda reply: toast(wording.say("inbox.not_waiting")) if reply.get("op") == "error" else None)
 
 
 def nested(chats):

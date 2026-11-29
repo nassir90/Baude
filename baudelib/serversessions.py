@@ -555,7 +555,16 @@ class ServerSessions:
             self.changed()
             return
         if kind == "control_response":  # (an answer to what claude asked)
-            s.asks.pop((msg.get("response") or {}).get("request_id"), None)
+            response = msg.get("response") or {}
+            rid = response.get("request_id")
+            held = s.asks.get(rid)
+            decision = response.get("response") or {}
+            if decision.get("behavior") == "allow" and "updatedInput" not in decision:
+                if held is None:
+                    raise ValueError("That permission is no longer waiting")
+                original = (held.get("request") or {}).get("input") or {}
+                msg = {**msg, "response": {**response, "response": {**decision, "updatedInput": original}}}
+            s.asks.pop(rid, None)
             if s.proc is not None:
                 s.proc.send(msg)
             s.used = time.time()

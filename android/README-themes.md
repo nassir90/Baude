@@ -215,6 +215,10 @@ The package is unpacked once into `$XDG_CACHE_HOME/baude/theme-packages/<sha256>
   empty (the inside left clear: the scene is its stage), `chat` once it has messages (the inside on glass),
   `inbox` while the Inbox is open. A shot is framed in the chat's area (a lens shift), not behind the sidebar.
   Record takes `home` while no notebook's open, `chat` otherwise.
+- **Its window's classes**: while the scene's drawn behind a window, the window has `scene-on` (taken off when it's
+  taken away or can't be drawn; kept while paused), and `scene-home`, `scene-chat` or `scene-inbox` for the shot. A
+  package's `theme.css` scopes a still picture of its scene (a fallback for desktops that don't draw it) to
+  `window:not(.scene-on)`.
 - **Presents**: the slot's chats are the sidebar's top-level chats (Bots first, as listed). A click on one, where
   nothing of the window's own is and the scene's clear (the stage, the Inbox), opens its chat; a drag pulls it on
   its string.

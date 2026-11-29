@@ -11,13 +11,18 @@ Baude's own, light and dark, as #rrggbb or #rrggbbaa (a colour another is made o
 A theme.css styles the apps' own classes (theming.CSS has them) and GTK's; a few are there for themes alone: the
 sessions sidebar itself is .baude-sidebar (.session-sidebar is its rows' look, which others share) and the Inbox is
 .inbox-page. Pictures go in as data: URLs (url("data:image/jpeg;base64,...")), the file staying under SIZE_MAX.
+While a desktop app draws a package's scene behind a window, that window has .scene-on (themescene: added as the scene
+is put in, taken off when it's taken away or can't be drawn; kept while it's paused, its last frame showing), with
+.scene-home, .scene-chat or .scene-inbox for the shot: a theme.css scopes a still picture of its scene, a fallback for
+an app that doesn't draw it, to window:not(.scene-on), so the live scene shows through instead.
 
 A theme may keep a package too, <name>/package.baudetheme: a zip of manifest.json (its name, version, credits, what
 its skin and scene are), tokens.json and theme.css (read from it where the folder has none of its own), colours.json
 (its colours worked out, for a phone with no host), skin.json, skin/ and fonts/ (the look of the apps' own views)
 and its scene (scene.json with glTF models, textures and GLSL, drawn behind the phone's views and the desktop apps'
-windows; android/README-themes.md has the format). The themes op says it has one (its size and SHA-256), and theme_file gives it in parts for the phone,
-or another machine's desktop apps, to install. install_package() puts a .baudetheme file here (python3 -m baudelib.themes install FILE)."""
+windows; android/README-themes.md has the format). The themes op says it has one (its size and SHA-256), and
+theme_file gives it in parts for the phone, or another machine's desktop apps, to install. install_package() puts a
+.baudetheme file here (python3 -m baudelib.themes install FILE)."""
 import copy
 import json
 import os

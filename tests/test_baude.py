@@ -3940,7 +3940,7 @@ def test_bot_docs_breadcrumb_and_tree(app):
     page alone in the dark inside; a page picked is read whole from its host, and saved back whole."""
     import botmemory
     import pickers
-    docs = {"memory.md": "remember", "Guides.md": "# Guides", "Guides/Style.md": "# Style", "Notes/Deep/X.md": "x"}
+    docs = {"Home.md": "remember", "Guides.md": "# Guides", "Guides/Style.md": "# Style", "Notes/Deep/X.md": "x"}
     sent = []
 
     class Host:
@@ -3950,8 +3950,8 @@ def test_bot_docs_breadcrumb_and_tree(app):
         def request(self, msg, done):
             sent.append(msg)
             if msg["op"] == "memory":
-                done({"op": "memory", "session": msg["session"], "text": docs["memory.md"], "seen": docs["memory.md"],
-                      "mtime": 1, "path": "/b/docs/memory.md"})
+                done({"op": "memory", "session": msg["session"], "text": docs["Home.md"], "seen": docs["Home.md"],
+                      "mtime": 1, "path": "/b/docs/Home.md"})
             elif msg["action"] == "list":
                 dirs = {p.rpartition("/")[0] for p in docs if "/" in p} | {"Notes"}
                 done({"op": "bot_docs", "session": msg["session"], "entries":
@@ -3970,9 +3970,13 @@ def test_bot_docs_breadcrumb_and_tree(app):
         page.show({"id": "11111111-1111-4111-8111-111111111111", "remote": Host(), "bot": True})
         pump(0.3)
         assert page.bar.get_visible() and page.editor.kept() == "remember", page.editor.kept()
-        assert page.crumb_labels() == ["docs", "/", "memory"], page.crumb_labels()
+        assert page.crumb_labels() == ["docs", "/", "Home"], page.crumb_labels()
+        win.show_panel(True)
+        win.panel.stack.set_visible_child(page)
+        pump(0.5)
+        snapshot(win, "bot_docs_home")
         assert not page.has_css_class("baude-inside") and page.main.has_css_class("baude-inside")
-        assert [r.page for r in iter_children(page.tree)] == ["Guides", "Guides:Style", "memory", "Notes",
+        assert [r.page for r in iter_children(page.tree)] == ["Guides", "Guides:Style", "Home", "Notes",
                                                              "Notes:Deep", "Notes:Deep:X"]
         assert not any(isinstance(w, Gtk.Image) for w in walk(page.tree)) and \
             isinstance(page.tree, pickers.TreeList) and page.tree.has_css_class("navigation-sidebar")
@@ -3982,6 +3986,8 @@ def test_bot_docs_breadcrumb_and_tree(app):
         page.tree_btn.set_active(True)
         assert page.tree_scroll.get_visible() and page.tree_scroll.has_css_class("session-sidebar")
         pump(0.2)
+        pump(0.3)
+        snapshot(win, "bot_docs_home_tree")
         heights = {r.get_height() for r in iter_children(page.tree)}
         assert max(heights) <= 30, heights  # (Record's compact rows, not libadwaita's tall ones)
         page.pick("Guides:Style")
@@ -3995,7 +4001,7 @@ def test_bot_docs_breadcrumb_and_tree(app):
         page.pick("Notes")
         pump(0.2)
         assert page.editor.kept() == "" and page.crumb_labels() == ["docs", "/", "Notes"]
-        page.pick("memory")
+        page.pick("Home")
         pump(0.3)
         assert page.doc is None and page.editor.kept() == "remember"
         assert page.record_args() == ["--host", page.remote.key, "--notebook", "bot:" + page.sid]
@@ -4772,7 +4778,7 @@ def test_bot_docs_review_bar(app):
             if msg["op"] == "memory":
                 done({"op": "memory", "text": msg.get("text", text), "seen": msg.get("seen", seen), "mtime": 1})
             else:
-                done({"op": "bot_docs", "entries": [{"path": "memory.md", "directory": False}]})
+                done({"op": "bot_docs", "entries": [{"path": "Home.md", "directory": False}]})
 
     win = app.window()
     try:

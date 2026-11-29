@@ -53,7 +53,7 @@ fun pagesUnder(pages: List<String>, page: String) = pages.filter { it.substringB
 /** A page's file in docs/ (Work:Plans: Work/Plans.md). */
 fun pagePath(page: String) = page.replace(':', '/') + ".md"
 
-const val MEMORY_PAGE = "memory"
+const val MEMORY_PAGE = "Home" // (a Bot's memory: its docs' Home, Home.md, the page every Record notebook has)
 
 private fun docChange(kind: String): String = when (kind) {
     "added" -> Wording.BotMemory.docAdded

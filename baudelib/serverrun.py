@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import uuid
+from pathlib import Path
 
 from baudelib import (
     access, accounts, agentproxy, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
@@ -1469,7 +1470,8 @@ class ServerRunning:
 
     def settle_bot_folders(self):
         """(as the host starts) Each Bot's folder named after it, a Bot's kept by its session's id till now too; one a
-        crash left between saving its folder's name and moving it, moved. Never stops the host."""
+        crash left between saving its folder's name and moving it, moved; its memory its docs' Home. Never stops
+        the host."""
         bots = os.path.join(self.state_dir, "bots")
         for s in list(self.sessions.values()):
             if not s.meta.get("bot"):
@@ -1484,7 +1486,9 @@ class ServerRunning:
                 if not s.meta.get("bot_folder"):
                     self.name_bot_folder(s, s.meta["bot"].get("name") or "Bot")
                     self.save(s)
-            except OSError as e:
+                if os.path.isdir(folder := bot_dir(self.state_dir, s.meta)):
+                    self.docs_folder(folder)  # (its memory its docs' Home, once: an update's)
+            except (OSError, ValueError) as e:
                 self.log(f"{s.id}: its Bot's folder not settled: {e}")
 
     # (what a Bot's conversation was, its thread's; what the Bot is, kept: the rest of its meta)
@@ -1696,14 +1700,14 @@ class ServerRunning:
             return base64.b64encode(f.read()).decode()
 
     def bot_memory(self, s, text=None, seen=None, **base):
-        """A Bot's memory: {text, seen, mtime, path}: memory.md's text and its mtime (in ns), and seen, what the user's
+        """A Bot's memory: {text, seen, mtime, path}: its Home's text (docs/Home.md) and its mtime (in ns), and seen, what the user's
         accepted of it (memory.seen.md, made as the memory is the first time it's asked for, if there's none). text
-        given: written, and seen with it if that's given; base_mtime given, only if memory.md's mtime is still that,
+        given: written, and seen with it if that's given; base_mtime given, only if Home.md's mtime is still that,
         else nothing's written and it's {refused: why, text, seen, mtime, path}, the memory as the Bot left it."""
         if not s.meta.get("bot"):
             raise ValueError(wording.say("host_errors.not_a_bot"))
         folder = bot_dir(self.state_dir, s.meta)
-        path, seen_path = os.path.join(self.docs_folder(folder), "memory.md"), os.path.join(folder, "memory.seen.md")
+        path, seen_path = os.path.join(self.docs_folder(folder), docsreview.MEMORY), os.path.join(folder, "memory.seen.md")
         if text is not None:
             if "base_mtime" in base and _mtime(path) != base["base_mtime"]:
                 return {"refused": wording.say("host_errors.memory_changed"), **self.memory_now(path, seen_path)}
@@ -1716,16 +1720,19 @@ class ServerRunning:
 
     @staticmethod
     def docs_folder(folder):
-        """A Bot's docs, moving its earlier memory into them once."""
+        """A Bot's docs, its memory their Home (docs/Home.md): one left where it was (docs/memory.md, or its
+        folder's memory.md, older still), or written there since by an agent told so, folded in (docsreview's
+        fold_memory) and committed."""
         docs = os.path.join(folder, "docs")
         if os.path.islink(docs):
             raise ValueError("Bot docs cannot be a link")
         os.makedirs(docs, mode=0o700, exist_ok=True)
-        old, new = os.path.join(folder, "memory.md"), os.path.join(docs, "memory.md")
-        if os.path.isfile(old) and not os.path.lexists(new):
-            os.replace(old, new)
-        if not os.path.lexists(new):
-            _write_text(new, "")
+        home = Path(docs, docsreview.MEMORY)
+        folded = [docsreview.fold_memory(Path(d, docsreview.OLD_MEMORY), home) for d in (docs, folder)]
+        if not os.path.lexists(home):
+            _write_text(str(home), "")
+        if any(folded):
+            ServerRunning.version_docs(folder)
         return docs
 
     @staticmethod
@@ -1757,6 +1764,11 @@ class ServerRunning:
         out = []
         for sid, name, folder in bots:
             docs, pages = os.path.join(folder, "docs"), {}
+            try:
+                if os.path.isdir(docs):
+                    self.docs_folder(folder)  # (a memory.md written since folded into Home)
+            except (OSError, ValueError):
+                pass
             for root, dirs, files in os.walk(docs, followlinks=False):
                 dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
                 for f in files:
@@ -1786,7 +1798,7 @@ class ServerRunning:
                 if text is None:
                     folder = bot_dir(self.state_dir, s.meta)
                     target = os.path.join(self.docs_folder(folder), *path.split("/"))
-                    if os.path.isfile(target) and not os.path.islink(target) and page != "memory":
+                    if os.path.isfile(target) and not os.path.islink(target) and page != docsreview.MEMORY[:-3]:
                         os.remove(target)
                         self.version_docs(folder)
                 else:

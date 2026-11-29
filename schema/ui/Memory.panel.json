@@ -1,5 +1,5 @@
 {
-  "description": "A Bot's memory, a page of the right-hand side panel: the notes (memory.md) the Bot keeps on its host, shown and edited in Record's Markdown page editor. Changes the Bot wrote since you last decided are drawn as tracked changes with Accept and Reject on each. Only exists while the open chat is a Bot (a chat with an identity and a host); otherwise the tab is hidden, and if it was shown the panel falls back to Meta.",
+  "description": "A Bot's memory, a page of the right-hand side panel: the notes the Bot keeps on its host (Home.md, its docs' Home page), shown and edited in Record's Markdown page editor. Changes the Bot wrote since you last decided are drawn as tracked changes with Accept and Reject on each. Only exists while the open chat is a Bot (a chat with an identity and a host); otherwise the tab is hidden, and if it was shown the panel falls back to Meta.",
   "apps": [
     "baude"
   ],

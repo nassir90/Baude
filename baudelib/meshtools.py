@@ -67,7 +67,7 @@ SCHEMAS = {
               "Bot's name if it's a Bot.",
               {"host": {"type": "string", "description": "A host's id or name"},
                "bots": {"type": "boolean", "description": "Only Bots"}}, []),
-    "bot_docs": ("List your Bot's docs tree, read one document, or write one. Its memory is memory.md within docs/. "
+    "bot_docs": ("List your Bot's docs tree, read one document, or write one. Its memory is Home.md within docs/. "
                  "A Bot's subchat uses the Bot's host even when it runs elsewhere in the mesh.",
                  {"action": {"type": "string", "enum": ["list", "read", "write"]},
                   "path": {"type": "string", "description": "A path relative to the Bot's docs/"},

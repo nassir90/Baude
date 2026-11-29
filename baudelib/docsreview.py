@@ -1,4 +1,4 @@
-"""Accepted copies of a Bot's docs, beside the existing memory.seen.md."""
+"""Accepted copies of a Bot's docs, beside its memory's (its Home's): memory.seen.md."""
 import hashlib
 import json
 import os
@@ -7,7 +7,8 @@ import tempfile
 
 from baudelib import wording
 
-MEMORY = "memory.md"
+MEMORY = "Home.md"  # (a Bot's memory: its docs' Home, the page every Record notebook has: recordstore.HOME)
+OLD_MEMORY = "memory.md"  # (where it was till then: folded into Home as it's next seen, fold_memory)
 MAX_BYTES = 1 << 20
 
 
@@ -47,6 +48,29 @@ def replace_text(path, text):
         Path(f.name).unlink(missing_ok=True)
 
 
+def fold_memory(old, home):
+    """A Bot's memory where it was (old: its docs' memory.md, or its folder's, older still) folded into its Home and
+    taken away: Home becomes it if Home's blank, or is it, a blank line, then what Home had. Whether it did."""
+    if not old.is_file() or old.is_symlink() or home.is_symlink():
+        return False
+    text, kept = old.read_text(encoding="utf-8"), text_at(home) or ""
+    if kept.strip() and text.strip() and kept.strip() != text.strip():
+        replace_text(home, text.rstrip("\n") + "\n\n" + kept)
+    elif not kept.strip():
+        replace_text(home, text)
+    old.unlink()
+    snapshot = home.parent.parent / "docs.seen.json"  # (Home's reviewed against memory.seen.md now, as the memory was)
+    try:
+        with snapshot.open(encoding="utf-8") as f:
+            seen = json.load(f)
+        if not snapshot.is_symlink() and (MEMORY in seen or OLD_MEMORY in seen):
+            replace_text(snapshot, json.dumps({k: v for k, v in seen.items() if k not in (MEMORY, OLD_MEMORY)},
+                                              ensure_ascii=False))
+    except (FileNotFoundError, ValueError):
+        pass
+    return True
+
+
 class Review:
     """The current files and their accepted copies. An unambiguous rename keeps its page as one change."""
 
@@ -59,7 +83,7 @@ class Review:
             for file in files:
                 path = Path(root, file)
                 name = path.relative_to(self.docs).as_posix()
-                if name == MEMORY or not file.endswith(".md") or path.is_symlink() or not path.is_file():
+                if name in (MEMORY, OLD_MEMORY) or not file.endswith(".md") or path.is_symlink() or not path.is_file():
                     continue
                 try:
                     if path.stat().st_size > MAX_BYTES:

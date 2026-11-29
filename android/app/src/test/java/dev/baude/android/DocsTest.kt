@@ -5,19 +5,19 @@ import org.junit.Test
 
 /** A Bot's docs as Record's pages (BaudeInternal#356). */
 class DocsTest {
-    private val entries = listOf(DocEntry("memory.md", false), DocEntry("Guides", true), DocEntry("Guides.md", false),
+    private val entries = listOf(DocEntry("Home.md", false), DocEntry("Guides", true), DocEntry("Guides.md", false),
         DocEntry("Guides/Style.md", false), DocEntry("Notes", true), DocEntry("Notes/Deep", true),
         DocEntry("Notes/Deep/X.md", false), DocEntry("picture.png", false))
 
     @Test fun pagesAsRecords() {
         val (pages, files) = docPages(entries)
-        assertEquals(listOf("Guides", "Guides:Style", "memory", "Notes", "Notes:Deep", "Notes:Deep:X"), pages)
-        assertEquals(setOf("memory", "Guides", "Guides:Style", "Notes:Deep:X"), files)
+        assertEquals(listOf("Guides", "Guides:Style", "Home", "Notes", "Notes:Deep", "Notes:Deep:X"), pages)
+        assertEquals(setOf("Home", "Guides", "Guides:Style", "Notes:Deep:X"), files)
     }
 
     @Test fun under() {
         val (pages, _) = docPages(entries)
-        assertEquals(listOf("Guides", "memory", "Notes"), pagesUnder(pages, ""))
+        assertEquals(listOf("Guides", "Home", "Notes"), pagesUnder(pages, ""))
         assertEquals(listOf("Notes:Deep"), pagesUnder(pages, "Notes"))
     }
 

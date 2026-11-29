@@ -434,7 +434,7 @@ object PhoneAgent {
      * its memory, as baudelib's bot_system tells a host's Bot). */
     private fun system(s: PhoneSession): String {
         val bot = s.meta.optJSONObject("bot")
-        val memory = File(s.folder, PhoneHost.MEMORY).takeIf { it.exists() }?.readText()?.trim().orEmpty()
+        val memory = PhoneHost.memory(s).takeIf { it.exists() }?.readText()?.trim().orEmpty()
         val head = (if (bot != null) "You are ${bot.optString("name")}, a Bot: a chat the user keeps coming back to, " +
             "with a name and a memory that last. " else "You are the assistant in a chat the user has started. ") +
             "You run on ${PhoneHost.name}, an Android phone in the user's Baude mesh of machines; your model runs on " +

@@ -135,8 +135,8 @@ def settings(app, profile=True, scrolled=False, links=False, memory=False):
     if memory:  # (to Memory: each process's memory and objects, Baude's opened to what grew)
         from gi.repository import Graphene, Gtk
         T.wait_for(lambda: "memory" in page.groups, "Memory", 30)
-        rows = [r for r in page.rows["memory"] if hasattr(r, "set_expanded")]
-        rows[0].set_expanded(True)
+        T.wait_for(lambda: any(getattr(r, "get_title", lambda: "")() == "Baude" for r in page.rows["memory"]), "Baude's", 30)
+        next(r for r in page.rows["memory"] if getattr(r, "get_title", lambda: "")() == "Baude").set_expanded(True)
         sw = T.find(page, Gtk.ScrolledWindow)[0]
         for _ in range(3):
             T.pump(0.5)

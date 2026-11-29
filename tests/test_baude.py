@@ -4070,7 +4070,7 @@ def test_inbox_shows_every_waiting_chat(app):
                  "both waiting chats", 20)
         labels = labels_text(page.others)
         assert "Allow: Merge PR into main?" in labels
-        assert "Cut short by a restart" in labels
+        assert "Cut short by a restart" in labels, labels
         assert "Allow" in labels and "Deny" in labels
     finally:
         with server.lock:

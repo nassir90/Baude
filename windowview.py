@@ -1133,6 +1133,9 @@ class WindowView:
             if getattr(self, "history_final", False):  # (and its background tasks that never ended, as when it opened)
                 self.settle_tasks()
                 self.show_cut(self.cut_state())
+            elif self.remote is not None and (listed := self.remote.sessions.get(self.session_id) or
+                                              getattr(self.proc, "listing", None)):
+                self.reconcile_tasks(listed, only_from_file=True)
         for w in [w for w in job.hidden if w.get_parent() is not job.slot]:  # (a call gone into a run's group: the
             w.set_visible(True)                                               # group's hidden instead)
             job.hidden.remove(w)
@@ -1389,15 +1392,37 @@ class WindowView:
             self.settle_tasks()
             self.show_cut(self.cut_state())
 
-    def settle_tasks(self):
-        """Background tasks (commands, subagents) a finished session's transcript never heard the end of: interrupted,
-        not running for ever. When it opens, and as each earlier part is drawn (fill_item): one started there and
-        never ended came back as running, its spinner going, counted in the header, its subagent followed again."""
-        for task in self.tasks.values():
-            if task.get("from_file") and task.get("status") == "running":
-                task["status"] = "interrupted"
-                card = self.tool_cards.get(task.get("tool_use_id"))
-                if card is not None and card.state in ("running", "background"):
-                    card.set_state("interrupted")
-                self.panel.update_task(task)
+    def settle_tasks(self, alive=None, only_from_file=True, task_ids=None):
+        """Background tasks (commands, subagents) whose claude is gone or no longer running them: interrupted, not
+        running for ever. alive: task_ids the host still runs (None: none are kept); only_from_file: only tasks
+        rebuilt from the transcript; task_ids: only these task_ids."""
+        for tid, task in self.tasks.items():
+            if task.get("status") != "running":
+                continue
+            if only_from_file and not task.get("from_file"):
+                continue
+            if task_ids is not None and tid not in task_ids:
+                continue
+            if alive is not None and tid in alive:
+                continue
+            task["status"] = "interrupted"
+            card = self.tool_cards.get(task.get("tool_use_id"))
+            if card is not None and card.state in ("running", "background"):
+                card.set_state("interrupted")
+            self.panel.update_task(task)
         self.update_tasks_indicator()
+
+    def reconcile_tasks(self, listing, only_from_file=False):
+        """Settle background tasks in self.tasks that the session's host says are no longer running."""
+        if not isinstance(listing, dict):
+            return
+        if listing.get("state") == "stopped":
+            self.settle_tasks(only_from_file=only_from_file)
+        elif "running_tasks" in listing:
+            self.settle_tasks(alive=set(listing["running_tasks"]), only_from_file=only_from_file)
+        else:  # (older host without running_tasks: at least settle non-subagent tasks absent from commands)
+            live_cmds = {c.get("id") for c in listing.get("commands") or [] if isinstance(c, dict)}
+            dead = {tid for tid, t in self.tasks.items()
+                    if t.get("status") == "running" and t.get("task_type") != "local_agent" and tid not in live_cmds}
+            if dead:
+                self.settle_tasks(only_from_file=only_from_file, task_ids=dead)

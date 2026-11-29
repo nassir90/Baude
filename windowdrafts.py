@@ -1809,6 +1809,12 @@ class WindowDrafts:
     def h_note(self, msg):  # (the host process's word on the chat: its worktree made again, say)
         self.note(msg.get("text") or "")
 
+    def h_tasks_ended(self, msg):
+        """The host replaced or stopped this session's claude without closing our attach: its old background tasks died."""
+        ids = {t for t in msg.get("task_ids") or [] if isinstance(t, str)}
+        if ids:
+            self.settle_tasks(only_from_file=False, task_ids=ids)
+
     def h_said(self, msg):
         """A message the chat was sent from elsewhere, as its agent's given it (its host's word: claude never says one
         back), drawn as its transcript's record of it is: as who it's from if not you (sender), as its host says."""

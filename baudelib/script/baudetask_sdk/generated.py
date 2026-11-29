@@ -1228,6 +1228,8 @@ class Session(Obj):
         subagents (number): The mtime of its subagents' newest file (0 for none: what a client's copy is checked
             against).
         commands (array of Command): What its agent is running; none once its agent's gone.
+        running_tasks (array of string): The task_ids of background tasks and subagents its agent is running
+            now; none once its agent's gone.
         cut (number or None): When the host process stopped its agent at a turn or asking (shutting down, a
             quit, a restart), so a head can offer to carry it on; null once a user message is sent to it.
         bot (BotListing or None): A Bot's; null for a chat.

@@ -566,7 +566,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         # (and the host listed: this machine's again while the one picked is gone)
         seen = (sorted(hosts), sorted((s["id"], s.get("title"), s.get("state"), s["server"].state, s.get("cwd"),
                                        s.get("said"), s.get("group"), bool(s.get("archived")), len(s.get("held") or []),
-                                       str(s.get("bot")), s.get("bot_child_archive_at"))  # (a Bot made, renamed, its
+                                       str(s.get("bot")), s.get("bot_child_archive_at"),
+                                       s.get("spawned_by"), s.get("fork_from"))  # (a Bot made, renamed, reparented,
                                        # picture changed, or a child finished)
                                       for s in network().sessions() if self.shows(s, hosts, groups, assigned)
                                       or s["id"] in getattr(self, "listed_remote", ())))
@@ -730,11 +731,16 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                 groups[key][2].remove(info)
                 gone.append(info)
                 archived_ids.add(info["id"])
-        for key, (_label, _folder, items) in list(groups.items()):
-            for info in list(items):
-                if (up := home.get(info.get("spawned_by"))) is not None and up != key:
-                    items.remove(info)
-                    groups[up][2].append(info)
+        moved_group = True
+        while moved_group:
+            moved_group = False
+            for key, (_label, _folder, items) in list(groups.items()):
+                for info in list(items):
+                    if (up := home.get(info.get("spawned_by"))) is not None and up != key:
+                        items.remove(info)
+                        groups[up][2].append(info)
+                        home[info["id"]] = up
+                        moved_group = True
         groups = {k: g for k, g in groups.items() if g[2]}
         order_of = lambda items: sorted(items, key=lambda i: (not i.get("unsaved"), -last_used(i)))  # noqa: E731
         groups = {k: [label, folder, fork_tree(order_of(items))] for k, (label, folder, items) in groups.items()}

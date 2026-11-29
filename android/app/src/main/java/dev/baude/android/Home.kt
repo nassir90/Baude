@@ -237,11 +237,15 @@ fun shortPath(hostId: String, cwd: String): String {
  * listed only under the agent that started it, never among its own host's chats (Baude's started_elsewhere;
  * schema/ui/Sidebar.region.json). One whose agent is nowhere (deleted, say) is its host's. */
 fun startedElsewhere(): Set<String> {
-    val byKey = HashMap<String, Msg.Session>() // ("host/id" and "host/cli_id": the session)
+    val byKey = HashMap<String, Msg.Session>() // ("host/id" and "host/cli_id": exact id always beats cli_id)
     val hostsOf = HashMap<String, MutableSet<String>>() // (an id: the hosts that have a session by it)
-    for ((h, list) in Mesh.sessions) for (s in list) for (id in listOfNotNull(s.id?.ifBlank { null }, s.cliId?.ifBlank { null })) {
-        byKey["$h/$id"] = s
-        hostsOf.getOrPut(id) { HashSet() }.add(h)
+    for ((h, list) in Mesh.sessions) for (s in list) s.cliId?.ifBlank { null }?.let { cid ->
+        byKey["$h/$cid"] = s
+        hostsOf.getOrPut(cid) { HashSet() }.add(h)
+    }
+    for ((h, list) in Mesh.sessions) for (s in list) s.id?.ifBlank { null }?.let { sid ->
+        byKey["$h/$sid"] = s
+        hostsOf.getOrPut(sid) { HashSet() }.add(h)
     }
     fun far(h: String, s: Msg.Session, seen: Set<String>): Boolean {
         val p = s.spawnedBy?.ifBlank { null } ?: return false
@@ -267,11 +271,15 @@ fun sections(query: String): List<Section> {
     // another host started: only so); then the search)
     val everywhere = Mesh.sessions.flatMap { (h, list) -> list.filter { it.draft != true && "$h/${it.id.orEmpty()}" !in HomePrefs.hidden }.map { h to it } }
     fun key(h: String, s: Msg.Session) = "$h/${s.id.orEmpty()}"
-    val byKey = HashMap<String, Pair<String, Msg.Session>>() // ("host/id" and "host/cli_id": the session)
+    val byKey = HashMap<String, Pair<String, Msg.Session>>() // ("host/id" and "host/cli_id": exact id beats cli_id)
     val byId = HashMap<String, Pair<String, Msg.Session>>()  // (id or cli_id alone: an agent on another host)
-    for ((h, s) in everywhere) for (id in listOfNotNull(s.id.orEmpty(), s.cliId?.ifBlank { null })) {
-        byKey["$h/$id"] = h to s
-        byId.putIfAbsent(id, h to s)
+    for ((h, s) in everywhere) s.cliId?.ifBlank { null }?.let { cid ->
+        byKey["$h/$cid"] = h to s
+        byId.putIfAbsent(cid, h to s)
+    }
+    for ((h, s) in everywhere) s.id?.ifBlank { null }?.let { sid ->
+        byKey["$h/$sid"] = h to s
+        byId[sid] = h to s
     }
     fun agent(h: String, s: Msg.Session) = s.spawnedBy?.ifBlank { null }?.let { p -> byKey["$h/$p"] ?: byId[p] }?.takeIf { it.second !== s }
     val far = startedElsewhere() // (only ever under the agent on another host that started it)

@@ -161,3 +161,41 @@ fun DocsIdeaTree(pages: List<String>, files: Set<String>) {
         }
     }
 }
+
+/** 'F': the Bot's changes said along the page's bottom, flush and grey (GreyBanner's): how many, ↑ ↓ through them,
+ * and Accept and Reject in the accent (the one shown, and on to the next); held, a fill slides across the button and,
+ * once it's across, every change is accepted (or rejected). Narrow (the page beside the chat): the buttons under it. */
+@Composable
+private fun ChangesDock() = androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val c = LocalBaude.current
+    val narrow = maxWidth < 360.dp
+    val said = if (docsHolding) "Accept all 3 changes…" else if (narrow) "3 changes · 1 of 3" else "3 changes since you last looked · 1 of 3"
+    @Composable
+    fun act(label: String, held: Float) = androidx.compose.foundation.layout.Box(Modifier.clip(RoundedCornerShape(8.dp))
+        .background(c.accentBg).androidx_fill(held, c)) {
+        Text(label, style = Type.bold, color = c.accentFg, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+    }
+    Column(Modifier.fillMaxWidth().background(c.fg.copy(alpha = 0.14f))
+        .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(said, style = Type.caption, color = c.fg.copy(alpha = c.fg.alpha * 0.75f), modifier = Modifier.weight(1f))
+            if (!docsHolding) {
+                IconButton(Adwaita.GoUp, "Previous change") {}
+                IconButton(Adwaita.GoDown, "Next change") {}
+            }
+            if (!narrow) {
+                act("Accept", if (docsHolding) 0.62f else 0f)
+                androidx.compose.foundation.layout.Spacer(Modifier.padding(3.dp))
+                act("Reject", 0f)
+            }
+        }
+        if (narrow) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            act("Accept", if (docsHolding) 0.62f else 0f)
+            act("Reject", 0f)
+        }
+    }
+}
+
+/** A held button's fill: lighter, from its start, held of the way across. */
+private fun Modifier.androidx_fill(held: Float, c: BaudeColors): Modifier = if (held <= 0f) this else
+    this.drawBehind { drawRect(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.32f), size = size.copy(width = size.width * held)) }

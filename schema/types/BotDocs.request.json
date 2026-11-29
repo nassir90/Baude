@@ -7,9 +7,13 @@
     "req": {"type": ["integer", "null"]},
     "trace": {"$ref": "Trace.json", "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."},
     "session": {"type": "string", "description": "The Bot's session id."},
-    "action": {"type": "string", "enum": ["list", "read", "write"]},
+    "action": {"type": "string", "enum": ["list", "read", "write", "review"]},
     "path": {"type": "string", "description": "A relative path within docs/."},
-    "text": {"type": "string", "description": "The document's new text for write."}
+    "text": {"type": "string", "description": "The document's new text for write or review."},
+    "review": {"type": "boolean", "description": "Include the pending changes (list) or accepted text and revision (read)."},
+    "seen": {"type": "string", "description": "The accepted text after reviewing a document."},
+    "revision": {"type": "string", "description": "The document revision being reviewed."},
+    "decision": {"type": "boolean", "description": "Accept (true) or reject (false) a page addition, removal or move."}
   },
   "required": ["op", "session", "action"],
   "additionalProperties": false

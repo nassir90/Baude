@@ -699,18 +699,10 @@ class RecordChat(RecordTools, metachat.MetaChat):
     def _pending_bar(self):
         """Over the box asked in, while there are edits waiting: how many, and Previous and Next, each to one on its
         page, the caret in it (Tab takes it, Esc leaves it, as its Accept and Reject do)."""
-        bar = Gtk.Box(spacing=2)
-        bar.add_css_class("pending-bar")
-        self.pending_label = label("", css=("caption",))
-        self.pending_label.set_hexpand(True)
-        bar.append(self.pending_label)
+        import reviewbar
+        bar, self.pending_label = reviewbar.bar("pending-bar")
         for icon, tip, by in (("go-up-symbolic", "Previous edit", -1), ("go-down-symbolic", "Next edit", 1)):
-            btn = Gtk.Button(icon_name=icon, tooltip_text=tip, valign=Gtk.Align.CENTER)
-            btn.add_css_class("flat")
-            btn.add_css_class("circular")
-            btn.connect("clicked", lambda *_, by=by: self.next_edit(by))
-            bar.append(btn)
-        bar.set_visible(False)
+            reviewbar.button(bar, lambda by=by: self.next_edit(by), icon=icon, tip=tip, styles=("flat", "circular"))
         self.at_edit = None  # (the edit Previous and Next last went to: its id)
         return bar
 

@@ -1,10 +1,9 @@
 package dev.baude.android
 
 import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,12 +11,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -29,7 +25,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -59,63 +55,148 @@ fun pagePath(page: String) = page.replace(':', '/') + ".md"
 
 const val MEMORY_PAGE = "memory"
 
-/** A Bot's docs as this phone has them: the tree (its host's bot_docs list; empty where its host has none), the doc
- * shown (null: the memory, MemoryPage's), a folder opened in the breadcrumb, and the doc shown's text, saved whole
- * 600 ms after a change. */
+private fun docChange(kind: String): String = when (kind) {
+    "added" -> Wording.BotMemory.docAdded
+    "removed" -> Wording.BotMemory.docRemoved
+    "moved" -> Wording.BotMemory.docMoved
+    else -> Wording.BotMemory.docEdited
+}
+
+class DocPageState {
+    var seen by mutableStateOf("")
+    var text by mutableStateOf("")
+    var ready by mutableStateOf(false)
+    var change by mutableStateOf<String?>(null)
+    var from by mutableStateOf<String?>(null)
+    var saving by mutableStateOf(false)
+    var edits by mutableIntStateOf(0)
+    var revision: String? = null
+    var reading = 0
+
+    val structural get() = change?.takeIf { it != "edited" }
+}
+
+/** The docs listing and each opened page's accepted text and revision. */
 class DocsState(val hostId: String, val sid: String) {
     var pages by mutableStateOf<List<String>>(emptyList())
     var files by mutableStateOf<Set<String>>(emptySet())
+    var marks by mutableStateOf<Map<String, String>>(emptyMap())
     var doc by mutableStateOf<String?>(null)
-    var text by mutableStateOf<String?>(null)
-    var edits by mutableIntStateOf(0)
-    private var base: String? = null
+    private val opened = HashMap<String, DocPageState>()
+    private var review = false
+    private var listing = 0
+
+    val current get() = doc?.let(opened::get)
 
     private fun ask(msg: JSONObject, answered: (JSONObject) -> Unit) =
         Mesh.ask(hostId, msg.put("op", "bot_docs").put("session", sid), answered)
 
-    fun list() = ask(JSONObject().put("action", "list")) { r ->
-        if (r.optString("op") != "bot_docs") { pages = emptyList(); return@ask }
-        val got = r.optJSONArray("entries") ?: return@ask
-        val (p, f) = docPages((0 until got.length()).map { got.getJSONObject(it) }
-            .map { DocEntry(it.optString("path"), it.optBoolean("directory")) })
-        pages = p
-        files = f
+    fun list(fallback: Boolean = true) {
+        val asked = ++listing
+        val msg = JSONObject().put("action", "list")
+        if (fallback) msg.put("review", true)
+        ask(msg) { r ->
+            if (asked != listing) return@ask
+            if (r.optString("op") != "bot_docs") {
+                if (fallback) list(false)
+                return@ask
+            }
+            val got = r.optJSONArray("entries") ?: return@ask
+            val changes = r.optJSONObject("changes")
+            review = changes != null
+            val byPath = changes?.keys()?.asSequence()?.associateWith { changes.optString(it) }.orEmpty()
+            val (p, f) = docPages((0 until got.length()).map { got.getJSONObject(it) }
+                .map { DocEntry(it.optString("path"), it.optBoolean("directory")) } +
+                byPath.filterValues { it == "removed" }.keys.map { DocEntry(it, false) })
+            pages = p
+            files = f
+            marks = byPath.mapKeys { it.key.removeSuffix(".md").replace('/', ':') }
+        }
     }
 
     fun open(page: String, said: (String) -> Unit) {
         if (page == (doc ?: MEMORY_PAGE)) return
         save(said)
-        doc = if (page == MEMORY_PAGE) null else page
-        text = null
-        base = null
-        edits = 0
-        if (doc == null) return
-        if (page !in files) { base = ""; text = ""; return } // (nothing written in it yet: made as it's written in)
-        ask(JSONObject().put("action", "read").put("path", pagePath(page))) { r ->
-            if (doc != page) return@ask
-            if (r.optString("op") != "bot_docs") {
-                said(Wording.BotMemory.couldntLoadDoc(why = Msg.Error.from(r).said.orEmpty().ifBlank { Wording.BotMemory.noReason }))
-                return@ask
-            }
-            base = r.optString("text")
-            text = base
-        }
+        doc = page.takeUnless { it == MEMORY_PAGE }
+        refresh(said)
     }
 
-    fun edit(now: String) { text = now; edits++ }
-
-    fun save(said: (String) -> Unit) {
+    fun refresh(said: (String) -> Unit) {
         val at = doc ?: return
-        val now = text ?: return
-        if (now == base) return
-        base = now
-        edits = 0
-        files = files + at
-        ask(JSONObject().put("action", "write").put("path", pagePath(at)).put("text", now)) { r ->
-            if (r.optString("op") != "bot_docs")
-                said(Wording.BotMemory.couldntSave(why = Msg.Error.from(r).said.orEmpty().ifBlank { Wording.BotMemory.noReason }))
+        val page = opened.getOrPut(at) { DocPageState() }
+        if (page.edits > 0 || page.saving) return
+        if (at !in files && !review) { page.ready = true; return }
+        val asked = ++page.reading
+        val msg = JSONObject().put("action", "read").put("path", pagePath(at))
+        if (review) msg.put("review", true)
+        ask(msg) { r ->
+            if (asked != page.reading || page.edits > 0 || page.saving) return@ask
+            if (r.optString("op") == "bot_docs") took(page, r)
+            else said(Wording.BotMemory.couldntLoadDoc(why = error(r)))
         }
     }
+
+    private fun took(page: DocPageState, r: JSONObject) {
+        page.text = r.optString("text")
+        page.seen = r.optString("seen", page.text)
+        page.revision = r.optString("revision").takeIf { it.isNotEmpty() }
+        page.change = r.optString("change").takeUnless { r.isNull("change") }
+        page.from = r.optString("from").takeUnless { r.isNull("from") }
+        page.ready = true
+    }
+
+    fun edit(now: String) {
+        val page = current ?: return
+        if (page.saving) return
+        page.text = editedText(page.seen, page.text, now)
+        page.seen = now
+        page.edits++
+    }
+
+    fun decide(index: Int, accept: Boolean, all: Boolean, said: (String) -> Unit) {
+        val page = current ?: return
+        if (page.saving) return
+        if (page.structural != null) return save(said, accept)
+        val pending = hunks(page.seen.split("\n"), page.text.split("\n"))
+        if (index !in pending.indices) return
+        val (seen, text) = decidedText(page.seen, page.text, pending, index, accept, all)
+        page.seen = seen
+        page.text = text
+        if (seen == text) doc?.let { marks = marks - it }
+        page.edits++
+        save(said)
+    }
+
+    fun save(said: (String) -> Unit, decision: Boolean? = null) {
+        val at = doc ?: return
+        val page = current ?: return
+        if ((!page.ready || page.edits == 0) && decision == null || page.saving) return
+        val msg = JSONObject().put("action", "write").put("path", pagePath(at)).put("text", page.text)
+        page.revision?.let { revision ->
+            msg.put("action", "review").put("seen", page.seen).put("revision", revision)
+            decision?.let { msg.put("decision", it) }
+        }
+        page.saving = true
+        ask(msg) { r ->
+            page.saving = false
+            if (r.optString("op") == "bot_docs") {
+                page.edits = 0
+                took(page, r)
+                list()
+            } else {
+                val why = error(r)
+                said(Wording.BotMemory.couldntSave(why = why))
+                if (why == Wording.HostErrors.docChanged) {
+                    page.edits = 0
+                    page.ready = false
+                    if (doc == at) refresh(said)
+                    list()
+                }
+            }
+        }
+    }
+
+    private fun error(r: JSONObject) = Msg.Error.from(r).said.orEmpty().ifBlank { Wording.BotMemory.noReason }
 
     companion object {
         private val held = HashMap<String, DocsState>()
@@ -123,51 +204,57 @@ class DocsState(val hostId: String, val sid: String) {
     }
 }
 
-/** A Bot's memory and its other docs (BaudeInternal#356): the doc shown over a breadcrumb along the bottom (docs ›
- * folder › … › doc, scrolling sideways; a folder's segment opens a menu of what's in it, upward) with the tree at its
- * end; a host without docs shows only the memory, as before. */
 @Composable
 fun MemoryPage(hostId: String, sid: String, here: Boolean) {
-    val c = LocalBaude.current
     val ctx = LocalContext.current
     val d = remember(hostId, sid) { DocsState.of(hostId, sid) }
+    val m = remember(hostId, sid) { MemoryState.of(hostId, sid) }
     val say = { t: String -> Toast.makeText(ctx, t, Toast.LENGTH_SHORT).show() }
     var tree by remember(hostId, sid) { mutableStateOf(false) }
-    LaunchedEffect(here) { if (here) d.list() else d.save(say) }
-    DisposableEffect(d) { onDispose { d.save(say) } }
-    LaunchedEffect(d.edits) {
-        if (d.edits == 0) return@LaunchedEffect
-        delay(600)
-        d.save(say)
+    LaunchedEffect(here) {
+        if (here) { d.list(); d.refresh(say); m.load() }
+        else { d.save(say); m.save(said = say) }
     }
-    Column(Modifier.fillMaxSize()) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when {
-                tree -> DocTree(d) { p -> d.open(p, say); tree = false }
-                d.doc == null -> MemoryText(hostId, sid, here)
-                else -> DocText(d)
+    DisposableEffect(d, m) {
+        val listener: (String, JSONObject) -> Unit = { at, msg ->
+            if (at == hostId && msg.optString("op") == Op.TURN_ENDED && Msg.TurnEnded.from(msg).session.orEmpty() == sid) {
+                d.list()
+                d.refresh(say)
+                m.load()
             }
         }
-        if (d.pages.isNotEmpty()) DocsBar(d, tree, { tree = !tree }) { p -> d.open(p, say); tree = false }
-    }
-}
-
-/** A doc other than the memory: read as it renders; Edit, or a tap, for its text. */
-@Composable
-private fun DocText(d: DocsState) {
-    val c = LocalBaude.current
-    val text = d.text ?: return StatusPage(Adwaita.DocumentEdit, Wording.BotMemory.title)
-    var editing by remember(d.doc) { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().inside(c)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = Gap.chatH, vertical = 4.dp), horizontalArrangement = Arrangement.End) {
-            Button(if (editing) Wording.Common.done else Wording.BotMemory.edit, suggested = editing) { editing = !editing }
+        Mesh.listeners.add(listener)
+        onDispose {
+            Mesh.listeners.remove(listener)
+            d.save(say)
+            m.save(said = say)
         }
-        if (editing) BasicTextField(text, { d.edit(it) }, textStyle = Type.body.copy(color = c.fg),
-            cursorBrush = SolidColor(c.accentBg), modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                .padding(horizontal = Gap.chatH, vertical = Gap.chatV))
-        else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { editing = true }
-            .padding(horizontal = Gap.chatH, vertical = Gap.chatV)) { Prose(text) }
+    }
+    val page = d.current
+    LaunchedEffect(page, page?.edits) {
+        if ((page?.edits ?: 0) > 0) { delay(600); d.save(say) }
+    }
+    LaunchedEffect(m.edits) {
+        if (m.edits > 0) { delay(600); m.save(said = say) }
+    }
+    val memoryMark = if (m.base == null) d.marks[MEMORY_PAGE] else if (m.seen != m.text) "edited" else null
+    Column(Modifier.fillMaxSize()) {
+        if (d.pages.isNotEmpty()) DocsBar(d, tree, { tree = !tree }) { p -> d.open(p, say); tree = false }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                tree -> DocTree(d, memoryMark) { p -> d.open(p, say); tree = false }
+                d.doc == null -> MemoryText(m)
+                page == null || !page.ready -> StatusPage(Adwaita.DocumentEdit, Wording.BotMemory.title)
+                else -> {
+                    val status = page.structural?.let { kind ->
+                        page.from?.let { Wording.BotMemory.docMovedFrom(path = it) } ?: docChange(kind)
+                    }
+                    ReviewText(page, page.seen, page.text, !page.saving, status, d::edit) { index, accept, all ->
+                        d.decide(index, accept, all, say)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -201,18 +288,35 @@ private fun DocsBar(d: DocsState, tree: Boolean, toggle: () -> Unit, pick: (Stri
     }
 }
 
-/** The pages as Record lists them: each sub-page indented under its parent; one with nothing written in it yet grey
- * and italic; the one shown in the accent. */
+/** The pages as Record lists them, with tree lines and the shown page picked. */
 @Composable
-private fun DocTree(d: DocsState, pick: (String) -> Unit) {
+private fun DocTree(d: DocsState, memoryMark: String?, pick: (String) -> Unit) {
     val c = LocalBaude.current
     val shown = d.doc ?: MEMORY_PAGE
+    val depths = d.pages.map { it.count { ch -> ch == ':' } }
+    val lines = through(depths)
+    val start = Gap.rowStart + Tokens.Rows.start
+    val rule = c.fg.copy(alpha = 0.30f)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
-        for (p in d.pages) Text(p.substringAfterLast(':'), style = if (p in d.files) Type.body
-            else Type.body.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
-            color = if (p == shown) c.accentBg else if (p in d.files) c.fg else c.dim,
-            modifier = Modifier.fillMaxWidth().padding(top = Tokens.Rows.space).heightIn(min = Gap.row).clickable { pick(p) }
-                .padding(start = Gap.rowStart + Tokens.Rows.start + Tokens.Rows.indent * p.count { it == ':' },
-                    end = Gap.rowStart).wrapContentHeight(Alignment.CenterVertically))  // (the desktop's docs tree's rows)
+        for ((i, page) in d.pages.withIndex()) {
+            val depth = depths[i]
+            val kind = if (page == MEMORY_PAGE) memoryMark else d.marks[page]
+            val picked = page == shown
+            val left = start + Tokens.Rows.indent * depth
+            val change = kind?.let(::docChange)
+            val choose = { pick(page) }
+            val clickable = if (change == null) Modifier.clickable(onClick = choose) else Modifier.tip(change, choose)
+            val stem = if (depths.getOrNull(i + 1) == depth + 1) Modifier.treeStem(left + 5.dp, rule) { size.height / 2 }
+                else Modifier
+            Box(Modifier.fillMaxWidth().treeLines(depth, lines[i], rule, start = start).then(stem)
+                .padding(top = Tokens.Rows.space).padding(horizontal = 6.dp).heightIn(min = Gap.row)
+                .clip(RoundedCornerShape(6.dp)).then(if (picked) Modifier.background(c.fg.copy(alpha = 0.10f)) else Modifier)
+                .then(clickable).padding(start = left - 6.dp, end = Gap.rowStart),
+                contentAlignment = Alignment.CenterStart) {
+                Text(markedName(page.substringAfterLast(':'), kind, true),
+                    style = if (page in d.files) Type.body else Type.body.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
+                    color = if (page in d.files || picked) c.fg else c.dim)
+            }
+        }
     }
 }

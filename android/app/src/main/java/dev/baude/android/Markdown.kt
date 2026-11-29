@@ -297,7 +297,8 @@ private val PILL_MARK = Regex("(\\d+)")
 /** inlineMarkup's markup as styled text: links in the accent, underlined; a file's or a folder's goes to file, a
  * URL's to open. */
 internal fun annotate(markup: String, accent: Color, open: (String) -> Unit, file: (String, Int?, Boolean) -> Unit,
-                      ref: (String) -> Unit = {}, added: Color = Color(0x4026A269), removed: Color = Color(0x40C01C28)): AnnotatedString =
+                      ref: (String) -> Unit = {}, added: Color = Tokens.Diff.added.copy(alpha = Tokens.Diff.addedTextAlpha.toFloat()),
+                      removed: Color = Tokens.Diff.removed.copy(alpha = Tokens.Diff.removedTextAlpha.toFloat())): AnnotatedString =
     buildAnnotatedString {
         val open_ = ArrayList<String>()
         val counts = ArrayList<String?>() // (an open link's count of matches, shown after its text while a Signal link has several)

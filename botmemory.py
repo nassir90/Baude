@@ -1,6 +1,6 @@
 """A Bot's memory, on the side panel's Memory page: its memory.md on its host (the memory op), in Record's page editor
 (diaryeditor.DiaryEditor). What the Bot wrote there since you last decided is shown as Record shows Meta's edits, each
-change green and red with Accept and Reject on it, against what you've accepted (memory.seen.md, beside it on its
+change green and red, with decisions in the review bar, against what you've accepted (memory.seen.md, beside it on its
 host). What you write, accept or reject is saved to its host a moment after, as long as the Bot hasn't written in it
 since it was read; if it has, the host says so with what it wrote, and what you did is put in with that (merge) and
 saved.
@@ -20,6 +20,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
+import reviewbar  # noqa: E402
 import widgets  # noqa: E402
 from baudelib import wire, wording  # noqa: E402
 from baudelib.client import UNREACHED  # noqa: E402
@@ -234,6 +235,10 @@ class BotMemory(Gtk.Box):
         self.failed = False  # (the last read failed: read again when it's shown again)
         self.entries, self.doc, self.files = [], None, set()  # (its docs as listed; the page shown, None: the
         self.doc_base, self.doc_asked, self.doc_saving = None, 0, None  # memory; the pages written in)
+        self.doc_marks, self.review_docs = {}, False
+        self.doc_sending = None
+        self.selected_change = 0
+        self.review = reviewbar.DocsBar(self.step_change, self.decide_change)
         self.bar = Gtk.Box(spacing=4, margin_start=8, margin_end=6, margin_top=4, margin_bottom=4, visible=False)
         self.crumbs = Gtk.Box(spacing=0)
         self.bar.append(Gtk.ScrolledWindow(child=self.crumbs, hexpand=True, vscrollbar_policy=Gtk.PolicyType.NEVER,
@@ -268,6 +273,7 @@ class BotMemory(Gtk.Box):
         self.main.append(self.offline)
         self.empty = Adw.StatusPage(icon_name="document-edit-symbolic", vexpand=True)
         self.main.append(self.empty)
+        self.main.append(self.review.box)
         self._status()
 
     def _ensure_editor(self):
@@ -290,7 +296,8 @@ class BotMemory(Gtk.Box):
         self.editor = diaryeditor.DiaryEditor(self.host, self.notebook, PAGE)
         self.editor.title.get_parent().set_visible(False)  # (its name the panel's, on its tab)
         self.editor.set_vexpand(True)
-        self.main.append(self.editor)
+        self.editor.review_only = True
+        self.main.insert_child_after(self.editor, self.empty)
         self.fit_width()
 
     def fit_width(self):
@@ -305,6 +312,8 @@ class BotMemory(Gtk.Box):
         """Read (the page as it is), or not (why: the error said): the memory as it was last read, greyed, not to be
         written in, under a line saying what's wrong (why in its tooltip); nothing read yet, what's wrong in its
         place."""
+        if self.doc is not None:
+            return
         self.failed = not ok
         gone = getattr(self.remote, "state", "alive") != "alive" or why in UNREACHED
         said = wording.say("bot_memory.cant_connect") if gone else wording.say("bot_memory.couldnt_load")
@@ -316,9 +325,11 @@ class BotMemory(Gtk.Box):
         self.offline.set_visible(not ok)
         if self.editor is not None:
             self.editor.set_sensitive(ok)
+            self.update_review()
 
     def _status(self, title=wording.say("bot_memory.no_memory"), text=""):
         """The status page in the editor's place: before a Bot's memory is first read, or what went wrong reading it."""
+        self.review.update()
         self.empty.set_title(title)
         self.empty.set_description(text)
         self.empty.set_visible(True)
@@ -348,6 +359,11 @@ class BotMemory(Gtk.Box):
         self.asked += 1  # (what's asked and saved for the Bot shown before: let be as it's answered)
         self.sid, self.remote = (sid, remote) if bot else (None, None)
         self.entries, self.doc, self.files, self.doc_base = [], None, set(), None
+        self.doc_marks, self.review_docs, self.doc_sending = {}, False, None
+        self.doc_asked += 1
+        self.selected_change = 0
+        self.review.update()
+        self.offline.set_visible(False)
         self.bar.set_visible(False)
         self.tree_btn.set_active(False)
         self.show_pages(False)
@@ -367,7 +383,7 @@ class BotMemory(Gtk.Box):
         """Read again (a turn of the Bot's ended: it may have written in it), once what's written here is saved."""
         if self.sid is None or self.remote is None:
             return
-        self.list_docs()
+        self.list_docs(refresh_open=True)
         if self.dirty or self.saving is not None or self.sending:
             self.again = True
             if self.saving is None and not self.sending:
@@ -398,6 +414,7 @@ class BotMemory(Gtk.Box):
         seen = text if seen is None else seen  # (a host that keeps no seen: what's there taken as accepted)
         self.base = {"text": text, "seen": seen, "mtime": reply.get("mtime")}
         self.path = reply.get("path") or self.path
+        self.mark_page(MEMORY, "edited" if seen != text else None)
         if self.doc is not None:
             return  # (another doc shown: the memory's kept for when it's picked again)
         self._ensure_editor()
@@ -407,8 +424,10 @@ class BotMemory(Gtk.Box):
             self.notebook["messages"] = [{"proposals": changes(seen, text)}]
             ed.reload(pending=True)
         ed.set_sensitive(True)
+        ed.view.set_editable(True)
         ed.set_visible(True)
         self.empty.set_visible(False)
+        self.update_review(scroll=not ed.proposals or not self.review.n)
 
     def written(self):
         """The memory as it's to be on its host: what's accepted, with what's still waiting put in, so a change not
@@ -429,6 +448,51 @@ class BotMemory(Gtk.Box):
 
     def decided(self, _p):
         self.save_soon()
+        kind = self.doc_base.get("change") if self.doc is not None and self.doc_base else None
+        self.mark_page(self.shown_page(), (kind or "edited") if self.editor.proposals else None)
+        self.update_review()
+
+    def update_review(self, scroll=False):
+        if self.editor is None:
+            return
+        structural = self.doc_base.get("change") if self.doc is not None and self.doc_base else None
+        structural = structural if structural in ("added", "removed", "moved") else None
+        n = 1 if structural else len(self.editor.proposals)
+        self.selected_change = min(self.selected_change, max(0, n - 1))
+        status = wording.say(f"bot_memory.doc_{structural}") if structural else None
+        if structural == "moved" and (source := self.doc_base.get("from")):
+            status = wording.say("bot_memory.doc_moved_from", path=source)
+        self.review.update(n, self.selected_change, status, self.editor.get_sensitive())
+        if scroll and n and self.editor.proposals:
+            self.editor.show_proposal(self.editor.proposals[self.selected_change]["p"], scroll=True)
+
+    def step_change(self, delta):
+        if self.review.n > 1:
+            self.selected_change = (self.selected_change + delta) % self.review.n
+            self.update_review(scroll=True)
+
+    def decide_change(self, accept, all_):
+        if not self.editor.get_sensitive() or not self.review.n:
+            return
+        if self.doc_base and self.doc is not None and self.doc_base.get("change") in ("added", "removed", "moved"):
+            return self.flush_doc(decision=accept)
+        old_index = self.selected_change
+        proposals = [e["p"] for e in self.editor.proposals]
+        for proposal in proposals if all_ else proposals[old_index:old_index + 1]:
+            self.editor.decide(proposal, accept)
+        self.selected_change = old_index if old_index < len(self.editor.proposals) else 0
+        self.update_review(scroll=True)
+
+    def mark_page(self, page, kind):
+        if self.doc_marks.get(page) == kind:
+            return
+        if kind:
+            self.doc_marks[page] = kind
+        else:
+            self.doc_marks.pop(page, None)
+        if self.bar.get_visible():
+            self.draw_tree()
+
 
     def save_soon(self):
         if self.sid is None or self.editor is None or self.editor.loading or not self.editor.get_sensitive():
@@ -517,20 +581,40 @@ class BotMemory(Gtk.Box):
             self._ask()
 
     # ---- its docs (BaudeInternal#356)
-    def list_docs(self):
-        """Its docs listed from its host: the breadcrumb and the tree drawn from them (a host without docs: neither)."""
+    def list_docs(self, refresh_open=False):
+        """Its docs listed from its host: the breadcrumb, tree and marks drawn from them."""
         asked, sid = self.asked, self.sid
-        self.remote.request({"op": "bot_docs", "session": sid, "action": "list"},
-                            lambda r: asked == self.asked and self._listed(r))
+        msg = {"op": "bot_docs", "session": sid, "action": "list"}
+
+        def listed(reply, fallback=True):
+            if asked != self.asked:
+                return
+            if reply.get("op") != "bot_docs" and fallback:
+                self.remote.request(msg, lambda r: listed(r, False))
+                return
+            self._listed(reply)
+            if refresh_open and self.doc is not None and not self.doc_saving and not self.doc_sending:
+                self.load_doc(self.doc)
+
+        self.remote.request({**msg, "review": True}, listed)
 
     def _listed(self, reply):
         if reply.get("op") != "bot_docs":
-            self.entries = []
-            self.bar.set_visible(False)
-            self.show_pages(False)
+            if not self.entries:
+                self.bar.set_visible(False)
+                self.show_pages(False)
             return
+        self.review_docs = "changes" in reply
+        marks = {p[:-3].replace("/", ":"): kind for p, kind in (reply.get("changes") or {}).items()}
+        if (self.dirty or self.sending or not self.review_docs) and self.base is not None:
+            if self.doc_marks.get(MEMORY):
+                marks[MEMORY] = self.doc_marks[MEMORY]
+            else:
+                marks.pop(MEMORY, None)
+        self.doc_marks = marks
         self.entries = reply.get("entries") or []
-        self.pages, self.files = doc_pages(self.entries)
+        removed = [{"path": page_path(p), "directory": False} for p, kind in marks.items() if kind == "removed"]
+        self.pages, self.files = doc_pages(self.entries + removed)
         self.bar.set_visible(True)
         self.draw_crumbs()
         self.draw_tree()
@@ -589,6 +673,7 @@ class BotMemory(Gtk.Box):
     def draw_tree(self):
         """The pages as Record lists them (recordreader.PagesList): each sub-page on a line off its parent's,
         indented; one with nothing written in it yet grey and italic; the one shown picked."""
+        import metalook
         import pickers
         while (r := self.tree.get_row_at_index(0)) is not None:
             self.tree.remove(r)
@@ -602,6 +687,9 @@ class BotMemory(Gtk.Box):
                 lb.add_css_class("page-placeholder")
             box.append(lb)
             row = rows[name] = Gtk.ListBoxRow(child=box, tooltip_text=name if depth else None)
+            if (kind := self.doc_marks.get(name)) in ("added", "edited", "moved", "removed"):
+                metalook.paint_label(lb, kind)
+                row.set_tooltip_text(wording.say(f"bot_memory.doc_{kind}"))
             row.page, row.tree_anchor = name, lb
             row.tree_parent = rows.get(name.rpartition(":")[0]) if depth else None
             self.tree.append(row)
@@ -615,6 +703,11 @@ class BotMemory(Gtk.Box):
             return
         self.flush()  # (what's written in the one shown saved first)
         self.doc = None if page == MEMORY else page
+        self.doc_base, self.doc_sending = None, None
+        self.doc_asked += 1
+        self.selected_change = 0
+        self.review.update()
+        self.offline.set_visible(False)
         self.draw_crumbs()
         self.draw_tree()
         if self.editor is not None:
@@ -625,26 +718,41 @@ class BotMemory(Gtk.Box):
                 self._take({"text": self.base["text"], "seen": self.base["seen"], "mtime": self.base["mtime"]})
             self._ask()
             return
+        self.load_doc(page)
+
+    def load_doc(self, page):
         self.doc_asked += 1
-        if page not in self.files:
-            return self._doc_read(page, {"op": "bot_docs", "text": ""})
         asked = self.doc_asked
-        self.remote.request({"op": "bot_docs", "session": self.sid, "action": "read", "path": page_path(page)},
-                            lambda r: asked == self.doc_asked and self._doc_read(page, r))
+        if page not in self.files and not self.review_docs:
+            return self._doc_read(page, {"op": "bot_docs", "text": ""})
+        msg = {"op": "bot_docs", "session": self.sid, "action": "read", "path": page_path(page)}
+        if self.review_docs:
+            msg["review"] = True
+        self.remote.request(msg, lambda r: asked == self.doc_asked and self._doc_read(page, r))
 
     def _doc_read(self, page, reply):
+        if page != self.doc:
+            return
         if reply.get("op") != "bot_docs":
             widgets.toast(self, wording.say("bot_memory.couldnt_load_doc",
                                             why=wire.said(reply) or wording.say("bot_memory.no_reason")))
             return
         self._ensure_editor()
-        self.doc_base = reply.get("text") or ""
-        self.notebook["pages"][PAGE] = self.doc_base
-        self.notebook["messages"] = []
-        self.editor.reload(pending=True)
+        before = self.doc_base
+        self.doc_base = reply
+        text = reply.get("text") or ""
+        seen = reply.get("seen", text)
+        kind = reply.get("change")
+        if before is None or self.editor.kept() != seen or self.written() != text:
+            self.notebook["pages"][PAGE] = seen
+            self.notebook["messages"] = [{"proposals": changes(seen, text)}]
+            self.editor.reload(pending=True)
         self.editor.set_sensitive(True)
+        self.editor.view.set_editable(kind not in ("added", "removed", "moved"))
         self.editor.set_visible(True)
         self.empty.set_visible(False)
+        self.mark_page(page, kind)
+        self.update_review(scroll=before is None)
 
     def record_args(self):
         """record.py's arguments opening the Bot's docs as a notebook of its host's (its host process lists them:
@@ -662,22 +770,45 @@ class BotMemory(Gtk.Box):
         subprocess.Popen([sys.executable, record, *self.record_args()], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
-    def flush_doc(self):
-        """The doc shown (not the memory) saved whole to the Bot's host, if it's changed."""
+    def flush_doc(self, decision=None):
+        """Save what's written or decided on this page, against the revision it was read at."""
         if self.doc_saving is not None:
             GLib.source_remove(self.doc_saving)
         self.doc_saving = None
-        if self.doc is None or self.editor is None or self.doc_base is None or self.remote is None:
+        if self.doc is None or self.editor is None or self.doc_base is None or self.remote is None or self.doc_sending:
             return False
-        text = self.editor.kept()
-        if text == self.doc_base:
+        text, seen = self.written(), self.editor.kept()
+        base = self.doc_base
+        if decision is None and text == base.get("text") and seen == base.get("seen", text):
             return False
-        self.doc_base = text
-        self.files.add(self.doc)
-        self.remote.request({"op": "bot_docs", "session": self.sid, "action": "write", "path": page_path(self.doc),
-                             "text": text},
-                            lambda r: r.get("op") != "bot_docs" and widgets.toast(self, wording.say(
-                                "bot_memory.couldnt_save", why=wire.said(r) or wording.say("bot_memory.no_reason"))))
+        page, listed, asked = self.doc, self.asked, self.doc_asked
+        msg = {"op": "bot_docs", "session": self.sid, "action": "write", "path": page_path(page), "text": text}
+        if "revision" in base:
+            msg.update(action="review", seen=seen, revision=base["revision"])
+            if decision is not None:
+                msg["decision"] = decision
+        self.doc_sending = sent = object()
+        self.editor.set_sensitive(False)
+        self.update_review()
+
+        def saved(reply):
+            ok = reply.get("op") == "bot_docs"
+            if asked == self.doc_asked and self.doc_sending is sent:
+                self.doc_sending = None
+                self.editor.set_sensitive(True)
+                if ok:
+                    self._doc_read(page, reply)
+                else:
+                    self.update_review()
+                    if wire.said(reply) == wording.say("host_errors.doc_changed"):
+                        self.load_doc(page)
+            if not ok:
+                widgets.toast(self, wording.say("bot_memory.couldnt_save",
+                                                why=wire.said(reply) or wording.say("bot_memory.no_reason")))
+            if listed == self.asked and ok:
+                self.list_docs()
+
+        self.remote.request(msg, saved)
         return False
 
     def stop(self):

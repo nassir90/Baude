@@ -24,7 +24,16 @@ from recordstore import (  # noqa: E402
 )
 from recordmeta import pending_edits, place_change  # noqa: E402
 from recordui import DiaryPlace, EditControls, NotesView, PageHistory, UNSEEN, WORD_JOINER  # noqa: E402
+from baudelib import tokens  # noqa: E402
 from diaryfind import DiaryFind  # noqa: E402
+
+
+
+def diff_bg(kind):
+    color = Gdk.RGBA()
+    color.parse(tokens.color_hex(f"diff.{kind}", "light"))
+    color.alpha = tokens.number(f"diff.{kind}-text-alpha")
+    return color.to_string()
 
 
 class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
@@ -67,8 +76,8 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
             # (a change the Record proposes, as tracked changes read: what it takes away struck through on red, what it
             # puts in just after it on green, in the page's own lines, Accept and Reject at its end; none of that green the
             # page's till it's accepted, nor to be written in: show_proposal)
-            "proposal-old": {"background": "rgba(224,27,36,0.16)", "strikethrough": True},
-            "proposal-new": {"background": "rgba(46,194,126,0.22)"},
+            "proposal-old": {"background": diff_bg("removed"), "strikethrough": True},
+            "proposal-new": {"background": diff_bg("added")},
             "proposal-lock": {"editable": False}}
     MARGIN = 22  # the page's text, and its title, this far in
     # a list as Baude's chat lays one out (markdownview.MarkdownView): LIST_PAD in, INDENT more a level (its spaces

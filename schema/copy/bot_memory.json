@@ -17,6 +17,22 @@
     "empty_folder": "Nothing in this folder yet",
     "couldnt_load_doc": "Couldn't open that doc: {$why}",
     "bots_here": "{$host}'s Bots",
-    "open_in_record": "Open in Record"
+    "open_in_record": "Open in Record",
+    "changes_position": "{$n} changes · {$index} of {$n}",
+    "previous_change": "Previous change",
+    "next_change": "Next change",
+    "accept": "Accept",
+    "reject": "Reject",
+    "accept_visible": "Accept this change and go to the next. Hold to accept all on this page.",
+    "reject_visible": "Reject this change and go to the next. Hold to reject all on this page.",
+    "accept_holding": "Accept all {$n} changes…",
+    "reject_holding": "Reject all {$n} changes…",
+    "accept_all": "Accept all changes on this page",
+    "reject_all": "Reject all changes on this page",
+    "doc_added": "Page added",
+    "doc_removed": "Page removed",
+    "doc_moved": "Page moved",
+    "doc_moved_from": "Page moved from {$path}",
+    "doc_edited": "Page edited"
   }
 }

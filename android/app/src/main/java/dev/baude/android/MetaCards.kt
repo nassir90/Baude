@@ -115,11 +115,11 @@ fun metaToolSummary(name: String, input: JSONObject): String {
 /** A mark's colour (metalook.MARK_COLORS; highlight: the accent's). */
 @Composable
 fun markColor(how: String): Color = when (how) {
-    "added" -> Tokens.Meta.added
-    "removed" -> Tokens.Meta.removed
-    "moved" -> Tokens.Meta.moved
-    "archived" -> Tokens.Meta.archived
-    "edited" -> Tokens.Meta.edited
+    "added" -> Tokens.Diff.added
+    "removed" -> Tokens.Diff.removed
+    "moved" -> Tokens.Diff.moved
+    "archived" -> Tokens.Diff.archived
+    "edited" -> Tokens.Diff.edited
     else -> LocalBaude.current.accentBg
 }
 
@@ -128,7 +128,7 @@ fun markColor(how: String): Color = when (how) {
 @Composable
 fun markedName(name: String, how: String?, live: Boolean): AnnotatedString {
     if (how == null || !live) return AnnotatedString(name)
-    val color = markColor(how).copy(alpha = Tokens.Meta.markAlpha.toFloat())
+    val color = markColor(how).copy(alpha = Tokens.Diff.markAlpha.toFloat())
     return buildAnnotatedString {
         withStyle(SpanStyle(background = color, textDecoration = if (how == "removed") TextDecoration.LineThrough else null)) { append(name) }
     }

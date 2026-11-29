@@ -400,8 +400,8 @@
       "$value": {"value": 5, "unit": "px"}
     }
   },
-  "meta": {
-    "$description": "Meta's marks on the chats it changed (metalook.MARK_COLORS) and its changes bar (.changes-bar).",
+  "diff": {
+    "$description": "Page and sidebar change colours and review controls shared by Memory, Record and Meta.",
     "$extensions": {"dev.baude.android": "dp"},
     "added": {"$type": "color", "$description": "A chat Meta added, or brought back (MARK_COLORS).", "$value": {"colorSpace": "srgb", "components": [0.1804, 0.7608, 0.4941], "hex": "#2ec27e"}},
     "removed": {"$type": "color", "$description": "A chat Meta removed (MARK_COLORS).", "$value": {"colorSpace": "srgb", "components": [0.8784, 0.1059, 0.1412], "hex": "#e01b24"}},
@@ -410,6 +410,10 @@
     "edited": {"$type": "color", "$description": "A page whose text changed (MARK_COLORS).", "$value": {"colorSpace": "srgb", "components": [0.5686, 0.2549, 0.6745], "hex": "#9141ac"}},
     "mark-alpha": {"$type": "number", "$description": "A mark's highlight (MARK_ALPHA).", "$value": 0.28},
     "lit-alpha": {"$type": "number", "$description": "A mark's highlight while its change's box is under the pointer (LIT_ALPHA).", "$value": 0.6},
+    "added-text-alpha": {"$type": "number", "$description": "The background of added text.", "$value": 0.22},
+    "removed-text-alpha": {"$type": "number", "$description": "The background of removed text.", "$value": 0.16},
+    "dock-alpha": {"$type": "number", "$description": "The foreground tint behind the flush review bar.", "$value": 0.14},
+    "hold-ms": {"$type": "number", "$description": "Milliseconds to hold a review button to decide the page.", "$value": 900},
     "changes-bar-alpha": {"$type": "number", "$description": "The changes bar's background, of the accent (.changes-bar).", "$value": 0.12},
     "changes-bar-radius": {"$type": "dimension", "$description": "The changes bar's corners (.changes-bar).", "$value": {"value": 8, "unit": "px"}}
   },

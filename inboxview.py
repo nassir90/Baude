@@ -613,7 +613,9 @@ class AskView(Gtk.Box):
         self.state.set_label(state)
         self.state.set_visible(bool(state))
         self.menu()
-        self.top.set_visible(not self.no_sender or self.state.get_visible() or self.more.get_visible())
+        if self.no_sender:  # (in its chat: ⋮'s on its own page, opened by its title)
+            self.more.set_visible(False)
+        self.top.set_visible(not self.no_sender or self.state.get_visible())
         if key != self.drawn:
             kept = {name: read() for name, (_row, read, _w) in self.fields.items()}
             self.drawn = key

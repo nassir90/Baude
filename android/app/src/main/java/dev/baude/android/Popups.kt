@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -90,7 +92,9 @@ fun PopupAt(offset: DpOffset, dismiss: () -> Unit, focusable: Boolean = true, co
     val margin = with(density) { Popups.margin.roundToPx() }
     val off = with(density) { IntOffset(offset.x.roundToPx(), offset.y.roundToPx()) }
     val room = remember { mutableIntStateOf(Int.MAX_VALUE) }
-    val placer = remember(off, margin, view) { Placer(off, offset != DpOffset.Zero, margin, view, room) }
+    val ime = WindowInsets.ime.getBottom(density) // (the keyboard coming up or going: placed again, under or over its
+    // anchor as there's room now, never left behind it: BaudeInternal#315)
+    val placer = remember(off, margin, view, ime) { Placer(off, offset != DpOffset.Zero, margin, view, room) }
     Popup(popupPositionProvider = placer, onDismissRequest = dismiss, properties = PopupProperties(focusable = focusable)) {
         val frame = android.graphics.Rect().also { view.getWindowVisibleDisplayFrame(it) }
         val most = with(density) { DpSize((frame.width() - 2 * margin).toDp(), minOf(frame.height() - 2 * margin, room.intValue).toDp()) }

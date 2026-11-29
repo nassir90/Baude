@@ -19,6 +19,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -137,7 +142,11 @@ private fun ToField(label: String, keys: List<String>, host: Any, known: Map<Str
     val offered = (if (chat) listOf(SAME) else emptyList()) + EVERYBODY + known.keys
     val found = matches(typed, offered.filter { it !in shown }.associateWith { named(it) })
     LaunchedEffect(typing) { if (typing) runCatching { focus.requestFocus() } }
-    Box(modifier) {
+    val sight = remember { BringIntoViewRequester() }
+    val ime = WindowInsets.ime.getBottom(LocalDensity.current)
+    LaunchedEffect(typing, ime) { if (typing) sight.bringIntoView() } // (the keyboard up: the field over it, its list
+    // with it: BaudeInternal#315)
+    Box(modifier.bringIntoViewRequester(sight)) {
         val shape = RoundedCornerShape(8.dp)
         Box(Modifier.fillMaxWidth().clip(shape).background(c.fg.copy(alpha = 0.08f))
             .then(if (typing) Modifier.border(2.dp, c.accent.copy(alpha = 0.5f), shape) else Modifier)

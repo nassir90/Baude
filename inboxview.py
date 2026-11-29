@@ -69,8 +69,8 @@ def css():
 .sender-from link {{ color: inherit; text-decoration: none; }}  /* (#378: opens its chat, as it's clicked; not drawn as a link) */
 .ask-picture-frame {{ border-radius: 12px; border: 1px solid alpha(currentColor, 0.12); }}
 .ask-preview {{ border-radius: 10px; border: 1px solid alpha(currentColor, 0.12); }}
-.ask-number {{ min-width: 18px; padding: 0 5px; border-radius: 99px; font-size: 0.8em; font-weight: bold;
-    background-color: alpha(black, 0.6); color: white; }}
+.ask-number {{ min-width: 20px; min-height: 20px; padding: 0 6px; border-radius: 99px; font-size: 0.85em;
+    font-weight: bold; background-color: alpha(black, 0.6); color: white; }}
 .ask-preview-more {{ background-color: alpha(black, 0.5); color: white; font-weight: bold; font-size: 1.2em; }}
 .ask-picture-frame picture:hover {{ filter: brightness(0.94); }}
 .picture-view {{ margin: 8px; padding: 6px; border-radius: 99px; background-color: alpha(black, 0.55); color: white; }}

@@ -1,0 +1,75 @@
+package dev.baude.android
+
+import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+
+/** The hosts a Settings page shows, as picked in its Hosts filter (hostfilter.HostsFilter, the desktop's), kept under
+ * its key: null, the host picked beside New session; "all", every one; else those picked. */
+object HostPicks {
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("host_picks", Context.MODE_PRIVATE)
+    fun get(ctx: Context, key: String): Set<String>? = prefs(ctx).getString(key, null)?.let { v ->
+        if (v.isEmpty()) emptySet() else v.split("\n").toSet() }
+    fun set(ctx: Context, key: String, v: Set<String>?) = prefs(ctx).edit().apply {
+        if (v == null) remove(key) else putString(key, v.joinToString("\n")) }.apply()
+
+    /** The hosts shown, of all, as picks says (default: the host picked beside New session). */
+    fun shown(picks: Set<String>?, all: List<String>, default: String?): List<String> = when {
+        picks == null -> listOfNotNull(default?.takeIf { it in all } ?: all.firstOrNull())
+        "all" in picks -> all
+        else -> all.filter { it in picks }
+    }
+}
+
+/** A Settings page's Hosts filter at its top (the desktop's hostfilter.HostsFilter, BaudeInternal#318): the hosts shown
+ * (All hosts, or their names), a menu of All hosts and a tick for each host (ticking leaves it open); kept under key.
+ * The hosts shown, for the page to draw a section for each. */
+@Composable
+fun HostsFilter(key: String, all: List<String>, default: String?): List<String> {
+    val c = LocalBaude.current
+    val ctx = LocalContext.current
+    var picks by remember(key) { mutableStateOf(HostPicks.get(ctx, key)) }
+    val shown = HostPicks.shown(picks, all, default)
+    fun pick(p: Set<String>?) { picks = p; HostPicks.set(ctx, key, p) }
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Spacer(Modifier.weight(1f))
+        Box {
+            Text(if (picks?.contains("all") == true) Wording.Subscriptions.allHosts
+                else shown.joinToString(", ") { Mesh.label(it) }.ifBlank { Wording.Subscriptions.noHosts },
+                style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 200.dp).clip(RoundedCornerShape(6.dp)).clickable { open = true }
+                    .padding(horizontal = 8.dp, vertical = 8.dp))
+            Popover(open, { open = false }, ticks = Ticks.START) {
+                MenuChoice(Wording.Subscriptions.allHosts, picks?.contains("all") == true) {
+                    pick(if (picks?.contains("all") == true) emptySet() else setOf("all"))
+                }
+                for (h in all) MenuChoice(Mesh.label(h), h in shown) {
+                    val now = (if (picks?.contains("all") == true) all.toSet() else shown.toSet()).let { if (h in it) it - h else it + h }
+                    pick(if (now.containsAll(all)) setOf("all") else now)
+                }
+            }
+        }
+    }
+    return shown
+}

@@ -284,24 +284,32 @@ private fun took(reply: JSONObject, last: JSONObject?): JSONObject? {
 @Composable
 fun AccessPage() {
     val c = LocalBaude.current
-    val hostId = picked() ?: "phone"
+    Mesh.tick.value
+    val all = listOf("phone") + subscriptionHosts() // (the phone's own rules too: it's a host)
+    Column(Modifier.fillMaxSize().background(c.frame).verticalScroll(rememberScrollState())) {
+        val shown = HostsFilter("access_hosts", all, picked() ?: "phone")
+        for (h in shown) androidx.compose.runtime.key(h) { HostAccess(h, named = shown.size > 1) }
+    }
+}
+
+/** A host's access rules (accessview.HostAccess): under its name (named), a row for each capability. */
+@Composable
+private fun HostAccess(hostId: String, named: Boolean) {
+    val c = LocalBaude.current
     var reply by remember(hostId) { mutableStateOf<JSONObject?>(null) }
     LaunchedEffect(hostId) { Mesh.ask(hostId, Msg.Access().json()) { reply = it } }
-    Column(Modifier.fillMaxSize().background(c.frame).verticalScroll(rememberScrollState())) {
-        BoxedList(listOf(Wording.NewSession.host), "") {
-            ActionRow(it, null, suffix = { Text(Mesh.label(hostId), style = Type.body, color = c.dim) })
-        }
-        val r = reply ?: return@Column
-        if (r.optString("op") == Op.ERROR) {
-            BoxedList(listOf(Msg.Error.from(r).said.orEmpty()), "") { ActionRow(it, null) }
-            return@Column
-        }
-        val state = r.optJSONObject("state") ?: return@Column
-        val rules = state.optJSONObject("rules")
-        BoxedList(PhoneAccess.CAPABILITIES.filter { cap -> PhoneAccess.rulesOf(cap).all { rules?.optJSONObject(it) != null } }, "") { cap ->
-            AccessRule(cap, null, state) { name, rule ->
-                Mesh.ask(hostId, Msg.AccessSet(capability = name, rule = null).json().put("rule", rule)) { reply = took(it, reply) }
-            }
+    if (named) Text(Mesh.label(hostId), style = Type.title, color = c.fg,
+        modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 2.dp))
+    val r = reply ?: return
+    if (r.optString("op") == Op.ERROR) {
+        BoxedList(listOf(Msg.Error.from(r).said.orEmpty()), "") { ActionRow(it, null) }
+        return
+    }
+    val state = r.optJSONObject("state") ?: return
+    val rules = state.optJSONObject("rules")
+    BoxedList(PhoneAccess.CAPABILITIES.filter { cap -> PhoneAccess.rulesOf(cap).all { rules?.optJSONObject(it) != null } }, "") { cap ->
+        AccessRule(cap, null, state) { name, rule ->
+            Mesh.ask(hostId, Msg.AccessSet(capability = name, rule = null).json().put("rule", rule)) { reply = took(it, reply) }
         }
     }
 }

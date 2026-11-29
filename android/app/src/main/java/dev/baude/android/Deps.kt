@@ -97,29 +97,34 @@ fun DepRow(dep: Msg.Dep, title: String? = null) {
 @Composable
 fun DepsPage() {
     val c = LocalBaude.current
-    val hostId = picked()?.takeIf { it != "phone" } ?: Mesh.hosts.firstOrNull()?.id
+    Mesh.tick.value
+    val all = subscriptionHosts() // (computer hosts: the phone runs none of them)
+    Column(Modifier.fillMaxSize().background(c.frame).verticalScroll(rememberScrollState())) {
+        val shown = HostsFilter("deps_hosts", all, picked()?.takeIf { it != "phone" })
+        for (h in shown) androidx.compose.runtime.key(h) { HostDeps(h, named = shown.size > 1) }
+        shown.firstOrNull()?.let { DecidersGroup(it) }
+    }
+}
+
+/** A host's dependencies (depsview.HostDeps): under its name (named), a heading for each thing that needs them. */
+@Composable
+private fun HostDeps(hostId: String, named: Boolean) {
+    val c = LocalBaude.current
     var listed by remember(hostId) { mutableStateOf<List<Msg.Dep>?>(null) }
     var error by remember(hostId) { mutableStateOf<String?>(null) }
     LaunchedEffect(hostId) {
-        val h = hostId ?: return@LaunchedEffect
-        Mesh.ask(h, Msg.Deps().json()) { r ->
+        Mesh.ask(hostId, Msg.Deps().json()) { r ->
             if (r.optString("op") == Op.ERROR) error = Msg.Error.from(r).said.orEmpty()
             else listed = Msg.DepsReply.from(r).deps.orEmpty()
         }
     }
-    Column(Modifier.fillMaxSize().background(c.frame).verticalScroll(rememberScrollState())) {
-        BoxedList(listOf(Unit), "") {
-            ActionRow(Wording.NewSession.host, null, suffix = {
-                Text(hostId?.let { Mesh.label(it) } ?: Wording.MeshVersions.none, style = Type.body, color = c.dim)
-            })
-        }
-        val e = error
-        val l = listed
-        if (e != null) BoxedList(listOf(e), "") { ActionRow(it, null) }
-        else if (l != null) for ((group, deps) in l.filter { it.where != "app" }.groupBy { it.group.orEmpty() }) {
-            if (group.isNotEmpty()) Heading(Wording.byKey[group] ?: group)
-            BoxedList(deps, "") { DepRow(it) }
-        }
-        if (hostId != null) DecidersGroup(hostId)
+    if (named) Text(Mesh.label(hostId), style = Type.title, color = c.fg,
+        modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 2.dp))
+    val e = error
+    val l = listed
+    if (e != null) BoxedList(listOf(e), "") { ActionRow(it, null) }
+    else if (l != null) for ((group, deps) in l.filter { it.where != "app" }.groupBy { it.group.orEmpty() }) {
+        if (group.isNotEmpty()) Heading(Wording.byKey[group] ?: group)
+        BoxedList(deps, "") { DepRow(it) }
     }
 }

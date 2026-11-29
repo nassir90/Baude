@@ -4023,6 +4023,7 @@ def test_agents_ask_shown_in_its_chat(app):
         view = card.ask_view
         assert isinstance(view, inboxview.AskInChat) and isinstance(view.card, inboxview.AskCard)
         assert inboxview.title_of(inboxview.latest(ask)) in labels_text(view)
+        assert view.card.clip.get_height() <= inboxview.CUT + 1, "cut as the Inbox's list cuts, pictures and all"
         ask["server"].inbox.pop(ask["id"])
         view.changed()
         assert view.card is None and view.done.get_visible()

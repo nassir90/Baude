@@ -49,7 +49,8 @@ fun alwaysOffered(m: String?, hostId: String? = null): Boolean = m == null ||
  * error). Some aren't shown: "record", the end of a transcript record (uuid: its uuid, shown or not), "rewind", a
  * revert's mark (uuid: the record it keeps last; none, none kept), and "stopped", a turn stopped (a note, unless a call
  * of it says so). */
-data class Line(val kind: String, val text: String, val uuid: String? = null, val files: List<Sent> = emptyList())
+data class Line(val kind: String, val text: String, val uuid: String? = null, val files: List<Sent> = emptyList(),
+                val model: String? = null)
 
 /** A file or picture sent with a message of yours, as its record has it (kind: "image" or "file"; data: a picture's
  * base64). */
@@ -2029,6 +2030,7 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
             return
         }
         val msg = o.optJSONObject("message") ?: return
+        val msgModel = msg.optString("model").ifBlank { null }
         val blocks = when (val content = msg.opt("content")) {
             is JSONArray -> content.list()
             is String -> listOf(JSONObject().put("type", "text").put("text", content))
@@ -2039,7 +2041,7 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
         for (b in blocks) {
             when (b.optString("type")) {
                 "thinking" -> if (type == "assistant") b.optString("thinking").trim().takeIf { it.isNotEmpty() }?.let {
-                    out.add(Line("thinking", it, uuid))
+                    out.add(Line("thinking", it, uuid, model = msgModel))
                 }
                 "text" -> {
                     var t = b.optString("text")

@@ -584,14 +584,14 @@ class AntigravityProc(ClaudeProc):
 
     def _flush_thought(self):
         if self.thought_parts:
-            self.emit("assistant", message={"id": str(uuid.uuid4()), "role": "assistant", "content": [
-                {"type": "thinking", "thinking": "".join(self.thought_parts)}]})
+            self.emit("assistant", message={"id": str(uuid.uuid4()), "role": "assistant", "model": self.model,
+                "content": [{"type": "thinking", "thinking": "".join(self.thought_parts)}]})
             self.thought_parts = []
 
     def _flush_text(self):
         if self.text_parts:
-            self.emit("assistant", message={"id": self.text_id, "role": "assistant", "content": [
-                {"type": "text", "text": "".join(self.text_parts)}]})
+            self.emit("assistant", message={"id": self.text_id, "role": "assistant", "model": self.model,
+                "content": [{"type": "text", "text": "".join(self.text_parts)}]})
             self.text_parts = []
             self.text_id = None
 

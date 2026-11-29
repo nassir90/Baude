@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A chat's draft written (a change to the chat: Agent Management's write), kept by its host as the newest whatever was there (the last write wins), and told every other head attached to it (draft_changed). Sent a moment after typing stops, as the chat's left, and at once as the box is emptied by sending (sent). One written before the draft's last send is refused (stale_draft), its draft as kept now with it.",
+  "description": "A box's draft written: a chat's (session: a change to the chat, Agent Management's write), or an Inbox ask's box (ask: as its ask's written back to), kept by its host as the newest whatever was there (the last write wins), and told every other head attached to it (draft_changed). Sent a moment after typing stops, as the chat's left, and at once as the box is emptied by sending (sent). One written before the draft's last send is refused (stale_draft), its draft as kept now with it.",
   "properties": {
     "op": {
       "const": "draft_save",
@@ -13,7 +13,11 @@
     },
     "session": {
       "type": "string",
-      "description": "The session's id."
+      "description": "The session's id: its chat's draft (or ask)."
+    },
+    "ask": {
+      "type": "string",
+      "description": "An Inbox ask's id: the draft of its box (what's written back to whoever asked), kept by its host as a chat's is, in place of session."
     },
     "text": {
       "type": "string",
@@ -32,6 +36,6 @@
       "description": "The box writing it, an id of the head's own pick (one each window or chat page): carried in the draft as it's told, so the box knows its own save."
     }
   },
-  "required": ["op", "session", "text", "epoch"],
+  "required": ["op", "text", "epoch"],
   "additionalProperties": false
 }

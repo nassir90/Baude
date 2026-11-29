@@ -706,7 +706,7 @@ databases's query.
 
 ## `baudetask.chats`
 
-The chats on a host of the mesh, Bots too: listed, and messaged as from the task's Bot.
+The type of the None singleton.
 
 Besides the generated calls below:
 
@@ -715,7 +715,7 @@ Besides the generated calls below:
 
 ## `baudetask.subagents`
 
-Subagents of the task's Bot: chats started on any host of the mesh with any model it runs, as the Bot's own start_subagent starts them (Auto at most; their asks for permission refused).
+The type of the None singleton.
 
 Besides the generated calls below:
 

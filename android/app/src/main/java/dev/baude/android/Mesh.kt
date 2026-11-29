@@ -133,25 +133,29 @@ class Chat(hostId: String, sid: String) {
     val edit = mutableStateOf<String?>(null)  // (a queued message's revert: text for the box, before what's written)
     var typed = ""                            // (what's in the box, kept as it's written)
     val boxText = mutableStateOf<String?>(null) // (text for the box in place of what's there: its host's draft)
-    val head = java.util.UUID.randomUUID().toString() // (its box, as its draft's saves name it: draft_save's head)
-    var draftOpen = false   // (its host's draft taken as it's attached: saved from then on, Mesh.saveDraft)
-    var draftRev = 0L       // (the last revision of it its host's said)
-    var draftText: String? = null // (the markdown its host has, as far as is known here)
-    var draftFlight = 0     // (saves on their way)
-    var draftTyping = false // (typed, its save not sent yet)
-    var draftHeld: Msg.ChatDraft? = null // (another head's, come while this one's own was waiting: Mesh.draftIn)
-    var draftDirty = false  // (written here, not taken by its host yet: Mesh's drafts)
-    var draftFailed = false // (its last save not given to its host, nothing typed since: saved again, Mesh.saveDraft)
-    var draftRetrying = false // (a save to be made again is waiting: Mesh.retryDraft)
-    var draftTries = 0      // (saves made again since one was last taken)
+    val sync = HostDraft("session") { this.sid } // (its box's draft, as its host keeps it: every box's rules, Mesh.bindDraft)
+    val head get() = sync.head
+    var draftOpen by sync::open
+    var draftRev by sync::rev
+    var draftText by sync::text
+    var draftFlight by sync::flight
+    var draftTyping by sync::typing
+    var draftHeld by sync::held
+    var draftDirty by sync::dirty
+    var draftFailed by sync::failed
+    var draftTries by sync::tries
     var draftRestoring = false // (what was kept here going back in the box: not written now)
-    var putText = ""        // (the box's text as it was last put there, not written: markdown)
-    var draftEpoch = 0L     // (the last epoch of it its host's said, or this box's own send's, to come: Mesh.boxSent)
-    var draftBase = ""      // (what its host had in it as this box's typing began)
-    var draftTypedIn = 0L   // (the epoch what's in the box was written in)
-    var draftSent: Pair<String, Long>? = null // (this box's send, its save not taken yet: its id, and the epoch before it)
+    var putText by sync::putText
+    var draftEpoch by sync::epoch
+    var draftBase by sync::base
+    var draftTypedIn by sync::typedIn
+    var draftSent by sync::sent
     var sender: ((String, List<Picked>) -> Unit)? = null // (one that's sent its own way: Meta's)
     val chrome = Chrome() // (what its status bar, banner and stop button keep)
+
+    init {
+        Mesh.bindDraft(this)
+    }
 
     fun heardAgent(m: JSONObject) {
         val type = m.optString("type")
@@ -638,14 +642,14 @@ object Mesh {
                     }
                 }
                 Op.TURN_ENDED -> ended(c, msg)
-                Op.INBOX_CHANGED -> Inbox.changed(c.id, Msg.InboxChanged.from(msg))
+                Op.INBOX_CHANGED -> Inbox.changed(c.id, Msg.InboxChanged.from(msg), msg)
                 Op.LOGIN_STATE -> open?.let { // (the open chat's sign-in, as its host has it: its card, as on every head)
                     val said = Msg.LoginState.from(msg)
                     if (it.hostId == c.id && it.sid == said.session.orEmpty()) main.post { if (open === it) Logins.hostSaid(it, said.login) }
                 }
-                Op.DRAFT_CHANGED -> open?.let { // (the open chat's draft, another head's write)
-                    val said = Msg.DraftChanged.from(msg)
-                    if (it.hostId == c.id && it.sid == said.session.orEmpty()) main.post { if (open === it) draftIn(it, said.draft) }
+                Op.DRAFT_CHANGED -> Msg.DraftChanged.from(msg).let { said -> // (a box's draft, another head's write: the
+                    if (said.ask != null) main.post { Inbox.draftChanged(c.id, said.ask, said.draft) } // open chat's, an ask's)
+                    else open?.let { if (it.hostId == c.id && it.sid == said.session.orEmpty()) main.post { if (open === it) draftIn(it, said.draft) } }
                 }
                 Op.QUEUE_CHANGED -> open?.let { // (the open chat's queue, another head's change or its host sending it)
                     if (it.hostId == c.id && it.sid == msg.optString("session"))
@@ -937,23 +941,37 @@ object Mesh {
     }
 
     // ---- a chat's draft: its text kept by its host (draft_save), the same on every head that opens it, on any
-    // machine. What's written here that its host hasn't taken yet is dirty: typed, pasted or put in by hand, till its
-    // host answers a save of that very text. Saved DRAFT_SAVE_MS after typing stops, at once as the box is emptied
-    // (sent, queued) and as the chat's left; another head's save comes as draft_changed. The last write wins: one
-    // that comes while this box is dirty or has a save on its way is held, and put in once it's neither, if its host
-    // had it after this box's. Typing its host never took is never replaced by another's write: a save it refused as
-    // too long (DRAFT_CHARS_MAX) stays this box's, not saved again, another's write held as before; one it couldn't
-    // be given is saved again DRAFT_RETRY_MS later, twice as long each time, DRAFT_RETRIES times (WindowDrafts' too),
-    // another's write held meanwhile, and as the chat's attached again. Each send that empties the box is one of its
-    // own (boxSent): its save empties its host's draft and starts the draft's next epoch. Nothing written before a
-    // send comes back: its host refuses a save of an earlier epoch (stale_draft), and every box drops a write of one;
-    // typing here from before another head's send keeps only what was typed here, what its host had then (and has
-    // sent) taken out of it (rebase). Only a dirty copy kept here is ever saved
-    // over its host's as the chat's opened. What's attached stays this phone's (Queue's drafts)
+    // machine, as every box's is that a host keeps (HostDraft: the rules, the Inbox's boxes' too). Each send that
+    // empties the box is one of its own (boxSent). What's attached stays this phone's (Queue's drafts)
 
-    const val DRAFT_SAVE_MS = 400L
-    const val DRAFT_RETRY_MS = 1000L
-    const val DRAFT_RETRIES = 3
+    const val DRAFT_SAVE_MS = HostDraft.SAVE_MS
+    const val DRAFT_RETRY_MS = HostDraft.RETRY_MS
+    const val DRAFT_RETRIES = HostDraft.RETRIES
+
+    /** chat's box bound to its HostDraft: its text, its host's connection, the chat open. */
+    fun bindDraft(chat: Chat) {
+        val d = chat.sync
+        d.markdown = { boxMarkdown(chat) }
+        d.put = { t ->
+            chat.draft.value = null
+            chat.boxText.value = t
+        }
+        d.keeps = { keepsDraft(chat) }
+        d.request = { msg, done ->
+            val c = conns[chat.hostId]
+            c?.request(msg) { r -> main.post { done(r) } }
+            c != null
+        }
+        d.shown = { open === chat }
+        d.paused = { chat.reverting != null }
+        d.left = { md -> // (what was kept of it clean, if this was what it had)
+            val key = "${chat.hostId}/${chat.sid}"
+            val kept = drafts[key]
+            if (kept != null && toMarkdown(kept.text) == md)
+                Queue.setDraft(key, Draft(kept.text, kept.files, kept.queue, kept.upto, kept.hold, dirty = false,
+                    epoch = kept.epoch, base = kept.base))
+        }
+    }
 
     /** Does chat's host keep its draft for it (a host's chat, not a new one nor a Claude Desktop chat, this phone let
      * write it, its host's draft taken)? */
@@ -964,219 +982,32 @@ object Mesh {
     fun boxMarkdown(chat: Chat) = toMarkdown(chat.boxText.value // (its host's, on its way into the box)
         ?: listOf(chat.typed, chat.draft.value.orEmpty()).filter { it.isNotBlank() }.joinToString("\n"))
 
-    /** (attached) Its host's draft in the box as the chat's opened, unless what was kept here is dirty (saved to it
-     * instead), or its host has none (what's here saved to it); attached again (its host back), what's dirty saved,
-     * else what its host has had since. */
+    /** (attached) Its host's draft in the box as the chat's opened (HostDraft.attached): not a new chat's, nor a
+     * Claude Desktop chat's, nor one sent its own way. */
     private fun draftAttached(chat: Chat, d: Msg.ChatDraft?) {
         val listed = session(chat.hostId, chat.sid)
         if (chat.sender != null || listed?.draft == true || listed?.desktop == true) return
-        val box = boxMarkdown(chat)
-        if (chat.draftOpen) {
-            if (chat.draftDirty) saveDraft(chat, box) else draftIn(chat, d)
-            return
-        }
-        chat.draftOpen = true
-        if (d == null) {
-            if (box.isNotBlank()) {
-                chat.draftDirty = true
-                saveDraft(chat, box)
-            }
-            return
-        }
-        if (chat.draftDirty && box != d.text.orEmpty() && chat.draftTypedIn < (d.epoch?.toLong() ?: 0L)) return rebase(chat, d)
-        chat.draftRev = d.rev?.toLong() ?: 0L
-        chat.draftText = d.text.orEmpty()
-        chat.draftEpoch = d.epoch?.toLong() ?: 0L
-        chat.draftBase = d.text.orEmpty()
-        chat.draftTypedIn = chat.draftEpoch
-        if (chat.draftDirty && box != chat.draftText) return saveDraft(chat, box)
-        chat.draftDirty = false
-        if (box != chat.draftText) {
-            chat.draft.value = null
-            chat.boxText.value = chat.draftText
-        }
+        chat.sync.attached(d)
     }
 
-    /** Where offset at in old is in new, the change between them the part neither's start nor end shares. */
-    fun movedOffset(old: String, new: String, at: Int): Int {
-        val most = minOf(old.length, new.length)
-        var start = 0
-        while (start < most && old[start] == new[start]) start++
-        var end = 0
-        while (end < most - start && old[old.length - 1 - end] == new[new.length - 1 - end]) end++
-        return when {
-            at <= start -> at
-            at >= old.length - end -> (at + new.length - old.length).coerceIn(0, new.length)
-            else -> new.length - end
-        }
-    }
+    fun movedOffset(old: String, new: String, at: Int) = HostDraft.movedOffset(old, new, at)
 
-    /** What's in chat's box (markdown) saved to its host: clean once its host's taken that very text and nothing's
-     * been typed since. */
-    fun saveDraft(chat: Chat, markdown: String) {
-        val c = conns[chat.hostId] ?: return
-        if (!keepsDraft(chat)) return
-        val key = "${chat.hostId}/${chat.sid}"
-        chat.draftText = markdown
-        chat.draftFailed = false
-        chat.draftFlight++
-        val sent = chat.draftSent?.takeIf { markdown.isBlank() }
-        c.request(Msg.DraftSave(session = chat.sid, text = markdown, head = chat.head, epoch = sent?.second ?: chat.draftTypedIn,
-            sent = sent?.first).json()) { r ->
-            main.post {
-                chat.draftFlight--
-                val took = r.optString("op") == Op.DRAFT_SAVED
-                val stale = r.optString("code") == WireCheck.STALE
-                val back = if (took) Msg.DraftSaved.from(r).draft else null
-                val again = sent != null && back != null && back.head != chat.head // (that send's own, made again: its host's
-                if (back != null && !again) back.let { d -> // draft now, which another head may have written, comes in below
-                    chat.draftRev = maxOf(chat.draftRev, d.rev?.toLong() ?: 0L)
-                    if ((d.epoch?.toLong() ?: 0L) >= chat.draftEpoch) {
-                        chat.draftEpoch = d.epoch?.toLong() ?: 0L
-                        chat.draftBase = d.text.orEmpty()
-                    }
-                }
-                if ((took || stale) && sent != null && chat.draftSent == sent) chat.draftSent = null
-                if (stale && open === chat) { // (written before a send since: its host's draft in, and only what was typed here)
-                    val d = Msg.Error.from(r).draft
-                    if (d != null && (d.epoch?.toLong() ?: 0L) >= chat.draftEpoch && (d.rev?.toLong() ?: 0L) >= chat.draftRev) rebase(chat, d)
-                    return@post
-                }
-                if (open !== chat) { // (left: what was kept of it clean, if this was what it had)
-                    val kept = drafts[key]
-                    if (took && kept != null && toMarkdown(kept.text) == markdown)
-                        Queue.setDraft(key, Draft(kept.text, kept.files, kept.queue, kept.upto, kept.hold, dirty = false,
-                            epoch = kept.epoch, base = kept.base))
-                    return@post
-                }
-                if (again) {
-                    if (chat.draftFlight == 0 && !chat.draftTyping && boxMarkdown(chat) == markdown) chat.draftDirty = false
-                    draftIn(chat, back)
-                    return@post
-                }
-                if (!took) { // (not kept there: still dirty, this box's, and held against others'. Too long: stays so, as
-                    chat.draftText = null // its host will never take it. Else saved again soon, and as it's opened or attached)
-                    if (chat.draftFlight == 0 && !chat.draftTyping && boxMarkdown(chat) == markdown &&
-                        r.optString("code") != WireCheck.INVALID && !stale) {
-                        chat.draftFailed = true
-                        retryDraft(chat, markdown)
-                    }
-                    return@post
-                }
-                chat.draftTries = 0
-                if (chat.draftFlight == 0 && !chat.draftTyping && boxMarkdown(chat) == markdown) {
-                    chat.draftDirty = false
-                    releaseHeld(chat)
-                }
-            }
-        }
-    }
+    fun saveDraft(chat: Chat, markdown: String) = chat.sync.save(markdown)
 
-    /** (a save of markdown its host didn't take) Saved again in a while, unless it's been tried DRAFT_RETRIES times,
-     * or the box has changed, another's write come or the chat's been left meanwhile. */
-    private fun retryDraft(chat: Chat, markdown: String) {
-        if (chat.draftTries >= DRAFT_RETRIES || chat.draftRetrying) return
-        val wait = DRAFT_RETRY_MS shl chat.draftTries++
-        chat.draftRetrying = true
-        main.postDelayed({
-            chat.draftRetrying = false
-            if (open === chat && chat.draftFailed && chat.draftFlight == 0 && !chat.draftTyping &&
-                boxMarkdown(chat) == markdown) saveDraft(chat, markdown)
-        }, wait)
-    }
+    fun releaseHeld(chat: Chat) = chat.sync.releaseHeld()
 
-    /** Another head's write held while this box was dirty or saving, put in now it's neither. */
-    fun releaseHeld(chat: Chat) {
-        val held = chat.draftHeld ?: return
-        if (chat.draftFlight > 0 || chat.draftTyping || chat.draftDirty) return
-        chat.draftHeld = null
-        draftIn(chat, held)
-    }
+    fun afterSend(base: String, typed: String, now: String) = HostDraft.afterSend(base, typed, now)
 
-    /** (the box written in from base, its host's draft then, as typed; its draft emptied by a send since, now what it
-     * has) What the box keeps: now, and what was typed here into base (the part base's start and end don't share),
-     * not base's own text, sent (WindowDrafts.after_send). */
-    fun afterSend(base: String, typed: String, now: String): String {
-        val most = minOf(base.length, typed.length)
-        var start = 0
-        while (start < most && base[start] == typed[start]) start++
-        var end = 0
-        while (end < most - start && base[base.length - 1 - end] == typed[typed.length - 1 - end]) end++
-        val mine = if (base.isEmpty()) typed else typed.substring(start, typed.length - end).trim()
-        return listOf(now, mine).filter { it.isNotBlank() }.joinToString("\n\n")
-    }
+    fun rebase(chat: Chat, d: Msg.ChatDraft) = chat.sync.rebase(d)
 
-    /** (d: its host's draft, of an epoch after this box's typing: a send emptied it since) The box: d's text, and what
-     * was typed here (afterSend); saved a moment later if that's more than d's. */
-    fun rebase(chat: Chat, d: Msg.ChatDraft) {
-        val text = d.text.orEmpty()
-        val keep = afterSend(chat.draftBase, boxMarkdown(chat), text)
-        val epoch = d.epoch?.toLong() ?: 0L
-        chat.draftRev = maxOf(chat.draftRev, d.rev?.toLong() ?: 0L)
-        chat.draftEpoch = epoch
-        chat.draftBase = text
-        chat.draftTypedIn = epoch
-        chat.draftText = text
-        chat.draftHeld = null
-        chat.draftFailed = false
-        chat.draftTries = 0
-        chat.draftTyping = false
-        if (boxMarkdown(chat) != keep) {
-            chat.draft.value = null
-            chat.boxText.value = keep
-        }
-        chat.draftDirty = keep != text
-        if (chat.draftDirty) main.postDelayed({
-            if (open === chat && chat.draftDirty && boxMarkdown(chat) == keep) saveDraft(chat, keep)
-        }, DRAFT_SAVE_MS)
-    }
-
-    /** (Send, or a command run, emptying chat's box) A send of its own: its host's draft emptied for it at once, and
-     * the next epoch begun here, so nothing written before it is saved back. */
-    fun boxSent(chat: Chat) {
-        if (!keepsDraft(chat) || chat.reverting != null) return
-        chat.draftSent = java.util.UUID.randomUUID().toString() to chat.draftEpoch
-        chat.draftEpoch++
-        chat.draftBase = ""
-        chat.draftTypedIn = chat.draftEpoch
-        chat.draftDirty = true
-        chat.draftTyping = false
-        saveDraft(chat, "")
-    }
+    /** (Send, or a command run, emptying chat's box) A send of its own (HostDraft.sentNow). */
+    fun boxSent(chat: Chat) = chat.sync.sentNow()
 
     /** (the chat being left) Dirty typing saved to its host now. */
-    fun flushDraft(chat: Chat) {
-        chat.draftTyping = false
-        if (chat.reverting == null && chat.draftDirty && keepsDraft(chat)) saveDraft(chat, boxMarkdown(chat))
-    }
+    fun flushDraft(chat: Chat) = chat.sync.flush()
 
-    /** Another head's write of chat's draft (draft_changed), or its host's as it's attached again: in the box, unless
-     * this box is dirty or saving (held: put in after, if its host had it after this box's). */
-    fun draftIn(chat: Chat, d: Msg.ChatDraft?) {
-        val rev = d?.rev?.toLong() ?: return
-        val epoch = d.epoch?.toLong() ?: 0L
-        if (!chat.draftOpen || epoch < chat.draftEpoch) return // (from before a send: what was sent, never back)
-        if (rev <= chat.draftRev) return // (one seen already, or older than one that has been)
-        if (d.head == chat.head) { // (this box's own save, back)
-            chat.draftRev = rev
-            chat.draftEpoch = epoch
-            return
-        }
-        if (epoch > chat.draftTypedIn && (chat.draftDirty || chat.draftTyping) && chat.reverting == null) return rebase(chat, d)
-        if (chat.draftFlight > 0 || chat.draftTyping || chat.draftDirty || chat.reverting != null) {
-            if ((chat.draftHeld?.rev?.toLong() ?: -1L) < rev) chat.draftHeld = d
-            return
-        }
-        chat.draftRev = rev
-        chat.draftText = d.text.orEmpty()
-        chat.draftEpoch = epoch
-        chat.draftBase = d.text.orEmpty()
-        chat.draftTypedIn = epoch
-        if (boxMarkdown(chat) != chat.draftText) {
-            chat.draft.value = null
-            chat.boxText.value = chat.draftText
-        }
-    }
+    /** Another head's write of chat's draft (draft_changed), or its host's as it's attached again (HostDraft.came). */
+    fun draftIn(chat: Chat, d: Msg.ChatDraft?) = chat.sync.came(d)
 
     // ---- a chat's queue: kept by its host (hostqueue), the same on every head that opens it, on any machine. What's
     // queued here is added there, and what's sent, edited or deleted here dropped there; its host leads it, sending it

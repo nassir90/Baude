@@ -39,6 +39,8 @@ from chatinput import Attachment, attachment_widget  # noqa: E402
 from sessionlist import HERE_HOST, THIS_MACHINE, local_host, main_folder, network, on_main, remote_name  # noqa: E402
 from sidequestion import SideQuestion  # noqa: E402
 from composerview import ComposerMarkdown  # noqa: E402
+import boxdraft  # noqa: E402  (a box's draft, as its host keeps it)
+from boxdraft import BoxDraft  # noqa: E402
 
 
 class WindowDrafts:
@@ -173,34 +175,45 @@ class WindowDrafts:
         self.open_host_draft(draft)
 
     # ---- a host's chat's draft: its text kept by its host (draft_save), the same in every head that opens the chat,
-    # on any machine. What's written here and its host hasn't taken yet is dirty: typed, pasted or put back in the
-    # box by hand, till its host answers a save of that very text. Saved DRAFT_SAVE_MS after typing stops, at once
-    # as the box is emptied (a message sent or queued) and as the chat's left; another head's save comes as
-    # "_draft" (h_draft). The last write wins: one that comes while this box is dirty or has a save on its way is
-    # held (hd's held), and put in once it's neither, if its host had it after this box's. Typing its host never took
-    # is never replaced by another's write: a save it refused as too long (DRAFT_CHARS_MAX) stays this box's, not
-    # saved again, another's write held as before; one it couldn't be given is saved again DRAFT_RETRY_MS later, twice
-    # as long each time, DRAFT_RETRIES times, another's write held meanwhile, and as the chat's attached again.
-    # Each Enter that empties the box is a send of its own (enter_id): its save empties its host's draft and starts
-    # the draft's next epoch. Nothing written before a send comes back: its host refuses a save of an earlier epoch
-    # (stale_draft), and every box drops a write of one; typing here from before another head's send keeps only
-    # what was typed here, what its host had then (and has sent) taken out of it (rebase).
-    # Only a dirty copy kept here is ever saved over its host's as the chat's opened. What's attached stays this app's (files on this
-    # machine: DRAFTS)
-    DRAFT_SAVE_MS, DRAFT_RETRY_MS, DRAFT_RETRIES = 400, 1000, 3
-    hd = {"sid": None}  # (the open chat's: {sid, rev (the last its host's said), text (the markdown it has), dirty,
-    # flight (saves on their way), held (another's, held), failed (its last save not given to its host, nothing typed
-    # since: saved again), tries (saves made again since one was last taken), epoch (the last its host's said, or
-    # this box's own send's, to come), base (what its host had in it as this box's typing began), typed_in (the epoch
-    # what's in the box was written in), sent ((id, epoch before it): this box's send, its save not taken yet)})
-    draft_timer = draft_retry = None
+    # on any machine, as every box's is that a host keeps (boxdraft.BoxDraft: the rules, the Inbox's too). Each Enter
+    # that empties the box is a send of its own (enter_id). Only a dirty copy kept here is ever saved over its host's
+    # as the chat's opened. What's attached stays this app's (files on this machine: DRAFTS)
+    DRAFT_SAVE_MS, DRAFT_RETRY_MS, DRAFT_RETRIES = BoxDraft.SAVE_MS, BoxDraft.RETRY_MS, BoxDraft.RETRIES
+    after_send = staticmethod(boxdraft.after_send)
+    moved_offset = staticmethod(boxdraft.moved_offset)
+
+    @property
+    def box_draft(self):
+        """The box's draft, as its host keeps it: the open chat's (its session)."""
+        if getattr(self, "_box_draft", None) is None:
+            self._box_draft = BoxDraft(
+                "session", lambda: self.session_id, self.draft_host, self.box_markdown,
+                lambda: widgets.typed_text(self.input), lambda: widgets.caret_of(self.input), self.set_box,
+                paused=lambda: self.reverting is not None, left=self.left_saved)
+        return self._box_draft
+
+    @property
+    def hd(self):
+        """The open chat's box, as its host's draft has it (BoxDraft's hd)."""
+        return self.box_draft.hd
+
+    @hd.setter
+    def hd(self, value):
+        self.box_draft.hd = value
 
     @property
     def draft_head(self):
         """This window's box, as its saves say it (draft_save's head)."""
-        if getattr(self, "_draft_head", None) is None:
-            self._draft_head = str(uuid.uuid4())
-        return self._draft_head
+        return self.box_draft.head
+
+    @property
+    def draft_timer(self):
+        return self.box_draft.timer
+
+    def left_saved(self, sid, text):
+        """(a chat left) Its save of text taken: what was kept of it clean, if that was what it had."""
+        if (d := self.DRAFTS.get(sid)) is not None and ComposerMarkdown.to_markdown(d["text"]) == text:
+            d["dirty"] = False
 
     def draft_host(self):
         """The host that keeps the open chat's draft (a host's chat, listed, there now, this head let write it), or
@@ -215,252 +228,56 @@ class WindowDrafts:
 
     def hd_open(self):
         """Is hd the open chat's?"""
-        return self.hd.get("sid") is not None and self.hd["sid"] == self.session_id
+        return self.box_draft.is_open()
 
     def open_host_draft(self, local):
-        """(the chat just opened, its local draft local, or None) Its host's draft in the box, unless what's kept here
-        is dirty (typed while its host couldn't take it): that's saved to it instead. Its host with none, what's
-        here is saved to it."""
-        self.drop_draft_timer()
-        dirty = bool(local and local.get("dirty"))
-        self.hd = {"sid": self.session_id, "rev": 0, "text": None, "flight": 0, "held": None, "dirty": dirty,
-                   "failed": False, "tries": 0, "epoch": 0, "base": "", "typed_in": 0, "sent": None}
-        if self.draft_host() is None:
-            return
+        """(the chat just opened, its local draft local, or None) Its host's draft in the box (BoxDraft.open), and its
+        queue as its host has it."""
         d = getattr(self.proc, "draft", None) if isinstance(self.proc, baudelib.client.RemoteProc) else None
-        if not isinstance(d, dict):
-            if self.box_markdown().strip():
-                self.hd["dirty"] = True
-                self.save_host_draft()
-            return
-        self.host_queue_in(getattr(self.proc, "queue", None))  # (its queue, its host's)
-        epoch = d.get("epoch") or 0
-        self.hd.update(rev=d.get("rev") or 0, text=d.get("text") or "", epoch=epoch, base=d.get("text") or "",
-                       typed_in=epoch)
-        if dirty and (local.get("epoch") or 0) < epoch:  # (typed before a send since: only what was typed here)
-            self.set_box(self.after_send(local.get("base") or "", self.box_markdown(), self.hd["text"]))
-        if dirty and self.box_markdown() != self.hd["text"]:
-            return self.save_host_draft()
-        self.hd["dirty"] = False
-        self.put_host_text(self.hd["text"])
+        if isinstance(d, dict) and self.draft_host() is not None:
+            self.host_queue_in(getattr(self.proc, "queue", None))  # (its queue, its host's)
+        local = local or {}
+        self.box_draft.open(d, bool(local.get("dirty")), local.get("epoch") or 0, local.get("base") or "")
 
     def reattached_draft(self):
         """(the open chat attached again: its host back, say) What's been typed since its host last took it saved to
         it; else what it has, if it's had a write since. Its queue as its host has it."""
         if isinstance(self.proc, baudelib.client.RemoteProc):
             self.host_queue_in(self.proc.queue)
-        if not self.hd_open() or not isinstance(self.proc, baudelib.client.RemoteProc) or self.draft_host() is None:
-            return
-        if self.hd["dirty"]:
-            return self.save_host_draft()
-        self.host_draft_in(self.proc.draft)
-
-    @staticmethod
-    def moved_offset(old, new, at):
-        """Where offset at in old is in new, the change between them the part neither's start nor end shares."""
-        start, most = 0, min(len(old), len(new))
-        while start < most and old[start] == new[start]:
-            start += 1
-        end = 0
-        while end < most - start and old[-1 - end] == new[-1 - end]:
-            end += 1
-        if at <= start:
-            return at
-        if at >= len(old) - end:
-            return at + len(new) - len(old)
-        return len(new) - end
+            self.box_draft.reattached(self.proc.draft)
 
     def put_host_text(self, text):
-        """text in the box (what's attached as it is), the caret and selection carried over the change, unless that's
-        what's there."""
-        self.hd["text"] = text
-        if self.box_markdown() != text:
-            old = widgets.typed_text(self.input)
-            self.set_box(text, [self.moved_offset(old, text, c) for c in widgets.caret_of(self.input)])
+        self.box_draft.put_text(text)
 
     def drop_draft_timer(self):
-        """The save on its way after typing stops, and one to be made again, not made."""
-        if self.draft_timer is not None:
-            GLib.source_remove(self.draft_timer)
-            self.draft_timer = None
-        self.drop_draft_retry()
+        self.box_draft.stop()
 
     def drop_draft_retry(self):
-        """A save to be made again, not made (also as the window's closed)."""
-        if self.draft_retry is not None:
-            GLib.source_remove(self.draft_retry)
-            self.draft_retry = None
+        self.box_draft.stop_retry()
 
     def draft_typed(self):
-        """(the box's text changed by hand: draft_changed, put_ahead) Dirty, and saved to its host DRAFT_SAVE_MS after
-        typing stops, at once as it's emptied; written back to what its host has, clean."""
-        self.drop_draft_timer()
-        if self.reverting is not None or not self.hd_open():
-            return
-        text, hd = self.box_markdown(), self.hd
-        hd.update(failed=False, tries=0)
-        if text.strip():
-            hd.update(sent=None, typed_in=hd["epoch"])
-        elif getattr(self, "enter_id", None) and (hd["sent"] or (None,))[0] != self.enter_id:  # (emptied by a
-            hd.update(sent=(self.enter_id, hd["epoch"]), epoch=hd["epoch"] + 1, base="")  # send: the next epoch's,
-            hd["typed_in"] = hd["epoch"]  # and nothing from before it written back)
-        else:
-            hd["typed_in"] = hd["epoch"]
-        if text == hd["text"] and not hd["sent"]:
-            hd["dirty"] = False
-            return self.release_held()
-        self.hd["dirty"] = True
-        if self.draft_host() is None:
-            return
-        self.draft_timer = GLib.timeout_add(0 if not text.strip() else self.DRAFT_SAVE_MS, self.draft_due)  # (emptied:
-        # on the main loop's next turn, so text put in its place at once, as set_text does, goes instead)
-
-    def draft_due(self):
-        self.draft_timer = None
-        self.save_host_draft()
-        return False
+        """(the box's text changed by hand: draft_changed, put_ahead) Dirty, and saved to its host (BoxDraft.typed)."""
+        self.box_draft.typed(getattr(self, "enter_id", None))
 
     def flush_host_draft(self):
-        """(the chat being left, or the app restarting) Dirty typing saved to its host now; whether it's still dirty
-        (its host's answer not come yet, or it can't be told: saved again as it's opened)."""
-        self.drop_draft_timer()
-        if not self.hd_open() or self.reverting is not None:
-            return False
-        if self.hd["dirty"] and self.draft_host() is not None:
-            self.save_host_draft()
-        return bool(self.hd["dirty"])
+        """(the chat being left, or the app restarting) Dirty typing saved to its host now; whether it's still dirty."""
+        return self.box_draft.flush()
 
     def save_host_draft(self):
-        """The box's text saved to the open chat's host (draft_save): clean once its host's taken that very text and
-        nothing's been typed since."""
-        self.drop_draft_timer()
-        r = self.draft_host()
-        if r is None:
-            return
-        hd, sid, text = self.hd, self.session_id, self.box_markdown()
-        hd["text"], hd["failed"] = text, False
-        hd["flight"] += 1
-        sent = hd["sent"] if not text.strip() else None
-        msg = {"op": "draft_save", "session": sid, "text": text, "head": self.draft_head,
-               "epoch": sent[1] if sent else hd["typed_in"], **({"sent": sent[0]} if sent else {})}
-
-        def done(reply):
-            hd["flight"] -= 1
-            took = reply.get("op") == "draft_saved"
-            stale = reply.get("code") == wire.STALE and isinstance(reply.get("draft"), dict)
-            again = took and sent and reply["draft"].get("head") != self.draft_head  # (that send's own, made again:
-            if took and not again:  # its host's draft now, which another head may have written: that's come in below)
-                d = reply["draft"]
-                hd["rev"] = max(hd["rev"], d["rev"])
-                if (d.get("epoch") or 0) >= hd.get("epoch", 0):
-                    hd.update(epoch=d.get("epoch") or 0, base=d.get("text") or "")
-            if (took or stale) and sent and hd.get("sent") == sent:
-                hd["sent"] = None
-            if self.hd is not hd:  # (left: what was kept of it clean, if this was what it had)
-                if took and (d := self.DRAFTS.get(sid)) is not None and \
-                        ComposerMarkdown.to_markdown(d["text"]) == text:
-                    d["dirty"] = False
-                return
-            if again:
-                if not hd["flight"] and self.draft_timer is None and self.box_markdown() == text:
-                    hd["dirty"] = False
-                return self.host_draft_in(reply["draft"])
-            if stale:  # (written before a send since: its host's draft in, and only what was typed here: rebase)
-                if (reply["draft"].get("epoch") or 0) >= hd["epoch"] and (reply["draft"].get("rev") or 0) >= hd["rev"]:
-                    self.rebase(reply["draft"])
-                return
-            if not took:  # (not kept there: still dirty, this box's, and held against others'. Too long: stays so, as
-                hd["text"] = None  # its host will never take it. Else saved again soon, and as it's opened or attached)
-                if not hd["flight"] and self.draft_timer is None and self.box_markdown() == text and \
-                        reply.get("code") != wire.INVALID:
-                    hd["failed"] = True
-                    self.retry_host_draft(text)
-                return
-            hd["tries"] = 0
-            if not hd["flight"] and self.draft_timer is None and self.box_markdown() == text:
-                hd["dirty"] = False
-                self.release_held()
-        r.request(msg, done)
-
-    def retry_host_draft(self, text):
-        """(a save of text its host didn't take) Saved again in a while, unless it's been tried DRAFT_RETRIES times, or
-        the box has changed, another's write come or the chat's been left meanwhile."""
-        hd = self.hd
-        if hd["tries"] >= self.DRAFT_RETRIES or self.draft_retry is not None:
-            return
-
-        def again():
-            self.draft_retry = None
-            if self.hd is hd and hd["failed"] and not hd["flight"] and self.draft_timer is None and \
-                    self.box_markdown() == text:
-                self.save_host_draft()
-            return False
-        self.draft_retry = GLib.timeout_add(self.DRAFT_RETRY_MS << hd["tries"], again)
-        hd["tries"] += 1
+        self.box_draft.save()
 
     def release_held(self):
-        """Another head's write held while this box was dirty or saving, put in now it's neither."""
-        hd = self.hd
-        if (held := hd.get("held")) is not None and not hd["flight"] and not hd["dirty"] and \
-                self.draft_timer is None:
-            hd["held"] = None
-            self.host_draft_in(held)
+        self.box_draft.release_held()
 
     def h_draft(self, msg):
         """Another head's write of the open chat's draft, as its host tells it (draft_changed)."""
-        self.host_draft_in(msg.get("draft"))
+        self.box_draft.came(msg.get("draft"))
 
     def host_draft_in(self, d):
-        """Its host's draft (another head's write, or as it's attached again) in the box, unless it's from before a
-        send this box knows of. One of a later epoch than this box's typing: its own typing kept, and only that
-        (rebase); else held while this box is dirty or saving."""
-        hd = self.hd
-        if not isinstance(d, dict) or not self.hd_open() or (d.get("epoch") or 0) < hd["epoch"]:
-            return  # (from before a send: what was sent, never back)
-        if (d.get("rev") or 0) <= hd["rev"]:
-            return  # (one seen already, or older than one that has been)
-        epoch = d.get("epoch") or 0
-        if d.get("head") == self.draft_head:  # (this box's own save, back)
-            hd.update(rev=d["rev"], epoch=epoch)
-            return
-        if epoch > hd["typed_in"] and (hd["dirty"] or self.draft_timer is not None) and self.reverting is None:
-            return self.rebase(d)
-        if hd["flight"] or hd["dirty"] or self.draft_timer is not None or \
-                self.reverting is not None:
-            if hd["held"] is None or d["rev"] > hd["held"]["rev"]:  # (this box's own goes after, unless its host had
-                hd["held"] = d                                      # this after it)
-            return
-        hd.update(rev=max(hd["rev"], d["rev"]), epoch=epoch, base=d.get("text") or "", typed_in=epoch)
-        self.put_host_text(d.get("text") or "")
-
-    @staticmethod
-    def after_send(base, typed, now):
-        """(the box written in from base, its host's draft then, as typed; its draft emptied by a send since, now
-        what it has) What the box keeps: now, and what was typed here into base (the part base's start and end
-        don't share), not base's own text, sent."""
-        start, most = 0, min(len(base), len(typed))
-        while start < most and base[start] == typed[start]:
-            start += 1
-        end = 0
-        while end < most - start and base[-1 - end] == typed[-1 - end]:
-            end += 1
-        mine = typed[start:len(typed) - end].strip() if base else typed
-        return "\n\n".join(p for p in (now, mine) if p.strip())
+        self.box_draft.came(d)
 
     def rebase(self, d):
-        """(d: its host's draft, of an epoch after this box's typing: a send emptied it since) The box: d's text, and
-        what was typed here (after_send); saved a moment later if that's more than d's."""
-        hd, text = self.hd, d.get("text") or ""
-        keep = self.after_send(hd["base"], self.box_markdown(), text)
-        self.drop_draft_timer()
-        epoch = d.get("epoch") or 0
-        hd.update(rev=max(hd["rev"], d["rev"]), epoch=epoch, base=text, typed_in=epoch, text=text, held=None,
-                  failed=False, tries=0)
-        if self.box_markdown() != keep:
-            self.set_box(keep, [len(keep)] * 2)
-        hd["dirty"] = keep != text
-        if hd["dirty"] and self.draft_host() is not None:
-            self.draft_timer = GLib.timeout_add(self.DRAFT_SAVE_MS, self.draft_due)
+        self.box_draft.rebase(d)
 
     # ---- a host's chat's queue: kept by its host (hostqueue), the same in every head that opens the chat, on any
     # machine. What's queued here is added there, and what's sent, edited or deleted here dropped there; its host

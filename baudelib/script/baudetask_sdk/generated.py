@@ -210,8 +210,9 @@ class CallbackPage(Obj):
 
 
 class ChatDraft(Obj):
-    """A chat's draft, as its host keeps it: the text written in its box and not sent, the same on every head that
-    opens the chat, on any machine. Only the text: what's attached is a file on the head's own machine, kept there.
+    """A box's draft, as its host keeps it: the text written in it and not sent, the same on every head that shows it,
+    on any machine; a chat's box (keyed by its session), or an Inbox ask's (by the ask's id). Only the text: what's
+    attached is a file on the head's own machine, kept there.
 
         text (string): What's written (empty once it's sent).
         rev (integer): Its revision: one more with every save, never less (a head drops one it's seen a later
@@ -676,8 +677,11 @@ class InboxAsk(Obj):
         replied (integer or None): The version the person last wrote back to in its box (inbox_say): not needing
             them again till a newer version's put (BaudeInternal#362).
         comments (array of object): What the person wrote in this ask's bottom box, oldest first.
+        draft (ChatDraft or None): What's written in its box and not sent, as its host keeps it (draft_save's
+            ask), told a head that may write back to it (null: nothing written yet; not there: a host that
+            doesn't keep it, or a head that may only read it).
     """
-    _refs = {"versions": "InboxVersion", "proposal": "InboxProposal", "answer": "InboxAnswer"}
+    _refs = {"versions": "InboxVersion", "proposal": "InboxProposal", "answer": "InboxAnswer", "draft": "ChatDraft"}
 
 
 class InboxButton(Obj):
@@ -2355,7 +2359,9 @@ class DockerText(Obj):
 class DraftSaved(Obj):
     """draft_save's answer.
 
-        session (string): The session's id.
+        session (string): The session's id: its chat's draft (or ask).
+        ask (string): An Inbox ask's id: the draft of its box (what's written back to whoever asked), kept by
+            its host as a chat's is, in place of session.
         draft (ChatDraft): Its draft as kept now.
     """
     _refs = {"draft": "ChatDraft"}
@@ -2447,6 +2453,7 @@ class Error(Obj):
         seen (string or None): memory's refusal: what the user's accepted of it.
         mtime (number or None): memory's refusal: its mtime (ns; a phone's, seconds).
         path (string): memory's refusal: where it is.
+        ask (string): stale_draft's, of an Inbox ask's box: the ask.
     """
     _refs = {"gone": "GoneFolder", "missing": "Dep", "draft": "ChatDraft"}
 
@@ -4138,14 +4145,16 @@ class Ops(Area):
         """
         return self._call("docker_follow", {"what": what, "context": context, "page": page, "id": id}, host, Obj)
 
-    def draft_save(self, *, session=None, text=None, epoch=None, sent=None, head=None, host=None):
-        """draft_save (DraftSave): A chat's draft written (a change to the chat: Agent Management's write), kept by its
-        host as the newest whatever was there (the last write wins), and told every other head attached to it
-        (draft_changed). Sent a moment after typing stops, as the chat's left, and at once as the box is emptied by
-        sending (sent). One written before the draft's last send is refused (stale_draft), its draft as kept now
-        with it.
+    def draft_save(self, *, session=None, ask=None, text=None, epoch=None, sent=None, head=None, host=None):
+        """draft_save (DraftSave): A box's draft written: a chat's (session: a change to the chat, Agent Management's
+        write), or an Inbox ask's box (ask: as its ask's written back to), kept by its host as the newest whatever
+        was there (the last write wins), and told every other head attached to it (draft_changed). Sent a moment
+        after typing stops, as the chat's left, and at once as the box is emptied by sending (sent). One written
+        before the draft's last send is refused (stale_draft), its draft as kept now with it.
 
-            session (string): The session's id.
+            session (string): The session's id: its chat's draft (or ask).
+            ask (string): An Inbox ask's id: the draft of its box (what's written back to whoever asked), kept
+                by its host as a chat's is, in place of session.
             text (string): What's written in its box now (empty: nothing, as once it's sent).
             epoch (integer): The draft's epoch its text was written in (ChatDraft's epoch, as this head last had
                 it): one less than its host's now (a send's emptied it since), and it's refused (stale_draft),
@@ -4155,7 +4164,7 @@ class Ops(Area):
             head (string or None): The box writing it, an id of the head's own pick (one each window or chat
                 page): carried in the draft as it's told, so the box knows its own save.
         """
-        return self._call("draft_save", {"session": session, "text": text, "epoch": epoch, "sent": sent,
+        return self._call("draft_save", {"session": session, "ask": ask, "text": text, "epoch": epoch, "sent": sent,
                                          "head": head}, host, Obj)
 
     def edit_adopt(self, *, edits=None, host=None):

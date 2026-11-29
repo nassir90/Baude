@@ -150,6 +150,8 @@ class Remote:
         self.fetching = set()  # (sessions whose sender stores are being fetched: sync_senders)
         self.ended = {}  # session id -> its last turn's end it's told of (turn_ended: {uuid, size, at: monotonic})
         self.inbox = {}  # ask id -> its asks of a person waiting or stopped, as it says (inbox, inbox_changed)
+        self.ask_drafts = {}  # ask id -> its box's draft as it keeps it (ChatDraft, or None: nothing written), told
+        # with its asks and as another head writes it (draft_changed); an ask not here: one whose draft it doesn't keep
         self.seen = cached.get("seen") or 0.0  # when it last said anything
         self.by_hand = bool(cached.get("by_hand"))  # (given by hand: kept, whether it's been reached or not)
         self.found_by = cached.get("found_by") or found_by
@@ -298,9 +300,13 @@ class Remote:
                 if wire.is_id(ask.get("id") or ""):
                     if msg.get("removed") or ask.get("status") not in ("waiting", "stopped", "answered", "withdrawn"):
                         self.inbox.pop(ask["id"], None)
+                        self.ask_drafts.pop(ask["id"], None)
                     else:
-                        self.inbox[ask["id"]] = ask
+                        self.inbox[ask["id"]] = self.took_draft(ask)
                     self.network.changed()
+            elif op == "draft_changed" and wire.is_id(msg.get("ask") or ""):  # (an ask's box, another head's write)
+                self.ask_drafts[msg["ask"]] = msg.get("draft")
+                self.network.changed()
             elif op == "apps_update":  # (its checkout brought up to date: the apps on its machine to restart onto
                 self.apps_update = msg.get("to")  # it once they're idle: BaudeApp.apps_update_check, #312)
                 self.network.changed()
@@ -319,8 +325,17 @@ class Remote:
     def took_inbox(self, reply):
         """inbox's answer: its asks as they are now (a host that has no Inbox: none)."""
         if reply.get("op") == "inbox_reply":
-            self.inbox = {a["id"]: a for a in reply.get("asks") or [] if wire.is_id(a.get("id") or "")}
+            self.ask_drafts = {}
+            self.inbox = {a["id"]: self.took_draft(a) for a in reply.get("asks") or [] if wire.is_id(a.get("id") or "")}
             self.network.changed()
+
+    def took_draft(self, ask):
+        """An ask as it's told, its box's draft taken out of it into ask_drafts (so a change to what's written isn't a
+        change to the ask)."""
+        if "draft" in ask:
+            ask = dict(ask)
+            self.ask_drafts[ask["id"]] = ask.pop("draft")
+        return ask
 
     def said_stopping(self, name):
         """What it says as it stops (stopping: how many processes it has still to stop), as a banner says it, under

@@ -3269,6 +3269,37 @@ def test_inbox_is_a_page_of_its_own(app):
         close(win)
 
 
+def test_dots_only_move_while_it_is_working(app):
+    """The status bar's dots (BaudeInternal#353): moving while the agent's at it; still and grey once it's said
+    nothing for a while with nothing running; one amber dot while it waits on you; and what you sent greyed till its
+    model takes it up."""
+    win = app.window()
+    dots = win.working_dots
+    try:
+        win.input.get_buffer().set_text("Hi")
+        win.on_send()
+        sent = [t for t in find(win.transcript, baude.UserTurn)][-1]
+        assert sent.has_css_class("unacked"), "sent, not yet taken up: greyed"
+        wait_for(lambda: not sent.has_css_class("unacked"), "its model's first word to take it up")
+        win.set_busy(True)
+        win.sync_dots()
+        assert dots.working, "a turn just begun: at it"
+        win.activity_at -= win.ACTIVE_S + 1
+        win.sync_dots()
+        assert not dots.working and dots.has_css_class("dots-quiet") and dots.get_visible(), "quiet: still, grey"
+        win.heard_agent({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m"}}})
+        win.sync_dots()
+        assert dots.working, "said something: at it again"
+        win.waiting_cards = [object()]
+        win.sync_dots()
+        assert not dots.working and dots.has_css_class("dots-asking") and dots.get_text() == "●"
+        win.waiting_cards = []
+        win.set_busy(False)
+        assert not dots.get_visible(), "no turn: nothing there"
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

@@ -1577,6 +1577,25 @@ class WorkingDots(Gtk.Label):
         self.shown = count
         self.set_markup("•" * count + f'<span alpha="1">{"•" * (3 - count)}</span>')
 
+    def set_state(self, state, tip=None):
+        """What its turn's doing, as the dots say it (BaudeInternal#353): "working", the agent at it (moving); "asking",
+        it waits on you (one amber dot, still); "quiet", the turn open but nothing coming (three grey dots, still:
+        never seen as working); None, no turn (nothing there)."""
+        if state == "working":
+            self.remove_css_class("dots-asking")
+            self.remove_css_class("dots-quiet")
+            self.set_working(True)
+            return
+        self.set_working(False)  # (held still)
+        self.set_visible(state is not None)
+        self.set_css_classes([c for c in self.get_css_classes() if c not in ("dots-asking", "dots-quiet")] +
+                             ([f"dots-{state}"] if state else []))
+        if state == "asking":
+            self.set_markup("●")
+        elif state == "quiet":
+            self.set_markup("•••")
+        self.set_tooltip_text(tip)
+
     def _run(self):
         if self.working and self.get_mapped():
             Ticker.dotting.add(self)

@@ -327,10 +327,50 @@ class WindowProc:
         image_or_text()
         return True
 
+    ACTIVE_S = 15  # (s since the agent last said anything, past which a turn with nothing running isn't "working")
+
+    def sync_dots(self):
+        """The dots as the turn is (BaudeInternal#353): moving only while the agent's really at it (said something
+        in the last ACTIVE_S, its subagents' too, or a call or subagent of its running); one amber dot, still, while
+        it waits on you; three grey ones, still, while the turn's open and nothing's coming; none between turns.
+        Looked at again each second while there's a turn."""
+
+        if not self.busy:
+            self.working_dots.set_state(None)
+        elif getattr(self, "waiting_cards", None):
+            self.working_dots.set_state("asking", wording.say("status_bar.needs_you"))
+        elif time.monotonic() - getattr(self, "activity_at", 0.0) < self.ACTIVE_S or self.running_tasks() or \
+                any(getattr(c, "state", None) == "running" for c in getattr(self, "tool_cards", {}).values()):
+            self.working_dots.set_state("working")
+        else:
+            quiet = int(time.monotonic() - getattr(self, "activity_at", time.monotonic()))
+            self.working_dots.set_state("quiet", wording.say("status_bar.quiet", seconds=quiet))
+        if self.busy and getattr(self, "dots_timer", None) is None:
+            def tick():
+                if not self.busy:
+                    self.dots_timer = None
+                    self.sync_dots()
+                    return False
+                self.sync_dots()
+                return True
+            self.dots_timer = GLib.timeout_add_seconds(1, tick)
+
+    def heard_agent(self, msg):
+        """Something from the agent (its subagents' too): it's at it (sync_dots); its model's first word or call of a
+        turn takes up what you sent (unacked: greyed till then)."""
+
+        t = msg.get("type")
+        if t in ("stream_event", "assistant", "user") or t == "system" and msg.get("subtype", "").startswith("task_"):
+            self.activity_at = time.monotonic()
+        if t in ("stream_event", "assistant") and not msg.get("parent_tool_use_id"):
+            for turn in getattr(self, "unacked", ()):
+                turn.remove_css_class("unacked")
+            self.unacked = []
+
     def update_status(self, extra=None):
         if extra is not None:
             self.status_extra = extra
-        self.working_dots.set_working(self.busy)
+        self.sync_dots()
         here = self.chat_host() == HERE_HOST
         there = None if here else self.remote_folder()
         self.status.set_text(f"{(remote_path(there, self.chat_remote()) if there else '') if not here else self.short_cwd()}"
@@ -1499,7 +1539,10 @@ class WindowProc:
         self.refresh_attach_strip()
         said = getattr(self, "send_said", None) or str(uuid.uuid4())  # (claude keeps it as the message's: what a
         self.send_said = None  # revert names, revert_to)
-        self.add(UserTurn(self, self.user_bubble(text, atts), text, said))
+        sent = self.add(UserTurn(self, self.user_bubble(text, atts), text, said))
+        sent.add_css_class("unacked")  # (greyed till its model takes it up: heard_agent, #353)
+        self.unacked = [*getattr(self, "unacked", []), sent]
+        self.activity_at = time.monotonic()
         self.stick_bottom, self.restore_scroll = True, None  # (what you sent in view, whatever place was held)
         self.proc.stop_asked = False  # (a new turn: a stop asked of the last isn't this one's)
         self.proc.user(self.user_content(text, atts), said)

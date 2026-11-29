@@ -461,6 +461,7 @@ class WindowView:
 
     def set_busy(self, busy):
         if busy and not getattr(self, "busy", False):
+            self.activity_at = time.monotonic()  # (a turn starting: at it, for the dots: sync_dots)
             self.said_last = None  # (a turn starting: what the last one said isn't this one's)
             if not self.compact_kept:  # (nor its compaction; one kept through a dropped connection, its turn going on)
                 self.compact_ended()

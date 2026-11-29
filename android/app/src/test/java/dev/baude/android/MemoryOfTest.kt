@@ -14,10 +14,10 @@ class MemoryOfTest {
 
     @Test fun subchatsBotOnItsHost() = // (the Bot's host's own id, as the listing says it: the connection it's reached on)
         assertEquals("conn-2" to bot, memoryOf("h1", "c", Msg.Session(id = "c", botOf = Msg.BotOf(id = bot, host = "machine-2")),
-            connOf = { if (it == "machine-2") "conn-2" else null }))
+            connOf = { if (it == "machine-2") "conn-2" else null }, selfOf = { "machine-1" }))
 
     @Test fun subchatsBotOnAHostNotReachedHasNone() =
-        assertNull(memoryOf("h1", "c", Msg.Session(id = "c", botOf = Msg.BotOf(id = bot, host = "machine-9")), connOf = { null }))
+        assertNull(memoryOf("h1", "c", Msg.Session(id = "c", botOf = Msg.BotOf(id = bot, host = "machine-9")), connOf = { null }, selfOf = { "machine-1" }))
 
     @Test fun subchatsBotHereWhenNoHostSaid() =
         assertEquals("h1" to bot, memoryOf("h1", "c", Msg.Session(id = "c", botOf = Msg.BotOf(id = bot))))

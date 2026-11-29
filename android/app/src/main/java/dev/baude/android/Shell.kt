@@ -61,12 +61,15 @@ data class Page(val key: String, val title: String, val icon: ImageVector)
 
 /** Whose memory a chat's Memory page shows, as (its host, its id), or null: a Bot's own; a Bot's subchat's, its
  * Bot's (bot_of), on the Bot's host (none named: the chat's own), BaudeInternal#400; null for a chat of no Bot's. */
-fun memoryOf(hostId: String, sid: String, s: Msg.Session?, connOf: (String) -> String? = Mesh::connOfHost): Pair<String, String>? =
+fun memoryOf(hostId: String, sid: String, s: Msg.Session?, connOf: ((String) -> String?)? = null,
+             selfOf: ((String) -> String?)? = null): Pair<String, String>? =
     if (s?.bot != null) hostId to sid
     else s?.botOf?.let { of ->
         val bot = of.id?.takeIf(::isId) ?: return@let null
-        // (its host's own id: the connection it's reached on here, the chat's own where it's that one or none's said)
-        val host = of.host?.takeIf(::isId)?.let { h -> if (h == Mesh.hostIdOf(hostId)) hostId else connOf(h) } ?: if (of.host == null) hostId else null
+        // (its host's own id: the connection it's reached on here (connOf: Mesh.connOfHost), the chat's own where it's
+        // that one (selfOf: Mesh.hostIdOf) or none's said)
+        val h = of.host?.takeIf(::isId) ?: return@let hostId to bot
+        val host = if (h == (selfOf ?: Mesh::hostIdOf)(hostId)) hostId else (connOf ?: Mesh::connOfHost)(h)
         host?.let { it to bot }
     }
 

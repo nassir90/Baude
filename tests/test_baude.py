@@ -4006,6 +4006,30 @@ def test_restart_puts_a_hosts_draft_back_at_once(app):
         close(win)
 
 
+def test_agents_ask_shown_in_its_chat(app):
+    """An ask an agent makes (ask_user) shows in its chat as the Inbox shows it: its card under the call's, live; once
+    it's answered (out of the Inbox), Answered in its place."""
+    import inboxview
+    import scenes_inbox
+    import toolcards
+    win = scenes_inbox.base(app)
+    try:
+        ask = next(iter(inboxview.network().asks()))
+        card = toolcards.ToolCard("mcp__chat__ask_user", "t1")
+        win.transcript.append(card)
+        card.set_result([{"type": "text", "text": json.dumps({"ask": ask["id"], "version": 1, "status": "waiting"})}],
+                        False)
+        pump(0.3)
+        view = card.ask_view
+        assert isinstance(view, inboxview.AskInChat) and isinstance(view.card, inboxview.AskCard)
+        assert inboxview.title_of(inboxview.latest(ask)) in labels_text(view)
+        ask["server"].inbox.pop(ask["id"])
+        view.changed()
+        assert view.card is None and view.done.get_visible()
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

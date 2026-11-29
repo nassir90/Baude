@@ -13,7 +13,7 @@ from baudelib import wording  # noqa: E402
 
 BLOCK = re.compile(r"\A\s*<baude-inbox\b([^>]*)>(.*?)</baude-inbox>\s*\Z", re.S)
 ATTR = re.compile(r'([\w-]+)="([^"]*)"')
-PART = re.compile(r"<(pressed|field|wrote|ask)\b([^>]*)>(.*?)</\1>", re.S)
+PART = re.compile(r"<(pressed|field|wrote|ask|dismissed)\b([^>]*)>(.*?)</\1>", re.S)
 
 
 def parse(text):
@@ -33,6 +33,8 @@ def parse(text):
             out["fields"].append((a.get("label") or a.get("name", ""), body))
         elif tag == "wrote":
             out["wrote"] = body
+        elif tag == "dismissed":
+            out["dismissed"] = body
         else:
             out["the_ask"] = body
     return out
@@ -65,6 +67,8 @@ def card(got):
         box.append(grid)
     if got.get("wrote"):
         box.append(MarkdownView(got["wrote"]))
+    if got.get("dismissed") is not None:
+        box.append(Gtk.Label(label=wording.say("inbox_reply.dismissed"), xalign=0, css_classes=["dim-label"]))
     if got.get("the_ask"):
         exp = Gtk.Expander(label=wording.say("inbox_reply.the_ask"))
         exp.set_child(MarkdownView(got["the_ask"]))

@@ -237,6 +237,15 @@ def main():
     print(f"  the Bot's answer in the chat: {json.loads(line)['message']['content'].split(chr(10), 2)[2]!r}", flush=True)
     idle(alpha, sid)
 
+    got = tool(head, alpha, sid, "ask_user", {"body": "Archive the old reports?", "buttons": ["Yes", "No"]})
+    mark = len(log())
+    assert head.ask({"op": "inbox_dismiss", "ask": got["ask"]})["op"] == "inbox_done"
+    assert alpha.inbox.asks[got["ask"]]["answer"]["dismissed"], "dismissed: answered, unanswered"
+    line = wait(lambda: told(mark, "<dismissed>"), "its chat told it was dismissed")
+    assert "raise it again" in line, line
+    idle(alpha, sid)
+    print("  dismissed: its chat told, and that it may raise it again", flush=True)
+
     got = tool(head, alpha, sid, "ask_user", {"body": "Send the report now?", "buttons": ["Send", "Not yet"]})
     gone = got["ask"]
     got = tool(head, alpha, sid, "withdraw_ask", {"ask": gone})

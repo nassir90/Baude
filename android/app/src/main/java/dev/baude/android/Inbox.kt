@@ -92,6 +92,8 @@ import java.util.Locale
 
 /** A picture or silent looping video of an ask's, fetched (inbox_picture): its bitmap (still images, GIF fallback),
  * its raw bytes (animated GIFs, MP4 videos, and the large view), and its MIME type. */
+const val TALLEST = 0.5f
+
 class AskPicture(val bitmap: ImageBitmap?, val bytes: ByteArray, val mime: String = "") {
     val isVideo: Boolean get() = mime == "video/mp4"
     val isGif: Boolean get() = mime == "image/gif"
@@ -643,7 +645,9 @@ private class VersionPictures(val host: String, val id: String, val version: Int
             return
         }
         val shape = RoundedCornerShape(radius)
-        val box = Modifier.width(width).height(width * ratio).clip(shape)
+        val most = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * TALLEST).dp // (never the
+        val tall = minOf(width * ratio, most)                     // screen's height for being as wide as the text: a
+        val box = Modifier.width(tall / ratio).height(tall).clip(shape) // tall one narrower, its shape kept)
         when {
             got == null -> Box(box.background(c.raised))
             got.isVideo -> AskMedia(got, alt.ifBlank { Wording.Inbox.picture }, ContentScale.Fit, box.background(c.raised))
@@ -811,6 +815,7 @@ private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color
  * as it scrolls (#640). */
 @Composable
 internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, answered: () -> Unit = {}) {
+    val c = LocalBaude.current
     val id = a.id.orEmpty()
     val all = a.versions.orEmpty()
     if (all.isEmpty()) return
@@ -844,7 +849,18 @@ internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, an
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
             itemVerticalAlignment = Alignment.CenterVertically) {
             for ((i, b) in plain) AskButton(b, enabled = live, suggested = live && suggested == i) { press(i) }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { RouteTo(host, a, enabled = live) }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(Wording.CodeApart.dismiss, style = Type.bold, color = c.fg, modifier = Modifier // (unanswered,
+                        .alpha(if (live) 1f else 0.4f).clip(RoundedCornerShape(6.dp))       // out of the top: its
+                        .clickable(enabled = live) {                                          // asker told it may
+                            Mesh.ask(host, JSONObject().put("op", "inbox_dismiss").put("ask", id)) { r ->  // raise it again)
+                                refused(r)?.let(::toast) ?: answered()
+                            }
+                        }.padding(horizontal = 8.dp, vertical = 8.dp))
+                    RouteTo(host, a, enabled = live)
+                }
+            }
         }
     }
 }
@@ -1176,6 +1192,7 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
     val ans = a.answer
     val said = when {
         a.status == "withdrawn" -> Wording.Inbox.withdrawn
+        ans?.dismissed == true -> Wording.Inbox.youDismissed
         !ans?.text.isNullOrBlank() -> Wording.Inbox.youWrote(text = ans?.text.orEmpty())
         else -> Wording.Inbox.youPressed(button = ans?.label.orEmpty())
     }

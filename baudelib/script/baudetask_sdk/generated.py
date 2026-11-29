@@ -628,13 +628,14 @@ class InboxAnswer(Obj):
     """How an ask was answered: the button pressed and the form's values; or (button -1) in the person's words (text),
     a chat's own ask written back to.
 
-        button (integer): The button's index; -1: answered in words (text).
+        button (integer): The button's index; -1: answered in words (text); -2: dismissed.
         label (string): The button's label.
         values (object): The form's values, checked against its fields.
         by (string or None): A Bot's name, if a Bot answered it (sent to it, or the asking task's); none: a
             person.
         at (number): When (seconds since the epoch).
         text (string or None): What the person wrote, a chat's own ask answered in words (button -1).
+        dismissed (boolean or None): Dismissed by the person, unanswered (button -2).
     """
 
 
@@ -4307,6 +4308,14 @@ class Ops(Area):
         manage: the Inbox. Changes come as inbox_changed to a head that's subscribed.
         """
         return self._call("inbox", {}, host, Obj)
+
+    def inbox_dismiss(self, *, ask=None, host=None):
+        """inbox_dismiss (InboxDismiss): An ask the person dismisses without answering: out of the Inbox's top
+        (Dismissed), its asker told it may raise it again if it's important.
+
+            ask (string): The ask's id.
+        """
+        return self._call("inbox_dismiss", {"ask": ask}, host, Obj)
 
     def inbox_picture(self, *, ask=None, version=None, name=None, host=None):
         """inbox_picture (InboxPictureGet): One of an ask's pictures, its bytes.

@@ -47,7 +47,7 @@ _KINDS = (  # (a picture's kind, by how its bytes begin)
     (b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"),
     (b"GIF89a", "image/gif"))
 SCRIPT_OPS = ("inbox_raise", "inbox_withdraw", "inbox_wait")  # (a task's script's, on the host's own socket)
-OPS = ("inbox", "inbox_press", "inbox_route", "inbox_say", "inbox_send_now", "inbox_remove", "inbox_picture", "inbox_revise",
+OPS = ("inbox", "inbox_press", "inbox_route", "inbox_say", "inbox_dismiss", "inbox_send_now", "inbox_remove", "inbox_picture", "inbox_revise",
        *SCRIPT_OPS)
 
 
@@ -162,6 +162,8 @@ def answer_said(ask, whole=False):
         lines.append(f'<field name="{_x(k)}"{label}>{_x(val if isinstance(val, str) else json.dumps(val))}</field>')
     if a.get("text"):
         lines.append(f"<wrote>{_x(a['text'])}</wrote>")
+    if a.get("dismissed"):
+        lines.append(f"<dismissed>{_x(wording.say('inbox.dismissed_said'))}</dismissed>")
     if whole:
         lines.append(f"<ask>\n{_x(said(ask))}\n</ask>")
     lines.append("</baude-inbox>")
@@ -700,6 +702,25 @@ class Inbox:
             self.deliver()
         return {"ask": ask["id"]}
 
+    def dismiss(self, conn, msg):
+        """An ask the person's dismissed, unanswered: out of the Inbox's top (Dismissed), its asker told so, and that
+        it may raise it again if it's important (answer_said's <dismissed>); a task's script given that (button -2)."""
+        ask, _s = self._find(conn, msg)
+        now = time.time()
+        with self.lock:
+            if ask["status"] != "waiting":
+                raise ValueError(wording.say("inbox.not_waiting"))
+            ask["answer"] = {"button": -2, "label": "", "values": {}, "dismissed": True, "by": None, "at": now}
+            ask.update(status="answered", proposal=None, sent_to=None, sent_to_name=None, _done=now, _tell=True)
+        st = self.server.tasks.stores.get(ask["session"])
+        if st is not None and ask.get("run") in st.runs:
+            st.log(ask["run"], "answer", "dismissed")
+        self.save()
+        self.tell(ask)
+        self.server.woken.set()
+        self.deliver()
+        return {"ask": ask["id"]}
+
     def delivered(self, s, ids=None, before=None):
         """Comments taken into the asking chat's turn, as its messages are taken or its turn ends."""
         changed = []
@@ -886,6 +907,7 @@ class Inbox:
                  "inbox_press": (lambda: self.press(conn, msg), "inbox_done"),
                  "inbox_route": (lambda: self.route(conn, msg), "inbox_done"),
                  "inbox_say": (lambda: self.say(conn, msg), "inbox_done"),
+                 "inbox_dismiss": (lambda: self.dismiss(conn, msg), "inbox_done"),
                  "inbox_send_now": (lambda: self.send_now(conn, msg), "inbox_done"),
                  "inbox_remove": (lambda: self.remove(conn, msg), "inbox_done"),
                  "inbox_picture": (lambda: self.picture(conn, msg), "inbox_picture_data")}

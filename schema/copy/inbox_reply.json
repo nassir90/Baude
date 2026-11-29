@@ -4,6 +4,7 @@
     "task": "Task “{$task}”",
     "pressed": "Pressed",
     "by": "by {$bot}",
-    "the_ask": "The ask"
+    "the_ask": "See original question",
+    "dismissed": "You dismissed it without answering"
   }
 }

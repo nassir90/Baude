@@ -21,11 +21,12 @@ import androidx.compose.ui.unit.dp
 
 /** An Inbox answer as its asker's told it (inbox.answer_said: a <baude-inbox> block), parsed (inboxreply.parse). */
 data class InboxReply(val title: String, val task: String?, val by: String?, val pressed: String?,
-                      val fields: List<Pair<String, String>>, val wrote: String?, val ask: String?)
+                      val fields: List<Pair<String, String>>, val wrote: String?, val ask: String?,
+                      val dismissed: Boolean = false)
 
 private val BLOCK = Regex("""\A\s*<baude-inbox\b([^>]*)>(.*?)</baude-inbox>\s*\z""", RegexOption.DOT_MATCHES_ALL)
 private val ATTR = Regex("""([\w-]+)="([^"]*)"""")
-private val PART = Regex("""<(pressed|field|wrote|ask)\b([^>]*)>(.*?)</\1>""", RegexOption.DOT_MATCHES_ALL)
+private val PART = Regex("""<(pressed|field|wrote|ask|dismissed)\b([^>]*)>(.*?)</\1>""", RegexOption.DOT_MATCHES_ALL)
 
 private fun unescape(s: String) = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"")
     .replace("&#x27;", "'").replace("&#39;", "'").replace("&amp;", "&")
@@ -37,6 +38,7 @@ fun inboxReply(text: String): InboxReply? {
     var pressed: String? = null
     var wrote: String? = null
     var ask: String? = null
+    var dismissed = false
     val fields = ArrayList<Pair<String, String>>()
     for (p in PART.findAll(m.groupValues[2])) {
         val a = ATTR.findAll(p.groupValues[2]).associate { it.groupValues[1] to unescape(it.groupValues[2]) }
@@ -45,10 +47,11 @@ fun inboxReply(text: String): InboxReply? {
             "pressed" -> pressed = body
             "field" -> fields.add((a["label"] ?: a["name"].orEmpty()) to body)
             "wrote" -> wrote = body
+            "dismissed" -> dismissed = true
             else -> ask = body
         }
     }
-    return InboxReply(attrs["title"].orEmpty(), attrs["task"], attrs["by"], pressed, fields, wrote, ask)
+    return InboxReply(attrs["title"].orEmpty(), attrs["task"], attrs["by"], pressed, fields, wrote, ask, dismissed)
 }
 
 /** The card it's drawn as in its chat (inboxreply.card): its title (from a task, its name over it), the button
@@ -73,6 +76,7 @@ fun InboxReplyCard(r: InboxReply, under: Color) {
             Text(value, style = Type.body, color = c.fg)
         }
         r.wrote?.let { Prose(it, under = under) }
+        if (r.dismissed) Text(Wording.InboxReply.dismissed, style = Type.body, color = c.dim)
         r.ask?.let { a ->
             Text((if (open) "▾ " else "▸ ") + Wording.InboxReply.theAsk, style = Type.body, color = c.dim,
                 modifier = Modifier.clickable { open = !open }.padding(vertical = 2.dp))

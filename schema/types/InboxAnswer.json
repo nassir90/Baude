@@ -5,7 +5,7 @@
   "properties": {
     "button": {
       "type": "integer",
-      "description": "The button's index; -1: answered in words (text)."
+      "description": "The button's index; -1: answered in words (text); -2: dismissed."
     },
     "label": {
       "type": "string",
@@ -32,6 +32,13 @@
         "null"
       ],
       "description": "What the person wrote, a chat's own ask answered in words (button -1)."
+    },
+    "dismissed": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Dismissed by the person, unanswered (button -2)."
     }
   },
   "required": [

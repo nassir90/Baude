@@ -88,7 +88,7 @@ object SiteThemes {
         for (i in 0 until all.length()) {
             val t = all.optJSONObject(i) ?: continue
             val name = t.optString("name").ifEmpty { null } ?: continue
-            if (!ThemePackage.works(t.optJSONObject("baude"))) continue // (wants another Baude than this)
+            if (!ThemePackage.works(t.optJSONObject("baude")) || t.optInt("format", 1) > ThemePackage.FORMAT) continue // (wants another Baude than this)
             val s = SiteTheme(name, t.optString("title", name), t.optString("version"), t.optString("url"),
                 t.optLong("size"), t.optString("sha256"), t.optString("description"))
             if (best[name]?.let { ThemePackage.newer(s.version, it.version) } != false) best[name] = s

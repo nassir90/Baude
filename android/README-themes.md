@@ -21,6 +21,10 @@ the tests install it.
   and the Baude wire versions it works with, `"baude": {"wire_min": 55, "wire_max": 60}` (either left out: no
   limit; the wire version is `schema/variables/VERSION.json`'s, the one number the phone, desktop and hosts share).
   An app refuses a package made for another Baude and never takes an update it can't draw.
+- `format` is the package format it's written in: `1`, the first; `2` adds refraction (`sceneColor`), floating
+  slots and slot sources, and the `blob` and `orbs` skins. An app draws formats up to its own newest
+  (`ThemePackage.FORMAT`) and refuses a newer one, whatever wire version it gives: a package using an engine feature
+  says the format that brought it.
 - **The site is the theme index.** `site/build_shots.py` publishes each `.baudetheme` in the folder
   `BAUDE_SITE_THEMES` names (default `~/projects/baude-site-themes`, kept off the repo) as
   `mpts.ie/apps/baude/themes/<name>-<version>.baudetheme`, listed in `themes.json` with its version, compat, size and

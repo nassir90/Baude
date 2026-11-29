@@ -41,7 +41,7 @@ class ThemePackages(unittest.TestCase):
         self.assertEqual(t["dark"]["libadwaita.accent_bg_color"], "#d97333")  # (tokens.json read from the package)
         with open(self.pkg, "rb") as fh:
             whole = fh.read()
-        self.assertEqual(t["package"], {"size": len(whole), "sha256": hashlib.sha256(whole).hexdigest(), "version": "1"})
+        self.assertEqual(t["package"], {"size": len(whole), "sha256": hashlib.sha256(whole).hexdigest(), "version": "1", "format": 1})
         got, offset = b"", 0
         while True:
             part = themes.package_part("Lanterns", offset, 1000)
@@ -119,6 +119,7 @@ class ThemePackages(unittest.TestCase):
         self.assertEqual(sorted(t["version"] for t in listed), ["3", "9"])
         index = json.load(open(os.path.join(out, "themes.json")))["themes"]
         self.assertEqual({t["url"] for t in index}, {"themes/Lanterns-3.baudetheme", "themes/Lanterns-9.baudetheme"})
+        self.assertEqual({t["format"] for t in index}, {1})  # (the sample's format)
         # (a host with version 1 here takes 3 from the site, not 9, which wants a newer Baude)
         themes.install_package(self.pkg)
         fetch = lambda url: open(os.path.join(out, url.split("https://site.test/")[1]), "rb").read()

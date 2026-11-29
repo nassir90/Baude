@@ -109,7 +109,7 @@ def publish_apk(built_apk, out, live=FEED):
 
 def publish_themes(folder, out):
     """The theme index: each .baudetheme in folder copied into out/themes/ as <name>-<version>.baudetheme, and
-    out/themes.json listing them ({"themes": [{name, title, version, description, baude, size, sha256, url}]}, url
+    out/themes.json listing them ({"themes": [{name, title, version, description, baude, format, size, sha256, url}]}, url
     beside themes.json). baude is the Baude wire versions the package says it works with ({wire_min, wire_max}); an app
     takes the newest version of a theme it works with. Nothing (an empty list) with no folder; a file that isn't a
     package with a manifest naming it and its version stops the build."""
@@ -138,6 +138,7 @@ def publish_themes(folder, out):
         listed.append({"name": m["name"], "title": str(m.get("title") or m["name"]), "version": version,
                        "description": str(m.get("description") or ""),
                        "baude": {k: compat[k] for k in ("wire_min", "wire_max") if isinstance(compat.get(k), int)},
+                       "format": m["format"] if isinstance(m.get("format"), int) else 1,
                        "size": os.path.getsize(os.path.join(dest, name)), "sha256": sha, "url": f"themes/{name}"})
     with open(os.path.join(out, "themes.json"), "w") as fh:
         json.dump({"themes": listed}, fh, indent=1)

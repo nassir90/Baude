@@ -85,6 +85,24 @@ class ThemePackageTest {
         assertTrue(!ThemePackage.works(org.json.JSONObject("""{"wire_max": 54}"""), 55))
     }
 
+    @Test fun newerFormatIsRefused() {
+        val bytes = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { z ->
+                java.util.zip.ZipInputStream(lanterns()).use { zin ->
+                    while (true) {
+                        val e = zin.nextEntry ?: break
+                        z.putNextEntry(ZipEntry(e.name))
+                        if (e.name == "manifest.json") z.write(org.json.JSONObject(zin.readBytes().decodeToString())
+                            .put("format", ThemePackage.FORMAT + 1).toString().toByteArray())
+                        else zin.copyTo(z)
+                    }
+                }
+            }
+        }.toByteArray()
+        assertTrue(ThemePackage.install(ctx, bytes.inputStream()).isFailure)
+        assertTrue(ThemePackage.installed(ctx).none { it.name == "Lanterns" })
+    }
+
     @Test fun madeForAnotherBaudeIsRefused() {
         val bytes = ByteArrayOutputStream().also { out ->
             ZipOutputStream(out).use { z ->

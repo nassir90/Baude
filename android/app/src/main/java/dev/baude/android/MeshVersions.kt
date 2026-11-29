@@ -37,6 +37,22 @@ private class Machine(val id: String, val name: String, val phone: Boolean, val 
 
 private fun Number?.long(): Long? = this?.toLong()
 
+/** Is a machine's code behind the mesh's newest, its daemon's or an app's on it (meshui's behind)? */
+private fun behind(m: Machine) = (m.daemon.behind ?: 0) > 0 || m.heads.any { (it.second.behind ?: 0) > 0 }
+
+/** A machine's Update (meshui's, BaudeInternal#312): its host brings its checkout up to date and restarts onto it once
+ * nothing's running there, and the apps on it once they're idle; said in a toast. */
+private fun update(m: Machine) {
+    val conn = m.conn ?: return
+    Mesh.ask(conn, org.json.JSONObject().put("op", "update")) { r ->
+        toast(if (r.optString("op") == "updating") Wording.MeshVersions.updating(host = m.name)
+            else Wording.MeshVersions.updateFailed(host = m.name, why = Msg.Error.from(r).said.orEmpty().ifBlank { r.optString("op") }))
+    }
+}
+
+/** Can a machine be updated from here: behind, reached, a host (not a phone)? */
+private fun updatable(m: Machine) = behind(m) && m.conn != null && m.down == null && !m.phone
+
 /** Every machine as the Mesh page lists it (meshui.mesh_machines), this phone first: those your first host that's up
  * lists in its mesh; then each host and member known here it doesn't (every one New session's picker has); then
  * those its mesh reached lately; none removed here. With (the newest code's commit and when it was made, or null). */
@@ -130,11 +146,14 @@ fun MeshScreen(back: () -> Unit) {
         return
     }
     Column(Modifier.fillMaxSize().background(c.frame)) {
-        Bar(Wording.MeshVersions.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
+        Bar(Wording.MeshVersions.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) },
+            end = { if (machines.any(::updatable)) Button(Wording.MeshVersions.updateAll, suggested = true) {
+                machines.filter(::updatable).forEach(::update) } })
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
             for (m in machines) Column(Modifier.alpha(if (m.down != null) 0.55f else 1f)) { // (greyed, as the picker has it)
                 Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { Heading(m.name) }
+                    if (updatable(m)) Button(Wording.UpdateBar.update) { update(m) }
                     if (m.conn != null) Menu(listOf(Wording.Common.renameEllipsis to { renaming = m },
                         Wording.Common.removeEllipsis to { removing = m }))
                 }

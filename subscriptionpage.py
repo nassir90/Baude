@@ -165,9 +165,11 @@ def hosts_here(win):
 
 
 class Page(Adw.PreferencesPage):
-    """Settings → Subscriptions: a Hosts filter (BaudeInternal#318), as Groups' is: a check for each host there is and
-    All hosts, this machine's alone till others are picked (kept: settings.json's subscription_hosts), then a section
-    for each host picked (HostSubscriptions), named after it when there's more than one."""
+    """Settings → Subscriptions (BaudeInternal#318, #371): a Hosts filter (a check for each host there is, and All
+    hosts; the host picked beside New session till others are picked, the pick kept: settings.json's
+    subscription_hosts) and By Host / By Provider (subscription_view): each host's subscriptions under its name, or
+    each provider's under its, every host's cards there named with their host. Ticking a host changes what's shown
+    under the filter, its menu left open."""
 
     def __init__(self, win):
         super().__init__(title=wording.say("subscriptions.title"), icon_name="system-users-symbolic")
@@ -179,59 +181,128 @@ class Page(Adw.PreferencesPage):
         self.win, self.sections = win, []
         top = Adw.PreferencesGroup()
         self.hosts_row = Adw.ActionRow(title=wording.say("subscriptions.hosts"))
+        self.by_host = Gtk.ToggleButton(label=wording.say("subscriptions.by_host"), valign=Gtk.Align.CENTER)
+        self.by_provider = Gtk.ToggleButton(label=wording.say("subscriptions.by_provider"), valign=Gtk.Align.CENTER,
+                                            group=self.by_host)
+        views = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER)
+        views.append(self.by_host)
+        views.append(self.by_provider)
         self.hosts_btn = Gtk.MenuButton(valign=Gtk.Align.CENTER, css_classes=["flat"])
         self.hosts_row.add_suffix(self.hosts_btn)
+        self.hosts_row.add_suffix(views)
         top.add(self.hosts_row)
         self.add(top)
-        self.show_hosts()
+        self.body_group = Adw.PreferencesGroup()
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
+        self.body_group.add(self.body)
+        self.add(self.body_group)
+        (self.by_provider if self.view() == "provider" else self.by_host).set_active(True)
+        for button, view in ((self.by_host, "host"), (self.by_provider, "provider")):
+            button.connect("toggled", lambda b, view=view: b.get_active() and self.set_view(view))
+        self.make_menu()
+        self.show_sections()
+
+    def view(self):
+        from widgets import load_settings
+        return "provider" if load_settings().get("subscription_view") == "provider" else "host"
+
+    def set_view(self, view):
+        from widgets import save_settings
+        save_settings(subscription_view=view)
+        self.show_sections()
+
+    def default_key(self):
+        """The host picked beside New session's key, as hosts_here has it (this machine's: local)."""
+        where, name = self.win.terminal_host()
+        return next((k for k, w, n in hosts_here(self.win) if w == where or n == name), "local")
 
     def picked(self):
         """The hosts picked, by key ("all": every one there is)."""
         from widgets import load_settings
         got = load_settings().get("subscription_hosts")
-        return got if got == "all" or isinstance(got, list) and got else ["local"]
+        return got if got == "all" or isinstance(got, list) and got else [self.default_key()]
 
     def pick(self, keys):
         from widgets import save_settings
         save_settings(subscription_hosts=keys)
-        self.show_hosts()
+        self.sync_checks()
+        self.show_sections()
 
-    def show_hosts(self):
-        """The filter's menu (its label the hosts shown) and a section for each host picked."""
-        hosts, picked = hosts_here(self.win), self.picked()
-        shown = hosts if picked == "all" else [h for h in hosts if h[0] in picked] or hosts[:1]
-        self.hosts_btn.set_label(wording.say("subscriptions.all_hosts") if picked == "all" else
-                                 ", ".join(name for _k, _w, name in shown))
+    def make_menu(self):
+        """The filter's menu, made once (ticking leaves it open): All hosts, then a check for each host."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6,
                       margin_start=6, margin_end=6)
-        every = Gtk.CheckButton(label=wording.say("subscriptions.all_hosts"), active=picked == "all")
-        every.connect("toggled", lambda b: self.pick("all" if b.get_active() else ["local"]))
-        box.append(every)
-        for key, _where, name in hosts:
-            check = Gtk.CheckButton(label=name, active=picked == "all" or key in picked, sensitive=picked != "all")
-            check.connect("toggled", lambda b, key=key: self.pick(
-                sorted({*([k for k in picked] if picked != "all" else []), key} - (set() if b.get_active() else {key}))
-                or ["local"]))
+        self.every = Gtk.CheckButton(label=wording.say("subscriptions.all_hosts"))
+        self.every.connect("toggled", lambda b: not self.syncing and self.pick(
+            "all" if b.get_active() else [self.default_key()]))
+        box.append(self.every)
+        self.checks, self.syncing = {}, False
+        for key, _where, name in hosts_here(self.win):
+            check = Gtk.CheckButton(label=name)
+            check.connect("toggled", lambda b, key=key: not self.syncing and self.toggled(key, b.get_active()))
             box.append(check)
+            self.checks[key] = check
         self.hosts_btn.set_popover(Gtk.Popover(child=box))
+        self.sync_checks()
+
+    def toggled(self, key, on):
+        picked = self.picked()
+        now = set(self.checks) if picked == "all" else set(picked)
+        now = (now | {key}) if on else (now - {key})
+        self.pick(sorted(now) or [self.default_key()])
+
+    def sync_checks(self):
+        """The menu's checks, and the button's label, as what's picked is."""
+        picked, self.syncing = self.picked(), True
+        try:
+            self.every.set_active(picked == "all")
+            for key, check in self.checks.items():
+                check.set_active(picked == "all" or key in picked)
+                check.set_sensitive(picked != "all")
+        finally:
+            self.syncing = False
+        names = {k: n for k, _w, n in hosts_here(self.win)}
+        self.hosts_btn.set_label(wording.say("subscriptions.all_hosts") if picked == "all" else
+                                 ", ".join(names.get(k, k) for k in picked))
+
+    def show_sections(self):
+        """Under the filter, by host (a section each, named when there's more than one) or by provider (a section
+        each, every host's cards named with it)."""
+        hosts, picked = hosts_here(self.win), self.picked()
+        shown = hosts if picked == "all" else [h for h in hosts if h[0] in picked] or hosts[:1]
         for section in self.sections:
             section.stop_timer()
-            self.remove(section)
-        self.sections = [HostSubscriptions(self.win, where, name, named=len(shown) > 1) for _k, where, name in shown]
-        for section in self.sections:
-            self.add(section)
+        while (child := self.body.get_first_child()) is not None:
+            self.body.remove(child)
+        self.sections = []
+        if self.view() == "provider":
+            for provider, title, _logo in PROVIDERS:
+                for _k, where, name in shown:
+                    section = HostSubscriptions(self.win, where, name, providers=(provider,),
+                                                named=len(shown) > 1, adding=False)
+                    self.sections.append(section)
+                    self.body.append(section)
+            return
+        for _k, where, name in shown:
+            section = HostSubscriptions(self.win, where, name, named=len(shown) > 1)
+            self.sections.append(section)
+            self.body.append(section)
 
 
-class HostSubscriptions(Adw.PreferencesGroup):
+class HostSubscriptions(Gtk.Box):
     """A host's subscriptions on the page (where, name): its accounts as the host last said them, and each
     subscription's usage (usage: its usage key, an account's id, "" for Claude's CLI's own sign-in and CODEX_CLI for
     Codex's → its limits [(name, percent)], or what to say instead), read as the page is shown and every USAGE_S while
     it is; till its first read answers, what the host last read (last: id → its limits), greyed. named: titled with its
     host's name (more than one shown)."""
 
-    def __init__(self, win, where, host, named=False):
-        super().__init__(title=GLib.markup_escape_text(host) if named else "")
-        self.where, self.host = where, host
+    def __init__(self, win, where, host, named=False, providers=None, adding=True):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        self.where, self.host, self.named = where, host, named
+        self.providers = providers  # (By Provider's: only that provider's, its heading named with its host)
+        if named and providers is None:
+            title = Gtk.Label(label=host, xalign=0, css_classes=["title-4"])
+            self.append(title)
         self.here = wire.is_local(self.where)  # (the host's this machine's: a sign-in's page opened here at once)
         self.accounts, self.claude_cli, self.antigravity_cli, self.missing = [], True, False, {}
         self.ag_pending, self.pending_timer = False, None
@@ -242,26 +313,29 @@ class HostSubscriptions(Adw.PreferencesGroup):
         self.tracked = {}
         self.as_of = {}  # (a subscription's usage as its chats' turns last said it: when, by usage key)
         self.shown, self.timer, self.window_watch = None, None, None
-        adding = Adw.PreferencesGroup()  # (one Add for every kind, the kind picked next: BaudeInternal#328)
-        add = Adw.ButtonRow(title=wording.say("subscriptions.add_subscription"), end_icon_name="list-add-symbolic")
-        add.connect("activated", lambda _row: self.pick_kind())
-        adding.add(add)
-        self.add(adding)
+        if adding:  # (one Add for every kind, the kind picked next: BaudeInternal#328)
+            rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+            add = Adw.ButtonRow(title=wording.say("subscriptions.add_subscription"), end_icon_name="list-add-symbolic")
+            add.connect("activated", lambda _row: self.pick_kind())
+            rows.append(add)
+            self.append(rows)
         for provider, title, logo in PROVIDERS:
-            group = Adw.PreferencesGroup()
+            if self.providers is not None and provider not in self.providers:
+                continue
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             heading = Gtk.Box(spacing=8)
             heading.append(Gtk.Image.new_from_file(os.path.join(icons.folder("models"),
                                                                 f"baude-model-{logo}-symbolic.svg")))
-            label = Gtk.Label(label=wording.say(title), hexpand=True, xalign=0)
+            said = wording.say(title) if self.providers is None or not self.named else \
+                wording.say("subscriptions.provider_on", provider=wording.say(title), host=self.host)
+            label = Gtk.Label(label=said, hexpand=True, xalign=0)
             label.add_css_class("heading")
             heading.append(label)
             box.append(heading)
             cards = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             box.append(cards)
-            group.add(box)
-            group.update_property([Gtk.AccessibleProperty.LABEL], [wording.say(title)])
-            self.add(group)
+            box.update_property([Gtk.AccessibleProperty.LABEL], [said])
+            self.append(box)
             self.lists[provider] = cards
         self.fill()
         self.ask({"what": "list"})

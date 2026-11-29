@@ -139,6 +139,10 @@ def from_line(ask):
     return wording.say("inbox.from_chat", chat=asker(ask), host=ask["server"].label)
 
 
+DRAFTS = {}  # ((host key, ask id): what's written in its box and not sent, kept as its tab's closed, or its chat's
+# archived: shown, not sendable, once it's stopped, BaudeInternal#406)
+
+
 def writes_to(ask):
     """Does an ask's box write to whoever asked: its task's Bot always, a chat while it's there (not stopped)?"""
     return bool(ask.get("run")) or ask.get("status") != "stopped"
@@ -1253,7 +1257,23 @@ class AskPage(Gtk.Box):
         keys.connect("key-pressed", self._key)
         self.writing.input.add_controller(keys)
         self.append(self.writing)
-        self.writing.set_visible(writes_to(ask))
+        buf = self.writing.input.get_buffer()
+        buf.set_text(DRAFTS.get((self.key, self.aid), ""))
+        buf.connect("changed", lambda b: self.keep_draft())
+        self.show_box(ask)
+
+    def keep_draft(self):
+        text = self.writing.text()
+        if text.strip():
+            DRAFTS[(self.key, self.aid)] = text
+        else:
+            DRAFTS.pop((self.key, self.aid), None)
+
+    def show_box(self, ask):
+        """Its box, while it writes to whoever asked (writes_to); stopped, only with what's written in it, not sent."""
+        live = writes_to(ask)
+        self.writing.set_visible(live or bool(self.writing.text().strip()))
+        self.writing.gate("stopped", not live)
 
     def conclude(self):
         """Answered with one of its buttons: its tab closed, the Inbox's list shown."""
@@ -1269,7 +1289,7 @@ class AskPage(Gtk.Box):
 
     def send(self):
         text = self.writing.text().strip()
-        if not text:
+        if not text or self.writing.gates:
             return
         buf = self.writing.input.get_buffer()
 
@@ -1343,7 +1363,7 @@ class AskPage(Gtk.Box):
             self.view.draw()
             return
         self.banner.set_revealed(False)
-        self.writing.set_visible(writes_to(ask))
+        self.show_box(ask)
         if ask != self.view.ask:
             self.view.update(ask)
             self.draw_thread(ask)

@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -179,9 +180,10 @@ fun SideQuestionsPage(chat: Chat) {
  * tall wrapped close round its button (a follow-up's, the composer's); else the new question's, with room round it. */
 @Composable
 internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = false, sendLabel: String = "Ask",
-                    send: (String) -> Unit) {
+                    draft: MutableState<String>? = null, sendable: Boolean = true, send: (String) -> Unit) {
     val c = LocalBaude.current
-    var text by remember { mutableStateOf("") }
+    val own = remember { mutableStateOf("") }
+    var text by (draft ?: own) // (draft: kept by whoever shows it, past this box, BaudeInternal#406)
     val line = with(androidx.compose.ui.platform.LocalDensity.current) { Tokens.Font.bodyLine.toDp() }
     val inset = if (compact) Gap.composerInset else 6.dp
     val side = if (compact) Gap.composerButton else Gap.barButton
@@ -194,7 +196,7 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
             BasicTextField(text, { text = it }, enabled = enabled, textStyle = Type.body.copy(color = c.fg),
                 cursorBrush = SolidColor(c.accentBg), modifier = Modifier.fillMaxWidth().heightIn(max = 140.dp))
         }
-        val ready = enabled && text.isNotBlank()
+        val ready = enabled && sendable && text.isNotBlank()
         Box(Modifier.padding(bottom = lift)) {
             IconButton(Adwaita.Return, sendLabel, enabled = ready, tip = sendLabel.takeIf { it != "Ask" }, tint = if (ready) c.accentFg else c.fg,
                 background = if (ready) c.accentBg else null, side = side) { send(text.trim()); text = "" }

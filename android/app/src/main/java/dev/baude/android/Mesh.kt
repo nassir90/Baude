@@ -196,6 +196,8 @@ object Mesh {
     // was seen here, by its uuid)
     private val listedAt = HashMap<String, Long>() // (a connection: when it last listed its sessions, elapsedRealtime)
     var open: Chat? = null
+    var lastOpen by mutableStateOf<Pair<String, String>?>(null) // (host, session: the chat last opened, kept as it's
+    // closed: the chat list keeps it, archived, where it was, greyed, BaudeInternal#406)
     var shown = false // (the app in front: no notification for the chat open)
     private var visible = false // (the app on screen: the chat open answers what it asks)
     private val conns = HashMap<String, Connection>()
@@ -848,6 +850,7 @@ object Mesh {
             }
         }
         open = chat
+        lastOpen = hostId to sid
         chat.restoring = LinkCache.has(hostId, sid)
         if (chat.restoring) LinkCache.chat(hostId, sid, TAIL) { kept -> // (as it was last read, its last TAIL of it,
             val lines = kept?.let { parse(String(it.second, Charsets.UTF_8), cutFirst = false) } // off the main thread:

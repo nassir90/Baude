@@ -279,6 +279,9 @@ void main() {{
         float fog = 1.0 - exp(-uFogDensity * uFogDensity * d * d);
         col = mix(col, uFogColor, clamp(fog, 0.0, 1.0));
     }}
+    // (a pixel come out NaN or infinite (software GL keeps them, where GPUs flush them): black, not spread by bloom
+    // and blur over the whole frame)
+    if (any(isnan(col)) || any(isinf(col))) col = vec3(0.0);
     outColor = vec4(col * s.alpha, s.alpha);
 }}
 """

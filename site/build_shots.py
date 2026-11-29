@@ -104,6 +104,28 @@ def publish_apk(built_apk, out, live=FEED):
         f.write("\n")
 
 
+def themes(out):
+    """The page's Themes section: each .baudetheme in the folder BAUDE_SITE_THEMES names (theme packages kept off
+    the repo), copied beside the page, a button to download it and one for the app that draws it; nothing if it
+    names none."""
+    folder = os.environ.get("BAUDE_SITE_THEMES")
+    found = sorted(f for f in os.listdir(folder) if f.endswith(".baudetheme")) if folder and os.path.isdir(folder) else []
+    if not found:
+        return ""
+    buttons = []
+    for f in found:
+        shutil.copyfile(os.path.join(folder, f), os.path.join(out, f))
+        mb = os.path.getsize(os.path.join(out, f)) / 1e6
+        buttons.append(f'      <a class="btn filled" href="{html.escape(f)}" download>{html.escape(f.rsplit(".", 1)[0])} theme '
+                       f'({mb:.1f} MB)</a>')
+    return ('  <section class="how" id="themes">\n    <h2>Themes</h2>\n'
+            '    <p>Theme packages for the Android app: a 3D scene behind Home and the Inbox, and a skin for its cards '
+            'and bars. Install the app, then open the theme on the phone (or Settings → Theme → Install from File).</p>\n'
+            '    <div class="actions">\n' + "\n".join(buttons) +
+            '\n      <a class="btn outlined" href="baude-android.apk" download>Download the APK</a>\n    </div>\n'
+            '  </section>\n')
+
+
 def main():
     missing = [f"{name}-{t}.png" for name, _ in SHOTS for t in THEMES
                if not os.path.exists(os.path.join(MATRIX, f"{name}-{t}.png"))]
@@ -127,7 +149,7 @@ def main():
     card = Image.open(os.path.join(MATRIX, f"{name}-{theme}.png")).convert("RGB").crop(box).resize((720, 720), Image.LANCZOS)
     card.save(os.path.join(OUT, "card.jpg"), "JPEG", quality=88, optimize=True, progressive=True)
     with open(os.path.join(HERE, "page.html")) as f:
-        page = f.read().replace("<!-- SHOTS -->", "\n".join(items))
+        page = f.read().replace("<!-- SHOTS -->", "\n".join(items)).replace("<!-- THEMES -->", themes(OUT))
     with open(os.path.join(OUT, "index.html"), "w") as f:
         f.write(page)
     if not os.path.exists(APK):

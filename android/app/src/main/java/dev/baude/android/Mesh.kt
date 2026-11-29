@@ -94,8 +94,7 @@ class Chat(hostId: String, sid: String) {
     val jump = mutableStateOf<String?>(null) // (a call to scroll to: Made by this chat, on the Git page)
     var reverting by mutableStateOf<Reverting?>(null) // (a revert asked, not made: the page for it may be left and come back to)
     val clearBox = mutableStateOf(false) // (a revert made: the box is emptied when next composed)
-    val streamingThought = mutableStateOf("") // (and what it's thinking, as it comes)
-    val streaming = mutableStateOf("") // (what its agent's writing now, as it comes: till its message is whole)
+    val stream = Streamed() // (what its agent's writing and thinking now, as it comes: till its lines are read)
     val asks = mutableStateListOf<Ask>()      // (what its Bot asks, answered here: Allow, Deny)
     val calls = ChatCalls()                     // (its tool calls, as their cards have them)
     val showAgent = mutableStateOf<String?>(null) // (a call whose subagent's page is asked for: View)
@@ -673,28 +672,15 @@ object Mesh {
     }
 
     /** What an agent's writing, shown as it comes (claude's stream_event: its text's deltas), and gone once its
-     * message is whole (what its transcript has, read). */
+     * lines are read from its transcript (Streamed). The turn over, what's still waiting for its lines let go of a
+     * little later (a read that failed: not left on screen for good). */
     private fun streamed(chat: Chat, m: JSONObject?) {
         m ?: return
-        if (m.optString("type") != "stream_event") {
-            if (m.optString("type") in setOf("assistant", "result")) {
-                chat.streaming.value = ""
-                chat.streamingThought.value = ""
-            }
-            return
-        }
-        if (!m.isNull("parent_tool_use_id")) return
-        val e = m.optJSONObject("event") ?: return
-        when (e.optString("type")) {
-            "message_start" -> {
-                chat.streaming.value = ""
-                chat.streamingThought.value = ""
-            }
-            "content_block_delta" -> e.optJSONObject("delta")?.let {
-                when (it.optString("type")) {
-                    "text_delta" -> chat.streaming.value += it.optString("text")
-                    "thinking_delta" -> chat.streamingThought.value += it.optString("thinking")
-                }
+        main.post {
+            chat.stream.heard(m)
+            if (m.optString("type") == "result") {
+                val left = chat.stream.parts.toList()
+                if (left.isNotEmpty()) main.postDelayed({ chat.stream.parts.removeAll(left) }, 10_000)
             }
         }
     }
@@ -1184,6 +1170,7 @@ object Mesh {
 
     /** A chat read again from nothing: what was read of it let go of. */
     private fun restart(chat: Chat) {
+        chat.stream.clear()
         chat.era++ // (what's before it, being read: let go of, as it's of the transcript as it was)
         chat.readingEarlier = false
         chat.lines.clear()
@@ -1232,7 +1219,10 @@ object Mesh {
                         chat.chrome.loginStandsIn = false // (its sign-in card's in its place already)
                         Logins.stoodFor(chat, line.text)
                     }
-                    else chat.lines.add(line)
+                    else {
+                        chat.lines.add(line)
+                        chat.stream.took(line) // (its streamed block let go of in the same change: no gap)
+                    }
                 }
             }
         }

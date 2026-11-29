@@ -372,12 +372,12 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             if (taken == null) items(chat.sent.flatMap { it.lines }) { line ->
                 Said(line, unacked = line.uuid != null && chat.unacked[line.uuid] == true)
             }
-            if (taken == null && chat.streamingThought.value.isNotBlank()) item {
-                if (isGeminiModel(session?.model)) ThoughtGroup(listOf(Line("thinking", chat.streamingThought.value)),
+            if (taken == null) items(chat.stream.parts.filter { it.text.isNotBlank() }, key = { "streamed:" + System.identityHashCode(it) }) { part ->
+                if (part.kind == "text") SelectionContainer { Prose(part.text) }
+                else if (isGeminiModel(session?.model)) ThoughtGroup(listOf(Line("thinking", part.text)),
                     "streaming-thought", chat.calls, streaming = true)
-                else SelectionContainer { Thinking(chat.streamingThought.value) }
+                else SelectionContainer { Thinking(part.text) }
             }
-            if (taken == null && chat.streaming.value.isNotEmpty()) item { SelectionContainer { Prose(chat.streaming.value) } }
             items(chat.asks.filter { a -> a.toolUseId == null || chat.calls.byId[a.toolUseId] == null }, key = { it.rid }) { ask ->
                 Asked(chat, ask, offered, askName) // (one with no card of its own: this phone's own agents', as claude's)
             }

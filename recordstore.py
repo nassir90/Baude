@@ -343,6 +343,17 @@ def diary_mentions(notebook, term):
 HERE_HOST = "here"  # (the host whose notebooks are shown: this machine's key, as Baude's New session has it)
 BOTS_HERE = "bots-here"  # (this machine's Bots' docs, as its host process lists them: notebooks of their own, #356)
 BOT_BOOK = "bot:"  # (a Bot's docs' notebook's id: then its session's)
+
+
+def is_bot_book(notebook):
+    """Is a notebook a Bot's docs (its host process's: listed under Bots)."""
+    return str(notebook.get("id") or "").startswith(BOT_BOOK)
+
+
+def bot_book_name(notebook):
+    """A Bot's docs' notebook, by its Bot's name: under Bots, its host's " (Bot)" says nothing more."""
+    name = full_name(notebook)
+    return name[:-len(" (Bot)")] if name.endswith(" (Bot)") else name
 THIS_MACHINE = wording.say("senders.local")  # (this machine, by name, as Baude says it)
 _NETWORK = []
 
@@ -410,7 +421,8 @@ class Store:
         self.unzipped = True  # (saved since that zip was made)
         self.reading = None  # (the chat last shown, whichever notebook's open: {path, title, cwd}; Window.open_chat)
         self.chats = []  # (the chats open, a tab each, in their order: [{path, title, cwd}])
-        self.pages_folded = self.books_folded = False  # (the pages' list, and the notebooks', folded away)
+        self.pages_folded = self.books_folded = self.bots_folded = False  # (the pages' list, the notebooks', the
+        # Bots', folded away)
         self.markup = "line"  # (the notes' formatting shown: "line", the caret's; "none"; "all", all but links')
         self.books_width = None  # (the notebooks' column, dragged; None: as it comes)
         self.zoom = self.zoom_default = 1.0  # (Ctrl/⌘ + − 0: the notes', the chat's and the conversation's text)
@@ -438,6 +450,7 @@ class Store:
                               if isinstance(c, dict) and c.get("path")]
                 self.pages_folded = bool(saved.get("pages_folded"))
                 self.books_folded = bool(saved.get("books_folded"))
+                self.bots_folded = bool(saved.get("bots_folded"))
                 self.markup = saved.get("markup") if saved.get("markup") in MARKUP_MODES else "line"
                 if isinstance(saved.get("meta"), dict):
                     self.meta = {**saved["meta"], "messages": list(saved["meta"].get("messages") or [])}
@@ -833,6 +846,7 @@ class Store:
             json.dump({"records": self.local, "host": self.picked, "host_name": self.picked_name, "notes": "markdown", "full_width": self.full_width, "zoom": self.zoom,
                        "zoom_default": self.zoom_default, "reading": self.reading, "chats": self.chats,
                        "pages_folded": self.pages_folded, "books_folded": self.books_folded,
+                       "bots_folded": self.bots_folded,
                        "markup": self.markup, "books_width": self.books_width, "backup_all": self.backup_all,
                        "spell_check": self.spell_check, "meta": self.meta, "edit_decisions": self.decisions,
                        "edit_moves": self._moves_kept()},

@@ -20,6 +20,10 @@ from scenephysics import Body, Physics, Pull
 from themepackage import decode_image
 
 
+SOFTWARE = ("llvmpipe", "softpipe", "swiftshader", "software rasterizer", "software renderer")  # (GL_RENDERER's
+# words for GL drawn by the CPU)
+
+
 def colour(hex_):
     """#rrggbb as linear RGB."""
     try:
@@ -87,6 +91,7 @@ class Scene:
         self.gl = self.objects = None
         self.ready, self.error = False, None
         self.time, self.still, self.time_scale = 0.0, False, 1.0
+        self.software = False  # (its GL drawn by the CPU, not a GPU: realize says)
         self.settle = False  # (a frame drawn while it's paused: the camera at its shot, the presents at rest, at once)
         self.width = self.height = 1  # (the widget's, in its own px: touches and the stage are in them)
         self.dw = self.dh = 1  # (its framebuffer's, in device px)
@@ -122,6 +127,11 @@ class Scene:
         try:
             self.gl = gl or G.GL()
             self.objects = G.Objects(self.gl)
+            renderer = (self.gl.GetString(G.RENDERER) or b"").decode(errors="replace").lower()
+            # (GL drawn by the CPU: no multisampling, half the size, and a still frame: themescene)
+            self.software = any(w in renderer for w in SOFTWARE)
+            if self.software:
+                self.render_scale = min(self.render_scale, 0.5)
             ext = G.extensions(self.gl)
             self.anisotropy = 1.0
             if "GL_EXT_texture_filter_anisotropic" in ext or "GL_ARB_texture_filter_anisotropic" in ext:
@@ -397,7 +407,7 @@ class Scene:
         gl.BindRenderbuffer(G.RENDERBUFFER, depth)
         gl.RenderbufferStorage(G.RENDERBUFFER, G.DEPTH_COMPONENT24, rw, rh)
         gl.FramebufferRenderbuffer(G.FRAMEBUFFER, G.DEPTH_ATTACHMENT, G.RENDERBUFFER, depth)
-        self.samples = min(int(self.scene.get("samples", 4)), G.integer(gl, G.MAX_SAMPLES))
+        self.samples = 0 if self.software else min(int(self.scene.get("samples", 4)), G.integer(gl, G.MAX_SAMPLES))
         self.ms_fbo = 0
         if self.samples > 1:
             self.ms_fbo = gen("Framebuffers")

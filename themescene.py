@@ -22,6 +22,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
 
 REST_FPS, ACTIVE_FPS = 30, 60
+SLOW_S = 0.06  # (a frame taking longer than this, five in a row: a still frame instead)
 SHOTS = ("home", "chat", "inbox")  # (the window's class says which: scene-home, scene-chat, scene-inbox)
 EMPTY = (Gtk.Box, Gtk.ScrolledWindow, Gtk.Viewport, Gtk.Overlay, Gtk.Stack, Adw.Clamp, Adw.ClampScrollable,
          Adw.ToolbarView, Gtk.Paned, Gtk.Revealer, Adw.ToastOverlay, Gtk.GLArea, Gtk.ListBox, Gtk.CenterBox,
@@ -80,6 +81,7 @@ class Backdrop(Gtk.GLArea):
         self.scene = scenerender.Scene(pkg, on_tap=self._tapped)
         self.tick_id, self.last, self.handlers, self.timer = None, None, [], None
         self.drawn_at, self.checked = 0.0, 0.0
+        self.slow, self.took = False, []  # (frames too slow to move: _render's, timed with what GL blocks on)
         self.failed = False
         self.connect("realize", self._realize)
         self.connect("unrealize", self._unrealize)
@@ -147,7 +149,10 @@ class Backdrop(Gtk.GLArea):
             return False
 
     def _still(self):
-        return not Gtk.Settings.get_default().get_property("gtk-enable-animations")
+        """A still frame, drawn again only when something changes: with animations off, and where frames come too
+        slowly to move (GL drawn by the CPU, or frames of over SLOW_S each)."""
+        return (not Gtk.Settings.get_default().get_property("gtk-enable-animations") or self.scene.software
+                or self.slow)
 
     def _wake(self):
         self.scene.still = self._still()
@@ -220,6 +225,7 @@ class Backdrop(Gtk.GLArea):
 
     def _realize(self, area):
         area.make_current()
+        self.took = []
         if area.get_error() is not None:
             self._failed(area.get_error().message)
             return
@@ -228,6 +234,7 @@ class Backdrop(Gtk.GLArea):
             self._failed(self.scene.error)
             return
         self._follow()
+        GLib.idle_add(lambda: (self._wake(), False)[1])  # (still, or not, now its GL's known: software's still)
         print(f"baude: {self.pkg.name}'s scene loaded in {(time.perf_counter() - t0) * 1000:.0f} ms", file=sys.stderr)
 
     def _failed(self, why):
@@ -256,7 +263,15 @@ class Backdrop(Gtk.GLArea):
         dt = 0.0 if self.last is None else now - self.last
         self.last = now
         self.scene.settle = self.tick_id is None
+        t0 = time.perf_counter()
         self.scene.frame(fbo, dt)
+        if not self.scene.still:  # (moving: a few frames that each took too long, and it's still from then on)
+            self.took = (self.took + [time.perf_counter() - t0])[-5:]
+            if len(self.took) == 5 and min(self.took) > SLOW_S:
+                self.slow = True
+                print(f"baude: {self.pkg.name}'s scene draws a still frame here (frames of "
+                      f"{sum(self.took) / 5 * 1000:.0f} ms)", file=sys.stderr)
+                GLib.idle_add(lambda: (self._wake(), False)[1])
         return True
 
     # ---- the pointer: a present where nothing of the window's own is, the scene's

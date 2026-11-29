@@ -6,6 +6,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -64,6 +69,9 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
     val wood: ImageBitmap? = image(shelf.optString("wood"))
     val presents: List<ImageBitmap> = (shelf.optJSONArray("presents") ?: JSONArray()).let { a -> (0 until a.length()).mapNotNull { image(a.getString(it)) } }
     val header = o.optJSONObject("header") ?: JSONObject()
+    val cards = o.optJSONObject("cards") ?: JSONObject()
+    val leafCards: List<String> = cards.optJSONArray("leaf")?.let { a -> (0 until a.length()).map { a.getString(it) } }
+        ?.takeIf { it.isNotEmpty() } ?: listOf("note", "tag", "kraft")
 
     /** The look a surface is given (skin.json's surfaces), or null: as the app has it. */
     fun look(surface: String): String? = o.optJSONObject("surfaces")?.optString(surface)?.ifEmpty { null }
@@ -107,12 +115,14 @@ fun TextStyle.overScene(skin: Skin?): TextStyle = if (skin == null) this else co
     color = Skin.color(skin.header.optString("ink"), Color.White),
     shadow = Shadow(Skin.color(skin.header.optString("shadow"), Color(0x73000000)), Offset(0f, 2f), 12f))
 
-/** Content drawn on a paper: the app's colours made the paper's ink, so what's in it reads. */
+/** Content drawn on a paper: the app's colours made the paper's ink, and its grounds (a panel's, a view's) the paper
+ * itself, so what's in it reads and draws no ground of its own over the paper. */
 @Composable
-fun OnPaper(ink: Color, dim: Color = ink.copy(alpha = 0.66f), content: @Composable () -> Unit) {
+fun OnPaper(ink: Color, paper: Color = Color.Transparent, content: @Composable () -> Unit) {
     val c = LocalBaude.current
     CompositionLocalProvider(LocalBaude provides c.copy(fg = ink, rule = ink.copy(alpha = 0.18f), card = ink.copy(alpha = 0.06f),
-        raised = ink.copy(alpha = 0.07f), accent = Color(0xFFA3141C), dark = false), content = content)
+        raised = ink.copy(alpha = 0.07f), accent = Color(0xFFA3141C), inside = paper, frame = paper, window = paper,
+        dark = false), content = content)
 }
 
 private fun tiled(img: ImageBitmap?) = img?.let { ShaderBrush(ImageShader(it, TileMode.Repeated, TileMode.Repeated)) }
@@ -177,7 +187,7 @@ fun Postcard(skin: Skin, modifier: Modifier = Modifier, stampSize: Dp = 34.dp, p
             }
         }
     }.padding(end = sw + 22.dp)) {
-        OnPaper(p.ink, p.dim) { content() }
+        OnPaper(p.ink, p.paper) { content() }
     }
     if (picture != null) Box(Modifier) // (the picture's laid by the caller in the stamp's place: see StampPicture)
 }
@@ -194,37 +204,60 @@ private fun DrawScope.star(c: Offset, r: Float, color: Color) {
     drawPath(path, color)
 }
 
-/** Kraft paper, tied with twine. Parts of one parcel (a folder's header and its chats) share its edges: top rounds
- * its top corners and ties the strand across; bottom rounds its bottom; a strand runs down all of them. */
-fun Modifier.kraft(skin: Skin, top: Boolean, bottom: Boolean): Modifier {
-    val p = skin.kraft
-    val twine = skin.c(p.o, "twine", Color(0xFFE3C99A))
-    val twineShadow = skin.c(p.o, "twineShadow", Color(0x733C2814))
+/** Home's cards over a scene, by what's in them: a chat with sub-chats (or a Bot) on a postcard, its sub-chats down
+ * it; a chat on its own on a short card of one of skin.json's `cards.leaf` looks, picked by its id so it keeps it
+ * (`note`: cream with a gold rule; `tag`: kraft with a punched hole and its twine; `kraft`: plain kraft). */
+fun Skin.cardFor(id: String, group: Boolean): String =
+    if (group) cards.optString("group", "postcard")
+    else leafCards.let { it[Math.floorMod(id.hashCode(), it.size)] }
+
+/** One piece of a card (the rows of one card are pieces sharing its edges): top rounds its top corners and carries
+ * the stamp (a postcard's) or the hole (a tag's); bottom rounds its bottom and casts its shadow. */
+fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean): Modifier {
+    val p = if (kind == "postcard" || kind == "note") skin.postcard else skin.kraft
     val brush = tiled(p.texture)
+    val o = skin.postcard.o
+    val stampColor = skin.c(o, "stamp", Color(0xFFC8261D))
+    val stampInk = skin.c(o, "stampInk", Color(0xFFFFE9B0))
+    val divider = skin.c(o, "divider", Color(0x473C1E5A))
+    val twine = skin.c(skin.kraft.o, "twine", Color(0xFFE3C99A))
     return this.coversScene().drawBehind {
-        val r = p.radius.toPx()
-        val path = Path().apply {
-            addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, size.height,
+        val r = (if (kind == "postcard") p.radius else 4.dp).toPx()
+        fun shape(dy: Float) = Path().apply {
+            addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, dy, size.width, size.height + dy,
                 topLeftCornerRadius = CornerRadius(if (top) r else 0f), topRightCornerRadius = CornerRadius(if (top) r else 0f),
                 bottomLeftCornerRadius = CornerRadius(if (bottom) r else 0f), bottomRightCornerRadius = CornerRadius(if (bottom) r else 0f)))
         }
-        drawPath(path, p.paper)
-        if (brush != null) drawPath(path, brush, alpha = 0.9f)
-        if (bottom) drawRect(Color(0x33000000), Offset(0f, size.height), Size(size.width, 2.dp.toPx()))
-        val w = 3.dp.toPx()
-        val vx = size.width * 0.82f
-        drawRect(twineShadow, Offset(vx + 1, 0f), Size(w, size.height))
-        drawRect(twine, Offset(vx, 0f), Size(w, size.height))
-        if (top) {
-            val hy = 13.dp.toPx()
-            drawRect(twineShadow, Offset(0f, hy + 1), Size(size.width, w))
-            drawRect(twine, Offset(0f, hy), Size(size.width, w))
-            // the knot where they cross
-            drawCircle(twineShadow, w * 1.3f, Offset(vx + w / 2 + 1, hy + w / 2 + 1))
-            drawCircle(twine, w * 1.3f, Offset(vx + w / 2, hy + w / 2))
+        if (bottom) drawPath(shape(3.dp.toPx()), Color(0x55000000))
+        val body = shape(0f)
+        drawPath(body, p.paper)
+        if (brush != null) drawPath(body, brush, alpha = if (kind == "postcard" || kind == "note") 0.55f else 0.9f)
+        when (kind) {
+            "postcard" -> {
+                val pad = 8.dp.toPx()
+                val sw = 24.dp.toPx(); val sh = sw * 1.18f
+                val x0 = size.width - pad - sw
+                drawLine(divider, Offset(x0 - 10.dp.toPx(), if (top) pad else 0f), Offset(x0 - 10.dp.toPx(), if (bottom) size.height - pad else size.height), 1.dp.toPx())
+                if (top) {
+                    val at = Offset(x0, pad)
+                    drawRect(Color.White.copy(alpha = 0.9f), at - Offset(3.dp.toPx(), 3.dp.toPx()), Size(sw + 6.dp.toPx(), sh + 6.dp.toPx()))
+                    drawRect(stampColor, at, Size(sw, sh))
+                    star(Offset(at.x + sw / 2, at.y + sh / 2), sw * 0.26f, stampInk)
+                }
+            }
+            "note" -> drawRect(skin.gold.copy(alpha = 0.8f), Offset(0f, 0f), Size(4.dp.toPx(), size.height))
+            "tag" -> if (top) {
+                val c = Offset(12.dp.toPx(), size.height / 2)
+                drawCircle(Color(0x66000000), 4.dp.toPx(), c + Offset(0.5f, 1f))
+                drawCircle(twine, 4.5.dp.toPx(), c, style = Stroke(1.6.dp.toPx()))
+                drawLine(twine, c - Offset(4.dp.toPx(), 0f), Offset(0f, c.y - 6.dp.toPx()), 1.6.dp.toPx())
+            }
         }
     }
 }
+
+/** The ink and paper of a card's kind, for what's drawn on it (OnPaper). */
+fun Skin.paperOf(kind: String): Skin.Paper = if (kind == "postcard" || kind == "note") postcard else kraft
 
 /** A red foil card with a gold rule inset. */
 fun Modifier.foil(skin: Skin): Modifier {
@@ -296,7 +329,16 @@ fun Modifier.shelf(skin: Skin): Modifier {
 
 /** A present on the shelf: one of the skin's pictures (by i), lifted a little when it's the page shown. */
 @Composable
-fun Present(skin: Skin, i: Int, modifier: Modifier = Modifier) {
+fun Present(skin: Skin, i: Int, modifier: Modifier = Modifier, label: (@Composable BoxScope.() -> Unit)? = null) {
     val img = skin.presents.getOrNull(Math.floorMod(i, maxOf(1, skin.presents.size))) ?: return
-    Image(img, null, modifier)
+    // (as tall as its picture is for its width; the label on its front face: skin.json's shelf.label, the face's
+    // centre as a share of the picture, [x, y], else a three-quarter view's)
+    val at = skin.shelf.optJSONArray("label")
+    val x = at?.optDouble(0, 0.42)?.toFloat() ?: 0.42f
+    val y = at?.optDouble(1, 0.64)?.toFloat() ?: 0.64f
+    Box(modifier.aspectRatio(img.width.toFloat() / img.height)) {
+        Image(img, null, Modifier.fillMaxSize())
+        if (label != null) Box(Modifier.fillMaxSize().wrapContentSize(androidx.compose.ui.BiasAlignment(2 * x - 1, 2 * y - 1)).fillMaxWidth(0.42f)
+            .aspectRatio(1f), contentAlignment = Alignment.Center) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center, content = label) }
+    }
 }

@@ -95,18 +95,22 @@ kind of slot behaviour, if a theme needs logic the data can't say.
 `skin.json` gives each surface a look the app draws with the skin's colours, papers and fonts:
 
 ```
-"surfaces": {"bot": "postcard", "folder": "kraft", "inbox": "foil", "toolCard": "postcard",
+"surfaces": {"bot": "postcard", "inbox": "foil", "toolCard": "postcard",
              "search": "glass", "bottomBar": "shelf", "header": "header"}
 ```
 
 - `postcard`: card stock (`paper`, a tiled `texture`), a perforated stamp top right (`stamp`, `stampInk`), a
   postmark (`postmark`), a rule (`divider`); its content inked `ink`.
-- `kraft`: brown paper tied with twine (`paper`, `texture`, `twine`, `twineShadow`): a folder's header and its
-  chats are one parcel.
+- `kraft`: brown paper (`paper`, `texture`, `twine`).
+- `cards`: Home's chats over a scene, a card each, by what's in it: `group` (a chat with sub-chats, or a Bot: its
+  sub-chats down the one card; default `postcard`), `leaf` (a chat on its own: a short card, one of these looks
+  picked by its id; default `["note", "tag", "kraft"]`: cream with a gold edge, kraft with a punched hole and
+  twine, plain kraft). Folder names are white titles over the scene, on no card.
 - `foil`: red foil with a gold rule (`from`, `to`, `rule`, `ruleDark`, `ink`).
 - `glass`: see-through night (`fill`, `edge`, `radius`).
 - `shelf`: the bottom bar as a wooden shelf (`wood`, `tint`, `snow`) with a present for each page (`presents`:
-  pictures) and a gift tag with its name (`tag`, `tagInk`, `twine`).
+  pictures, rendered in 3D and cropped to what's drawn), the page's icon on a label on its front (`label`: the front
+  face's centre as a share of the picture, `[x, y]`), and a gift tag with its name (`tag`, `tagInk`, `twine`).
 - `fonts`: `title` (bars, folder names, tags), `label` (the presents' tags in the scene).
 - `header`: titles over the scene, `ink` with a `shadow`.
 

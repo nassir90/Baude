@@ -470,7 +470,8 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
         LaunchedEffect(over) { if (over) listState.scrollToItem(0) } // (the stage come: shown, not scrolled past)
         if (all.isEmpty() && !over) {
             Spacer(Modifier.weight(1f))
-        } else LazyColumn(Modifier.fillMaxWidth().weight(1f).then(if (update) Modifier else Modifier.navigationBarsPadding())
+        } else LazyColumn(Modifier.fillMaxWidth().weight(1f)
+            .then(if (update) Modifier else Modifier.navigationBarsPadding())
             .padding(horizontal = Gap.inside), state = listState) {
             if (over) {
                 item(key = "stage") { Spacer(Modifier.fillMaxWidth().height(ThemeScene.stage())) }
@@ -479,12 +480,10 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
             for (sec in all) {
                 val folded = query.isBlank() && sec.key in HomePrefs.collapsed
                 if (sec.key != "bots") item(key = "h:" + sec.key) {
-                    Parcel(skin, top = true, bottom = folded || sec.rows.isEmpty()) {
                     Header(sec, folded, plus = sec.hostId?.takeIf { Mesh.conn(it)?.state == "up" }?.let { h ->
                         { newSession(h, sec.folder) } }) {
                         if (sec.key in HomePrefs.collapsed) HomePrefs.collapsed.remove(sec.key) else HomePrefs.collapsed.add(sec.key)
                         HomePrefs.save()
-                    }
                     }
                 }
                 if (folded) continue
@@ -493,21 +492,33 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 val isBot = { item: Item -> item.bot != null && item.depth == 0 && !dead(item.hostId) }
                 var top: Item? = null
                 val underBot = rows.map { if (it.depth == 0) top = it; top?.let(isBot) == true }
+                // (over a scene: each chat a card, its sub-chats down it; the card's first row starts it)
+                val starts = if (skin == null) null else IntArray(rows.size).also { a ->
+                    var at = 0; rows.forEachIndexed { k, r -> if (r.depth == 0) at = k; a[k] = at } }
                 itemsIndexed(rows, key = { _, it -> sec.key + "/" + it.hostId + "/" + it.id }) { i, item ->
                     val kids = rows.getOrNull(i + 1)?.let { it.depth > item.depth } == true
                     CompositionLocalProvider(LocalOpenChat provides open) {
-                        if (isBot(item) && skin != null && skin.look("bot") == "postcard")
-                            Postcard(skin, Modifier.fillMaxWidth().padding(vertical = 4.dp).padding(start = 8.dp, top = 6.dp, bottom = 6.dp)) {
-                                BotRow(item, kids) { open(item.hostId, item.id) }
+                        if (skin != null && starts != null) {
+                            val first = starts[i] == i
+                            val last = rows.getOrNull(i + 1)?.let { starts[i + 1] != starts[i] } ?: true
+                            val head = rows[starts[i]]
+                            val group = isBot(head) || rows.getOrNull(starts[i] + 1)?.let { starts[starts[i] + 1] == starts[i] } == true
+                            val kind = skin.cardFor(head.id, group)
+                            val paper = skin.paperOf(kind)
+                            val stamp = kind == "postcard"
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(top = if (first) (if (group) 10.dp else 6.dp) else 0.dp)
+                                .cardPiece(skin, kind, first, last)
+                                .padding(start = if (kind == "tag") 22.dp else 6.dp, end = if (stamp) 42.dp else 4.dp,
+                                    top = if (first) (if (group) 8.dp else 1.dp) else 0.dp,
+                                    bottom = if (last) (if (group) 8.dp else 1.dp) else 0.dp)) {
+                                OnPaper(paper.ink, paper.paper) {
+                                    if (isBot(item)) BotRow(item, kids) { open(item.hostId, item.id) }
+                                    else SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
+                                }
                             }
+                        }
                         else if (isBot(item)) BotRow(item, kids) { open(item.hostId, item.id) }
-                        else if (skin == null) SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
-                        else if (sec.key == "bots") Box(Modifier.padding(vertical = 2.dp).glass(skin, 8.dp)) { // (a Bot on a host
-                            SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }            // that's gone)
-                        }
-                        else Parcel(skin, top = false, bottom = i == rows.lastIndex) {
-                            SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
-                        }
+                        else SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
                     }
                 }
             }
@@ -882,9 +893,10 @@ private fun Header(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle: (
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             val skin = LocalSkin.current?.takeIf { LocalOverScene.current }
-            Text(sec.label, style = if (skin != null) Type.folder.copy(fontSize = 14.sp).skinned(skin, 1.45f) else Type.folder.copy(fontSize = 14.sp),
-                color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.alpha(if (skin != null) 0.9f else 0.6f).weight(1f, fill = false))
+            // (over a scene: white, in the skin's title face, as the bar's title: no card of its own)
+            val style = if (skin != null) Type.folder.copy(fontSize = 14.sp).skinned(skin, 1.6f).overScene(skin) else Type.folder.copy(fontSize = 14.sp)
+            Text(sec.label, style = style, color = if (skin != null) style.color else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).weight(1f, fill = false))
             Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
                 Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
                     if (folded) Wording.Common.expand else Wording.Common.collapse, tint = c.fg, modifier = Modifier.size(16.dp.icon))
@@ -1142,17 +1154,5 @@ fun Menu(items: List<Pair<String, () -> Unit>>) {
         Popover(open, { open = false }) {
             for ((label, go) in items) MenuChoice(label, false) { open = false; go() }
         }
-    }
-}
-
-
-/** A part of a folder's parcel over a theme's scene (kraft paper tied with twine: its header at the top, its chats
- * down it); as it was without one. */
-@Composable
-private fun Parcel(skin: Skin?, top: Boolean, bottom: Boolean, content: @Composable () -> Unit) {
-    if (skin == null || skin.look("folder") != "kraft") { content(); return }
-    Box(Modifier.fillMaxWidth().padding(top = if (top) 10.dp else 0.dp, start = 2.dp, end = 2.dp)
-        .kraft(skin, top, bottom).padding(start = 4.dp, end = 4.dp, top = if (top) 16.dp else 0.dp, bottom = if (bottom) 6.dp else 0.dp)) {
-        OnPaper(skin.kraft.ink, skin.kraft.dim) { content() }
     }
 }

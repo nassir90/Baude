@@ -72,7 +72,7 @@ object PathCheck {
 }
 
 /** What a tapped file link asks of the Files page. */
-class Wanted(val hostId: String, val path: String, val line: Int?, val dir: Boolean)
+class Wanted(val hostId: String, val path: String, val line: Int?, val dir: Boolean, val sid: String? = null)
 
 /** A tapped link to a file or folder: the Files page shows it. */
 object FileLinks {
@@ -86,7 +86,7 @@ object FileLinks {
 
     /** A [link](target)'s file: its absolute path, and its line (#L12, #L12-L20 or :12 after it). */
     fun resolve(place: ChatPlace, target: String): Pair<String, Int?>? {
-        val m = Regex("""(?:file://)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?""").matchEntire(target) ?: return null
+        val m = Regex("""(?:file://(?:localhost)?)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?""").matchEntire(target) ?: return null
         val line = (m.groups[2]?.value ?: m.groups[3]?.value)?.toIntOrNull()
         val raw = try {
             java.net.URLDecoder.decode(m.groupValues[1].replace("+", "%2B"), "UTF-8")

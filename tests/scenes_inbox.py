@@ -65,7 +65,6 @@ Three directions for Kestrel Coffee's new sign and cups. Pick one and I'll make 
         versions=["### #128 Add an orders chart to the dashboard\n\nReplaces the Recent orders list on Overview with "
                   "a bar chart of orders per day.\n\n![overview, after](dash-before.png)\n"],
         buttons=[("Merge", "green"), ("Ask Bot to fix", None), ("Close", "red")],
-        form=[{"name": "note", "type": "text", "label": "Note for the Bot"}],
         pictures=["dash-after.png", "dash-before.png"],
         body="""### #128 Add an orders chart to the dashboard
 
@@ -187,6 +186,58 @@ def _(app):
     page = win.open_inbox()
     pictures(win)
     tall(win, page, page.col)
+    return win
+
+
+def dismiss(page, opened):
+    """Three asks of the Inbox dismissed, on three days, its Dismissed folded or opened."""
+    host = P.NET["lab"][1]
+    now = time.time()
+    for (key, a), ago in zip(list(host.inbox.items())[1:4], (60, 86400 + 60, 3 * 86400 + 60)):
+        host.inbox[key] = {**a, "status": "answered", "at": now - ago,
+                           "answer": {"button": -2, "label": "", "values": {}, "dismissed": True, "at": now}}
+    if opened != page.dismissed_open:
+        page.toggle_dismissed()
+    page.refresh()
+    T.pump(0.3)
+    adj = page.get_vadjustment()  # (to its foot: Dismissed in sight, under the asks)
+    adj.set_value(adj.get_upper())
+
+
+@scene("inbox-dismissed", "The Inbox's Dismissed folded, as it is till it's opened", size=SIZE)
+def _(app):
+    win = base(app)
+    page = win.open_inbox()
+    pictures(win)
+    tall(win, page, page.col)
+    dismiss(page, False)
+    return win
+
+
+@scene("inbox-dismissed-open", "The Inbox's Dismissed opened: a heading for each day its asks came, as the sidebar's", size=SIZE)
+def _(app):
+    win = base(app)
+    page = win.open_inbox()
+    pictures(win)
+    tall(win, page, page.col)
+    dismiss(page, True)
+    return win
+
+
+@scene("inbox-markdown-bubble", "A dismissed ask's written answer as a Markdown bubble", size=SIZE)
+def _(app):
+    win = base(app)
+    page = win.open_inbox()
+    pictures(win)
+    tall(win, page, page.col)
+    dismiss(page, True)
+    host = P.NET["lab"][1]
+    key = list(host.inbox)[1]
+    ask = host.inbox[key]
+    host.inbox[key] = {**ask, "answer": {**ask["answer"], "text": "**Reviewed** the changes:\n- Added a chart\n- Fixed the empty week"}}
+    page.refresh()
+    T.pump(0.3)
+    page.get_vadjustment().set_value(page.get_vadjustment().get_upper())
     return win
 
 
@@ -417,5 +468,34 @@ def _(app):
     T.wait_for(lambda: any(x.get("asks") for x in network().sessions()), "the ask listed", 20)
     page = win.open_inbox()
     T.pump(1.5)
+    tall(win, page, page.col)
+    return win
+
+
+@scene("inbox-waiting", "The Inbox's titled permission and a chat cut short by a restart", size=SIZE)
+def _(app):
+    win = base(app, keys=())
+    server = P.NET["lab"][0]
+    with server.lock:
+        permission = server.sessions[P.NET["ids"]["Write the release notes for 2.4"]]
+        cut = server.sessions[P.NET["ids"]["List the files in the build folder"]]
+        old_asks = dict(cut.asks)
+        cut.asks.clear()
+        permission.asks["perm-inbox"] = {"request": {"subtype": "can_use_tool", "tool_name": "Bash",
+                                                        "input": {"description": "Merge PR into main",
+                                                                  "command": "git merge --ff-only"}}}
+        cut.meta["cut"] = time.time()
+        server.changed()
+
+    def gone(*_):
+        with server.lock:
+            permission.asks.pop("perm-inbox", None)
+            cut.meta.pop("cut", None)
+            cut.asks.update(old_asks)
+            server.changed()
+    win.connect("unrealize", gone)
+    T.wait_for(lambda: any(s.get("cut") for s in inboxview.network().sessions()), "cut listed", 20)
+    page = win.open_inbox()
+    T.pump(1)
     tall(win, page, page.col)
     return win

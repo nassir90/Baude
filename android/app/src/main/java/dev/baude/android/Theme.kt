@@ -95,19 +95,18 @@ fun hexColor(hex: String): Color? {
 
 /** Baude's measures (theming.CSS and baude.py's margins: schema/tokens'), in dp. */
 object Gap {
-    val sidebarRowV = Tokens.Gap.sidebarRowV        // (.session-row's padding)
-    val sidebarRowH = Tokens.Gap.sidebarRowH
-    val botRow = Tokens.Gap.botRow                  // (row.bot-row's min-height)
-    // (Home's rows, the phone's own heights (schema/ui's Sidebar.region): a chat's Android's least touch target, 48dp
-    // at Global Scale 1.0 (BASE_SCALE's 1.2 of these), a Bot's twice that, as on the desktop)
-    val homeRow = androidx.compose.ui.unit.Dp(40f)
-    val homeBotRow = homeRow * 2f
+    // (a compact list's row, the desktop's (schema/tokens' rows: .session-sidebar's rows, the Files page's): its whole
+    // height in its padding, a Bot's; Home's chats, the Files tree, a Bot's docs)
+    val row = Tokens.Rows.row + Tokens.Rows.pad * 2
+    val botRow = Tokens.Rows.bot + Tokens.Rows.pad * 2
+    val rowStart = Tokens.Rows.margin + Tokens.Rows.padH  // (a row's line: in from the list's side, as the desktop's
+    // row's margin and padding, before the line's own start)
     // (bot_row's Adw.Avatar and its box spacing, as icons are (Dp.icon): the picture keeps the desktop's size against
     // the name beside it)
     val avatar get() = Tokens.Gap.avatar.icon
     val avatarGap get() = Tokens.Gap.avatarGap.icon
-    val headerTop = Tokens.Gap.headerTop            // (header_row's margins, top and start)
-    val headerStart = Tokens.Gap.headerStart
+    val headerTop = Tokens.Rows.headerTop           // (header_row's margins, top and start)
+    val headerStart = Tokens.Rows.headerStart
     val chatH = Tokens.Gap.chatH                    // (the chat's box: its margins, start and end, top and bottom)
     val chatV = Tokens.Gap.chatV
     val messageGap = Tokens.Gap.message             // (spacing between a chat's parts)

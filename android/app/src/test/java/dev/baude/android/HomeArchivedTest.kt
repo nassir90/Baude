@@ -23,12 +23,14 @@ class HomeArchivedTest {
         HomePrefs.chatGroups.clear()
         HomePrefs.collapsed.clear()
         HomePrefs.collapsed.add("archived")
+        Mesh.lastOpen = null
     }
 
     @After fun cleanup() {
         Mesh.sessions.clear()
         Mesh.hosts.clear()
         HomePrefs.host.value = ""
+        Mesh.lastOpen = null
     }
 
     private fun session(id: String, said: Double, bot: String? = null, spawnedBy: String? = null,
@@ -90,5 +92,25 @@ class HomeArchivedTest {
         val archivedIds = all.first { it.key == "archived" }.rows.map { it.id }
         assertEquals(listOf("bot1"), liveIds)
         assertEquals(listOf("arch_child"), archivedIds)
+    }
+
+    @Test fun archivedChatLastOpenStaysWhereItWasGreyedWithItsArchivedAgents() { // (BaudeInternal#406)
+        Mesh.sessions["h1"] = listOf(
+            session("bot1", 100.0, bot = "Recovery"),
+            session("arch_child", 90.0, spawnedBy = "bot1", archived = true),
+            session("arch_grandchild", 85.0, spawnedBy = "arch_child", archived = true),
+            session("other_arch", 80.0, archived = true),
+        )
+        Mesh.lastOpen = "h1" to "arch_grandchild"
+        val all = sections("")
+        val bots = all.first { it.key == "bots" }
+        assertEquals(listOf(Triple("bot1", 0, false), Triple("arch_child", 1, true), Triple("arch_grandchild", 2, true)),
+            bots.rows.map { Triple(it.id, it.depth, it.greyed) })
+        assertEquals(listOf("other_arch"), all.first { it.key == "archived" }.rows.map { it.id })
+        Mesh.lastOpen = "h1" to "bot1" // (another chat opened: back in Archived)
+        val after = sections("")
+        assertEquals(listOf("bot1"), after.first { it.key == "bots" }.rows.map { it.id })
+        assertEquals(listOf("arch_child", "arch_grandchild", "other_arch"),
+            after.first { it.key == "archived" }.rows.map { it.id })
     }
 }

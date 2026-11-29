@@ -12,15 +12,18 @@ from baudelib.serverrun import ServerRunning  # noqa: E402
 class DemoteTests(unittest.TestCase):
     def test_past_thread_becomes_a_chat_under_the_bot(self):
         thread = types.SimpleNamespace(id="t1", meta={"id": "t1", "archived": True, "thread_of": "b1", "seen": {"n": 1},
+                                             "fork_from": "old", "bot_of": "other",
                                              "title": "Juniper / Planning the release"})
         saved, said = [], []
-        host = types.SimpleNamespace(rotate=lambda s: thread, save=saved.append, log=said.append,
+        host = types.SimpleNamespace(rotate=lambda s, emit=True: thread, save=saved.append, log=said.append,
                                      changed=lambda: None)
         bot = types.SimpleNamespace(id="b1", meta={"bot": {"name": "Juniper"}})
         got = ServerRunning.demote(host, bot)
         self.assertIs(got, thread)
         self.assertNotIn("archived", thread.meta)
         self.assertNotIn("thread_of", thread.meta, "not read-only: a chat as any other")
+        self.assertNotIn("fork_from", thread.meta)
+        self.assertNotIn("bot_of", thread.meta)
         self.assertEqual(thread.meta["spawned_by"], "b1", "nested under the Bot")
         self.assertEqual(thread.meta["title"], "Planning the release", "named as it was")
         self.assertEqual(saved, [thread])

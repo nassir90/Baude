@@ -176,6 +176,15 @@ object Queue {
 
     private fun joined(a: String, b: String) = listOf(a, b).filter { it.isNotBlank() }.joinToString("\n\n")
 
+    /** Two copies of one chat's box as one: a's text, then b's; the same text once, as is one that has the other's in
+     * it already (a box that went on from a copy kept of it, never the two written out one after the other:
+     * BaudeInternal#415). */
+    fun merged(a: String, b: String, between: String = "\n\n") = when {
+        a.isBlank() || b.contains(a.trim()) -> b
+        b.isBlank() || a.contains(b.trim()) -> a
+        else -> a + between + b
+    }
+
     /** What a chat wasn't sent (its host said no) kept: in the box if it's open, else after what its draft has. */
     fun addDraft(hostId: String, sid: String, text: String, files: List<Picked>) {
         val chat = Mesh.open?.takeIf { it.hostId == hostId && it.sid == sid }
@@ -194,7 +203,7 @@ object Queue {
     /** A chat's draft as it stands: what's written and its files, and its queue: the one ↑ was pressed on (its place)
      * and whether its turn was stopped (hold: its end sends nothing). */
     private fun draftOf(chat: Chat): Mesh.Draft {
-        val text = listOf(chat.draft.value.orEmpty(), chat.typed).filter { it.isNotBlank() }.joinToString("\n\n")
+        val text = merged(chat.draft.value.orEmpty(), chat.typed)
         val going = chat.sent.filter { it.kept && !it.accepted } // (sent, its host's answer not come: sent again by its
             .map { Queued(it.text, it.files, it.id, offline = true, tried = true) } // uuid if the app's ended first)
         val mine = chat.queued.filter { it.hosted == 0 } // (its host's kept there)
@@ -272,7 +281,7 @@ object Queue {
     fun takeDraft(hostId: String, sid: String, machine: String?): Mesh.Draft? {
         val keys = listOfNotNull("$hostId/$sid", machine?.let { "mesh:$it/$sid" })
         return keys.mapNotNull { Mesh.drafts.remove(it) }.reduceOrNull { a, b ->
-            Mesh.Draft(joined(a.text, b.text), a.files + b.files, a.queue + b.queue, b.upto?.let { a.queue.size + it } ?: a.upto,
+            Mesh.Draft(merged(a.text, b.text), a.files + b.files, a.queue + b.queue, b.upto?.let { a.queue.size + it } ?: a.upto,
                 if (b.queue.isEmpty()) a.hold else b.hold, a.dirty || b.dirty, if (b.dirty && !a.dirty) b.epoch else a.epoch,
                 if (b.dirty && !a.dirty) b.base else a.base) }
     }

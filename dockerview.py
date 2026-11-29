@@ -36,7 +36,7 @@ HEADINGS = {"running": "docker.remove_container_heading", "containers": "docker.
 BODIES = {"images": "docker.remove_image_body", "volumes": "docker.remove_volume_body",
           "networks": "docker.remove_network_body", "compose": "docker.remove_compose_body"}
 LABELS = {"start": "new_session.start", "stop": "common.stop", "restart": "shared_settings.restart",
-          "remove": "common.remove_ellipsis"}
+          "remove": "common.remove"}
 DOING = {"start": "docker.starting", "stop": "docker.stopping", "restart": "docker.restarting",
          "remove": "docker.removing"}
 

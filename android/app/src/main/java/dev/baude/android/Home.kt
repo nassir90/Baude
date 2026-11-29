@@ -93,6 +93,7 @@ object HomePrefs {
     val collapsed = mutableStateListOf<String>()
     val groups = mutableStateListOf<String>()
     val noGroups = mutableStateOf(false) // (every group unchecked: none listed)
+    val inboxOpen = mutableStateOf(false) // (the Inbox's Dismissed, folded till it's opened)
     val host = mutableStateOf("") // (the host kept: its connection id; "" or "all" from before: none)
     val hostName = mutableStateOf("") // (its name as it was last said, for when it's no longer listed)
     val hidden = androidx.compose.runtime.mutableStateMapOf<String, JSONObject>() // ("host/session": {updated, dead, at} when it was deleted)
@@ -117,6 +118,7 @@ object HomePrefs {
         collapsed.addAll(p.getStringSet("collapsed", setOf("archived")).orEmpty())
         groups.addAll(p.getStringSet("groups", emptySet()).orEmpty())
         noGroups.value = groups.isEmpty() && p.getBoolean("no_groups", false)
+        inboxOpen.value = p.getBoolean("inbox_dismissed_open", false)
         host.value = p.getString("host", "") ?: ""
         hostName.value = p.getString("host_name", "") ?: ""
         val gone = JSONObject(p.getString("hidden", "{}") ?: "{}")
@@ -129,6 +131,7 @@ object HomePrefs {
     fun save() {
         ctx?.getSharedPreferences("home", Context.MODE_PRIVATE)?.edit()?.putString("by", by.value)
             ?.putStringSet("collapsed", collapsed.toSet())?.putStringSet("groups", groups.toSet())?.putBoolean("no_groups", noGroups.value)
+            ?.putBoolean("inbox_dismissed_open", inboxOpen.value)
             ?.putString("host", host.value)?.putString("host_name", hostName.value)
             ?.putString("hidden", JSONObject(hidden.toMap()).toString())?.putStringSet("made", made.toSet())
             ?.putString("chat_groups", org.json.JSONObject(chatGroups.toMap()).toString())?.apply()
@@ -174,7 +177,8 @@ object HomePrefs {
 }
 
 /** A row of the home screen: a session on a host, nested depth deep under the one that forked or started it. */
-data class Item(val hostId: String, val s: Msg.Session, val depth: Int) {
+data class Item(val hostId: String, val s: Msg.Session, val depth: Int, val greyed: Boolean = false) { // (greyed:
+    // archived, listed where it was as the chat last open is it or under it, BaudeInternal#406)
     val id: String get() = s.id.orEmpty()
     val bot: Msg.BotListing? get() = s.bot
 }
@@ -241,11 +245,15 @@ fun shortPath(hostId: String, cwd: String): String {
  * listed only under the agent that started it, never among its own host's chats (Baude's started_elsewhere;
  * schema/ui/Sidebar.region.json). One whose agent is nowhere (deleted, say) is its host's. */
 fun startedElsewhere(): Set<String> {
-    val byKey = HashMap<String, Msg.Session>() // ("host/id" and "host/cli_id": the session)
+    val byKey = HashMap<String, Msg.Session>() // ("host/id" and "host/cli_id": exact id always beats cli_id)
     val hostsOf = HashMap<String, MutableSet<String>>() // (an id: the hosts that have a session by it)
-    for ((h, list) in Mesh.sessions) for (s in list) for (id in listOfNotNull(s.id?.ifBlank { null }, s.cliId?.ifBlank { null })) {
-        byKey["$h/$id"] = s
-        hostsOf.getOrPut(id) { HashSet() }.add(h)
+    for ((h, list) in Mesh.sessions) for (s in list) s.cliId?.ifBlank { null }?.let { cid ->
+        byKey["$h/$cid"] = s
+        hostsOf.getOrPut(cid) { HashSet() }.add(h)
+    }
+    for ((h, list) in Mesh.sessions) for (s in list) s.id?.ifBlank { null }?.let { sid ->
+        byKey["$h/$sid"] = s
+        hostsOf.getOrPut(sid) { HashSet() }.add(h)
     }
     fun far(h: String, s: Msg.Session, seen: Set<String>): Boolean {
         val p = s.spawnedBy?.ifBlank { null } ?: return false
@@ -271,11 +279,15 @@ fun sections(query: String): List<Section> {
     // another host started: only so); then the search)
     val everywhere = Mesh.sessions.flatMap { (h, list) -> list.filter { it.draft != true && "$h/${it.id.orEmpty()}" !in HomePrefs.hidden }.map { h to it } }
     fun key(h: String, s: Msg.Session) = "$h/${s.id.orEmpty()}"
-    val byKey = HashMap<String, Pair<String, Msg.Session>>() // ("host/id" and "host/cli_id": the session)
+    val byKey = HashMap<String, Pair<String, Msg.Session>>() // ("host/id" and "host/cli_id": exact id beats cli_id)
     val byId = HashMap<String, Pair<String, Msg.Session>>()  // (id or cli_id alone: an agent on another host)
-    for ((h, s) in everywhere) for (id in listOfNotNull(s.id.orEmpty(), s.cliId?.ifBlank { null })) {
-        byKey["$h/$id"] = h to s
-        byId.putIfAbsent(id, h to s)
+    for ((h, s) in everywhere) s.cliId?.ifBlank { null }?.let { cid ->
+        byKey["$h/$cid"] = h to s
+        byId.putIfAbsent(cid, h to s)
+    }
+    for ((h, s) in everywhere) s.id?.ifBlank { null }?.let { sid ->
+        byKey["$h/$sid"] = h to s
+        byId[sid] = h to s
     }
     fun agent(h: String, s: Msg.Session) = s.spawnedBy?.ifBlank { null }?.let { p -> byKey["$h/$p"] ?: byId[p] }?.takeIf { it.second !== s }
     val far = startedElsewhere() // (only ever under the agent on another host that started it)
@@ -299,10 +311,23 @@ fun sections(query: String): List<Section> {
     }
     // (archived chats — including a Bot's archived subchats and forks — go in the archived section, along with any
     // subchats spawned by an archived session, matching Baude's sessionsidebar.py)
-    val archivedKeys = found.filter { (h, s) -> key(h, s) in kept && s.archived == true && metaMark(h, s.id.orEmpty()) == null }
-        .map { (h, s) -> key(h, s) }.toMutableSet()
+    // (the chat last open, archived, and those up its spawned_by chain that are too: where they'd be, greyed, till
+    // another's opened, as Baude's open_archived)
+    val greyed = HashSet<String>()
+    run {
+        var at = Mesh.lastOpen?.let { (h, sid) -> byKey["$h/$sid"] }
+        val seen = HashSet<String>()
+        while (at != null && seen.add(key(at.first, at.second))) {
+            if (at.second.archived == true) greyed.add(key(at.first, at.second))
+            at = agent(at.first, at.second)
+        }
+        if (Mesh.lastOpen?.let { (h, sid) -> "$h/$sid" } !in greyed) greyed.clear()
+    }
+    val archivedKeys = found.filter { (h, s) -> key(h, s) in kept && s.archived == true && key(h, s) !in greyed &&
+        metaMark(h, s.id.orEmpty()) == null }.map { (h, s) -> key(h, s) }.toMutableSet()
     while (true) {
-        val moved = found.filter { (h, s) -> key(h, s) in kept && key(h, s) !in archivedKeys && agent(h, s)?.let { key(it.first, it.second) } in archivedKeys }
+        val moved = found.filter { (h, s) -> key(h, s) in kept && key(h, s) !in archivedKeys && key(h, s) !in greyed &&
+            agent(h, s)?.let { key(it.first, it.second) } in archivedKeys }
             .map { (h, s) -> key(h, s) }
         if (moved.isEmpty()) break
         archivedKeys.addAll(moved)
@@ -323,7 +348,7 @@ fun sections(query: String): List<Section> {
         }
         fun flat(h: String, s: Msg.Session, depth: Int, seen: MutableSet<String>) {
             if (!seen.add(key(h, s))) return // (a loop of parents: each once)
-            into.add(Item(h, s, depth))
+            into.add(Item(h, s, depth, key(h, s) in greyed))
             for ((ch, c) in children[key(h, s)].orEmpty().sortedByDescending { said(it.second) }) flat(ch, c, depth + 1, seen)
         }
         val seen = HashSet<String>()
@@ -348,18 +373,9 @@ fun sections(query: String): List<Section> {
         val today = LocalDate.now()
         // (Created: by the day the top one of each was made, the newest made first; Updated: by when it was last used)
         fun day(run: List<Item>) = if (HomePrefs.by.value == "created") run[0].s.created?.toDouble() ?: said(run[0].s) else said(run[0].s)
-        val days = rest.sortedByDescending { day(it) }.groupBy { run ->
-            val d = Instant.ofEpochMilli((day(run) * 1000).toLong()).atZone(ZoneId.systemDefault()).toLocalDate()
-            ChronoUnit.DAYS.between(d, today).coerceAtLeast(0).let { if (it >= 7) 7L else it }
-        }
+        val days = rest.sortedByDescending { day(it) }.groupBy { run -> daysAgo(day(run), today) }
         for ((n, group) in days.toSortedMap()) {
-            val label = when (n) {
-                0L -> Wording.Sidebar.today
-                1L -> Wording.Sidebar.yesterday
-                7L -> Wording.Sidebar.older
-                else -> today.minusDays(n).format(DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH))
-            }
-            out.add(Section(if (n == 7L) "date:older" else "date:$n", label, null, null, group.flatten()))
+            out.add(Section(if (n == 7L) "date:older" else "date:$n", dayLabel(n, today), null, null, group.flatten()))
         }
     } else {
         val (bots, chats) = rest.partition { it[0].bot != null }
@@ -447,7 +463,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 SidebarAction(Adwaita.DocumentNew, Wording.Sidebar.newSession, Modifier.weight(1f)) { newSession() }
                 HostPick()
             }
-            SidebarAction(Adwaita.FolderOpen, Wording.Sidebar.openFolder, Modifier.fillMaxWidth()) {
+            SidebarAction(Adwaita.FolderOpen, Wording.Feedback.openFolder, Modifier.fillMaxWidth()) {
                 val h = picked()
                 val said = hostState(h)
                 if (said != null) toast(said) else choosing = h
@@ -696,8 +712,7 @@ private fun folderKey(e: androidx.compose.ui.input.key.KeyEvent, k: FolderKeys):
 @Composable
 private fun HostBanner(text: String) {
     val c = LocalBaude.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp)).background(c.card)
-        .border(1.dp, c.rule, RoundedCornerShape(12.dp))) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).adwCard(c)) {
         Text(text, style = Type.body, color = c.dim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(12.dp))
     }
 }
@@ -797,7 +812,8 @@ private const val RESTART_SNACK_MS = 10_000L
  * pause is let go of (restart free, only while it's still pending: never a restart of its own). See Thread on a row:
  * see(it), the restart held meanwhile (its snackbar says it's paused; Details, this again). */
 @Composable
-fun RestartBlockers(hostId: String, done: () -> Unit, see: (Msg.RestartBlocker) -> Unit = {}) {
+fun RestartBlockers(hostId: String, done: () -> Unit, initial: Msg.RestartState? = null,
+                    see: ((Msg.RestartBlocker) -> Unit)? = null) {
     val c = LocalBaude.current
     Mesh.tick.value
     val conn = Mesh.conn(hostId)
@@ -807,7 +823,7 @@ fun RestartBlockers(hostId: String, done: () -> Unit, see: (Msg.RestartBlocker) 
     androidx.compose.runtime.DisposableEffect(hostId) {
         onDispose { if (held && conn?.info?.restart != null) conn.request(Msg.Restart(`do` = "free").json()) {} }
     }
-    val blockers = conn?.info?.restart?.blockers.orEmpty()
+    val blockers = (conn?.info?.restart ?: initial)?.blockers.orEmpty()
     fun answer(now: Boolean) {
         held = false
         conn?.request(Msg.Restart(`do` = if (now) "now" else "free").json()) {}
@@ -820,7 +836,19 @@ fun RestartBlockers(hostId: String, done: () -> Unit, see: (Msg.RestartBlocker) 
                 if (blockers.isEmpty()) Text(Wording.Hosts.restartNothing, style = Type.body, color = c.dim)
                 for (b in blockers) Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(when {
+                    val source = b.host?.ifBlank { null } ?: hostId
+                    val s = b.session?.let { Mesh.session(source, it) }
+                    val bot = when {
+                        s?.bot != null -> Contact(source, s)
+                        s?.botOf?.id != null -> {
+                            val h = s.botOf.host?.ifBlank { null } ?: source
+                            Mesh.session(h, s.botOf.id!!)?.takeIf { it.bot != null }?.let { Contact(h, it) }
+                        }
+                        else -> null
+                    }
+                    LaunchedEffect(bot?.pictureKey) { bot?.let { Mesh.picture(it) } }
+                    if (bot != null) Avatar(bot.name, Mesh.pictures[bot.pictureKey], size = 20.dp.icon)
+                    else Icon(when {
                         b.waiting == true -> Adwaita.Waiting // (a task's run waiting for input: as its Tasks page draws it)
                         else -> when (b.kind) {
                         "task" -> Adwaita.MediaPlaybackStart
@@ -829,11 +857,10 @@ fun RestartBlockers(hostId: String, done: () -> Unit, see: (Msg.RestartBlocker) 
                         else -> Adwaita.UtilitiesTerminal
                         }
                     }, null, tint = if (b.waiting == true) c.warning else c.fg, modifier = Modifier.size(16.dp.icon))
-                    val s = if (b.kind == "chat") b.session?.let { Mesh.session(hostId, it) } else null
                     val label = (if (s?.bot != null) chatName(s) else null) ?: b.name?.ifBlank { null } ?: b.what.orEmpty()
                     Text(label, style = Type.body, color = c.fg, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (!b.session.isNullOrEmpty() || !b.terminal.isNullOrEmpty())
+                    if (see != null && (!b.session.isNullOrEmpty() || !b.terminal.isNullOrEmpty()))
                         Button(Wording.Hosts.seeThread) { held = false; done(); see(b) }
                 }
             }
@@ -842,12 +869,31 @@ fun RestartBlockers(hostId: String, done: () -> Unit, see: (Msg.RestartBlocker) 
         dismissButton = { Button(Wording.Hosts.forceRestart, destructive = true) { answer(true) } }, containerColor = c.dialog)
 }
 
+/** How many days before today the time at (seconds) is, in local time, 7 for a week or more: the sidebar's day groups
+ * (sessionlist.date_group), as home and the Inbox's Dismissed have them. */
+internal fun daysAgo(at: Double, today: LocalDate = LocalDate.now()): Long {
+    val d = Instant.ofEpochMilli((at * 1000).toLong()).atZone(ZoneId.systemDefault()).toLocalDate()
+    return ChronoUnit.DAYS.between(d, today).coerceAtLeast(0).let { if (it >= 7) 7L else it }
+}
+
+/** A day group's heading: Today, Yesterday, "Oct 20", Older. */
+internal fun dayLabel(n: Long, today: LocalDate = LocalDate.now()): String = when (n) {
+    0L -> Wording.Sidebar.today
+    1L -> Wording.Sidebar.yesterday
+    7L -> Wording.Sidebar.older
+    else -> today.minusDays(n).format(DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH))
+}
+
 /** A section's header (Baude's header_row): its name (.sidebar-folder), the arrow to fold it, + for a new session
  * there. */
 @Composable
 private fun Header(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle: () -> Unit) {
     val c = LocalBaude.current
-    Row(Modifier.fillMaxWidth().padding(top = 6.dp, start = 4.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = toggle),
+    // (where the desktop's is, in a row of its list: the row's space and padding over it, its padding and the header's
+    // margin before it)
+    Row(Modifier.fillMaxWidth().padding(top = Tokens.Rows.space + Tokens.Rows.pad + Gap.headerTop, bottom = Tokens.Rows.pad)
+        .clip(RoundedCornerShape(6.dp)).clickable(onClick = toggle)
+        .padding(start = Tokens.Rows.padH + Gap.headerStart, end = Tokens.Rows.padH),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Text(sec.label, style = skinTitle(Type.folder.copy(fontSize = 14.sp)), color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -884,15 +930,18 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
     var pressed by remember { mutableStateOf(Offset.Zero) }
     var height by remember { mutableStateOf(0) }
     Box(Modifier.onSizeChanged { height = it.height }) {
-        Row(Modifier.fillMaxWidth().treeLines(item.depth, through, c.fg.copy(alpha = 0.3f), root = if (underBot) BOT_START else 6.dp)
-            .padding(top = 1.dp).heightIn(min = Gap.homeRow).clip(RoundedCornerShape(6.dp))
+        Row(Modifier.fillMaxWidth().treeLines(item.depth, through, c.fg.copy(alpha = 0.3f), start = ROW_START,
+                root = if (underBot) BOT_START else ROW_START)
+            .padding(top = Tokens.Rows.space).heightIn(min = Gap.row).clip(RoundedCornerShape(6.dp))
             .pressed({ pressed = it }, onClick) { menu = true }
-            .padding(start = 6.dp + 18.dp * item.depth, end = 4.dp, top = 1.dp, bottom = 1.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            .padding(start = ROW_START + Tokens.Rows.indent * item.depth, end = Tokens.Rows.padH + Tokens.Rows.end,
+                top = Tokens.Rows.pad, bottom = Tokens.Rows.pad),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Rows.gap)) {
             val title = chatName(s) ?: Wording.Common.untitled
             val mark = metaMark(item.hostId, item.id)
             Text(markedName(title, mark?.how, mark != null), style = Type.body, color = if (dead || off ||
-                s.botChildArchiveAt != null) c.dim else c.fg, // (a finished Bot subagent on its archive clock: greyed, #382)
+                s.botChildArchiveAt != null || item.greyed) c.dim else c.fg, // (a finished Bot subagent on its archive
+                // clock: greyed, #382; archived, the chat last open or its agent: #406)
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (dead) Icon(Adwaita.NoConnection, Wording.Sidebar.noConnection, tint = c.dim, modifier = Modifier.size(16.dp.icon))
             else HeldTag(s)
@@ -904,8 +953,9 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
     }
 }
 
-/** Where a Bot's row starts its picture in (bot_row's margin). */
-private val BOT_START = 4.dp
+/** Where a row's line starts in (pickers.row_line's, in its row's padding); a Bot's picture (its bot_row's). */
+private val ROW_START = Tokens.Rows.padH + Tokens.Rows.start
+private val BOT_START = Tokens.Rows.padH + Tokens.Rows.botStart
 
 /** A Bot's row (Baude's bot_row): its picture, its name (nothing else of its chat's), its status dot; a long-press: its
  * menu. kids: the line to the chats under it starts under its picture. */
@@ -921,15 +971,16 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, onClick: () 
         Row(Modifier.fillMaxWidth()
             .then(if (kids) Modifier.treeStem(BOT_START + 5.dp, c.fg.copy(alpha = 0.3f)) { (size.height + Gap.avatar.toPx()) / 2 }
                   else Modifier)
-            .heightIn(min = Gap.homeBotRow).clip(RoundedCornerShape(6.dp))
+            .padding(top = Tokens.Rows.space).heightIn(min = Gap.botRow).clip(RoundedCornerShape(6.dp))
             .pressed({ pressed = it }, onClick) { menu = true }
-            .padding(horizontal = BOT_START, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            .padding(start = BOT_START, end = Tokens.Rows.padH + Tokens.Rows.end, top = Tokens.Rows.pad, bottom = Tokens.Rows.pad),
+            verticalAlignment = Alignment.CenterVertically) {
             if (LocalSkinSurface.current?.stamp != "avatar") { // (on a postcard, its picture's the stamp)
                 Avatar(contact.name, Mesh.pictures[contact.pictureKey])
                 Spacer(Modifier.width(Gap.avatarGap))
             }
             val mark = metaMark(item.hostId, item.id)
-            Text(markedName(contact.name, mark?.how, mark != null), style = skinTitle(Type.bold), color = c.fg, maxLines = 1,
+            Text(markedName(contact.name, mark?.how, mark != null), style = skinTitle(Type.bold), color = if (item.greyed) c.dim else c.fg, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             HeldTag(item.s)
             tag?.let { RowTag(it) }

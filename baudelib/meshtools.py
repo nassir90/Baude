@@ -38,7 +38,11 @@ SCHEMAS = {
                        "and, unless wait is false, wait for its answer. It runs as a chat there (listed in Baude), in "
                        "cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at "
                        "most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its "
-                       "id and its host's come back, to message it again (message_chat).",
+                       "id and its host's come back, to message it again (message_chat). To run a command or read "
+                       "a file on another machine, ssh does it, sooner and for nothing. A subagent is for work worth a "
+                       "chat of its own: a feature or line of work given its own session (the person asking for one, "
+                       "say), a cheaper model for a cheap task, another subscription, or a host that stays up longer "
+                       "than this chat's.",
                        {"prompt": {"type": "string", "description": "The task, said in full: it doesn't see this chat"},
                         "host": {"type": "string", "description": "A host's id or name (hosts); this one if none"},
                         "model": {"type": "string", "description": "A model's value on that host (hosts)"},
@@ -101,7 +105,8 @@ SCHEMAS = {
                               "description": "bot: the script is a prompt you're given as a turn"},
                   "script": {"type": "string"},
                   "form": {"type": "array", "description": "Fields: {name, label?, type: text|number|bool|choice, "
-                                                           "choices?, default?, required?}", "items": {"type": "object"}},
+                                                           "choices?, default?, required?}: what running it needs, "
+                                                           "never a free-text note", "items": {"type": "object"}},
                   "triggers": {"type": "array", "description": "{kind: schedule, every (minutes) or at (HH:MM) and "
                                                                "days (0 Monday … 6 Sunday)} or {kind: git_push, repo (a "
                                                                "folder on the host), branch, poll_s}; each may have "
@@ -652,7 +657,7 @@ class Mesh:
     def chats(self, a):
         out = []
         for s in self.sessions(self.where(a.get("host"))):
-            if a.get("bots") and not s.get("bot"):
+            if not s.get("bot") and (a.get("bots") or s.get("draft")):  # (a draft: a new chat not written in yet)
                 continue
             out.append({"id": s["id"], "title": s.get("title"), "state": s.get("state"),
                         "bot": (s.get("bot") or {}).get("name"), "cwd": s.get("cwd"), "model": s.get("model")})

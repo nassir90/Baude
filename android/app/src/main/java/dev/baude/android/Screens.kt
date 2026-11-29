@@ -125,7 +125,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     }
     LaunchedEffect(chat, chat.draft.value) { // (shared from another app: after what's written)
         val shared = chat.draft.value ?: return@LaunchedEffect
-        val now = if (text.isBlank()) shared else text.trimEnd() + "\n" + shared
+        val now = if (chat.draftRestoring) shared // (what was kept here: the whole box, not added to what's in it, #415)
+            else if (text.isBlank()) shared else text.trimEnd() + "\n" + shared
         if (chat.draftRestoring) chat.putText = toMarkdown(now) // (what was kept here, put back: not written now)
         chat.draftRestoring = false
         text = now
@@ -320,7 +321,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     }
     LaunchedEffect(chat.jump.value) { // (Made by this chat: the call it names, its group opened)
         val id = chat.jump.value ?: return@LaunchedEffect
-        val found = itemOf(chat.lines, chat.calls, id)
+        val found = itemOf(chat.lines, chat.calls, id, chatModel = session?.model)
         chat.jump.value = null
         if (found == null) return@LaunchedEffect
         found.second?.let { chat.calls.opened[it] = true }
@@ -376,7 +377,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             val askName = if (session?.bot != null) name else "Claude" // (a Bot's question: its name's)
             drawn(shown, chat.calls, asking = { call -> chat.asks.firstOrNull { it.toolUseId == call.id } },
                 answer = { AskButtons(chat, it, offered, askName) }, view = { chat.showAgent.value = it.id },
-                background = if (working && program(session?.model) == "claude") { call -> moveToBackground(chat, call) } else null) { line ->
+                background = if (working && program(session?.model) == "claude") { call -> moveToBackground(chat, call) } else null,
+                chatModel = session?.model) { line ->
                 val uuid = line.uuid
                 androidx.compose.runtime.CompositionLocalProvider(LocalFindLine provides line) {
                 Said(line, uuid?.let { chat.senders[it] }.takeIf { line.kind == "you" },
@@ -392,7 +394,9 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                 Said(line, unacked = line.uuid != null && chat.unacked[line.uuid] == true)
             }
             if (taken == null && chat.streamingThought.value.isNotBlank()) item {
-                SelectionContainer { Thinking(chat.streamingThought.value) }
+                if (isGeminiModel(session?.model)) ThoughtGroup(listOf(Line("thinking", chat.streamingThought.value)),
+                    "streaming-thought", chat.calls, streaming = true)
+                else SelectionContainer { Thinking(chat.streamingThought.value) }
             }
             if (taken == null && chat.streaming.value.isNotEmpty()) item { SelectionContainer { Prose(chat.streaming.value) } }
             items(chat.asks.filter { a -> a.toolUseId == null || chat.calls.byId[a.toolUseId] == null }, key = { it.rid }) { ask ->
@@ -646,7 +650,7 @@ fun Asked(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Claude")
             SelectionContainer {
                 Text(androidx.compose.ui.text.buildAnnotatedString {
                     withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) {
-                        append(Wording.Asks.allowTool(tool = toolTitle(tool)))
+                        append(Wording.Asks.allowTool(tool = McpNames.permissionTitle(ask.tool, ask.input)))
                     }
                     if (said.isNotEmpty()) withStyle(androidx.compose.ui.text.SpanStyle(color = c.fg.copy(alpha = c.fg.alpha * 0.6f))) {
                         append("  $said")
@@ -849,8 +853,10 @@ fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, rev
                 .padding(horizontal = Gap.bubbleH, vertical = Gap.bubbleV), horizontalAlignment = Alignment.End) {
                 FromLine(from, waits)
                 SelectionContainer {
-                    val shown = from.shown
-                    Prose(SAID_BY.replace(shown ?: line.text, "").trim(), under = c.raised.compositeOver(c.inside))
+                    val shown = SAID_BY.replace(from.shown ?: line.text, "").trim()
+                    val reply = inboxReply(shown) // (an Inbox answer: a card, not its markup)
+                    if (reply != null) InboxReplyCard(reply, under = c.raised.compositeOver(c.inside))
+                    else Prose(shown, under = c.raised.compositeOver(c.inside))
                 }
             }
         }

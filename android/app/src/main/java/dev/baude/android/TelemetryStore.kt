@@ -16,16 +16,23 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /** This phone's host's telemetry (baudelib/telemetry.py, the same): what this app saw done in chats (the telemetry
- * op's events), its own turns' ends, samples of the phone and this app's process every SAMPLE_S while it's on, read
+ * op's events), its links' drops, failed tries and comebacks and what the phone did (its links), its own turns' ends, samples of the phone and this app's process every SAMPLE_S while it's on, read
  * back over a stretch by telemetry_read and switched by telemetry_set. Kept in the app's folder, phone/telemetry/
- * <events|metrics>/YYYY-MM-DD.jsonl (this phone's time) and phone/telemetry/state.json. The phone has no Python: it
+ * <events|metrics|counters|links>/YYYY-MM-DD.jsonl (this phone's time) and phone/telemetry/state.json. The phone has no Python: it
  * profiles nothing. Nothing here is sent anywhere. */
 object TelemetryStore {
     private const val SAMPLE_S = 5L
     private const val PROCS_TICKS = 6L // (its process every 30 seconds)
     private const val LIMIT = 5000
     private const val ERRORS_KEPT = 1000 // (errors kept: the latest by when they last happened)
-    private val KEEP = mapOf("events" to 400L, "metrics" to 30L, "profiles" to 30L, "errors" to 90L, "counters" to 90L)
+    private val KEEP = mapOf("events" to 400L, "metrics" to 30L, "profiles" to 30L, "errors" to 90L, "counters" to 90L,
+        "links" to 90L)
+    private val LINK_KINDS = setOf("down", "failed", "up", "front", "back", "screen_on", "screen_off", "idle_on", "idle_off",
+        "network", "frozen")
+    private val LINK_PLACES = setOf("direct", "lan", "relay", "mesh")
+    private val LINK_REASONS = setOf("let_go", "silent", "eof", "server_closed", "socket", "timeout", "refused", "dns", "auth",
+        "key", "no_route", "hello_refused")
+    private val LINK_CAUSES = setOf("network_lost", "network_changed", "frozen", "idle", "background", "screen_off")
     private val KINDS = setOf("chat_opened", "chat_front", "chat_left", "turn_sent", "turn_ended")
     private val APPS = setOf("baude", "record", "phone")
     /** A turn's tokens, each kind apart (telemetry.TOKENS), and usage's names for an event's tokens (telemetry._KINDS). */
@@ -97,6 +104,8 @@ object TelemetryStore {
         val rows = msg.optJSONArray("events").list().take(1000).mapNotNull { e -> event(e, app)?.also { r ->
             r.put("commit", told.get("commit")).put("wire", told.get("wire")) } }
         write("events", rows)
+        write("links", msg.optJSONArray("links").list().take(1000).mapNotNull { link(it, app)?.put("commit", told.get("commit"))
+            ?.put("wire", told.get("wire")) })
         if (follow(rows)) PhoneHost.changed() // (every head told: none notifies of the chat in front)
     }
 
@@ -193,6 +202,22 @@ object TelemetryStore {
         for (k in listOf("turn", "model", "effort")) e.optString(k).takeIf { !e.isNull(k) && it.isNotEmpty() }?.let { out.put(k, it.take(200)) }
         (e.opt("seconds") as? Number)?.toDouble()?.takeIf { it >= 0 }?.let { out.put("seconds", Math.round(it * 1000) / 1000.0) }
         for (k in listOf(*TOKENS, "tokens_in")) (e.opt(k) as? Number)?.toLong()?.takeIf { it >= 0 }?.let { out.put(k, it) }
+        return out
+    }
+
+    /** A told link row as it's kept (telemetry.link_of, the same), or null. */
+    fun link(x: JSONObject, app: String): JSONObject? {
+        val kind = x.optString("kind").takeIf { it in LINK_KINDS } ?: return null
+        val at = (x.opt("at") as? Number)?.toDouble() ?: return null
+        val out = JSONObject().put("at", Math.round(at * 1000) / 1000.0).put("app", app).put("kind", kind)
+        for (k in listOf("host", "name", "error", "said", "network", "network_before"))
+            (x.opt(k) as? String)?.takeIf { it.isNotEmpty() }?.let { out.put(k, it.take(200)) }
+        for ((k, known) in listOf("place" to LINK_PLACES, "reason" to LINK_REASONS, "cause" to LINK_CAUSES))
+            (x.opt(k) as? String)?.takeIf { it in known }?.let { out.put(k, it) }
+        for (k in listOf("up_seconds", "down_seconds", "frozen_seconds"))
+            (x.opt(k) as? Number)?.toDouble()?.takeIf { it >= 0 }?.let { out.put(k, Math.round(it * 1000) / 1000.0) }
+        (x.opt("attempts") as? Number)?.toLong()?.takeIf { it >= 0 }?.let { out.put("attempts", it) }
+        for (k in listOf("screen", "front", "idle")) (x.opt(k) as? Boolean)?.let { out.put(k, it) }
         return out
     }
 
@@ -332,7 +357,7 @@ object TelemetryStore {
             if (all.size > limit) cut.add(kind)
             return JSONArray(if (all.size <= limit) all else if (latestLast) all.subList(all.size - limit, all.size) else all.take(limit))
         }
-        for (kind in listOf("events", "metrics", "profiles", "counters")) if (kind in what) out.add(kind to capped(kind, rows(kind, start, end, 0)))
+        for (kind in listOf("events", "links", "metrics", "profiles", "counters")) if (kind in what) out.add(kind to capped(kind, rows(kind, start, end, 0)))
         if ("usage" in what) out.add("usage" to usage(rows("events", start, end, 0)))
         if ("errors" in what) out.add("errors" to capped("errors", errorRows(start, end, Int.MAX_VALUE), false))
         if ("counted" in what) out.add("counted" to capped("counted", counted(rows("counters", start, end, 0)), false))

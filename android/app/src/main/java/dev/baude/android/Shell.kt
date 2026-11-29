@@ -59,14 +59,29 @@ import kotlinx.coroutines.launch
 /** One of the bottom bar's pages (Baude's side panel's, the chat's own first). */
 data class Page(val key: String, val title: String, val icon: ImageVector)
 
-/** The pages a chat has, in Baude's side panel's order: a Bot's memory and tasks only while it's a Bot;
- * each only where its host takes what it asks of it (takes). */
-fun pages(bot: Boolean, hostId: String): List<Page> {
+/** Whose memory a chat's Memory page shows, as (its host, its id), or null: a Bot's own; a Bot's subchat's, its
+ * Bot's (bot_of), on the Bot's host (none named: the chat's own), BaudeInternal#400; null for a chat of no Bot's. */
+fun memoryOf(hostId: String, sid: String, s: Msg.Session?, connOf: ((String) -> String?)? = null,
+             selfOf: ((String) -> String?)? = null): Pair<String, String>? =
+    if (s?.bot != null) hostId to sid
+    else s?.botOf?.let { of ->
+        val bot = of.id?.takeIf(::isId) ?: return@let null
+        // (its host's own id: the connection it's reached on here (connOf: Mesh.connOfHost), the chat's own where it's
+        // that one (selfOf: Mesh.hostIdOf) or none's said)
+        val h = of.host?.takeIf(::isId) ?: return@let hostId to bot
+        val host = if (h == (selfOf ?: Mesh::hostIdOf)(hostId)) hostId else (connOf ?: Mesh::connOfHost)(h)
+        host?.let { it to bot }
+    }
+
+/** The pages a chat has, in Baude's side panel's order: a Bot's tasks only while it's a Bot, its memory too (and a
+ * Bot's subchat's, its Bot's: memoryHost, the Bot's host); each only where its host takes what it asks of it
+ * (takes). */
+fun pages(bot: Boolean, hostId: String, memoryHost: String? = if (bot) hostId else null): List<Page> {
     fun has(op: String) = takes(hostId, op)
     return listOfNotNull(
         Page("chat", Wording.Chats.chat, Adwaita.Claude),
         Page("meta", "Meta", Adwaita.Meta),
-        if (bot && has("memory")) Page("memory", Wording.BotMemory.title, Adwaita.DocumentEdit) else null,
+        if (memoryHost != null && takes(memoryHost, "memory")) Page("memory", Wording.BotMemory.title, Adwaita.DocumentEdit) else null,
         if (has("emission_watch")) Page("browser", Wording.BotBrowser.title, Adwaita.WebBrowser) else null, // (every
         // chat's: the profile its tools drive, a Bot's own, BaudeInternal#338)
         if (bot && has("tasks")) Page("tasks", Wording.Tasks.title, Adwaita.Alarm) else null,
@@ -100,7 +115,8 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     val contact = s?.let { Contact(at, it) }
     val name = if (bot != null) contact!!.name else s?.title?.ifBlank { null }?.let { if (it.length > 48) it.take(47) + "…" else it }
         ?: Wording.Sidebar.newSession
-    val all = pages(bot != null, at)
+    val memory = memoryOf(at, sid, s) // (whose memory: the Bot's, a Bot's subchat's too)
+    val all = pages(bot != null, at, memory?.first)
     val sideAll = all.filter { it.key != "chat" }
     val wide = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
         android.content.res.Configuration.ORIENTATION_LANDSCAPE // (on its side: the pickers in the bar)
@@ -192,7 +208,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
                 if (!wide || beside) MetaControls()
                 Box(Modifier.weight(1f)) { MetaPage(at, here) }
             }
-            "memory" -> MemoryPage(at, sid, here)
+            "memory" -> memory?.let { (h, id) -> MemoryPage(h, id, here) }
             "browser" -> BrowserPage(at, sid, bot?.name.orEmpty(), here, browserOf(at, sid, bot?.name))
             "tasks" -> TasksPage(at, sid, here)
             "agents" -> SubagentsPage(chat)

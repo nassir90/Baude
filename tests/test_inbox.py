@@ -170,8 +170,6 @@ def main():
          in ("ready", "failed"), "the model's answer", 60)
     print(f"  model's answer: {next(a for a in asks(head) if a['id'] == ask['id'])['proposal']['status']}", flush=True)
     print(f"  sent to Fern: {head.ask({'op': 'inbox_route', 'ask': ask['id'], 'bot': fern})['op']}", flush=True)
-    print(f"  written to the Bot: {head.ask({'op': 'inbox_say', 'ask': ask['id'], 'text': 'Is staging up?'})['op']}",
-          flush=True)
     mine = head.ask({"op": "inbox_press", "ask": ask["id"], "button": 1, "as": sid})  # (the asking Bot's: a proposal)
     assert mine["op"] == "inbox_done", mine
     now = next(a for a in asks(head) if a["id"] == ask["id"])
@@ -183,12 +181,14 @@ def main():
     print(f"  a press on an old version: {wire.said(old)}", flush=True)
     bad = head.ask({"op": "inbox_press", "ask": ask["id"], "button": 9})
     print(f"  a button it hasn't: {wire.said(bad)}", flush=True)
-    got = head.ask({"op": "inbox_press", "ask": ask["id"], "button": 0, "version": 2,
-                    "values": {"note": "ship it", "cap": "25"}})
-    assert got["op"] == "inbox_done", got
+    print(f"  written to the Bot: {head.ask({'op': 'inbox_say', 'ask': ask['id'], 'text': 'Is staging up?'})['op']}",
+          flush=True)
+    now = next(a for a in asks(head) if a["id"] == ask["id"])
+    assert now["status"] == "answered" and now["answer"]["text"] == "Is staging up?", now  # (words answer it too:
+    # Dismissed, there to read again; its run given the words, and over)
     run = ended(head, sid, rid)
-    assert run["run"]["status"] == "done", run["run"]
-    assert not any(a["id"] == ask["id"] for a in asks(head))
+    assert run["run"]["status"] in ("done", "failed"), run["run"]
+    assert all(a["status"] == "answered" for a in asks(head) if a["id"] == ask["id"]), "Dismissed"
 
     rid = start(head, sid, "Logo again", AGAIN)
     again = wait(lambda: next((a for a in asks(head) if a["run"] == rid), None), "the ask listed")

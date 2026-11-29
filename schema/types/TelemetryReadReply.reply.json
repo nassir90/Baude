@@ -29,6 +29,13 @@
       },
       "description": "Its chat events."
     },
+    "links": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetryLink.json"
+      },
+      "description": "Its apps' links' drops, failed tries and comebacks, and what their devices did."
+    },
     "metrics": {
       "type": "array",
       "items": {
@@ -80,6 +87,7 @@
       "items": {
         "enum": [
           "events",
+          "links",
           "metrics",
           "profiles",
           "counters",

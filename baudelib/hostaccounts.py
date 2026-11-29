@@ -27,7 +27,7 @@ import urllib.parse
 import uuid
 from http.client import HTTPConnection, HTTPException, InvalidURL
 
-from baudelib import accounts, deps, hostlogin, hostresume, wording
+from baudelib import accounts, antigravity, deps, hostlogin, hostresume, wording
 from baudelib.claude import claude_env, claude_exe
 from baudelib.hostlogin import ESCAPES, NO_BROWSER, auth_status, signed_in_as
 
@@ -92,10 +92,8 @@ def answer(server, conn, msg, reply):
             elif provider == "claude":
                 accounts.add("claude", msg.get("name"), accounts.check_token(msg.get("token")))
             elif provider == "antigravity" and msg.get("home"):
-                home = os.path.expanduser(msg["home"])
-                if not os.path.isdir(home):
-                    raise ValueError(wording.say("subscriptions.not_antigravity_home"))
-                _antigravity_signed_in(server, accounts.add("antigravity", msg.get("name"), os.path.abspath(home)))
+                home = _signed_in_antigravity_home(msg["home"])
+                _antigravity_signed_in(server, accounts.add("antigravity", msg.get("name"), home))
             elif msg.get("home"):
                 accounts.add("codex", msg.get("name"), _signed_in_home(msg["home"]))
             elif "token" in msg:
@@ -113,6 +111,9 @@ def answer(server, conn, msg, reply):
         if what == "remove":
             removed = accounts.account(profile)
             accounts.remove(profile, claude_cli(server))
+            if server is not None:
+                from baudelib.serverstate import state_home
+                accounts.forget_seen_limits(getattr(server, "state_dir", None) or state_home(), profile)
             if removed and removed.get("provider") == "antigravity" and not accounts.selected("antigravity") and \
                     not antigravity_cli(server):
                 remaining = [a["id"] for a in accounts.listing() if a["provider"] == "antigravity"]
@@ -200,11 +201,23 @@ def _usage(server, profile, provider, done):
     if profile:
         provider = (accounts.account(profile) or {}).get("provider", provider)
     if provider == "antigravity":
+        from baudelib.serverstate import state_home
+        key = accounts.usage_key("antigravity", profile)
+        state_dir = (getattr(server, "state_dir", None) or state_home()) if server is not None else None
         try:
             limits = accounts.plan_usage(profile, provider=provider)
         except (OSError, ValueError):
             limits = None
-        return done(usage=_limits(limits) if limits else None, tracked=accounts.antigravity_usage(profile))
+        tracked = accounts.antigravity_usage(profile)
+        if limits:
+            if state_dir:
+                accounts.note_quota(state_dir, key, limits)
+            _exhausted(server, key, limits, "antigravity")
+            return done(usage=_limits(limits), tracked=tracked)
+        seen = accounts.seen_limits(state_dir, key) if state_dir else None
+        if seen is not None:
+            return done(usage=_limits(seen[0]), as_of=round(seen[1]), tracked=tracked)
+        return done(usage=None, tracked=tracked)
     if profile:
         if accounts.api_key(profile):
             return done(usage=None, api_key=True)
@@ -341,6 +354,20 @@ def _claude_sign_in(server, conn, msg, reply, done):
     return None
 
 
+def _signed_in_antigravity_home(location):
+    """An existing isolated Gemini directory here (never the default ~/.gemini) that is signed in under its own
+    file-backed storage: its canonical real path."""
+    home = os.path.realpath(os.path.expanduser(location.strip()))
+    default_home = os.path.realpath(os.path.expanduser("~/.gemini"))
+    if not os.path.isdir(home) or home == default_home:
+        raise ValueError(wording.say("subscriptions.not_antigravity_home"))
+    deps.need("antigravity", "programs.antigravity")
+    signed_in, _choices = antigravity.probe_home(deps.program("antigravity"), home, timeout=45)
+    if not signed_in:
+        raise ValueError(wording.say("subscriptions.antigravity_failed"))
+    return home
+
+
 def _antigravity_signed_in(server, profile):
     """Tell the server an Antigravity account is signed in (its models are looked for now); never fails the request."""
     try:
@@ -350,7 +377,8 @@ def _antigravity_signed_in(server, profile):
 
 
 def _antigravity_sign_in(server, conn, msg, reply, done):
-    """Sign in through agy's official code flow, in a directory owned by this account."""
+    """Sign in through agy's official code flow, in an isolated file-backed directory owned by this account
+    (never reading or overwriting the default agy CLI keychain sign-in)."""
     if (running := getattr(conn, "accounts_login", None)) is not None and running.poll() is None:
         return done(error="this connection runs a sign-in already")
     profile = msg.get("id") or ""
@@ -358,14 +386,14 @@ def _antigravity_sign_in(server, conn, msg, reply, done):
     name = accounts.check_name("antigravity", msg.get("name")) if fresh else ""
     deps.need("antigravity", "programs.antigravity")
     accounts.root().mkdir(mode=0o700, parents=True, exist_ok=True)
-    directory = tempfile.mkdtemp(prefix="antigravity-", dir=accounts.root()) if fresh else \
-        accounts.antigravity_home(profile)
-    env = {k: v for k, v in (os.environ | NO_BROWSER).items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    directory = os.path.realpath(tempfile.mkdtemp(prefix="antigravity-", dir=accounts.root()) if fresh else
+                                 accounts.antigravity_home(profile))
+    exe = deps.program("antigravity")
+    base_env = {k: v for k, v in (os.environ | NO_BROWSER).items() if k not in ("DISPLAY", "WAYLAND_DISPLAY")}
+    args, env = antigravity.launch_spec(exe, home=directory, env=base_env, login=True)
     try:
-        proc = subprocess.Popen([deps.program("antigravity"), "acp", "--gemini-dir", directory,
-                                 "--app-data-dir", "antigravity-acp", "--login"],
-                                env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, bufsize=1, errors="replace")
+        proc = subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, bufsize=1, errors="replace")
     except OSError:
         if fresh:
             shutil.rmtree(directory, ignore_errors=True)
@@ -383,6 +411,11 @@ def _antigravity_sign_in(server, conn, msg, reply, done):
                     lines.append(line)
                     reply("accounts", what="sign_in", line=line)
         ok = proc.wait() == 0
+        if ok:
+            try:
+                ok = antigravity.probe_home(exe, directory, timeout=45)[0]
+            except OSError:
+                ok = False
         who = profile
         if ok and fresh:
             try:
@@ -392,6 +425,11 @@ def _antigravity_sign_in(server, conn, msg, reply, done):
                 return done(error=str(exc))
         elif not ok and fresh:
             shutil.rmtree(directory, ignore_errors=True)
+        elif ok:
+            accounts.forget_usage(profile)
+            if server is not None:
+                from baudelib.serverstate import state_home
+                accounts.forget_seen_limits(getattr(server, "state_dir", None) or state_home(), profile)
         if not ok:
             reason = next((line for line in reversed(lines) if line.lower().startswith("error")), None) or \
                 wording.say("subscriptions.antigravity_failed")

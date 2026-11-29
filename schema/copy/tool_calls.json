@@ -18,6 +18,8 @@
     "count": "{$n} tool calls",
     "failed": ", {$n} failed",
     "interrupted": ", {$n} interrupted",
+    "thought_one": "1 Thought",
+    "thought_many": "{$n} Thoughts",
     "view_tip": "Open this subagent in the side panel",
     "denied_tool": "Denied {$tool}",
     "not_answered_tool": "Not answered {$tool}",

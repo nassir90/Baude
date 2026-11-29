@@ -410,15 +410,18 @@ class SidePanel(Gtk.Box):
     def bot_changed(self, info):
         """The open chat (info: the sidebar's, or None) a Bot or not: its Memory page shown, and read, or hidden."""
         bot = bool(info and info.get("bot"))
-        if not bot and self.stack.get_visible_child_name() in ("memory", "tasks") or \
-                self.stack.get_visible_child_name() == "browser" and browserpane.whose_for(info) is None:
+        import sessionlist
+        mem = botmemory.memory_of(info, sessionlist.network().remotes() if info and info.get("bot_of") else ())
+        shown = self.stack.get_visible_child_name()
+        if not bot and shown == "tasks" or mem is None and shown == "memory" or \
+                shown == "browser" and browserpane.whose_for(info) is None:
             self.stack.set_visible_child_name("meta")
-        self.memory_page.set_visible(bot)
+        self.memory_page.set_visible(mem is not None)  # (a Bot's, and its subchats': the Bot's, BaudeInternal#400)
         self.browser_page.set_visible(browserpane.whose_for(info) is not None)  # (every chat on a host has one)
         self.tasks_page.set_visible(bot)
         self.tasks.show(info)
         self.browser.show(info)
-        self.memory.show(info)  # (a Bot's memory read; the same chat made a chat again: its memory as last saved)
+        self.memory.show(mem)  # (a Bot's memory read; the same chat made a chat again: its memory as last saved)
 
     def reset(self):
         self.agent_expand.finish()  # (a subagent opening or closing: not drawn on over what's gone)

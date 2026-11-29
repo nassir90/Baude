@@ -49,12 +49,59 @@ _PATH = re.compile(r"(?<![\w/.:~@-])("
 
 
 _exists_cache = {}  # (base, path) -> (checked at, exists)
+_remote_dir_cache = {}  # (remote_key, folder) -> (checked at, names_set)
+_remote_dir_asking = set()  # (remote_key, folder) currently in flight
+_remote_views = weakref.WeakSet()  # live MarkdownViews rendered against a remote host
 
 
 EXISTS_FOR = 2  # seconds a path's answer is used for before it's looked at again
+REMOTE_EXISTS_FOR = 30  # seconds a remote folder's listing is reused (matches Android's PathCheck)
 
 
 _checked_since = float("inf")  # the oldest answer about a path used since _inline started on a text (see _inline)
+
+
+def _remote_exists(remote, path):
+    """Whether path exists on remote (cached from list_dir for REMOTE_EXISTS_FOR seconds; asks asynchronously on miss)."""
+    global _checked_since
+    folder = os.path.dirname(path) or "/"
+    name = os.path.basename(path)
+    if not name:
+        return False
+    key = (remote.key, folder)
+    now = time.monotonic()
+    hit = _remote_dir_cache.get(key)
+    if hit is None or now - hit[0] > REMOTE_EXISTS_FOR:
+        if key not in _remote_dir_asking:
+            _remote_dir_asking.add(key)
+
+            def got(reply, _k=key, _r=remote):
+                _remote_dir_asking.discard(_k)
+                names = {e["name"] for e in (reply.get("entries") or ())
+                         if isinstance(e, dict) and isinstance(e.get("name"), str)} \
+                    if reply.get("op") == "dir" and not reply.get("error") else set()
+                old = _remote_dir_cache.get(_k)
+                if len(_remote_dir_cache) > 1024:
+                    _remote_dir_cache.clear()
+                _remote_dir_cache[_k] = (time.monotonic(), names)
+                if old is None or old[1] != names:
+                    _inline_memo.clear()
+                    was_r, was_d = MarkdownView.remote, MarkdownView.base_dir
+                    for v in list(_remote_views):
+                        if getattr(v, "remote_host", None) is _r:
+                            MarkdownView.remote = _r
+                            MarkdownView.base_dir = getattr(v, "remote_base", was_d)
+                            try:
+                                v.relink()
+                            finally:
+                                MarkdownView.remote, MarkdownView.base_dir = was_r, was_d
+
+            remote.request({"op": "list_dir", "path": folder}, got)
+        if hit is None:
+            _checked_since = float("-inf")
+            return False
+    _checked_since = min(_checked_since, hit[0])
+    return name in hit[1]
 
 
 def resolve_path(text):
@@ -64,6 +111,14 @@ def resolve_path(text):
     if not m or len(m.group(1)) < 3:
         return None
     raw, line = m.group(1), int(m.group(2)) if m.group(2) else None
+    r = MarkdownView.remote
+    if r is not None:
+        home = (r.info or {}).get("home") or "/"
+        path = home.rstrip("/") + raw[1:] if raw == "~" or raw.startswith("~/") else raw
+        if not path.startswith("/"):
+            path = os.path.join(MarkdownView.base_dir or home, path)
+        path = os.path.normpath(path)
+        return (path, line) if _remote_exists(r, path) else None
     path = os.path.expanduser(raw)
     if not os.path.isabs(path):
         path = os.path.join(MarkdownView.base_dir, path)
@@ -86,7 +141,7 @@ def resolve_link(url):
     extension or folder (Dockerfile, Makefile)."""
     if re.match(r"[a-z][a-z0-9+.-]*:", url, re.I) and not url.startswith("file:"):
         return None  # (a URL)
-    m = re.fullmatch(r"(?:file://)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?", url)
+    m = re.fullmatch(r"(?:file://(?:localhost)?)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?", url)
     if not m:
         return None
     line = m[2] or m[3]
@@ -180,11 +235,13 @@ def on_label_link(label, uri):
             name, _, message = uri[len(REF_SCHEME):].partition("#")
             win.open_ref(urllib.parse.unquote(name), label, message or None)
         return True
+    win = label.get_root()  # (a file on the server of a session on the network: checked first so local files don't shadow it)
+    if hasattr(win, "open_remote_link") and win.open_remote_link(uri):
+        return True
     if (hit := resolve_link(uri)) is not None:  # (a file's: its path, :line after it; or a [link](path))
         open_code(*hit, label)
         return True
-    win = label.get_root()  # (a file on the server of a session on the network: Baude's open_remote_link)
-    return bool(hasattr(win, "open_remote_link") and win.open_remote_link(uri))
+    return False
 
 
 def open_code(path, line=None, widget=None):
@@ -207,7 +264,7 @@ def link_markup(url, text=None, markup=None):
     as markup already (a [link](…)'s, with its code and bold)."""
     global _checked_since
     inner = markup if markup is not None else html.escape(text or url, quote=False)
-    if "://" not in url and (hit := resolve_path(url) or resolve_link(url)):  # [text](relative/or/abs/path)
+    if "://" not in url and MarkdownView.remote is None and (hit := resolve_path(url) or resolve_link(url)):  # [text](relative/or/abs/path)
         return f'<a href="{html.escape(file_href(*hit))}" title="{html.escape(hit[0])}">{inner}</a>'
     href = html.escape(url)
     if _ARTIFACT_URL.fullmatch(url):
@@ -412,10 +469,10 @@ def ref_decision_markup(surface, dec, inner, icon=True):
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
 
 
-_MD_LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
+_MD_LINK = re.compile(r"\[([^\]]+)\]\((?:<([^>\n]+)>|([^)\s]+))\)")
 
 
-_BARE_URL = re.compile(r"(?<![\w/])(https?://[^\s<>()\[\]`*\x00]+[^\s<>()\[\]`*.,;:!?'\"\x00])")
+_BARE_URL = re.compile(r"(?<![\w/])((?:https?|file)://[^\s<>()\[\]`*\x00]+[^\s<>()\[\]`*.,;:!?'\"\x00])")
 
 
 _BOLD_ITALIC = re.compile(r"\*\*\*(?=\S)(.+?)(?<=\S)\*\*\*", re.S)
@@ -457,7 +514,7 @@ def _inline(text):
     global _checked_since, _inline_memo_bytes
     if SIGNAL is not None:  # (names are drawn as Signal knows them now, in this reply: never remembered)
         return _inline_markup(text)
-    key = (text, MarkdownView.base_dir)
+    key = (text, MarkdownView.base_dir, MarkdownView.remote.key if MarkdownView.remote is not None else None)
     if (hit := _inline_memo.get(key)) is not None and hit[0] > time.monotonic():
         return hit[1]
     _checked_since = float("inf")
@@ -494,7 +551,8 @@ def _inline_markup(text):
 
     def link(m):  # (its text as markup: code and bold in it, but no link inside a link)
         inner = _KEPT_LINK.sub(lambda k: bare[int(k[1])], _emphasis(html.escape(m[1], quote=False)))
-        return keep(pr_link_markup(m[2], inner) or link_markup(m[2], m[1], inner))  # (a pull request's: its pill)
+        target = m[2] or m[3]
+        return keep(pr_link_markup(target, inner) or link_markup(target, m[1], inner))  # (a pull request's: its pill)
     p = _CODE_SPAN.sub(code, text) if "`" in text else text  # (each pattern only where it could match: most
     if "](" in p:                                             # lines have none of them)
         p = _MD_LINK.sub(link, p)
@@ -1108,6 +1166,15 @@ COPY_LINK = wording.say("tabs.copy_link_to_page")
 COPY_LINK_KEY = "<Meta><Shift>l" if sys.platform == "darwin" else "<Control><Shift>l"  # (<primary> is Control here, on a Mac too)
 
 
+def message_bubble(text, css_class="user-bubble", spacing=6):
+    """A person's Markdown message, in the chat or an Inbox thread."""
+    bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing, halign=Gtk.Align.END,
+                     css_classes=[css_class])
+    if text:
+        bubble.append(MarkdownView(text))
+    return bubble
+
+
 class MarkdownView(Gtk.Box):
     """Markdown as widgets, one per block. While a reply streams in, only what changed is
     touched: finished blocks keep their widgets, the one still growing is updated in place,
@@ -1115,11 +1182,15 @@ class MarkdownView(Gtk.Box):
     from the top each frame: only from where the blocks before were settled (markdown_parse)."""
 
     base_dir = os.getcwd()  # for relative image paths; the window keeps this in sync with its cwd
+    remote = None  # Remote of a non-local session while rendering its messages, else None
 
     def __init__(self, text=""):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.text, self.blocks, self.widgets, self.pending = "", [], [], None
         self.streaming = None  # while text is appended: [where to read on from (markdown_parse), its hash so far]
+        self.remote_host, self.remote_base = MarkdownView.remote, MarkdownView.base_dir
+        if self.remote_host is not None:
+            _remote_views.add(self)
         if text:
             self.set_text(text)
 
@@ -1134,7 +1205,7 @@ class MarkdownView(Gtk.Box):
         if not self.get_mapped():
             if self.relink_due is None:
                 self.relink_due = self.connect("map", MarkdownView._relink_seen)
-            self.relink_with = (SIGNAL, MarkdownView.base_dir)
+            self.relink_with = (SIGNAL, MarkdownView.base_dir, MarkdownView.remote)
             return
         if self.streaming is not None:
             self.streaming[0] = None  # (the blocks it settled have the links as they were: the next frame reads all)
@@ -1161,12 +1232,13 @@ class MarkdownView(Gtk.Box):
         global SIGNAL
         self.disconnect(self.relink_due)
         self.relink_due = None
-        was, (SIGNAL, MarkdownView.base_dir) = (SIGNAL, MarkdownView.base_dir), self.relink_with
+        was = (SIGNAL, MarkdownView.base_dir, MarkdownView.remote)
+        SIGNAL, MarkdownView.base_dir, MarkdownView.remote = self.relink_with
         self.relink_with = None
         try:
             self.relink()
         finally:
-            SIGNAL, MarkdownView.base_dir = was
+            SIGNAL, MarkdownView.base_dir, MarkdownView.remote = was
 
     def append(self, delta):
         if self.streaming is None:

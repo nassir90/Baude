@@ -28,11 +28,12 @@ import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos
 import telemetryview  # noqa: E402  (its chats' activity, told to this machine's host)
 from chatparts import QueuedTurn, SenderTurn, UserTurn  # noqa: E402
 from widgets import discard, load_settings, save_settings  # noqa: E402,F401
+import markdownview  # noqa: E402
 from markdownview import ARTIFACT_TITLES, GIT_SCHEME, MarkdownView  # noqa: E402,F401
 from codeview import CodePage  # noqa: E402,F401
 from startup import LAUNCHER  # noqa: E402
 from signalrefs import TOOL_NAMES  # noqa: E402
-from toolcards import ARTIFACT_URL, STOP_SAID_RE, ThinkingView, ToolCard, api_error_label, tool_label  # noqa: E402
+from toolcards import ARTIFACT_URL, STOP_SAID_RE, ThinkingView, ToolCard, api_error_label, is_gemini_model, tool_label  # noqa: E402
 from baudelib.hostlogin import login_error  # noqa: E402
 from chatinput import Attachment, attachment_widget  # noqa: E402
 from sessionlist import HERE_HOST, THIS_MACHINE, local_host, main_folder, network, on_main, remote_name  # noqa: E402
@@ -119,11 +120,12 @@ class WindowDrafts:
     @staticmethod
     def join_drafts(first, then):
         """Two drafts for one chat (another window's, and this one's) as one: first's text, then then's (the same text
-        once), and what's attached to either; the caret where then's was."""
+        once: one that has the other's in it already is the two, BaudeInternal#415), and what's attached to either;
+        the caret where then's was."""
         a, b = first["text"], then["text"]
-        if not a.strip() or a.strip() == b.strip():
+        if not a.strip() or a.strip() in b:
             text, caret = b, then.get("caret")
-        elif not b.strip():
+        elif not b.strip() or b.strip() in a:
             text, caret = a, first.get("caret")
         else:
             text, caret = f"{a}\n\n{b}", [c + len(a) + 2 for c in then.get("caret") or [len(b)] * 2]
@@ -144,12 +146,15 @@ class WindowDrafts:
         chat's typing not yet saved goes to its host first (flush_host_draft); dirty: its host hadn't taken it yet."""
         text, atts = widgets.typed_text(self.input), list(self.attachments)
         dirty = self.flush_host_draft()
+        hosts = self.hd_open() and self.hd.get("text") is not None  # (the box had its host's draft: its own newer)
         epoch, base = (self.hd.get("typed_in", 0), self.hd.get("base", "")) if self.hd_open() else (0, "")
         self.hd = {"sid": None}  # (its host's draft no longer this box's)
         if text.strip() or atts or queue:
             draft = {"text": text, "caret": widgets.caret_of(self.input), "attachments": atts, "dirty": dirty,
                      "epoch": epoch, "base": base, **({"queue": queue} if queue else {})}
             if (other := self.DRAFTS.pop(key, None)) is not None:
+                if hosts and not other.get("dirty"):  # (another window's copy of what its host had: older than this
+                    other = {**other, "text": ""}      # box's, which went on from it, not written into it again: #415)
                 draft = {**self.join_drafts(other, draft), "epoch": epoch, "base": base}
                 draft["dirty"] = dirty or bool(other.get("dirty"))
             self.DRAFTS[key] = draft
@@ -678,15 +683,17 @@ class WindowDrafts:
         return blocks
 
     def user_bubble(self, text, atts):
-        bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, halign=Gtk.Align.END)
-        bubble.add_css_class("user-bubble")
+        import inboxreply
+        said = baudelib.wire.unsaid(text).strip() or text
+        got = inboxreply.parse(said) if text else None
+        bubble = markdownview.message_bubble("" if got is not None else said)
         if atts:
             row = Gtk.Box(spacing=6, halign=Gtk.Align.END)
             for a in atts:
                 row.append(attachment_widget(a, 96))
-            bubble.append(row)
-        if text:  # (never the line a host puts at a message's head for its agent, wherever it's drawn: #374)
-            bubble.append(MarkdownView(baudelib.wire.unsaid(text).strip() or text))
+            bubble.prepend(row)
+        if got is not None:
+            bubble.append(inboxreply.card(got))  # (an Inbox answer: a card, not its markup)
         return bubble
 
     def chat_senders(self):
@@ -2110,7 +2117,7 @@ class WindowDrafts:
             if cb["type"] == "text":
                 self.blocks[key(ev["index"])] = self.add(self.reply_view(), parent)
             elif cb["type"] == "thinking":  # shown once it has words (most blocks never do)
-                view = ThinkingView()
+                view = ThinkingView(elide=is_gemini_model(self.model), streaming=True)
                 view.parent_tool = parent
                 self.reply_views.append(view.md)  # (its names link as a reply's do)
                 self.blocks[key(ev["index"])] = view
@@ -2150,11 +2157,12 @@ class WindowDrafts:
                     # words, aborted: said once, as the turn ends, h_result)
                     self.add(api_error_label(c["text"]), parent)
             return
-        self.render_assistant(m.get("content", []), parent, streamed=m.get("id") in self.streamed_ids)
+        self.render_assistant(m.get("content", []), parent, streamed=m.get("id") in self.streamed_ids,
+                              model=m.get("model"))
         if parent is None:
             self.refresh_context_soon()
 
-    def render_assistant(self, content, parent=None, streamed=False, written_at=None):
+    def render_assistant(self, content, parent=None, streamed=False, written_at=None, model=None):
         """Assistant content blocks. Streamed messages already drew their text and thinking."""
         for c in content if isinstance(content, list) else [{"type": "text", "text": str(content)}]:
             if c.get("type") in ("tool_use", "server_tool_use"):
@@ -2176,7 +2184,7 @@ class WindowDrafts:
             elif c.get("type") == "thinking" and c.get("thinking", "").strip():
                 self.queue_refs(c["thinking"], written_at)  # (its names link as a reply's do)
                 if not streamed:
-                    view = ThinkingView(c["thinking"])
+                    view = ThinkingView(c["thinking"], elide=is_gemini_model(model or self.model))
                     self.reply_views.append(view.md)
                     self.add(view, parent)
 

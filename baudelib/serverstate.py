@@ -281,6 +281,7 @@ class Session:
         # background); and those running in the background, by call id (what runs in one outlives a turn's result)
         self.calls, self.tasks, self.agent_tasks, self.agent_calls, self.background_agents = {}, {}, {}, {}, set()
         self.outputs, self.outputs_at = set(), 0  # (the output files its transcript names, and how far it's read for them)
+        self.linked, self.linked_at, self._linked_lock = set(), 0, threading.Lock()  # (file paths linked in transcript)
 
     @property
     def id(self):
@@ -320,6 +321,36 @@ class Session:
                 self.outputs.add(name)
         self.outputs_at += len(whole)
         return self.outputs
+
+    def linked_files(self):
+        """Absolute normalized paths linked or named in this session's transcript (incremental, as output_files)."""
+        path = self.transcript()
+        with self._linked_lock:
+            try:
+                size = os.path.getsize(path) if path else 0
+                if size < self.linked_at:
+                    self.linked, self.linked_at = set(), 0
+                with open(path, "rb") as f:
+                    f.seek(self.linked_at)
+                    data = f.read(size - self.linked_at)
+            except (OSError, TypeError):
+                return set(self.linked)
+            whole = data[:data.rfind(b"\n") + 1]
+            cwd = self.meta.get("cwd") if isinstance(self.meta.get("cwd"), str) else None
+            for line in whole.splitlines():
+                self.linked.update(extract_transcript_paths(line, cwd))
+            self.linked_at += len(whole)
+            return set(self.linked)
+
+    def has_linked_file(self, path):
+        """Whether path (absolute, ~ expanded) matches a file linked or named in this session's transcript."""
+        norm = os.path.normpath(path)
+        real = os.path.realpath(path)
+        linked = self.linked_files()
+        if norm in linked or real in linked:
+            return True
+        base = os.path.basename(real)
+        return any(os.path.basename(p) == base and os.path.realpath(p) == real for p in linked)
 
     def commands(self):
         """What its claude is running, oldest first: its calls of Bash and PowerShell (but one waiting on its own
@@ -489,6 +520,7 @@ class Session:
                 "context": context_listing(self.meta.get("context_usage")),
                 "on_phone": self.server.phones.phone(self.id) is not None,
                 "fork_from": self.meta.get("fork_from"), "spawned_by": self.meta.get("spawned_by"),
+                "bot_of": None if self.meta.get("bot") else self.bot_of(),  # (a Bot's subchat: its Bot's Memory page)
                 "browser": self.browser_as(),  # (whose browser its tools drive: a head's Browser page watches it)
                 "bot_child_archive_at": self.meta.get("bot_child_archive_at"),
                 "task_run": {k: v for k, v in self.meta["task_run"].items() if k in ("bot", "task", "run", "name")}
@@ -603,9 +635,87 @@ def bot_system(name, memory_path, memory):
             "work, what's in progress), and take out what's no longer true. Keep it short and current; the user can "
             "read and edit it too.\n"
             "Changes of yours the user rejects disappear from the file: don't put them back unless they ask you to "
-            "(memory.seen.md in the Bot folder is their copy of what they've accepted: leave it as it is).\n\n"
+            "(memory.seen.md in the Bot folder is their copy of what they've accepted: leave it as it is).\n"
+            "What the person does with your tasks' asks in their Inbox comes to you as a <baude-inbox ask=… title=… "
+            "task=…> block: <pressed> (a button) with its <field>s, or <wrote> (their words, which answer it as a "
+            "button would: it's out of the Inbox); <ask> holds the ask itself the first time you're told of it. Act "
+            "on it; to ask them again, your task raises it again, or revise it with mcp__mesh__revise_ask.\n\n"
             + ("Your memory as this run starts:\n<memory>\n" + told + "\n</memory>" + rest if told
                else "Your memory is empty so far."))
+
+
+_MD_LINK_RE = re.compile(r"\[[^\]]+\]\((?:<([^>\n]+)>|([^)\s]+))\)")
+_FILE_URI_RE = re.compile(r"file://(?:localhost)?([^\s<>()\[\]`'\"*,;]+)")
+_BARE_PATH_RE = re.compile(r"(?<![\w/.:~@-])("
+                           r"(?:~|\.{1,2})?/(?:[\w.@+-]+/)*[\w.@+-]+"
+                           r"|(?:[\w.@+-]+/)*[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,8}"
+                           r")(?::\d+(?::\d+)?)?(?![\w/])")
+_SCHEME_RE = re.compile(r"[a-z][a-z0-9+.-]*:", re.I)
+_TARGET_RE = re.compile(r"(?:file://(?:localhost)?)?(.+?)(?:#L?\d+(?:-L?\d+)?|:\d+(?::\d+)?)?$")
+
+
+def _norm_candidate(raw, cwd):
+    """Normalized absolute path(s) from a link target or path string raw (relative to cwd, ~ expanded)."""
+    raw = (raw or "").strip()
+    if not raw or (_SCHEME_RE.match(raw) and not raw.lower().startswith("file:")):
+        return ()
+    m = _TARGET_RE.fullmatch(raw)
+    if not m:
+        return ()
+    out = []
+    for part in dict.fromkeys((m[1], urllib.parse.unquote(m[1]))):
+        p = os.path.expanduser(part)
+        if not os.path.isabs(p):
+            if not cwd:
+                continue
+            p = os.path.join(cwd, p)
+        out.append(os.path.normpath(p))
+    return out
+
+
+def extract_linked_paths(text, cwd=None):
+    """Normalized absolute file paths linked or named in markdown text."""
+    if not isinstance(text, str) or not text:
+        return set()
+    found = set()
+    for a, b in _MD_LINK_RE.findall(text):
+        found.update(_norm_candidate(a or b, cwd))
+    for u in _FILE_URI_RE.findall(text):
+        found.update(_norm_candidate(u, cwd))
+    for p in _BARE_PATH_RE.findall(text):
+        if len(p) >= 3:
+            found.update(_norm_candidate(p, cwd))
+    return found
+
+
+def extract_transcript_paths(line, cwd=None):
+    """Normalized absolute file paths linked or named in one JSONL transcript line."""
+    try:
+        obj = json.loads(line)
+    except (ValueError, TypeError):
+        return set()
+    if not isinstance(obj, dict) or obj.get("type") not in ("assistant", "user"):
+        return set()
+    content = (obj.get("message") or {}).get("content")
+    texts = []
+    if isinstance(content, str):
+        texts.append(content)
+    elif isinstance(content, list):
+        for blk in content:
+            if not isinstance(blk, dict):
+                continue
+            if isinstance(blk.get("text"), str):
+                texts.append(blk["text"])
+            elif isinstance(blk.get("content"), str):
+                texts.append(blk["content"])
+            elif isinstance(blk.get("content"), list):
+                for sub in blk["content"]:
+                    if isinstance(sub, dict) and isinstance(sub.get("text"), str):
+                        texts.append(sub["text"])
+    out = set()
+    for t in texts:
+        out.update(extract_linked_paths(t, cwd))
+    return out
 
 
 def _mtime(path):

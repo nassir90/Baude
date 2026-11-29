@@ -18,6 +18,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pang
 from baudelib import icons  # noqa: E402  (schema/icons: every app's icons, the Android app's too)
 from baudelib import models  # noqa: E402
 from baudelib import providers  # noqa: E402  (every app's model names)
+from baudelib import tokens  # noqa: E402
 from baudelib import wording  # noqa: E402
 from widgets import RefIcon, WorkingDots, find_label, insert_actions, time_tip, walk  # noqa: E402
 
@@ -882,7 +883,7 @@ class TreeList(Gtk.ListBox):
     under the parent's anchor to its last (visible) child, then a corner across to it. Rows nest by
     `tree_parent` (a row) and are indented by INDENT per level; `tree_anchor` is the widget the line
     starts under (the parent's) and points at (the child's)."""
-    INDENT = 18
+    INDENT = tokens.px("rows.indent")
 
     def __init__(self, line_x=5, **kw):
         super().__init__(**kw)
@@ -981,6 +982,27 @@ class TreeListView(Gtk.ListView):
         if self.lines is None:
             self.lines = self.tree_lines()
         snapshot_tree_lines(self, snapshot, self.lines)
+
+
+def row_line(depth=0, bot=False):
+    """A row's line in a compact list on the left (rows.*: a chat's, a page's, a doc's, a notebook's, a Bot's): in from
+    the row's padding, INDENT more for each level it's nested; a Bot's, its picture and name, its picture's gap apart."""
+    if bot:
+        return Gtk.Box(spacing=tokens.px("gap.avatar-gap"), margin_start=tokens.px("rows.bot-start"),
+                       margin_end=tokens.px("rows.end"))
+    return Gtk.Box(spacing=tokens.px("rows.gap"), margin_start=tokens.px("rows.start") + depth * TreeList.INDENT,
+                   margin_end=tokens.px("rows.end"))
+
+
+def headed(head, lst):
+    """A group's header (markdownview.group_header) over its own list, outside it (Record's Pages, Notebooks and Bots):
+    where it'd be as a row of the list, as the sessions list has its headers, the list's rows as far under it."""
+    head.set_margin_start(tokens.px("rows.margin") + tokens.px("rows.pad-h") + tokens.px("rows.header-start"))
+    head.set_margin_end(tokens.px("rows.margin") + tokens.px("rows.pad-h"))
+    head.set_margin_top(tokens.px("rows.space") + tokens.px("rows.pad") + tokens.px("rows.header-top"))
+    head.set_margin_bottom(tokens.px("rows.pad"))
+    lst.add_css_class("headed")
+    return head
 
 
 def sidebar_action(icon, label, tip, fn):

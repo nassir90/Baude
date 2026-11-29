@@ -8,8 +8,10 @@ row: PictureGrid, AskView.picture_button) and Route to…, a model's answer to c
 """
 import base64
 import datetime
+import os
 import re
 import time
+import uuid
 import weakref
 
 import gi
@@ -27,9 +29,10 @@ from baudelib import providers as providerslib  # noqa: E402
 from baudelib import tokens, toolnames, wording  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
 from baudelib.tasks import number_of  # noqa: E402
-from sessionlist import bot_picture, network, remote_info  # noqa: E402
-from widgets import Spinner, discard, ensure_icons, toast  # noqa: E402
+from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
+from widgets import Spinner, discard, ensure_icons, load_settings, save_settings, toast  # noqa: E402
 
+HEAD_INSET = 18  # (px a heading's in from the cards' edge: where their text, and Pending's rows', start)
 CUT = 160  # (px of an ask's body shown in the Inbox's list before Show more)
 FADE = 48  # (px the cut fades over)
 PICTURE_BUTTON = 240  # (a picture button, at least, wide: as many to a row as fit, PICTURE_ROW at most)
@@ -66,6 +69,9 @@ def css():
 button.picture-press {{ padding: 8px 12px; font-weight: bold; }}
 .ask-gone {{ opacity: 0.55; }}
 .ask-proposal {{ padding: 8px 12px; border-radius: 10px; background-color: alpha(@accent_bg_color, 0.1); }}
+.ask-thread-item {{ padding: 10px 0 4px 0; border-top: 1px solid alpha(currentColor, 0.12); }}  /* (a version:
+   plain, a rule over it, not a pill) */
+splitbutton.ask-dismiss > separator {{ opacity: 0; min-width: 0; }}
 .ask-comment {{ padding: 10px 14px; border-radius: 14px; background-color: alpha(@accent_bg_color, 0.14); }}
 button.ask-suggested {{ outline: 2px solid alpha(@accent_color, 0.8); outline-offset: 1px; }}
 """)
@@ -96,9 +102,11 @@ def title_of(version):
 
 
 def waiting_count():
-    """How many asks wait on you: not those you've written back to since their latest version (#362)."""
+    """How many asks and chats wait on you across the mesh."""
     from baudelib.inbox import needs_you
-    return sum(needs_you(a) for a in network().asks())
+    return sum(needs_you(a) for a in network().asks()) + sum(
+        bool(s.get("state") == "waiting" or s.get("asks") or s.get("cut")) for s in network().sessions()
+        if not s.get("archived") and not s.get("draft"))
 
 
 def find_ask(key, aid):
@@ -129,6 +137,10 @@ def from_line(ask):
     if ask.get("run"):
         return wording.say("inbox.from_task", task=ask.get("task_name") or "", host=ask["server"].label)
     return wording.say("inbox.from_chat", chat=asker(ask), host=ask["server"].label)
+
+
+DRAFTS = {}  # ((host key, ask id): what's written in its box and not sent, kept as its tab's closed, or its chat's
+# archived: shown, not sendable, once it's stopped, BaudeInternal#406)
 
 
 def writes_to(ask):
@@ -169,24 +181,34 @@ def picture(ask, n, name, then):
     r.request({"op": "inbox_picture", "ask": ask["id"], "version": n, "name": name}, got)
 
 
+TALLEST, TALLEST_LEAST = 0.55, 280  # (a picture between paragraphs: its window's height this much at most)
+
+
 class WidePicture(Gtk.Picture):
     """A picture between paragraphs: as wide as the text, its height as its shape has it (known before it's here,
     from the size its host lists), rounded; click to see it large."""
 
     def __init__(self, width, height, alt):
         super().__init__(can_shrink=True, content_fit=Gtk.ContentFit.FILL, hexpand=True, alternative_text=alt,
-                         overflow=Gtk.Overflow.HIDDEN)
+                         overflow=Gtk.Overflow.HIDDEN, halign=Gtk.Align.START)
         self.add_css_class("ask-picture")
         self.shape = (width or 4, height or 3)
+
+    def tallest(self):
+        """The most it's drawn tall: TALLEST of its window's height, TALLEST_LEAST px at least (a phone's screenshot
+        isn't drawn the screen's height for being as wide as the text)."""
+        root = self.get_root()
+        h = root.get_height() if root is not None and root.get_height() > 0 else 800
+        return max(TALLEST_LEAST, round(h * TALLEST))
 
     def do_get_request_mode(self):
         return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
 
     def do_measure(self, orientation, for_size):
         w, h = self.shape
-        if orientation == Gtk.Orientation.HORIZONTAL:
-            return 0, w, -1, -1
-        n = round((for_size if for_size > 0 else w) * h / w)
+        if orientation == Gtk.Orientation.HORIZONTAL:  # (as wide as the text, or, a tall one, as wide as its shape
+            return 0, max(1, round(self.tallest() * w / h)), -1, -1  # is at its tallest)
+        n = min(round((for_size if for_size > 0 else w) * h / w), self.tallest())
         return n, n, -1, -1
 
 
@@ -384,11 +406,13 @@ class AskMarkdown(markdownview.MarkdownView):
 
 
 class Cut(Gtk.Widget):
-    """Its child shown down to height at most (open: all of it); cut: told as it changes (on_cut(bool))."""
+    """Its child shown down to height at most (open: all of it); cut: told as it changes (on_cut(bool)). text_end(width):
+    how far down its text goes, where only text is worth cutting for: all of it shown when that's in height."""
 
-    def __init__(self, child, height, on_cut):
+    def __init__(self, child, height, on_cut, text_end=None):
         super().__init__(overflow=Gtk.Overflow.HIDDEN, hexpand=True)
         self.child, self.height, self.open, self.cut, self.on_cut = child, height, False, None, on_cut
+        self.text_end = text_end
         child.set_parent(self)
 
     def do_dispose(self):
@@ -401,14 +425,14 @@ class Cut(Gtk.Widget):
 
     def do_measure(self, orientation, for_size):
         mn, nat, _b1, _b2 = self.child.measure(orientation, for_size)
-        if orientation == Gtk.Orientation.VERTICAL and not self.open:
+        if orientation == Gtk.Orientation.VERTICAL and not self.open and self.hides_text(for_size):
             return min(mn, self.height), min(nat, self.height), -1, -1
         return mn, nat, -1, -1
 
     def do_size_allocate(self, width, height, baseline):
         nat = self.child.measure(Gtk.Orientation.VERTICAL, width)[1]
         self.child.allocate(width, max(height, nat), -1, None)
-        cut = nat > self.height + 1
+        cut = nat > self.height + 1 and self.hides_text(width)
         if cut != self.cut:
             self.cut = cut
             GLib.idle_add(lambda: (self.on_cut(cut), False)[1])
@@ -441,6 +465,9 @@ class Cut(Gtk.Widget):
     def set_open(self, on):
         self.open = on
         self.queue_resize()
+
+    def hides_text(self, width):
+        return self.text_end is None or self.text_end(width) > self.height + 1
 
 
 def field_rows(form):
@@ -527,7 +554,8 @@ class AskView(Gtk.Box):
         self.win, self.ask, self.cutting = win, ask, cut
         self.shown_n = len(ask["versions"])  # (the version shown: History picks another)
         self.fields, self.drawn = {}, None
-        top = Gtk.Box(spacing=8)
+        self.no_sender = False  # (shown in the chat that asked: who it's from not said, #397)
+        top = self.top = Gtk.Box(spacing=8)
         self.face = Gtk.Box()
         top.append(self.face)
         self.from_line = Gtk.Label(xalign=0, hexpand=True, valign=Gtk.Align.CENTER, ellipsize=Pango.EllipsizeMode.END)
@@ -561,6 +589,7 @@ class AskView(Gtk.Box):
         remove.connect("activate", lambda *_: self.request({"op": "inbox_remove", "ask": self.ask["id"]}))
         actions.add_action(remove)
         self.insert_action_group("ask", actions)
+        self.actions = actions
         self.version_action = pick
         self.draw()
 
@@ -585,7 +614,8 @@ class AskView(Gtk.Box):
         if child is None and (ask.get("run") or ask.get("bot")):  # (a Bot's picture; a chat that isn't one, none)
             self.face.append(avatar(info, ask.get("bot")))
         self.face_alive = alive
-        self.face.set_visible(self.face.get_first_child() is not None)
+        self.face.set_visible(self.face.get_first_child() is not None and not self.no_sender)
+        self.from_line.set_visible(not self.no_sender)
         self.from_line.set_markup(f'<a href="asker">{GLib.markup_escape_text(from_line(ask))}</a>'
                                   if ask.get("session") else GLib.markup_escape_text(from_line(ask)))
         state = wording.say("inbox.not_answered" if ask.get("run") else "inbox.chat_stopped") if self.gone() else \
@@ -593,6 +623,9 @@ class AskView(Gtk.Box):
         self.state.set_label(state)
         self.state.set_visible(bool(state))
         self.menu()
+        if self.no_sender:  # (in its chat: ⋮'s on its own page, opened by its title)
+            self.more.set_visible(False)
+        self.top.set_visible(not self.no_sender or self.state.get_visible())
         if key != self.drawn:
             kept = {name: read() for name, (_row, read, _w) in self.fields.items()}
             self.drawn = key
@@ -601,7 +634,8 @@ class AskView(Gtk.Box):
             self.draw_buttons()
         self.draw_proposal()
         self.draw_comments()
-        for w in (self.form_box, self.buttons_row, self.route, *self.button_widgets):  # (its pictures still open)
+        for w in (self.form_box, self.buttons_row, self.route, getattr(self, "dismiss_btn", self.route),
+                  *self.button_widgets):  # (its pictures still open)
             w.set_sensitive(self.live())
 
     def draw_comments(self):
@@ -609,11 +643,9 @@ class AskView(Gtk.Box):
         box = self.comments_box
         while (child := box.get_first_child()) is not None:
             box.remove(child)
-        for comment in self.ask.get("comments") or []:
-            bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["ask-comment"],
-                             halign=Gtk.Align.END)
-            bubble.append(Gtk.Label(label=comment["text"], wrap=True, xalign=0, selectable=True,
-                                    max_width_chars=65))
+        since = self.ask["versions"][-1].get("at") or 0  # (what you wrote to this version: the rest's in its thread)
+        for comment in [c for c in self.ask.get("comments") or [] if (c.get("at") or 0) >= since]:
+            bubble = markdownview.message_bubble(comment["text"], "ask-comment", spacing=4)
             if comment.get("pending"):
                 row = Gtk.Box(spacing=8)
                 row.append(Gtk.Label(label=wording.say("inbox.comment_pending"), css_classes=["dim-label", "caption"]))
@@ -635,19 +667,22 @@ class AskView(Gtk.Box):
             item = Gio.MenuItem.new(wording.say("inbox.version_at", n=str(n), when=f"{day} {when_:%H:%M}"), None)
             item.set_action_and_target_value("ask.version", GLib.Variant.new_string(str(n)))
             hist.append_item(item)
-        menu.append_section(wording.say("inbox.history"), hist)
+        if not getattr(self, "threaded", False):  # (an ask's own tab: its versions a thread above or below it)
+            menu.append_section(wording.say("inbox.history"), hist)
         if self.gone():
             menu.append(wording.say("common.remove"), "ask.remove")
         self.version_action.set_state(GLib.Variant.new_string(str(self.shown_n)))
         self.more.set_menu_model(menu)
+        self.more.set_visible(menu.get_n_items() > 0)  # (nothing in it: not there)
 
     def draw_body(self):
         while (c := self.body_box.get_first_child()) is not None:
             self.body_box.remove(c)
             discard(c)
         v = self.ask["versions"][self.shown_n - 1]
-        text = v["body"]
-        if self.gone():  # (its first heading, struck through)
+        from baudelib.inbox import under_title
+        text = under_title(v) if self.cutting else v["body"]  # (a card's: its title not said twice)
+        if self.gone() and text == v["body"]:  # (its first heading, struck through)
             text = re.sub(r"^(#{1,6})\s+(.+)$", lambda m: f"{m.group(1)} ~~{m.group(2).strip()}~~", text, count=1,
                           flags=re.M)
         md = AskMarkdown({**self.ask, "versions": [*self.ask["versions"][:self.shown_n - 1], {**v, "body": text}]},
@@ -725,6 +760,19 @@ class AskView(Gtk.Box):
             self.ask, lambda model: self.request({"op": "inbox_route", "ask": self.ask["id"], "model": model}),
             lambda bot: self.request({"op": "inbox_route", "ask": self.ask["id"], "bot": bot}))))
         self.route = route
+        def dismissed(quiet):
+            self.request({"op": "inbox_dismiss", "ask": self.ask["id"], **({"quiet": True} if quiet else {})},
+                         lambda r: r.get("op") != "error" and self.concluded is not None and self.concluded())
+        quietly = Gio.Menu()
+        quietly.append(wording.say("inbox.dismiss_quietly"), "ask.dismiss-quietly")
+        dismiss = Adw.SplitButton(label=wording.say("code_apart.dismiss"), menu_model=quietly, css_classes=["flat", "ask-dismiss"],
+                                  valign=Gtk.Align.START, tooltip_text=wording.say("inbox.dismiss_tip"))
+        dismiss.connect("clicked", lambda *_: dismissed(False))
+        hush = Gio.SimpleAction.new("dismiss-quietly", None)  # (its asker never told: #dismiss-quietly)
+        hush.connect("activate", lambda *_: dismissed(True))
+        self.actions.add_action(hush)
+        self.dismiss_btn = dismiss  # (unanswered, out of the top: its asker told it may raise it again)
+        self.buttons_row.append(dismiss)
         self.buttons_row.append(route)
 
     def picture_button(self, b, n):
@@ -875,6 +923,8 @@ class AskCard(Gtk.Box):
         self.append(head)
         self.view = AskView(win, ask, cut=True)
         self.append(self.view)
+        self.summary = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False)  # (answered: what was said,
+        self.append(self.summary)                                                   # not the ask: done_summary)
         touch = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         touch.connect("pressed", lambda *_: setattr(win, "inbox_selected", (self.ask["server"].key, self.ask["id"])))
         self.add_controller(touch)
@@ -891,10 +941,42 @@ class AskCard(Gtk.Box):
         self.title.set_tooltip_text(title)
         self.at.set_label(when(ask["at"]))
         self.at.set_visible(not gone)
+        done = ask.get("status") in ("answered", "withdrawn")
+        if done:
+            self.done_summary(ask)
+        self.summary.set_visible(done)
+        self.view.set_visible(not done)
         self.dot.set_visible(False)  # (in the Inbox, every ask's there for you: no dot saying so, #379)
         (self.add_css_class if gone else self.remove_css_class)("ask-gone-card")
         self.title_label.set_opacity(0.55 if gone else 1.0)
         self.view.update(ask)
+
+
+    def done_summary(self, ask):
+        """An answered ask's last word, not the ask: what was said (written, or the button pressed) as a bubble, Queued
+        with Send now while its asker's yet to take it; else Dismissed (without telling), or Withdrawn."""
+        box = self.summary
+        while (child := box.get_first_child()) is not None:
+            box.remove(child)
+        a = ask.get("answer") or {}
+        queued = next((c for c in reversed(ask.get("comments") or []) if c.get("pending")), None)
+        said = (queued or {}).get("text") or a.get("text") or (a.get("label") if (a.get("button") or 0) >= 0 else None)
+        if ask.get("status") == "withdrawn" or not said:
+            box.append(Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"], label=wording.say(
+                "inbox.withdrawn" if ask.get("status") == "withdrawn" else
+                "inbox.dismissed_quietly" if a.get("quiet") else "inbox.dismissed")))
+            return
+        bubble = markdownview.message_bubble(said, "ask-comment", spacing=4)
+        if queued is not None:
+            row = Gtk.Box(spacing=8)
+            row.append(Gtk.Label(label=wording.say("inbox.comment_pending"), css_classes=["dim-label", "caption"]))
+            send = Gtk.Button(label=wording.say("inbox.send_comment_now"), css_classes=["flat"],
+                              sensitive=ask["server"].state == "alive")
+            send.connect("clicked", lambda _b: self.view.request(
+                {"op": "inbox_send_now", "ask": ask["id"], "comment": queued["id"]}))
+            row.append(send)
+            bubble.append(row)
+        box.append(bubble)
 
 
 class InboxPage(Gtk.ScrolledWindow):
@@ -908,13 +990,25 @@ class InboxPage(Gtk.ScrolledWindow):
         self.win, self.cards = win, {}
         self.col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_top=18, margin_bottom=18,
                            margin_start=28, margin_end=28)
-        self.pending_label = Gtk.Label(label=wording.say("inbox.comment_pending"), xalign=0,
-                                       css_classes=["heading"], visible=False)
-        self.col.append(self.pending_label)
-        self.pending_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        self.col.append(self.pending_box)
-        self.asks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.asks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (what waits on you: no heading)
         self.col.append(self.asks_box)
+        self.pending_label = Gtk.Box(css_classes=["session-sidebar"], visible=False)  # (Queued: headed as the rest)
+        self.pending_label.append(Gtk.Label(label=wording.say("inbox.comment_pending"), xalign=0,
+                                            css_classes=["sidebar-folder"], margin_start=HEAD_INSET))
+        self.col.append(self.pending_label)
+        self.pending_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (answered, not yet taken)
+        self.col.append(self.pending_box)
+        self.dismissed_open = bool(load_settings().get("inbox_dismissed_open"))  # (folded till opened, and kept)
+        self.dismissed_label = markdownview.group_header(wording.say("inbox.dismissed"), not self.dismissed_open,
+                                                         self.toggle_dismissed)
+        self.dismissed_label.set_margin_start(HEAD_INSET)
+        self.dismissed_label.set_visible(False)
+        self.dismissed_label.add_css_class("session-sidebar")  # (the sidebar's header look: its small faint name)
+        self.col.append(self.dismissed_label)
+        self.dismissed_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,  # (answered lately: there to
+                                     css_classes=["session-sidebar"], visible=False)    # read again, a day's heading
+        self.col.append(self.dismissed_box)                                             # over each day's)
+        self.day_heads = {}  # (a day's key, sessionlist.date_group's: its heading)
         self.others = pickers.TreeList(selection_mode=Gtk.SelectionMode.NONE, css_classes=["navigation-sidebar"])
         self.others.connect("row-activated", lambda _l, row: getattr(row, "info", None) and self.open_chat(row.info))
         others = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["session-sidebar"])
@@ -923,7 +1017,7 @@ class InboxPage(Gtk.ScrolledWindow):
         self.empty = Gtk.Label(label=wording.say("inbox.nothing"), css_classes=["dim-label"], vexpand=True,
                                valign=Gtk.Align.CENTER, margin_top=80)
         self.col.append(self.empty)
-        self.set_child(self.col)
+        self.set_child(clamped(self.col))
         self.others_key = None
         self.refresh()
 
@@ -944,33 +1038,81 @@ class InboxPage(Gtk.ScrolledWindow):
             card.get_parent().remove(card)
             discard(card)
         prev = {self.pending_box: None, self.asks_box: None}
+        gone = []  # (the Dismissed ones: placed under their days, below)
         for a in asks:
             key = (a["server"].key, a["id"])
-            group = self.pending_box if any(c.get("pending") for c in a.get("comments") or []) else self.asks_box
+            group = self.asks_box if a.get("status") in ("waiting", "stopped") else self.pending_box \
+                if any(c.get("pending") for c in a.get("comments") or []) else self.dismissed_box
             card = self.cards.get(key)
             if card is None:
                 card = self.cards[key] = AskCard(self.win, a, self.open_ask)
-                group.insert_child_after(card, prev[group])
+                if group is not self.dismissed_box:
+                    group.insert_child_after(card, prev[group])
             else:
                 if card.ask != a or getattr(card.view, "face_alive", None) != (a["server"].state == "alive"):
                     card.update(a)  # (its host gone or back: drawn again too, #376)
-                if card.get_parent() is not group:
-                    card.get_parent().remove(card)
+                if group is self.dismissed_box:
+                    pass
+                elif card.get_parent() is not group:
+                    if card.get_parent() is not None:
+                        card.get_parent().remove(card)
                     group.insert_child_after(card, prev[group])
                 elif card.get_prev_sibling() is not prev[group]:
                     group.reorder_child_after(card, prev[group])
-            prev[group] = card
+            if group is self.dismissed_box:
+                gone.append(card)
+            else:
+                prev[group] = card
         self.pending_label.set_visible(prev[self.pending_box] is not None)
+        self.fill_dismissed(gone)
         self.fill_others()
         self.empty.set_visible(not asks and self.others.get_first_child() is None)
 
+    def toggle_dismissed(self):
+        self.dismissed_open = not self.dismissed_open
+        save_settings(inbox_dismissed_open=self.dismissed_open)
+        self.dismissed_label.set_collapsed(not self.dismissed_open)
+        self.dismissed_box.set_visible(self.dismissed_open)
+
+    def fill_dismissed(self, gone):
+        """The Dismissed cards (newest first) under a heading for each day they came, as the sidebar's days are
+        (Today, Yesterday, Oct 20, Older): the section folded till it's opened."""
+        now, want, seen = time.time(), [], set()
+        for card in gone:
+            key, label = date_group(card.ask["at"], now)
+            if key not in seen:
+                seen.add(key)
+                if key not in self.day_heads:
+                    self.day_heads[key] = Gtk.Label(label=label, xalign=0, css_classes=["sidebar-folder"],
+                                                    margin_start=HEAD_INSET)
+                self.day_heads[key].set_label(label)
+                want.append(self.day_heads[key])
+            want.append(card)
+        for key in [k for k in self.day_heads if k not in seen]:
+            head = self.day_heads.pop(key)
+            if head.get_parent() is not None:
+                head.get_parent().remove(head)
+        prev = None
+        for w in want:
+            if w.get_parent() is not self.dismissed_box:
+                if w.get_parent() is not None:
+                    w.get_parent().remove(w)
+                self.dismissed_box.insert_child_after(w, prev)
+            elif w.get_prev_sibling() is not prev:
+                self.dismissed_box.reorder_child_after(w, prev)
+            prev = w
+        self.dismissed_label.set_visible(bool(gone))
+        self.dismissed_box.set_visible(bool(gone) and self.dismissed_open)
+
     def fill_others(self):
         listed = [s for s in network().sessions() if not s.get("archived") and not s.get("draft")]
-        pending = [s for s in listed if s.get("asks")]
-        running = [s for s in listed if s.get("state") == "working" and not s.get("asks")]
+        pending = [s for s in listed if s.get("state") == "waiting" or s.get("asks") or s.get("cut")]
+        running = [s for s in listed if s.get("state") == "working" and s not in pending]
         def up(s):  # (its host there now or not: rows drawn while it was gone drawn again as it's back, #376)
             return getattr(s.get("server") or s.get("remote"), "state", None)
-        key = tuple((s["id"], s.get("state"), up(s), tuple(a.get("tool") or "" for a in s["asks"])) for s in pending) + \
+        key = tuple((s["id"], s.get("state"), s.get("cut"), up(s),
+                     tuple((a.get("request_id"), a.get("tool"), str(a.get("input"))) for a in s.get("asks") or []))
+                    for s in pending) + \
             ("|",) + tuple((s["id"], up(s)) for s in running)
         if key == self.others_key:
             return
@@ -979,34 +1121,115 @@ class InboxPage(Gtk.ScrolledWindow):
             self.others.remove(row)
             discard(row)
         sidebar = getattr(self.win, "sidebar", None)
-        for heading, group in ((wording.say("inbox.pending_requests"), pending), (wording.say("signal.running"),
-                                                                                    running)):
+        folded = set(load_settings().get("inbox_folded") or ())  # (Pending, Running: folded as the person left them)
+        for name, heading, group in (("pending", wording.say("inbox.pending_requests"), pending),
+                                     ("running", wording.say("signal.running"), running)):
             if not group or sidebar is None:
                 continue
-            box = markdownview.group_header(heading, False, lambda: None)
-            box.set_margin_top(tokens.px("gap.header-top"))
-            box.set_margin_start(tokens.px("gap.header-start"))
+            box = markdownview.group_header(heading, name in folded, lambda name=name: self.fold(name))
+            box.set_margin_top(tokens.px("rows.header-top"))
+            box.set_margin_start(tokens.px("rows.header-start"))
             self.others.append(Gtk.ListBoxRow(child=box, activatable=False, selectable=False))
+            if name in folded:  # (BaudeInternal#410)
+                continue
             placed = {}
             for s, depth, last in nested(group):  # (each under the chat that started it, its tree's line to it: #361)
                 info = remote_info(s)
                 row = sidebar.session_row(info, depth, last)
                 row.tree_parent = placed.get(s.get("spawned_by")) if depth else None
                 placed[s["id"]] = row
-                if group is pending:
+                if group is pending and s.get("asks"):
                     first = s["asks"][0]
-                    tool = toolnames.normalize_call(first.get("tool") or "", first.get("input"))[0]
-                    tool = toolnames.label(tool, wording.say("tool_calls.mcp")) if tool else wording.say("asks.a_tool")
-                    tag = Gtk.Label(label=wording.say("asks.allow_tool", tool=tool), valign=Gtk.Align.CENTER,
+                    title = toolnames.permission_title(first.get("tool") or "", first.get("input")) or wording.say("asks.a_tool")
+                    tag = Gtk.Label(label=wording.say("asks.allow_tool", tool=title), valign=Gtk.Align.CENTER,
                                     ellipsize=Pango.EllipsizeMode.END, max_width_chars=30)
                     tag.add_css_class("row-tag")
-                    row.get_child().insert_child_after(tag, row.get_child().get_first_child()) \
-                        if row.get_child().get_first_child() is not None else row.get_child().append(tag)
+                    before_dot(row, tag)
+                    if first.get("tool") != "AskUserQuestion" and (remote := s.get("server")) is not None and remote.state == "alive":
+                        for allow, label in ((True, wording.say("common.allow")), (False, wording.say("common.deny"))):
+                            button = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["flat"])
+                            button.connect("clicked", lambda _b, a=allow, session=s, request=first, host=remote:
+                                           self.answer_permission(host, session, request, a))
+                            row.get_child().append(button)
+                    row.dot.set_state("waiting")
+                elif group is pending:
+                    if s.get("cut"):
+                        tag = Gtk.Label(label=wording.say("cut_short.line"), valign=Gtk.Align.CENTER,
+                                        ellipsize=Pango.EllipsizeMode.END, max_width_chars=30)
+                        tag.add_css_class("row-tag")
+                        before_dot(row, tag)
+                        if (remote := s.get("server")) is not None and remote.state == "alive":  # (Continue, as Allow is)
+                            go = Gtk.Button(label=wording.say("common.continue"), valign=Gtk.Align.CENTER,
+                                            css_classes=["flat"])
+                            go.connect("clicked", lambda _b, session=s, host=remote: self.continue_cut(host, session))
+                            row.get_child().append(go)
                     row.dot.set_state("waiting")
                 else:
                     row.dot.set_state("working")
                 row.info = info
                 self.others.append(row)
+
+    def fold(self, name):
+        """Pending's or Running's arrow: that section folded, or opened, and kept so."""
+        folded = set(load_settings().get("inbox_folded") or ())
+        folded ^= {name}
+        save_settings(inbox_folded=sorted(folded))
+        self.others_key = None
+        GLib.idle_add(lambda: (self.fill_others(), False)[1])  # (not from inside its own header's click)
+
+    def continue_cut(self, remote, session):
+        """Continue a chat a restart cut short, as its own Continue does (cut_short.message sent it)."""
+        from toolcards import CUT_CONTINUE
+        remote.request({"op": "input", "session": session["id"], "msg": {
+            "type": "user", "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": CUT_CONTINUE}}},
+            lambda reply: toast(self, reply.get("error") or "") if reply.get("op") == "error" else None)
+
+    def answer_permission(self, remote, session, request, allow):
+        """Answer a listed permission on its host, then let its next listing remove the row's controls."""
+        rid = request.get("request_id")
+        if not rid or rid not in {a.get("request_id") for a in (remote.sessions.get(session["id"]) or {}).get("asks") or []}:
+            return
+        response = {"behavior": "allow"} if allow else \
+            {"behavior": "deny", "message": "The user denied this tool use."}
+        remote.request({"op": "input", "session": session["id"], "msg": {"type": "control_response",
+                       "response": {"subtype": "success", "request_id": rid, "response": response}}},
+                       lambda reply: toast(self, wording.say("inbox.not_waiting")) if reply.get("op") == "error" else None)
+
+
+def before_dot(row, w):
+    """w put in a listed chat's row just before its dot (after its name), as the phone's has its tag."""
+    dot = getattr(row, "dot", None)
+    box = row.get_child()
+    if dot is not None and dot.get_parent() is box:
+        box.insert_child_after(w, dot.get_prev_sibling())
+    else:
+        box.append(w)
+
+
+def clamped(child):
+    """child in a column as wide as the chat's (gap.chat-max), or the whole pane with ☰ → Full-width text on
+    (BaudeInternal#409)."""
+    clamp = Adw.Clamp(child=child, css_classes=["inbox-clamp"])
+    full_width(bool(load_settings().get("full_width")), (clamp,))
+    return clamp
+
+
+def full_width(on, clamps=None):
+    """The Inbox's pages across the whole pane, or the chat's column (windowview.apply_full_width's): every open
+    window's, if none are given."""
+    if clamps is None:
+        clamps, todo = [], list(Gtk.Window.list_toplevels())
+        while todo:
+            w = todo.pop()
+            if isinstance(w, Adw.Clamp) and w.has_css_class("inbox-clamp"):
+                clamps.append(w)
+            child = w.get_first_child()
+            while child is not None:
+                todo.append(child)
+                child = child.get_next_sibling()
+    for clamp in clamps:
+        clamp.set_maximum_size(100_000 if on else tokens.px("gap.chat-max"))
+        clamp.set_tightening_threshold(100_000 if on else tokens.px("gap.chat-tighten"))
 
 
 def nested(chats):
@@ -1036,25 +1259,26 @@ class AskPage(Gtk.Box):
         css()
         self.win, self.key, self.aid = win, ask["server"].key, ask["id"]
         self.view = AskView(win, ask)
+        self.view.threaded = True
+        self.view.menu()
         self.view.concluded = self.conclude  # (answered with a button: its tab closed, BaudeInternal#363)
         self.view.set_margin_top(18)
         self.view.set_margin_start(28)
         self.view.set_margin_end(28)
-        self.actions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_start=28, margin_end=28,
-                               margin_top=12, margin_bottom=12)
-        for row in (self.view.form_box, self.view.pictures_row, self.view.buttons_row):
-            self.view.remove(row)
-            self.actions.append(row)
+        self.view.set_margin_bottom(18)  # (its form and buttons under its body, as it scrolls: only the box you
+        # write in stays at the foot)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.banner = Adw.Banner(title=wording.say("inbox.gone"), revealed=False)
         col.append(self.banner)
         col.append(self.view)
-        self.scroll = Gtk.ScrolledWindow(child=col, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.history = Gtk.Expander(label=wording.say("inbox.thread_history"), margin_start=28, margin_end=28,
+                                    margin_bottom=18, css_classes=["ask-history"])  # (at its foot, folded: its earlier
+        self.thread = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=10)  # versions and what
+        self.history.set_child(self.thread)                                                    # you wrote between)
+        col.append(self.history)
+        self.draw_thread(ask)
+        self.scroll = Gtk.ScrolledWindow(child=clamped(col), vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.append(self.scroll)
-        self.action_scroll = Gtk.ScrolledWindow(child=self.actions, max_content_height=360,
-                                                propagate_natural_height=True,
-                                                hscrollbar_policy=Gtk.PolicyType.NEVER)
-        self.append(self.action_scroll)
         bot = asker(ask) if not ask.get("run") else ask.get("bot") or "Bot"  # (the asking chat, or task's Bot)
         self.writing = composerview.Composer(send_tip=wording.say("inbox.send_to", bot=bot))
         self.writing.set_margin_start(20)
@@ -1065,7 +1289,23 @@ class AskPage(Gtk.Box):
         keys.connect("key-pressed", self._key)
         self.writing.input.add_controller(keys)
         self.append(self.writing)
-        self.writing.set_visible(writes_to(ask))
+        buf = self.writing.input.get_buffer()
+        buf.set_text(DRAFTS.get((self.key, self.aid), ""))
+        buf.connect("changed", lambda b: self.keep_draft())
+        self.show_box(ask)
+
+    def keep_draft(self):
+        text = self.writing.text()
+        if text.strip():
+            DRAFTS[(self.key, self.aid)] = text
+        else:
+            DRAFTS.pop((self.key, self.aid), None)
+
+    def show_box(self, ask):
+        """Its box, while it writes to whoever asked (writes_to); stopped, only with what's written in it, not sent."""
+        live = writes_to(ask)
+        self.writing.set_visible(live or bool(self.writing.text().strip()))
+        self.writing.gate("stopped", not live)
 
     def conclude(self):
         """Answered with one of its buttons: its tab closed, the Inbox's list shown."""
@@ -1074,20 +1314,88 @@ class AskPage(Gtk.Box):
             tabs.close(("ask", self.key, self.aid))
 
     def _key(self, _c, keyval, _code, state):
-        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and composerview.sends(state):
+        buf = self.writing.input.get_buffer()
+        if composerview.leave_wrapped(buf, keyval, state):
+            return True
+        if composerview.tab_key(self.writing.markdown, keyval, state):
+            return True
+        if keyval in (Gdk.KEY_Up, Gdk.KEY_Down) and state & Gdk.ModifierType.ALT_MASK and \
+                not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK | Gdk.ModifierType.SHIFT_MASK):
+            return self.writing.markdown.move_item(-1 if keyval == Gdk.KEY_Up else 1)
+        if not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK) and \
+                composerview.wrap_selection(buf, chr(Gdk.keyval_to_unicode(keyval) or 0)):
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if not composerview.sends(state):
+                return composerview.newline_key(self.writing.markdown, state)
             self.send()
             return True
         return False
 
     def send(self):
         text = self.writing.text().strip()
-        if not text:
+        if not text or self.writing.gates:
             return
         buf = self.writing.input.get_buffer()
 
-        def done(_reply):
+        own = True  # (the words answer it, its tab closed as a button's)
+
+        def done(reply):
             buf.set_text("")
+            if own and reply.get("op") != "error":
+                self.conclude()
         self.view.request({"op": "inbox_say", "ask": self.aid, "text": text}, done)
+
+    def draw_thread(self, ask):
+        """Its thread, oldest first, under Changes | Whole (for every version at once): each earlier version, what it
+        changed from the one before as Record draws a change (botmemory.review), or the whole of it, and what you
+        wrote back between them, as bubbles; Show Thread History, folded, at its foot (none with no earlier version or
+        reply)."""
+        while (child := self.thread.get_first_child()) is not None:
+            self.thread.remove(child)
+            discard(child)
+        versions = ask["versions"]
+        items = [(v["at"], "version", n) for n, v in enumerate(versions[:-1], 1)] + \
+            [(c.get("at") or 0, "comment", c) for c in ask.get("comments") or []]
+        mode = getattr(self, "thread_mode", "changes")
+        if len(versions) > 2:  # (more than one earlier version: Changes or Whole for all of them)
+            toggles = Gtk.Box(css_classes=["linked"], halign=Gtk.Align.START)
+            changes = Gtk.ToggleButton(label=wording.say("meta.tool_changes"), active=mode == "changes")
+            whole = Gtk.ToggleButton(label=wording.say("inbox.whole"), group=changes, active=mode == "whole")
+            for b_, m in ((changes, "changes"), (whole, "whole")):
+                b_.connect("toggled", lambda b_, m=m: b_.get_active() and self.set_thread_mode(m, ask))
+            toggles.append(changes)
+            toggles.append(whole)
+            self.thread.append(toggles)
+        for _at, kind, it in sorted(items, key=lambda x: x[0]):
+            if kind == "comment":
+                bubble = markdownview.message_bubble(it.get("text") or "", "ask-comment", spacing=2)
+                bubble.append(Gtk.Label(label=when(it.get("at") or 0), xalign=1, css_classes=["dim-label", "caption"]))
+                self.thread.append(bubble)
+            else:
+                self.thread.append(self.version_item(ask, it, mode))
+        self.history.set_visible(len(versions) > 1 or bool(ask.get("comments")))
+
+    def set_thread_mode(self, mode, ask):
+        if getattr(self, "thread_mode", "changes") != mode:
+            self.thread_mode = mode
+            self.draw_thread(find_ask(self.key, self.aid) or ask)
+
+    def version_item(self, ask, n, mode):
+        """An earlier version in its thread: Version n · when, then what it changed from the one before (the first:
+        all of it), or all of it."""
+        import botmemory
+        v = ask["versions"][n - 1]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["ask-thread-item"])
+        head = Gtk.Box(spacing=8)
+        head.append(Gtk.Label(label=wording.say("inbox.version_n", n=str(n)), css_classes=["heading"]))
+        head.append(Gtk.Label(label=when(v["at"]), css_classes=["dim-label", "caption"], hexpand=True, xalign=0))
+        box.append(head)
+        if mode == "changes" and n > 1:
+            box.append(botmemory.review(self.win, ask["versions"][n - 2]["body"], v["body"]))
+        else:
+            box.append(AskMarkdown(ask, n))
+        return box
 
     def refresh(self):
         ask = find_ask(self.key, self.aid)
@@ -1097,9 +1405,10 @@ class AskPage(Gtk.Box):
             self.view.draw()
             return
         self.banner.set_revealed(False)
-        self.writing.set_visible(writes_to(ask))
+        self.show_box(ask)
         if ask != self.view.ask:
             self.view.update(ask)
+            self.draw_thread(ask)
 
 
 class InboxRow(Gtk.Button):
@@ -1185,20 +1494,32 @@ class AskInChat(Gtk.Box):
         self.connect("unmap", lambda *_: self.changed in network().listeners and network().listeners.remove(self.changed))
 
     def find(self):
-        return next((a for a in network().asks() if a.get("id") == self.aid), None)
+        """The ask, while it waits on the person (answered, or Dismissed: the call's own card, Answered)."""
+        return next((a for a in network().asks() if a.get("id") == self.aid and a.get("status") in
+                     ("waiting", "stopped")), None)
 
     @staticmethod
     def cut_card(card):
         """The whole ask cut CUT px down, its pictures, form and buttons too (in the Inbox only its body is: a chat
-        keeps its own text in view), Show more under it, as the Inbox's list has it."""
-        card.remove(card.view)
+        keeps its own text in view), Show more under it, as the Inbox's list has it; not cut where all it'd hide is its
+        form and buttons (BaudeInternal#396; its pictures are worth it). Who it's from not said: it's in the chat that asked (#397)."""
+        view = card.view
+        view.no_sender = True
+        view.draw()
+        card.remove(view)
         show = Gtk.Button(label=wording.say("git.show_more"), css_classes=["flat"], halign=Gtk.Align.START,
                           visible=False)
 
         def cut_changed(cut):
             show.set_visible(cut or clip.open)
             clip.queue_draw()
-        clip = card.clip = Cut(card.view, CUT, cut_changed)
+        def text_end(width):
+            end = 0
+            for w in (view.top, view.body_box, view.comments_box, view.pictures_row):  # (its pictures too: what it's about)
+                if w.get_visible():
+                    end += w.measure(Gtk.Orientation.VERTICAL, width)[1] + (view.get_spacing() if end else 0)
+            return end
+        clip = card.clip = Cut(view, CUT, cut_changed, text_end)
 
         def toggle(*_):
             clip.set_open(not clip.open)

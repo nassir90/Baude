@@ -169,8 +169,8 @@ fun markdownBlocks(md: String): List<Block> {
 
 private const val W = "\\p{L}\\p{N}_"
 private val CODE_SPAN = Regex("`([^`\\n]+)`")
-private val MD_LINK = Regex("""\[([^\]]+)]\(([^)\s]+)\)""")
-private val BARE_URL = Regex("(?<![$W/])(https?://[^\\s<>()\\[\\]`*\\u0000]+[^\\s<>()\\[\\]`*.,;:!?'\"\\u0000])")
+private val MD_LINK = Regex("""\[([^\]]+)]\((?:<([^>\n]+)>|([^)\s]+))\)""")
+private val BARE_URL = Regex("(?<![$W/])((?:https?|file)://[^\\s<>()\\[\\]`*\\u0000]+[^\\s<>()\\[\\]`*.,;:!?'\"\\u0000])")
 private val BOLD_ITALIC = Regex("\\*\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*\\*", RegexOption.DOT_MATCHES_ALL)
 private val BOLD = Regex("\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*", RegexOption.DOT_MATCHES_ALL)
 private val STAR_ITALIC = Regex("(?<![$W*])\\*(?![\\s*])(.+?)(?<![\\s*])\\*(?![$W*])")
@@ -271,7 +271,8 @@ internal fun inlineMarkup(text: String, place: ChatPlace?, pills: Boolean = fals
     }
     if ("](" in p) p = MD_LINK.replace(p) { m ->
         val inner = KEPT.replace(emphasis(esc(m.groupValues[1]))) { bare[it.groupValues[1].toInt()] }
-        keep(linkMarkup(place, m.groupValues[2], m.groupValues[1], inner, pills))
+        val target = m.groupValues[2].ifEmpty { m.groupValues[3] }
+        keep(linkMarkup(place, target, m.groupValues[1], inner, pills))
     }
     if ("://" in p) p = BARE_URL.replace(p) { keep(linkMarkup(place, it.groupValues[1], null, null, pills)) }
     if (pills && place != null && '#' in p) p = BARE_PR.replace(p) { m ->
@@ -280,11 +281,14 @@ internal fun inlineMarkup(text: String, place: ChatPlace?, pills: Boolean = fals
     }
     if (place != null) p = REF_PLAIN.replace(p) { m -> refLink(m.value, esc(m.value), false, place)?.let { keep(it) } ?: m.value }
     if ("--" in p) p = EM_DASH.replace(p, "—")
-    val s = emphasis(linkPaths(esc(p), place))
+    val s = emphasis(linkPaths(esc(p), place)).let { t -> // (a change's marks, diffMarkdown's: put in, taken out)
+        if (t.any { it in DIFF_MARKS }) t.replace(INS_OPEN, "<ins>").replace(INS_CLOSE, "</ins>")
+            .replace(DEL_OPEN, "<del>").replace(DEL_CLOSE, "</del>") else t
+    }
     return if ('\u0000' in s) KEPT.replace(s) { marks[it.groupValues[1].toInt()] } else s
 }
 
-private val TAG = Regex("""<(/?)(b|i|s|code|a)((?: [a-z]+="[^"]*")*)>""")
+private val TAG = Regex("""<(/?)(b|i|s|code|a|ins|del)((?: [a-z]+="[^"]*")*)>""")
 private val ATTR = Regex(""" ([a-z]+)="([^"]*)"""")
 private val PILL = Regex("""<pill state="([^"]*)" href="([^"]*)">(.*?)</pill>""")
 private val PILL_MARK = Regex("(\\d+)")
@@ -292,7 +296,7 @@ private val PILL_MARK = Regex("(\\d+)")
 /** inlineMarkup's markup as styled text: links in the accent, underlined; a file's or a folder's goes to file, a
  * URL's to open. */
 internal fun annotate(markup: String, accent: Color, open: (String) -> Unit, file: (String, Int?, Boolean) -> Unit,
-                      ref: (String) -> Unit = {}): AnnotatedString =
+                      ref: (String) -> Unit = {}, added: Color = Color(0x4026A269), removed: Color = Color(0x40C01C28)): AnnotatedString =
     buildAnnotatedString {
         val open_ = ArrayList<String>()
         val counts = ArrayList<String?>() // (an open link's count of matches, shown after its text while a Signal link has several)
@@ -333,6 +337,8 @@ internal fun annotate(markup: String, accent: Color, open: (String) -> Unit, fil
                 "b" -> pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
                 "i" -> pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
                 "s" -> pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                "ins" -> pushStyle(SpanStyle(background = added)) // (a change's put in, as Record draws it: green)
+                "del" -> pushStyle(SpanStyle(background = removed, textDecoration = TextDecoration.LineThrough))
                 "code" -> pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = Type.mono.fontSize,
                     background = Tokens.Markdown.codeSpan))
                 else -> {
@@ -386,8 +392,9 @@ internal fun rememberInline(text: String, pills: Boolean = false): AnnotatedStri
         val key = listOf(text, place, known, signal, c.accent, pills)
         inlineCache.get(key) ?: annotate(text.split("\n").joinToString("\n") { inlineMarkup(it, place, pills) }, c.accent,
             { url -> try { uri.openUri(url) } catch (_: Exception) {} },
-            { path, line, dir -> place?.let { FileLinks.open(Wanted(it.hostId, path, line, dir)) } },
-            { name -> SignalLinks.tap(name) }).also { inlineCache.put(key, it) }
+            { path, line, dir -> place?.let { FileLinks.open(Wanted(it.hostId, path, line, dir, it.sid)) } },
+            { name -> SignalLinks.tap(name) }, c.added.copy(alpha = 0.28f), c.removed.copy(alpha = 0.24f))
+            .also { inlineCache.put(key, it) }
     }
 }
 

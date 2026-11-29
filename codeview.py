@@ -53,6 +53,153 @@ import widgets  # noqa: E402
 
 
 CODE_LIMIT = 4 * 1024 * 1024  # bigger files open in the editor instead
+REMOTE_PROBE_LIMIT = 64 * 1024  # initial chunk fetched when opening a remote file link
+_REMOTE_URI_RE = re.compile(r"(?:file://(?:localhost)?)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?$")
+
+
+def format_size(n):
+    """Human-readable byte size (e.g. '420 B', '14.2 KB', '3.8 MB')."""
+    if n is None:
+        return "?"
+    v = float(max(0, int(n)))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if v < 1024 or unit == "TB":
+            return f"{int(v)} {unit}" if unit == "B" else f"{v:.1f} {unit}"
+        v /= 1024
+
+
+def resolve_remote_uri(uri, cwd, home="/"):
+    """(absolute path, line) for a link in a remote chat, or None if it is a non-file URL."""
+    if re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) and not uri.lower().startswith("file:"):
+        return None
+    m = _REMOTE_URI_RE.fullmatch(uri)
+    if not m:
+        return None
+    raw = urllib.parse.unquote(m[1])
+    base_home = (home or "/").rstrip("/") or "/"
+    if raw == "~":
+        raw = base_home
+    elif raw.startswith("~/"):
+        raw = base_home + raw[1:]
+    base = cwd or base_home
+    path = os.path.normpath(os.path.join(base, raw))
+    line = int(m[2] or m[3]) if (m[2] or m[3]) else None
+    return path, line
+
+
+def _say_remote_error(win, text):
+    if hasattr(win, "note"):
+        win.note(text)
+    elif hasattr(win, "toast"):
+        win.toast(text)
+    else:
+        toast(win, text)
+
+
+def download_remote_file(win, r, path, *, session=None, first=None, size=None, host_label=None):
+    """Prompt for a destination (defaulting to Downloads) and stream-download a remote file across the mesh."""
+    name = os.path.basename(path.rstrip("/")) or "download"
+    dlg = Gtk.FileDialog(title=wording.say("file_view.save_as", name=name), modal=True, initial_name=name)
+    dl_dir = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) or os.path.expanduser("~/Downloads")
+    if dl_dir and os.path.isdir(dl_dir):
+        dlg.set_initial_folder(Gio.File.new_for_path(dl_dir))
+
+    def chosen(d, res):
+        try:
+            dest_file = d.save_finish(res)
+        except GLib.Error:
+            return
+        dest = dest_file.get_path() if dest_file is not None else None
+        if not dest:
+            return
+        prog_toast = None
+        if hasattr(win, "toasts"):
+            prog_toast = Adw.Toast(title=GLib.markup_escape_text(wording.say("file_view.downloading", name=name)),
+                                   timeout=0)
+            win.toasts.add_toast(prog_toast)
+        last_update = [0.0]
+
+        def on_progress(done, total):
+            now = time.monotonic()
+            if prog_toast is None or now - last_update[0] < 0.2:
+                return
+            last_update[0] = now
+            title = wording.say("file_view.downloading_progress", name=name, done=format_size(done),
+                                total=format_size(total)) if total else wording.say("file_view.downloading", name=name)
+            GLib.idle_add(lambda t=title: (prog_toast.set_title(GLib.markup_escape_text(t)), False)[1])
+
+        def worker():
+            ok, err = r.download_file(path, dest, session=session, first=first, size=size, progress=on_progress)
+
+            def finish():
+                if prog_toast is not None:
+                    prog_toast.dismiss()
+                if ok:
+                    if hasattr(win, "toasts"):
+                        done_toast = Adw.Toast(
+                            title=GLib.markup_escape_text(wording.say("file_view.saved", name=name)),
+                            button_label=wording.say("images.show_in_folder"), timeout=6)
+                        done_toast.connect("button-clicked", lambda *_: Gtk.FileLauncher(
+                            file=Gio.File.new_for_path(dest)).open_containing_folder(win, None, None))
+                        win.toasts.add_toast(done_toast)
+                else:
+                    _say_remote_error(win, wording.say("file_view.download_failed", name=name, why=err or ""))
+                return False
+
+            GLib.idle_add(finish)
+
+        threading.Thread(target=worker, daemon=True, name="mesh-download").start()
+
+    dlg.save(win, None, chosen)
+
+
+def open_remote_file(win, r, path, line=None, *, session=None, host_label=None):
+    """Fetch a remote file's initial chunk: show text files in a Code tab (with Download button), or prompt to
+    download binary / large files (such as .zip archives) across the mesh."""
+    from baudelib import wire
+    host = host_label or r.label
+
+    def probed(reply):
+        if reply.get("op") != "file" or reply.get("error"):
+            _say_remote_error(win, wording.say("file_view.unreadable", path=path, host=host,
+                                               why=wire.said(reply) or wording.say("file_view.not_text")))
+            return
+        first = base64.b64decode(reply.get("data") or "")
+        size = reply.get("size")
+        truncated = bool(reply.get("truncated"))
+        is_binary = b"\0" in first[:8192]
+        too_big = isinstance(size, int) and size > CODE_LIMIT
+        if is_binary or too_big:
+            download_remote_file(win, r, path, session=session, first=first, size=size, host_label=host)
+            return
+        remote_ref = (r, path, session, host)
+        if not truncated:
+            win.show_code(path, line, text=first.decode("utf-8", "replace"),
+                          note=wording.say("file_view.on_host", host=host), remote=remote_ref)
+            return
+
+        def fetch_rest():
+            data, err = r.read_file_all(path, session=session, first=first, size=size, limit=CODE_LIMIT)
+
+            def done():
+                if data is None:
+                    _say_remote_error(win, wording.say("file_view.unreadable", path=path, host=host,
+                                                       why=err or wording.say("file_view.not_text")))
+                elif b"\0" in data[:8192]:
+                    download_remote_file(win, r, path, session=session, first=data, size=size, host_label=host)
+                else:
+                    win.show_code(path, line, text=data.decode("utf-8", "replace"),
+                                  note=wording.say("file_view.on_host", host=host), remote=remote_ref)
+                return False
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=fetch_rest, daemon=True, name="mesh-read-file").start()
+
+    ask = {"op": "read_file", "path": path, "limit": REMOTE_PROBE_LIMIT, "offset": 0}
+    if session:
+        ask["session"] = session
+    r.request(ask, probed)
 
 
 def python_context(text, line):
@@ -482,7 +629,7 @@ class CodePage(Gtk.Box):
 
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        self.win, self.path, self.text, self.line = win, None, "", None
+        self.win, self.path, self.text, self.line, self.remote_file = win, None, "", None, None
         head = Gtk.Box(spacing=6)
         head.add_css_class("code-bar")  # (on the frame's colour, as the window's bars are: theming.CSS)
         self.where = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START, hexpand=True)  # (the folder it's in)
@@ -500,11 +647,18 @@ class CodePage(Gtk.Box):
         self.wrap_btn.connect("toggled", lambda b: (self.code.set_wrap(b.get_active()),
                                                     save_settings(code_wrap=b.get_active())))
         head.append(self.wrap_btn)
-        files_btn = Gtk.Button(icon_name="folder-symbolic", tooltip_text=wording.say("code_view.show_in_files"))
-        files_btn.add_css_class("flat")
-        files_btn.connect("clicked", lambda *_: self.path and os.path.exists(self.path) and
-                          self.win.show_folder(os.path.dirname(self.path), self.path))
-        head.append(files_btn)
+        self.download_btn = Gtk.Button(icon_name="go-bottom-symbolic",
+                                       tooltip_text=wording.say("file_view.download"), visible=False)
+        self.download_btn.add_css_class("flat")
+        self.download_btn.connect("clicked", lambda *_: self.remote_file and download_remote_file(
+            self.win, self.remote_file[0], self.remote_file[1], session=self.remote_file[2],
+            host_label=self.remote_file[3]))
+        head.append(self.download_btn)
+        self.files_btn = Gtk.Button(icon_name="folder-symbolic", tooltip_text=wording.say("code_view.show_in_files"))
+        self.files_btn.add_css_class("flat")
+        self.files_btn.connect("clicked", lambda *_: self.path and os.path.exists(self.path) and
+                               self.win.show_folder(os.path.dirname(self.path), self.path))
+        head.append(self.files_btn)
         self.editor_btn = Gtk.Button(icon_name="document-edit-symbolic",
                                      tooltip_text=wording.say("code_view.open_in_editor"))
         self.editor_btn.add_css_class("flat")
@@ -546,9 +700,12 @@ class CodePage(Gtk.Box):
             return None
         return f"{os.path.abspath(self.path)}:{self.line}" if self.line else os.path.abspath(self.path)
 
-    def show(self, path, text, line=None, note=None):
+    def show(self, path, text, line=None, note=None, remote=None):
         """Show path's text at line; for Python, the class around the line (or the one its signature names)."""
-        self.path, self.text, self.line = path, text, line
+        self.path, self.text, self.line, self.remote_file = path, text, line, remote
+        self.download_btn.set_visible(remote is not None)
+        self.files_btn.set_visible(remote is None)
+        self.editor_btn.set_visible(remote is None)
         self.empty.set_visible(False)
         self.code.set_visible(True)
         root = self.win.signal.root if self.win.signal else self.win.run_cwd

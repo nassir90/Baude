@@ -196,7 +196,7 @@ private fun runsFree(model: String?): Boolean {
 }
 
 /** The context's word and its bar (chatparts.ContextUsage): the count drawn in the bar, in the window's colour over the
- * fill and in the text's after it; the fill the accent, amber past 60 %, red past 85 %. */
+ * fill and in the text's after it; the fill the accent. */
 @Composable
 fun ContextMeter(shown: ContextShown, full: Boolean, text: Color) {
     val c = LocalBaude.current
@@ -204,11 +204,7 @@ fun ContextMeter(shown: ContextShown, full: Boolean, text: Color) {
         if (shown.text == null) Text(shown.label, style = Type.caption, color = text, maxLines = 1, overflow = TextOverflow.Ellipsis)
         val count = shown.text ?: return@Row
         val value = if (full) 1f else shown.value
-        val fill = when {
-            value > 0.85f -> c.error
-            value > 0.6f -> c.warning
-            else -> c.accentBg
-        }
+        val fill = c.accentBg // (the accent, however full: no amber or red)
         val small = Type.caption.copy(fontSize = Type.caption.fontSize * 0.8f, fontFeatureSettings = "tnum")
         // (the fill's edge, and each colour's span of the count, in the bar's own width: the count's centred in it)
         fun DrawScope.edge() = floor(size.width * value)
@@ -230,6 +226,14 @@ fun ContextMeter(shown: ContextShown, full: Boolean, text: Color) {
                 }.padding(horizontal = 3.dp))
         }
     }
+}
+
+/** A host's name, verbatim, in a faint rounded box, as a chat's status bar shows the host it lives on (widgets.host_tag). */
+@Composable
+fun HostTag(name: String, color: Color, modifier: Modifier = Modifier) {
+    val c = LocalBaude.current
+    Text(name, style = Type.mono.copy(fontSize = Type.caption.fontSize), color = color, maxLines = 1,
+        modifier = modifier.clip(RoundedCornerShape(4.dp)).background(c.fg.copy(alpha = 0.10f)).padding(horizontal = 5.dp))
 }
 
 /** The thin bar under a chat's box (BaudeWindow's status bar): the working dots, the chat's host, its folder and last
@@ -281,9 +285,7 @@ fun StatusBar(chat: Chat, openPage: (String) -> Unit) {
             WorkingDots(dots, ((now - chat.activityAt) / 1000).coerceAtLeast(0))
         }
         Box(Modifier.layoutId("host")) {
-            Text(Mesh.label(at), style = Type.mono.copy(fontSize = Type.caption.fontSize), color = text, maxLines = 1,
-                modifier = Modifier.clip(RoundedCornerShape(4.dp)).background(c.fg.copy(alpha = 0.10f)).padding(horizontal = 5.dp)
-                    .tip((if (address != null) Wording.StatusBar.hostTipAt(address = address) else Wording.StatusBar.hostTip) +
+            HostTag(Mesh.label(at), text, Modifier.tip((if (address != null) Wording.StatusBar.hostTipAt(address = address) else Wording.StatusBar.hostTip) +
                         (session?.account?.name?.let { "\n" + Wording.Subscriptions.accountLine(name = it) } ?: "")))
         }
         val cwd = session?.cwd.orEmpty()

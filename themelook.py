@@ -368,5 +368,5 @@ def settings_row():
         name = names[r.get_selected()]
         pick(None if name == DEFAULT else name)
     row.connect("notify::selected", changed)
-    depsview.ask({"via": "local"}, took, {"op": "themes"})
+    depsview.ask({"via": "local"}, widgets.unless_gone(row, took), {"op": "themes"})
     return follow_setting(row, "theme", lambda v: show(names + ([v] if v and v not in names else [])))

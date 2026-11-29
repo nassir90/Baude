@@ -784,6 +784,8 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             self.show_panel(True)
         if state.get("draft") and (not hosts or state.get("draft_dirty")):
             self.input.get_buffer().set_text(state["draft"])
+        elif state.get("draft") and not widgets.typed_text(self.input):  # (a host's chat's, its host's copy not in yet:
+            self.set_box(state["draft"])  # as it was, at once, not dirty: its host's put over it as it attaches, #393)
         if state.get("draft"):
             widgets.put_caret(self.input, state.get("caret"))
         if state.get("btw_draft"):

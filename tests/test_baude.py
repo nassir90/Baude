@@ -3982,6 +3982,26 @@ def test_sidebar_group_filter_kept_as_picked(app):
         close(win)
 
 
+def test_restart_puts_a_hosts_draft_back_at_once(app):
+    """A restart puts a host's chat's draft back in the box at once, as it was left (BaudeInternal#393), not a second
+    later once its host's copy comes as it attaches; put back clean, so it's never saved over its host's."""
+    win = app.window()
+    saved = []
+    try:
+        win.remote = type("R", (), {"state": "alive", "sessions": {}})()
+        win.hd_open = lambda: True
+        win.draft_key = lambda: "k"
+        win.hd = {"sid": win.session_id, "rev": 0, "text": None, "flight": 0, "held": None, "dirty": False,
+                  "failed": False, "tries": 0, "epoch": 0, "base": "", "typed_in": 0, "sent": None}
+        win.save_host_draft = lambda *a: saved.append(a)
+        win.apply_restart_state({"draft": "half a thought", "caret": None, "draft_dirty": False})
+        assert widgets.typed_text(win.input) == "half a thought"
+        assert not saved
+    finally:
+        win.remote = None
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

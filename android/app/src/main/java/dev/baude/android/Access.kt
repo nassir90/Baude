@@ -79,7 +79,9 @@ fun AccessRule(cap: String, own: JSONObject?, state: JSONObject, chat: Boolean =
     fun ruleNamed(name: String): JSONObject? = if (chat && own?.optJSONObject(name) == null) null else checked[name]
     val editable = state.optBoolean("editable")
     val members = state.optJSONArray("members")?.let { m -> (0 until m.length()).map { m.getJSONObject(it) } }.orEmpty()
-    val known = members.associate { it.optString("id") to it.optString("name") }
+    val groups = state.optJSONObject("groups") // (its groups of hosts, offered as a rule's members too: BaudeInternal#319)
+    val known = members.associate { it.optString("id") to it.optString("name") } +
+        (groups?.keys()?.asSequence()?.associate { "group:$it" to it }.orEmpty())
     Column(Modifier.fillMaxWidth().alpha(if (editable) 1f else 0.5f).padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(title ?: PhoneAccess.named(cap), style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)

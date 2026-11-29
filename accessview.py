@@ -447,19 +447,85 @@ class Page(Adw.PreferencesPage):
         for shown in self.rows.values():
             self.group.add(shown)
         self.add(self.group)
+        # (its groups of hosts, which a rule can name in place of each of them: BaudeInternal#319)
+        self.groups_group = Adw.PreferencesGroup(title=wording.say("access.groups"))
+        self.add(self.groups_group)
+        self.groups, self.hosts, self.group_rows = {}, [], []
         self.error = None
         ask(self.where, {"op": "access"}, self.took)
 
     def took(self, reply):
         if "op" not in reply or reply["op"] == "error":
             from baudelib import wire
+            if self.groups and "op" in reply:  # (a change to its groups refused: said, the page as it was)
+                from widgets import toast
+                toast(self, wording.say("access.failed", why=wire.said(reply)))
+                return False
             text = wire.said(reply) if "op" in reply else reply.get("error") or ""
             self.error = Adw.ActionRow(title=GLib.markup_escape_text(text), sensitive=False)
             self.group.add(self.error)
             return False
+        state = reply["state"]
+        self.groups = state.get("groups") or {}
+        self.hosts = [m for m in state.get("members") or () if not access.group_of(m.get("id"))]
+        state = {**state, "members": [*self.hosts, *({"id": access.GROUP + n, "name": n} for n in self.groups)]}
         for shown in self.rows.values():
-            shown.answered(reply)
+            shown.answered({**reply, "state": state})
+        self.show_groups(state.get("editable", True))
         return False
+
+    def show_groups(self, editable):
+        """Its groups of hosts: each a row (its name, its hosts), opened to change it; New Host Group… under them."""
+        for r in self.group_rows:
+            self.groups_group.remove(r)
+        names = {m["id"]: m["name"] for m in self.hosts}
+        self.group_rows = []
+        for name, members in self.groups.items():
+            r = Adw.ActionRow(title=GLib.markup_escape_text(name), activatable=editable,
+                              subtitle=GLib.markup_escape_text(", ".join(names.get(m, m[:8]) for m in members) or
+                                                               wording.say("access.nobody")))
+            if editable:
+                r.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+                r.connect("activated", lambda _r, name=name: self.edit_group(name))
+            self.group_rows.append(r)
+        if editable:
+            add = Adw.ButtonRow(title=wording.say("access.new_group"), end_icon_name="list-add-symbolic")
+            add.connect("activated", lambda _r: self.edit_group(None))
+            self.group_rows.append(add)
+        for r in self.group_rows:
+            self.groups_group.add(r)
+
+    def edit_group(self, name):
+        """A group of hosts made (name None) or changed: its name and a check for each host; Remove for one there."""
+        entry = Adw.EntryRow(title=wording.say("access.group_name"), text=name or "")
+        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        rows.append(entry)
+        checks = {}
+        for m in self.hosts:
+            check = Gtk.CheckButton(active=m["id"] in self.groups.get(name or "", ()), valign=Gtk.Align.CENTER)
+            r = Adw.ActionRow(title=GLib.markup_escape_text(m["name"]), activatable_widget=check)
+            r.add_prefix(check)
+            rows.append(r)
+            checks[m["id"]] = check
+        dlg = Adw.AlertDialog(heading=wording.say("access.groups"), extra_child=rows, close_response="cancel",
+                              default_response="save")
+        dlg.add_response("cancel", wording.say("common.cancel"))
+        if name is not None:
+            dlg.add_response("remove", wording.say("common.remove"))
+            dlg.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.add_response("save", wording.say("common.save"))
+        dlg.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+
+        def answered(_d, response):
+            if response not in ("save", "remove"):
+                return
+            groups = {k: v for k, v in self.groups.items() if k != name}
+            if response == "save":
+                groups[entry.get_text().strip()] = [k for k, c in checks.items() if c.get_active()]
+            ask(self.where, {"op": "access_set", "groups": groups}, self.took)
+        dlg.connect("response", answered)
+        dlg.present(self.get_root())
+        return dlg
 
 
 def chat_dialog(parent, remote, session, title):

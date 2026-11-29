@@ -21,6 +21,16 @@
     "editable": {
       "type": "boolean",
       "description": "The connection asking may change them (access_set): a head on its machine or over ssh, else a member the access_write rule allows."
+    },
+    "groups": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "description": "The host's groups of hosts (BaudeInternal#319): each by its name, its members' ids. A rule's members name one as \"group:<name>\"."
     }
   },
   "required": [

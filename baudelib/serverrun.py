@@ -1276,13 +1276,15 @@ class ServerRunning:
                     with self.lock:
                         self.access.set_own(s.meta, msg.get("capability"), msg.get("rule"))
                         self.save(s)
+                elif msg.get("groups") is not None:  # (its groups of hosts: BaudeInternal#319)
+                    self.access.set_groups(msg["groups"])
                 elif msg.get("capability") is not None and msg.get("rule") is not None:
                     self.access.set(msg["capability"], msg["rule"])
                 else:
                     raise ValueError(wording.say("access.bad_rule"))
             except (OSError, ValueError) as e:
                 return reply("error", error=str(e))
-            self.log(f"access: {sid or msg['capability']} set by {conn.member or 'a head here'}")
+            self.log(f"access: {sid or msg.get('capability') or 'groups'} set by {conn.member or 'a head here'}")
         own = access.own_rules(s.meta) if s is not None else {}
         return reply(op, state=self.access.state(conn, [m for r in own.values() for m in r.get("members") or ()]),
                      session=sid if s is not None else None, chat=own or None)

@@ -20,6 +20,10 @@
     "bad_rule": "Not a rule: everybody, nobody, or chosen with members",
     "failed": "Couldn't change access: {$why}",
     "desktop_listed": "A Claude Desktop chat only listed here goes by the host's rule till it's written in",
-    "n_more": "{$n} more"
+    "n_more": "{$n} more",
+    "bad_groups": "Groups need a name (letters, numbers, spaces, - or .) and members",
+    "groups": "Host Groups",
+    "group_name": "Group name",
+    "new_group": "New Host Group…"
   }
 }

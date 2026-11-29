@@ -16,7 +16,7 @@
       "items": {
         "type": "string"
       },
-      "description": "chosen's: the members' ids."
+      "description": "chosen's: the members' ids, or groups of them as \"group:<name>\" (AccessState's groups)."
     }
   },
   "required": [

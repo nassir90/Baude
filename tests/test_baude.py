@@ -4172,6 +4172,76 @@ def test_inbox_dismissed_folded_under_days(app):
         close(win)
 
 
+def test_archived_open_chat_listed_greyed(app):
+    """The open chat archived stays where it was in the sidebar, greyed, with its archived agents up its spawned_by
+    chain (BaudeInternal#406); once another's opened, they're under Archived again."""
+    win = app.window()
+    saved = widgets.load_settings().get("archived")
+    try:
+        now = time.time()
+        def info(sid, title, ago, **kw):
+            return {"id": sid, "title": title, "cwd": win.cwd, "folder": win.cwd, "mtime": now - ago, "said": now - ago,
+                    "prompts": 1, "path": "", **kw}
+        win.sidebar.sessions = [info("agent", "Plan the release", 50), info("sub", "Check the links", 40,
+                                spawned_by="agent"), info("subsub", "Fix the broken link", 30, spawned_by="sub"),
+                                info("other", "Old notes", 20), info("fresh", "New notes", 10)]
+        widgets.save_settings(archived=["agent", "sub", "subsub", "other"])
+        win.session_id = "subsub"
+        groups = {k: [(i["id"], d, bool(i.get("archived_open"))) for i, d, _l in rows]
+                  for k, _label, _f, rows in win.sidebar.groups()}
+        here = [g for k, g in groups.items() if k != "archived"]
+        assert here and here[0] == [("fresh", 0, False), ("agent", 0, True), ("sub", 1, True), ("subsub", 2, True)], \
+            groups
+        assert [i for i, *_ in groups["archived"]] == ["other"], groups
+        win.sidebar.fill()
+        snapshot(win, "archived_open_sidebar")
+        row = win.sidebar.session_row({**win.sidebar.sessions[2], "archived_open": True}, depth=2)
+        assert row.tree_anchor.has_css_class("dim-label")
+        win.session_id = "fresh"  # (another opened: the open one's own place, Archived)
+        groups = {k: [i["id"] for i, _d, _l in rows] for k, _label, _f, rows in win.sidebar.groups()}
+        assert sorted(groups["archived"]) == ["agent", "other", "sub", "subsub"], groups
+    finally:
+        widgets.save_settings(archived=saved)
+        win.session_id = None
+        close(win)
+
+
+def test_stopped_ask_keeps_what_was_written(app):
+    """What's written in an ask's box survives its chat archived (BaudeInternal#406): stopped, the box stays with the
+    text in it, not sendable; its tab closed and opened again, the text's still there."""
+    import inboxview
+    import scenes_inbox
+    win = scenes_inbox.base(app, keys=("review",))
+    try:
+        server, key = scenes_inbox.P.NET["lab"][0], scenes_inbox.P.NET["lab"][1].key
+        ib = server.inbox
+        with ib.lock:
+            ib.asks["scenereview"]["run"] = None  # (a chat's own ask)
+        ib.tell(ib.asks["scenereview"])
+        pump(0.5)
+        page = win.open_ask(key, "scenereview")
+        pump(0.3)
+        words = "Keep the second layout, drop the banner"
+        page.writing.input.get_buffer().set_text(words)
+        with ib.lock:
+            ib.asks["scenereview"]["status"] = "stopped"
+        ib.tell(ib.asks["scenereview"])
+        wait_for(lambda: "stopped" in page.writing.gates, "the ask stopped")
+        assert page.writing.get_visible() and page.writing.text() == words
+        snapshot(win, "stopped_ask_draft")
+        win.inbox_tabs.close(("ask", key, "scenereview"))
+        pump(0.2)
+        page = win.open_ask(key, "scenereview")
+        pump(0.3)
+        assert page.writing.get_visible() and page.writing.text() == words, "kept as its tab closed"
+        page.writing.input.get_buffer().set_text("")
+        assert (key, "scenereview") not in inboxview.DRAFTS
+        page.refresh()
+        assert not page.writing.get_visible(), "stopped and empty: no box"
+    finally:
+        close(win)
+
+
 def test_inbox_reply_composer_and_bubbles(app):
     """An Inbox reply uses the chat's list keys and its comments draw as Markdown."""
     import scenes_inbox

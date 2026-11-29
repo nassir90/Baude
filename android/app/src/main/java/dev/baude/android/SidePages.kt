@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -184,9 +185,13 @@ fun SideQuestionsPage(chat: Chat) {
  * tall wrapped close round its button (a follow-up's, the composer's); else the new question's, with room round it. */
 @Composable
 internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = false, sendLabel: String = "Ask",
-                    send: (String) -> Unit) {
+                    draft: MutableState<String>? = null, sendable: Boolean = true, send: (String) -> Unit) {
     val c = LocalBaude.current
-    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue()) }
+    val own = remember { mutableStateOf("") }
+    val kept = draft ?: own // (draft: kept by whoever shows it, past this box, BaudeInternal#406)
+    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(kept.value,
+        androidx.compose.ui.text.TextRange(kept.value.length))) }
+    LaunchedEffect(field.text) { kept.value = field.text }
     val composer = remember { ComposerState() }
     val text = field.text
     val caretLine = text.take(field.selection.end).count { it == '\n' }
@@ -221,7 +226,7 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
                         } else false
                     })
         }
-        val ready = enabled && text.isNotBlank()
+        val ready = enabled && sendable && text.isNotBlank()
         Box(Modifier.padding(bottom = lift)) {
             IconButton(Adwaita.Return, sendLabel, enabled = ready, tip = sendLabel.takeIf { it != "Ask" }, tint = if (ready) c.accentFg else c.fg,
                 background = if (ready) c.accentBg else null, side = side) {

@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
@@ -152,6 +153,8 @@ object Inbox {
     val asks = mutableStateMapOf<String, List<Msg.InboxAsk>>() // (a connection's id: its host's asks, waiting or stopped)
     private val asked = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Connection, Boolean>()) // (the links asked for their asks: once each time one's up)
     private val forms = HashMap<String, SnapshotStateMap<String, Any>>() // ("host/ask": its form's values, text or on/off)
+    private val drafts = HashMap<String, MutableState<String>>() // ("host/ask": what's written in its box, not sent:
+    // kept as its screen's left or its chat's archived, BaudeInternal#406)
     val pictures = mutableStateMapOf<String, AskPicture>() // ("host/ask/version/name")
     private val fetching = HashSet<String>()
     val failed = mutableStateMapOf<String, Boolean>() // (pictures that couldn't be fetched)
@@ -165,9 +168,12 @@ object Inbox {
 
     fun key(host: String, id: String?) = "$host/${id.orEmpty()}"
 
+    /** What's written in an ask's box and not sent yet. */
+    fun draft(host: String, id: String): MutableState<String> = drafts.getOrPut(key(host, id)) { mutableStateOf("") }
+
     /** Everything forgotten (the screenshot rig's, between its scenes). */
     fun clear() {
-        asks.clear(); forms.clear(); pictures.clear(); fetching.clear(); failed.clear(); versions.clear(); shown = null
+        asks.clear(); forms.clear(); drafts.clear(); pictures.clear(); fetching.clear(); failed.clear(); versions.clear(); shown = null
     }
 
     private fun kept(a: Msg.InboxAsk) = a.status in setOf("waiting", "stopped", "answered", "withdrawn") // (answered
@@ -615,8 +621,10 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                     }                                       // stays; its thread folded at its foot)
                     val bot = (if (Inbox.chats(a)) Inbox.asker(host, a).ifBlank { null } else null) ?: a.bot?.ifBlank { null }
                         ?: Mesh.contact(host, a.session.orEmpty())?.name ?: Wording.Sidebar.bot
-                    if (!Inbox.chats(a) || a.status != "stopped") Box(Modifier.navigationBarsPadding()) {
-                        AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot)) { text ->
+                    val draft = Inbox.draft(host, id)
+                    val live = !Inbox.chats(a) || a.status != "stopped" // (stopped: shown only with what's written, not sent)
+                    if (live || draft.value.isNotBlank()) Box(Modifier.navigationBarsPadding()) {
+                        AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live) { text ->
                             Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r ->
                                 refused(r)?.let(::toast) ?: back() // (the words answer it, closed as a button's)
                             }

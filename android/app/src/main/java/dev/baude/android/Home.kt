@@ -173,7 +173,8 @@ object HomePrefs {
 }
 
 /** A row of the home screen: a session on a host, nested depth deep under the one that forked or started it. */
-data class Item(val hostId: String, val s: Msg.Session, val depth: Int) {
+data class Item(val hostId: String, val s: Msg.Session, val depth: Int, val greyed: Boolean = false) { // (greyed:
+    // archived, listed where it was as the chat last open is it or under it, BaudeInternal#406)
     val id: String get() = s.id.orEmpty()
     val bot: Msg.BotListing? get() = s.bot
 }
@@ -306,10 +307,23 @@ fun sections(query: String): List<Section> {
     }
     // (archived chats — including a Bot's archived subchats and forks — go in the archived section, along with any
     // subchats spawned by an archived session, matching Baude's sessionsidebar.py)
-    val archivedKeys = found.filter { (h, s) -> key(h, s) in kept && s.archived == true && metaMark(h, s.id.orEmpty()) == null }
-        .map { (h, s) -> key(h, s) }.toMutableSet()
+    // (the chat last open, archived, and those up its spawned_by chain that are too: where they'd be, greyed, till
+    // another's opened, as Baude's open_archived)
+    val greyed = HashSet<String>()
+    run {
+        var at = Mesh.lastOpen?.let { (h, sid) -> byKey["$h/$sid"] }
+        val seen = HashSet<String>()
+        while (at != null && seen.add(key(at.first, at.second))) {
+            if (at.second.archived == true) greyed.add(key(at.first, at.second))
+            at = agent(at.first, at.second)
+        }
+        if (Mesh.lastOpen?.let { (h, sid) -> "$h/$sid" } !in greyed) greyed.clear()
+    }
+    val archivedKeys = found.filter { (h, s) -> key(h, s) in kept && s.archived == true && key(h, s) !in greyed &&
+        metaMark(h, s.id.orEmpty()) == null }.map { (h, s) -> key(h, s) }.toMutableSet()
     while (true) {
-        val moved = found.filter { (h, s) -> key(h, s) in kept && key(h, s) !in archivedKeys && agent(h, s)?.let { key(it.first, it.second) } in archivedKeys }
+        val moved = found.filter { (h, s) -> key(h, s) in kept && key(h, s) !in archivedKeys && key(h, s) !in greyed &&
+            agent(h, s)?.let { key(it.first, it.second) } in archivedKeys }
             .map { (h, s) -> key(h, s) }
         if (moved.isEmpty()) break
         archivedKeys.addAll(moved)
@@ -330,7 +344,7 @@ fun sections(query: String): List<Section> {
         }
         fun flat(h: String, s: Msg.Session, depth: Int, seen: MutableSet<String>) {
             if (!seen.add(key(h, s))) return // (a loop of parents: each once)
-            into.add(Item(h, s, depth))
+            into.add(Item(h, s, depth, key(h, s) in greyed))
             for ((ch, c) in children[key(h, s)].orEmpty().sortedByDescending { said(it.second) }) flat(ch, c, depth + 1, seen)
         }
         val seen = HashSet<String>()
@@ -865,7 +879,8 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
             val title = chatName(s) ?: Wording.Common.untitled
             val mark = metaMark(item.hostId, item.id)
             Text(markedName(title, mark?.how, mark != null), style = Type.body, color = if (dead || off ||
-                s.botChildArchiveAt != null) c.dim else c.fg, // (a finished Bot subagent on its archive clock: greyed, #382)
+                s.botChildArchiveAt != null || item.greyed) c.dim else c.fg, // (a finished Bot subagent on its archive
+                // clock: greyed, #382; archived, the chat last open or its agent: #406)
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (dead) Icon(Adwaita.NoConnection, Wording.Sidebar.noConnection, tint = c.dim, modifier = Modifier.size(16.dp.icon))
             else HeldTag(s)
@@ -900,7 +915,7 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, onClick: () 
             Avatar(contact.name, Mesh.pictures[contact.pictureKey])
             Spacer(Modifier.width(Gap.avatarGap))
             val mark = metaMark(item.hostId, item.id)
-            Text(markedName(contact.name, mark?.how, mark != null), style = Type.bold, color = c.fg, maxLines = 1,
+            Text(markedName(contact.name, mark?.how, mark != null), style = Type.bold, color = if (item.greyed) c.dim else c.fg, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             HeldTag(item.s)
             tag?.let { RowTag(it) }

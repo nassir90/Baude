@@ -1457,6 +1457,32 @@ abstract class Screens(private val theme: String) {
         screen("inbox-15-chat-stopped")
     }
 
+    // (what was written in a stopped ask's box, its chat archived: kept, shown, not sendable, BaudeInternal#406)
+    @Test @Config(qualifiers = "+h1500dp") fun inboxChatStoppedDraft() {
+        inboxFixture(chat = true, stopped = true)
+        dev.baude.android.Inbox.draft("h1", "chat").value = "Go with the second layout, and keep the old name for now"
+        show { dev.baude.android.AskScreen("h1", "chat", {}) }
+        laidOut()
+        screen("inbox-15b-chat-stopped-draft")
+    }
+
+    // (the chat last open archived, and the Bot subchat it came from: listed under their Bot, greyed, BaudeInternal#406)
+    @Test fun homeArchivedOpen() {
+        val now = System.currentTimeMillis() / 1000.0
+        val bot = "22222222-2222-4222-8222-222222222222"
+        fun s(id: String, title: String, ago: Double, by: String? = null, archived: Boolean? = null) =
+            Msg.Session(id = id, title = title, cwd = "/home/dev/garden", updated = now - ago, said = now - ago,
+                created = now - ago - 600, state = "idle", spawnedBy = by, archived = archived)
+        Mesh.sessions["h1"] = Mesh.sessions.getValue("h1") + listOf(
+            Msg.Session(id = bot, title = "Helper", cwd = "/home/dev/garden", state = "idle", updated = now - 30,
+                said = now - 30, created = now - 6000, bot = Msg.BotListing(name = "Helper")),
+            s("sub", "Look into the flaky test", 900.0, by = bot, archived = true),
+            s("subsub", "Bisect the upload timeouts", 600.0, by = "sub", archived = true),
+            s("live", "Write the changelog", 300.0, by = bot))
+        Mesh.lastOpen = "h1" to "subsub"
+        try { render("01-home-archived-open") { HomeScreen() } } finally { Mesh.lastOpen = null }
+    }
+
     @Test fun inboxEmpty() = render("inbox-9-empty") {
         Mesh.sessions["h1"] = Mesh.sessions.getValue("h1").map { Msg.Session.from(it.json().put("state", "idle")) }
         dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> })

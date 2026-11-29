@@ -298,9 +298,25 @@ fun askWhen(at: Double?): String {
 }
 
 /** The chats every host lists that wait on a permission (Pending requests), and those at a turn (Running): newest first. */
-private fun chatsWhere(keep: (Msg.Session) -> Boolean): List<Item> = Mesh.sessions.flatMap { (h, l) ->
+private fun chatsWhere(keep: (Msg.Session) -> Boolean): List<Item> = nested(Mesh.sessions.flatMap { (h, l) ->
     l.filter { it.archived != true && it.draft != true && keep(it) }.map { Item(h, it, 0) }
-}.sortedByDescending { (it.s.said ?: it.s.updated)?.toDouble() ?: 0.0 }
+}.sortedByDescending { (it.s.said ?: it.s.updated)?.toDouble() ?: 0.0 })
+
+/** Each chat under the one that started it (spawned_by) when that one's listed too, its depth one more, as the
+ * sidebar's are (inboxview.nested, #628); the rest at the top, in the order given. */
+fun nested(chats: List<Item>): List<Item> {
+    val ids = chats.map { it.id }.toSet()
+    val kids = chats.groupBy { c -> c.s.spawnedBy?.takeIf { it in ids } }
+    val out = ArrayList<Item>()
+    fun walk(parent: String?, depth: Int) {
+        for (c in kids[parent].orEmpty()) {
+            out.add(c.copy(depth = depth))
+            if (c.id != parent) walk(c.id, depth + 1)
+        }
+    }
+    walk(null, 0)
+    return out
+}
 
 /** The Inbox (Inbox.page.json, its phone override): a screen of its own from home's Inbox row, Back returns. The asks
  * tasks have raised, newest first, each a card cut a few lines down; then Pending requests and Running, each left out

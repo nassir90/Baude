@@ -185,13 +185,22 @@ fun SideQuestionsPage(chat: Chat) {
  * tall wrapped close round its button (a follow-up's, the composer's); else the new question's, with room round it. */
 @Composable
 internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = false, sendLabel: String = "Ask",
-                    draft: MutableState<String>? = null, sendable: Boolean = true, send: (String) -> Unit) {
+                    draft: MutableState<String>? = null, sendable: Boolean = true, incoming: MutableState<String?>? = null,
+                    send: (String) -> Unit) {
     val c = LocalBaude.current
     val own = remember { mutableStateOf("") }
     val kept = draft ?: own // (draft: kept by whoever shows it, past this box, BaudeInternal#406)
     var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(kept.value,
         androidx.compose.ui.text.TextRange(kept.value.length))) }
     LaunchedEffect(field.text) { kept.value = field.text }
+    if (incoming != null) LaunchedEffect(incoming.value) { // (put in from outside: another head's draft, its host's,
+        val put = incoming.value ?: return@LaunchedEffect   // in place of what's written; the caret carried over it)
+        val was = field
+        field = androidx.compose.ui.text.input.TextFieldValue(put, androidx.compose.ui.text.TextRange(
+            HostDraft.movedOffset(was.text, put, was.selection.start), HostDraft.movedOffset(was.text, put, was.selection.end)))
+        kept.value = put
+        incoming.value = null
+    }
     val composer = remember { ComposerState() }
     val text = field.text
     val caretLine = text.take(field.selection.end).count { it == '\n' }

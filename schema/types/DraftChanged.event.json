@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A chat's draft written by a head (draft_save): told every other head attached to it that may write it, as attach's answer tells one attaching.",
+  "description": "A box's draft written by a head (draft_save): a chat's told every other head attached to it that may write it, as attach's answer tells one attaching; an Inbox ask's, every other head subscribed that may write back to it, as inbox and inbox_changed tell its ask's draft.",
   "properties": {
     "op": {
       "const": "draft_changed",
@@ -9,13 +9,17 @@
     },
     "session": {
       "type": "string",
-      "description": "The session's id."
+      "description": "The session's id: its chat's draft (or ask)."
+    },
+    "ask": {
+      "type": "string",
+      "description": "An Inbox ask's id: the draft of its box (what's written back to whoever asked), kept by its host as a chat's is, in place of session."
     },
     "draft": {
       "$ref": "ChatDraft.json",
       "description": "Its draft now."
     }
   },
-  "required": ["op", "session", "draft"],
+  "required": ["op", "draft"],
   "additionalProperties": false
 }

@@ -123,6 +123,17 @@
         "required": ["id", "text", "at", "pending"],
         "additionalProperties": false
       }
+    },
+    "draft": {
+      "anyOf": [
+        {
+          "$ref": "ChatDraft.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What's written in its box and not sent, as its host keeps it (draft_save's ask), told a head that may write back to it (null: nothing written yet; not there: a host that doesn't keep it, or a head that may only read it)."
     }
   },
   "required": [

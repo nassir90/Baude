@@ -26,7 +26,7 @@ import threading
 import time
 import uuid
 
-from baudelib import providers, wire, wording
+from baudelib import drafts, providers, wire, wording
 from baudelib.tasks import FIELDS_MAX, _field_said, answered, clean_field
 
 STYLES = tuple(wire.DEFS["InboxButton"]["properties"]["style"]["enum"])
@@ -99,6 +99,12 @@ def shown(ask):
     return {**{k: v for k, v in ask.items() if not k.startswith("_")},
             "versions": [{**v, "pictures": [{k: p[k] for k in p if k != "sha"} for p in v["pictures"]]}
                          for v in ask["versions"]]}
+
+
+def drafted(ask, writes):
+    """An ask as the wire has it (shown), with its box's draft (InboxAsk's draft) if it's told a head that may write
+    back to it (writes), as a chat's is told only one that may write it."""
+    return {**shown(ask), "draft": ask.get("_draft")} if writes else shown(ask)
 
 
 def needs_you(ask):
@@ -322,23 +328,26 @@ class Inbox:
         """Every subscribed head that may read the asking Bot told the ask as it is (inbox_changed); waits woken."""
         with self.lock:
             self.cv.notify_all()
-            out = {"op": "inbox_changed", "ask": shown(ask), **({"removed": True} if removed else {})}
+            out = {True: drafted(ask, True), False: shown(ask)}
         srv = self.server
         with srv.lock:
             s = srv.sessions.get(ask["session"])
-            conns = [c for c in srv.conns if c.subscribed and srv.access.allowed(c, "manage_read", s)]
-        for c in conns:
-            c.send(out)
+            conns = [(c, srv.access.allowed(c, "manage_write", s)) for c in srv.conns
+                     if c.subscribed and srv.access.allowed(c, "manage_read", s)]
+        for c, writes in conns:
+            c.send({"op": "inbox_changed", "ask": out[writes], **({"removed": True} if removed else {})})
         srv.on_change()
 
     def listing(self, conn):
-        """inbox's asks: those of the Bots conn may read, oldest first."""
+        """inbox's asks: those of the Bots conn may read, oldest first, their boxes' drafts with those it may write
+        back to (drafted)."""
         srv = self.server
         with self.lock:
-            asks = [shown(a) for a in sorted(self.asks.values(), key=lambda a: a["at"])
+            asks = [a for a in sorted(self.asks.values(), key=lambda a: a["at"])
                     if a["status"] in ("waiting", "stopped") or dismissed(a)]
         with srv.lock:
-            return [a for a in asks if srv.access.allowed(conn, "manage_read", srv.sessions.get(a["session"]))]
+            return [drafted(a, srv.access.allowed(conn, "manage_write", s)) for a in asks
+                    if srv.access.allowed(conn, "manage_read", s := srv.sessions.get(a["session"]))]
 
     def waiting(self):
         """How many asks wait (the menu bar's, and a restart's: what it would stop)."""
@@ -497,10 +506,10 @@ class Inbox:
             self.turns[sid] = self.turns.get(sid, 0) + 1
             self.cv.notify_all()  # (its waits end)
 
-    def chat_gone(self, sid):
+    def chat_gone(self, sid, deleted=False):
         """A chat archived or deleted: its asks still waiting, stopped; one answered it's not been told of yet (what the
         person wrote back, Pending) stopped too, what they wrote kept in its thread (BaudeInternal#406); those it's
-        done with, let go of."""
+        done with, let go of, unless its box has what was written and not sent (its draft) and the chat's only archived."""
         changed, dropped = [], []
         with self.lock:
             for a in list(self.asks.values()):
@@ -510,8 +519,8 @@ class Inbox:
                     a.pop("_tell", None)
                     a.update(status="stopped", proposal=None, sent_to=None, sent_to_name=None)
                     changed.append(a)
-                elif a["status"] in ("answered", "withdrawn"):
-                    del self.asks[a["id"]]
+                elif a["status"] in ("answered", "withdrawn") and (deleted or not (a.get("_draft") or {}).get("text", "").strip()):
+                    del self.asks[a["id"]]  # (archived, its box written in and not sent: kept, as what's written to it is)
                     dropped.append(a)
         if changed or dropped:
             self.save()
@@ -600,6 +609,24 @@ class Inbox:
             if not srv.access.allowed(conn, rule, s) and not (sent is not None and conn.acting == sent.id):
                 raise ValueError(wording.say("inbox.no_ask", ask=str(msg.get("ask"))))
         return ask, s
+
+    def save_draft(self, conn, msg):
+        """draft_save of an ask's box (ask): its draft kept as drafts.save has it (as a chat's is), and told every other
+        subscribed head that may write back to it (draft_changed); the reply's op and fields. Gone with its ask."""
+        ask, s = self._find(conn, msg)
+        with self.lock:
+            kind, fields, draft = drafts.save(ask.get("_draft"), msg)
+            if draft is not None:
+                ask["_draft"] = draft
+        if draft is not None:
+            self.save()
+            srv = self.server
+            with srv.lock:
+                conns = [c for c in srv.conns if c is not conn and c.subscribed and
+                         srv.access.allowed(c, "manage_write", s)]
+            for c in conns:
+                c.send({"op": "draft_changed", "ask": ask["id"], "draft": draft})
+        return kind, ({"ask": ask["id"], **fields} if "draft" in fields else fields)
 
     def picture(self, conn, msg):
         ask, _s = self._find(conn, msg, write=False)
@@ -932,6 +959,12 @@ class Inbox:
             return conn.send(self.server.access.refused(msg.get("req"), "manage_write"))  # host's own socket)
         if op == "inbox":
             return reply("inbox_reply", asks=self.listing(conn))
+        if op == "draft_save":  # (an ask's box's draft: kept as a chat's is, at once)
+            try:
+                kind, fields = self.save_draft(conn, msg)
+            except ValueError as e:
+                return reply("error", error=str(e))
+            return reply(kind, **fields)
         table = {"inbox_raise": (lambda: self.raise_(conn, msg), "inbox_raised"),
                  "inbox_revise": (lambda: self.revise(conn, msg), "inbox_raised"),
                  "inbox_withdraw": (lambda: self.withdraw(conn, msg), "inbox_done"),

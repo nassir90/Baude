@@ -30,6 +30,8 @@ from baudelib import tokens, toolnames, wording  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
 from baudelib.tasks import number_of  # noqa: E402
 from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
+import widgets  # noqa: E402
+from boxdraft import BoxDraft  # noqa: E402  (its box's draft, as its host keeps it)
 from widgets import Spinner, discard, ensure_icons, load_settings, save_settings, toast  # noqa: E402
 
 HEAD_INSET = 18  # (px a heading's in from the cards' edge: where their text, and Pending's rows', start)
@@ -140,7 +142,10 @@ def from_line(ask):
 
 
 DRAFTS = {}  # ((host key, ask id): what's written in its box and not sent, kept as its tab's closed, or its chat's
-# archived: shown, not sendable, once it's stopped, BaudeInternal#406)
+# archived: shown, not sendable, once it's stopped, BaudeInternal#406; its host keeps it too, for every head, as a
+# chat's draft: AskPage's BoxDraft)
+BOXES = {}  # ((host key, ask id): its box's last BoxDraft state (hd), as its tab was closed: dirty, what its host hadn't
+# taken yet, saved to it as it's opened again; else its host's draft goes in)
 
 
 def writes_to(ask):
@@ -1290,9 +1295,57 @@ class AskPage(Gtk.Box):
         self.writing.input.add_controller(keys)
         self.append(self.writing)
         buf = self.writing.input.get_buffer()
-        buf.set_text(DRAFTS.get((self.key, self.aid), ""))
-        buf.connect("changed", lambda b: self.keep_draft())
+        self.putting, self.enter_id = False, None
+        self.box_draft = BoxDraft("ask", lambda: self.aid, self.draft_host, self.writing.text,
+                                  lambda: widgets.typed_text(self.writing.input),
+                                  lambda: widgets.caret_of(self.writing.input), self.put_box)
+        kept, was = DRAFTS.get((self.key, self.aid), ""), BOXES.get((self.key, self.aid)) or {}
+        buf.set_text(kept)
+        buf.connect("changed", lambda b: self.typed())
+        self.writing.input.connect("unmap", lambda *_: self.box_draft.flush())  # (its tab left or closed: saved now)
+        self.hosted = self.draft_host() is not None
+        self.box_draft.open(self.host_draft(), dirty=bool(kept.strip()) and was.get("dirty", True),
+                            epoch=was.get("typed_in") or 0, base=was.get("base") or "")
+        BOXES[(self.key, self.aid)] = self.box_draft.hd  # (as its saves leave it, after its tab's gone too)
         self.show_box(ask)
+
+    def draft_host(self):
+        """Its host, while it's there and keeps its box's draft (as a chat's: its listing has the ask's), or None. Its
+        saves' answers kept as what it has (the other windows on the same connection told so: they aren't sent
+        draft_changed)."""
+        r = self.view.ask.get("server")
+        if r is None or r.state != "alive" or self.aid not in r.ask_drafts:
+            return None
+
+        class Host:
+            @staticmethod
+            def request(msg, done):
+                def got(reply):
+                    if reply.get("op") == "draft_saved" and reply.get("ask") == self.aid and self.aid in r.ask_drafts:
+                        r.ask_drafts[self.aid] = reply.get("draft")
+                        r.network.changed()
+                    done(reply)
+                r.request(msg, got)
+        return Host
+
+    def host_draft(self):
+        r = self.view.ask.get("server")
+        return r.ask_drafts.get(self.aid) if r is not None else None
+
+    def put_box(self, text, caret=None):
+        """Its host's text in the box (another head's), not counted as typed here."""
+        self.putting = True
+        try:
+            self.writing.input.get_buffer().set_text(text)
+            widgets.put_caret(self.writing.input, caret)
+        finally:
+            self.putting = False
+        self.keep_draft()
+
+    def typed(self):
+        self.keep_draft()
+        if not self.putting:
+            self.box_draft.typed(self.enter_id)
 
     def keep_draft(self):
         text = self.writing.text()
@@ -1341,7 +1394,11 @@ class AskPage(Gtk.Box):
         own = True  # (the words answer it, its tab closed as a button's)
 
         def done(reply):
-            buf.set_text("")
+            self.enter_id = str(uuid.uuid4())  # (emptied by a send: its host's draft emptied for it, BoxDraft)
+            try:
+                buf.set_text("")
+            finally:
+                self.enter_id = None
             if own and reply.get("op") != "error":
                 self.conclude()
         self.view.request({"op": "inbox_say", "ask": self.aid, "text": text}, done)
@@ -1406,6 +1463,12 @@ class AskPage(Gtk.Box):
             return
         self.banner.set_revealed(False)
         self.show_box(ask)
+        hosted = self.draft_host() is not None
+        if hosted and not self.hosted:  # (its host back: what's typed meanwhile saved to it, or what it's had since)
+            self.box_draft.reattached(self.host_draft())
+        elif hosted:
+            self.box_draft.came(self.host_draft())  # (another head's write; one seen already, dropped)
+        self.hosted = hosted
         if ask != self.view.ask:
             self.view.update(ask)
             self.draw_thread(ask)

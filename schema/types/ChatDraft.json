@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A chat's draft, as its host keeps it: the text written in its box and not sent, the same on every head that opens the chat, on any machine. Only the text: what's attached is a file on the head's own machine, kept there.",
+  "description": "A box's draft, as its host keeps it: the text written in it and not sent, the same on every head that shows it, on any machine; a chat's box (keyed by its session), or an Inbox ask's (by the ask's id). Only the text: what's attached is a file on the head's own machine, kept there.",
   "properties": {
     "text": {
       "type": "string",

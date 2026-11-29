@@ -4526,6 +4526,72 @@ def test_kept_drafts_never_written_out_twice(app):
         close(win)
 
 
+def test_ask_box_draft_shared_with_other_heads(app):
+    """An Inbox ask's box keeps its draft on its host, as a chat's does: what another head (an app elsewhere) writes
+    comes into it while nothing's being typed here, what's typed here goes to that head, the same text each time and
+    never two copies of it, and a send empties it everywhere once."""
+    import threading
+    import scenes_inbox
+    from baudelib import wire
+    win = scenes_inbox.base(app, keys=("review",))
+    other = None
+    try:
+        server, key = scenes_inbox.P.NET["lab"][0], scenes_inbox.P.NET["lab"][1].key
+        other, _ = wire.connect_local(server.socket_path)
+        told = []
+        def read():
+            for r in other:
+                told.append(r)
+        threading.Thread(target=read, daemon=True).start()  # (what it's told, as it comes)
+        other.send({"op": "subscribe", "req": 1})
+        page = win.open_ask(key, "scenereview")
+        pump(0.3)
+        assert page.draft_host() is not None, "its host keeps the box's draft"
+        n = [1]
+
+        def save(text, epoch=0, **kw):
+            n[0] += 1
+            other.send({"op": "draft_save", "ask": "scenereview", "text": text, "epoch": epoch, "head": "phone",
+                        "req": n[0], **kw})
+
+        def heard():
+            """What the other head's been told of the box's draft since it was last asked."""
+            pump(0.2)
+            got = [r["draft"]["text"] for r in told if r.get("op") == "draft_changed" and r.get("ask") == "scenereview"]
+            told.clear()
+            return got
+
+        save("Keep the second layout")
+        wait_for(lambda: page.writing.text() == "Keep the second layout", "another head's draft in the box")
+        heard()
+        buf = page.writing.input.get_buffer()
+        for word in (", drop the banner", " and the footer"):  # (typed here: its host told, the other head too)
+            buf.insert(buf.get_end_iter(), word)
+            pump(0.6)
+        wait_for(lambda: not page.box_draft.hd["dirty"], "its host's taken what's typed")
+        whole = "Keep the second layout, drop the banner and the footer"
+        got = heard()
+        assert got[-1:] == [whole], (got, server.inbox.asks["scenereview"].get("_draft"), page.writing.text())
+        for i in range(4):  # (round and round: the last write, never one copy after another, #415)
+            save(whole + "!" * (i + 1), epoch=page.box_draft.hd["epoch"])
+            wait_for(lambda: page.writing.text() == whole + "!" * (i + 1), "its write in")
+        assert page.writing.text().count("Keep the second layout") == 1
+        pump(0.3)
+        heard()
+        page.enter_id = "send-1"  # (emptied by sending, as send's done empties it)
+        page.writing.input.get_buffer().set_text("")
+        page.enter_id = None
+        wait_for(lambda: server.inbox.asks["scenereview"].get("_draft", {}).get("epoch") == 1, "emptied by a send")
+        assert server.inbox.asks["scenereview"]["_draft"]["text"] == ""
+        save("old words, written before the send", epoch=0)
+        pump(0.5)
+        assert page.writing.text() == "", "nothing from before the send back"
+    finally:
+        if other is not None:
+            other.close()
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

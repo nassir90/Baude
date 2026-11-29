@@ -13,13 +13,17 @@
     },
     "session": {
       "type": "string",
-      "description": "The session's id."
+      "description": "The session's id: its chat's draft (or ask)."
+    },
+    "ask": {
+      "type": "string",
+      "description": "An Inbox ask's id: the draft of its box (what's written back to whoever asked), kept by its host as a chat's is, in place of session."
     },
     "draft": {
       "$ref": "ChatDraft.json",
       "description": "Its draft as kept now."
     }
   },
-  "required": ["op", "session", "draft"],
+  "required": ["op", "draft"],
   "additionalProperties": false
 }

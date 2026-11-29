@@ -511,7 +511,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         # drag the rule to resize the panel. It stops where the chat's at its least (what it has, its cards' lines, its
         # composer): the panel never goes over the chat, nor does the sessions' rule push it under the panel
         self.panel.set_visible(False)
-        self.panel.set_size_request(320, -1)
+        self.panel.set_size_request(260, -1)  # (narrower still where its page allows; its switcher scrolls)
         self.split = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=self.main_stack,
                                           end_child=self.panel, resize_start_child=True, resize_end_child=False,
                                           shrink_start_child=False, shrink_end_child=False, wide_handle=False))

@@ -1283,7 +1283,7 @@ abstract class Screens(private val theme: String) {
     // model's answer to confirm, sent to a Bot, a comment), a chat's own ask, a stopped one; Pending (answered, what
     // was written not yet taken); a permission and a chat cut short; Dismissed opened (pressed, dismissed, dismissed
     // quietly, withdrawn) under its days)
-    @Test @Config(qualifiers = "+h9000dp") fun inboxCatalog() {
+    @Test @Config(qualifiers = "+h6400dp") fun inboxCatalog() {
         inboxFixture(proposal = true, chat = true)
         val now = System.currentTimeMillis() / 1000.0
         val all = dev.baude.android.Inbox.asks.getValue("h1")
@@ -1318,8 +1318,10 @@ abstract class Screens(private val theme: String) {
                     input = org.json.JSONObject().put("description", "Merge PR into main").put("command", "git merge --ff-only")))),
             Msg.Session(id = "c", title = "List the files in the build folder", state = "idle", cut = now - 60, said = now - 60),
             Msg.Session(id = "w", title = "Speed up the build", state = "working", said = now - 30))
-        dev.baude.android.HomePrefs.inboxOpen.value = true
+        dev.baude.android.HomePrefs.inboxOpen.value = false
         show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        tap(dev.baude.android.Wording.Inbox.dismissed)
         laidOut()
         screen("inbox-catalog")
         dev.baude.android.HomePrefs.inboxOpen.value = false

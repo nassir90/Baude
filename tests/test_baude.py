@@ -4298,7 +4298,7 @@ def test_subscriptions_ledger(app):
         amber = next(e.row for s in page.sections for e in s.entries if e.name == "Amber")
         assert moss.tag.get_visible() and moss.tag.get_label() == "lab" and not amber.tag.get_visible()
         meters = [m.text for m in walk(amber) if isinstance(m, chatparts.ContextMeter)]
-        assert meters == ["10%", "30%"], meters
+        assert meters == ["30%", "10%"], "the week first, then 5h"
         assert "resets in 29m" in labels_text(amber) or "resets in 30m" in labels_text(amber), labels_text(amber)
         page.by_provider.emit("clicked")
         assert page.view() == "none" and names() == [["Amber", "Moss", "Zed"], ["Fern"]], "pressed again: not grouped"

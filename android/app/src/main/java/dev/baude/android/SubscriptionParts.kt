@@ -134,8 +134,8 @@ fun LimitLines(usage: HostAccounts.Usage?, last: List<HostAccounts.Limit>?, modi
                 .sortedWith(compareBy({ it.key.first }, { it.key.second.orEmpty() }))) {
             val said = head.second
             if (said != null) Text(said, style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = c.fg)
-            // (5h, Week, the rest; one alone on its line as wide as the row)
-            for (line in mine.sortedBy { slot(it.key) ?: 2 }.chunked(columns)) Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            // (Week, 5h, the rest; one alone on its line as wide as the row)
+            for (line in mine.sortedBy { when (slot(it.key)) { 1 -> 0; 0 -> 1; else -> 2 } }.chunked(columns)) Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 for (l in line) LimitCell(l, Modifier.weight(1f))
             }
         }

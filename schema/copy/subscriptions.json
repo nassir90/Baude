@@ -87,6 +87,7 @@
     "all_hosts": "All hosts",
     "by_host": "By Host",
     "by_provider": "By Provider",
-    "provider_on": "{$provider} on {$host}"
+    "provider_on": "{$provider} on {$host}",
+    "no_hosts": "No hosts"
   }
 }

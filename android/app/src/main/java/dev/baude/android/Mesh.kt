@@ -1570,6 +1570,14 @@ object Mesh {
     /** The id of the host a connection's to (this phone's own host's too), if it's known. */
     fun hostIdOf(connId: String): String? = if (connId == "phone") PhoneHost.id else machine(connId)
 
+    /** The connection a host (its own id, as a listing names it: bot_of's host) is reached on here, if any: hostIdOf's
+     * other way round. */
+    fun connOfHost(hostId: String): String? = when {
+        hostId == PhoneHost.id -> "phone"
+        hostId in conns -> hostId
+        else -> conns.keys.firstOrNull { hostIdOf(it) == hostId } ?: "mesh:$hostId".takeIf { it in conns }
+    }
+
     /** Is a chat (its connection's id, its session's) in front of you on any machine of the mesh, this phone too, as
      * each host says of its own machine's apps (Info's front, from their telemetry)? */
     fun inFront(connId: String, sid: String): Boolean {

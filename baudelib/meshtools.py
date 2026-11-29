@@ -105,7 +105,8 @@ SCHEMAS = {
                               "description": "bot: the script is a prompt you're given as a turn"},
                   "script": {"type": "string"},
                   "form": {"type": "array", "description": "Fields: {name, label?, type: text|number|bool|choice, "
-                                                           "choices?, default?, required?}", "items": {"type": "object"}},
+                                                           "choices?, default?, required?}: what running it needs, "
+                                                           "never a free-text note", "items": {"type": "object"}},
                   "triggers": {"type": "array", "description": "{kind: schedule, every (minutes) or at (HH:MM) and "
                                                                "days (0 Monday … 6 Sunday)} or {kind: git_push, repo (a "
                                                                "folder on the host), branch, poll_s}; each may have "

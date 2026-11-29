@@ -768,6 +768,15 @@ object Mesh {
     }
 
     /** Answer a permission from the Inbox before its chat is opened. */
+    /** Continue a chat a restart cut short from the Inbox, as its own Continue does (CutShort). */
+    fun continueListed(hostId: String, sid: String) {
+        val msg = JSONObject().put("type", "user").put("uuid", java.util.UUID.randomUUID().toString())
+            .put("message", JSONObject().put("role", "user").put("content", Wording.CutShort.message))
+        this.ask(hostId, Msg.Input(session = sid, msg = msg).json()) { r ->
+            if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
+        }
+    }
+
     fun answerListed(hostId: String, sid: String, ask: Msg.Ask, allow: Boolean) {
         val rid = ask.requestId ?: return
         if (session(hostId, sid)?.asks.orEmpty().none { it.requestId == rid }) return

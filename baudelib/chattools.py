@@ -37,8 +37,10 @@ _BUTTONS = {"type": "array", "description": "What the person may press, one at l
 _FORM = {"type": "array", "description": "Fields for the person to fill, their values sent with the button pressed, "
                                          "drawn above the buttons: each {name, type: text|number|bool|choice, label?, "
                                          "choices? (a choice's), default?, required?}. Only for input the decision "
-                                         "needs (checks to tick, a value to give): never a free-text \"Anything "
-                                         "else? / Notes\" field, since their own words go in the Inbox's reply box",
+                                         "needs (checks to tick, a value to give): never a free-text field for notes, "
+                                         "advice, \"how\" or \"anything else\": the buttons are the decision, and "
+                                         "their own words go in the Inbox's reply box (a text field beside buttons "
+                                         "makes the ask incoherent)",
           "items": {"type": "object"}}
 _PICTURES = {"type": "array", "description": "Its pictures, for the body and buttons to show by name: each {name, "
                                              "path} (a picture file on this chat's host: one you made, say; relative "

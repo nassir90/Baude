@@ -471,14 +471,15 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests) }
                         items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
                             val first = item.s.asks?.firstOrNull()
-                            Column(Modifier.padding(horizontal = Gap.inside)) {
+                            Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)) { // (its text where the cards' is)
                                 ChatRow(item, first?.let { Wording.Asks.allowTool(tool =
                                     McpNames.permissionTitle(it.tool.orEmpty(), it.input).ifBlank { Wording.Asks.aTool }) }
                                     ?: if (item.s.cut != null) Wording.CutShort.line else null) {
                                         open(item.hostId, item.id)
                                 }
-                                if (first != null && first.tool != "AskUserQuestion" && Mesh.conn(item.hostId)?.state == "up")
-                                    Row(Modifier.padding(start = Gap.inside), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val up = Mesh.conn(item.hostId)?.state == "up"
+                                if (first != null && first.tool != "AskUserQuestion" && up)
+                                    Row(Modifier.padding(start = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Button(Wording.Common.allow, suggested = true) {
                                             Mesh.answerListed(item.hostId, item.id, first, true)
                                         }
@@ -486,13 +487,17 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                                             Mesh.answerListed(item.hostId, item.id, first, false)
                                         }
                                     }
+                                else if (first == null && item.s.cut != null && up) // (cut short: Continue, as Allow is)
+                                    Row(Modifier.padding(start = 6.dp)) {
+                                        Button(Wording.Common.`continue`, suggested = true) { Mesh.continueListed(item.hostId, item.id) }
+                                    }
                             }
                         }
                     }
                     if (running.isNotEmpty()) {
                         item(key = "h:running") { GroupHead(Wording.Signal.running) }
                         items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
-                            Box(Modifier.padding(horizontal = Gap.inside)) { ChatRow(item, null) { open(item.hostId, item.id) } }
+                            Box(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)) { ChatRow(item, null) { open(item.hostId, item.id) } }
                         }
                     }
                 }
@@ -519,7 +524,7 @@ private fun GroupHead(text: String, folded: Boolean? = null, small: Boolean = fa
         .then(if (folded != null) Modifier.clickable(onClick = toggle) else Modifier),
         verticalAlignment = Alignment.CenterVertically) {
         Text(text, style = Type.folder.copy(fontSize = Type.body.fontSize * 0.93f), color = c.fg, maxLines = 1,
-            modifier = Modifier.alpha(0.6f).padding(start = Gap.inside + 4.dp + (if (small) 8.dp else 0.dp)))
+            modifier = Modifier.alpha(0.6f).padding(start = Gap.inside + 14.dp)) // (where the cards' text starts)
         if (folded != null) Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
             Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
                 if (folded) Wording.Common.expand else Wording.Common.collapse, tint = c.fg, modifier = Modifier.size(16.dp.icon))
@@ -1252,11 +1257,14 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
     val c = LocalBaude.current
     val v = a.versions?.lastOrNull() ?: return
     val ans = a.answer
-    val said = when {
+    val queued = a.comments.orEmpty().lastOrNull { it.optBoolean("pending") } // (written, its asker yet to take it)
+    val said = queued?.optString("text")?.ifBlank { null } ?: ans?.text?.ifBlank { null }
+        ?: ans?.label?.takeIf { (ans.button ?: 0) >= 0 }?.ifBlank { null } // (its last word: a bubble, as the desktop's)
+    val note = when {
         a.status == "withdrawn" -> Wording.Inbox.withdrawn
-        ans?.dismissed == true -> Wording.Inbox.youDismissed
-        !ans?.text.isNullOrBlank() -> Wording.Inbox.youWrote(text = ans?.text.orEmpty())
-        else -> Wording.Inbox.youPressed(button = ans?.label.orEmpty())
+        said != null -> null
+        ans?.quiet == true -> Wording.Inbox.dismissedQuietly
+        else -> Wording.Inbox.dismissed
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = Gap.inside, vertical = 4.dp).clip(RoundedCornerShape(10.dp))
         .clickable(onClick = open).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1265,7 +1273,8 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim)
         }
-        Text(said, style = Type.body, color = c.dim, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        if (note != null) Text(note, style = Type.body, color = c.dim, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        else Comment(host, a.id.orEmpty(), queued ?: JSONObject().put("text", said).put("pending", false))
     }
 }
 

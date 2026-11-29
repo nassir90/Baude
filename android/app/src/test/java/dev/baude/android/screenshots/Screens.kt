@@ -1536,7 +1536,7 @@ One test still fails:
 | chart with no orders | ✓ passed |
 | **chart in a time zone east of UTC** | **✗ failed**: Sunday counted twice |
 """, listOf(button("Merge", "green"), button("Ask Bot to fix"), button("Close", "red")), listOf("dash-after.png"),
-            listOf(field("note", "text", "Note for the Bot")), versions = 2)
+            emptyList(), versions = 2)
         val logo = ask("logo", "Fern", "Kestrel logo", "Kestrel logo: which direction?", 600.0, """### Which logo?
 
 Three directions for Kestrel Coffee's new sign and cups. Pick one and I'll make the full set (cup, sign, favicon).

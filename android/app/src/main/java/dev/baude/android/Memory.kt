@@ -219,7 +219,7 @@ class MemoryState(val hostId: String, val sid: String) {
  * since shown where they are to accept or reject; you edit around them, as Baude's editor lets you. Saved 600 ms after
  * each change, and at once as you leave the page (another page, Back). */
 @Composable
-fun MemoryPage(hostId: String, sid: String, here: Boolean) {
+fun MemoryText(hostId: String, sid: String, here: Boolean) {
     val c = LocalBaude.current
     val ctx = LocalContext.current
     val m = remember(hostId, sid) { MemoryState.of(hostId, sid) }

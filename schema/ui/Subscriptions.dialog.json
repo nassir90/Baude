@@ -94,6 +94,16 @@
               "issue": "BaudeInternal#328"
             }
           ]
+        },
+        {
+          "said": "318 yes, probably more like a filter that has a checkbox that lets me see: subs across hosts I chose, defaulting to just showing local but like Groups, can easilly be alternated to show \"all\".",
+          "rule": "Baude's Subscriptions page starts with a Hosts filter: a check for each host reached and All hosts, this machine's alone by default, the pick kept; a section for each host picked, named after it when more than one is shown",
+          "decided": "2026-11-29",
+          "source": [
+            {
+              "issue": "BaudeInternal#318"
+            }
+          ]
         }
       ],
       "parts": [
@@ -300,7 +310,9 @@
       "copy": [
         "subscriptions.add_subscription",
         "subscriptions.add_heading",
-        "subscriptions.not_installed"
+        "subscriptions.not_installed",
+        "subscriptions.hosts",
+        "subscriptions.all_hosts"
       ]
     },
     {

@@ -82,6 +82,8 @@
     "disabled_chat": "Subscription {$name} is disabled",
     "add_subscription": "Add Subscription…",
     "add_heading": "Add a Subscription",
-    "not_installed": "Not installed on {$host}"
+    "not_installed": "Not installed on {$host}",
+    "hosts": "Hosts",
+    "all_hosts": "All hosts"
   }
 }

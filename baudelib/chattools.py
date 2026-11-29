@@ -26,8 +26,10 @@ _TITLE = {"type": "string", "description": "What it's called in the Inbox's list
                                           "plain and to the point, as a subject line is (\"Approve Baude APK "
                                           "Deployment\"), not cut short to sound small"}
 _BODY = {"type": "string", "description": "What it says, in Markdown, as a message is written: headings, bold, lists, "
-                                         "tables, code. ![alt](name) on a line of its own, or alone in a table's "
-                                         "cell, shows one of its pictures there, by its name"}
+                                         "tables, code, and links ([its PR](https://…), a bare address), which open "
+                                         "where they lead: link what it's about rather than describe where to find "
+                                         "it. ![alt](name) on a line of its own, or alone in a table's cell, shows one "
+                                         "of its pictures there, by its name"}
 _BUTTONS = {"type": "array", "description": "What the person may press, one at least: each a label, or {label, "
                                             "style?: primary|secondary|blue|teal|green|yellow|orange|red|pink|purple|"
                                             "slate, picture?: a picture's name, shown over its label}",

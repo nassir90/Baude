@@ -1183,6 +1183,26 @@ class AskInChat(Gtk.Box):
     def find(self):
         return next((a for a in network().asks() if a.get("id") == self.aid), None)
 
+    @staticmethod
+    def cut_card(card):
+        """The whole ask cut CUT px down, its pictures, form and buttons too (in the Inbox only its body is: a chat
+        keeps its own text in view), Show more under it, as the Inbox's list has it."""
+        card.remove(card.view)
+        show = Gtk.Button(label=wording.say("git.show_more"), css_classes=["flat"], halign=Gtk.Align.START,
+                          visible=False)
+
+        def cut_changed(cut):
+            show.set_visible(cut or clip.open)
+            clip.queue_draw()
+        clip = card.clip = Cut(card.view, CUT, cut_changed)
+
+        def toggle(*_):
+            clip.set_open(not clip.open)
+            show.set_label(wording.say("inbox.show_less" if clip.open else "git.show_more"))
+        show.connect("clicked", toggle)
+        card.append(clip)
+        card.append(show)
+
     def changed(self):
         win = self.get_root()
         if win is None or not hasattr(win, "open_ask"):
@@ -1192,6 +1212,7 @@ class AskInChat(Gtk.Box):
             self.seen = True
             if self.card is None:
                 self.card = AskCard(win, ask, lambda a: win.open_ask(a["server"].key, a["id"]))
+                self.cut_card(self.card)
                 self.prepend(self.card)
             elif self.card.ask != ask:
                 self.card.update(ask)

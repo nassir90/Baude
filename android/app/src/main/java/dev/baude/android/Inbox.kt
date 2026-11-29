@@ -1259,7 +1259,7 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
     val ans = a.answer
     val queued = a.comments.orEmpty().lastOrNull { it.optBoolean("pending") } // (written, its asker yet to take it)
     val said = queued?.optString("text")?.ifBlank { null } ?: ans?.text?.ifBlank { null }
-        ?: ans?.label?.takeIf { (ans.button ?: 0) >= 0 }?.ifBlank { null } // (its last word: a bubble, as the desktop's)
+        ?: ans?.label?.takeIf { (ans.button?.toInt() ?: 0) >= 0 }?.ifBlank { null } // (its last word: a bubble, as the desktop's)
     val note = when {
         a.status == "withdrawn" -> Wording.Inbox.withdrawn
         said != null -> null

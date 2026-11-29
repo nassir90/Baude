@@ -656,7 +656,7 @@ class Mesh:
     def chats(self, a):
         out = []
         for s in self.sessions(self.where(a.get("host"))):
-            if a.get("bots") and not s.get("bot"):
+            if not s.get("bot") and (a.get("bots") or s.get("draft")):  # (a draft: a new chat not written in yet)
                 continue
             out.append({"id": s["id"], "title": s.get("title"), "state": s.get("state"),
                         "bot": (s.get("bot") or {}).get("name"), "cwd": s.get("cwd"), "model": s.get("model")})

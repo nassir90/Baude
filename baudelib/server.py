@@ -518,9 +518,10 @@ class Server(ServerRunning, ServerSessions):
         """(lock held) A side question's session (ephemeral), or a new chat never written in (draft), with nobody
         attached: gone, its claude too (it wrote nothing: --no-session-persistence, or nothing sent). Not at once: a
         head attaches again as it starts its claude again (/cd, a restart of its own), or attaches for the first time
-        just after it's made it (a side question's): once nobody's been on it for DRAFT_S (a side question that had a
+        just after it's made it (a side question's, a new chat's: one never attached goes too): once nobody's been on it for DRAFT_S (a side question that had a
         head and lost it: its grace, or EPHEMERAL_S; meant, its head detached on purpose: EPHEMERAL_S)."""
-        if not (s.meta.get("ephemeral") or s.meta.get("draft")) or s.viewers or self.sessions.get(s.id) is not s:
+        if not (s.meta.get("ephemeral") or s.meta.get("draft") and not s.meta.get("bot")) or s.viewers or \
+                self.sessions.get(s.id) is not s:  # (a draft made a Bot: kept)
             return
         if not later:
             if s.drop_timer is not None:

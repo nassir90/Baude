@@ -3883,6 +3883,7 @@ def test_bot_docs_breadcrumb_and_tree(app):
 
     class Host:
         state = "alive"
+        key = "lab-key"
 
         def request(self, msg, done):
             sent.append(msg)
@@ -3935,6 +3936,9 @@ def test_bot_docs_breadcrumb_and_tree(app):
         page.pick("memory")
         pump(0.3)
         assert page.doc is None and page.editor.kept() == "remember"
+        assert page.record_args() == ["--host", page.remote.key, "--notebook", "bot:" + page.sid]
+        page.remote.mine = True
+        assert page.record_args()[:2] == ["--host", "bots-here"]
     finally:
         close(win)
 

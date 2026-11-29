@@ -306,6 +306,8 @@ class App(Adw.Application):
                                           blocked=lambda waiting: self.win is not None and self.win.update_waiting(waiting))
         if self.chat:
             self.win.open_chat(self.chat)
+        if getattr(self, "notebook", None):
+            self.win.open_notebook(*self.notebook)
 
     def request(self, r):
         """A later start's request (listen), or another machine's change to the notebooks here: True if it's made."""
@@ -315,6 +317,8 @@ class App(Adw.Application):
             return self.win.notes_here(r["notes"])
         if r.get("chat"):
             self.win.open_chat(r["chat"])
+        if r.get("host") and r.get("notebook"):
+            self.win.open_notebook(r["host"], r["notebook"])
         else:
             self.win.present()
         return True
@@ -324,6 +328,8 @@ def main():
     import argparse
     ap = argparse.ArgumentParser(prog="record", description="Read AI prose with a peer who knows what you know.")
     ap.add_argument("--chat", help="a Claude Code transcript (.jsonl) to read")
+    ap.add_argument("--host", help=argparse.SUPPRESS)  # (with --notebook: a host's notebook opened, Baude's Open in
+    ap.add_argument("--notebook", help=argparse.SUPPRESS)  # Record: a Bot's docs)
     ap.add_argument("--no-theme", action="store_true",
                     help="start in Default's look, whatever theme Settings has (BAUDE_NO_THEME=1)")
     ap.add_argument("--install", action="store_true",
@@ -346,6 +352,8 @@ def main():
     bins.refreshed(lambda text: print(f"record: {text}", file=sys.stderr))
     chat = os.path.realpath(args.chat) if args.chat else None
     request = {"chat": chat} if chat else {}
+    if args.host and args.notebook:
+        request.update(host=args.host, notebook=args.notebook)
     if hand_over(request):
         return 0
     if sys.platform == "darwin":
@@ -353,7 +361,9 @@ def main():
             macos_app_name()
         except Exception as e:
             print("record: still named Python:", e, file=sys.stderr)
-    return App(chat).run(sys.argv[:1])
+    app = App(chat)
+    app.notebook = (args.host, args.notebook) if args.host and args.notebook else None
+    return app.run(sys.argv[:1])
 
 
 if __name__ == "__main__":

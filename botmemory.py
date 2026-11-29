@@ -223,6 +223,10 @@ class BotMemory(Gtk.Box):
         self.tree_btn = Gtk.ToggleButton(icon_name="view-list-symbolic", css_classes=["flat"],
                                          tooltip_text=wording.say("bot_memory.all_docs"), valign=Gtk.Align.CENTER)
         self.tree_btn.connect("toggled", lambda b: self.show_pages(b.get_active()))
+        record = Gtk.Button(icon_name="document-open-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
+                            tooltip_text=wording.say("bot_memory.open_in_record"))
+        record.connect("clicked", lambda *_: self.open_in_record())
+        self.bar.append(record)
         self.bar.append(self.tree_btn)
         self.append(self.bar)
         body = Gtk.Box(vexpand=True)
@@ -623,6 +627,22 @@ class BotMemory(Gtk.Box):
         self.editor.set_sensitive(True)
         self.editor.set_visible(True)
         self.empty.set_visible(False)
+
+    def record_args(self):
+        """record.py's arguments opening the Bot's docs as a notebook of its host's (its host process lists them:
+        #356): this machine's Bots' under their own entry, another host's under that host."""
+        key = "bots-here" if getattr(self.remote, "mine", False) else self.remote.key
+        return ["--host", key, "--notebook", "bot:" + self.sid]
+
+    def open_in_record(self):
+        """Record (record.py, beside this file) opened on the Bot's docs; one running already is handed them."""
+        import os
+        import subprocess
+        import sys
+        self.flush()  # (what's written here: on its host first, so Record lists it)
+        record = os.path.join(os.path.dirname(os.path.realpath(__file__)), "record.py")
+        subprocess.Popen([sys.executable, record, *self.record_args()], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
     def flush_doc(self):
         """The doc shown (not the memory) saved whole to the Bot's host, if it's changed."""

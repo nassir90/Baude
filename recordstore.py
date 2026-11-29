@@ -341,6 +341,8 @@ def diary_mentions(notebook, term):
 
 
 HERE_HOST = "here"  # (the host whose notebooks are shown: this machine's key, as Baude's New session has it)
+BOTS_HERE = "bots-here"  # (this machine's Bots' docs, as its host process lists them: notebooks of their own, #356)
+BOT_BOOK = "bot:"  # (a Bot's docs' notebook's id: then its session's)
 THIS_MACHINE = wording.say("senders.local")  # (this machine, by name, as Baude says it)
 _NETWORK = []
 

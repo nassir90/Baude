@@ -577,6 +577,7 @@ def remote_info(s):
             "archived": bool(s.get("archived")), "bot": s.get("bot"), "rotated": s.get("rotated"),
             "desktop": bool(s.get("desktop")), "elsewhere": bool(s.get("elsewhere")),  # (Claude Desktop's; writing it now)
             "fork_from": s.get("fork_from"), "cli_id": s.get("cli_id"), "spawned_by": s.get("spawned_by"),
+            "cut": bool(s.get("cut")),  # (cut short by a restart: waits on you to carry it on, #392)
             "bot_child_archive_at": s.get("bot_child_archive_at"),
             "held": len(s.get("held") or []),  # (messages its host holds for it, to send or drop: HeldTurn)
             "unseen": baudelib.client.unseen(s),  # (its last turn's end not seen on any head yet: its dot's done)

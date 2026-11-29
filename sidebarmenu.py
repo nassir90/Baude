@@ -608,7 +608,9 @@ class SidebarMenu:
             # its last turn's end hasn't been seen on any head of the mesh)
             return "inactive" if info.get("dead") else \
                 {"working": "working", "waiting": "waiting"}.get(info.get("remote_state"),
-                                                                 "done" if info.get("unseen") else "inactive")
+                                                                 "waiting" if info.get("cut") else  # (cut short by a
+                                                                 "done" if info.get("unseen") else "inactive")  # restart:
+            # it waits on you to carry it on, a yellow dot as an ask's is: BaudeInternal#392)
         path = info.get("path")
         try:
             mtime = os.stat(path).st_mtime

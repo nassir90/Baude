@@ -3946,6 +3946,21 @@ def iter_children(box):
         child = child.get_next_sibling()
 
 
+def test_cut_short_chat_has_a_yellow_dot(app):
+    """A chat cut short by a restart waits on you to carry it on: its dot is the yellow one an ask's is
+    (BaudeInternal#392), not done or nothing."""
+    win = app.window()
+    try:
+        info = {"id": "11111111-1111-4111-8111-111111111111", "remote": object(), "remote_state": "stopped",
+                "unseen": True, "cut": True}
+        assert win.sidebar.file_state(info) == "waiting"
+        assert win.sidebar.file_state({**info, "cut": False}) == "done"
+        assert win.sidebar.file_state({**info, "cut": False, "unseen": False}) == "inactive"
+        assert win.sidebar.file_state({**info, "remote_state": "working"}) == "working"
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

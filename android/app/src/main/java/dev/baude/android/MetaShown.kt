@@ -422,10 +422,9 @@ fun MetaChangesBar() {
     val n = MetaTools.unkept().size
     if (n == 0) return
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 3.dp)) {
-        Row(Modifier.weight(1f).clip(RoundedCornerShape(Tokens.Meta.changesBarRadius))
-            .background(c.accentBg.copy(alpha = Tokens.Meta.changesBarAlpha.toFloat()))
-            .padding(start = 10.dp, end = 2.dp, top = 1.dp, bottom = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(Wording.Meta.changes(n = n), style = Type.caption, color = c.fg, modifier = Modifier.weight(1f))
+        ReviewBarRow(Wording.Meta.changes(n = n), Modifier.weight(1f).clip(RoundedCornerShape(Tokens.light.diff.changesBarRadius))
+            .background(c.accentBg.copy(alpha = Tokens.light.diff.changesBarAlpha.toFloat()))
+            .padding(start = 10.dp, end = 2.dp, top = 1.dp, bottom = 1.dp)) {
             BarButton(Wording.Meta.keep) { MetaTools.keep(MetaTools.unkept()) }
             BarButton(Wording.Common.undo) { MetaTools.undoMany(MetaTools.unkept(), byUser = true) }
         }

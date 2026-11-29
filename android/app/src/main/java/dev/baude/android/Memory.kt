@@ -1,12 +1,10 @@
 package dev.baude.android
 
-import android.widget.Toast
-import androidx.compose.foundation.background
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,12 +14,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -29,13 +24,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
-import org.json.JSONObject
 
 /** A change from one text to another, by lines: the lines [from, to) of the first, made lines. */
 data class Hunk(val from: Int, val to: Int, val lines: List<String>)
@@ -142,25 +134,17 @@ class MemoryState(val hostId: String, val sid: String) {
     /** You've edited what you've seen: what's saved is your text with each of the Bot's changes still in it (one
      * is only ever gone once you reject it; you edit around them, never in them: the page has them apart). */
     fun edit(now: String) {
-        val a = seen.split("\n")
-        val mine = hunks(a, now.split("\n"))
-        val theirs = pending
-        text = if (mine.none { u -> theirs.any { overlap(u, it) } }) // (yours and its, each where it is: yours first
-            applied(a, (mine + theirs).sortedWith(compareBy<Hunk>({ it.from },   // where both go in at one place)
-                { if (it in mine && it.from == it.to) 0 else if (it.from == it.to) 1 else 2 }))).joinToString("\n")
-        else merge3(seen, now, text) ?: text // (in one of its changes, which the page doesn't let you edit: kept as it is)
+        text = editedText(seen, text, now)
         seen = now
         edits++
     }
 
-    fun accept(h: Hunk) {
-        seen = applied(seen.split("\n"), listOf(h)).joinToString("\n")
-        edits++
-    }
-
-    fun reject(k: Int) {
-        val p = pending
-        text = applied(seen.split("\n"), p.filterIndexed { i, _ -> i != k }).joinToString("\n")
+    fun decide(index: Int, accept: Boolean, all: Boolean) {
+        val changes = pending
+        if (index !in changes.indices) return
+        val (nextSeen, nextText) = decidedText(seen, text, changes, index, accept, all)
+        seen = nextSeen
+        text = nextText
         edits++
     }
 
@@ -215,29 +199,26 @@ class MemoryState(val hostId: String, val sid: String) {
     }
 }
 
-/** A Bot's memory (botmemory.BotMemory): the notes it keeps, as you've seen them and edited them, with its changes
- * since shown where they are to accept or reject; you edit around them, as Baude's editor lets you. Saved 600 ms after
- * each change, and at once as you leave the page (another page, Back). */
+/** Edit the accepted text while keeping the bot's pending changes around the edits. */
+fun editedText(seen: String, text: String, now: String): String {
+    val a = seen.split("\n")
+    val mine = hunks(a, now.split("\n"))
+    val theirs = hunks(a, text.split("\n"))
+    return if (mine.none { u -> theirs.any { overlap(u, it) } })
+        applied(a, (mine + theirs).sortedWith(compareBy<Hunk>({ it.from },
+            { if (it in mine && it.from == it.to) 0 else if (it.from == it.to) 1 else 2 }))).joinToString("\n")
+    else merge3(seen, now, text) ?: text
+}
+
+fun decidedText(seen: String, text: String, changes: List<Hunk>, index: Int, accept: Boolean, all: Boolean): Pair<String, String> {
+    if (all) return if (accept) text to text else seen to seen
+    val a = seen.split("\n")
+    return if (accept) applied(a, listOf(changes[index])).joinToString("\n") to text
+    else seen to applied(a, changes.filterIndexed { i, _ -> i != index }).joinToString("\n")
+}
+
 @Composable
-fun MemoryText(hostId: String, sid: String, here: Boolean) {
-    val c = LocalBaude.current
-    val ctx = LocalContext.current
-    val m = remember(hostId, sid) { MemoryState.of(hostId, sid) }
-    val say = { t: String -> Toast.makeText(ctx, t, Toast.LENGTH_SHORT).show() }
-    LaunchedEffect(here) { if (here) m.load() else m.save(said = say) }
-    DisposableEffect(m) { onDispose { m.save(said = say) } }
-    DisposableEffect(hostId, sid) {
-        val l: (String, JSONObject) -> Unit = { at, msg ->
-            if (at == hostId && msg.optString("op") == Op.TURN_ENDED && Msg.TurnEnded.from(msg).session.orEmpty() == sid) m.load()
-        }
-        Mesh.listeners.add(l)
-        onDispose { Mesh.listeners.remove(l) }
-    }
-    LaunchedEffect(m.edits) { // (saved 600 ms after the last change)
-        if (m.edits == 0) return@LaunchedEffect
-        delay(600)
-        m.save(said = say)
-    }
+fun MemoryText(m: MemoryState) {
     val failed = m.failed
     val offline = failed?.let { if (it in UNREACHED) Wording.BotMemory.cantConnect else Wording.BotMemory.couldntLoad }
     if (m.base == null) {
@@ -249,86 +230,80 @@ fun MemoryText(hostId: String, sid: String, here: Boolean) {
         }
         return
     }
-    val a = m.seen.split("\n")
-    val pending = remember(m.seen, m.text) { m.pending }
     Column(Modifier.fillMaxSize()) {
         if (offline != null) GreyBanner(if (m.edits > 0) "$offline Your changes are saved once it's back."
             else Wording.BotMemory.lastSaved(said = offline))
-        Box(Modifier.fillMaxSize().inside(c)) {
-            if (pending.isEmpty()) { // (drawn as it reads, its Markdown formatted; Edit, or a tap, for its text:
-                // BaudeInternal#350)
-                var editing by remember(hostId, sid) { mutableStateOf(false) }
-                val focus = remember { FocusRequester() }
-                Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = Gap.chatH, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.End) {
-                        Button(if (editing) Wording.Common.done else Wording.BotMemory.edit, suggested = editing) {
-                            editing = !editing
-                        }
-                    }
-                    if (editing) {
-                        BasicTextField(m.seen, { m.edit(it) }, textStyle = Type.body.copy(color = c.fg),
-                            cursorBrush = SolidColor(c.accentBg), modifier = Modifier.fillMaxSize().focusRequester(focus)
-                                .verticalScroll(rememberScrollState()).padding(horizontal = Gap.chatH, vertical = Gap.chatV))
-                        LaunchedEffect(Unit) { focus.requestFocus() }
-                    } else {
-                        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { editing = true }
-                            .padding(horizontal = Gap.chatH, vertical = Gap.chatV)) {
-                            Prose(m.seen)
-                        }
-                    }
-                }
-                return@Box
-            }
-            // its changes where they are, each to accept or reject; what's around them drawn as it reads (Edit: yours
-            // to edit, its Markdown as it's written)
-            var editing by remember(hostId, sid) { mutableStateOf(false) }
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Gap.chatH, vertical = Gap.chatV),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Button(if (editing) Wording.Common.done else Wording.BotMemory.edit, suggested = editing) { editing = !editing }
-                }
-                @Composable
-                fun segment(from: Int, to: Int) { // (what's around its changes: as it reads, or, editing, yours to edit;
-                    if (!editing) {                 // between two of them, or before one at the top, a line to write in)
-                        if (from < to) Prose(a.subList(from, to).joinToString("\n"))
-                        return
-                    }
-                    if (from >= to) {
-                        BasicTextField("", { now -> if (now.isNotEmpty())
-                            m.edit((a.subList(0, from) + now.split("\n") + a.subList(from, a.size)).joinToString("\n")) },
-                            textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 22.dp))
-                        return
-                    }
-                    BasicTextField(a.subList(from, to).joinToString("\n"), { now ->
-                        m.edit((a.subList(0, from) + now.split("\n") + a.subList(to, a.size)).joinToString("\n"))
-                    }, textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg), modifier = Modifier.fillMaxWidth())
-                }
-                var at = 0
-                for ((k, h) in pending.withIndex()) {
-                    segment(at, h.from)
-                    Proposal(a.subList(h.from, h.to), h.lines, accept = { m.accept(h) }, reject = { m.reject(k) })
-                    at = h.to
-                }
-                segment(at, a.size)
-            }
-        }
+        ReviewText(m, m.seen, m.text, enabled = failed == null, edit = m::edit, decide = m::decide)
     }
 }
 
-/** One of the Bot's changes, as Record draws one on its page (diffMarkdown: the words it took out struck through in red,
- * those it put in green, the page's own formatting kept), then Accept and Reject. */
+/** A doc and its pending changes. The same editor and review bar are used for Memory and the other Bot docs. */
 @Composable
-private fun Proposal(removed: List<String>, added: List<String>, accept: () -> Unit, reject: () -> Unit) {
+fun ReviewText(page: Any, seen: String, text: String, enabled: Boolean, status: String? = null,
+               edit: (String) -> Unit, decide: (Int, Boolean, Boolean) -> Unit) {
     val c = LocalBaude.current
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).border(1.dp, c.rule, RoundedCornerShape(6.dp))
-        .padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        MarkdownView(diffMarkdown(removed.joinToString("\n"), added.joinToString("\n")), under = c.inside)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Button("Accept", suggested = true, onClick = accept)
-            Button("Reject", onClick = reject)
+    val a = remember(seen) { seen.split("\n") }
+    val pending = remember(a, text) { hunks(a, text.split("\n")) }
+    val count = if (status != null) 1 else pending.size
+    var editing by remember(page, status) { mutableStateOf(false) }
+    var index by remember(page) { mutableIntStateOf(0) }
+    val selected = index.coerceIn(0, (count - 1).coerceAtLeast(0))
+    val scroll = remember(page) { androidx.compose.foundation.ScrollState(0) }
+    val positions = remember(pending) { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
+    val y = positions[selected]
+    LaunchedEffect(selected, y, count) {
+        if (!editing && y != null && count > 0) scroll.scrollTo(y.coerceIn(0, scroll.maxValue))
+    }
+    Column(Modifier.fillMaxSize().inside(c)) {
+        if (status == null) Row(Modifier.fillMaxWidth().padding(horizontal = Gap.chatH, vertical = 4.dp),
+            horizontalArrangement = Arrangement.End) {
+            Button(if (editing) Wording.Common.done else Wording.BotMemory.edit, suggested = editing, enabled = enabled) {
+                editing = !editing
+            }
+        }
+        if (pending.isEmpty()) {
+            val focus = remember { FocusRequester() }
+            if (editing && enabled) {
+                BasicTextField(seen, edit, textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
+                    modifier = Modifier.weight(1f).fillMaxWidth().focusRequester(focus).verticalScroll(scroll)
+                        .padding(horizontal = Gap.chatH, vertical = Gap.chatV))
+                LaunchedEffect(Unit) { focus.requestFocus() }
+            } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
+                .then(if (enabled && status == null) Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() }, indication = null) { editing = true } else Modifier)
+                .padding(horizontal = Gap.chatH, vertical = Gap.chatV)) { Prose(text) }
+        } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = Gap.chatH, vertical = Gap.chatV),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            @Composable
+            fun segment(from: Int, to: Int) {
+                val part = a.subList(from, to).joinToString("\n")
+                if (!editing || !enabled) {
+                    if (from < to) Prose(part)
+                } else BasicTextField(part, { now ->
+                    val replacement = if (from == to && now.isEmpty()) emptyList() else now.split("\n")
+                    edit((a.subList(0, from) + replacement + a.subList(to, a.size)).joinToString("\n"))
+                }, textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = if (from == to) 22.dp else 0.dp))
+            }
+            var at = 0
+            for ((k, h) in pending.withIndex()) {
+                segment(at, h.from)
+                val marked = if (k == selected && status == null)
+                    Modifier.background(c.accentBg.copy(alpha = Tokens.light.diff.currentAlpha.toFloat())) else Modifier
+                Box(Modifier.fillMaxWidth().onGloballyPositioned { positions[k] = it.positionInParent().y.toInt() }
+                    .then(marked)) {
+                    MarkdownView(diffMarkdown(a.subList(h.from, h.to).joinToString("\n"), h.lines.joinToString("\n")), under = c.inside)
+                }
+                at = h.to
+            }
+            segment(at, a.size)
+        }
+        DocsReviewBar(count, selected, status, enabled, Triple(page, pending, selected), { delta ->
+            editing = false
+            index = (selected + delta + count) % count
+        }) { accept, all ->
+            index = if (selected + 1 == count) 0 else selected
+            decide(selected, accept, all)
         }
     }
 }

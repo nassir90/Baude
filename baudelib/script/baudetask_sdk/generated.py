@@ -2321,6 +2321,11 @@ class BotDocsReply(Obj):
         entries (array of object):
         path (string):
         text (string):
+        changes (object): Pending changes by path.
+        seen (string): The accepted text.
+        revision (string): The document revision to use when reviewing it.
+        change ('added' | 'removed' | 'moved' | 'edited' | None):
+        from (string or None): The old path of a moved document.
     """
 
 
@@ -4139,16 +4144,22 @@ class Ops(Area):
         """
         return self._call("bot", {"session": session, "bot": bot}, host, Obj)
 
-    def bot_docs(self, *, session=None, action=None, path=None, text=None, host=None):
+    def bot_docs(self, *, session=None, action=None, path=None, text=None, review=None, seen=None, revision=None,
+                 decision=None, host=None):
         """bot_docs (BotDocs): List a Bot's docs tree, or read or write a UTF-8 document under docs/ on its host.
 
             session (string): The Bot's session id.
-            action ('list' | 'read' | 'write'):
+            action ('list' | 'read' | 'write' | 'review'):
             path (string): A relative path within docs/.
-            text (string): The document's new text for write.
+            text (string): The document's new text for write or review.
+            review (boolean): Include the pending changes (list) or accepted text and revision (read).
+            seen (string): The accepted text after reviewing a document.
+            revision (string): The document revision being reviewed.
+            decision (boolean): Accept (true) or reject (false) a page addition, removal or move.
         """
-        return self._call("bot_docs", {"session": session, "action": action, "path": path,
-                                       "text": text}, host, BotDocsReply)
+        return self._call("bot_docs", {"session": session, "action": action, "path": path, "text": text,
+                                       "review": review, "seen": seen, "revision": revision,
+                                       "decision": decision}, host, BotDocsReply)
 
     def bot_picture(self, *, session=None, host=None):
         """bot_picture (BotPicture): A Bot's picture.

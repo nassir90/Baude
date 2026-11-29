@@ -27,7 +27,7 @@ label.said-refs link {{ color: {REF_COLOR}; }}  /* (an @reference in what you wr
 .meta-ui list.boxed-list > row {{ background: none; }}
 .meta-ui list.boxed-list > row:hover {{ background: alpha(@view_fg_color, 0.04); }}
 .tool-card button.meta-batch {{ min-height: 0; min-width: 0; padding: 1px 5px; }}
-.changes-bar {{ background: alpha(@accent_bg_color, {{meta.changes-bar-alpha}}); border-radius: {{meta.changes-bar-radius}}; padding: 1px 2px 1px 10px; }}
+.changes-bar {{ background: alpha(@accent_bg_color, {{diff.changes-bar-alpha}}); border-radius: {{diff.changes-bar-radius}}; padding: 1px 2px 1px 10px; }}
 .changes-bar button {{ min-height: 24px; padding: 0 8px; }}
 /* (under the box as Baude's status line is under a chat's, as tall, so the two boxes are on a line) */
 .meta-foot {{ font-size: 0.85em; padding: 4px 0; }}
@@ -41,9 +41,9 @@ label.meta-note {{ font-size: {{font.small}}em; opacity: 0.75; }}
 button.meta-item {{ min-height: 0; padding: 1px 4px; font-weight: normal; }}
 """)
 _CSS = []
-MARK_COLORS = {how: tokens.color_hex(f"meta.{how}", "light") for how in ("added", "removed", "moved", "archived", "edited")}
+MARK_COLORS = {how: tokens.color_hex(f"diff.{how}", "light") for how in ("added", "removed", "moved", "archived", "edited")}
 # (edited: a page whose text changed; highlight: the accent's)
-MARK_ALPHA, LIT_ALPHA = tokens.number("meta.mark-alpha"), tokens.number("meta.lit-alpha")  # (a mark's highlight; lit, its card under the pointer: MetaChat.light)
+MARK_ALPHA, LIT_ALPHA = tokens.number("diff.mark-alpha"), tokens.number("diff.lit-alpha")  # (a mark's highlight; lit, its card under the pointer: MetaChat.light)
 
 
 def install_css(display):

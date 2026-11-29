@@ -10,13 +10,12 @@ import select
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
 
 from baudelib import (
-    access, accounts, agentproxy, autofix, deciders, deps, desktopchats, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
+    access, accounts, agentproxy, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
     hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, telemetry, themes,
     wire, wording, worktree,
 )
@@ -1383,7 +1382,9 @@ class ServerRunning:
             else:
                 folder = self.name_bot_folder(s, name)
             s.meta["bot"] = {"name": name, "since": (was or {}).get("since") or time.time()}
-            self.docs_folder(folder)
+            docs = self.docs_folder(folder)
+            if was is None:
+                docsreview.Review(docs)
             if not os.path.exists(os.path.join(folder, "memory.seen.md")):
                 _write_text(os.path.join(folder, "memory.seen.md"), "")
             pic = os.path.join(folder, "picture")
@@ -1780,10 +1781,11 @@ class ServerRunning:
         """A Bot's docs tree, or one UTF-8 document read or written within it."""
         if not s.meta.get("bot"):
             raise ValueError(wording.say("host_errors.not_a_bot"))
-        docs = self.docs_folder(bot_dir(self.state_dir, s.meta))
+        folder = bot_dir(self.state_dir, s.meta)
+        docs = self.docs_folder(folder)
         action = msg.get("action")
         if action == "list":
-            self.version_docs(bot_dir(self.state_dir, s.meta))
+            self.version_docs(folder)
             entries = []
             for root, dirs, files in os.walk(docs, followlinks=False):
                 dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
@@ -1792,30 +1794,25 @@ class ServerRunning:
                     if not os.path.islink(path):
                         entries.append({"path": os.path.relpath(path, docs).replace(os.sep, "/"),
                                         "directory": os.path.isdir(path)})
-            return {"entries": entries}
-        if action not in ("read", "write"):
+            return {"entries": entries, **({"changes": docsreview.Review(docs).changes()} if msg.get("review") else {})}
+        if action not in ("read", "write", "review"):
             raise ValueError("unknown Bot docs action")
         name = msg.get("path")
-        if not isinstance(name, str) or not name or "\\" in name or any(p in ("", ".", "..") for p in name.split("/")):
+        path = docsreview.doc_path(docs, name)
+        if name.endswith(".md") and name != docsreview.MEMORY:
+            if action == "review":
+                reviewed = docsreview.Review(docs).decide(msg, name, path)
+                self.version_docs(folder)
+                return reviewed
+            if action == "read" and msg.get("review"):
+                self.version_docs(folder)
+                return docsreview.Review(docs).read(name, path)
+        if action == "review":
             raise ValueError("invalid Bot doc path")
-        path = os.path.join(docs, *name.split("/"))
-        if os.path.commonpath((os.path.realpath(docs), os.path.realpath(path))) != os.path.realpath(docs):
-            raise ValueError("Bot doc path leaves docs")
-        if os.path.islink(path):
-            raise ValueError("Bot doc cannot be a link")
         if action == "write":
-            text = msg.get("text")
-            if not isinstance(text, str) or len(text.encode("utf-8")) > 1 << 20:
-                raise ValueError("Bot doc text must be at most 1 MiB")
-            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(path),
-                                             prefix=".doc-", delete=False) as f:
-                f.write(text)
-                tmp = f.name
-            os.replace(tmp, path)
-        self.version_docs(bot_dir(self.state_dir, s.meta))
-        with open(path, encoding="utf-8") as f:
-            return {"path": name, "text": f.read()}
+            docsreview.write_doc(path, msg.get("text"))
+        self.version_docs(folder)
+        return {"path": name, "text": path.read_text(encoding="utf-8")}
 
     @staticmethod
     def memory_now(path, seen_path):

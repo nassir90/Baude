@@ -240,19 +240,10 @@ class MetaTools:
 
     def _changes_bar(self):
         """Over the box asked in, while changes Meta's made in the left bar aren't kept: how many, Keep and Undo."""
-        bar = Gtk.Box(spacing=2)
-        bar.add_css_class("changes-bar")
-        self.changes_label = label("", css=("caption",))
-        self.changes_label.set_hexpand(True)
-        self.changes_label.set_valign(Gtk.Align.CENTER)
-        bar.append(self.changes_label)
-        for text, fn in ((wording.say("meta.keep"), lambda: self.keep(self.unkept())),
-                         (wording.say("common.undo"), lambda: self.undo_many(self.unkept(), True))):
-            btn = Gtk.Button(label=text, valign=Gtk.Align.CENTER)
-            btn.add_css_class("flat")
-            btn.connect("clicked", lambda *_, fn=fn: fn())
-            bar.append(btn)
-        bar.set_visible(False)
+        import reviewbar
+        bar, self.changes_label = reviewbar.bar("changes-bar")
+        reviewbar.button(bar, lambda: self.keep(self.unkept()), text=wording.say("meta.keep"))
+        reviewbar.button(bar, lambda: self.undo_many(self.unkept(), True), text=wording.say("common.undo"))
         return bar
 
     def show_changes_bar(self):

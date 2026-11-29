@@ -24,4 +24,13 @@ class DocsTest {
     @Test fun paths() {
         assertEquals("Notes/Deep/X.md", pagePath("Notes:Deep:X"))
     }
+    @Test fun decidesVisibleOrAll() {
+        val seen = "First\nKeep\nLast"
+        val text = "New first\nKeep\nNew last"
+        val pending = hunks(seen.split("\n"), text.split("\n"))
+        assertEquals("First\nKeep\nNew last" to text, decidedText(seen, text, pending, 1, true, false))
+        assertEquals(seen to "New first\nKeep\nLast", decidedText(seen, text, pending, 1, false, false))
+        assertEquals(text to text, decidedText(seen, text, pending, 0, true, true))
+        assertEquals(seen to seen, decidedText(seen, text, pending, 0, false, true))
+    }
 }

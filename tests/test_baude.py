@@ -4757,6 +4757,46 @@ def test_inbox_ask_never_folded_into_tool_calls(app):
         close(win)
 
 
+def test_bot_docs_review_bar(app):
+    """Tap decides the shown proposal. A completed hold decides what is left on the page."""
+    import botmemory
+    from gi.repository import GLib
+    seen = "First line.\nKeep this in between.\nMiddle line.\nKeep this too.\nLast line.\n"
+    text = "Edited first line.\nKeep this in between.\nEdited middle line.\nKeep this too.\nEdited last line.\n"
+
+    class Host:
+        state = "alive"
+        key = "review-host"
+
+        def request(self, msg, done):
+            if msg["op"] == "memory":
+                done({"op": "memory", "text": msg.get("text", text), "seen": msg.get("seen", seen), "mtime": 1})
+            else:
+                done({"op": "bot_docs", "entries": [{"path": "memory.md", "directory": False}]})
+
+    win = app.window()
+    try:
+        page = botmemory.BotMemory(win)
+        win.panel.stack.add_named(page, "review-test")
+        win.panel.stack.set_visible_child(page)
+        page.show({"id": "11111111-1111-4111-8111-111111111111", "remote": Host(), "bot": True})
+        assert page.review.box.get_visible() and page.review.n == 3
+        assert page.tree.get_row_at_index(0).get_tooltip_text() == "Page edited"
+        assert all(not e["controls"].get_visible() for e in page.editor.proposals)
+        page.review.arrows[0].emit("clicked")
+        page.review.actions[0].button.emit("clicked")
+        assert page.editor.kept() == "First line.\nKeep this in between.\nMiddle line.\nKeep this too.\nEdited last line.\n"
+        assert page.review.n == 2 and page.selected_change == 0
+        action = page.review.actions[1]
+        action.start = GLib.get_monotonic_time() - 2_000_000
+        action._tick()
+        assert not page.review.box.get_visible()
+        assert not page.tree.get_row_at_index(0).get_tooltip_text()
+        assert page.written() == page.editor.kept()
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

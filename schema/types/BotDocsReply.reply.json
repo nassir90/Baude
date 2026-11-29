@@ -10,7 +10,12 @@
       "path": {"type": "string"}, "directory": {"type": "boolean"}},
       "required": ["path", "directory"], "additionalProperties": false}},
     "path": {"type": "string"},
-    "text": {"type": "string"}
+    "text": {"type": "string"},
+    "changes": {"type": "object", "additionalProperties": {"type": "string"}, "description": "Pending changes by path."},
+    "seen": {"type": "string", "description": "The accepted text."},
+    "revision": {"type": "string", "description": "The document revision to use when reviewing it."},
+    "change": {"type": ["string", "null"], "enum": ["added", "removed", "moved", "edited", null]},
+    "from": {"type": ["string", "null"], "description": "The old path of a moved document."}
   },
   "required": ["op", "session"],
   "additionalProperties": false

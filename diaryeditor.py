@@ -24,7 +24,16 @@ from recordstore import (  # noqa: E402
 )
 from recordmeta import pending_edits, place_change  # noqa: E402
 from recordui import DiaryPlace, EditControls, NotesView, PageHistory, UNSEEN, WORD_JOINER  # noqa: E402
+from baudelib import tokens  # noqa: E402
 from diaryfind import DiaryFind  # noqa: E402
+
+
+
+def diff_bg(kind):
+    color = Gdk.RGBA()
+    color.parse(tokens.color_hex(f"diff.{kind}", "light"))
+    color.alpha = tokens.number(f"diff.{kind}-text-alpha")
+    return color.to_string()
 
 
 class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
@@ -67,9 +76,10 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
             # (a change the Record proposes, as tracked changes read: what it takes away struck through on red, what it
             # puts in just after it on green, in the page's own lines, Accept and Reject at its end; none of that green the
             # page's till it's accepted, nor to be written in: show_proposal)
-            "proposal-old": {"background": "rgba(224,27,36,0.16)", "strikethrough": True},
-            "proposal-new": {"background": "rgba(46,194,126,0.22)"},
-            "proposal-lock": {"editable": False}}
+            "proposal-old": {"background": diff_bg("removed"), "strikethrough": True},
+            "proposal-new": {"background": diff_bg("added")},
+            "proposal-lock": {"editable": False},
+            "proposal-current": {}}
     MARGIN = 22  # the page's text, and its title, this far in
     # a list as Baude's chat lays one out (markdownview.MarkdownView): LIST_PAD in, INDENT more a level (its spaces
     # kept, unseen), its text MARKER_GAP after its marker's column (NotesView.marker_col)
@@ -883,6 +893,28 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
                     if end.get_offset() >= y:
                         buf.remove_tag(hidden, start, buf.get_iter_at_offset(y))
             e["controls"].size(self._control_px(e["anchor"]))
+        self._mark_current_proposal()
+
+    def select_proposal(self, proposal):
+        """The proposal currently targeted by the docs review bar."""
+        self.review_current = proposal
+        self._mark_current_proposal()
+
+    def _mark_current_proposal(self):
+        current = getattr(self, "review_current", None)
+        if current is None and not getattr(self, "review_only", False):
+            return
+        buf = self.buf
+        tag = buf.get_tag_table().lookup("proposal-current")
+        buf.remove_tag(tag, *buf.get_bounds())
+        if current is not None:
+            for e in self.proposals:
+                if e["p"] is current and e["g1"] is not None:
+                    rgba = widgets.accent_rgba().copy()
+                    rgba.alpha = tokens.number("diff.current-alpha")
+                    tag.set_property("paragraph-background-rgba", rgba)
+                    buf.apply_tag(tag, buf.get_iter_at_mark(e["a"]), buf.get_iter_at_mark(e["g1"]))
+                    break
 
     def _proposal_at(self, offset):
         """The change shown a place in the buffer is in (Tab and Esc's): the one whose green it's inside, else the

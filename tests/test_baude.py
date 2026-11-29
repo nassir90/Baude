@@ -3871,6 +3871,72 @@ def test_chat_selection_up_from_left_edge(app):
         close(win)
 
 
+def test_bot_docs_breadcrumb_and_tree(app):
+    """The Memory page reaches a Bot's other docs (BaudeInternal#356): docs › folder › doc over the memory, each folder a
+    menu of what's in it; ☰ shows the tree beside it; a doc picked is read whole from its host, and what's written in
+    it saved back whole."""
+    import botmemory
+    docs = {"memory.md": "remember", "guides/style.md": "# Style", "guides/deep/x.md": "x"}
+    sent = []
+
+    class Host:
+        state = "alive"
+
+        def request(self, msg, done):
+            sent.append(msg)
+            if msg["op"] == "memory":
+                done({"op": "memory", "session": msg["session"], "text": docs["memory.md"], "seen": docs["memory.md"],
+                      "mtime": 1, "path": "/b/docs/memory.md"})
+            elif msg["action"] == "list":
+                done({"op": "bot_docs", "session": msg["session"], "entries": [
+                    {"path": "guides", "directory": True}, {"path": "guides/deep", "directory": True},
+                    {"path": "guides/deep/x.md", "directory": False}, {"path": "guides/style.md", "directory": False},
+                    {"path": "memory.md", "directory": False}]})
+            elif msg["action"] == "read":
+                done({"op": "bot_docs", "session": msg["session"], "path": msg["path"], "text": docs[msg["path"]]})
+            else:
+                docs[msg["path"]] = msg["text"]
+                done({"op": "bot_docs", "session": msg["session"], "path": msg["path"], "text": msg["text"]})
+    win = app.window()
+    try:
+        page = botmemory.BotMemory(win)
+        win.panel.stack.add_named(page, "docs-test")
+        win.panel.stack.set_visible_child(page)
+        page.show({"id": "11111111-1111-4111-8111-111111111111", "remote": Host(), "bot": True})
+        pump(0.3)
+        assert page.bar.get_visible() and page.editor.kept() == "remember", page.editor.kept()
+        crumbs = [c.get_label() for c in iter_children(page.crumbs)]
+        assert crumbs == ["docs", "›", "memory.md"], crumbs
+        assert [r.path for r in walk(page.tree) if hasattr(r, "path")] == \
+            ["guides", "guides/deep", "guides/deep/x.md", "guides/style.md", "memory.md"]
+        page.tree_btn.set_active(True)
+        assert page.tree_scroll.get_visible()
+        page.pick("guides/style.md")
+        pump(0.3)
+        assert page.editor.kept() == "# Style" and page.doc == "guides/style.md"
+        labels = [c.get_label() for c in iter_children(page.crumbs)]
+        assert labels == ["docs", "›", "guides", "›", "style.md"], labels
+        page.notebook["pages"][botmemory.PAGE] = "# Style\nmore"
+        page.editor.reload(pending=True)
+        page.doc_base = "# Style"
+        page.flush()
+        assert docs["guides/style.md"] == "# Style\nmore", docs
+        page.pick("guides/deep", directory=True)
+        assert [c.get_label() for c in iter_children(page.crumbs)] == ["docs", "›", "guides", "›", "deep"]
+        page.pick("memory.md")
+        pump(0.3)
+        assert page.doc is None and page.editor.kept() == "remember"
+    finally:
+        close(win)
+
+
+def iter_children(box):
+    child = box.get_first_child()
+    while child is not None:
+        yield child
+        child = child.get_next_sibling()
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

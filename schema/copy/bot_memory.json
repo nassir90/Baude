@@ -11,6 +11,10 @@
     "not_saved": "Not saved yet: can't connect to the host",
     "conflict": "The Bot changed the same lines. Its version is shown as changes to accept or reject.",
     "couldnt_save": "Couldn't save: {$why}",
-    "edit": "Edit"
+    "edit": "Edit",
+    "docs": "docs",
+    "all_docs": "All of the Bot's docs",
+    "empty_folder": "Nothing in this folder yet",
+    "couldnt_load_doc": "Couldn't open that doc: {$why}"
   }
 }

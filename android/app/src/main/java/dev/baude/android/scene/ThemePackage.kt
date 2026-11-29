@@ -19,7 +19,8 @@ class ThemePackage(val dir: File, val manifest: JSONObject) {
     val title: String get() = manifest.optString("title", name)
     val version: String get() = manifest.optString("version", "")
     /** The sha256 of the .baudetheme it was unpacked from (what a host's listing is checked against). */
-    val sha256: String get() = File(dir, SHA_FILE).takeIf { it.isFile }?.readText()?.trim().orEmpty()
+    val sha256: String = File(dir, SHA_FILE).takeIf { it.isFile }?.readText()?.trim().orEmpty() // (as it was when read:
+    // a package installed again over it is a new one, told apart from this by it)
 
     fun file(path: String): File? = File(dir, path).takeIf { it.isFile && it.canonicalPath.startsWith(dir.canonicalPath + File.separator) }
 

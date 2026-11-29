@@ -102,15 +102,20 @@ kind of slot behaviour, if a theme needs logic the data can't say.
 - `postcard`: card stock (`paper`, a tiled `texture`), a perforated stamp top right (`stamp`, `stampInk`), a
   postmark (`postmark`), a rule (`divider`); its content inked `ink`.
 - `kraft`: brown paper (`paper`, `texture`, `twine`).
-- `cards`: Home's chats over a scene, a card each, by what's in it: `group` (a chat with sub-chats, or a Bot: its
-  sub-chats down the one card; default `postcard`), `leaf` (a chat on its own: a short card, one of these looks
-  picked by its id; default `["note", "tag", "kraft"]`: cream with a gold edge, kraft with a punched hole and
-  twine, plain kraft). Folder names are white titles over the scene, on no card.
+- `cards`: Home's chats over a scene, a card each, by what's in it: `bot` (a Bot; default `greeting`: berry red with
+  a gold rule), `group` (a chat with one or two sub-chats, down the one card; default `postcard`), `big` (three or
+  more; default `letter`: ruled, a red margin), `leaf` (a chat on its own: a short card, one of these looks picked by
+  its id; default `["note", "tag", "kraft", "ticket", "airmail", "evergreen"]`). Folder names are white titles over
+  the scene, on no card.
 - `foil`: red foil with a gold rule (`from`, `to`, `rule`, `ruleDark`, `ink`).
 - `glass`: see-through night (`fill`, `edge`, `radius`).
 - `shelf`: the bottom bar as a wooden shelf (`wood`, `tint`, `snow`) with a present for each page (`presents`:
-  pictures, rendered in 3D and cropped to what's drawn), the page's icon on a label on its front (`label`: the front
-  face's centre as a share of the picture, `[x, y]`), and a gift tag with its name (`tag`, `tagInk`, `twine`).
+  pictures, rendered in 3D and cropped to what's drawn). `faces` gives, for each picture, where a label sits on its
+  box's front face: `plate`, its four corners (top left, top right, bottom right, bottom left) as shares of the
+  picture's width and height, and `out`, where a point a tenth of the plate's side off the face toward the eye
+  moves; the theme's renderer works them out with the camera it rendered with. The app draws the page's icon there:
+  a white plate with an edge and the icon standing off it, mapped onto those corners. Each present's name is on a
+  gift tag (`tag`, `tagInk`, `twine`).
 - `fonts`: `title` (bars, folder names, tags), `label` (the presents' tags in the scene).
 - `header`: titles over the scene, `ink` with a `shadow`.
 

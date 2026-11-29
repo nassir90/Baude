@@ -32,6 +32,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
@@ -63,6 +65,8 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
 
     val postcard = paper("postcard", Color(0xFFF6EEDB), Color(0xFF2A1D14))
     val kraft = paper("kraft", Color(0xFFC4A074), Color(0xFF3A2614))
+    val evergreen = paper("evergreen", Color(0xFF1E4634), Color(0xFFF6EEDB))
+    val greeting = paper("greeting", Color(0xFF8E1520), Color(0xFFFBEFD5))
     val foil = o.optJSONObject("foil") ?: JSONObject()
     val glass = o.optJSONObject("glass") ?: JSONObject()
     val shelf = o.optJSONObject("shelf") ?: JSONObject()
@@ -71,7 +75,7 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
     val header = o.optJSONObject("header") ?: JSONObject()
     val cards = o.optJSONObject("cards") ?: JSONObject()
     val leafCards: List<String> = cards.optJSONArray("leaf")?.let { a -> (0 until a.length()).map { a.getString(it) } }
-        ?.takeIf { it.isNotEmpty() } ?: listOf("note", "tag", "kraft")
+        ?.takeIf { it.isNotEmpty() } ?: listOf("note", "tag", "kraft", "ticket", "airmail", "evergreen")
 
     /** The look a surface is given (skin.json's surfaces), or null: as the app has it. */
     fun look(surface: String): String? = o.optJSONObject("surfaces")?.optString(surface)?.ifEmpty { null }
@@ -204,25 +208,29 @@ private fun DrawScope.star(c: Offset, r: Float, color: Color) {
     drawPath(path, color)
 }
 
-/** Home's cards over a scene, by what's in them: a chat with sub-chats (or a Bot) on a postcard, its sub-chats down
- * it; a chat on its own on a short card of one of skin.json's `cards.leaf` looks, picked by its id so it keeps it
- * (`note`: cream with a gold rule; `tag`: kraft with a punched hole and its twine; `kraft`: plain kraft). */
-fun Skin.cardFor(id: String, group: Boolean): String =
-    if (group) cards.optString("group", "postcard")
-    else leafCards.let { it[Math.floorMod(id.hashCode(), it.size)] }
+/** Home's cards over a scene, by what's in them (skin.json's `cards`): a Bot on a `bot` card (a greeting card); a
+ * chat with sub-chats on a `group` card (a postcard), or a `big` one (a ruled letter) with three or more; a chat on
+ * its own on a short card of one of the `leaf` looks, picked by its id so it keeps it. */
+fun Skin.cardFor(id: String, kids: Int, bot: Boolean): String = when {
+    bot -> cards.optString("bot", "greeting")
+    kids >= 3 -> cards.optString("big", "letter")
+    kids > 0 -> cards.optString("group", "postcard")
+    else -> leafCards.let { it[Math.floorMod(id.hashCode(), it.size)] }
+}
 
 /** One piece of a card (the rows of one card are pieces sharing its edges): top rounds its top corners and carries
  * the stamp (a postcard's) or the hole (a tag's); bottom rounds its bottom and casts its shadow. */
 fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean): Modifier {
-    val p = if (kind == "postcard" || kind == "note") skin.postcard else skin.kraft
+    val p = skin.paperOf(kind)
     val brush = tiled(p.texture)
+    val cream = kind == "postcard" || kind == "note" || kind == "ticket" || kind == "airmail" || kind == "letter"
     val o = skin.postcard.o
     val stampColor = skin.c(o, "stamp", Color(0xFFC8261D))
     val stampInk = skin.c(o, "stampInk", Color(0xFFFFE9B0))
     val divider = skin.c(o, "divider", Color(0x473C1E5A))
     val twine = skin.c(skin.kraft.o, "twine", Color(0xFFE3C99A))
     return this.coversScene().drawBehind {
-        val r = (if (kind == "postcard") p.radius else 4.dp).toPx()
+        val r = (if (kind == "postcard" || kind == "greeting" || kind == "letter") p.radius else 4.dp).toPx()
         fun shape(dy: Float) = Path().apply {
             addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, dy, size.width, size.height + dy,
                 topLeftCornerRadius = CornerRadius(if (top) r else 0f), topRightCornerRadius = CornerRadius(if (top) r else 0f),
@@ -231,7 +239,7 @@ fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean):
         if (bottom) drawPath(shape(3.dp.toPx()), Color(0x55000000))
         val body = shape(0f)
         drawPath(body, p.paper)
-        if (brush != null) drawPath(body, brush, alpha = if (kind == "postcard" || kind == "note") 0.55f else 0.9f)
+        if (brush != null) drawPath(body, brush, alpha = if (cream) 0.55f else if (kind == "kraft" || kind == "tag") 0.9f else 0.25f)
         when (kind) {
             "postcard" -> {
                 val pad = 8.dp.toPx()
@@ -246,6 +254,43 @@ fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean):
                 }
             }
             "note" -> drawRect(skin.gold.copy(alpha = 0.8f), Offset(0f, 0f), Size(4.dp.toPx(), size.height))
+            "ticket" -> { // (a stub at its right, past a perforated line, a notch bitten out at either end)
+                val x = size.width - 34.dp.toPx()
+                var y = 3.dp.toPx()
+                while (y < size.height - 2.dp.toPx()) { drawLine(divider, Offset(x, y), Offset(x, y + 3.dp.toPx()), 1.2.dp.toPx()); y += 6.dp.toPx() }
+                drawCircle(stampColor, 3.5.dp.toPx(), Offset(size.width - 17.dp.toPx(), size.height / 2))
+            }
+            "airmail" -> { // (red and blue stripes round its edge)
+                val w = 4.dp.toPx(); val step = 10.dp.toPx()
+                val red = Color(0xFFC8261D); val blue = Color(0xFF2B4C9A)
+                fun stripes(x0: Float, y0: Float, len: Float, horizontal: Boolean) {
+                    var k = 0; var t = 0f
+                    while (t < len) {
+                        val c = if (k % 2 == 0) red else blue
+                        if (horizontal) drawRect(c, Offset(x0 + t, y0), Size(minOf(step / 2, len - t), w)) else drawRect(c, Offset(x0, y0 + t), Size(w, minOf(step / 2, len - t)))
+                        t += step / 2; k++
+                    }
+                }
+                if (top) stripes(r, 0f, size.width - 2 * r, true)
+                if (bottom) stripes(r, size.height - w, size.width - 2 * r, true)
+                stripes(0f, if (top) r else 0f, size.height - (if (top) r else 0f) - (if (bottom) r else 0f), false)
+                stripes(size.width - w, if (top) r else 0f, size.height - (if (top) r else 0f) - (if (bottom) r else 0f), false)
+            }
+            "evergreen", "greeting" -> { // (a gold rule inset round it)
+                val i = 4.dp.toPx()
+                val gold = skin.gold.copy(alpha = 0.85f)
+                val sw = 1.dp.toPx()
+                drawLine(gold, Offset(i, if (top) i else 0f), Offset(i, if (bottom) size.height - i else size.height), sw)
+                drawLine(gold, Offset(size.width - i, if (top) i else 0f), Offset(size.width - i, if (bottom) size.height - i else size.height), sw)
+                if (top) drawLine(gold, Offset(i, i), Offset(size.width - i, i), sw)
+                if (bottom) drawLine(gold, Offset(i, size.height - i), Offset(size.width - i, size.height - i), sw)
+            }
+            "letter" -> { // (ruled, a red margin down its left)
+                val rule = Color(0x332B4C9A)
+                var y = if (top) 22.dp.toPx() else 6.dp.toPx()
+                while (y < size.height - (if (bottom) 8.dp.toPx() else 0f)) { drawLine(rule, Offset(0f, y), Offset(size.width, y), 1f); y += 19.dp.toPx() }
+                drawLine(Color(0x77C8261D), Offset(16.dp.toPx(), 0f), Offset(16.dp.toPx(), size.height), 1.dp.toPx())
+            }
             "tag" -> if (top) {
                 val c = Offset(12.dp.toPx(), size.height / 2)
                 drawCircle(Color(0x66000000), 4.dp.toPx(), c + Offset(0.5f, 1f))
@@ -257,7 +302,12 @@ fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean):
 }
 
 /** The ink and paper of a card's kind, for what's drawn on it (OnPaper). */
-fun Skin.paperOf(kind: String): Skin.Paper = if (kind == "postcard" || kind == "note") postcard else kraft
+fun Skin.paperOf(kind: String): Skin.Paper = when (kind) {
+    "kraft", "tag" -> kraft
+    "evergreen" -> evergreen
+    "greeting" -> greeting
+    else -> postcard
+}
 
 /** A red foil card with a gold rule inset. */
 fun Modifier.foil(skin: Skin): Modifier {
@@ -329,16 +379,50 @@ fun Modifier.shelf(skin: Skin): Modifier {
 
 /** A present on the shelf: one of the skin's pictures (by i), lifted a little when it's the page shown. */
 @Composable
-fun Present(skin: Skin, i: Int, modifier: Modifier = Modifier, label: (@Composable BoxScope.() -> Unit)? = null) {
-    val img = skin.presents.getOrNull(Math.floorMod(i, maxOf(1, skin.presents.size))) ?: return
-    // (as tall as its picture is for its width; the label on its front face: skin.json's shelf.label, the face's
-    // centre as a share of the picture, [x, y], else a three-quarter view's)
-    val at = skin.shelf.optJSONArray("label")
-    val x = at?.optDouble(0, 0.42)?.toFloat() ?: 0.42f
-    val y = at?.optDouble(1, 0.64)?.toFloat() ?: 0.64f
+fun Present(skin: Skin, i: Int, modifier: Modifier = Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+            ink: Color = Color(0xFFA3141C)) {
+    val n = maxOf(1, skin.presents.size)
+    val k = Math.floorMod(i, n)
+    val img = skin.presents.getOrNull(k) ?: return
+    // (its label's place, as the theme's renderer worked it out: skin.json's shelf.faces[k], a white plate on the box's
+    // front face as four corners in the picture (shares of its width and height: top left, top right, bottom right,
+    // bottom left), and `out`, where a point a tenth of the plate's side off the face toward the eye moves)
+    val face = skin.shelf.optJSONArray("faces")?.optJSONObject(k)
+    val painter = icon?.let { androidx.compose.ui.graphics.vector.rememberVectorPainter(it) }
     Box(modifier.aspectRatio(img.width.toFloat() / img.height)) {
         Image(img, null, Modifier.fillMaxSize())
-        if (label != null) Box(Modifier.fillMaxSize().wrapContentSize(androidx.compose.ui.BiasAlignment(2 * x - 1, 2 * y - 1)).fillMaxWidth(0.42f)
-            .aspectRatio(1f), contentAlignment = Alignment.Center) { Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center, content = label) }
+        if (painter != null && face != null) androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+            val plate = face.optJSONArray("plate") ?: return@Canvas
+            val dst = FloatArray(8) { j -> plate.optJSONArray(j / 2)?.optDouble(j % 2)?.toFloat()?.times(if (j % 2 == 0) size.width else size.height) ?: 0f }
+            val out = face.optJSONArray("out")
+            val ox = (out?.optDouble(0) ?: 0.0).toFloat() * size.width
+            val oy = (out?.optDouble(1) ?: 0.0).toFloat() * size.height
+            val s = 100f
+            val m = android.graphics.Matrix().apply { setPolyToPoly(floatArrayOf(0f, 0f, s, 0f, s, s, 0f, s), 0, dst, 0, 4) }
+            // a layer of it k tenths of the plate's side off the face, drawn in the plate's own square (0 to s)
+            fun layer(k: Float, draw: DrawScope.() -> Unit) {
+                drawContext.canvas.nativeCanvas.save()
+                drawContext.canvas.nativeCanvas.translate(ox * k, oy * k)
+                drawContext.canvas.nativeCanvas.concat(m)
+                draw()
+                drawContext.canvas.nativeCanvas.restore()
+            }
+            val r = CornerRadius(12f)
+            val sq = Size(s, s)
+            for (t in listOf(0f, 0.15f, 0.3f)) layer(t) { drawRoundRect(Color(0xFFB4A890), size = sq, cornerRadius = r) }
+            layer(0.45f) {
+                drawRoundRect(Brush.linearGradient(listOf(Color.White, Color(0xFFE8E0CF)), Offset.Zero, Offset(s, s)), size = sq, cornerRadius = r)
+                drawRoundRect(Color(0x33000000), size = sq, cornerRadius = r, style = Stroke(1.2f))
+            }
+            val iw = s * 0.76f
+            val at = (s - iw) / 2
+            val side = Color(ink.red * 0.5f, ink.green * 0.5f, ink.blue * 0.5f, 1f)
+            var t = 0.45f
+            while (t < 1.35f) {
+                layer(t) { translate(at, at) { with(painter) { draw(Size(iw, iw), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(side)) } } }
+                t += 0.15f
+            }
+            layer(1.4f) { translate(at, at) { with(painter) { draw(Size(iw, iw), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(ink)) } } }
+        }
     }
 }

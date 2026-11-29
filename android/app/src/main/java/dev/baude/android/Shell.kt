@@ -378,13 +378,7 @@ private fun ShelfBar(skin: Skin, pages: List<Page>, current: Int, modifier: Modi
                             .background(androidx.compose.ui.graphics.Brush.radialGradient(
                                 listOf(androidx.compose.ui.graphics.Color(0x77000000), androidx.compose.ui.graphics.Color.Transparent)),
                                 androidx.compose.foundation.shape.CircleShape))
-                        Present(skin, i, Modifier.width(if (on) 74.dp else 68.dp)) {
-                            Box(Modifier.fillMaxSize().graphicsLayer { rotationZ = if (i % 2 == 0) -4f else 3f }
-                                .background(tag, RoundedCornerShape(4.dp)).border(0.5.dp, twine, RoundedCornerShape(4.dp)),
-                                contentAlignment = Alignment.Center) {
-                                Icon(p.icon, p.title, tint = ink, modifier = Modifier.fillMaxSize(0.66f))
-                            }
-                        }
+                        Present(skin, i, Modifier.width(if (on) 74.dp else 68.dp), icon = p.icon, ink = ink)
                     }
                     // its name on a tag hanging on the board's front
                     Row(Modifier.padding(top = 4.dp).graphicsLayer { rotationZ = if (i % 2 == 0) -3f else 3f }

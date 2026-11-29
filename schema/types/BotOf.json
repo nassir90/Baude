@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "The Bot a chat is of, on any host: the one whose chat started it, or started the chat that did (BaudeInternal#339).",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Its session's id."
+    },
+    "name": {
+      "type": ["string", "null"],
+      "description": "Its name."
+    },
+    "host": {
+      "type": ["string", "null"],
+      "description": "Its host's id; none: the chat's own host."
+    }
+  },
+  "required": ["id"],
+  "additionalProperties": false
+}

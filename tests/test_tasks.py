@@ -230,6 +230,7 @@ def agents(head, srv, sid):
     for c in chats:
         fits("Session", listed[c])
         assert listed[c]["spawned_by"] == sid and listed[c]["task_run"]["run"] == rid, listed[c]
+        assert listed[c]["bot_of"]["id"] == sid, "its Bot's: whose memory its Memory page shows (#400)"
 
     def told():  # (the Bot's own asks of its user, as it's told: refused, so it goes on to the next)
         senders = bot_senders(srv, sid)

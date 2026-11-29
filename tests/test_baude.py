@@ -4065,6 +4065,47 @@ def test_every_chat_has_a_browser_page(app):
         close(win)
 
 
+def test_bot_subchat_has_its_bots_memory(app):
+    """A Bot's subchat has a Memory page too (BaudeInternal#400): its Bot's memory (bot_of), read from the Bot's host,
+    which may be another; a chat of no Bot's, or of a Bot on a host not known here, has none."""
+    import botmemory
+
+    class Host:
+        def __init__(self, key):
+            self.key = key
+
+    here, there = Host("33333333-3333-4333-8333-333333333333"), Host("44444444-4444-4444-8444-444444444444")
+    bot_id = "22222222-2222-4222-8222-222222222222"
+    sub = {"id": "11111111-1111-4111-8111-111111111111", "remote": here,
+           "bot_of": {"id": bot_id, "name": "Helper", "host": there.key}}
+    got = botmemory.memory_of(sub, [here, there])
+    assert got["id"] == bot_id and got["remote"] is there and got["bot"]
+    assert botmemory.memory_of({**sub, "bot_of": {"id": bot_id, "name": "Helper"}}, [])["remote"] is here
+    assert botmemory.memory_of(sub, [here]) is None, "its Bot's host unknown"
+    assert botmemory.memory_of({"id": sub["id"], "remote": here}) is None
+    win = app.window()
+    try:
+        shown = []
+        old, old_browser = win.panel.memory.show, win.panel.browser.show
+        win.panel.memory.show = shown.append
+        win.panel.browser.show = lambda info: None
+        import sessionlist
+        net = sessionlist.network()
+        old_remotes = net.remotes
+        net.remotes = lambda: [here, there]
+        try:
+            win.panel.bot_changed(sub)
+            assert win.panel.memory_page.get_visible() and shown[-1]["id"] == bot_id and shown[-1]["remote"] is there
+            assert not win.panel.tasks_page.get_visible(), "its Bot's tasks stay on the Bot"
+            win.panel.bot_changed({"id": sub["id"], "remote": here})
+            assert not win.panel.memory_page.get_visible() and shown[-1] is None
+        finally:
+            win.panel.memory.show, win.panel.browser.show = old, old_browser
+            net.remotes = old_remotes
+    finally:
+        close(win)
+
+
 def test_inbox_shows_every_waiting_chat(app):
     """A permission uses its call title and a restart-cut chat stays in the Inbox (BaudeInternal#402/#403)."""
     import scenes_inbox

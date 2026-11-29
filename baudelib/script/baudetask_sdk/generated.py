@@ -163,6 +163,16 @@ class BotListing(Obj):
     """
 
 
+class BotOf(Obj):
+    """The Bot a chat is of, on any host: the one whose chat started it, or started the chat that did
+    (BaudeInternal#339).
+
+        id (string): Its session's id.
+        name (string or None): Its name.
+        host (string or None): Its host's id; none: the chat's own host.
+    """
+
+
 class BotRef(Obj):
     """A Bot, as its browser's ops name it.
 
@@ -1252,6 +1262,8 @@ class Session(Obj):
         fork_from (string or None): The session it was forked from.
         browser (BotRef or None): The browser profile its browser tools drive (a Bot's own, a named one, its
             Bot's, or the chats' shared one): what a head's Browser page watches for it.
+        bot_of (BotOf or None): A Bot's chat's subchat: the Bot it's of, whose memory its Memory page shows
+            (BaudeInternal#400); null for a Bot, and a chat of no Bot's.
         spawned_by (string or None): The chat whose mesh tools started it (start's spawned_by), or the Bot whose
             task's run started it.
         bot_child_archive_at (number or None): A finished chat a Bot started: when its host will archive it
@@ -1292,8 +1304,8 @@ class Session(Obj):
             till it is; then every head takes them back.
     """
     _refs = {"commands": "Command", "bot": "BotListing", "autofix": "AutofixPull", "context": "ContextUsage",
-             "browser": "BotRef", "task_run": "TaskRunRef", "account": "Account", "held": "HeldMessage",
-             "asks": "Ask", "ended": "TurnEnd", "seen": "TurnEnd"}
+             "browser": "BotRef", "bot_of": "BotOf", "task_run": "TaskRunRef", "account": "Account",
+             "held": "HeldMessage", "asks": "Ask", "ended": "TurnEnd", "seen": "TurnEnd"}
 
 
 class SignalRef(Obj):
@@ -3037,9 +3049,9 @@ class WaitsOnReply(Obj):
 
 TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": AccessRule,
          "AccessRules": AccessRules, "AccessState": AccessState, "Account": Account, "Ask": Ask,
-         "AutofixPull": AutofixPull, "BotFields": BotFields, "BotListing": BotListing, "BotRef": BotRef,
-         "Branch": Branch, "CallbackPage": CallbackPage, "ChatDraft": ChatDraft, "ChatLogin": ChatLogin,
-         "ChatQueue": ChatQueue, "Clock": Clock, "Command": Command, "Commit": Commit,
+         "AutofixPull": AutofixPull, "BotFields": BotFields, "BotListing": BotListing, "BotOf": BotOf,
+         "BotRef": BotRef, "Branch": Branch, "CallbackPage": CallbackPage, "ChatDraft": ChatDraft,
+         "ChatLogin": ChatLogin, "ChatQueue": ChatQueue, "Clock": Clock, "Command": Command, "Commit": Commit,
          "ContextCategory": ContextCategory, "ContextUsage": ContextUsage, "DbColumn": DbColumn, "DbLink": DbLink,
          "DbServer": DbServer, "DbTable": DbTable, "DecideQuestion": DecideQuestion, "Decider": Decider,
          "Decision": Decision, "Dep": Dep, "DirEntry": DirEntry, "DockerColumn": DockerColumn,

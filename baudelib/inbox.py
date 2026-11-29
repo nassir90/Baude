@@ -35,6 +35,7 @@ BUTTONS_MAX = 30
 LABEL_MAX = 200
 PICTURES_MAX = 24
 PICTURE_MAX = wire.CONSTANTS["IMAGE_BYTES_MAX"]  # (one picture's bytes, at most)
+VIDEO_MAX = 20_000_000  # (one short ask video)
 FRESH_S = 120  # (seconds a picture just kept is safe from save() while its ask is made)
 VERSIONS_MAX = 50  # (an ask's versions kept: the oldest go, its first kept)
 TEXT_MAX = 20_000  # (what a person writes to the asking Bot)
@@ -55,6 +56,8 @@ def mime_of(data):
             return mime
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        return "video/mp4"
     return None
 
 
@@ -203,11 +206,12 @@ class Inbox:
             data = base64.b64decode(p.get("data") or "", validate=True)
         except (ValueError, TypeError):
             raise ValueError(wording.say("inbox.bad_picture", name=name)) from None
-        if len(data) > PICTURE_MAX:
-            raise ValueError(wording.say("inbox.too_big", name=name, max=PICTURE_MAX))
         mime = mime_of(data)
         if mime is None:
             raise ValueError(wording.say("inbox.bad_picture", name=name))
+        limit = VIDEO_MAX if mime == "video/mp4" else PICTURE_MAX
+        if len(data) > limit:
+            raise ValueError(wording.say("inbox.too_big", name=name, max=limit))
         sha = hashlib.sha256(data).hexdigest()[:16]
         path = os.path.join(self.folder, "pictures", sha)
         with self.lock:

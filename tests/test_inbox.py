@@ -35,7 +35,7 @@ with open(FAKE, "w") as f:
 os.chmod(FAKE, 0o755)
 os.environ["BAUDE_CLAUDE"] = FAKE
 
-from baudelib import wire  # noqa: E402
+from baudelib import inbox, wire  # noqa: E402
 from baudelib.server import Server  # noqa: E402
 
 PNG = base64.b64decode(  # (a 2×1 picture)
@@ -139,7 +139,13 @@ def asks(head):
 
 
 def main():
+    mp4 = b"\0\0\0\x18ftypisom\0\0\0\0isom"
+    assert inbox.mime_of(mp4) == "video/mp4"
+    assert inbox.mime_of(b"GIF89a\x01\x00\x01\x00") == "image/gif"
+    assert inbox.mime_of(b"\0\0\0\x18bad!isom\0\0\0\0") is None
     alpha = host("alpha")
+    clip = alpha.inbox._picture({"name": "clip.mp4", "data": base64.b64encode(mp4).decode()})
+    assert clip["mime"] == "video/mp4" and clip["size"] == len(mp4), clip
     head = Head(alpha.socket_path)
     assert head.ask({"op": "subscribe"})["op"] == "sessions"
     folder = os.path.join(TMP, "bot")

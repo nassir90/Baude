@@ -21,7 +21,7 @@ SCHEMAS = {
                 {"on": {"type": "boolean", "description": "On or off; left out: as it is"}}, []),
 }
 WAIT_MAX_S = 600  # (an ask's answer waited for in one call, at most: baudelib/inbox.py's)
-PICTURE_MAX = wire.CONSTANTS["IMAGE_BYTES_MAX"]
+PICTURE_MAX = 20_000_000  # (the host checks the kind: images 3.75 MB, MP4 20 MB)
 _TITLE = {"type": "string", "description": "What it's called in the Inbox's list (its body's first line if none): "
                                           "plain and to the point, as a subject line is (\"Approve Baude APK "
                                           "Deployment\"), not cut short to sound small"}
@@ -43,7 +43,7 @@ _FORM = {"type": "array", "description": "Fields for the person to fill, their v
 _PICTURES = {"type": "array", "description": "Its pictures, for the body and buttons to show by name: each {name, "
                                              "path} (a picture file on this chat's host: one you made, say; relative "
                                              "to this chat's folder) or {name, data} (its bytes, base64). PNG, JPEG, "
-                                             "GIF or WebP, 3.75 MB each at most",
+                                             "GIF or WebP (3.75 MB each), or MP4 (20 MB each)",
              "items": {"type": "object"}}
 _ASK = {"type": "string", "description": "The ask's id (ask_user gave it)"}
 _WAIT = {"type": "integer", "description": f"Seconds to wait for the answer ({WAIT_MAX_S} at most; 0 or left out: "

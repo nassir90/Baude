@@ -3530,6 +3530,48 @@ def test_inbox_redraws_as_its_host_comes_back(app):
         close(win)
 
 
+def test_inbox_ask_footer_stays_in_reach(app):
+    """An ask's feedback stays at the foot while its long proposal scrolls (BaudeInternal#366)."""
+    import scenes_inbox
+    win = scenes_inbox.base(app, keys=("review",))
+    try:
+        win.open_inbox()
+        page = win.open_ask(scenes_inbox.P.NET["lab"][1].key, "scenereview")
+        page.view.ask["versions"][-1]["body"] += "\n\n" + ("More detail about the proposed change.\n\n" * 100)
+        page.view.draw_body()
+        pump(0.3)
+        assert page.view.form_box.get_parent() is page.actions
+        assert page.view.buttons_row.get_parent() is page.actions
+        adj = page.scroll.get_vadjustment()
+        assert adj.get_upper() > adj.get_page_size(), "the proposal scrolls"
+        before = page.actions.compute_bounds(page)[1].get_y()
+        adj.set_value(adj.get_upper() - adj.get_page_size())
+        pump(0.1)
+        after = page.actions.compute_bounds(page)[1].get_y()
+        assert abs(after - before) < 2, (before, after)
+    finally:
+        close(win)
+
+
+def test_inbox_ask_media(app):
+    """MP4 is silent and looping; a GIF is decoded as frames (BaudeInternal#368)."""
+    import inboxview
+    video = inboxview.media({"mime": "video/mp4"}, inboxview.WidePicture(16, 9, "clip"))
+    assert isinstance(video, Gtk.Video) and video.get_autoplay() and video.get_loop()
+    inboxview.show_media(video, b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isom", {"mime": "video/mp4"}, "clip")
+    assert video.get_media_stream().get_muted()
+    gif = (b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff"
+           b"!\xf9\x04\x00\x0a\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00"
+           b"!\xf9\x04\x00\x0a\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02L\x01\x00;")
+    image = inboxview.media({"mime": "image/gif"}, inboxview.SizedPicture(10, 10, "animation"))
+    assert isinstance(image, Gtk.Picture)
+    inboxview.show_media(image, gif, {"mime": "image/gif"}, "animation")
+    assert image.get_paintable() is not None
+    first = image.get_paintable()
+    pump(0.2)
+    assert image.get_paintable() is not first, "the GIF advanced"
+
+
 def test_subscriptions_kept_and_empty_providers_hidden(app):
     """A host's subscriptions as last read are drawn at once in a section made again (a view switched), not started
     empty (BaudeInternal#380); a provider the host has none of isn't drawn, nor what it'd need (#381)."""

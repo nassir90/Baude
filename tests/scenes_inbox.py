@@ -224,6 +224,23 @@ def _(app):
     return win
 
 
+@scene("inbox-markdown-bubble", "A dismissed ask's written answer as a Markdown bubble", size=SIZE)
+def _(app):
+    win = base(app)
+    page = win.open_inbox()
+    pictures(win)
+    tall(win, page, page.col)
+    dismiss(page, True)
+    host = P.NET["lab"][1]
+    key = list(host.inbox)[1]
+    ask = host.inbox[key]
+    host.inbox[key] = {**ask, "answer": {**ask["answer"], "text": "**Reviewed** the changes:\n- Added a chart\n- Fixed the empty week"}}
+    page.refresh()
+    T.pump(0.3)
+    page.get_vadjustment().set_value(page.get_vadjustment().get_upper())
+    return win
+
+
 @scene("inbox-stopped", "The Inbox with an ask whose task went away: struck through, Not answered — the task stopped, "
                         "its buttons off", size=SIZE)
 def _(app):

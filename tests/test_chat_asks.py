@@ -144,11 +144,19 @@ def stopped_wait(head, srv, sid, how):
     say(head, sid, f"CHAT TOOL ask_user {json.dumps(args)}")
     aid = wait(lambda: next((a["id"] for a in asks(head) if a["versions"][-1]["body"] == body), None), "the ask")
     wait(lambda: srv.inbox.waiters.get(aid), "the model waiting on it")
-    if how == "cancelled":
+    if how == "cancelled":  # (written back to: the words answer it, as a button would; sent now, its turn stopped)
+        mark = len(log())
         assert head.ask({"op": "inbox_say", "ask": aid, "text": "Please check the latest chart."})["op"] == "inbox_done"
-        comment = next(a for a in asks(head) if a["id"] == aid)["comments"][-1]
-        assert comment["pending"], comment
+        ask = srv.inbox.asks[aid]
+        comment = ask["comments"][-1]
+        assert comment["pending"] and ask["status"] == "answered" and ask["answer"]["button"] == -1, ask
+        assert not any(a["id"] == aid for a in asks(head)), "answered in words: out of the Inbox"
         assert head.ask({"op": "inbox_send_now", "ask": aid, "comment": comment["id"]})["op"] == "inbox_done"
+        idle(srv, sid)
+        wait(lambda: not srv.inbox.waiters.get(aid), "its wait ended")
+        wait(lambda: told(mark, "Please check the latest chart."), "the words in the chat")
+        print(f"  stopped during a wait ({how}), written back to: answered in words, the words arrived", flush=True)
+        return
     else:
         with srv.lock:  # (as a head's Stop interrupts it)
             srv.sessions[sid].proc.send({"type": "control_request", "request_id": "int-" + how,
@@ -186,12 +194,16 @@ def main():
 
     mark = len(log())
     assert head.ask({"op": "inbox_say", "ask": aid, "text": "Can the line one have dots?"})["op"] == "inbox_done"
-    comment = next(a for a in asks(head) if a["id"] == aid)["comments"][-1]
+    ask = alpha.inbox.asks[aid]
+    comment = ask["comments"][-1]
     assert comment["text"] == "Can the line one have dots?" and not comment["pending"], comment
+    assert ask["status"] == "answered" and ask["answer"]["text"] == "Can the line one have dots?", ask["answer"]
+    assert not any(a["id"] == aid for a in asks(head)), "a chat's own ask written back to: out of the Inbox"
     wait(lambda: told(mark, "Can the line one have dots?"), "the person's words in the chat")
     line = told(mark, "Can the line one have dots?")
     assert ASK["title"] in line and "I drew the week's orders two ways" not in line, \
         "its own ask named, not said again whole: it's in its conversation"
+    assert "That answers it" in line, "told it's answered: nothing left to clean up"
     idle(alpha, sid)
     print("  written in the box: sent the asking chat", flush=True)
 

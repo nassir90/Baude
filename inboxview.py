@@ -1085,8 +1085,12 @@ class AskPage(Gtk.Box):
             return
         buf = self.writing.input.get_buffer()
 
-        def done(_reply):
+        own = not self.view.ask.get("run")  # (a chat's own: the words answer it, its tab closed as a button's)
+
+        def done(reply):
             buf.set_text("")
+            if own and reply.get("op") != "error":
+                self.conclude()
         self.view.request({"op": "inbox_say", "ask": self.aid, "text": text}, done)
 
     def refresh(self):

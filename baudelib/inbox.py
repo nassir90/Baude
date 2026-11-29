@@ -635,9 +635,10 @@ class Inbox:
             raise ValueError("nothing to send")
         n = ask["versions"][-1].get("n")
         title = title_of(ask["versions"][-1])
-        if is_chats(ask):  # (its own: it wrote it, it's in its conversation; named, never said again)
+        if is_chats(ask):  # (its own: it wrote it, it's in its conversation; named, never said again. The words
+            # answer it, as a button would: out of the Inbox, nothing left for its model to clean up)
             told = "\n\n".join((wording.say("inbox.person_wrote_chat", ask=ask["id"], title=title), text[:TEXT_MAX],
-                                wording.say("inbox.chat_may")))
+                                wording.say("inbox.chat_answered_in_words")))
         else:  # (a task's: its Bot told it whole once a version, after that named)
             whole = ask.get("_said_version") != n
             told = "\n\n".join((wording.say("inbox.person_wrote", task=ask["task_name"], ask=ask["id"], title=title),
@@ -655,6 +656,10 @@ class Inbox:
                                      "message": {"role": "user", "content": told}})
         with self.lock:  # (written back to: theirs answered, till a newer version's put: BaudeInternal#362)
             ask["replied"] = ask["versions"][-1].get("n")
+            if is_chats(ask) and ask["status"] == "waiting":  # (a chat's own: answered in words, button -1)
+                ask["answer"] = {"button": -1, "label": "", "values": {}, "text": text[:TEXT_MAX], "by": None,
+                                 "at": time.time()}
+                ask.update(status="answered", proposal=None, sent_to=None, sent_to_name=None, _done=time.time())
             if not is_chats(ask):
                 ask["_said_version"] = n  # (its Bot's been told it whole: named from now on)
             ask.setdefault("comments", []).append({"id": cid, "text": text[:TEXT_MAX], "at": time.time(),

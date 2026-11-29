@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "How an ask was answered: the button pressed and the form's values.",
+  "description": "How an ask was answered: the button pressed and the form's values; or (button -1) in the person's words (text), a chat's own ask written back to.",
   "properties": {
     "button": {
       "type": "integer",
-      "description": "The button's index."
+      "description": "The button's index; -1: answered in words (text)."
     },
     "label": {
       "type": "string",
@@ -25,6 +25,13 @@
     "at": {
       "type": "number",
       "description": "When (seconds since the epoch)."
+    },
+    "text": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "What the person wrote, a chat's own ask answered in words (button -1)."
     }
   },
   "required": [

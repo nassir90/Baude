@@ -533,7 +533,9 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                         ?: Mesh.contact(host, a.session.orEmpty())?.name ?: Wording.Sidebar.bot
                     if (!Inbox.chats(a) || a.status != "stopped") Box(Modifier.navigationBarsPadding()) {
                         AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot)) { text ->
-                            Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r -> refused(r)?.let(::toast) }
+                            Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r ->
+                                refused(r)?.let(::toast) ?: run { if (Inbox.chats(a)) back() } // (a chat's own: the
+                            }                                                          // words answer it, closed as a button's)
                         }
                     }
                 }

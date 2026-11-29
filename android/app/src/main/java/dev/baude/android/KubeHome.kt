@@ -88,7 +88,7 @@ private fun KubeCard(use: Msg.KubeUse, samples: KubeSamples, memory: Boolean) {
         Triple(Wording.Kube.used to Wording.Kube.usedTip, use.used?.toDouble(), c.success),
         Triple(Wording.Kube.limits to Wording.Kube.limitsTip, use.limits?.toDouble(), limitsColour))
     val scale = (listOf(alloc ?: 0.0) + measures.map { it.second ?: 0.0 }).max()
-    Column(Modifier.fillMaxWidth().border(1.dp, c.rule, RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 12.dp),
+    Column(Modifier.fillMaxWidth().adwCard(c).padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(use.title.orEmpty(), style = Type.title, color = c.fg, modifier = Modifier.weight(1f))

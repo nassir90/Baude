@@ -195,7 +195,8 @@ fun Modifier.skinSurface(s: SkinSurface, top: Boolean = true, bottom: Boolean = 
             s.twine?.let { t ->
                 val w = 3.dp.toPx()
                 val shade = Color(0x73_3C2814)
-                t.across?.let { y0 -> if (top) {
+                val tall = !bottom || size.height > 84.dp.toPx() // (a card too short for it: its twine down only)
+                t.across?.let { y0 -> if (top && tall) {
                     val y = y0.toPx()
                     drawLine(shade, Offset(0f, y + 1.dp.toPx()), Offset(size.width, y + 1.dp.toPx()), w)
                     drawLine(t.colour, Offset(0f, y), Offset(size.width, y), w)
@@ -204,7 +205,7 @@ fun Modifier.skinSurface(s: SkinSurface, top: Boolean = true, bottom: Boolean = 
                     val x = size.width * f
                     drawLine(shade, Offset(x + 1.dp.toPx(), 0f), Offset(x + 1.dp.toPx(), size.height), w)
                     drawLine(t.colour, Offset(x, 0f), Offset(x, size.height), w)
-                    if (top) t.across?.let { y0 -> // (tied off where they cross: a knot and two loose ends)
+                    if (top && tall) t.across?.let { y0 -> // (tied off where they cross: a knot and two loose ends)
                         val y = y0.toPx()
                         drawCircle(t.colour, 4.5.dp.toPx(), Offset(x, y))
                         drawLine(t.colour, Offset(x, y), Offset(x - 12.dp.toPx(), y + 16.dp.toPx()), w * 0.8f)

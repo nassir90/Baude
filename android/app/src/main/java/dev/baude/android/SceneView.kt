@@ -93,7 +93,8 @@ object SceneView {
             .put("dark", Settings.appearance.value == "dark")
             .put("paused", !resumed || !shown)
             .put("still", still(w.context))
-        stage?.let { (top, bottom) -> s.put("stage", JSONObject().put("top", top.toDouble()).put("bottom", bottom.toDouble())) }
+        s.put("stage", stage?.let { (top, bottom) -> JSONObject().put("top", top.toDouble()).put("bottom", bottom.toDouble()) }
+            ?: JSONObject.NULL) // (none: the screen has no stage, and the scene frames itself)
         w.evaluateJavascript("window.baude&&window.baude.update($s)", null)
     }
 
@@ -201,6 +202,7 @@ object SceneView {
         val ctx = LocalContext.current
         val density = ctx.resources.displayMetrics.density
         var at = androidx.compose.ui.geometry.Offset.Zero
+        DisposableEffect(Unit) { onDispose { stage = null; push() } }
         Box(modifier
             .onGloballyPositioned { coords ->
                 at = coords.positionInWindow()

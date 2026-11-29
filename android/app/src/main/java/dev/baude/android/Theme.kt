@@ -171,6 +171,9 @@ fun BaudeTheme(content: @Composable () -> Unit) {
             density.fontScale * Settings.textScale.value)) {
         MaterialTheme(colorScheme = scheme, typography = Typography(bodyLarge = Type.body, bodyMedium = Type.body)) {
             // (turned on its side: kept clear of the phone's buttons and a camera cut-out at either edge, on every screen)
+            val active = ThemePackages.active()
+            // (a theme with no scene drawn: its WebView let go, and its renderer with it)
+            androidx.compose.runtime.LaunchedEffect(active?.name, active?.sha256) { if (active?.scene == null) SceneView.destroy() }
             val scene = SceneView.showing()
             if (scene != null) androidx.compose.runtime.key(scene.name, scene.sha256) { SceneView.Background(scene) }
             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().background(sceneGround(c.frame))

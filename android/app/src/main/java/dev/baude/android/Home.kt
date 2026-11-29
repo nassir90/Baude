@@ -435,10 +435,13 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
             HomeMenu(settings, changelog, mesh, feedback, fixes, tool, subscriptions)
         })
         note()
+        // (the top: under a theme's scene, the stage (the tree and its presents) and the glass, scrolling with the
+        // list, so its cards ride up over the clearing)
+        val top = @Composable {
         if (scene != null) SceneView.Stage(Modifier.fillMaxWidth().height((screenH * SceneView.stageShare(scene) - Gap.bar).coerceAtLeast(120.dp)))
         if (Mesh.hosts.isEmpty() && !DemoChats.on) GreyBanner("Add a host to see its sessions.", onClick = { adding = true })
         // the top: New session and the host it's on, Open folder…, the Inbox, then the search and ⋮ (Baude's sidebar's top box)
-        Skinned("glass", Modifier.padding(horizontal = if (scene != null) 8.dp else 0.dp)) {
+        Skinned("glass") {
         Column(Modifier.padding(start = 8.dp, end = 8.dp, top = if (scene != null) 4.dp else 8.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 SidebarAction(Adwaita.DocumentNew, Wording.Sidebar.newSession, Modifier.weight(1f)) { newSession() }
@@ -457,15 +460,18 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
             }
         }
         }
+        }
+        if (scene == null) top()
         val said = hostState(picked())
         val away = picked()?.let { !off(it) && Mesh.reach(it) == "away" } == true && said != null
         AnimatedVisibility(said != null, enter = expandVertically()) { if (away) Away() else HostBanner(said.orEmpty()) }
         val all = sections(query)
         val update = Update.state.value != ""
-        if (all.isEmpty()) {
+        if (all.isEmpty() && scene == null) {
             Spacer(Modifier.weight(1f))
         } else LazyColumn(Modifier.fillMaxWidth().weight(1f).then(if (update) Modifier else Modifier.navigationBarsPadding())
             .padding(horizontal = Gap.inside)) {
+            if (scene != null) item(key = "top") { Column { top() } }
             for (sec in all) {
                 val folded = query.isBlank() && sec.key in HomePrefs.collapsed
                 // (under a skin: each folder a card of its section's surface, its header the card's top; each Bot a
@@ -845,7 +851,7 @@ private fun Header(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle: (
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Text(sec.label, style = skinTitle(Type.folder.copy(fontSize = 14.sp)), color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.alpha(0.6f).weight(1f, fill = false))
+                modifier = Modifier.alpha(if (LocalSkinSurface.current?.serif == true) 0.9f else 0.6f).weight(1f, fill = false))
             Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
                 Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
                     if (folded) Wording.Common.expand else Wording.Common.collapse, tint = c.fg, modifier = Modifier.size(16.dp.icon))

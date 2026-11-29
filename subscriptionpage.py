@@ -149,11 +149,25 @@ class Ask:
             self.ch.close()
 
 
+def hosts_here(win):
+    """The hosts Subscriptions can show, as [(key, where, name)]: this machine's first, then each other one reached now
+    (the network's: its Remotes alive)."""
+    from sessionlist import THIS_MACHINE, network, remote_name
+    out = [("local", {"via": "local"}, THIS_MACHINE)]
+    try:
+        remotes = network().remotes()
+    except Exception:  # noqa: BLE001 (no network yet: this machine's only)
+        remotes = []
+    for r in remotes:
+        if r.state == "alive" and not r.mine and not r.phone:
+            out.append((r.key, r.where, remote_name(r)))
+    return out
+
+
 class Page(Adw.PreferencesPage):
-    """The page: its host (where, name), its accounts as the host last said them, and each subscription's usage
-    (usage: its usage key, an account's id, "" for Claude's CLI's own sign-in and CODEX_CLI for Codex's → its limits
-    [(name, percent)], or what to say instead), read as the page is shown and every
-    USAGE_S while it is; till its first read answers, what the host last read (last: id → its limits), greyed."""
+    """Settings → Subscriptions: a Hosts filter (BaudeInternal#318), as Groups' is: a check for each host there is and
+    All hosts, this machine's alone till others are picked (kept: settings.json's subscription_hosts), then a section
+    for each host picked (HostSubscriptions), named after it when there's more than one."""
 
     def __init__(self, win):
         super().__init__(title=wording.say("subscriptions.title"), icon_name="system-users-symbolic")
@@ -162,7 +176,62 @@ class Page(Adw.PreferencesPage):
             if isinstance(clamp, Adw.Clamp):
                 clamp.set_maximum_size(100_000)
                 clamp.set_tightening_threshold(100_000)
-        self.where, self.host = win.terminal_host()
+        self.win, self.sections = win, []
+        top = Adw.PreferencesGroup()
+        self.hosts_row = Adw.ActionRow(title=wording.say("subscriptions.hosts"))
+        self.hosts_btn = Gtk.MenuButton(valign=Gtk.Align.CENTER, css_classes=["flat"])
+        self.hosts_row.add_suffix(self.hosts_btn)
+        top.add(self.hosts_row)
+        self.add(top)
+        self.show_hosts()
+
+    def picked(self):
+        """The hosts picked, by key ("all": every one there is)."""
+        from widgets import load_settings
+        got = load_settings().get("subscription_hosts")
+        return got if got == "all" or isinstance(got, list) and got else ["local"]
+
+    def pick(self, keys):
+        from widgets import save_settings
+        save_settings(subscription_hosts=keys)
+        self.show_hosts()
+
+    def show_hosts(self):
+        """The filter's menu (its label the hosts shown) and a section for each host picked."""
+        hosts, picked = hosts_here(self.win), self.picked()
+        shown = hosts if picked == "all" else [h for h in hosts if h[0] in picked] or hosts[:1]
+        self.hosts_btn.set_label(wording.say("subscriptions.all_hosts") if picked == "all" else
+                                 ", ".join(name for _k, _w, name in shown))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6,
+                      margin_start=6, margin_end=6)
+        every = Gtk.CheckButton(label=wording.say("subscriptions.all_hosts"), active=picked == "all")
+        every.connect("toggled", lambda b: self.pick("all" if b.get_active() else ["local"]))
+        box.append(every)
+        for key, _where, name in hosts:
+            check = Gtk.CheckButton(label=name, active=picked == "all" or key in picked, sensitive=picked != "all")
+            check.connect("toggled", lambda b, key=key: self.pick(
+                sorted({*([k for k in picked] if picked != "all" else []), key} - (set() if b.get_active() else {key}))
+                or ["local"]))
+            box.append(check)
+        self.hosts_btn.set_popover(Gtk.Popover(child=box))
+        for section in self.sections:
+            section.stop_timer()
+            self.remove(section)
+        self.sections = [HostSubscriptions(self.win, where, name, named=len(shown) > 1) for _k, where, name in shown]
+        for section in self.sections:
+            self.add(section)
+
+
+class HostSubscriptions(Adw.PreferencesGroup):
+    """A host's subscriptions on the page (where, name): its accounts as the host last said them, and each
+    subscription's usage (usage: its usage key, an account's id, "" for Claude's CLI's own sign-in and CODEX_CLI for
+    Codex's → its limits [(name, percent)], or what to say instead), read as the page is shown and every USAGE_S while
+    it is; till its first read answers, what the host last read (last: id → its limits), greyed. named: titled with its
+    host's name (more than one shown)."""
+
+    def __init__(self, win, where, host, named=False):
+        super().__init__(title=GLib.markup_escape_text(host) if named else "")
+        self.where, self.host = where, host
         self.here = wire.is_local(self.where)  # (the host's this machine's: a sign-in's page opened here at once)
         self.accounts, self.claude_cli, self.antigravity_cli, self.missing = [], True, False, {}
         self.ag_pending, self.pending_timer = False, None
@@ -173,11 +242,6 @@ class Page(Adw.PreferencesPage):
         self.tracked = {}
         self.as_of = {}  # (a subscription's usage as its chats' turns last said it: when, by usage key)
         self.shown, self.timer, self.window_watch = None, None, None
-        top = Adw.PreferencesGroup()
-        host = Adw.ActionRow(title=wording.say("new_session.host"))
-        host.add_suffix(Gtk.Label(label=self.host, css_classes=["dim-label"]))
-        top.add(host)
-        self.add(top)
         adding = Adw.PreferencesGroup()  # (one Add for every kind, the kind picked next: BaudeInternal#328)
         add = Adw.ButtonRow(title=wording.say("subscriptions.add_subscription"), end_icon_name="list-add-symbolic")
         add.connect("activated", lambda _row: self.pick_kind())

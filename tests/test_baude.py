@@ -3228,7 +3228,8 @@ def test_add_subscription_picks_its_kind(app):
     picked, old = [], subscriptionpage.add_claude
     subscriptionpage.add_claude = lambda page: picked.append("claude")
     try:
-        page = subscriptionpage.Page(win)
+        outer = subscriptionpage.Page(win)
+        page = outer.sections[0]
         page.missing = {"codex": {"dep": "codex", "name": "Codex"}}
         dlg = page.pick_kind()
         pump(0.2)
@@ -3239,7 +3240,7 @@ def test_add_subscription_picks_its_kind(app):
         rows[0].get_parent().emit("row-activated", rows[0])
         pump(0.2)
         assert picked == ["claude"], picked
-        adds = [r for r in walk(page) if isinstance(r, baude.Adw.ButtonRow)]
+        adds = [r for r in walk(outer) if isinstance(r, baude.Adw.ButtonRow)]
         assert [r.get_title() for r in adds].count("Add Subscription…") == 1 and \
             not any(r.get_title() == "Add account" for r in adds), [r.get_title() for r in adds]
     finally:
@@ -3361,6 +3362,31 @@ def test_apps_restart_onto_a_mesh_update(app):
     finally:
         _baude.local_host, type(win).restart_blockers = old[0], old[2]
         del app.app.restart
+        close(win)
+
+
+def test_subscriptions_host_filter(app):
+    """Settings → Subscriptions' Hosts filter (BaudeInternal#318): this machine's alone by default, unnamed; All hosts,
+    or two picked, a section each, named after its host; the pick kept."""
+    import subscriptionpage
+    import widgets
+    win = app.window()
+    hosts = [("local", {"via": "local"}, "Here"), ("lab", {"via": "ssh", "dest": "lab"}, "Lab")]
+    old = subscriptionpage.hosts_here
+    subscriptionpage.hosts_here = lambda _w: hosts
+    widgets.save_settings(subscription_hosts=None)
+    try:
+        page = subscriptionpage.Page(win)
+        assert [s.host for s in page.sections] == ["Here"] and page.sections[0].get_title() == ""
+        page.pick("all")
+        assert [s.host for s in page.sections] == ["Here", "Lab"] and page.sections[1].get_title() == "Lab"
+        assert page.hosts_btn.get_label() == "All hosts"
+        page.pick(["lab"])
+        assert [s.host for s in page.sections] == ["Lab"]
+        assert subscriptionpage.Page(win).picked() == ["lab"], "kept"
+    finally:
+        subscriptionpage.hosts_here = old
+        widgets.save_settings(subscription_hosts=None)
         close(win)
 
 

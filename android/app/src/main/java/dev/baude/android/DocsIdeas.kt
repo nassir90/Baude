@@ -157,7 +157,7 @@ fun DocsIdeaTree(pages: List<String>, files: Set<String>) {
                 modifier = Modifier.fillMaxWidth().treeLines(depth, lines[i], c.fg.copy(alpha = 0.3f), start = Gap.rowStart + Tokens.Rows.start)
                     .padding(top = Tokens.Rows.space).heightIn(min = Gap.row)
                     .then(if (p == MEMORY_PAGE) Modifier.padding(horizontal = 6.dp).clip(RoundedCornerShape(6.dp)).background(c.fg.copy(alpha = 0.10f)).padding(horizontal = -6.dp + 6.dp) else Modifier)
-                    .padding(start = Gap.rowStart + Tokens.Rows.start + Tokens.Rows.indent * depth, end = Gap.rowStart)
+                    .padding(start = Gap.rowStart + Tokens.Rows.start + Tokens.Rows.indent * depth - (if (p == MEMORY_PAGE) 6.dp else 0.dp), end = Gap.rowStart)
                     .wrapContentHeight(Alignment.CenterVertically))
         }
     }

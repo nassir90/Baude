@@ -3300,6 +3300,66 @@ def test_dots_only_move_while_it_is_working(app):
         close(win)
 
 
+def test_mesh_update_buttons(app):
+    """☰ → Mesh (BaudeInternal#312): Update on each machine that's behind (its daemon or an app on it), and Update All
+    in its header while any is; pressed, that machine's host is asked to update, and what it said is toasted."""
+    import meshui
+    import sessionlist
+    win = app.window()
+    asked = []
+
+    class Host:
+        info = {}
+
+        def request(self, msg, then):
+            asked.append(msg)
+            then({"op": "updating", "to": "abc"})
+    machines = (None, [
+        {"id": "h1", "name": "Here", "key": None, "down": None, "phone": False,
+         "daemon": {"commit": "a" * 40, "made": 1, "behind": 3}, "apps": [("baude", {"commit": "a" * 40, "behind": 3})]},
+        {"id": "h2", "name": "Current", "key": None, "down": None, "phone": False,
+         "daemon": {"commit": "b" * 40, "made": 2, "behind": 0}, "apps": []},
+    ])
+    old = (meshui.mesh_machines, sessionlist.local_host)
+    meshui.mesh_machines, sessionlist.local_host = (lambda net: machines), (lambda: Host())
+    try:
+        dlg = meshui.mesh_dialog(baude.network())
+        dlg.present(win)
+        pump(0.3)
+        buttons = [b for b in walk(dlg) if isinstance(b, Gtk.Button) and b.get_label() in ("Update", "Update All")]
+        labels = sorted(b.get_label() for b in buttons if b.get_visible())
+        assert labels == ["Update", "Update All"], labels
+        next(b for b in buttons if b.get_label() == "Update").emit("clicked")
+        pump(0.3)
+        assert asked == [{"op": "update"}], asked
+        dlg.close()
+    finally:
+        meshui.mesh_machines, sessionlist.local_host = old
+        close(win)
+
+
+def test_apps_restart_onto_a_mesh_update(app):
+    """This machine's host updated from ☰ → Mesh (apps_update): Baude restarts onto it once nothing's in its way, not
+    while something is (BaudeInternal#312)."""
+    win = app.window()
+    restarts, host = [], types.SimpleNamespace(apps_update="f" * 40, info={})
+    old = (_baude.local_host, app.app.restart, type(win).restart_blockers)
+    _baude.local_host = lambda: host
+    app.app.restart = lambda updated=None: restarts.append(updated)
+    try:
+        type(win).restart_blockers = lambda self: ["running: make test"]
+        app.app.apps_update_check()
+        assert restarts == [] and host.apps_update, "something running: waited"
+        type(win).restart_blockers = old[2]
+        win.restart_blockers = lambda: []
+        app.app.apps_update_check()
+        assert restarts == [{"commits": 0}] and host.apps_update is None, restarts
+    finally:
+        _baude.local_host, type(win).restart_blockers = old[0], old[2]
+        del app.app.restart
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

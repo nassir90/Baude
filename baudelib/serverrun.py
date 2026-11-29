@@ -695,6 +695,21 @@ class ServerRunning:
                 threading.Thread(target=self.stop_procs, args=(procs, bool(msg.get("restart"))), daemon=True,
                                  name="quit").start()
             return None
+        if op == "update":  # (☰ → Mesh's Update: its checkout brought up to date, it restarted onto it once nothing
+            def update():   # blocks it, and the apps on its machine told to, once they're idle; on a thread: it fetches)
+                commit, why = selfupdate.check(self.commit, "baude_headless", selfupdate.HERE)
+                if commit is None:
+                    return reply("error", plain=True, error=wording.say(
+                        f"mesh_versions.update_{why}" if why else "mesh_versions.update_none"))
+                self.log(f"update: {commit[:12]}, asked by a head")
+                state = self.restart_when_free("head", commit)
+                with self.lock:  # (the apps on this machine: restarted onto it once they're idle, BaudeInternal#312)
+                    heads = [c for c in self.conns if c.origin is None and c.subscribed]
+                for c in heads:
+                    c.send({"op": "apps_update", "to": commit})
+                reply("updating", to=commit, restart=state)
+            threading.Thread(target=update, daemon=True, name="update").start()
+            return None
         if op == "restart":  # (kept till nothing blocks it, held while a head shows what that is, or now)
             if msg["do"] == "now":
                 reply("quitting")

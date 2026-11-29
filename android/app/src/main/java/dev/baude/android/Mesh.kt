@@ -720,9 +720,9 @@ object Mesh {
                 notified.add(rid)
                 if (inFront || (before == null && shown)) continue // (in front, or there as the app opened: seen)
                 val contact = contact(c.id, sid) ?: continue
-                val tool = McpNames.normalizeCall(ask.tool.orEmpty(), ask.input).first
-                post(contact, if (tool == "AskUserQuestion") Wording.Asks.hasQuestionForYou(name = contact.name)
-                    else Wording.Asks.waitingForTool(tool = toolTitle(tool).ifBlank { Wording.Asks.aTool }), "ask:$key/$rid")
+                post(contact, if (ask.tool == "AskUserQuestion") Wording.Asks.hasQuestionForYou(name = contact.name)
+                    else Wording.Asks.allowTool(tool = McpNames.permissionTitle(ask.tool.orEmpty(), ask.input)
+                        .ifBlank { Wording.Asks.aTool }), "ask:$key/$rid")
             }
         }
     }
@@ -764,6 +764,19 @@ object Mesh {
                 chat.said.value = "Couldn't answer: " + Msg.Error.from(r).said.orEmpty()
                 if (open === chat && chat.asks.none { it.rid == ask.rid }) chat.asks.add(ask) // (still asked: again)
             }
+        }
+    }
+
+    /** Answer a permission from the Inbox before its chat is opened. */
+    fun answerListed(hostId: String, sid: String, ask: Msg.Ask, allow: Boolean) {
+        val rid = ask.requestId ?: return
+        if (session(hostId, sid)?.asks.orEmpty().none { it.requestId == rid }) return
+        val response = if (allow) JSONObject().put("behavior", "allow")
+            else JSONObject().put("behavior", "deny").put("message", "The user denied this tool use.")
+        val msg = JSONObject().put("type", "control_response").put("response", JSONObject().put("subtype", "success")
+            .put("request_id", rid).put("response", response))
+        this.ask(hostId, Msg.Input(session = sid, msg = msg).json()) { r ->
+            if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
         }
     }
 

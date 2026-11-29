@@ -15,13 +15,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -218,24 +216,27 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
                     }
                 }
             }
-            // what should change: a card as the composer is (Baude's Feedback window's one text box)
+            // what should change: a card as the composer is (Baude's Feedback window's one text box, its + at the bottom right)
             Box(Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 280.dp).clip(RoundedCornerShape(Gap.composerRadius))
-                .background(c.inside).border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(12.dp)) {
+                .background(c.inside).border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius))) {
                 BasicTextField(field, { v -> field = composerEdit(field, v, composer); text = field.text; FeedbackDraft.text = text },
                     textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
                     visualTransformation = look, onTextLayout = { layout = it },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 116.dp)
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 58.dp)
+                        .heightIn(min = 116.dp)
                         .drawBehind { look.drawBlocks(this, layout, c.fg.copy(alpha = c.fg.alpha * 0.07f), Tokens.Radius.code, 2.dp,
                             c.fg.copy(alpha = c.fg.alpha * Tokens.Markdown.quoteRuleOpacity.toFloat()), 0.dp) }
                         .focusRequester(focus)
                         .onPreviewKeyEvent { e -> composerKey(e, field, composer)?.let {
                             field = it; text = it.text; FeedbackDraft.text = text; true
                         } ?: false })
-            }
-            Spacer(Modifier.height(12.dp))
-            Button(Wording.Feedback.addCapture, enabled = FeedbackDraft.captures.size < 4) {
-                FeedbackDraft.text = text
-                capture()
+                Box(Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 10.dp)) {
+                    IconButton(Adwaita.ListAdd, Wording.Feedback.addCapture, enabled = FeedbackDraft.captures.size < 4) {
+                        FeedbackDraft.text = text
+                        capture()
+                    }
+                }
             }
         }
     }

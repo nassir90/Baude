@@ -70,7 +70,7 @@ fun PhoneScreen(back: () -> Unit, open: (String) -> Unit) {
             KeyMaterial()
 
             val far = startedElsewhere() // (a chat on another host started it: under that one in Home's list only)
-            val hosted = Mesh.sessions["phone"].orEmpty().filter { it.archived != true && "phone/${it.id.orEmpty()}" !in far }
+            val hosted = Mesh.sessions["phone"].orEmpty().filter { it.archived != true && it.draft != true && "phone/${it.id.orEmpty()}" !in far }
             val (bots, plain) = hosted.partition { it.bot != null }
             for ((heading, rows) in listOf(Wording.Common.bots to bots, Wording.ThisPhone.chats to plain)) {
                 if (rows.isEmpty()) continue

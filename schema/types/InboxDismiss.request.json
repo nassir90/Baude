@@ -17,6 +17,10 @@
     "ask": {
       "type": "string",
       "description": "The ask's id."
+    },
+    "quiet": {
+      "type": "boolean",
+      "description": "Its asker never told: to it, it's still waiting."
     }
   },
   "required": [

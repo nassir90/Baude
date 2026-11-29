@@ -143,6 +143,8 @@ class ServerSessions:
                 s.attached_once = True
                 s.viewers.add(conn)
                 s.live.add(conn)
+            elif meta["draft"]:  # (a new chat its head hasn't attached to yet: gone if it never does, not left listed
+                self.drop_ephemeral(s)  # for good, one more each New session whose head went first)
             try:
                 if src is not None:  # (who its messages were from goes with the copy of them)
                     self.copy_senders(src, s)
@@ -555,7 +557,16 @@ class ServerSessions:
             self.changed()
             return
         if kind == "control_response":  # (an answer to what claude asked)
-            s.asks.pop((msg.get("response") or {}).get("request_id"), None)
+            response = msg.get("response") or {}
+            rid = response.get("request_id")
+            held = s.asks.get(rid)
+            decision = response.get("response") or {}
+            if decision.get("behavior") == "allow" and "updatedInput" not in decision:
+                if held is None:
+                    raise ValueError("That permission is no longer waiting")
+                original = (held.get("request") or {}).get("input") or {}
+                msg = {**msg, "response": {**response, "response": {**decision, "updatedInput": original}}}
+            s.asks.pop(rid, None)
             if s.proc is not None:
                 s.proc.send(msg)
             s.used = time.time()

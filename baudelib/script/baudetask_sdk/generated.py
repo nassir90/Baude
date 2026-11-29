@@ -646,6 +646,7 @@ class InboxAnswer(Obj):
         at (number): When (seconds since the epoch).
         text (string or None): What the person wrote, a chat's own ask answered in words (button -1).
         dismissed (boolean or None): Dismissed by the person, unanswered (button -2).
+        quiet (boolean or None): Dismissed without its asker told (dismissed too): to it, still waiting.
     """
 
 
@@ -4322,13 +4323,14 @@ class Ops(Area):
         """
         return self._call("inbox", {}, host, Obj)
 
-    def inbox_dismiss(self, *, ask=None, host=None):
+    def inbox_dismiss(self, *, ask=None, quiet=None, host=None):
         """inbox_dismiss (InboxDismiss): An ask the person dismisses without answering: out of the Inbox's top
         (Dismissed), its asker told it may raise it again if it's important.
 
             ask (string): The ask's id.
+            quiet (boolean): Its asker never told: to it, it's still waiting.
         """
-        return self._call("inbox_dismiss", {"ask": ask}, host, Obj)
+        return self._call("inbox_dismiss", {"ask": ask, "quiet": quiet}, host, Obj)
 
     def inbox_picture(self, *, ask=None, version=None, name=None, host=None):
         """inbox_picture (InboxPictureGet): One of an ask's pictures, its bytes.

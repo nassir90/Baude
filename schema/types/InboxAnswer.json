@@ -39,6 +39,13 @@
         "null"
       ],
       "description": "Dismissed by the person, unanswered (button -2)."
+    },
+    "quiet": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Dismissed without its asker told (dismissed too): to it, still waiting."
     }
   },
   "required": [

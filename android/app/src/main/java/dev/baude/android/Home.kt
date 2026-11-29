@@ -89,6 +89,7 @@ object HomePrefs {
     val collapsed = mutableStateListOf<String>()
     val groups = mutableStateListOf<String>()
     val noGroups = mutableStateOf(false) // (every group unchecked: none listed)
+    val inboxOpen = mutableStateOf(false) // (the Inbox's Dismissed, folded till it's opened)
     val host = mutableStateOf("") // (the host kept: its connection id; "" or "all" from before: none)
     val hostName = mutableStateOf("") // (its name as it was last said, for when it's no longer listed)
     val hidden = androidx.compose.runtime.mutableStateMapOf<String, JSONObject>() // ("host/session": {updated, dead, at} when it was deleted)
@@ -113,6 +114,7 @@ object HomePrefs {
         collapsed.addAll(p.getStringSet("collapsed", setOf("archived")).orEmpty())
         groups.addAll(p.getStringSet("groups", emptySet()).orEmpty())
         noGroups.value = groups.isEmpty() && p.getBoolean("no_groups", false)
+        inboxOpen.value = p.getBoolean("inbox_dismissed_open", false)
         host.value = p.getString("host", "") ?: ""
         hostName.value = p.getString("host_name", "") ?: ""
         val gone = JSONObject(p.getString("hidden", "{}") ?: "{}")
@@ -125,6 +127,7 @@ object HomePrefs {
     fun save() {
         ctx?.getSharedPreferences("home", Context.MODE_PRIVATE)?.edit()?.putString("by", by.value)
             ?.putStringSet("collapsed", collapsed.toSet())?.putStringSet("groups", groups.toSet())?.putBoolean("no_groups", noGroups.value)
+            ?.putBoolean("inbox_dismissed_open", inboxOpen.value)
             ?.putString("host", host.value)?.putString("host_name", hostName.value)
             ?.putString("hidden", JSONObject(hidden.toMap()).toString())?.putStringSet("made", made.toSet())
             ?.putString("chat_groups", org.json.JSONObject(chatGroups.toMap()).toString())?.apply()
@@ -352,18 +355,9 @@ fun sections(query: String): List<Section> {
         val today = LocalDate.now()
         // (Created: by the day the top one of each was made, the newest made first; Updated: by when it was last used)
         fun day(run: List<Item>) = if (HomePrefs.by.value == "created") run[0].s.created?.toDouble() ?: said(run[0].s) else said(run[0].s)
-        val days = rest.sortedByDescending { day(it) }.groupBy { run ->
-            val d = Instant.ofEpochMilli((day(run) * 1000).toLong()).atZone(ZoneId.systemDefault()).toLocalDate()
-            ChronoUnit.DAYS.between(d, today).coerceAtLeast(0).let { if (it >= 7) 7L else it }
-        }
+        val days = rest.sortedByDescending { day(it) }.groupBy { run -> daysAgo(day(run), today) }
         for ((n, group) in days.toSortedMap()) {
-            val label = when (n) {
-                0L -> Wording.Sidebar.today
-                1L -> Wording.Sidebar.yesterday
-                7L -> Wording.Sidebar.older
-                else -> today.minusDays(n).format(DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH))
-            }
-            out.add(Section(if (n == 7L) "date:older" else "date:$n", label, null, null, group.flatten()))
+            out.add(Section(if (n == 7L) "date:older" else "date:$n", dayLabel(n, today), null, null, group.flatten()))
         }
     } else {
         val (bots, chats) = rest.partition { it[0].bot != null }
@@ -804,6 +798,21 @@ fun RestartBlockers(hostId: String, done: () -> Unit, see: (Msg.RestartBlocker) 
         },
         confirmButton = { Button(Wording.SharedSettings.restart, suggested = true) { answer(false) } },
         dismissButton = { Button(Wording.Hosts.forceRestart, destructive = true) { answer(true) } }, containerColor = c.dialog)
+}
+
+/** How many days before today the time at (seconds) is, in local time, 7 for a week or more: the sidebar's day groups
+ * (sessionlist.date_group), as home and the Inbox's Dismissed have them. */
+internal fun daysAgo(at: Double, today: LocalDate = LocalDate.now()): Long {
+    val d = Instant.ofEpochMilli((at * 1000).toLong()).atZone(ZoneId.systemDefault()).toLocalDate()
+    return ChronoUnit.DAYS.between(d, today).coerceAtLeast(0).let { if (it >= 7) 7L else it }
+}
+
+/** A day group's heading: Today, Yesterday, "Oct 20", Older. */
+internal fun dayLabel(n: Long, today: LocalDate = LocalDate.now()): String = when (n) {
+    0L -> Wording.Sidebar.today
+    1L -> Wording.Sidebar.yesterday
+    7L -> Wording.Sidebar.older
+    else -> today.minusDays(n).format(DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH))
 }
 
 /** A section's header (Baude's header_row): its name (.sidebar-folder), the arrow to fold it, + for a new session

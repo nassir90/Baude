@@ -106,3 +106,47 @@ private fun ChangesSnackbar(modifier: Modifier) = androidx.compose.foundation.la
         }
     }
 }
+
+/** 'C': the Bot's changes to its docs, the newest first, in place of the list of pages; 'D': the list of pages, those
+ * changed since you last had them open marked with how many. */
+@Composable
+fun DocsIdeaTree(pages: List<String>, files: Set<String>) {
+    val c = LocalBaude.current
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+        if (docsIdea == 'C') {
+            val feed = listOf("Today" to null, "memory" to ("14:02" to "Added: UI asks come with mockups"),
+                "memory" to ("14:02" to "Keep updates short, one line each"), "memory" to ("14:01" to "Took out: Telemetry follow-up"),
+                "Guides › Style" to ("11:40" to "Added: Plain words."), "Yesterday" to null,
+                "Deploys" to ("18:15" to "New page"), "memory" to ("09:30" to "Added: Phone fast reconnect"))
+            for ((i, e) in feed.withIndex()) {
+                val (what, row) = e
+                if (row == null) {
+                    Text(what, style = Type.folder, color = c.dim, modifier = Modifier.padding(start = Gap.rowStart + Tokens.Rows.start,
+                        top = if (i > 0) 14.dp else 4.dp, bottom = 2.dp))
+                    continue
+                }
+                Column(Modifier.fillMaxWidth().padding(top = Tokens.Rows.space).padding(horizontal = 6.dp)
+                    .clip(RoundedCornerShape(6.dp)).background(if (i == 1) c.fg.copy(alpha = 0.10f) else c.fg.copy(alpha = 0f))
+                    .padding(horizontal = Gap.rowStart + Tokens.Rows.start - 6.dp, vertical = 4.dp)) {
+                    Row {
+                        Text(what, style = Type.bold, color = c.fg, modifier = Modifier.weight(1f))
+                        Text(row.first, style = Type.caption, color = c.dim)
+                    }
+                    Text(row.second, style = Type.caption, color = c.dim)
+                }
+            }
+            return@Column
+        }
+        val marked = mapOf("memory" to 3, "Guides:Style" to 1, "Deploys" to 1)
+        for (p in pages) {
+            val n = marked[p]
+            Row(Modifier.fillMaxWidth().padding(top = Tokens.Rows.space).heightIn(min = Gap.row)
+                .padding(start = Gap.rowStart + Tokens.Rows.start + Tokens.Rows.indent * p.count { it == ':' }, end = Gap.rowStart + 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(p.substringAfterLast(':'), style = if (n != null) Type.bold else Type.body,
+                    color = if (p in files) c.fg else c.dim, modifier = Modifier.weight(1f))
+                if (n != null) Text("$n", style = Type.caption.copy(fontWeight = FontWeight.Bold), color = c.success)
+            }
+        }
+    }
+}

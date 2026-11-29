@@ -64,7 +64,7 @@ abstract class RestartMockups(private val theme: String) {
 
     @After fun down() = FixtureConnection.down()
 
-    private fun host(paused: Boolean, other: Boolean = false) {
+    private fun host(paused: Boolean, other: Boolean = false, home: Boolean = true) {
         val c = FixtureConnection.up(activity, Host(id = "h1", name = "lab-mac", user = "dev", address = "lab-mac")) {
             sent.add(it.toString())
             if (it.optString("op") == "update") org.json.JSONObject().put("op", "updating")
@@ -87,10 +87,12 @@ abstract class RestartMockups(private val theme: String) {
             d.info = Msg.Info(id = "h2", name = "build-box", home = "/home/dev", restart = Msg.RestartState(by = "update",
                 paused = false, blockers = listOf(Msg.RestartBlocker(kind = "chat", session = "s4", name = "Docs pass", what = "make html"))))
         }
-        activity.setContent {
-            BaudeTheme { Box(Modifier.fillMaxSize().background(LocalBaude.current.inside)) { Home(open = { _, _ -> }, feedback = {}) } }
+        if (home) {
+            activity.setContent {
+                BaudeTheme { Box(Modifier.fillMaxSize().background(LocalBaude.current.inside)) { Home(open = { _, _ -> }, feedback = {}) } }
+            }
+            settle()
         }
-        settle()
     }
 
     private fun shoot(name: String) {
@@ -177,7 +179,7 @@ abstract class RestartMockups(private val theme: String) {
     }
 
     @Test fun updateBlockers() {
-        host(true)
+        host(true, home = false)
         val c = Mesh.conn("h1")!!
         val info = Msg.Info(id = "h1", name = "lab-mac", home = "/home/dev", commit = "a".repeat(40), behind = 1,
             mesh = Msg.MeshView(newest = "b".repeat(40)), restart = c.info?.restart)

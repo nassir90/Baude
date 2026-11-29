@@ -1,0 +1,101 @@
+package dev.baude.android.scene
+
+import android.content.Context
+import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.zip.ZipInputStream
+
+/** A theme package (a .baudetheme: a zip) as the phone keeps it: unpacked in files/themes/<name>/, with its
+ * manifest.json naming its parts (android/README-themes.md has the format):
+ *  - tokens: its colours (tokens.json, as a host's theme has them), worked out into colours.json when it's built;
+ *  - skin: skin.json, the look of the app's surfaces (cards, rows, the bottom bar, buttons) and its fonts;
+ *  - scene: scene.json, the 3D scene drawn behind the app, its models (glTF), textures and GLSL hooks.
+ * Installed from a file (Settings → Theme → Install from file, or opened from another app) or fetched from a host
+ * (theme_file). */
+class ThemePackage(val dir: File, val manifest: JSONObject) {
+    val name: String get() = manifest.optString("name", dir.name)
+    val title: String get() = manifest.optString("title", name)
+    val version: String get() = manifest.optString("version", "")
+    /** The sha256 of the .baudetheme it was unpacked from (what a host's listing is checked against). */
+    val sha256: String get() = File(dir, SHA_FILE).takeIf { it.isFile }?.readText()?.trim().orEmpty()
+
+    fun file(path: String): File? = File(dir, path).takeIf { it.isFile && it.canonicalPath.startsWith(dir.canonicalPath + File.separator) }
+
+    fun text(path: String?): String? = path?.let(::file)?.readText()
+
+    fun json(path: String?): JSONObject? = text(path)?.let(::JSONObject)
+
+    val scene: JSONObject? by lazy { json(manifest.optString("scene").ifEmpty { null }) }
+    val skin: JSONObject? by lazy { json(manifest.optString("skin").ifEmpty { null }) }
+    /** {"light": {path: hex}, "dark": {...}}: its colours as a host's listing has them. */
+    val colours: JSONObject? by lazy { json(manifest.optString("colours", "colours.json")) }
+
+    companion object {
+        const val SHA_FILE = ".sha256"
+        const val TOTAL_MAX = 200L * 1024 * 1024 // (unpacked, at most: a zip that grows past this is stopped)
+
+        fun root(ctx: Context) = File(ctx.filesDir, "themes")
+
+        /** The packages installed, by name. */
+        fun installed(ctx: Context): List<ThemePackage> =
+            root(ctx).listFiles()?.filter { File(it, "manifest.json").isFile }?.mapNotNull { d ->
+                runCatching { ThemePackage(d, JSONObject(File(d, "manifest.json").readText())) }.getOrNull()
+            }?.sortedBy { it.name.lowercase() }.orEmpty()
+
+        fun named(ctx: Context, name: String): ThemePackage? = installed(ctx).firstOrNull { it.name == name }
+
+        private val NAME = Regex("[A-Za-z0-9][A-Za-z0-9 _-]{0,39}")
+
+        /** A .baudetheme's bytes unpacked and installed (over one of the same name): the package, or why it can't be. */
+        fun install(ctx: Context, input: InputStream): Result<ThemePackage> = runCatching {
+            val tmp = File(root(ctx), ".incoming-${System.nanoTime()}")
+            tmp.mkdirs()
+            try {
+                val digest = MessageDigest.getInstance("SHA-256")
+                val counted = java.security.DigestInputStream(input.buffered(), digest)
+                var total = 0L
+                ZipInputStream(counted).use { zip ->
+                    while (true) {
+                        val e = zip.nextEntry ?: break
+                        val path = e.name.replace('\\', '/')
+                        require(!path.startsWith("/") && path.split('/').none { it == ".." }) { "it names a file outside itself: $path" }
+                        val out = File(tmp, path)
+                        if (e.isDirectory) { out.mkdirs(); continue }
+                        out.parentFile?.mkdirs()
+                        out.outputStream().use { o ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = zip.read(buf)
+                                if (n < 0) break
+                                total += n
+                                require(total <= TOTAL_MAX) { "it unpacks to over ${TOTAL_MAX / 1024 / 1024} MB" }
+                                o.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    while (counted.read() >= 0) Unit // (the rest, for the digest)
+                }
+                val mf = File(tmp, "manifest.json")
+                require(mf.isFile) { "it has no manifest.json: not a theme package" }
+                val manifest = JSONObject(mf.readText())
+                val name = manifest.optString("name")
+                require(NAME.matches(name)) { "its manifest's name isn't 1 to 40 letters, digits, spaces, - or _" }
+                File(tmp, SHA_FILE).writeText(digest.digest().joinToString("") { "%02x".format(it) })
+                val dest = File(root(ctx), name)
+                val old = File(root(ctx), ".old-${System.nanoTime()}")
+                if (dest.exists()) dest.renameTo(old)
+                require(tmp.renameTo(dest)) { "it couldn't be put in place" }
+                old.deleteRecursively()
+                ThemePackage(dest, manifest)
+            } finally {
+                tmp.deleteRecursively()
+            }
+        }
+
+        fun remove(ctx: Context, name: String) {
+            named(ctx, name)?.dir?.deleteRecursively()
+        }
+    }
+}

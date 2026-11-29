@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
         Shares.restore(this, savedInstanceState, screen.value) // (made again after the app went: what was shared)
         Inbox.openAsk = { h, id -> go(listOf("ask", h, id)) } // (an ask shown in a chat: AskInChat)
         Inbox.openChat = { h, s -> go(listOf("chat", h, s)) } // (an ask's From line: its chat)
+        ThemeScene.open = { h, s -> go(listOf("chat", h, s)) } // (a present under the theme's tree, tapped: its chat)
         setContent {
             BaudeTheme {
                 val now = screen.value
@@ -74,6 +75,9 @@ class MainActivity : ComponentActivity() {
                     else back()
                 }
                 Box(Modifier.fillMaxSize()) {
+                // (a theme's scene, behind Home and the Inbox: drawn only while one of them is up)
+                ThemeScene.shot.value = when (now[0]) { "contacts" -> "home"; "inbox" -> "inbox"; else -> null }
+                SceneBackdrop()
                 when (now[0]) {
                     "chat" -> androidx.compose.runtime.key(now[1], now[2]) { // (another chat: its own pages, from Chat)
                         ChatShell(now[1], now[2], ::back, open = { h, s -> go(listOf("chat", h, s)) },
@@ -125,6 +129,12 @@ class MainActivity : ComponentActivity() {
      * Baude, the home screen to choose the chat. */
     private fun opened(intent: Intent?) {
         Update.opened(this, intent)
+        if (intent?.action == Intent.ACTION_VIEW && intent.data != null && themeFile(intent.data!!)) { // (a .baudetheme opened)
+            ThemeScene.installFrom(this, intent.data!!) { toast(it) }
+            setIntent(Intent(this, MainActivity::class.java))
+            go(listOf("contacts"))
+            return
+        }
         intent?.let(Shares::from)?.let { (shared, to) ->
             setIntent(Intent(this, MainActivity::class.java)) // (made again, as it's turned: not shared again)
             Shares.pending.value = shared
@@ -134,6 +144,16 @@ class MainActivity : ComponentActivity() {
         val host = intent?.getStringExtra("host") ?: return
         val session = intent.getStringExtra("session") ?: return
         go(listOf("chat", host, session))
+    }
+
+    /** Whether a file opened is a theme package: its name ends .baudetheme, or it's a zip with a manifest. */
+    private fun themeFile(uri: android.net.Uri): Boolean {
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+        return name.endsWith(".baudetheme", ignoreCase = true)
     }
 
     private fun go(to: List<String>) {

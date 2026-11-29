@@ -336,6 +336,19 @@ object Inbox {
  * "Inbox", then how many asks are waiting on every host and the waiting dot; with none, neither. */
 @Composable
 fun InboxRow(onClick: () -> Unit) {
+    val skin = LocalSkin.current?.takeIf { LocalOverScene.current && it.look("inbox") == "foil" }
+    if (skin != null) {
+        // (over a theme's scene: a gold-foil card, its words the foil's)
+        androidx.compose.foundation.layout.Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().foil(skin).padding(6.dp)) {
+            OnPaper(skin.c(skin.foil, "ink", androidx.compose.ui.graphics.Color(0xFFF7DC8A))) { InboxRowPlain(onClick) }
+        }
+        return
+    }
+    InboxRowPlain(onClick)
+}
+
+@Composable
+private fun InboxRowPlain(onClick: () -> Unit) {
     val c = LocalBaude.current
     val n = Inbox.waiting()
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).tip(Wording.Inbox.tip, onClick)

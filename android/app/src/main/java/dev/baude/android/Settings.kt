@@ -310,19 +310,28 @@ fun AccentRow(fallback: String? = null, extra: (@Composable () -> Unit)? = null)
 }
 
 /** Settings' Theme row: Default (Baude's own look), then the themes of the host picked beside New session (else
- * your first), as it works them out (its themes request). Picking one draws it at once and keeps it, with its colours
- * as that host gave them; the theme picked is taken again as the host lists it. */
+ * your first), as it works them out (its themes request), and the theme packages installed here. Picking one draws
+ * it at once and keeps it, with its colours as that host gave them; one with a package (its skin and scene) is
+ * fetched from the host first, unless the one here's the same. Under it, Install from File: a .baudetheme picked. */
 @Composable
 fun ThemeRow(fallback: String? = null, extra: (@Composable () -> Unit)? = null) {
     val ctx = LocalContext.current
     val hostId = Themes.host()
-    LaunchedEffect(hostId) { Themes.ask(ctx, hostId) }
+    LaunchedEffect(hostId) { Themes.ask(ctx, hostId); ThemeScene.load(ctx) }
     val listed = Themes.listed.value
-    val names = Themes.names() + listOfNotNull(Settings.theme.value?.takeIf { n -> listed.none { it.name == n } })
+    val names = Themes.names() + listOfNotNull(Settings.theme.value?.takeIf { n -> n !in Themes.names() })
+    val busy = ThemeScene.fetching.entries.firstOrNull()
     Choice(Wording.SharedSettings.theme, names, Settings.theme.value ?: Themes.DEFAULT,
-        { if (it == Themes.DEFAULT) Wording.MetaSettings.effortDefault else it }, subtitle = fallback, extra = extra) { name ->
+        { if (it == Themes.DEFAULT) Wording.MetaSettings.effortDefault else it },
+        subtitle = busy?.let { Wording.ThemePackages.fetching(name = it.key) + " ${(it.value * 100).toInt()}%" } ?: fallback,
+        extra = extra) { name ->
         Themes.pick(ctx, name)
     }
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) ThemeScene.installFrom(ctx, uri) { toast(it) }
+    }
+    ButtonRow(Wording.ThemePackages.install) { pick.launch(arrayOf("*/*")) }
 }
 
 /** The themes of the host picked beside New session (else your first), as it works them out (its themes request):
@@ -339,22 +348,29 @@ object Themes {
         Mesh.ask(h, Msg.Themes().json()) { r ->
             if (r.optString("op") != Op.ERROR) listed.value = Msg.ThemesReply.from(r).themes.orEmpty().filter { it.error == null }
             val now = listed.value.firstOrNull { it.name == Settings.theme.value }
-            if (now != null && now.json().toString() != Settings.themeColours.value?.json()?.toString()) {
+            // (a package the host has a newer one of: fetched again)
+            if (now?.`package` != null && ThemeScene.active.value?.sha256 != now.`package`.sha256) ThemeScene.fetch(ctx, h, now)
+            else if (now != null && now.`package` == null && now.json().toString() != Settings.themeColours.value?.json()?.toString()) {
                 Settings.themeColours.value = now
                 Settings.save(ctx)
             }
         }
     }
 
-    fun names(): List<String> = listOf(DEFAULT) + listed.value.mapNotNull { it.name }
+    fun names(): List<String> = (listOf(DEFAULT) + listed.value.mapNotNull { it.name } +
+        ThemeScene.installed.value.map { it.name }).distinct()
 
     /** name drawn and kept (DEFAULT: Baude's own look), with its colours as they're listed; false if it isn't. */
     fun pick(ctx: Context, name: String): Boolean {
         val t = listed.value.firstOrNull { it.name == name }
+        val h = host()
+        if (t?.`package` != null && h != null) { ThemeScene.fetch(ctx, h, t) { why -> if (why != null) toast(why) }; return true }
+        ThemeScene.installed.value.firstOrNull { it.name == name }?.takeIf { t == null }?.let { ThemeScene.use(ctx, it); return true }
         if (name != DEFAULT && t == null) return false
         Settings.theme.value = t?.name
         Settings.themeColours.value = t
         Settings.save(ctx)
+        ThemeScene.load(ctx)
         return true
     }
 

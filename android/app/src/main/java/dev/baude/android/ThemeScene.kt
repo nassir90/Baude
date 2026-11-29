@@ -1,0 +1,221 @@
+package dev.baude.android
+
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.baude.android.scene.SceneRenderer
+import dev.baude.android.scene.SceneView
+import dev.baude.android.scene.ThemePackage
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+
+/** Theme packages on the phone (scene.ThemePackage): installed from a file or fetched from the host whose themes
+ * Settings → Theme lists, and the one picked drawn: its colours (as a host's theme's are), its skin (Skin) and its
+ * scene behind Home and the Inbox, chats as presents under its tree. */
+object ThemeScene {
+    /** The package of the theme picked, if it's one installed here. */
+    val active = mutableStateOf<ThemePackage?>(null)
+    val skin = mutableStateOf<Skin?>(null)
+    /** The installed packages, by name (Settings → Theme lists them with the host's). */
+    val installed = mutableStateOf<List<ThemePackage>>(emptyList())
+    /** A host's package being fetched: its name → how far (0 to 1). */
+    val fetching = mutableStateMapOf<String, Float>()
+    val stats = mutableStateOf<SceneRenderer.Stats?>(null)
+    val failed = mutableStateOf<String?>(null)
+    var view: SceneView? = null
+    /** Whether a screen that shows the scene is up, and which shot of it. */
+    val shot = mutableStateOf<String?>(null)
+    /** What the UI covers (cards, bars): a touch there isn't the scene's. */
+    private val covers = HashMap<Any, Rect>()
+
+    fun load(ctx: Context) {
+        installed.value = ThemePackage.installed(ctx)
+        val pkg = Settings.theme.value?.let { n -> installed.value.firstOrNull { it.name == n } }
+        if (pkg?.dir != active.value?.dir || pkg?.sha256 != active.value?.sha256) {
+            active.value = pkg
+            skin.value = pkg?.let { runCatching { Skin.of(it) }.onFailure { e -> failed.value = e.message }.getOrNull() }
+            failed.value = null
+        }
+    }
+
+    /** A package's colours as a host's listing gives a theme's (Msg.Theme), from its colours.json. */
+    fun colours(pkg: ThemePackage): Msg.Theme {
+        fun side(o: JSONObject?): Map<String, String> = o?.let { j -> j.keys().asSequence().associateWith { j.getString(it) } }.orEmpty()
+        val c = pkg.colours
+        return Msg.Theme(name = pkg.name, light = side(c?.optJSONObject("light")), dark = side(c?.optJSONObject("dark")))
+    }
+
+    /** A .baudetheme opened or picked (a content: or file: uri) installed and drawn; what's said of it. */
+    fun installFrom(ctx: Context, uri: Uri, done: (String) -> Unit) {
+        Thread {
+            val r = runCatching { ctx.contentResolver.openInputStream(uri)!!.use { ThemePackage.install(ctx, it).getOrThrow() } }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                r.onSuccess { pkg -> use(ctx, pkg); done(Wording.ThemePackages.installed(name = pkg.title)) }
+                    .onFailure { e -> done(Wording.ThemePackages.notInstalled(why = e.message ?: e.toString())) }
+            }
+        }.start()
+    }
+
+    /** pkg drawn and kept as Settings → Theme's. */
+    fun use(ctx: Context, pkg: ThemePackage) {
+        Settings.theme.value = pkg.name
+        Settings.themeColours.value = colours(pkg)
+        Settings.save(ctx)
+        load(ctx)
+    }
+
+    /** A host's theme with a package: fetched (theme_file, a MiB at a time) unless the one here is the same, then
+     * installed and drawn. */
+    fun fetch(ctx: Context, hostId: String, theme: Msg.Theme, done: (String?) -> Unit = {}) {
+        val name = theme.name ?: return
+        val want = theme.`package` ?: return
+        val here = ThemePackage.named(ctx, name)
+        if (here != null && here.sha256 == want.sha256) { use(ctx, here); done(null); return }
+        if (name in fetching) return
+        fetching[name] = 0f
+        val tmp = File(ctx.cacheDir, "theme-$name.baudetheme")
+        tmp.delete()
+        val total = want.size?.toLong() ?: 0L
+        fun next(offset: Long) {
+            Mesh.ask(hostId, Msg.ThemeFile(name = name, offset = offset).json()) { r ->
+                if (r.optString("op") == Op.ERROR) {
+                    fetching.remove(name); done(Msg.Error.from(r).said ?: r.optString("error")); return@ask
+                }
+                val piece = Base64.decode(Msg.ThemeFileReply.from(r).data.orEmpty(), Base64.DEFAULT)
+                tmp.appendBytes(piece)
+                val at = offset + piece.size
+                fetching[name] = if (total > 0) at.toFloat() / total else 1f
+                if (piece.isNotEmpty() && at < total) next(at)
+                else Thread {
+                    val digest = MessageDigest.getInstance("SHA-256").digest(tmp.readBytes()).joinToString("") { "%02x".format(it) }
+                    val res = if (digest != want.sha256) Result.failure(IllegalStateException(Wording.ThemePackages.damaged))
+                        else tmp.inputStream().use { ThemePackage.install(ctx, it) }
+                    tmp.delete()
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        fetching.remove(name)
+                        res.onSuccess { use(ctx, it); done(null) }.onFailure { done(it.message) }
+                    }
+                }.start()
+            }
+        }
+        next(0)
+    }
+
+    fun remove(ctx: Context, name: String) {
+        ThemePackage.remove(ctx, name)
+        if (Settings.theme.value == name) { Settings.theme.value = null; Settings.themeColours.value = null; Settings.save(ctx) }
+        load(ctx)
+    }
+
+    // ---- touches: the UI over the scene gives it those that land on a present and nothing of its own
+
+    fun cover(key: Any, r: Rect?) { if (r == null) covers.remove(key) else covers[key] = r }
+
+    fun covered(p: Offset) = covers.values.any { it.contains(p) }
+
+    /** The chats the scene's presents stand for: Bots and the newest chats, as Home lists them. */
+    fun items(): List<SceneRenderer.SlotItem> = sections("").flatMap { it.rows }.filter { it.depth == 0 && it.s.archived != true }
+        .take(14).map { SceneRenderer.SlotItem("${it.hostId}\u0000${it.id}", chatName(it.s) ?: Wording.Common.untitled) }
+
+    var open: (String, String) -> Unit = { _, _ -> }
+}
+
+/** Covers the scene where it's drawn: touches there are the UI's. */
+fun Modifier.coversScene(): Modifier = if (ThemeScene.active.value == null) this else this.then(androidx.compose.ui.Modifier.composed {
+    val key = remember { Any() }
+    DisposableEffect(key) { onDispose { ThemeScene.cover(key, null) } }
+    Modifier.onGloballyPositioned { ThemeScene.cover(key, it.boundsInWindow()) }
+})
+
+/** Over the scene: a press on a present (and on nothing of the UI's) goes to the scene, the whole gesture; the rest
+ * as before. */
+fun Modifier.sceneTouches(): Modifier = if (ThemeScene.active.value?.scene == null) this else this.pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val e = awaitPointerEvent(PointerEventPass.Initial)
+            val v = ThemeScene.view ?: continue
+            val first = e.changes.firstOrNull() ?: continue
+            if (e.type != PointerEventType.Press) continue
+            val at = first.position
+            if (ThemeScene.covered(at) || !v.onPresent(at.x, at.y)) continue
+            first.consume()
+            v.touch(0, at.x, at.y)
+            while (true) {
+                val m = awaitPointerEvent(PointerEventPass.Initial)
+                val c = m.changes.firstOrNull { it.id == first.id } ?: break
+                c.consume()
+                if (!c.pressed) { v.touch(1, c.position.x, c.position.y); break }
+                v.touch(2, c.position.x, c.position.y)
+            }
+        }
+    }
+}
+
+
+/** The scene, behind everything (a SurfaceView under the window: the UI over it draws where it isn't see-through).
+ * It draws while a screen that shows it is up and the app's in front; its presents are Home's chats. */
+@Composable
+fun SceneBackdrop() {
+    val pkg = ThemeScene.active.value ?: return
+    if (pkg.scene == null) return
+    val ctx = LocalContext.current
+    val shot = ThemeScene.shot.value
+    val owner = LocalLifecycleOwner.current
+    val view = remember(pkg.dir, pkg.sha256) {
+        SceneView(ctx, pkg, object : SceneRenderer.Events {
+            override fun tapped(key: String) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    val (h, s) = key.split('\u0000').let { it[0] to it.getOrElse(1) { "" } }
+                    ThemeScene.open(h, s)
+                }
+            }
+            override fun stats(s: SceneRenderer.Stats) { SceneView.log(s); ThemeScene.stats.value = s }
+            override fun failed(why: String) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { ThemeScene.failed.value = why }
+            }
+        })
+    }
+    DisposableEffect(view, owner) {
+        val obs = LifecycleEventObserver { _, ev ->
+            when (ev) {
+                Lifecycle.Event.ON_RESUME -> view.shown(ThemeScene.shot.value != null)
+                Lifecycle.Event.ON_PAUSE -> view.shown(false)
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs); view.shown(false) }
+    }
+    DisposableEffect(view) { ThemeScene.view = view; onDispose { if (ThemeScene.view === view) ThemeScene.view = null } }
+    LaunchedEffect(shot) {
+        if (shot != null) { view.shot(shot); if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) view.shown(true) }
+        else view.shown(false)
+    }
+    Mesh.tick.value
+    val items = ThemeScene.items()
+    LaunchedEffect(items) { view.items(items) }
+    AndroidView({ view }, Modifier.fillMaxSize())
+}
+

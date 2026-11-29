@@ -125,13 +125,17 @@ fun StatusDot(state: String, asking: Boolean) {
 fun Bar(title: String, start: (@Composable RowScope.() -> Unit)? = null, end: (@Composable RowScope.() -> Unit)? = null,
         subtitle: String? = null, lead: (@Composable () -> Unit)? = null, left: Boolean = false) {
     val c = LocalBaude.current
-    val bar = Modifier.fillMaxWidth().background(c.frame).statusBarsPadding().height(Gap.bar).padding(horizontal = 6.dp)
+    val over = LocalOverScene.current // (over a theme's scene: see-through, its title the skin's, white)
+    val skin = LocalSkin.current
+    val bar = Modifier.fillMaxWidth().background(if (over) androidx.compose.ui.graphics.Color.Transparent else c.frame)
+        .statusBarsPadding().height(Gap.bar).padding(horizontal = 6.dp)
+    val titleStyle = if (over) Type.title.skinned(skin, 1.5f).overScene(skin) else Type.title
     if (lead == null && !left) { // (in the middle of the bar, as Adw.HeaderBar's; an end too wide for that: pushed
                                  // aside, between the two ends)
         androidx.compose.ui.layout.Layout({
             Row(verticalAlignment = Alignment.CenterVertically) { if (start != null) start() }
             Column(Modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(title, style = Type.title, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = titleStyle, color = if (over) titleStyle.color else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (subtitle != null) Text(subtitle, style = Type.caption, color = c.dim, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }
@@ -159,7 +163,7 @@ fun Bar(title: String, start: (@Composable RowScope.() -> Unit)? = null, end: (@
                 Spacer(Modifier.width(Tokens.Gap.avatarGap))
             }
             Column(horizontalAlignment = if (lead == null && !left) Alignment.CenterHorizontally else Alignment.Start) {
-                Text(title, style = Type.title, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(title, style = titleStyle, color = if (over) titleStyle.color else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (subtitle != null) Text(subtitle, style = Type.caption, color = c.dim, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }

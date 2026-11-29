@@ -6,20 +6,31 @@ tokens.json is a resolver document as schema/tokens/baude.resolver.json is (W3C 
 written in it: its sets go over Baude's own, then its theme modifier's light or dark context over Baude's light or
 dark. A theme sets colours only, and only libadwaita's and baude's (the groups every app draws in): the phone's
 measures are made as it's built. What it comes to is worked out here, for every app alike: each colour that isn't
-Baude's own, light and dark, as #rrggbb or #rrggbbaa (a colour another is made of, set, makes that one too). No GTK."""
+Baude's own, light and dark, as #rrggbb or #rrggbbaa (a colour another is made of, set, makes that one too). No GTK.
+
+A theme may also be a package: package.baudetheme in its folder (a zip: manifest.json, tokens.json, its skin, its
+scene's models, textures and shaders; android/README-themes.md has the format). Its tokens.json is read from the zip
+when the folder has none of its own; the listing says the package is there (its size, sha256 and version) and the
+theme_file op hands it out in pieces, for the phone to draw its scene. `python3 -m baudelib.themes install
+<file.baudetheme>` puts one here, in the folder of its manifest's name."""
+import base64
 import copy
+import hashlib
 import json
 import os
 import re
 import shutil
+import sys
+import zipfile
 
 from baudelib import tokens
 
 GROUPS = ("libadwaita", "baude")  # (what a theme's colours may set)
 CONTEXTS = ("light", "dark")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,39}")
-CSS_FILE, TOKENS_FILE = "theme.css", "tokens.json"
+CSS_FILE, TOKENS_FILE, PACKAGE_FILE = "theme.css", "tokens.json", "package.baudetheme"
 SIZE_MAX = 256 * 1024  # (a theme's file, at most)
+CHUNK_MAX = 1024 * 1024  # (theme_file's piece of a package, at most: 1.4 MB once base64-encoded)
 ALPHA = re.compile(r"alpha\(\{([\w.-]+)\}, ([\d.]+)\)")  # (a colour made of another: dev.baude.gtk's)
 
 
@@ -40,7 +51,7 @@ def names():
     except OSError:
         return []
     return sorted((n for n in listed if NAME.fullmatch(n) and any(
-        os.path.isfile(os.path.join(folder(), n, f)) for f in (CSS_FILE, TOKENS_FILE))), key=str.lower)
+        os.path.isfile(os.path.join(folder(), n, f)) for f in (CSS_FILE, TOKENS_FILE, PACKAGE_FILE))), key=str.lower)
 
 
 def files(name):
@@ -192,7 +203,10 @@ def theme(name):
         f = files(name)
         if f is None:
             return {"name": name, "error": f"There's no theme {name}."}
-        return {"name": name, "css": f["css"] or "", **colours(f["tokens"])}
+        out = {"name": name, "css": f["css"] or "", **colours(f["tokens"])}
+        if (pkg := package_info(name)) is not None:
+            out["package"] = pkg
+        return out
     except (OSError, ValueError) as e:
         return {"name": name, "error": str(e)}
 
@@ -234,3 +248,10 @@ def remove(name):
     if before is not None:
         shutil.rmtree(os.path.join(folder(), name))
     return before
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "install":
+        print(f"Installed {install(sys.argv[2])} in {folder()}.")
+    else:
+        sys.exit("usage: python3 -m baudelib.themes install <file.baudetheme>")

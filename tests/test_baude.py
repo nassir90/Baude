@@ -1527,6 +1527,10 @@ def test_tool_views():
     assert not toolcards.said_nothing("Edit", "The file was edited, but it changed on disk first.", False)
     assert toolcards.said_nothing("Codex file changes", "completed", False), "its status alone: no Output (#321)"
     assert not toolcards.said_nothing("Codex file changes", "failed", False)
+    assert baude.summarize_tool("mcp__mesh__call_op", {"op": "deps", "host": "lab", "args": {"what": "list"}}) == \
+        "deps on lab", "call_op: its op on its card's line (#327)"
+    view = baude.tool_input_view("mcp__mesh__call_op", {"op": "deps", "args": {"what": "list", "fresh": True}})
+    assert "what" in labels_text(view) and "args" not in labels_text(view), labels_text(view)
     lines = {l.get_text(): [c for c in l.get_css_classes() if c.startswith("diff-")]
              for l in find(edit, Gtk.Label) if any(c.startswith("diff-") for c in l.get_css_classes())}
     assert lines == {"a = 1": ["diff-del"], "a = 2": ["diff-add"]}, "red / green lines, no -/+ markers"

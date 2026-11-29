@@ -526,6 +526,8 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
         if getattr(self.scroll, "held", False):
             return False  # (put back where it was read to: panels.hold_place)
         adj = self.scroll.get_vadjustment()
+        if adj is None:  # (its window closed since this was put off: nothing to scroll, #707's note)
+            return False
         adj.set_value(adj.get_upper())
         return False
 

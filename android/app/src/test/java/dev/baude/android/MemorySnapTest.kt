@@ -64,6 +64,6 @@ class MemorySnapTest {
         assertEquals(listOf("chat.lines" to "+12 · 0.0 kB", "pss_total" to "300 MB"), memoryChildren(procs[1]))
         assertEquals(Wording.Telemetry.nothingGrew to null, memoryChildren(procs[0])[0])
         assertEquals(listOf("950", "12.3k", "1.2M", "1,000"), listOf(950L, 12_345L, 1_234_567L, 1000L).map { MemorySnap.saidCount(it) })
-        assertEquals("+64.0 kB", saidBytes(64 * 1024))
+        assertEquals("+64 kB", saidBytes(64 * 1024))
     }
 }

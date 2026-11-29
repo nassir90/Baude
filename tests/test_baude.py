@@ -3376,6 +3376,63 @@ def test_mesh_update_buttons(app):
         close(win)
 
 
+def test_mesh_update_restart_dialog(app):
+    """Update shows Restart Daemon's blockers, with a Bot's avatar on its subchat."""
+    import meshui
+    import sessionlist
+    win = app.window()
+    asked, pictured, shown = [], [], []
+    restart_state = {"by": "update", "paused": False, "blockers": [
+        {"kind": "chat", "session": "child", "name": "Check the build", "what": "make test"}]}
+
+    class Host:
+        host = "build-box"
+        mine = False
+        state = "alive"
+        deactivated = False
+        info = {"id": "host", "restart": restart_state}
+        sessions = {"bot": {"id": "bot", "bot": {"name": "Helper"}},
+                    "child": {"id": "child", "bot_of": {"id": "bot"}}}
+
+        def mirror(self, sid):
+            return sid
+
+        def request(self, msg, then):
+            asked.append(msg)
+            then({"op": "updating", "restart": restart_state} if msg["op"] == "update" else {"op": "restart_pending"})
+
+    host = Host()
+    machine = {"id": "host", "name": "Build box", "key": None, "down": None, "phone": False,
+               "daemon": {"commit": "a" * 40, "made": 1, "behind": 1}, "apps": []}
+    old = meshui.mesh_machines, meshui.restart_dialog, sessionlist.local_host, sessionlist.bot_picture
+
+    def dialog(*args, **kwargs):
+        shown.append(old[1](*args, **kwargs))
+        return shown[-1]
+
+    meshui.mesh_machines = lambda _net: (None, [machine])
+    meshui.restart_dialog = dialog
+    sessionlist.local_host = lambda: host
+    sessionlist.bot_picture = lambda info, then: (pictured.append(info["id"]), then(None))
+    try:
+        page = meshui.mesh_dialog(baude.network())
+        page.present(win)
+        pump(0.2)
+        next(b for b in walk(page) if isinstance(b, Gtk.Button) and b.get_label() == "Update").emit("clicked")
+        pump(0.3)
+        assert [m["op"] for m in asked] == ["update", "restart"], asked
+        assert asked[1]["do"] == "pause" and len(shown) == 1
+        assert shown[0].get_heading() == "Waiting For"
+        assert pictured == ["bot"], pictured
+        assert any(isinstance(w, Adw.Avatar) for w in walk(shown[0]))
+        snapshot(shown[0], "mesh_update_blockers")
+        shown[0].force_close()
+        page.close()
+    finally:
+        meshui.mesh_machines, meshui.restart_dialog, sessionlist.local_host, sessionlist.bot_picture = old
+        close(win)
+
+
 def test_apps_restart_onto_a_mesh_update(app):
     """This machine's host updated from ☰ → Mesh (apps_update): Baude restarts onto it once nothing's in its way, not
     while something is (BaudeInternal#312)."""

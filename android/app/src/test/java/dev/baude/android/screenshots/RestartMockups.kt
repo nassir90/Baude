@@ -76,6 +76,9 @@ abstract class RestartMockups(private val theme: String) {
                 Msg.RestartBlocker(kind = "agent", session = "s3", host = "h2", name = "apple-foundation",
                     what = "Running apple-foundation for a chat on build-box"),
                 Msg.RestartBlocker(kind = "terminal", terminal = "abc123", name = "zsh", what = "/bin/zsh -l"))))
+        Mesh.sessions["h1"] = listOf(
+            Msg.Session(id = "s1", title = "Refactor settings", bot = Msg.BotListing(name = "Helper")),
+            Msg.Session(id = "s2", title = "Nightly deploy", botOf = Msg.BotOf(id = "s1", name = "Helper", host = "h1")))
         if (other) {
             val d = FixtureConnection.up(activity, Host(id = "h2", name = "build-box", user = "dev", address = "build-box"))
             d.info = Msg.Info(id = "h2", name = "build-box", home = "/home/dev", restart = Msg.RestartState(by = "update",

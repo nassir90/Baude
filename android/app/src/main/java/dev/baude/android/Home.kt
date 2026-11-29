@@ -769,7 +769,8 @@ private const val RESTART_SNACK_MS = 10_000L
  * pause is let go of (restart free, only while it's still pending: never a restart of its own). See Thread on a row:
  * see(it), the restart held meanwhile (its snackbar says it's paused; Details, this again). */
 @Composable
-fun RestartBlockers(hostId: String, done: () -> Unit, see: (Msg.RestartBlocker) -> Unit = {}) {
+fun RestartBlockers(hostId: String, done: () -> Unit, initial: Msg.RestartState? = null,
+                    see: ((Msg.RestartBlocker) -> Unit)? = null) {
     val c = LocalBaude.current
     Mesh.tick.value
     val conn = Mesh.conn(hostId)
@@ -779,7 +780,7 @@ fun RestartBlockers(hostId: String, done: () -> Unit, see: (Msg.RestartBlocker) 
     androidx.compose.runtime.DisposableEffect(hostId) {
         onDispose { if (held && conn?.info?.restart != null) conn.request(Msg.Restart(`do` = "free").json()) {} }
     }
-    val blockers = conn?.info?.restart?.blockers.orEmpty()
+    val blockers = (conn?.info?.restart ?: initial)?.blockers.orEmpty()
     fun answer(now: Boolean) {
         held = false
         conn?.request(Msg.Restart(`do` = if (now) "now" else "free").json()) {}
@@ -792,7 +793,19 @@ fun RestartBlockers(hostId: String, done: () -> Unit, see: (Msg.RestartBlocker) 
                 if (blockers.isEmpty()) Text(Wording.Hosts.restartNothing, style = Type.body, color = c.dim)
                 for (b in blockers) Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Icon(when {
+                    val source = b.host?.ifBlank { null } ?: hostId
+                    val s = b.session?.let { Mesh.session(source, it) }
+                    val bot = when {
+                        s?.bot != null -> Contact(source, s)
+                        s?.botOf?.id != null -> {
+                            val h = s.botOf.host?.ifBlank { null } ?: source
+                            Mesh.session(h, s.botOf.id!!)?.takeIf { it.bot != null }?.let { Contact(h, it) }
+                        }
+                        else -> null
+                    }
+                    LaunchedEffect(bot?.pictureKey) { bot?.let { Mesh.picture(it) } }
+                    if (bot != null) Avatar(bot.name, Mesh.pictures[bot.pictureKey], size = 20.dp.icon)
+                    else Icon(when {
                         b.waiting == true -> Adwaita.Waiting // (a task's run waiting for input: as its Tasks page draws it)
                         else -> when (b.kind) {
                         "task" -> Adwaita.MediaPlaybackStart
@@ -801,11 +814,10 @@ fun RestartBlockers(hostId: String, done: () -> Unit, see: (Msg.RestartBlocker) 
                         else -> Adwaita.UtilitiesTerminal
                         }
                     }, null, tint = if (b.waiting == true) c.warning else c.fg, modifier = Modifier.size(16.dp.icon))
-                    val s = if (b.kind == "chat") b.session?.let { Mesh.session(hostId, it) } else null
                     val label = (if (s?.bot != null) chatName(s) else null) ?: b.name?.ifBlank { null } ?: b.what.orEmpty()
                     Text(label, style = Type.body, color = c.fg, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (!b.session.isNullOrEmpty() || !b.terminal.isNullOrEmpty())
+                    if (see != null && (!b.session.isNullOrEmpty() || !b.terminal.isNullOrEmpty()))
                         Button(Wording.Hosts.seeThread) { held = false; done(); see(b) }
                 }
             }

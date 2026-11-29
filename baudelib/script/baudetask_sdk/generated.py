@@ -2098,6 +2098,16 @@ class AutofixReply(Obj):
     _refs = {"autofix": "AutofixPull"}
 
 
+class BotDocsReply(Obj):
+    """A Bot's docs tree or one document.
+
+        session (string):
+        entries (array of object):
+        path (string):
+        text (string):
+    """
+
+
 class BotPictureReply(Obj):
     """A Bot's picture.
 
@@ -3053,8 +3063,8 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "WatchState": WatchState, "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply,
          "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply, "Activated": Activated,
          "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived, "Attached": Attached,
-         "AutofixReply": AutofixReply, "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply,
-         "BrowserOpened": BrowserOpened, "Busy": Busy, "CatalogueReply": CatalogueReply,
+         "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply, "BotPictureReply": BotPictureReply,
+         "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened, "Busy": Busy, "CatalogueReply": CatalogueReply,
          "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet, "DatabasesReply": DatabasesReply,
          "Deactivated": Deactivated, "Decided": Decided, "DecidersReply": DecidersReply, "Deleted": Deleted,
          "DepsReply": DepsReply, "Dir": Dir, "DockerEnd": DockerEnd, "DockerReply": DockerReply,
@@ -3889,6 +3899,17 @@ class Ops(Area):
             bot (BotFields or None): The Bot.
         """
         return self._call("bot", {"session": session, "bot": bot}, host, Obj)
+
+    def bot_docs(self, *, session=None, action=None, path=None, text=None, host=None):
+        """bot_docs (BotDocs): List a Bot's docs tree, or read or write a UTF-8 document under docs/ on its host.
+
+            session (string): The Bot's session id.
+            action ('list' | 'read' | 'write'):
+            path (string): A relative path within docs/.
+            text (string): The document's new text for write.
+        """
+        return self._call("bot_docs", {"session": session, "action": action, "path": path,
+                                       "text": text}, host, BotDocsReply)
 
     def bot_picture(self, *, session=None, host=None):
         """bot_picture (BotPicture): A Bot's picture.

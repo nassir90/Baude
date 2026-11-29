@@ -8,7 +8,9 @@ import os
 import re
 import select
 import socket
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -1185,6 +1187,11 @@ class ServerRunning:
                 except ValueError as e:
                     return reply("error", error=str(e))
                 return reply(kind, **fields)
+            if op == "bot_docs":
+                try:
+                    return reply("bot_docs", session=s.id, **self.bot_docs(s, msg))
+                except (OSError, ValueError) as e:
+                    return reply("error", error=str(e))
             if op == "memory":  # (a Bot's memory: read, or, text given, written; refused if the Bot's written it since
                 # base_mtime, with what it wrote)
                 mem = self.bot_memory(s, msg.get("text"), msg.get("seen"),
@@ -1312,10 +1319,9 @@ class ServerRunning:
             else:
                 folder = self.name_bot_folder(s, name)
             s.meta["bot"] = {"name": name, "since": (was or {}).get("since") or time.time()}
-            if not os.path.exists(os.path.join(folder, "memory.md")):  # (and nothing in it accepted yet: all the Bot
-                for n in ("memory.md", "memory.seen.md"):                 # writes is shown as its changes)
-                    with open(os.path.join(folder, n), "w") as f:
-                        f.write("")
+            self.docs_folder(folder)
+            if not os.path.exists(os.path.join(folder, "memory.seen.md")):
+                _write_text(os.path.join(folder, "memory.seen.md"), "")
             pic = os.path.join(folder, "picture")
             if bot.get("picture") == "":
                 if os.path.exists(pic):
@@ -1613,7 +1619,7 @@ class ServerRunning:
         if not s.meta.get("bot"):
             raise ValueError(wording.say("host_errors.not_a_bot"))
         folder = bot_dir(self.state_dir, s.meta)
-        path, seen_path = os.path.join(folder, "memory.md"), os.path.join(folder, "memory.seen.md")
+        path, seen_path = os.path.join(self.docs_folder(folder), "memory.md"), os.path.join(folder, "memory.seen.md")
         if text is not None:
             if "base_mtime" in base and _mtime(path) != base["base_mtime"]:
                 return {"refused": wording.say("host_errors.memory_changed"), **self.memory_now(path, seen_path)}
@@ -1621,7 +1627,81 @@ class ServerRunning:
             if seen is not None:
                 _write_text(seen_path, str(seen))
             _write_text(path, str(text))
+        self.version_docs(folder)
         return self.memory_now(path, seen_path)
+
+    @staticmethod
+    def docs_folder(folder):
+        """A Bot's docs, moving its earlier memory into them once."""
+        docs = os.path.join(folder, "docs")
+        if os.path.islink(docs):
+            raise ValueError("Bot docs cannot be a link")
+        os.makedirs(docs, mode=0o700, exist_ok=True)
+        old, new = os.path.join(folder, "memory.md"), os.path.join(docs, "memory.md")
+        if os.path.isfile(old) and not os.path.lexists(new):
+            os.replace(old, new)
+        if not os.path.lexists(new):
+            _write_text(new, "")
+        return docs
+
+    @staticmethod
+    def version_docs(folder):
+        """Keep docs in the Bot folder's Git history, including edits made with an agent's file tools."""
+        try:
+            if not os.path.isdir(os.path.join(folder, ".git")):
+                subprocess.run(["git", "-C", folder, "init", "-q"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", folder, "add", "-A", "--", "docs"], check=True, capture_output=True)
+            changed = subprocess.run(["git", "-C", folder, "diff", "--cached", "--quiet", "--", "docs"],
+                                     capture_output=True)
+            if changed.returncode == 1:
+                subprocess.run(["git", "-C", folder, "-c", "user.name=Baude", "-c", "user.email=baude@localhost",
+                                "commit", "-q", "-m", "Update Bot docs", "--only", "--", "docs"],
+                               check=True, capture_output=True)
+            elif changed.returncode:
+                raise OSError(changed.stderr.decode(errors="replace"))
+        except subprocess.CalledProcessError as e:
+            raise OSError(e.stderr.decode(errors="replace") or str(e)) from e
+
+    def bot_docs(self, s, msg):
+        """A Bot's docs tree, or one UTF-8 document read or written within it."""
+        if not s.meta.get("bot"):
+            raise ValueError(wording.say("host_errors.not_a_bot"))
+        docs = self.docs_folder(bot_dir(self.state_dir, s.meta))
+        action = msg.get("action")
+        if action == "list":
+            self.version_docs(bot_dir(self.state_dir, s.meta))
+            entries = []
+            for root, dirs, files in os.walk(docs, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+                for name in dirs + sorted(files):
+                    path = os.path.join(root, name)
+                    if not os.path.islink(path):
+                        entries.append({"path": os.path.relpath(path, docs).replace(os.sep, "/"),
+                                        "directory": os.path.isdir(path)})
+            return {"entries": entries}
+        if action not in ("read", "write"):
+            raise ValueError("unknown Bot docs action")
+        name = msg.get("path")
+        if not isinstance(name, str) or not name or "\\" in name or any(p in ("", ".", "..") for p in name.split("/")):
+            raise ValueError("invalid Bot doc path")
+        path = os.path.join(docs, *name.split("/"))
+        if os.path.commonpath((os.path.realpath(docs), os.path.realpath(path))) != os.path.realpath(docs):
+            raise ValueError("Bot doc path leaves docs")
+        if os.path.islink(path):
+            raise ValueError("Bot doc cannot be a link")
+        if action == "write":
+            text = msg.get("text")
+            if not isinstance(text, str) or len(text.encode("utf-8")) > 1 << 20:
+                raise ValueError("Bot doc text must be at most 1 MiB")
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(path),
+                                             prefix=".doc-", delete=False) as f:
+                f.write(text)
+                tmp = f.name
+            os.replace(tmp, path)
+        self.version_docs(bot_dir(self.state_dir, s.meta))
+        with open(path, encoding="utf-8") as f:
+            return {"path": name, "text": f.read()}
 
     @staticmethod
     def memory_now(path, seen_path):

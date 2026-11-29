@@ -5,6 +5,7 @@ import os
 import sys
 import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -59,6 +60,24 @@ class ChatToolsTests(unittest.TestCase):
         finally:
             del os.environ["BAUDE_BOT_OF"]
         self.assertIsNone(meshtools.bot_lineage())
+
+    def test_child_uses_bot_host_for_docs_and_tasks(self):
+        """Its Bot's host, not this child's, owns the docs and task store."""
+        bot = {"id": "bot-1", "name": "Test Bot", "host": "host-b"}
+        with mock.patch.dict(os.environ, {"BAUDE_BOT_OF": json.dumps(bot)}):
+            mesh = meshtools.Mesh("child", "/tmp/host.sock")
+            calls = []
+            mesh.where = lambda host: {"host": host}
+
+            def request(where, msg, **_):
+                calls.append((where, msg))
+                return {"entries": [], "tasks": []}
+
+            mesh.request = request
+            self.assertEqual(mesh.bot_docs({"action": "list"}), {"entries": []})
+            self.assertEqual(mesh.tasks({}), [])
+            self.assertEqual([msg["session"] for _, msg in calls], ["bot-1", "bot-1"])
+            self.assertEqual([where for where, _ in calls], [{"host": "host-b"}] * 2)
 
 
 if __name__ == "__main__":

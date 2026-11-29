@@ -270,13 +270,19 @@ class ServerSessions:
         if s.meta.get("bot") and run["program"] in ("claude", "pi", "codex", "apple", "antigravity"):  # (who it is, and its memory, each
             mem = self.bot_memory(s)                                              # start)
             told = bot_system(s.meta["bot"]["name"], mem["path"], mem["text"])
+        elif (bot := s.bot_of()) is not None and run["program"] in ("claude", "pi", "codex", "apple", "antigravity"):
+            told = (f"You are working as a child of the Bot {bot['name']}. Its docs and memory are yours too: "
+                    "use mcp__mesh__bot_docs to list its docs and read memory.md (paths are relative to docs/) "
+                    "and the relevant documents "
+                    "before you work. Its tasks are yours too; use the mesh task tools to create and run them. "
+                    "You can raise an Inbox ask with your chat tools when the owner must decide.")
         if told is not None and run["program"] in ("claude", "pi"):
             if run["program"] == "claude" and "--append-system-prompt" in extra:  # (one: its own system with it)
                 at = extra.index("--append-system-prompt") + 1
                 extra[at] = extra[at] + "\n\n" + told
             else:
                 extra += ["--append-system-prompt", told]
-            if run["program"] == "claude":  # (its memory's folder its to edit, as the chat's own is, without asking)
+            if run["program"] == "claude" and s.meta.get("bot"):
                 folder = os.path.dirname(mem["path"])
                 extra += ["--add-dir", folder]
                 rules = [f"{tool}(/{folder}/**)" for tool in ("Edit", "Write")]  # (//: a path from the root)
@@ -332,7 +338,7 @@ class ServerSessions:
                 env={**s.env, **(self.env or {})}, catalog=self.codex_models(profile), mode=run["mode"],
                 recover_empty=bool(s.meta.get("cli_id")) and self.codex_empty_thread(s), instructions=told,
                 servers=self.codex_servers(servers, run["mode"]),
-                writable=[os.path.dirname(mem["path"])] if told is not None else ())  # (its memory's folder its to
+                writable=[os.path.dirname(mem["path"])] if s.meta.get("bot") else ())  # (its memory's folder its to
             # edit, as the chat's own is, without asking)
         else:
             s.proc = kind(

@@ -99,6 +99,10 @@ def _memory(msg):
     return "manage_write" if msg.get("text") is not None or msg.get("seen") is not None else "manage_read"
 
 
+def _bot_docs(msg):
+    return "manage_write" if msg.get("action") == "write" else "manage_read"
+
+
 def _watch(msg):
     return "browser_write" if msg.get("default") else "browser_read"  # (Emission's own window: driven, not a Bot's)
 
@@ -142,6 +146,7 @@ OPS = {  # (the rule each op is checked for, before it's taken (a function: msg'
                      "task_output", "read_file", "git", "signal_names", "catalogue", "task_choices"), "manage_read"),
     "attach": _attach,
     "memory": _memory,
+    "bot_docs": _bot_docs,
     "tasks": _tasks,
     "autofix": _autofix,  # (no on: only as it is)
     **dict.fromkeys(("input", "held", "stop", "rename", "archive", "unarchive", "delete", "set_cwd", "always_allow",

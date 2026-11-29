@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A Bot's docs tree or one document.",
+  "properties": {
+    "op": {"const": "bot_docs"},
+    "req": {"type": ["integer", "null"]},
+    "session": {"type": "string"},
+    "entries": {"type": "array", "items": {"type": "object", "properties": {
+      "path": {"type": "string"}, "directory": {"type": "boolean"}},
+      "required": ["path", "directory"], "additionalProperties": false}},
+    "path": {"type": "string"},
+    "text": {"type": "string"}
+  },
+  "required": ["op", "session"],
+  "additionalProperties": false
+}

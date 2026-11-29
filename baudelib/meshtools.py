@@ -63,6 +63,11 @@ SCHEMAS = {
               "Bot's name if it's a Bot.",
               {"host": {"type": "string", "description": "A host's id or name"},
                "bots": {"type": "boolean", "description": "Only Bots"}}, []),
+    "bot_docs": ("List your Bot's docs tree, read one document, or write one. Its memory is memory.md within docs/. "
+                 "A Bot's subchat uses the Bot's host even when it runs elsewhere in the mesh.",
+                 {"action": {"type": "string", "enum": ["list", "read", "write"]},
+                  "path": {"type": "string", "description": "A path relative to the Bot's docs/"},
+                  "text": {"type": "string", "description": "The document's new text for write"}}, ["action"]),
     "read_chat": ("What a chat on a host said last: its last messages, yours and its.",
                   {"session": {"type": "string", "description": "The chat's id (chats, start_subagent)"},
                    "host": {"type": "string", "description": "Its host's id or name; looked for on every host if none"},
@@ -566,37 +571,54 @@ class Mesh:
         return next((s["id"] for s in listed if s.get("start_key") == key), None)
 
     def _bot(self, a):
-        sid = a.get("session") or self.me
+        lineage = bot_lineage()
+        sid = a.get("session") or (lineage or {}).get("id") or self.me
         if not sid:
             raise ValueError("which Bot's? (session)")
         return sid
 
+    def _bot_where(self, a):
+        lineage = bot_lineage()
+        if lineage and (not a.get("session") or a["session"] == lineage["id"]):
+            return self.where(lineage.get("host"))
+        if a.get("session") and a["session"] != self.me:
+            return self.find(a["session"])[0]
+        return self.local
+
+    def bot_docs(self, a):
+        msg = {"op": "bot_docs", "session": self._bot(a), "action": a["action"]}
+        for key in ("path", "text"):
+            if key in a:
+                msg[key] = a[key]
+        got = self.request(self._bot_where(a), msg)
+        return {k: got[k] for k in ("entries", "path", "text") if k in got}
+
     def tasks(self, a):
-        return self.request(self.local, {"op": "tasks", "session": self._bot(a)})["tasks"]
+        return self.request(self._bot_where(a), {"op": "tasks", "session": self._bot(a)})["tasks"]
 
     def task(self, a):
-        got = self.request(self.local, {"op": "task", "session": self._bot(a), "id": a["id"],
+        got = self.request(self._bot_where(a), {"op": "task", "session": self._bot(a), "id": a["id"],
                                        "script": True})
         return {"task": got["task"], "runs": got.get("runs") or []}
 
     def set_task(self, a):
         sid = self._bot(a)
         if a.get("delete"):
-            self.request(self.local, {"op": "tasks", "session": sid, "delete": a.get("id") or ""})
+            self.request(self._bot_where(a), {"op": "tasks", "session": sid, "delete": a.get("id") or ""})
             return {"deleted": a.get("id")}
         task = {k: a[k] for k in ("id", "name", "runtime", "script", "form", "triggers", "variables", "bindings",
                                   "notify_failure", "notify_exit", "timeout_s", "paused") if k in a}
         if a.get("id"):  # (fields left out: as they were)
-            old = self.request(self.local, {"op": "task", "session": sid, "id": a["id"]})["task"]
+            old = self.request(self._bot_where(a), {"op": "task", "session": sid, "id": a["id"]})["task"]
             task = {**{k: old.get(k) for k in ("name", "runtime", "form", "triggers", "variables", "bindings",
                                                "notify_failure", "notify_exit", "timeout_s", "paused")}, **task}
-        got = self.request(self.local, {"op": "tasks", "session": sid, "set": task})
+        got = self.request(self._bot_where(a), {"op": "tasks", "session": sid, "set": task})
         return next(t for t in got["tasks"] if t["id"] == got.get("saved"))
 
     def run_task(self, a):
         sid = self._bot(a)
-        own = sid == self.me  # (its asks are this turn's to answer, once it's over: never waited on in it)
-        run = self.request(self.local, {"op": "run_task", "session": sid, "id": a["id"],
+        own = sid == self.me or (bot_lineage() or {}).get("id") == sid
+        run = self.request(self._bot_where(a), {"op": "run_task", "session": sid, "id": a["id"],
                                         "inputs": a.get("inputs") or {},
                                         "waited": own and a.get("wait", False) is True})["run"]
         end = time.monotonic() + WAIT_MAX_S
@@ -608,13 +630,13 @@ class Mesh:
         return self.task_run({"session": sid, "run": run["id"]})
 
     def task_run(self, a):
-        got = self.request(self.local, {"op": "task_run", "session": self._bot(a), "run": a["run"]})
+        got = self.request(self._bot_where(a), {"op": "task_run", "session": self._bot(a), "run": a["run"]})
         return {"run": got["run"], "log": got.get("log") or []}
 
     def answer_task(self, a):
         msg = {"op": "answer_task", "session": self._bot(a), "run": a["run"],
                **{k: a[k] for k in ("answer", "text") if k in a}}
-        got = self.request(self.local, msg)
+        got = self.request(self._bot_where(a), msg)
         return {k: got[k] for k in ("task", "run", "values", "text") if k in got}
 
     def answer_ask(self, a):

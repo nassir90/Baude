@@ -3525,6 +3525,27 @@ def test_subscriptions_kept_and_empty_providers_hidden(app):
         close(win)
 
 
+def test_bot_menu_in_groups(app):
+    """A Bot's ⋮ (BaudeInternal#385, #386): New session, Bot Settings…, Edit (Rename…, Change Photo…), Turn Back into a
+    Chat; Demote, Rotate; Move to Group, Access…; Archive, Move to Trash; no Rename at the top."""
+    win = app.window()
+    try:
+        has = {"new_session": "New session", "make_bot": "Bot Settings…", "unbot": "Turn Back into a Chat",
+               "rename": "Rename…", "rotate": "Rotate", "demote": "Demote", "access": "Access…",
+               "archive": "Archive", "trash": "Move to Trash"}
+        menu = win.sidebar.bot_menu({"id": "b1", "bot": {"name": "Ada"}}, GLib.Variant.new_string("b1"), has)
+
+        def labels(m):
+            return [m.get_item_attribute_value(i, "label", None).get_string() for i in range(m.get_n_items())]
+        sections = [labels(menu.get_item_link(i, "section")) for i in range(menu.get_n_items())]
+        assert sections == [["New session", "Bot Settings…", "Edit", "Turn Back into a Chat"], ["Demote", "Rotate"],
+                            ["Move to Group", "Access…"], ["Archive", "Move to Trash"]], sections
+        edit = menu.get_item_link(0, "section").get_item_link(2, "submenu")
+        assert labels(edit) == ["Rename…", "Change Photo…"], labels(edit)
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

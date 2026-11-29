@@ -91,6 +91,10 @@ object Inbox {
     val versions = mutableStateMapOf<String, Int>() // ("host/ask": the version ⋯ → History shows, by index; none: the last)
     var shown: Pair<String, String>? = null // (the ask open, or last opened: host, ask id)
     var openAsk: ((String, String) -> Unit)? = null // (an ask's own screen opened: MainActivity's)
+    var openChat: ((String, String) -> Unit)? = null // (a chat opened: MainActivity's, the From line's, #625)
+
+    /** An ask's comments (what the person wrote in its box, inbox.say's) not yet taken by its model (#639). */
+    fun pending(a: Msg.InboxAsk) = a.comments.orEmpty().any { it.optBoolean("pending") }
 
     fun key(host: String, id: String?) = "$host/${id.orEmpty()}"
 
@@ -319,7 +323,14 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 10.dp)) {
-                    items(asks, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
+                    val (unsent, rest) = asks.partition { Inbox.pending(it.second) } // (written back to, not taken by its
+                    if (unsent.isNotEmpty()) {                                       // model yet: Pending, first: #639)
+                        item(key = "h:unsent") { GroupHead(Wording.Inbox.commentPending) }
+                        items(unsent, key = { "u:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
+                            AskCard(h, a) { ask(h, a.id.orEmpty()) }
+                        }
+                    }
+                    items(rest, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
                         AskCard(h, a) { ask(h, a.id.orEmpty()) }
                     }
                     if (pending.isNotEmpty()) {
@@ -427,7 +438,11 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                 } else {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                         .padding(horizontal = Gap.chatH, vertical = 12.dp)) {
-                        AskView(host, a, inList = false, under = c.inside, gone = now == null, answered = back)
+                        AskView(host, a, inList = false, under = c.inside, gone = now == null, answered = back, actions = false)
+                    }
+                    Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())
+                        .padding(horizontal = Gap.chatH, vertical = 8.dp)) { // (pinned under the body as it scrolls: #640)
+                        AskActions(host, a, gone = now == null, answered = back)
                     }
                     val bot = (if (Inbox.chats(a)) Inbox.asker(host, a).ifBlank { null } else null) ?: a.bot?.ifBlank { null }
                         ?: Mesh.contact(host, a.session.orEmpty())?.name ?: Wording.Sidebar.bot
@@ -524,8 +539,33 @@ private val CUT_AT = 160.dp
  * waiting while it's open; answered: a button of it pressed here, and taken. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color, gone: Boolean = false, answered: () -> Unit = {}) {
+private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color, gone: Boolean = false, answered: () -> Unit = {},
+                    actions: Boolean = true) {
     val c = LocalBaude.current
+    val id = a.id.orEmpty()
+    val all = a.versions.orEmpty()
+    if (all.isEmpty()) return
+    val k = Inbox.key(host, id)
+    val at = (Inbox.versions[k] ?: all.lastIndex).coerceIn(0, all.lastIndex)
+    val v = all[at]
+    val stopped = a.status == "stopped"
+    val pictures = remember(k, at, v) { VersionPictures(host, id, at + 1, v) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        FromRow(host, a, all, at)
+        val body = if (stopped) strikeFirstHeading(v.body.orEmpty()) else v.body.orEmpty()
+        CompositionLocalProvider(LocalMarkdownPictures provides pictures) {
+            Box(Modifier.alpha(if (stopped) 0.55f else 1f)) { Cut(inList, under) { MarkdownView(body, under = under) } }
+        }
+        if (gone) Text(Wording.Inbox.gone, style = Type.body, color = c.dim)
+        for (cm in a.comments.orEmpty()) Comment(host, id, cm) // (what you wrote in its box, as bubbles: #639)
+        if (actions) AskActions(host, a, gone, answered)
+    }
+}
+
+/** An ask's proposal, form and buttons (and Route to): under its body, or, on its own screen, pinned under the body
+ * as it scrolls (#640). */
+@Composable
+internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, answered: () -> Unit = {}) {
     val id = a.id.orEmpty()
     val all = a.versions.orEmpty()
     if (all.isEmpty()) return
@@ -536,14 +576,7 @@ private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color
     val stopped = a.status == "stopped"
     val live = a.status == "waiting" && !gone && latest
     val values = Inbox.form(host, a, all.last())
-    val pictures = remember(k, at, v) { VersionPictures(host, id, at + 1, v) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        FromRow(host, a, all, at)
-        val body = if (stopped) strikeFirstHeading(v.body.orEmpty()) else v.body.orEmpty()
-        CompositionLocalProvider(LocalMarkdownPictures provides pictures) {
-            Box(Modifier.alpha(if (stopped) 0.55f else 1f)) { Cut(inList, under) { MarkdownView(body, under = under) } }
-        }
-        if (gone) Text(Wording.Inbox.gone, style = Type.body, color = c.dim)
         a.proposal?.takeIf { live || it.status == "answering" && !stopped }?.let { Proposal(host, id, it, v) }
         if (!v.form.isNullOrEmpty()) FormRows(v, values, enabled = live)
         val suggested = a.proposal?.takeIf { it.status == "ready" }?.button?.toInt()
@@ -600,7 +633,9 @@ private fun FromRow(host: String, a: Msg.InboxAsk, all: List<Msg.InboxVersion>, 
         // (what's at its end follows it on the line, wrapping under it where the phone's too narrow for both)
         Text((if (Inbox.chats(a)) Wording.Inbox.fromChat(chat = Inbox.asker(host, a), host = Mesh.label(host))
             else Wording.Inbox.fromTask(task = a.taskName.orEmpty(), host = Mesh.label(host))) + (end?.let { " · $it" } ?: ""),
-            style = Type.caption, color = c.dim, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            style = Type.caption, color = c.dim, maxLines = 3, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).clickable(enabled = !a.session.isNullOrBlank()) { // (the asking chat, a
+                Inbox.openChat?.invoke(host, a.session.orEmpty()) })                         // task's Bot: #625)
         Box {
             IconButton(Adwaita.ViewMore, Wording.Inbox.more, side = 28.dp) { menu = true }
             Popover(menu, { menu = false }, ticks = Ticks.END) {
@@ -776,22 +811,22 @@ private fun RouteTo(host: String, a: Msg.InboxAsk, enabled: Boolean) {
                 open = false
                 Mesh.ask(host, Msg.InboxRoute(ask = a.id, model = model, effort = effort, bot = bot).json()) { r -> refused(r)?.let(::toast) }
             }
-            MenuHeading(Wording.Inbox.haveModelAnswer)
-            for (m in models(host)) MenuLine(onClick = { route(model = m.value, effort = m.defaultEffort) }) {
-                val logo = modelLogo(m.value, m.name)
-                if (logo != null) Icon(logo, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
-                else Spacer(Modifier.size(16.dp.icon))
-                Text(m.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            }
             val bots = Mesh.contacts.filter { it.hostId == host }.sortedBy { it.name.lowercase() }
-            if (bots.isNotEmpty()) {
-                MenuDivider()
+            if (bots.isNotEmpty()) { // (Bots first: #625)
                 MenuHeading(Wording.Inbox.sendToBot)
                 for (b in bots) MenuLine(onClick = { route(bot = b.id) }) {
                     LaunchedEffect(b.pictureKey) { Mesh.picture(b) }
                     Avatar(b.name, Mesh.pictures[b.pictureKey], size = 20.dp.icon)
                     Text(b.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 }
+            }
+            if (bots.isNotEmpty()) MenuDivider()
+            MenuHeading(Wording.Inbox.haveModelAnswer)
+            for (m in models(host)) MenuLine(onClick = { route(model = m.value, effort = m.defaultEffort) }) {
+                val logo = modelLogo(m.value, m.name)
+                if (logo != null) Icon(logo, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
+                else Spacer(Modifier.size(16.dp.icon))
+                Text(m.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             }
         }
     }
@@ -858,5 +893,29 @@ fun AskInChat(id: String) {
         }
         Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.body, color = c.accentBg,
             modifier = Modifier.clickable { open = !open }.padding(vertical = 8.dp))
+    }
+}
+
+
+/** What the person wrote in an ask's box (#639): a bubble on the right; while its model hasn't taken it, Pending and
+ * Send to model now (its chat interrupted so it takes it: inbox_send_now). */
+@Composable
+private fun Comment(host: String, id: String, cm: JSONObject) {
+    val c = LocalBaude.current
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(c.accentBg.copy(alpha = 0.14f))
+            .padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Text(cm.optString("text"), style = Type.body, color = c.fg)
+            if (cm.optBoolean("pending")) Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(Wording.Inbox.commentPending, style = Type.caption, color = c.dim)
+                Text(Wording.Inbox.sendCommentNow, style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = c.fg,
+                    modifier = Modifier.clickable {
+                        Mesh.ask(host, JSONObject().put("op", "inbox_send_now").put("ask", id).put("comment", cm.optString("id"))) { r ->
+                            refused(r)?.let(::toast)
+                        }
+                    }.padding(vertical = 4.dp))
+            }
+        }
     }
 }

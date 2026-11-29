@@ -1198,8 +1198,9 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
 }
 
 
-/** Show thread history, folded, at an ask's foot (inboxview.AskPage.draw_thread): oldest first, each earlier version
- * (its changes from the one before, or the whole of it) and what you wrote back between them, as bubbles. */
+/** Show thread history, folded, at an ask's foot (inboxview.AskPage.draw_thread): oldest first under Changes | Whole
+ * (for every version at once), each earlier version (what it changed from the one before, drawn as Record draws a
+ * change: diffMarkdown; or the whole of it) and what you wrote back between them, as bubbles. */
 @Composable
 private fun ThreadHistory(host: String, a: Msg.InboxAsk) {
     val c = LocalBaude.current
@@ -1208,10 +1209,17 @@ private fun ThreadHistory(host: String, a: Msg.InboxAsk) {
         a.comments.orEmpty().map { Triple(it.optDouble("at", 0.0), 0, it) }
     if (items.isEmpty()) return
     var open by remember(a.id) { mutableStateOf(false) }
+    var whole by remember(a.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text((if (open) "▾ " else "▸ ") + Wording.Inbox.threadHistory, style = Type.bold, color = c.fg,
             modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { open = !open }.padding(vertical = 6.dp))
         if (!open) return@Column
+        if (all.size > 2) Row(Modifier.clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))) {
+            for ((on, label) in listOf(false to Wording.Meta.toolChanges, true to Wording.Inbox.whole))
+                Text(label, style = Type.bold, color = c.fg, modifier = Modifier
+                    .background(if (whole == on) c.fg.copy(alpha = 0.15f) else Color.Transparent)
+                    .clickable { whole = on }.padding(horizontal = 12.dp, vertical = 6.dp))
+        }
         for ((_, n, comment) in items.sortedBy { it.first }) {
             if (comment != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(c.accentBg.copy(alpha = 0.14f))
@@ -1219,55 +1227,24 @@ private fun ThreadHistory(host: String, a: Msg.InboxAsk) {
                     Text(comment.optString("text"), style = Type.body, color = c.fg)
                     Text(askWhen(comment.optDouble("at", 0.0)), style = Type.caption, color = c.dim)
                 }
-            } else VersionItem(host, a, n)
+            } else VersionItem(a, n, whole)
         }
     }
 }
 
-/** An earlier version in an ask's thread: Version n · when, and Changes | Whole (the first: whole). */
+/** An earlier version in an ask's thread: Version n · when, then what it changed (the first: all of it), or all of it. */
 @Composable
-private fun VersionItem(host: String, a: Msg.InboxAsk, n: Int) {
+private fun VersionItem(a: Msg.InboxAsk, n: Int, whole: Boolean) {
     val c = LocalBaude.current
     val all = a.versions.orEmpty()
     val v = all[n - 1]
-    var whole by remember(a.id, n) { mutableStateOf(n == 1) }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.fg.copy(alpha = 0.05f))
         .padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(Wording.Inbox.versionN(n = n.toString()), style = Type.bold, color = c.fg)
-            Text(askWhen(v.at?.toDouble()), style = Type.caption, color = c.dim, modifier = Modifier.weight(1f))
-            if (n > 1) Row(Modifier.clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))) {
-                for ((on, label) in listOf(false to Wording.Meta.toolChanges, true to Wording.Inbox.whole))
-                    Text(label, style = Type.bold, color = c.fg, modifier = Modifier
-                        .background(if (whole == on) c.fg.copy(alpha = 0.15f) else Color.Transparent)
-                        .clickable { whole = on }.padding(horizontal = 10.dp, vertical = 4.dp))
-            }
+            Text(askWhen(v.at?.toDouble()), style = Type.caption, color = c.dim)
         }
-        if (whole || n == 1) MarkdownView(v.body.orEmpty(), under = c.inside)
-        else for ((mark, line) in lineDiff(all[n - 2].body.orEmpty(), v.body.orEmpty())) Text(
-            if (mark == '…') "…" else line.ifEmpty { " " }, style = Type.body.copy(textDecoration =
-                if (mark == '-') androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
-            color = if (mark == ' ' || mark == '…') c.dim else c.fg,
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(when (mark) {
-                '+' -> c.added.copy(alpha = 0.18f); '-' -> c.removed.copy(alpha = 0.15f); else -> Color.Transparent
-            }).padding(horizontal = 6.dp, vertical = 1.dp))
+        MarkdownView(if (whole || n == 1) v.body.orEmpty() else diffMarkdown(all[n - 2].body.orEmpty(), v.body.orEmpty()),
+            under = c.inside)
     }
-}
-
-/** What changed from old to new, a line each ('+' put in, '-' taken out, ' ' near a change, '…' a run left out). */
-fun lineDiff(old: String, new: String): List<Pair<Char, String>> {
-    val a = old.split("\n")
-    val b = new.split("\n")
-    val out = ArrayList<Pair<Char, String>>()
-    var at = 0
-    for (h in hunks(a, b)) {
-        val start = maxOf(at, h.from - 2)
-        if (start > at) out.add('…' to "")
-        for (i in start until h.from) out.add(' ' to a[i])
-        for (i in h.from until h.to) out.add('-' to a[i])
-        for (l in h.lines) out.add('+' to l)
-        at = h.to
-    }
-    if (at < a.size) out.add('…' to "")
-    return out
 }

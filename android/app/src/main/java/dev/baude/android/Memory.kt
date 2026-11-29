@@ -309,16 +309,15 @@ fun MemoryText(hostId: String, sid: String, here: Boolean) {
     }
 }
 
-/** One of the Bot's changes: what it took out (red) and put in (green), Accept and Reject. */
+/** One of the Bot's changes, as Record draws one on its page (diffMarkdown: the words it took out struck through in red,
+ * those it put in green, the page's own formatting kept), then Accept and Reject. */
 @Composable
 private fun Proposal(removed: List<String>, added: List<String>, accept: () -> Unit, reject: () -> Unit) {
     val c = LocalBaude.current
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).border(1.dp, c.rule, RoundedCornerShape(6.dp))) {
-        for (l in removed) Text(l.ifEmpty { " " }, style = Type.body, color = c.fg,
-            modifier = Modifier.fillMaxWidth().background(c.removed.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp))
-        for (l in added) Text(l.ifEmpty { " " }, style = Type.body, color = c.fg,
-            modifier = Modifier.fillMaxWidth().background(c.added.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp))
-        Row(Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).border(1.dp, c.rule, RoundedCornerShape(6.dp))
+        .padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        MarkdownView(diffMarkdown(removed.joinToString("\n"), added.joinToString("\n")), under = c.inside)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button("Accept", suggested = true, onClick = accept)
             Button("Reject", onClick = reject)
         }

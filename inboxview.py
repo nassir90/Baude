@@ -67,8 +67,6 @@ def css():
 button.picture-press {{ padding: 8px 12px; font-weight: bold; }}
 .ask-gone {{ opacity: 0.55; }}
 .ask-proposal {{ padding: 8px 12px; border-radius: 10px; background-color: alpha(@accent_bg_color, 0.1); }}
-.diff-in {{ background-color: alpha(@success_color, 0.18); padding: 1px 6px; border-radius: 4px; }}
-.diff-out {{ background-color: alpha(@error_color, 0.15); padding: 1px 6px; border-radius: 4px; }}
 .ask-thread-item {{ padding: 10px 14px; border-radius: 10px; background-color: alpha(currentColor, 0.05); }}
 .ask-comment {{ padding: 10px 14px; border-radius: 14px; background-color: alpha(@accent_bg_color, 0.14); }}
 button.ask-suggested {{ outline: 2px solid alpha(@accent_color, 0.8); outline-offset: 1px; }}
@@ -1135,15 +1133,26 @@ class AskPage(Gtk.Box):
         self.view.request({"op": "inbox_say", "ask": self.aid, "text": text}, done)
 
     def draw_thread(self, ask):
-        """Its thread, oldest first: each earlier version (its changes from the one before, or the whole of it) and
-        what you wrote back between them, as bubbles; Show Thread History, folded, at its foot (none with no earlier
-        version or reply)."""
+        """Its thread, oldest first, under Changes | Whole (for every version at once): each earlier version, what it
+        changed from the one before as Record draws a change (botmemory.review), or the whole of it, and what you
+        wrote back between them, as bubbles; Show Thread History, folded, at its foot (none with no earlier version or
+        reply)."""
         while (child := self.thread.get_first_child()) is not None:
             self.thread.remove(child)
             discard(child)
         versions = ask["versions"]
         items = [(v["at"], "version", n) for n, v in enumerate(versions[:-1], 1)] + \
             [(c.get("at") or 0, "comment", c) for c in ask.get("comments") or []]
+        mode = getattr(self, "thread_mode", "changes")
+        if len(versions) > 2:  # (more than one earlier version: Changes or Whole for all of them)
+            toggles = Gtk.Box(css_classes=["linked"], halign=Gtk.Align.START)
+            changes = Gtk.ToggleButton(label=wording.say("meta.tool_changes"), active=mode == "changes")
+            whole = Gtk.ToggleButton(label=wording.say("inbox.whole"), group=changes, active=mode == "whole")
+            for b_, m in ((changes, "changes"), (whole, "whole")):
+                b_.connect("toggled", lambda b_, m=m: b_.get_active() and self.set_thread_mode(m, ask))
+            toggles.append(changes)
+            toggles.append(whole)
+            self.thread.append(toggles)
         for _at, kind, it in sorted(items, key=lambda x: x[0]):
             if kind == "comment":
                 bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, halign=Gtk.Align.END,
@@ -1153,32 +1162,28 @@ class AskPage(Gtk.Box):
                 bubble.append(Gtk.Label(label=when(it.get("at") or 0), xalign=1, css_classes=["dim-label", "caption"]))
                 self.thread.append(bubble)
             else:
-                self.thread.append(self.version_item(ask, it))
-        self.history.set_visible(self.thread.get_first_child() is not None)
+                self.thread.append(self.version_item(ask, it, mode))
+        self.history.set_visible(len(versions) > 1 or bool(ask.get("comments")))
 
-    def version_item(self, ask, n):
-        """An earlier version in its thread: Version n · when, and Changes | Whole: what it changed from the one
-        before (the first: whole), or the whole of it."""
+    def set_thread_mode(self, mode, ask):
+        if getattr(self, "thread_mode", "changes") != mode:
+            self.thread_mode = mode
+            self.draw_thread(find_ask(self.key, self.aid) or ask)
+
+    def version_item(self, ask, n, mode):
+        """An earlier version in its thread: Version n · when, then what it changed from the one before (the first:
+        all of it), or all of it."""
+        import botmemory
         v = ask["versions"][n - 1]
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["ask-thread-item"])
         head = Gtk.Box(spacing=8)
         head.append(Gtk.Label(label=wording.say("inbox.version_n", n=str(n)), css_classes=["heading"]))
         head.append(Gtk.Label(label=when(v["at"]), css_classes=["dim-label", "caption"], hexpand=True, xalign=0))
-        stack = Gtk.Stack(vhomogeneous=False, hhomogeneous=False)
-        stack.add_named(AskMarkdown(ask, n), "whole")
-        if n > 1:
-            stack.add_named(diff_view(ask["versions"][n - 2]["body"], v["body"]), "changes")
-            toggles = Gtk.Box(css_classes=["linked"])
-            changes = Gtk.ToggleButton(label=wording.say("meta.tool_changes"), active=True)
-            whole = Gtk.ToggleButton(label=wording.say("inbox.whole"), group=changes)
-            changes.connect("toggled", lambda b: b.get_active() and stack.set_visible_child_name("changes"))
-            whole.connect("toggled", lambda b: b.get_active() and stack.set_visible_child_name("whole"))
-            toggles.append(changes)
-            toggles.append(whole)
-            head.append(toggles)
-            stack.set_visible_child_name("changes")
         box.append(head)
-        box.append(stack)
+        if mode == "changes" and n > 1:
+            box.append(botmemory.review(self.win, ask["versions"][n - 2]["body"], v["body"]))
+        else:
+            box.append(AskMarkdown(ask, n))
         return box
 
     def refresh(self):
@@ -1260,33 +1265,6 @@ def run_log(ask, limit=60):
     lines = [f"Run {run.get('id')}: {run.get('status')}, started {time.strftime('%H:%M', time.localtime(run.get('started') or 0))}"]
     lines += [f"{x.get('kind')}: {x.get('text')}" for x in (got.get("log") or [])[-limit:]]
     return "\n".join(lines)
-
-
-def diff_view(old, new):
-    """What changed from old to new, a line each: taken out red and struck, put in green, the rest dim (a long run
-    of unchanged lines cut to its edges)."""
-    import difflib
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, css_classes=["ask-diff"])
-    lines = list(difflib.ndiff(old.splitlines(), new.splitlines()))
-    same = 0
-    for i, line in enumerate(lines):
-        mark, text = line[:1], line[2:]
-        if mark == "?":
-            continue
-        if mark == " ":
-            near = any(x[:1] in "+-" for x in lines[max(0, i - 2):i + 3])
-            if not near:
-                same += 1
-                continue
-        if same:
-            box.append(Gtk.Label(label="…", xalign=0, css_classes=["dim-label"]))
-            same = 0
-        css = {"+": ["diff-in"], "-": ["diff-out"]}.get(mark, ["dim-label"])
-        label = Gtk.Label(xalign=0, wrap=True, selectable=True, css_classes=css)
-        esc = GLib.markup_escape_text(text or " ")
-        label.set_markup(f"<s>{esc}</s>" if mark == "-" else esc)
-        box.append(label)
-    return box
 
 
 class AskInChat(Gtk.Box):

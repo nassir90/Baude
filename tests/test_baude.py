@@ -3574,6 +3574,30 @@ def test_bot_menu_in_groups(app):
         close(win)
 
 
+def test_sign_in_again_starts_at_once(app):
+    """Sign In Again… signs in at once, with no Sign In to press first (BaudeInternal#389); while there's a code to
+    paste, Cancel sits beside Continue (#390)."""
+    import subscriptionpage
+    win = app.window()
+    sent, old = [], subscriptionpage.Ask
+    subscriptionpage.Ask = lambda where, msg, answered, *a, **kw: sent.append(msg) or type("A", (), {"stop": lambda self: None})()
+    try:
+        outer = subscriptionpage.Page(win)
+        section = outer.sections[0]
+        dlg = subscriptionpage.sign_in_again(section, {"id": "a9", "name": "Fun", "provider": "antigravity", "kind": "home"})
+        pump(0.2)
+        assert sent and sent[-1]["what"] == "sign_in" and sent[-1]["id"] == "a9", sent
+        card = next(w for w in walk(dlg) if isinstance(w, subscriptionpage._ClaudeLogin))
+        card.row.set_visible(True)
+        assert card.cancel.get_parent() is card.row
+        card.row.set_visible(False)
+        assert card.cancel.get_parent() is card.buttons
+        dlg.close()
+    finally:
+        subscriptionpage.Ask = old
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

@@ -641,10 +641,7 @@ class AskView(Gtk.Box):
             box.remove(child)
         since = self.ask["versions"][-1].get("at") or 0  # (what you wrote to this version: the rest's in its thread)
         for comment in [c for c in self.ask.get("comments") or [] if (c.get("at") or 0) >= since]:
-            bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["ask-comment"],
-                             halign=Gtk.Align.END)
-            bubble.append(Gtk.Label(label=comment["text"], wrap=True, xalign=0, selectable=True,
-                                    max_width_chars=65))
+            bubble = markdownview.message_bubble(comment["text"], "ask-comment", spacing=4)
             if comment.get("pending"):
                 row = Gtk.Box(spacing=8)
                 row.append(Gtk.Label(label=wording.say("inbox.comment_pending"), css_classes=["dim-label", "caption"]))
@@ -965,9 +962,7 @@ class AskCard(Gtk.Box):
                 "inbox.withdrawn" if ask.get("status") == "withdrawn" else
                 "inbox.dismissed_quietly" if a.get("quiet") else "inbox.dismissed")))
             return
-        bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["ask-comment"],
-                         halign=Gtk.Align.END)
-        bubble.append(Gtk.Label(label=said, wrap=True, xalign=0, max_width_chars=65))
+        bubble = markdownview.message_bubble(said, "ask-comment", spacing=4)
         if queued is not None:
             row = Gtk.Box(spacing=8)
             row.append(Gtk.Label(label=wording.say("inbox.comment_pending"), css_classes=["dim-label", "caption"]))
@@ -1262,7 +1257,20 @@ class AskPage(Gtk.Box):
             tabs.close(("ask", self.key, self.aid))
 
     def _key(self, _c, keyval, _code, state):
-        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and composerview.sends(state):
+        buf = self.writing.input.get_buffer()
+        if composerview.leave_wrapped(buf, keyval, state):
+            return True
+        if composerview.tab_key(self.writing.markdown, keyval, state):
+            return True
+        if keyval in (Gdk.KEY_Up, Gdk.KEY_Down) and state & Gdk.ModifierType.ALT_MASK and \
+                not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK | Gdk.ModifierType.SHIFT_MASK):
+            return self.writing.markdown.move_item(-1 if keyval == Gdk.KEY_Up else 1)
+        if not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK) and \
+                composerview.wrap_selection(buf, chr(Gdk.keyval_to_unicode(keyval) or 0)):
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            if not composerview.sends(state):
+                return composerview.newline_key(self.writing.markdown, state)
             self.send()
             return True
         return False
@@ -1304,10 +1312,7 @@ class AskPage(Gtk.Box):
             self.thread.append(toggles)
         for _at, kind, it in sorted(items, key=lambda x: x[0]):
             if kind == "comment":
-                bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, halign=Gtk.Align.END,
-                                 css_classes=["ask-comment"])
-                bubble.append(Gtk.Label(label=it.get("text") or "", wrap=True, xalign=0, selectable=True,
-                                        max_width_chars=70))
+                bubble = markdownview.message_bubble(it.get("text") or "", "ask-comment", spacing=2)
                 bubble.append(Gtk.Label(label=when(it.get("at") or 0), xalign=1, css_classes=["dim-label", "caption"]))
                 self.thread.append(bubble)
             else:

@@ -4172,6 +4172,30 @@ def test_inbox_dismissed_folded_under_days(app):
         close(win)
 
 
+def test_inbox_reply_composer_and_bubbles(app):
+    """An Inbox reply uses the chat's list keys and its comments draw as Markdown."""
+    import scenes_inbox
+    import inboxview
+    import markdownview
+    from gi.repository import Gdk
+    win = scenes_inbox.base(app, keys=("review",))
+    try:
+        win.open_inbox()
+        page = win.open_ask(scenes_inbox.P.NET["lab"][1].key, "scenereview")
+        buf = page.writing.input.get_buffer()
+        buf.set_text("• first")
+        buf.place_cursor(buf.get_end_iter())
+        assert page._key(None, Gdk.KEY_Return, 0, 0)
+        assert buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True) == "• first\n• "
+        assert page._key(None, Gdk.KEY_Tab, 0, 0)
+        assert buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True).endswith("  ◦ ")
+        bubble = markdownview.message_bubble("- **first**", "ask-comment")
+        assert isinstance(bubble.get_first_child(), markdownview.MarkdownView)
+        assert bubble.has_css_class("ask-comment")
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

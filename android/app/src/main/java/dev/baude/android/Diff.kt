@@ -51,9 +51,20 @@ private fun wordLineDiff(old: String, new: String): String {
     val l = Array(n + 1) { IntArray(m + 1) }
     for (i in n - 1 downTo 0) for (j in m - 1 downTo 0)
         l[i][j] = if (x[i] == y[j]) l[i + 1][j + 1] + 1 else maxOf(l[i + 1][j], l[i][j + 1])
-    val sb = StringBuilder(head)
+    val ops = ArrayList<Pair<Char, String>>() // ('=' same, '-' taken out, '+' put in), a token each
     var i = 0
     var j = 0
+    while (i < n || j < m) {
+        if (i < n && j < m && x[i] == y[j]) { ops.add('=' to x[i]); i++; j++ }
+        else if (j < m && (i == n || l[i][j + 1] >= l[i + 1][j])) { ops.add('+' to y[j]); j++ }
+        else { ops.add('-' to x[i]); i++ }
+    }
+    // (a short run kept between two changes, spaces and a short word or two, taken into them: one change reads as
+    // one, not a word here and there, as Record's do)
+    val runs = ArrayList<Pair<Char, List<String>>>()
+    for ((k, t) in ops) if (runs.isNotEmpty() && runs.last().first == k) runs[runs.size - 1] = k to (runs.last().second + t)
+        else runs.add(k to listOf(t))
+    val sb = StringBuilder(head)
     val del = StringBuilder()
     val ins = StringBuilder()
     fun flush() {
@@ -61,10 +72,16 @@ private fun wordLineDiff(old: String, new: String): String {
         if (ins.isNotEmpty()) sb.append(INS_OPEN).append(ins).append(INS_CLOSE)
         del.clear(); ins.clear()
     }
-    while (i < n || j < m) {
-        if (i < n && j < m && x[i] == y[j]) { flush(); sb.append(x[i]); i++; j++ }
-        else if (j < m && (i == n || l[i][j + 1] >= l[i + 1][j])) { ins.append(y[j]); j++ }
-        else { del.append(x[i]); i++ }
+    for ((r, run) in runs.withIndex()) {
+        val (k, toks) = run
+        val between = k == '=' && r > 0 && r < runs.size - 1 &&
+            toks.all { it.isBlank() || it.length <= 3 } && toks.count { it.isNotBlank() } <= 2
+        when {
+            k == '-' -> toks.forEach { del.append(it) }
+            k == '+' -> toks.forEach { ins.append(it) }
+            between -> toks.forEach { del.append(it); ins.append(it) }
+            else -> { flush(); toks.forEach { sb.append(it) } }
+        }
     }
     flush()
     return sb.toString()

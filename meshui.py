@@ -2,6 +2,7 @@
 and its host process run different code (HostApart), a daemon's pending restart and what it waits for (restart_said,
 RestartToasts, restart_dialog), and ☰ → Mesh: the machines, their versions, a machine renamed or removed (mesh_dialog).
 """
+import os
 import weakref
 import threading
 import time
@@ -13,7 +14,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402,F401
 
 import lookupgit  # noqa: E402
-from baudelib import wording  # noqa: E402
+from baudelib import selfupdate, wording  # noqa: E402
 import baudelib.client  # noqa: E402
 import baudelib.wire  # noqa: E402
 from widgets import insert_actions, pretty_path, settings_page  # noqa: E402
@@ -266,6 +267,20 @@ def ask_restart(remote, now, said, gone=None):
     if gone is not None:
         gone(5)
     remote.request({"op": "restart", "do": "now" if now else "free"}, answered)
+
+
+def update_daemon(r, to, restart_host, then, now=False):
+    """Update clicked, the app's new version (to) checked out: this machine's host process (r) brought onto it too,
+    whether or not it found the update itself (auto update's off on hosts), then then() (the app restarted). On
+    that commit already, or none running: then() at once. Run from this checkout: restarted (restart_host; once
+    nothing it runs blocks it, or now), then() once it's gone. Another checkout's: told to bring its own up to date
+    (its Update, restarted once free), then()."""
+    if r is None or not to or r.info.get("commit") == to:
+        return then()
+    checkout = r.info.get("checkout")
+    if isinstance(checkout, str) and os.path.realpath(checkout) != os.path.realpath(selfupdate.HERE):
+        return r.request({"op": "update"}, lambda _reply: GLib.idle_add(lambda: then() and False))
+    restart_host(then=then, now=now)
 
 
 def let_go_restart(remote):

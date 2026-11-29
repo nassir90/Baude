@@ -178,7 +178,8 @@ class Backdrop(Gtk.GLArea):
 
     def _tick(self, _w, clock):
         now = clock.get_frame_time() / 1e6
-        active = self.scene.held is not None or self.scene.busy()
+        # (moving: a present held, or falling; while still, only one held, as the rest are settled at once)
+        active = self.scene.held is not None or not self.scene.still and self.scene.busy()
         if self.scene.still and not active and self.scene.drawn_frames >= 3:
             self.tick_id = None
             return GLib.SOURCE_REMOVE

@@ -3991,6 +3991,8 @@ def test_restart_puts_a_hosts_draft_back_at_once(app):
         win.remote = type("R", (), {"state": "alive", "sessions": {}})()
         win.hd_open = lambda: True
         win.draft_key = lambda: "k"
+        win.hd = {"sid": win.session_id, "rev": 0, "text": None, "flight": 0, "held": None, "dirty": False,
+                  "failed": False, "tries": 0, "epoch": 0, "base": "", "typed_in": 0, "sent": None}
         win.save_host_draft = lambda *a: saved.append(a)
         win.apply_restart_state({"draft": "half a thought", "caret": None, "draft_dirty": False})
         assert widgets.typed_text(win.input) == "half a thought"

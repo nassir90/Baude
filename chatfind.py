@@ -37,6 +37,20 @@ def char_at(label, x, y):
     return len(layout.get_text().encode()[:index].decode("utf-8", "ignore")) + trailing
 
 
+def line_end_at(label, y):
+    """The character past the end of the line of label's text at y (in its coordinates)."""
+    _ox, oy = layout_origin(label)
+    layout = label.get_layout()
+    py = int((y - oy) * Pango.SCALE)
+    it = layout.get_iter()
+    while True:
+        _y0, y1 = it.get_line_yrange()
+        line = it.get_line_readonly()
+        end = line.start_index + line.length
+        if py < y1 or not it.next_line():
+            return len(layout.get_text().encode()[:end].decode("utf-8", "ignore"))
+
+
 def passage_rects(label, start, end, target):
     """Where characters start to end of a label's text are, a rectangle a line, in target's coordinates."""
     layout = label.get_layout()
@@ -115,7 +129,7 @@ class ChatSelection:
 
     def __init__(self, root, area, over, on_selected=None, on_own=None):
         self.root, self.area, self.on_selected, self.on_own = root, area, on_selected, on_own
-        self.anchor, self.pressed_label, self.dragging, self.across = None, None, False, False
+        self.anchor, self.anchor_end, self.pressed_label, self.dragging, self.across = None, None, None, False, False
         self.shown = {}  # (what's selected, in order: label -> (start, end, its text as it was))
         self.labels, self.lengths, self.index, self.tops, self.bottoms, self.size = [], [], {}, [], [], None
         self.pointer, self.pressed_at, self.ticking = (0, 0), (0, 0), None
@@ -193,7 +207,7 @@ class ChatSelection:
         self._collect()
         if self.labels:
             self._own_selection_gone()
-            self.anchor = (self.labels[0], 0)
+            self.anchor, self.anchor_end = (self.labels[0], 0), None
             self._select_to((self.labels[-1], self.lengths[-1]))
             self._told()
 
@@ -289,6 +303,23 @@ class ChatSelection:
             return self.labels[i], 0
         return self.labels[i], char_at(self.labels[i], *self._in(self.labels[i]))
 
+    def _left_line_end(self, hit):
+        """End of hit's line when the pointer is at or left of the text, level with hit's label: dragging up from the
+        left edge includes that line in full, while dragging down or right still starts from its beginning."""
+        label, at = hit
+        self._collect()
+        i = self.index.get(label)
+        if i is None:
+            return None
+        y = self._in(self.root)[1]
+        if y < self.tops[i] or y > self.bottoms[i]:
+            return None
+        lx, ly = self._in(label)
+        if lx > layout_origin(label)[0]:
+            return None
+        end = line_end_at(label, ly)
+        return end if end > at else None
+
     def _press(self, shift):
         hit = self._hit()
         if hit is None:  # (not text, the scrollbar or a button: theirs, and what's selected stays)
@@ -301,7 +332,8 @@ class ChatSelection:
             return True  # (the label would begin a selection of its own)
         self.clear()
         self.across = False
-        self.anchor, self.dragging, self.pressed_at = hit, True, self.pointer
+        self.anchor, self.anchor_end = hit, self._left_line_end(hit)
+        self.dragging, self.pressed_at = True, self.pointer
         x, y = self._in(self.area)
         w = self.area.pick(x, y, Gtk.PickFlags.DEFAULT)
         self.pressed_label = hit[0] if w is hit[0] or (w is not None and w.is_ancestor(hit[0])) else None
@@ -312,7 +344,11 @@ class ChatSelection:
         if hit is None:
             return False
         if not self.across:
-            if hit[0] is self.pressed_label:
+            if hit[0] is self.pressed_label and not (
+                    self.anchor_end is not None and self.anchor is not None and
+                    (hit[1] < self.anchor[1] or (hit[1] == self.anchor[1] and
+                     self.pointer[1] < self.pressed_at[1] and
+                     math.dist(self.pointer, self.pressed_at) >= self.DRAG_PX))):
                 return False  # (in the label it began in: GTK's)
             if self.pressed_label is None and math.dist(self.pointer, self.pressed_at) < self.DRAG_PX:
                 return False  # (a click beside the text that moved a little: not a drag)
@@ -362,6 +398,9 @@ class ChatSelection:
             return  # (drawn again under the drag)
         (a, at), (b, to) = self.anchor, hit
         first, last = self.index[a], self.index[b]
+        if self.anchor_end is not None and (
+                (last, to) < (first, at) or ((last, to) == (first, at) and self.pointer[1] < self.pressed_at[1])):
+            at = min(self.anchor_end, self.lengths[first])
         if (first, at) > (last, to):
             first, last, at, to = last, first, to, at
         want = {}

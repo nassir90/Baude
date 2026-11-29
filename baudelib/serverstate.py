@@ -330,9 +330,16 @@ class Session:
         return [{"id": c["id"], "what": c["what"], "since": c["since"], "background": c["background"]}
                 for c in sorted(running, key=lambda c: c["since"])]
 
+    def running_tasks(self):
+        """The background tasks (commands and subagents) its claude is running now: their task_ids."""
+        return sorted(set(self.tasks) | set(self.agent_tasks))
+
     def forget_commands(self):
-        """Its claude's gone: nothing of what it ran is running (its background shells went with it)."""
+        """Its claude's gone: nothing of what it ran is running (its background shells went with it).
+        Returns the task_ids of background tasks and subagents that were running."""
+        ended = self.running_tasks()
         self.calls, self.tasks, self.agent_tasks, self.agent_calls, self.background_agents = {}, {}, {}, {}, set()
+        return ended
 
     def in_background_agent(self, tool):
         """Is tool (a call's parent) a subagent running in the background, or in one?"""
@@ -473,7 +480,8 @@ class Session:
                 "archived": bool(self.meta.get("archived")), "draft": bool(self.meta.get("draft")),
                 "written": self.meta.get("written"),
                 "subagents": max((m for _size, m in (self.agents or {}).values()), default=0),
-                "commands": self.commands(), "cut": self.meta.get("cut"), "bot": self.bot_listing(),
+                "commands": self.commands(), "running_tasks": self.running_tasks(),
+                "cut": self.meta.get("cut"), "bot": self.bot_listing(),
                 "rotated": self.meta.get("rotated") if self.meta.get("bot") else None,
                 "task_asks": self.server.tasks.asks_of(self.id) if self.meta.get("bot") else [],
                 "autofix": autofix.listing(self.meta.get("autofix")),

@@ -5,6 +5,7 @@ transcript, its subagents', its files and its folder's catalogue.
 import base64
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -28,6 +29,9 @@ TOOLED = ("claude", "pi", "codex")  # (the programs given the host's MCP servers
 
 ANSWERER_BACK_S = 120  # (s one who answers a chat's asks, gone, is waited for still: ask_timer)
 BOT_CHILD_ARCHIVE_S = 600  # (a finished chat a Bot started: time to talk to it again before it's archived)
+_BACKGROUNDED_RE = re.compile(r"Command (?:running in background|was manually backgrounded by user) with ID: "
+                              r"(\S+?)\.?\s+Output is being written to: (\S+)")
+_ASYNC_AGENT_RE = re.compile(r"agentId: (\w+)")
 
 
 class ServerSessions:
@@ -230,12 +234,23 @@ class ServerSessions:
         except (OSError, ValueError):
             return False
 
+    def forget_session_commands(self, s, notify=True):
+        """(lock held) Drop every command and background task tracked for s's old claude, telling live heads
+        when any background tasks ended without a task_notification (e.g. its proc was replaced)."""
+        had = bool(s.calls or s.tasks or s.agent_tasks or s.agent_calls or s.background_agents)
+        ended = s.forget_commands()
+        if notify and ended and not self.stopped.is_set():
+            for conn in s.live:
+                conn.send({"op": "claude", "session": s.id, "msg": {"type": "_tasks_ended", "task_ids": ended}})
+        return had
+
     def ensure_proc(self, s):
         """(lock held) The session's claude, started if it isn't running: with its id until it's written a transcript,
         resumed after. One being stopped is let go of first (what's sent now is the next one's)."""
         if s.proc is not None and getattr(s.proc, "stopping", False):
             old, s.proc, s.busy = s.proc, None, False
-            s.forget_commands()
+            if self.forget_session_commands(s):
+                self.changed()
             old.kill()
             try:
                 old.p.wait(5)
@@ -244,6 +259,8 @@ class ServerSessions:
             self.drop_routes(s)
         if s.proc is not None:
             return s.proc
+        if self.forget_session_commands(s):
+            self.changed()
         if s.subscription_off():  # (its subscription's disabled: nothing started on it)
             raise accounts.Disabled(self.disabled_said(s))
         if not os.path.isdir(s.meta["cwd"]):  # (gone, and not made again before this: restore_folder's)
@@ -856,11 +873,28 @@ class ServerSessions:
                     changed = True
         elif kind == "user":
             for c in blocks:
-                if c.get("type") == "tool_result" and s.calls.pop(c.get("tool_use_id"), None) is not None:
+                if c.get("type") != "tool_result":
+                    continue
+                tid_call = c.get("tool_use_id")
+                call = s.calls.pop(tid_call, None)
+                if call is not None:
+                    changed = True
+                raw = c.get("content")
+                parts = raw if isinstance(raw, list) else [raw]
+                text = "\n".join(p.get("text", "") if isinstance(p, dict) else str(p or "") for p in parts)
+                if call is not None and (m := _BACKGROUNDED_RE.search(text)) and m.group(1) not in s.tasks:
+                    s.tasks[m.group(1)] = {"id": m.group(1), "what": call["what"], "since": call["since"],
+                                           "background": True}
+                    changed = True
+                elif tid_call in s.agent_calls and "Async agent launched" in text and \
+                        (m := _ASYNC_AGENT_RE.search(text)) and m.group(1) not in s.agent_tasks:
+                    s.agent_tasks[m.group(1)] = tid_call
+                    s.background_agents.add(tid_call)
                     changed = True
         elif kind == "system" and isinstance(tid := msg.get("task_id"), str):
             if msg.get("subtype") == "task_started" and msg.get("task_type") == "local_agent":
                 tool = msg.get("tool_use_id")
+                changed |= tid not in s.agent_tasks
                 s.agent_tasks[tid] = tool
                 parent, background = s.agent_calls.get(tool) or (None, False)
                 if tool is not None and (msg.get("is_backgrounded") or background or s.in_background_agent(parent)):
@@ -873,11 +907,11 @@ class ServerSessions:
             elif msg.get("subtype") == "task_notification":
                 changed = s.tasks.pop(tid, None) is not None
                 if (agent := s.agent_tasks.pop(tid, None)) is not None:  # (a subagent's done: nothing in it runs)
+                    changed = True
                     s.background_agents.discard(agent)
                     inside = [k for k, c in s.calls.items() if c["parent"] == agent]
                     for k in inside:
                         del s.calls[k]
-                    changed |= bool(inside)
         elif kind == "result":  # (a subagent in the background goes on: what it runs, too)
             left = [k for k, c in s.calls.items() if not s.in_background_agent(c["parent"])]
             for k in left:
@@ -1045,7 +1079,7 @@ class ServerSessions:
             s.acting_by.clear()
             s.asks.clear()
             s.rewinds.clear()  # (asked of the program gone: never answered)
-            s.forget_commands()
+            self.forget_session_commands(s, notify=bool(getattr(made[0], "restarting", False)))
             s.agents = None  # (what its subagents wrote as it went: looked at again)
             s.note_written()  # (exited: all it's written is there)
             self.save(s)

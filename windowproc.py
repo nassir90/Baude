@@ -556,6 +556,7 @@ class WindowProc:
                 self.settle_kept_compaction()  # (its turn over meanwhile)
             self.drop_running = self.drop_session = None
         if self.proc is not None:
+            self.reconcile_tasks(self.proc.listing)
             self.proc.mode = self.proc.listing.get("mode")
             self.proc.cost_seen = self.total_cost  # (its claude counts on from what the transcript says was spent)
             self.pending.clear()
@@ -1078,6 +1079,7 @@ class WindowProc:
                 self.compact_kept = True
             else:
                 self.compact_ended()
+                self.settle_tasks(only_from_file=False)
             self.proc = None
             self.set_busy(False)
             self.remote_view()
@@ -1085,6 +1087,8 @@ class WindowProc:
                 self.follow_host_queue()  # (its host sending what's queued: attached again for it)
             return
         self.compact_ended()
+        if not self.resume_pending:
+            self.settle_tasks(only_from_file=False)
         if code != 0 and self.session_id and not self.resume_pending:  # (nothing said now: the claude started next
             self.resume_reason = (self.session_id, "claude binary error")  # resumes it, and says why: start_proc. One
             # only showing a session it isn't running (resume_pending): nothing to resume)

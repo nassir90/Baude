@@ -1459,7 +1459,7 @@ class ServerRunning:
         if s.proc is not None:  # (its agent between turns: let go of, as ensure_proc lets go of one that's stopping)
             old, s.proc = s.proc, None
             old.stopping = True
-            s.forget_commands()
+            self.forget_session_commands(s)
             old.kill()
             self.drop_routes(s)
         thread.meta.pop("rotating")
@@ -1534,7 +1534,7 @@ class ServerRunning:
         if s.proc is not None:  # (its agent between turns, the old model's: let go of, as rotate does)
             old, s.proc = s.proc, None
             old.stopping = True
-            s.forget_commands()
+            self.forget_session_commands(s)
             old.kill()
             self.drop_routes(s)
         self.log(f"moved {s.id} onto {model}")

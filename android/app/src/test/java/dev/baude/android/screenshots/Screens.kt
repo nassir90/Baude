@@ -1279,6 +1279,52 @@ abstract class Screens(private val theme: String) {
         dev.baude.android.HomePrefs.inboxOpen.value = false
     }
 
+    // (every kind of Inbox item at once, for review: asks of tasks (pictures, picture buttons, a table and form, a
+    // model's answer to confirm, sent to a Bot, a comment), a chat's own ask, a stopped one; Pending (answered, what
+    // was written not yet taken); a permission and a chat cut short; Dismissed opened (pressed, dismissed, dismissed
+    // quietly, withdrawn) under its days)
+    @Test @Config(qualifiers = "+h9000dp") fun inboxCatalog() {
+        inboxFixture(proposal = true, chat = true)
+        val now = System.currentTimeMillis() / 1000.0
+        val all = dev.baude.android.Inbox.asks.getValue("h1")
+        fun made(src: Msg.InboxAsk, id: String, title: String, f: org.json.JSONObject.() -> Unit) =
+            Msg.InboxAsk.from(src.json().put("id", id).apply {
+                val v = getJSONArray("versions").getJSONObject(0)
+                v.put("title", title).put("body", "### $title\n\nNothing depends on it.").put("pictures", org.json.JSONArray())
+                put("versions", org.json.JSONArray().put(v))
+                f()
+            })
+        fun answer(button: Int, label: String = "") = org.json.JSONObject().put("button", button).put("label", label)
+            .put("values", org.json.JSONObject()).put("at", now - 60)
+        val src = all.first()
+        val extra = listOf(
+            Msg.InboxAsk.from(all.first { it.id == "review" }.json().put("sent_to", "bot").put("sent_to_name", "Fern")
+                .put("comments", org.json.JSONArray().put(org.json.JSONObject().put("id", "c1")
+                    .put("text", "Check the empty-week case too.").put("at", now - 300).put("pending", false)))),
+            made(src, "stopped", "Deploy site to prod?") { put("status", "stopped") },
+            made(src, "pend", "Push the hotfix?") { put("status", "answered").put("answer", answer(-1).put("text", "Wait till 5pm."))
+                .put("comments", org.json.JSONArray().put(org.json.JSONObject().put("id", "c2").put("text", "Wait till 5pm.")
+                    .put("at", now - 60).put("pending", true))) },
+            made(src, "old1", "Rotate the staging keys?") { put("status", "answered").put("at", now - 3600).put("answer", answer(0, "Yes")) },
+            made(src, "old2", "Archive last month's logs?") { put("status", "answered").put("at", now - 90_000)
+                .put("answer", answer(-2).put("dismissed", true)) },
+            made(src, "old3", "Rename the cups folder?") { put("status", "answered").put("at", now - 180_000)
+                .put("answer", answer(-2).put("dismissed", true).put("quiet", true)) },
+            made(src, "old4", "Retry the nightly export?") { put("status", "withdrawn").put("at", now - 350_000) })
+        dev.baude.android.Inbox.asks["h1"] = all.filter { it.id != "review" } + extra
+        Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty() + listOf(
+            Msg.Session(id = "p", title = "Write the release notes for 2.4", state = "waiting", said = now,
+                asks = listOf(Msg.Ask(requestId = "perm-inbox", tool = "Bash",
+                    input = org.json.JSONObject().put("description", "Merge PR into main").put("command", "git merge --ff-only")))),
+            Msg.Session(id = "c", title = "List the files in the build folder", state = "idle", cut = now - 60, said = now - 60),
+            Msg.Session(id = "w", title = "Speed up the build", state = "working", said = now - 30))
+        dev.baude.android.HomePrefs.inboxOpen.value = true
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-catalog")
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+    }
+
     @Test @Config(qualifiers = "+h1300dp") fun inboxAsk() {
         inboxFixture()
         show { dev.baude.android.AskScreen("h1", "deploy", {}) }

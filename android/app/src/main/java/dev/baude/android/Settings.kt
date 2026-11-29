@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.pager.HorizontalPager
@@ -212,7 +213,8 @@ fun SettingsScreen(back: () -> Unit, feedback: () -> Unit, chat: List<String> = 
         Page("access", Wording.Access.title, Adwaita.DialogPassword))
     val state = rememberPagerState(initialPage = page.coerceIn(0, pages.lastIndex)) { pages.size }
     val scope = rememberCoroutineScope()
-    Column(Modifier.fillMaxSize().background(c.frame)) {
+    Column(Modifier.fillMaxSize().background(c.frame).imePadding()) { // (the keyboard up: its pages over it, a
+        // field near the bottom scrolled into sight: BaudeInternal#315)
         Bar(Wording.Window.settingsTitle, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
         HorizontalPager(state, Modifier.weight(1f).fillMaxWidth(), key = { pages[it].key }) { i ->
             when (i) {

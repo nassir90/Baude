@@ -3386,6 +3386,7 @@ def test_mesh_update_restart_dialog(app):
         {"kind": "chat", "session": "child", "name": "Check the build", "what": "make test"}]}
 
     class Host:
+        host = "build-box"
         info = {"id": "host", "restart": state}
         sessions = {"bot": {"id": "bot", "bot": {"name": "Helper"}},
                     "child": {"id": "child", "bot_of": {"id": "bot"}}}

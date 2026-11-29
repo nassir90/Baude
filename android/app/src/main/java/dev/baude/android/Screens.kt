@@ -125,7 +125,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     }
     LaunchedEffect(chat, chat.draft.value) { // (shared from another app: after what's written)
         val shared = chat.draft.value ?: return@LaunchedEffect
-        val now = if (text.isBlank()) shared else text.trimEnd() + "\n" + shared
+        val now = if (chat.draftRestoring) shared // (what was kept here: the whole box, not added to what's in it, #415)
+            else if (text.isBlank()) shared else text.trimEnd() + "\n" + shared
         if (chat.draftRestoring) chat.putText = toMarkdown(now) // (what was kept here, put back: not written now)
         chat.draftRestoring = false
         text = now

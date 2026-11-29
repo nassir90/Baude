@@ -1266,7 +1266,7 @@ private fun Comment(host: String, id: String, cm: JSONObject, time: Boolean = fa
 }
 
 
-/** An answered ask under Pending or Dismissed: its title and when, and what was done with it (You pressed …, You
+/** An answered ask under Queued or Dismissed, on a card as the asks above it: its title and when, and what was done with it (You pressed …, You
  * wrote …, Withdrawn), not the ask; opened, the ask. */
 @Composable
 private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
@@ -1282,8 +1282,8 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
         ans?.quiet == true -> Wording.Inbox.dismissedQuietly
         else -> Wording.Inbox.dismissed
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = Gap.inside, vertical = 4.dp).clip(RoundedCornerShape(10.dp))
-        .clickable(onClick = open).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Box(Modifier.padding(horizontal = Gap.inside, vertical = 5.dp)) { Panel { // (on a card, as the asks above it are)
+    Column(Modifier.fillMaxWidth().clickable(onClick = open), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(askTitle(v), style = Type.bold, color = c.fg, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -1292,6 +1292,7 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
         if (note != null) Text(note, style = Type.body, color = c.dim, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         else Comment(host, a.id.orEmpty(), queued ?: JSONObject().put("text", said).put("pending", false))
     }
+    } }
 }
 
 

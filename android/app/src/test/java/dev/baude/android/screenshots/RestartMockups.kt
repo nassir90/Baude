@@ -186,6 +186,7 @@ abstract class RestartMockups(private val theme: String) {
         try {
             activity.setContent { BaudeTheme { dev.baude.android.MeshScreen(back = {}) } }
             settle()
+            shoot("mesh-before-update")
             tap(Wording.UpdateBar.update)
             shoot("update-blockers")
         } finally {

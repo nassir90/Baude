@@ -4172,6 +4172,34 @@ def test_inbox_dismissed_folded_under_days(app):
         close(win)
 
 
+
+def test_inbox_folds_and_follows_full_width(app):
+    """The Inbox's Running and Pending fold, kept so (BaudeInternal#410); its pages are as wide as the chat's column,
+    or the whole pane with Full-width text on (#409)."""
+    import inboxview
+    import scenes_inbox
+    import widgets
+    win = scenes_inbox.base(app, keys=())
+    try:
+        widgets.save_settings(inbox_folded=[], full_width=False)
+        page = win.open_inbox()
+        pump(0.5)
+        clamp = page.get_child().get_child() if isinstance(page.get_child(), Gtk.Viewport) else page.get_child()
+        assert isinstance(clamp, Adw.Clamp) and clamp.get_maximum_size() < 100_000
+        inboxview.full_width(True)
+        assert clamp.get_maximum_size() == 100_000
+        inboxview.full_width(False)
+        page.fold("running")
+        pump(0.3)
+        assert "running" in widgets.load_settings().get("inbox_folded")
+        page.fold("running")
+        pump(0.3)
+        assert "running" not in widgets.load_settings().get("inbox_folded")
+    finally:
+        widgets.save_settings(inbox_folded=None, full_width=None)
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

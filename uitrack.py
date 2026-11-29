@@ -323,19 +323,6 @@ def _used(action, row=False):
     return hook
 
 
-def _timed(fn):
-    """fn, its runs counted and timed as a callback's (counters' callable_name)."""
-    name = counters.callable_name(fn)
-
-    def run(*args):
-        began = time.perf_counter()
-        try:
-            return fn(*args)
-        finally:
-            counters.COUNTERS.add("callback", name, time.perf_counter() - began)
-    return run
-
-
 def _count_callbacks():
     """Every main-loop callback this process adds from here on (GLib.idle_add, timeout_add, timeout_add_seconds)
     counted and timed."""
@@ -346,9 +333,9 @@ def _count_callbacks():
             args = list(args)
             at = 0 if _fname == "idle_add" else 1
             if len(args) > at and callable(args[at]):
-                args[at] = _timed(args[at])
+                args[at] = counters.timed(args[at])
             elif "function" in kw:
-                kw["function"] = _timed(kw["function"])
+                kw["function"] = counters.timed(kw["function"])
             return _before(*args, **kw)
         setattr(GLib, fname, counted)
 
@@ -369,14 +356,18 @@ def _text(field):
 
 
 def _writer(level, fields, _n, user_data):
-    """GLib's and GTK's log: criticals and warnings kept as errors, everything written as GLib would."""
+    """GLib's and GTK's log: criticals and warnings kept as errors (with where they were logged from, errorbook's
+    logged), everything written as GLib would."""
     for flag, name in _LEVELS.items():
         if level & flag:
             try:
                 got = {f.key: f for f in fields if f.key in ("GLIB_DOMAIN", "MESSAGE")}
                 domain = _text(got["GLIB_DOMAIN"]) if "GLIB_DOMAIN" in got else "GLib"
                 message = _text(got["MESSAGE"]) if "MESSAGE" in got else ""
-                errorbook.note("log", f"{domain}-{name}", message)
+                main = threading.current_thread() is threading.main_thread()
+                errorbook.BOOK.add(errorbook.logged(
+                    f"{domain}-{name}", message, sys._getframe(),
+                    *((counters.MAIN["running"], counters.MAIN["last"], counters.MAIN["loop"]) if main else ())))
             except Exception:  # noqa: BLE001 (written all the same)
                 pass
             break

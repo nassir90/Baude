@@ -608,6 +608,15 @@ def count_title(c):
     return name
 
 
+def picked_said(k):
+    """What picked a function for line profiling (a TelemetryPick): its own time, in the stretch its counts were
+    from (the last day, till it was picked) where its pick says it."""
+    if isinstance(k.get("from"), (int, float)) and isinstance(k.get("to"), (int, float)):
+        return wording.say("telemetry.picked_window", seconds=f"{k['seconds']:.1f}",
+                           span=said_span(k["to"] - k["from"]), ago=widgets.time_ago(k["to"]))
+    return wording.say("telemetry.picked_by", seconds=f"{k['seconds']:.1f}")
+
+
 def said_span(seconds):
     s = int(seconds)
     if s >= 3600:
@@ -1093,7 +1102,7 @@ class Page(Adw.PreferencesPage):
             r.set_title_lines(1)
             tip = f"{wording.say(APP_NAMES[x['app']])}: {x['file']}:{x['line']} ({x['function']})"
             if (k := picks.get((x["app"], x["file"], x["function"]))) is not None:  # (aimed at by its counts: which)
-                tip += "\n" + wording.say("telemetry.picked_by", seconds=f"{k['seconds']:.1f}")
+                tip += "\n" + picked_said(k)
                 if (w := k.get("within")) is not None:
                     tip += "\n" + wording.say("telemetry.picked_within", name=count_title(w),
                                                ms=f"{1000 * w['each']:.0f}")

@@ -1563,8 +1563,11 @@ class TelemetryCount(Obj):
         seconds (number): Their time added up: a part's or menu item's from its click till the app was free
             again (its handlers, and what they drew at once); a screen's in front, with someone at the machine;
             an op's handling; a callback's running; a function's running, added up (its calls' time with theirs
-            in it); 0 for a program.
+            in it); a program's from its start till it was waited for (0 in rows from before programs were
+            timed).
         max (number or None): The longest of them (a screen's: its longest stretch in front).
+        failures (object): A program's: how many of its runs failed, by how (none: every one waited for exited
+            with 0, or none is waited for yet).
         own (number): A function's own time added up: the processor time its runs took on their thread, less
             what the functions of Baude's own it called took (what it ran itself, not what it waited for: what
             line profiling is aimed by).
@@ -1634,7 +1637,8 @@ class TelemetryError(Obj):
             crashing, or the phone's app's main thread stalled (nothing it ran for STALL_S: an ANR's start).
         fingerprint (string): What it's kept by: its kind, its type and the frame of Baude's own code it was
             raised in (its file and function), or for one without a stack what tells it apart (the op and code,
-            a log's domain and its message with numbers taken out).
+            a log's domain and its message with numbers taken out, and the frame of Baude's own code it was
+            logged from, its file and function, where there was one).
         type (string): The exception's class, the log's domain and level, the op, the agent's program.
         message (string): What it said, its first line (the last time).
         file (string or None): The file it was raised in, under the checkout, relative to it.
@@ -1642,7 +1646,10 @@ class TelemetryError(Obj):
         function (string or None): The function.
         stack (array of string): Its frames (file:line function), the innermost last, at most 20 (the last
             time): an exception's where it was raised, Baude's own first where they're cut; a failed request's,
-            the code that made it; a stall's, the main thread's as it stalled.
+            the code that made it; a stall's, the main thread's as it stalled; a log's, the frames of Baude's
+            own code it was logged from, after "(in callback module.Class.method)", the main-loop callback it
+            was logged in, or, where none of Baude's code was running (GTK laying out or drawing), "(after
+            callback module.Class.method)" alone, the last that ran.
         count (integer): Times it happened.
         first (number): When it first happened, in seconds since the epoch.
         last (number): When it last happened.
@@ -1790,9 +1797,12 @@ class TelemetryPick(Obj):
     time, weighted up by the slow clicks and ops it ran within).
 
         function (string): What's profiled, as its count names it (module:Class.method).
-        count (integer): Its runs in the stretch it was picked from (the last day).
+        count (integer): Its runs in the stretch it was picked from (from, to: the last day).
         seconds (number): Its own time added up in that stretch (the processor time it took, less its counted
             callees').
+        from (number): The stretch it was picked from (aim.SINCE_S: the last day's counts, as they were then):
+            its start, in seconds since the epoch (none in what was kept before it was said).
+        to (number): Its end: when it was picked.
         within (object): The click or op it ran within that weighted it most (none: it ran within none).
     """
 

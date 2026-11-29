@@ -179,11 +179,20 @@ def counters_of(row, app, ver=None):
             part = uiindex.part_by_copy(entity, key)
             name = f"{entity}/{part}" if part else f"{entity}/({key})"
         counts.append({"kind": c["kind"], "name": name, "count": c["count"], "seconds": round(float(c["seconds"]), 6),
-                       "max": round(float(c["max"]), 6) if _num(c.get("max")) else None, **own_of(c)})
+                       "max": round(float(c["max"]), 6) if _num(c.get("max")) else None, **own_of(c),
+                       **failures_of(c)})
     if not counts:
         return None
     return {"at": round(float(row["at"]), 3), "from": round(float(row["from"]), 3), "app": app, "counts": counts,
             **(ver or {})}
+
+
+def failures_of(c):
+    """A told program count's failures, as kept ({failures}), or nothing."""
+    got = c.get("failures") if c.get("kind") == "subprocess" and isinstance(c.get("failures"), dict) else {}
+    got = {k: n for k, n in got.items() if k in counters.FAILURES and isinstance(n, int) and not isinstance(n, bool)
+           and n > 0}
+    return {"failures": got} if got else {}
 
 
 def own_of(c):
@@ -201,7 +210,7 @@ def counted(rows, legacy=()):
     """Rows of counts added up (TelemetryCount each, with its process): by process, kind and name, the most times
     first. legacy: what Baude kept before counts (screen time per place, menu uses), added in as screens and menu
     items named by their copy keys."""
-    out, own = {}, {}
+    out, own, failed = {}, {}, {}
     for r in rows:
         for c in r.get("counts") or []:
             key = (r.get("app"), c["kind"], c["name"])
@@ -209,6 +218,9 @@ def counted(rows, legacy=()):
             got[0] += c["count"]
             got[1] += c["seconds"]
             got[2] = max(got[2], c.get("max") or 0)
+            for how, n in (c.get("failures") or {}).items():
+                mine = failed.setdefault(key, {})
+                mine[how] = mine.get(how, 0) + n
             if "own" in c:
                 mine = own.setdefault(key, [0.0, {}])
                 mine[0] += c["own"]
@@ -219,7 +231,7 @@ def counted(rows, legacy=()):
         got[0] += count
         got[1] += seconds
     return [{"app": a, "kind": k, "name": n, "count": c, "seconds": round(s, 6), "max": round(m, 6) if m else None,
-             **counters.own_of(own.get((a, k, n)))}
+             **counters.own_of(own.get((a, k, n))), **({"failures": failed[a, k, n]} if (a, k, n) in failed else {})}
             for (a, k, n), (c, s, m) in sorted(out.items(), key=lambda kv: (kv[0][1] == "function", -kv[1][0], -kv[1][1], kv[0][2]))]
 
 
@@ -529,11 +541,12 @@ class Telemetry:
         return [p["function"] for p in self.picked.get(app) or []] or aim.defaults(app)
 
     def aim(self, now=None):
-        """What each process profiles picked again from the last day's counts (while line profiling's on): its
-        apps told (Info's telemetry) if it's changed."""
+        """What each process profiles picked again from the last day's counts (while line profiling's on), each with
+        that day (from, to): its apps told (Info's telemetry) if it's changed."""
         now = time.time() if now is None else now
         rows = counted(self.rows("counters", now - aim.SINCE_S, now, 0))
-        picked = {a: aim.picks(a, rows, now) for a in PROFILED}
+        window = {"from": round(now - aim.SINCE_S, 3), "to": round(now, 3)}  # (the counts each was picked from)
+        picked = {a: [{**p, **window} for p in aim.picks(a, rows, now)] for a in PROFILED}
         if picked != self.picked:
             self.picked = picked
             self._profile_host()
@@ -1040,7 +1053,7 @@ def roll_samples(rows, span):
 
 def roll_counts(rows, span):
     """Rows of counts rolled up, a row each span seconds a process (and each version of its code): each thing's
-    count and time added up (a function's own time and what it ran within too), the longest kept; span on each."""
+    count and time added up (a function's own time and what it ran within, a program's failures, too), the longest kept; span on each."""
     groups = {}
     for r in rows:
         groups.setdefault((int(r["at"] // span), r.get("app"), r.get("commit"), r.get("wire")), []).append(r)
@@ -1049,7 +1062,8 @@ def roll_counts(rows, span):
         summed = counted([{**r, "app": app} for r in these])
         out.append({"at": max(r["at"] for r in these), "from": min(r["from"] for r in these), "span": span,
                     "app": app, "commit": commit, "wire": wire_v,
-                    "counts": [{k: c[k] for k in ("kind", "name", "count", "seconds", "max", "own", "within") if k in c}
+                    "counts": [{k: c[k] for k in ("kind", "name", "count", "seconds", "max", "failures", "own", "within")
+                                if k in c}
                                for c in summed]})
     return out
 

@@ -70,6 +70,8 @@ def pick_of(x):
             or not isinstance(x.get("seconds"), num) or isinstance(x.get("seconds"), bool):
         return None
     out = {"function": x["function"][:400], "count": x["count"], "seconds": float(x["seconds"])}
+    if all(isinstance(x.get(k), num) and not isinstance(x.get(k), bool) for k in ("from", "to")):
+        out.update({"from": float(x["from"]), "to": float(x["to"])})  # (the stretch it was picked from)
     w = x.get("within")
     if isinstance(w, dict) and w.get("kind") in WITHIN_KINDS and isinstance(w.get("name"), str) \
             and all(isinstance(w.get(k), num) and not isinstance(w.get(k), bool) for k in ("seconds", "each")):

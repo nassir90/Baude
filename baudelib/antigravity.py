@@ -5,6 +5,7 @@ file and terminal capabilities with agy; Baude only handles its permission
 requests and renders its events.  Sign in with ``agy acp --login`` first.
 """
 from collections import deque
+import hashlib
 import itertools
 import json
 import os
@@ -96,11 +97,56 @@ def _tool_output(update):
     return output
 
 
+_ISOLATION_KEYS = (
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    "ANTIGRAVITY_CREDENTIAL_SCOPE",
+    "ANTIGRAVITY_GEMINI_DIR",
+    "ANTIGRAVITY_APP_DATA_DIR",
+    "JETSKI_OAUTH_TOKEN",
+    "GEMINI_API_KEY",
+    "AGY_ADC_AUTH",
+)
+
+
+def resolve_home(profile=""):
+    """Canonical isolated Gemini directory for a named account (or BAUDE_ANTIGRAVITY_HOME), or None for CLI default."""
+    home = accounts.antigravity_home(profile) if profile else os.environ.get("BAUDE_ANTIGRAVITY_HOME")
+    return os.path.realpath(os.path.expanduser(home)) if home else None
+
+
+def credential_scope(home):
+    """Stable per-directory credential scope so isolated accounts never share or touch default agy CLI credentials."""
+    real = os.path.realpath(os.path.expanduser(home))
+    return "baude-" + hashlib.sha256(real.encode("utf-8")).hexdigest()[:16]
+
+
+def launch_spec(exe=None, home=None, env=None, login=False):
+    """(argv, env) for running ``agy acp`` (or ``agy acp --login``) with strict per-account credential isolation.
+
+    An isolated ``home`` always forces file-backed token storage inside its own
+    ``--gemini-dir`` plus a directory-scoped ``ANTIGRAVITY_CREDENTIAL_SCOPE``,
+    so named Baude logins and chats never read or overwrite the default ``agy``
+    CLI keychain login or another named account.  ``home=None`` clears those
+    overrides so the CLI default uses its native sign-in.
+    """
+    args = [exe or antigravity_exe() or "agy", "acp"]
+    base = os.environ | (env or {})
+    child_env = {k: v for k, v in base.items() if k not in _ISOLATION_KEYS}
+    if home:
+        real = os.path.realpath(os.path.expanduser(home))
+        args += ["--gemini-dir", real, "--app-data-dir", "antigravity-acp"]
+        child_env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+        child_env["ANTIGRAVITY_CREDENTIAL_SCOPE"] = credential_scope(real)
+    if login:
+        args.append("--login")
+    return args, child_env
+
+
 def brain_dir(home=None):
     """Where agy keeps its conversations (each in brain/<id>/, its subagents' among them): an account's isolated
     Gemini directory's (home: run with --app-data-dir antigravity-acp), else the CLI's own sign-in's."""
     if home:
-        return os.path.join(os.path.abspath(os.path.expanduser(home)), "antigravity-acp", "brain")
+        return os.path.join(os.path.realpath(os.path.expanduser(home)), "antigravity-acp", "brain")
     return os.path.join(os.path.expanduser("~/.gemini"), "antigravity-cli", "brain")
 
 
@@ -263,7 +309,7 @@ class AntigravityProc(ClaudeProc):
     """Translate ACP notifications and RPC responses to Baude's Claude-shaped host events."""
 
     def __init__(self, on_msg, on_exit, cwd, model, resume=None, env=None, exe=None, mode="default",
-                 on_models=None, instructions=None, profile=""):
+                 on_models=None, instructions=None, profile="", home=None):
         self.on_msg, self.on_exit = on_msg, on_exit
         self.dispatch = lambda fn: fn()
         self.cwd, self.model, self.mode = cwd, model, mode
@@ -293,15 +339,12 @@ class AntigravityProc(ClaudeProc):
         self.resume = resume
         self.config = []
         self.available_modes = []
-        args = [exe or antigravity_exe() or "agy", "acp"]
-        home = accounts.antigravity_home(profile) if profile else os.environ.get("BAUDE_ANTIGRAVITY_HOME")
-        if home:
-            args += ["--gemini-dir", os.path.abspath(os.path.expanduser(home)),
-                     "--app-data-dir", "antigravity-acp"]
+        home = os.path.realpath(os.path.expanduser(home)) if home else resolve_home(profile)
+        args, child_env = launch_spec(exe, home=home, env=env)
         self.subagents = Subagents(self, brain_dir(home))  # (agy's subagents, followed in its own records: #341)
         self.p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True,
-                                  env=os.environ | (env or {}))
+                                  env=child_env)
         threading.Thread(target=self._read_acp, daemon=True).start()
         threading.Thread(target=self._read_errors, daemon=True).start()
         self.rpc("initialize", {"protocolVersion": 1,
@@ -728,7 +771,7 @@ class AntigravityProc(ClaudeProc):
                 self.p.kill()
 
 
-def probe(exe, cwd, profile="", timeout=90):
+def probe(exe, cwd, profile="", timeout=90, home=None):
     """Ask a disposable ACP session whether this account is signed in and what models it offers."""
     import tempfile
     with tempfile.TemporaryDirectory(prefix="baude-antigravity-") as folder:
@@ -742,12 +785,17 @@ def probe(exe, cwd, profile="", timeout=90):
                 ready.set()
 
         proc = AntigravityProc(received, lambda _code: ready.set(), folder, "antigravity/default", exe=exe,
-                               on_models=lambda choices: result.extend(choices), profile=profile)
+                               on_models=lambda choices: result.extend(choices), profile=profile, home=home)
         try:
             ready.wait(timeout)
             return authed[0], result
         finally:
             proc.kill()
+
+
+def probe_home(exe, home, timeout=45):
+    """Check whether an isolated Gemini directory is signed in under its own file-backed storage."""
+    return probe(exe, home, profile="", timeout=timeout, home=home)
 
 
 def discover(exe, cwd, profile=""):

@@ -132,12 +132,14 @@ class HostAccounts(val hostId: String) {
                 reading.remove(id)
                 val error = took(r)
                 val reply = Msg.AccountsReply.from(r)
-                val limits = reply.usage?.takeIf { it.isNotEmpty() }
+                val limits = reply.usage?.takeIf { it.isNotEmpty() }?.let { limits(it) }
+                val tracked = reply.tracked?.takeIf { it.length() > 0 }?.let { Tracked.from(it) }
                 usage[id] = when {
                     error != null -> Usage(null, error)
-                    r.has("tracked") -> reply.tracked?.takeIf { it.length() > 0 }?.let { Usage(null, null, tracked = Tracked.from(it)) }
-                        ?: Usage(null, Wording.Subscriptions.afterTurn)
-                    limits != null -> Usage(limits(limits), null, reply.asOf?.toLong())
+                    r.has("tracked") -> if (limits != null || tracked?.cost != null)
+                        Usage(limits, null, reply.asOf?.toLong(), tracked)
+                        else Usage(null, Wording.Subscriptions.usageUnavailable)
+                    limits != null -> Usage(limits, null, reply.asOf?.toLong())
                     reply.apiKey == true -> Usage(null, Wording.Subscriptions.noLimits)
                     reply.afterTurn == true -> Usage(null, Wording.Subscriptions.afterTurn)
                     else -> Usage(null, Wording.Subscriptions.usageUnavailable)
@@ -349,16 +351,16 @@ private fun ProviderCards(host: HostAccounts, provider: String, heading: String,
         return
     }
     val cli = HostAccounts.cliKey(provider)
-    val limited = provider != "antigravity"
-    fun usage(key: String) = host.usage[key] ?: if (limited) null
-        else host.tracked.value[key]?.let { HostAccounts.Usage(null, null, tracked = it) }
+    fun lastTracked(key: String) = if (provider == "antigravity") host.tracked.value[key] else null
     if (host.cliCard(provider))
-        SubscriptionCard(Wording.Subscriptions.cliDefault, null, usage(cli), host.last.value[cli], true,
-            cli in host.disabled.value, cli in host.auto.value, cli in host.resumes.value, true) { kind ->
+        SubscriptionCard(Wording.Subscriptions.cliDefault, null, host.usage[cli], host.last.value[cli], true,
+            cli in host.disabled.value, cli in host.auto.value, cli in host.resumes.value, true,
+            lastTracked = lastTracked(cli)) { kind ->
             host.switchPicked(kind, provider, cli) }
-    for (a in mine) SubscriptionCard(a.name.orEmpty(), a, usage(a.id.orEmpty()), host.last.value[a.id.orEmpty()],
+    for (a in mine) SubscriptionCard(a.name.orEmpty(), a, host.usage[a.id.orEmpty()], host.last.value[a.id.orEmpty()],
         provider != "codex" || host.codexUsage.value, a.id.orEmpty() in host.disabled.value,
-        a.id.orEmpty() in host.auto.value, a.id.orEmpty() in host.resumes.value, true) { kind ->
+        a.id.orEmpty() in host.auto.value, a.id.orEmpty() in host.resumes.value, true,
+        lastTracked = lastTracked(a.id.orEmpty())) { kind ->
         if (kind in listOf("disable", "auto", "resume")) host.switchPicked(kind, provider, a.id.orEmpty())
         else open(kind, a) }
 }
@@ -377,7 +379,7 @@ private fun HostAccounts.switchPicked(kind: String, provider: String, key: Strin
 @Composable
 private fun SubscriptionCard(name: String, a: Msg.Account?, usage: HostAccounts.Usage?, last: List<HostAccounts.Limit>?,
                              shown: Boolean, off: Boolean, auto: Boolean, resume: Boolean, limited: Boolean,
-                             pick: (String) -> Unit) {
+                             lastTracked: HostAccounts.Tracked? = null, pick: (String) -> Unit) {
     val c = LocalBaude.current
     val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).clip(shape).background(c.card)
@@ -389,7 +391,7 @@ private fun SubscriptionCard(name: String, a: Msg.Account?, usage: HostAccounts.
                 modifier = Modifier.padding(horizontal = 8.dp))
             AccountMenu(a, off, auto, resume, limited, pick)
         }
-        if (shown) UsageBars(usage, last, Modifier.padding(end = 6.dp))
+        if (shown) UsageBars(usage, last, Modifier.padding(end = 6.dp), lastTracked = lastTracked)
     }
 }
 
@@ -402,7 +404,7 @@ private fun SubscriptionCard(name: String, a: Msg.Account?, usage: HostAccounts.
 private fun UsageBars(usage: HostAccounts.Usage?, last: List<HostAccounts.Limit>?, modifier: Modifier = Modifier,
                       lastTracked: HostAccounts.Tracked? = null) {
     val c = LocalBaude.current
-    val stale = usage == null && (last != null || lastTracked != null)
+    val stale = usage == null && (last != null || lastTracked?.cost != null)
     Column(modifier.alpha(if (stale) Tokens.Subscriptions.staleOpacity.toFloat() else 1f),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val tracked = if (stale) lastTracked else usage?.tracked

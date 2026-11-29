@@ -4082,7 +4082,8 @@ def test_agents_ask_shown_in_its_chat(app):
         view = card.ask_view
         assert isinstance(view, inboxview.AskInChat) and isinstance(view.card, inboxview.AskCard)
         assert inboxview.title_of(inboxview.latest(ask)) in labels_text(view)
-        assert view.card.clip.get_height() <= inboxview.CUT + 1, "cut as the Inbox's list cuts, pictures and all"
+        assert not view.card.clip.cut and view.card.view.tasting() and find(view.card.view.body_box, inboxview.Previews), \
+            "its pictures a taste by its own Show more, as the Inbox's list has them, not the whole of it cut"
         assert not view.card.view.from_line.get_visible(), "who it's from not said in the chat that asked (#397)"
         short = {**ask, "id": "short-ask", "versions": [{**ask["versions"][-1], "body": "Short.", "pictures": [],
                                                          "buttons": [{"label": "Go"}],

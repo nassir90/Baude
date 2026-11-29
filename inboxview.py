@@ -32,6 +32,8 @@ from baudelib.tasks import number_of  # noqa: E402
 from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
 from widgets import Spinner, discard, ensure_icons, load_settings, save_settings, toast  # noqa: E402
 
+HEAD_INSET = 18  # (px a heading's in from the cards' edge: where their text, and Pending's rows', start)
+DISCLOSED = 4  # (px a foldable heading's own inset, past its margin)
 CUT = 160  # (px of an ask's body shown in the Inbox's list before Show more)
 FADE = 48  # (px the cut fades over)
 PICTURE_BUTTON = 240  # (a picture button, at least, wide: as many to a row as fit, PICTURE_ROW at most)
@@ -992,15 +994,16 @@ class InboxPage(Gtk.ScrolledWindow):
                            margin_start=28, margin_end=28)
         self.asks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (what waits on you: no heading)
         self.col.append(self.asks_box)
-        self.pending_label = Gtk.Label(label=wording.say("inbox.comment_pending"), xalign=0,
-                                       css_classes=["heading"], visible=False)
+        self.pending_label = Gtk.Box(css_classes=["session-sidebar"], visible=False)  # (Queued: headed as the rest)
+        self.pending_label.append(Gtk.Label(label=wording.say("inbox.comment_pending"), xalign=0,
+                                            css_classes=["sidebar-folder"], margin_start=HEAD_INSET))
         self.col.append(self.pending_label)
         self.pending_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (answered, not yet taken)
         self.col.append(self.pending_box)
         self.dismissed_open = bool(load_settings().get("inbox_dismissed_open"))  # (folded till opened, and kept)
         self.dismissed_label = markdownview.group_header(wording.say("inbox.dismissed"), not self.dismissed_open,
                                                          self.toggle_dismissed)
-        self.dismissed_label.set_margin_start(tokens.px("gap.header-start"))
+        self.dismissed_label.set_margin_start(HEAD_INSET - DISCLOSED)
         self.dismissed_label.set_visible(False)
         self.dismissed_label.add_css_class("session-sidebar")  # (the sidebar's header look: its small faint name)
         self.col.append(self.dismissed_label)
@@ -1083,7 +1086,7 @@ class InboxPage(Gtk.ScrolledWindow):
                 seen.add(key)
                 if key not in self.day_heads:
                     self.day_heads[key] = Gtk.Label(label=label, xalign=0, css_classes=["sidebar-folder"],
-                                                    margin_start=tokens.px("gap.header-start"))
+                                                    margin_start=HEAD_INSET)
                 self.day_heads[key].set_label(label)
                 want.append(self.day_heads[key])
             want.append(card)

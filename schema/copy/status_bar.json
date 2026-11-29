@@ -11,6 +11,8 @@
     "open_panel": "Click to open the side panel",
     "cost_tip": "What this chat has spent",
     "cost": "${$cost}",
-    "cost_local": "$0.00 (local)"
+    "cost_local": "$0.00 (local)",
+    "needs_you": "Needs your answer",
+    "quiet": "Nothing from the agent for {$seconds} s"
   }
 }

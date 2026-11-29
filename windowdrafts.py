@@ -1796,6 +1796,7 @@ class WindowDrafts:
         if proc is not self.proc:
             return False  # leftover output from a process we already replaced
         t = msg.get("type")
+        self.heard_agent(msg)  # (it's at it: the dots, and what you sent taken up: #353)
         if t in ("stream_event", "assistant", "result") and not msg.get("parent_tool_use_id"):
             self.show_retry(None)  # (the model's answering again, or the turn's over)
         if t in ("stream_event", "assistant") and not msg.get("parent_tool_use_id") and not self.busy:

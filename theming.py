@@ -159,6 +159,9 @@ row.entry.focused, row.spin.focused, editablelabel:focus-within { outline: none;
 .queue-arrow { font-weight: bold; font-size: 13px; }
 .user-bubble.queued-bubble { background: alpha(@view_fg_color, 0.07); color: alpha(@view_fg_color, 0.55); }  /* (a
    message queued while the agent works: grey, QueuedTurn) */
+.user-bubble.unacked { opacity: 0.55; }  /* (sent, not yet taken up by its model: #353) */
+.dots-asking { color: @warning_color; }
+.dots-quiet { opacity: 0.45; }
 .user-bubble.sender-bubble { background: alpha(@view_fg_color, 0.07); }  /* (a message from another than you:
    grey, as a queued one is, not your accent: SenderTurn; held, grey words too: HeldTurn) */
 .sender-from { font-size: 0.85em; color: alpha(@view_fg_color, 0.6); }

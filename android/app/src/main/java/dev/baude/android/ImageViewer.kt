@@ -103,7 +103,7 @@ import kotlin.coroutines.resume
  * file there), the web address it came from, and its name; video, an ask's MP4, played in its place. */
 class ViewItem(
     val key: String, val data: ByteArray?, val hostId: String?, val path: String?, val name: String?, val url: String?,
-    val load: (suspend () -> ByteArray?)? = null, val video: Boolean = false,
+    val video: Boolean = false, val load: (suspend () -> ByteArray?)? = null,
 ) {
     suspend fun bytes(): ByteArray? = data ?: load?.invoke()
 }

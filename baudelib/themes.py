@@ -11,7 +11,7 @@ Baude's own, light and dark, as #rrggbb or #rrggbbaa (a colour another is made o
 A theme.css styles the apps' own classes (theming.CSS has them) and GTK's; a few are there for themes alone: the
 sessions sidebar itself is .baude-sidebar (.session-sidebar is its rows' look, which others share), its top (New
 session down to the search) .sidebar-top, each chat's row in it .chat-row (a sub-chat's .sub-row too; a folder's heading
-has neither), and the Inbox is .inbox-page. Pictures go in as data: URLs (url("data:image/jpeg;base64,...")), the file staying under SIZE_MAX.
+has neither), and the Inbox is .inbox-page, in its own pane (its tabs: .inbox-tabs, a .baude-inside as the chat's is). Pictures go in as data: URLs (url("data:image/jpeg;base64,...")), the file staying under SIZE_MAX.
 
 A theme may keep a package too, <name>/package.baudetheme: a zip of manifest.json (its name, version, credits, what
 its skin and scene are), tokens.json and theme.css (read from it where the folder has none of its own), colours.json

@@ -283,6 +283,7 @@ private fun modelExpander(m: Msg.TelemetryModel, name: String, slug: String?): @
 }
 
 private const val ERRORS_SHOWN = 20
+private const val MEMORY_HISTORY_S = 600 // (what grew is over this long: telemetryview.PROCS_HISTORY_S)
 private const val COUNTS_SHOWN = 10
 private const val COUNTS_DAYS = 7
 private val USED_KINDS = setOf("part", "menu", "screen")
@@ -419,6 +420,50 @@ private fun valueRow(title: String, value: String?, slug: String? = null, ago: S
     }
 }
 
+/** A size, a change in one too (telemetryview.said_bytes): kB under a MB. */
+internal fun saidBytes(n: Long): String {
+    val sign = if (n > 0) "+" else if (n < 0) "−" else ""
+    val a = kotlin.math.abs(n)
+    return sign + if (a >= 1L shl 20) saidSize(a)
+    else Wording.Images.sizeKb(kb = String.format(Locale.ROOT, if (a < 10240) "%.1f" else "%.0f", a / 1024.0))
+}
+
+/** A process's Memory row's subtitle (telemetryview.memory_said): its memory (the phone's total PSS, else its
+ * resident) and its Python objects, or the last trim level its phone asked for. */
+internal fun memorySaid(p: MemorySnap.Shown): String {
+    val size = saidSize(p.totals["pss_total"] ?: p.totals["rss"] ?: p.totals["footprint"])
+    return when {
+        p.objects != null -> Wording.Telemetry.memoryObjects(size = size, objects = MemorySnap.saidCount(p.objects))
+        p.trim != null -> "$size · " + Wording.Telemetry.memoryTrim(level = p.trim.toString())
+        else -> size
+    }
+}
+
+/** A process's Memory rows, opened (telemetryview.memory_children): what grew most (or that nothing did), its lines
+ * allocating, then its totals: (title, value) each, a null value the nothing-grew row's. */
+internal fun memoryChildren(p: MemorySnap.Shown): List<Pair<String, String?>> =
+    p.grew.map { (name, n, b) -> name to Wording.Telemetry.memoryGrew(count = MemorySnap.saidCount(n), size = saidBytes(b)) }
+        .ifEmpty { listOf(Wording.Telemetry.nothingGrew to null) } +
+        p.sites.map { it.where.orEmpty() to Wording.Telemetry.memoryGrew(count = MemorySnap.saidCount(it.countChange?.toLong() ?: 0),
+            size = saidBytes(it.bytesChange?.toLong() ?: 0)) } +
+        p.totals.map { (k, v) -> k to saidBytes(v).removePrefix("+") }
+
+/** A process's Memory row (telemetryview.Page.took_memory's): its app's logo, its name and what memorySaid says;
+ * tapped, opened to memoryChildren, as Adw.ExpanderRow is. */
+private fun memoryExpander(p: MemorySnap.Shown, name: String): @Composable () -> Unit = {
+    val c = LocalBaude.current
+    var open by remember(p.app, p.pid) { mutableStateOf(false) }
+    Column {
+        ActionRow(name, memorySaid(p), onClick = { open = !open },
+            prefix = { Icon(APP_LOGOS[p.app] ?: Adwaita.AppBaude, null, tint = c.fg, modifier = Modifier.size(16.dp.icon)) },
+            suffix = { Icon(Adwaita.PanDown, null, tint = c.dim, modifier = Modifier.size(16.dp.icon).rotate(if (open) 180f else 0f)) })
+        if (open) for ((title, value) in memoryChildren(p)) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
+            if (value == null) ActionRow(title, null) else valueRow(title, value)()
+        }
+    }
+}
+
 /** Processes as a table (telemetryview.proc_table, without its lines over time: no room on a phone): Process, PID, CPU
  * and Memory, a line each of numbered (each with its name, numbered where its app has several), busiest first by sort
  * ("cpu" or "rss"; CPU's and Memory's headings sort by theirs), its app's logo before its name; under a rule, a bold
@@ -501,6 +546,8 @@ fun TelemetryPage() {
     var errors by remember(hostId, asked) { mutableStateOf<JSONObject?>(null) }
     var counted by remember(hostId, asked) { mutableStateOf<JSONObject?>(null) }
     var links by remember(hostId, asked) { mutableStateOf<JSONObject?>(null) }
+    var snaps by remember(hostId) { mutableStateOf<List<Msg.TelemetryMemory>>(emptyList()) } // (memory snapshots over
+    // the last MEMORY_HISTORY_S, read on from the latest every 30 seconds)
     var deps by remember(hostId) { mutableStateOf<Msg.Dep?>(null) }
     fun read(from: Double, what: String, limit: Int?, then: (JSONObject) -> Unit) =
         Mesh.ask(hostId, Msg.TelemetryRead(from = from, what = listOf(what), limit = limit).json(), then)
@@ -512,6 +559,20 @@ fun TelemetryPage() {
             read(System.currentTimeMillis() / 1000.0 - ERRORS_DAYS * 86400.0, "errors", ERRORS_SHOWN) { errors = it }
             read(System.currentTimeMillis() / 1000.0 - COUNTS_DAYS * 86400.0, "counted", 2000) { counted = it }
             read(System.currentTimeMillis() / 1000.0 - LINKS_DAYS * 86400.0, "links", 2000) { links = it }
+            delay(30_000)
+        }
+    }
+    LaunchedEffect(hostId) {
+        while (true) {
+            val now = System.currentTimeMillis() / 1000.0
+            read(maxOf(snaps.lastOrNull()?.at?.toDouble() ?: 0.0, now - MEMORY_HISTORY_S), "memory", 400) { r ->
+                if (r.optString("op") == Op.TELEMETRY_READ) { // (a host that keeps none, an older one: none)
+                    val seen = snaps.map { Triple(it.app, it.pid?.toLong(), it.at?.toDouble()) }.toSet()
+                    val got = Msg.TelemetryReadReply.from(r).memory.orEmpty().filter { Triple(it.app, it.pid?.toLong(), it.at?.toDouble()) !in seen }
+                    val since = System.currentTimeMillis() / 1000.0 - MEMORY_HISTORY_S
+                    snaps = (snaps + got).filter { (it.at?.toDouble() ?: 0.0) >= since }.sortedBy { it.at?.toDouble() ?: 0.0 }
+                }
+            }
             delay(30_000)
         }
     }
@@ -592,6 +653,19 @@ fun TelemetryPage() {
                 }
                 ProcTable(numbered, procSort) { procSort = it }
             }
+        }
+        val shown = if (state?.on == true) MemorySnap.byProcess(snaps) else emptyList()
+        if (shown.isNotEmpty()) {
+            Heading(Wording.BotMemory.title)
+            val names = shown.mapIndexed { i, p ->
+                val name = APP_NAMES[p.app]?.invoke() ?: p.app
+                if (shown.count { it.app == p.app } > 1) Wording.Telemetry.processN(name = name, n = shown.subList(0, i).count { it.app == p.app } + 1)
+                else name
+            }
+            BoxedList(listOfNotNull<@Composable () -> Unit>(state?.traceMemory?.let { tracing -> { // (a computer's: an
+                // older host, or a phone, says nothing)
+                SwitchRow(Wording.Telemetry.traceMemory, null, tracing, enabled = state.on == true) { set(Msg.TelemetrySet(traceMemory = it)) } } }) +
+                shown.mapIndexed { i, p -> memoryExpander(p, names[i]) }, "") { it() }
         }
         counted?.takeIf { it.optString("op") == Op.TELEMETRY_READ }?.let { r ->
             val rows = Msg.TelemetryReadReply.from(r).counted.orEmpty()

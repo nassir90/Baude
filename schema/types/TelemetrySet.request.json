@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A host's telemetry switched on or off, its line profiling switched on or off, or what a process on its machine profiles named (or its defaults again), at run time: kept by the host, and told to its machine's apps (Info's telemetry).",
+  "description": "A host's telemetry switched on or off, its line profiling or memory tracing switched on or off, or what a process on its machine profiles named (or its defaults again), at run time: kept by the host, and told to its machine's apps (Info's telemetry).",
   "properties": {
     "op": {
       "const": "telemetry_set",
@@ -31,6 +31,13 @@
         "null"
       ],
       "description": "Line profiling on or off: the host's process, Baude's and Record's each profiling what it's told to while telemetry's on too (null: as it is)."
+    },
+    "trace_memory": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Memory traced or not: the host's process, Baude's and Record's each keeping the lines that allocated most of what they hold in their memory snapshots, while telemetry's on too (it slows them; null: as it is)."
     },
     "app": {
       "anyOf": [

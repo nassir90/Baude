@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A line that allocated what a process still holds (tracemalloc's), in a memory snapshot taken while memory's traced.",
+  "properties": {
+    "where": {
+      "type": "string",
+      "description": "Its file and line, file:line."
+    },
+    "bytes": {
+      "type": "integer",
+      "description": "What it allocated that's still held, in bytes."
+    },
+    "count": {
+      "type": "integer",
+      "description": "In how many blocks."
+    },
+    "bytes_change": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Its bytes' change since the snapshot before (null: the first)."
+    },
+    "count_change": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Its blocks' change since the snapshot before (null: the first)."
+    }
+  },
+  "required": [
+    "where",
+    "bytes",
+    "count"
+  ],
+  "additionalProperties": false
+}

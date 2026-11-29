@@ -61,6 +61,7 @@ fun diffBlock(old: String, new: String): List<Pair<String, String>> =
 internal typealias Spans = List<Triple<Int, Int, Tok>>
 
 private val styledCache = android.util.LruCache<List<Any?>, AnnotatedString>(1024)
+    .also { c -> MemorySnap.hold("code.styled") { MemorySnap.Held(c.size().toLong()) } }
 
 /** A text's coloured string, made once for the text, its spans and the colours (a block scrolled back in isn't made again). */
 internal fun styled(text: String, spans: List<Triple<Int, Int, Tok>>, c: BaudeColors, dark: Boolean): AnnotatedString {

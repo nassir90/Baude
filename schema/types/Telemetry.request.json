@@ -94,6 +94,17 @@
         }
       ],
       "description": "What it counted since it last told them (about once a minute)."
+    },
+    "memory": {
+      "anyOf": [
+        {
+          "$ref": "TelemetryMemory.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "What it holds now (a memory snapshot), told on its own every 30 seconds or so while telemetry's on."
     }
   },
   "required": [

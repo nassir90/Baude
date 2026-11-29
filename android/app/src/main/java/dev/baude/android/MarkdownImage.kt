@@ -44,7 +44,7 @@ private class Picture(val bitmap: Bitmap, val width: Int, val height: Int)
 private object Pictures {
     val cache = object : LruCache<String, Picture>(32 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Picture) = value.bitmap.byteCount
-    }
+    }.also { c -> MemorySnap.hold("markdown.pictures") { MemorySnap.Held(c.snapshot().size.toLong(), c.size().toLong()) } }
 }
 
 private const val MAX_PICTURE_BYTES = 20_000_000

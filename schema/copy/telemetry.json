@@ -1,5 +1,5 @@
 {
-  "description": "Telemetry: what each app keeps of what's done in chats, what each host samples of its machine and its processes, line profiles, the errors every process on a host's machine had, and Settings → Telemetry, which shows them for the host picked.",
+  "description": "Telemetry: what each app keeps of what's done in chats, what each host samples of its machine and its processes, line profiles, what each process holds (memory snapshots), the errors every process on a host's machine had, and Settings → Telemetry, which shows them for the host picked.",
   "messages": {
     "title": "Telemetry",
     "collect": "Collect Telemetry",
@@ -65,6 +65,11 @@
     "average_ms": "{$ms} ms Each",
     "picked_by": "Picked by Its Own Time: {$seconds}s in the Last Day",
     "picked_window": "Picked by Its Own Time: {$seconds}s in the {$span} to {$ago}",
-    "picked_within": "Mostly in {$name}: {$ms} ms Each"
+    "picked_within": "Mostly in {$name}: {$ms} ms Each",
+    "trace_memory": "Trace Memory",
+    "memory_objects": "{$size} · {$objects} Objects",
+    "memory_grew": "+{$count} · {$size}",
+    "nothing_grew": "Nothing Grew in the Last 10 Minutes",
+    "memory_trim": "Asked to Trim: Level {$level}"
   }
 }

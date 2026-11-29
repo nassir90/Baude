@@ -89,13 +89,26 @@ def seed(host_id):
                                             "cause": "network_changed", "up_seconds": 390.0})):
         rows.setdefault(("links", datetime.date.fromtimestamp(now - back)), []).append(
             {"at": now - back, "app": "phone", "kind": kind, **more})
+    grow = {"baude": [("dict", 182_000, 90, 240), ("list", 96_000, 40, 120), ("windowview.ChatItem", 4_100, 12, 3),
+                      ("gi.repository.Gtk.Label", 2_900, 8, 2), ("function", 41_000, 120, 0), ("tuple", 60_000, 64, 0),
+                      ("cell", 22_000, 48, 1)],
+            "record": [("dict", 64_000, 90, 0), ("recordstore.Entry", 12_500, 200, 25), ("list", 30_000, 40, 0)]}
+    for app, pid, rss in (("baude", os.getpid(), 612 << 20), ("record", 4242, 288 << 20)):
+        for i in range(20):  # (a snapshot each 30 seconds over the last 10 minutes)
+            at = now - 600 + i * 30
+            rows.setdefault(("memory", datetime.date.fromtimestamp(at)), []).append({
+                "at": at, "app": app, "pid": pid, "took": 0.04, "objects": sum(c + i * d for _n, c, _b, d in grow[app]),
+                "totals": [{"name": "rss", "bytes": rss + i * (3 << 20) * (app == "baude")},
+                           {"name": "footprint", "bytes": rss - (40 << 20)}, {"name": "malloc", "bytes": rss // 3}],
+                "held": [{"name": n, "count": c + i * d, "bytes": (c + i * d) * b, "count_change": d if i else None,
+                          "bytes_change": d * b if i else None} for n, c, b, d in grow[app]]})
     for (kind, day), these in rows.items():
         os.makedirs(os.path.join(folder, kind), exist_ok=True)
         with open(os.path.join(folder, kind, f"{day.isoformat()}.jsonl"), "a") as f:
             f.write("".join(json.dumps(r) + "\n" for r in these))
 
 
-def settings(app, profile=True, scrolled=False, links=False):
+def settings(app, profile=True, scrolled=False, links=False, memory=False):
     win = app.window(opts())
     from baudelib import hosts
     assert hosts.start_here(), "this machine's host"
@@ -117,6 +130,17 @@ def settings(app, profile=True, scrolled=False, links=False):
         for _ in range(3):
             T.pump(0.5)
             ok, pt = page.made["links"].compute_point(sw.get_child(), Graphene.Point())
+            sw.get_vadjustment().set_value(pt.y - 40)
+        T.pump(0.5)
+    if memory:  # (to Memory: each process's memory and objects, Baude's opened to what grew)
+        from gi.repository import Graphene, Gtk
+        T.wait_for(lambda: "memory" in page.groups, "Memory", 30)
+        T.wait_for(lambda: any(getattr(r, "get_title", lambda: "")() == "Baude" for r in page.rows["memory"]), "Baude's", 30)
+        next(r for r in page.rows["memory"] if getattr(r, "get_title", lambda: "")() == "Baude").set_expanded(True)
+        sw = T.find(page, Gtk.ScrolledWindow)[0]
+        for _ in range(3):
+            T.pump(0.5)
+            ok, pt = page.made["memory"].compute_point(sw.get_child(), Graphene.Point())
             sw.get_vadjustment().set_value(pt.y - 40)
         T.pump(0.5)
     if scrolled:  # (its foot: the machine, the processes, line profiling)
@@ -149,6 +173,13 @@ def _(app):
        size=(1200 + SIDEBAR, H + 100))
 def _(app):
     return settings(app, links=True)
+
+
+@scene("39j-telemetry-memory", "Settings → Telemetry at Memory: each process's memory and Python objects as its "
+                               "latest snapshot has them, Baude's opened to the types that grew most over the last "
+                               "10 minutes, then its totals; Trace Memory switched off", size=(1200 + SIDEBAR, H + 100))
+def _(app):
+    return settings(app, memory=True)
 
 
 @scene("39h-telemetry-no-profiler", "Settings → Telemetry on a host without line_profiler (BAUDE_HIDE_DEPS="

@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "One of a process's memory totals, in a memory snapshot.",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Which: rss, footprint (macOS's, Activity Monitor's; Linux: RSS and swap), uss (Linux: private), malloc (what malloc has out), purgeable (macOS: malloc's caches the system may take back), traced (what tracemalloc counts, while memory's traced); the phone's: java_used, java_max (Runtime's), native_allocated, native_size (Debug's native heap), and Debug.MemoryInfo's pss_java, pss_native, pss_code, pss_stack, pss_graphics, pss_private_other, pss_system, pss_total."
+    },
+    "bytes": {
+      "type": "integer",
+      "description": "It, in bytes."
+    }
+  },
+  "required": [
+    "name",
+    "bytes"
+  ],
+  "additionalProperties": false
+}

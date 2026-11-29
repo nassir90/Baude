@@ -1714,6 +1714,20 @@ class TelemetryFront(Obj):
     """
 
 
+class TelemetryHeld(Obj):
+    """What a process holds of one kind, in a memory snapshot: a Python type's objects (Baude's, Record's, the host's),
+    or one of the phone's app's caches and lists.
+
+        name (string): The type's (module.Class; builtins' bare) or the cache's name.
+        count (integer): How many it holds.
+        bytes (integer or None): About how many bytes they take (a Python type's measured from one object in 64,
+            scaled up; null: not known).
+        count_change (integer or None): Its count's change since the snapshot before (null: the first; a rolled-
+            up row's, added up over its span).
+        bytes_change (integer or None): Its bytes' change since the snapshot before, as count_change.
+    """
+
+
 class TelemetryLine(Obj):
     """A line of code line_profiler timed.
 
@@ -1774,6 +1788,35 @@ class TelemetryLink(Obj):
         trace (string or None): A down's or failed's: the trace id (Trace's) of the last request sent on it, to
             find what that request did on its host (its errors' rows).
     """
+
+
+class TelemetryMemory(Obj):
+    """What a process held, in a memory snapshot taken while telemetry is on: every 30 seconds with someone at its
+    machine (every 2 minutes with nobody; the phone's app's every 30 seconds in front, every 2 minutes behind, none
+    while it's frozen); older ones rolled up, a row each 10 minutes after a day and a row an hour after a week.
+
+        at (number): When, in seconds since the epoch.
+        app ('host' | 'baude' | 'record' | 'phone'): Whose: the host's process, Baude's, Record's, or the
+            phone's app (its host too).
+        pid (integer or None): Its process id.
+        took (number or None): How long the snapshot took, in seconds (a Python process's off its main loop,
+            letting it run between).
+        objects (integer or None): A Python process's objects that the garbage collector follows (null: a
+            phone).
+        trim (integer or None): The phone's: the last level Android asked its app to trim its memory to
+            (ComponentCallbacks2's onTrimMemory), since it started (null: none yet).
+        totals (array of TelemetryTotal): Its memory totals.
+        held (array of TelemetryHeld): What it holds: a Python process's 25 most numerous types and 25 largest,
+            and the 10 that changed most since the snapshot before; the phone's app's caches and lists, each.
+        sites (array of TelemetrySite): While memory's traced (trace_memory): the 25 lines that allocated most
+            of what it holds (left out while it isn't).
+        commit (string or None): The commit its code is (its first 12 characters).
+        wire (integer or None): The wire's version its code speaks.
+        span (number or None): A rolled-up row's: the seconds it stands for (600, 3600), from at on; its totals
+            and objects their mean, its types and sites as its last snapshot had them with their changes added
+            up (null: one snapshot).
+    """
+    _refs = {"totals": "TelemetryTotal", "held": "TelemetryHeld", "sites": "TelemetrySite"}
 
 
 class TelemetryModel(Obj):
@@ -1898,6 +1941,18 @@ class TelemetrySender(Obj):
     """
 
 
+class TelemetrySite(Obj):
+    """A line that allocated what a process still holds (tracemalloc's), in a memory snapshot taken while memory's
+    traced.
+
+        where (string): Its file and line, file:line.
+        bytes (integer): What it allocated that's still held, in bytes.
+        count (integer): In how many blocks.
+        bytes_change (integer or None): Its bytes' change since the snapshot before (null: the first).
+        count_change (integer or None): Its blocks' change since the snapshot before (null: the first).
+    """
+
+
 class TelemetryState(Obj):
     """A host's telemetry: on or off, line profiling on or off, and what each process on its machine profiles.
 
@@ -1905,9 +1960,23 @@ class TelemetryState(Obj):
         line_profiler (boolean): line_profiler is installed for the host's Python.
         line_profiling (boolean): Line profiling on: each process profiles its functions while telemetry's on
             too (off unless switched on).
+        trace_memory (boolean): Memory traced: each process's memory snapshots keep the lines that allocated
+            most (off unless switched on; an older host says nothing).
         profiling (array of TelemetryProfiling): Each process's: the host's, Baude's, Record's.
     """
     _refs = {"profiling": "TelemetryProfiling"}
+
+
+class TelemetryTotal(Obj):
+    """One of a process's memory totals, in a memory snapshot.
+
+        name (string): Which: rss, footprint (macOS's, Activity Monitor's; Linux: RSS and swap), uss (Linux:
+            private), malloc (what malloc has out), purgeable (macOS: malloc's caches the system may take back),
+            traced (what tracemalloc counts, while memory's traced); the phone's: java_used, java_max
+            (Runtime's), native_allocated, native_size (Debug's native heap), and Debug.MemoryInfo's pss_java,
+            pss_native, pss_code, pss_stack, pss_graphics, pss_private_other, pss_system, pss_total.
+        bytes (integer): It, in bytes.
+    """
 
 
 class TelemetryUsage(Obj):
@@ -3057,18 +3126,21 @@ class TelemetryReadReply(Obj):
             devices did.
         metrics (array of TelemetrySample): Its samples.
         profiles (array of TelemetryProfile): Its line profiles.
+        memory (array of TelemetryMemory): Its processes' memory snapshots.
         errors (array of TelemetryError): The errors of the processes on its machine that happened in the
             stretch, the last to happen first.
         counters (array of TelemetryCounters): Its processes' counts, a row a process a minute.
         counted (array of TelemetryCount): Its processes' counts added up over the stretch, by process, kind and
             name, the most times first.
         usage (TelemetryUsage or None): Its turns added up.
-        truncated (array of 'events' | 'links' | 'metrics' | 'profiles' | 'counters' | 'errors' | 'counted'):
-            Each list cut short by limit (the latest kept): a read is never cut short without saying so.
+        truncated (array of 'events' | 'links' | 'metrics' | 'profiles' | 'counters' | 'errors' | 'counted' |
+            'memory'): Each list cut short by limit (the latest kept): a read is never cut short without saying
+            so.
     """
     _refs = {"state": "TelemetryState", "events": "TelemetryEvent", "links": "TelemetryLink",
-             "metrics": "TelemetrySample", "profiles": "TelemetryProfile", "errors": "TelemetryError",
-             "counters": "TelemetryCounters", "counted": "TelemetryCount", "usage": "TelemetryUsage"}
+             "metrics": "TelemetrySample", "profiles": "TelemetryProfile", "memory": "TelemetryMemory",
+             "errors": "TelemetryError", "counters": "TelemetryCounters", "counted": "TelemetryCount",
+             "usage": "TelemetryUsage"}
 
 
 class TelemetrySetReply(Obj):
@@ -3218,15 +3290,16 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TaskRunRef": TaskRunRef, "TaskTrigger": TaskTrigger, "TaskVariable": TaskVariable,
          "TelemetryCount": TelemetryCount, "TelemetryCounters": TelemetryCounters, "TelemetryCrumb": TelemetryCrumb,
          "TelemetryDay": TelemetryDay, "TelemetryError": TelemetryError, "TelemetryEvent": TelemetryEvent,
-         "TelemetryFront": TelemetryFront, "TelemetryLine": TelemetryLine, "TelemetryLink": TelemetryLink,
-         "TelemetryModel": TelemetryModel, "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc,
-         "TelemetryProfile": TelemetryProfile, "TelemetryProfiling": TelemetryProfiling,
-         "TelemetrySample": TelemetrySample, "TelemetrySender": TelemetrySender, "TelemetryState": TelemetryState,
-         "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo, "Theme": Theme, "ThemeFiles": ThemeFiles,
-         "ThemePackage": ThemePackage, "ToolNames": ToolNames, "Trace": Trace, "TraceFrom": TraceFrom,
-         "TurnEnd": TurnEnd, "Update": Update, "UsageLimit": UsageLimit, "UsageReading": UsageReading,
-         "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState, "Where": Where,
-         "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
+         "TelemetryFront": TelemetryFront, "TelemetryHeld": TelemetryHeld, "TelemetryLine": TelemetryLine,
+         "TelemetryLink": TelemetryLink, "TelemetryMemory": TelemetryMemory, "TelemetryModel": TelemetryModel,
+         "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc, "TelemetryProfile": TelemetryProfile,
+         "TelemetryProfiling": TelemetryProfiling, "TelemetrySample": TelemetrySample,
+         "TelemetrySender": TelemetrySender, "TelemetrySite": TelemetrySite, "TelemetryState": TelemetryState,
+         "TelemetryTotal": TelemetryTotal, "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo,
+         "Theme": Theme, "ThemeFiles": ThemeFiles, "ThemePackage": ThemePackage, "ToolNames": ToolNames,
+         "Trace": Trace, "TraceFrom": TraceFrom, "TurnEnd": TurnEnd, "Update": Update, "UsageLimit": UsageLimit,
+         "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState,
+         "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
          "AccountsReply": AccountsReply, "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed,
          "Archived": Archived, "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
          "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened,
@@ -5124,7 +5197,7 @@ class Ops(Area):
         return self._call("tasks", {"session": session, "set": set, "delete": delete}, host, TasksReply)
 
     def telemetry(self, *, app=None, pid=None, events=None, links=None, profile=None, profile_error=None,
-                  commit=None, wire=None, errors=None, counters=None, host=None):
+                  commit=None, wire=None, errors=None, counters=None, memory=None, host=None):
         """telemetry (Telemetry): An app's telemetry, told to its own machine's host as it happens (the phone's app to
         its own host), never on to another: what was done in chats, and what it profiled. Kept on that machine only
         (its state folder's telemetry/), while the host's telemetry is on. Its process id is how the host samples
@@ -5144,35 +5217,42 @@ class Ops(Area):
             errors (array of TelemetryError): Its errors since it last told, each once by its fingerprint with
                 how many times it happened (added to what the host keeps of it).
             counters (TelemetryCounters or None): What it counted since it last told them (about once a minute).
+            memory (TelemetryMemory or None): What it holds now (a memory snapshot), told on its own every 30
+                seconds or so while telemetry's on.
         """
         return self._call("telemetry", {"app": app, "pid": pid, "events": events, "links": links,
                                         "profile": profile, "profile_error": profile_error, "commit": commit,
-                                        "wire": wire, "errors": errors, "counters": counters}, host, Obj)
+                                        "wire": wire, "errors": errors, "counters": counters,
+                                        "memory": memory}, host, Obj)
 
     def telemetry_read(self, *, from_=None, to=None, what=None, limit=None, host=None):
         """telemetry_read (TelemetryRead): A host's telemetry over a stretch: its chat events, its samples, its line
         profiles, and its turns added up, its errors, its processes' counts (each minute's, or added up), its apps'
-        links' drops; its telemetry state with it. Any member of the mesh may ask any other: one machine pulls every
-        host's and puts them together by their times.
+        links' drops, what its processes hold (memory: asked for by name only); its telemetry state with it. Any
+        member of the mesh may ask any other: one machine pulls every host's and puts them together by their times.
 
             from (number): From, in seconds since the epoch.
             to (number or None): To (null: now).
             what (array of 'events' | 'metrics' | 'profiles' | 'usage' | 'errors' | 'counters' | 'counted' |
-                'links'): What's wanted (none: only the state).
+                'links' | 'memory'): What's wanted (none: only the state).
             limit (integer or None): The most events, samples, profiles, counts and errors each (default 5000):
                 what's cut is said in the answer's truncated.
         """
         return self._call("telemetry_read", {"from": from_, "to": to, "what": what,
                                              "limit": limit}, host, TelemetryReadReply)
 
-    def telemetry_set(self, *, on=None, line_profiling=None, app=None, functions=None, default=None, host=None):
-        """telemetry_set (TelemetrySet): A host's telemetry switched on or off, its line profiling switched on or off,
-        or what a process on its machine profiles named (or its defaults again), at run time: kept by the host, and
-        told to its machine's apps (Info's telemetry).
+    def telemetry_set(self, *, on=None, line_profiling=None, trace_memory=None, app=None, functions=None,
+                      default=None, host=None):
+        """telemetry_set (TelemetrySet): A host's telemetry switched on or off, its line profiling or memory tracing
+        switched on or off, or what a process on its machine profiles named (or its defaults again), at run time:
+        kept by the host, and told to its machine's apps (Info's telemetry).
 
             on (boolean or None): Telemetry on or off (null: as it is).
             line_profiling (boolean or None): Line profiling on or off: the host's process, Baude's and Record's
                 each profiling what it's told to while telemetry's on too (null: as it is).
+            trace_memory (boolean or None): Memory traced or not: the host's process, Baude's and Record's each
+                keeping the lines that allocated most of what they hold in their memory snapshots, while
+                telemetry's on too (it slows them; null: as it is).
             app (any): The process whose profiled functions are named or put back to its defaults: the host's,
                 Baude's or Record's (null: none).
             functions (array or None of string): What app's process profiles in place of its defaults: functions
@@ -5180,8 +5260,9 @@ class Ops(Area):
             default (boolean or None): True: what app's process profiles is its defaults again (Baude's own
                 pick, lineprofile.DEFAULTS), what was named in their place dropped.
         """
-        return self._call("telemetry_set", {"on": on, "line_profiling": line_profiling, "app": app,
-                                            "functions": functions, "default": default}, host, TelemetrySetReply)
+        return self._call("telemetry_set", {"on": on, "line_profiling": line_profiling,
+                                            "trace_memory": trace_memory, "app": app, "functions": functions,
+                                            "default": default}, host, TelemetrySetReply)
 
     def terminal(self, *, argv=None, cwd=None, title=None, columns=None, rows=None, attach=None, host=None):
         """terminal (Terminal): A terminal on this host (Multiplex's, baudelib.hostterminal): a program run in a pty

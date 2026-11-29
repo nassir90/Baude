@@ -647,7 +647,7 @@ abstract class Screens(private val theme: String) {
         telemetryFixture()
         show {
             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
-                .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = true).requiredHeight(1640.dp)) {
+                .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = true).requiredHeight(2900.dp)) {
                 dev.baude.android.TelemetryPage()
             }
         }

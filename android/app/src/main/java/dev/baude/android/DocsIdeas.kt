@@ -1,0 +1,117 @@
+package dev.baude.android
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+/** PROTOTYPE (fix/docs-changes-ideas, mockups only): ways a Bot's docs changes could be seen without approving them.
+ * 'A' Meta's changes bar, 'B' a per-Bot setting, 'C' a feed of changes, 'D' marks on the changed pages; null: as now. */
+var docsIdea: Char? = null
+
+/** The page with the Bot's changes kept, nothing to accept: each change drawn as Record draws one, with the idea's
+ * chrome over it. */
+@Composable
+fun DocsIdeaMemory(a: List<String>, pending: List<Hunk>) {
+    val c = LocalBaude.current
+    Column(Modifier.fillMaxSize()) {
+        when (docsIdea) {
+            'A' -> Row(Modifier.fillMaxWidth().padding(horizontal = Gap.chatH, vertical = 6.dp).clip(RoundedCornerShape(8.dp))
+                .background(c.accentBg.copy(alpha = 0.12f)).padding(start = 10.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("3 changes since you last looked · 1 of 3", style = Type.caption, color = c.fg, modifier = Modifier.weight(1f))
+                IconButton(Adwaita.GoUp, "Previous change") {}
+                IconButton(Adwaita.GoDown, "Next change") {}
+                Text("Undo", style = Type.bold, color = c.fg, modifier = Modifier.padding(horizontal = 8.dp))
+                Text("Seen", style = Type.bold, color = c.fg, modifier = Modifier.padding(start = 4.dp, end = 8.dp))
+            }
+            'B' -> Column(Modifier.fillMaxWidth().padding(horizontal = Gap.chatH, vertical = 6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Its changes to its docs", style = Type.bold, color = c.fg, modifier = Modifier.weight(1f))
+                    Row(Modifier.clip(RoundedCornerShape(8.dp))) {
+                        Text("Keep them", style = Type.bold, color = c.fg, modifier = Modifier.background(c.fg.copy(alpha = 0.22f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp))
+                        Text("Wait for me", style = Type.bold, color = c.fg, modifier = Modifier.background(c.fg.copy(alpha = 0.10f))
+                            .padding(horizontal = 12.dp, vertical = 8.dp))
+                    }
+                }
+                Text("Kept as it wrote them · changed 2 min ago · Undo", style = Type.caption, color = c.dim,
+                    modifier = Modifier.padding(top = 4.dp))
+            }
+            'C' -> Row(Modifier.fillMaxWidth().padding(horizontal = Gap.chatH, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Added 14:02 · from Changes", style = Type.caption, color = c.dim, modifier = Modifier.weight(1f))
+                Button("Undo this change") {}
+            }
+        }
+        Column(Modifier.fillMaxSize().inside(c).verticalScroll(rememberScrollState())
+            .padding(horizontal = Gap.chatH, vertical = Gap.chatV), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (docsIdea == 'B') { Prose(applied(a, pending).joinToString("\n")); return@Column }
+            var at = 0
+            for (h in pending) {
+                if (at < h.from) Prose(a.subList(at, h.from).joinToString("\n"))
+                MarkdownView(diffMarkdown(a.subList(h.from, h.to).joinToString("\n"), h.lines.joinToString("\n")), under = c.inside)
+                at = h.to
+            }
+            if (at < a.size) Prose(a.subList(at, a.size).joinToString("\n"))
+        }
+    }
+}
+
+/** 'C': the Bot's changes to its docs, the newest first, in place of the list of pages; 'D': the list of pages, those
+ * changed since you last had them open marked with how many. */
+@Composable
+fun DocsIdeaTree(pages: List<String>, files: Set<String>) {
+    val c = LocalBaude.current
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+        if (docsIdea == 'C') {
+            val feed = listOf("Today" to null, "memory" to ("14:02" to "Added: UI asks come with mockups"),
+                "memory" to ("14:02" to "Keep updates short, one line each"), "memory" to ("14:01" to "Took out: Telemetry follow-up"),
+                "Guides › Style" to ("11:40" to "Added: Plain words."), "Yesterday" to null,
+                "Deploys" to ("18:15" to "New page"), "memory" to ("09:30" to "Added: Phone fast reconnect"))
+            for ((i, e) in feed.withIndex()) {
+                val (what, row) = e
+                if (row == null) {
+                    Text(what, style = Type.folder, color = c.dim, modifier = Modifier.padding(start = Gap.rowStart + Tokens.Rows.start,
+                        top = if (i > 0) 14.dp else 4.dp, bottom = 2.dp))
+                    continue
+                }
+                Column(Modifier.fillMaxWidth().padding(top = Tokens.Rows.space).padding(horizontal = 6.dp)
+                    .clip(RoundedCornerShape(6.dp)).background(if (i == 1) c.fg.copy(alpha = 0.10f) else c.fg.copy(alpha = 0f))
+                    .padding(horizontal = Gap.rowStart + Tokens.Rows.start - 6.dp, vertical = 4.dp)) {
+                    Row {
+                        Text(what, style = Type.bold, color = c.fg, modifier = Modifier.weight(1f))
+                        Text(row.first, style = Type.caption, color = c.dim)
+                    }
+                    Text(row.second, style = Type.caption, color = c.dim)
+                }
+            }
+            return@Column
+        }
+        val marked = mapOf("memory" to 3, "Guides:Style" to 1, "Deploys" to 1)
+        for (p in pages) {
+            val n = marked[p]
+            Row(Modifier.fillMaxWidth().padding(top = Tokens.Rows.space).heightIn(min = Gap.row)
+                .padding(start = Gap.rowStart + Tokens.Rows.start + Tokens.Rows.indent * p.count { it == ':' }, end = Gap.rowStart + 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(p.substringAfterLast(':'), style = if (n != null) Type.bold else Type.body,
+                    color = if (p in files) c.fg else c.dim, modifier = Modifier.weight(1f))
+                if (n != null) Text("$n", style = Type.caption.copy(fontWeight = FontWeight.Bold), color = c.success)
+            }
+        }
+    }
+}

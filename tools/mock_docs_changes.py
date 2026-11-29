@@ -25,13 +25,16 @@ DOCS = {"memory.md": TEXT, "Guides.md": "# Guides", "Guides/Style.md": "# Style\
         "Deploys.md": "# Deploys", "People.md": "# People"}
 
 
+CLEAN = False  # (the page as it reads, its changes kept: B's)
+
+
 class Host:
     state = "alive"
     key = "mock"
 
     def request(self, msg, done):
         if msg["op"] == "memory":
-            done({"op": "memory", "session": msg["session"], "text": TEXT, "seen": SEEN, "mtime": 1,
+            done({"op": "memory", "session": msg["session"], "text": TEXT, "seen": TEXT if CLEAN else SEEN, "mtime": 1,
                   "path": "/b/docs/memory.md"})
         elif msg.get("action") == "list":
             done({"op": "bot_docs", "session": msg["session"], "entries":
@@ -85,6 +88,9 @@ def before_editor(page, w):
 
 
 def png(win, name):
+    win.panel.memory_page.set_visible(True)
+    ed = win.panel.memory.editor
+    ed.buf.place_cursor(ed.buf.get_end_iter())  # (no line's markup shown off the caret's: none on its last, empty)
     T.pump(0.6)
     snap = Gtk.Snapshot()
     Gtk.WidgetPaintable(widget=win).snapshot(snap, win.get_width(), win.get_height())
@@ -108,6 +114,7 @@ before_editor(page, bar)
 png(win, "a-changes-bar")
 T.close(win)
 
+CLEAN = True
 # B: a per-Bot setting on the bar: its changes kept as it writes them, or waiting for you (as today)
 win, page = page_in_window()
 review_only(page)
@@ -125,6 +132,7 @@ note.set_margin_start(14)
 page.main.insert_child_after(note, row)
 png(win, "b-trust-setting")
 T.close(win)
+CLEAN = False
 
 # C: a feed of changes in the column beside the page, the newest first, nothing to accept: one picked is shown on
 # the page, Undo in its row

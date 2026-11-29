@@ -224,7 +224,7 @@ fun MemoryText(hostId: String, sid: String, here: Boolean) {
     val ctx = LocalContext.current
     val m = remember(hostId, sid) { MemoryState.of(hostId, sid) }
     val say = { t: String -> Toast.makeText(ctx, t, Toast.LENGTH_SHORT).show() }
-    LaunchedEffect(here) { if (here) m.load() else m.save(said = say) }
+    LaunchedEffect(here) { if (docsIdea != null) return@LaunchedEffect; if (here) m.load() else m.save(said = say) }
     DisposableEffect(m) { onDispose { m.save(said = say) } }
     DisposableEffect(hostId, sid) {
         val l: (String, JSONObject) -> Unit = { at, msg ->
@@ -254,6 +254,7 @@ fun MemoryText(hostId: String, sid: String, here: Boolean) {
     Column(Modifier.fillMaxSize()) {
         if (offline != null) GreyBanner(if (m.edits > 0) "$offline Your changes are saved once it's back."
             else Wording.BotMemory.lastSaved(said = offline))
+        if (docsIdea != null) { DocsIdeaMemory(a, pending); return@Column }  // (PROTOTYPE: DocsIdeas.kt)
         Box(Modifier.fillMaxSize().inside(c)) {
             if (pending.isEmpty()) { // (drawn as it reads, its Markdown formatted; Edit, or a tap, for its text:
                 // BaudeInternal#350)

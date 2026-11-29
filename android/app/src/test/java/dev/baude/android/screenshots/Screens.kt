@@ -1427,6 +1427,39 @@ abstract class Screens(private val theme: String) {
         screen("05zb-bot-memory-change")
     }
 
+    // (PROTOTYPE, fix/docs-changes-ideas: four ways a Bot's docs changes could be seen without approving them)
+    private fun docsIdea(which: Char, name: String) {
+        val seen = "# Owner\n\nSolo dev, wants action. Keep updates short.\n\n## Standing rules\n\n- Deploy from main only.\n" +
+            "- Never ask for a go-ahead.\n- Renders: desktop and phone.\n\n## In progress\n\n- Telemetry follow-up.\n- Phone fast reconnect.\n"
+        val text = "# Owner\n\nSolo dev, wants action. Keep updates short, one line each.\n\n## Standing rules\n\n" +
+            "- Deploy from main only.\n- Never ask for a go-ahead.\n- Renders: desktop and phone.\n- UI asks come with rendered mockups.\n\n" +
+            "## In progress\n\n- Phone fast reconnect.\n- Docs changes without approving.\n"
+        val bot = "33333333-3333-4333-8333-333333333333"
+        val m = dev.baude.android.MemoryState.of("h1", bot)
+        m.base = text
+        m.text = text
+        m.seen = seen
+        val d = dev.baude.android.DocsState.of("h1", bot)
+        d.pages = listOf("Deploys", "Guides", "Guides:Style", "memory", "People")
+        d.files = setOf("Deploys", "Guides", "Guides:Style", "memory", "People")
+        val now = System.currentTimeMillis() / 1000.0
+        Mesh.sessions["h1"] = listOf(Msg.Session(id = bot, title = "Helper", state = "idle", updated = now, said = now,
+            created = now - 600, bot = Msg.BotListing(name = "Helper")))
+        dev.baude.android.docsIdea = which
+        try {
+            show { ChatShell("h1", bot, back = {}, open = { _, _ -> }, feedback = {}, first = "memory") }
+            laidOut()
+            screen(name)
+        } finally {
+            dev.baude.android.docsIdea = null
+        }
+    }
+
+    @Test fun docsIdeaA() = docsIdea('A', "docs-idea-a")
+    @Test fun docsIdeaB() = docsIdea('B', "docs-idea-b")
+    @Test fun docsIdeaC() = docsIdea('C', "docs-idea-c")
+    @Test fun docsIdeaD() = docsIdea('D', "docs-idea-d")
+
     @Test @Config(qualifiers = "+h1300dp") fun inboxAskPictureButtons() {
         inboxFixture()
         show { dev.baude.android.AskScreen("h1", "logo", {}) }

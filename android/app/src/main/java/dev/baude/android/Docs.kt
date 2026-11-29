@@ -132,8 +132,8 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
     val ctx = LocalContext.current
     val d = remember(hostId, sid) { DocsState.of(hostId, sid) }
     val say = { t: String -> Toast.makeText(ctx, t, Toast.LENGTH_SHORT).show() }
-    var tree by remember(hostId, sid) { mutableStateOf(false) }
-    LaunchedEffect(here) { if (here) d.list() else d.save(say) }
+    var tree by remember(hostId, sid) { mutableStateOf(docsIdea == 'C' || docsIdea == 'D') }  // (PROTOTYPE)
+    LaunchedEffect(here) { if (docsIdea != null) return@LaunchedEffect; if (here) d.list() else d.save(say) }
     DisposableEffect(d) { onDispose { d.save(say) } }
     LaunchedEffect(d.edits) {
         if (d.edits == 0) return@LaunchedEffect
@@ -143,6 +143,7 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
+                tree && (docsIdea == 'C' || docsIdea == 'D') -> DocsIdeaTree(d.pages, d.files)  // (PROTOTYPE)
                 tree -> DocTree(d) { p -> d.open(p, say); tree = false }
                 d.doc == null -> MemoryText(hostId, sid, here)
                 else -> DocText(d)

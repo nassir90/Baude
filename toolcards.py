@@ -148,6 +148,22 @@ def answer_line(inp):
     return _first_line(inp["text"]) if isinstance(inp.get("text"), str) else ""
 
 
+ASKS_PERSON = ("mcp__chat__ask_user", "mcp__chat__revise_ask")  # (an ask of the person: shown in the chat as the
+# Inbox shows it, inboxview.AskInChat)
+
+
+def ask_made(text):
+    """The ask an ask_user or revise_ask call made or put anew (its result's ask id), or None."""
+    try:
+        got = json.loads(text or "")
+        if isinstance(got, dict) and isinstance(got.get("content"), list):
+            got = json.loads("".join(c.get("text") or "" for c in got["content"] if isinstance(c, dict)))
+    except ValueError:
+        return None
+    aid = got.get("ask") if isinstance(got, dict) else None
+    return aid if isinstance(aid, str) and aid else None
+
+
 def answer_result(text):
     """What an answer_task call came back with ({task, run, values or text}; Codex's: inside the MCP result it gives),
     or None (it failed, or isn't that)."""
@@ -851,6 +867,8 @@ class ToolCard(Gtk.Box):
                 self.show_output()
         elif self.name == ANSWER_TASK and not is_error and (got := answer_result(text)) is not None:
             self.answer = got  # (it went through: the card says what was answered, no Output to open)
+        elif self.name in ASKS_PERSON and not is_error and (aid := ask_made(text)) is not None:
+            self.show_ask(aid)  # (the ask as the Inbox shows it, here in the chat)
         elif text and not is_error and self.base == "WebSearch" and not text.lstrip().startswith(("{", "[")):
             self.add_output_text(text, "__markdown__")
         elif text and not said_nothing(self.base, text, is_error):  # (it went through: no Output to open)
@@ -876,6 +894,16 @@ class ToolCard(Gtk.Box):
         # a backgrounded call's result only says it started: keep spinning until the task ends
         running_in_bg = self.task is not None and self.task.get("status", "running") == "running"
         self.set_state("error" if is_error else "background" if running_in_bg else "done")
+
+    def show_ask(self, aid):
+        """The ask the call made, as the Inbox shows it (inboxview.AskInChat), under the card's line: once."""
+        if getattr(self, "ask_view", None) is not None and self.ask_view.aid == aid:
+            return
+        import inboxview
+        if getattr(self, "ask_view", None) is not None:
+            self.grid.remove(self.ask_view)
+        self.ask_view = inboxview.AskInChat(aid)
+        self.grid.attach(self.ask_view, 0, 5, 1, 1)
 
     def bind_task(self, task):
         """The CLI turned this call into a background task (a command or a subagent)."""

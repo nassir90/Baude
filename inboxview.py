@@ -1164,3 +1164,38 @@ def run_log(ask, limit=60):
     lines = [f"Run {run.get('id')}: {run.get('status')}, started {time.strftime('%H:%M', time.localtime(run.get('started') or 0))}"]
     lines += [f"{x.get('kind')}: {x.get('text')}" for x in (got.get("log") or [])[-limit:]]
     return "\n".join(lines)
+
+
+class AskInChat(Gtk.Box):
+    """An ask a chat's agent made (its ask_user or revise_ask call), shown in the chat as the Inbox shows it (AskCard:
+    its title, its body cut, its form and buttons, live), under the call's card; once it's answered, or gone from the
+    Inbox, Answered in its place. Followed while it's in the window (the network's changes)."""
+
+    def __init__(self, aid):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["ask-in-chat"], margin_top=6)
+        self.aid, self.card, self.seen = aid, None, False
+        self.done = Gtk.Label(xalign=0, css_classes=["dim-label"], visible=False,
+                              label=wording.say("inbox.answered_in_chat"))
+        self.append(self.done)
+        self.connect("map", lambda *_: (network().listen(self.changed), self.changed()))
+        self.connect("unmap", lambda *_: self.changed in network().listeners and network().listeners.remove(self.changed))
+
+    def find(self):
+        return next((a for a in network().asks() if a.get("id") == self.aid), None)
+
+    def changed(self):
+        win = self.get_root()
+        if win is None or not hasattr(win, "open_ask"):
+            return
+        ask = self.find()
+        if ask is not None:
+            self.seen = True
+            if self.card is None:
+                self.card = AskCard(win, ask, lambda a: win.open_ask(a["server"].key, a["id"]))
+                self.prepend(self.card)
+            elif self.card.ask != ask:
+                self.card.update(ask)
+        elif self.card is not None:  # (answered: out of the Inbox)
+            self.remove(self.card)
+            self.card = None
+        self.done.set_visible(ask is None and self.seen)

@@ -4006,6 +4006,39 @@ def test_restart_puts_a_hosts_draft_back_at_once(app):
         close(win)
 
 
+def test_agents_ask_shown_in_its_chat(app):
+    """An ask an agent makes (ask_user) shows in its chat as the Inbox shows it: its card under the call's, live; once
+    it's answered (out of the Inbox), Answered in its place."""
+    import inboxview
+    import toolcards
+    win = app.window()
+    asks = [{"id": "a1", "session": win.session_id, "at": time.time(), "status": "waiting", "versions": [
+        {"n": 1, "title": "Approve the plan", "body": "Go ahead?", "buttons": ["Yes", "No"], "pictures": []}],
+        "server": type("R", (), {"key": "here", "state": "alive", "sessions": {}, "info": {}})()}]
+
+    class Net:
+        listeners = []
+
+        def asks(self):
+            return list(asks)
+    old = inboxview.network
+    inboxview.network = lambda: Net()
+    try:
+        card = toolcards.ToolCard("mcp__chat__ask_user", "t1")
+        win.transcript.append(card)
+        card.set_result([{"type": "text", "text": json.dumps({"ask": "a1", "version": 1, "status": "waiting"})}], False)
+        pump(0.3)
+        view = card.ask_view
+        assert isinstance(view, inboxview.AskInChat) and view.card is not None
+        assert "Approve the plan" in text_of(view)
+        asks.clear()
+        view.changed()
+        assert view.card is None and view.done.get_visible()
+    finally:
+        inboxview.network = old
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

@@ -931,8 +931,12 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
                                 valign=Gtk.Align.CENTER)
             sessionlist.bot_picture(self.bot_info(t, host),
                                     lambda tex: tex is not None and avatar.set_custom_image(tex))
-            box.append(imageviews.shaded_picture(avatar))
+            frame = imageviews.shaded_picture(avatar)
+            # (its left edge the names' letters', not their box's: a letter's ink starts in from where it's set)
+            frame.set_margin_start(max(0, Gtk.Label().create_pango_layout("N").get_pixel_extents()[0].x))
+            box.append(frame)
             row.avatar = avatar
+            row.add_css_class("bot-row")  # (as Baude's: twice a notebook's height, the pictures apart)
         row.name = pickers.FadeLabel(xalign=0, hexpand=True)  # (too long: it fades where it's cut)
         box.append(row.name)
         row.set_child(box)

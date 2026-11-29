@@ -4016,6 +4016,20 @@ def test_agents_ask_shown_in_its_chat(app):
         assert isinstance(view, inboxview.AskInChat) and isinstance(view.card, inboxview.AskCard)
         assert inboxview.title_of(inboxview.latest(ask)) in labels_text(view)
         assert view.card.clip.get_height() <= inboxview.CUT + 1, "cut as the Inbox's list cuts, pictures and all"
+        assert not view.card.view.from_line.get_visible(), "who it's from not said in the chat that asked (#397)"
+        short = {**ask, "id": "short-ask", "versions": [{**ask["versions"][-1], "body": "Short.", "pictures": [],
+                                                         "buttons": [{"label": "Go"}],
+                                                         "form": [{"name": f"f{i}", "type": "text", "label": f"Field {i}"}
+                                                                  for i in range(5)]}]}
+        ask["server"].inbox["short-ask"] = short
+        other = toolcards.ToolCard("mcp__chat__ask_user", "t2")
+        win.transcript.append(other)
+        other.set_result([{"type": "text", "text": json.dumps({"ask": "short-ask", "version": 1,
+                                                                "status": "waiting"})}], False)
+        pump(0.3)
+        clip = other.ask_view.card.clip
+        assert not clip.cut and clip.get_height() > inboxview.CUT, "its text all shown: not cut for its form and buttons (#396)"
+        ask["server"].inbox.pop("short-ask")
         assert not card.line.get_visible() and card.has_css_class("ask-call"), "the ask in the call's place"
         ask["server"].inbox.pop(ask["id"])
         view.changed()
@@ -4080,6 +4094,40 @@ def test_inbox_shows_every_waiting_chat(app):
             cut.meta.pop("cut", None)
             cut.asks.update(old_asks)
             server.changed()
+
+def test_inbox_dismissed_folded_under_days(app):
+    """The Inbox's Dismissed (BaudeInternal#399): folded till it's opened (kept), and inside, a heading for each day the
+    asks came as the sidebar's days are (Today, Yesterday, Oct 20), newest first."""
+    import scenes_inbox
+    win = scenes_inbox.base(app)
+    try:
+        page = win.open_inbox()
+        pump(0.3)
+        assert not page.dismissed_label.get_visible(), "nothing dismissed: no section"
+        host = next(iter(page.cards.values())).ask["server"]
+        now = time.time()
+        for (key, a), ago in zip(list(host.inbox.items())[:3], (60, 86400 + 60, 3 * 86400 + 60)):
+            host.inbox[key] = {**a, "status": "answered", "at": now - ago,
+                               "answer": {"button": -2, "label": "", "values": {}, "dismissed": True, "at": now}}
+        page.refresh()
+        pump(0.2)
+        assert page.dismissed_label.get_visible() and not page.dismissed_box.get_visible(), "folded by default"
+        page.dismissed_label.arrow.emit("clicked")
+        assert page.dismissed_box.get_visible() and baude.load_settings()["inbox_dismissed_open"] is True
+        kids, heads = [], []
+        child = page.dismissed_box.get_first_child()
+        while child is not None:
+            kids.append(child)
+            if isinstance(child, Gtk.Label):
+                heads.append(child.get_label())
+            child = child.get_next_sibling()
+        assert len(kids) == 6 and isinstance(kids[0], Gtk.Label) and isinstance(kids[1], baude.inboxview.AskCard), heads
+        assert heads[:2] == ["Today", "Yesterday"] and heads[2] not in ("Today", "Yesterday"), heads
+        assert baude.inboxview.InboxPage(win).dismissed_open, "kept: opened again as it was"
+        page.dismissed_label.arrow.emit("clicked")
+        assert not page.dismissed_box.get_visible() and baude.load_settings()["inbox_dismissed_open"] is False
+    finally:
+        baude.save_settings(inbox_dismissed_open=False)
         close(win)
 
 

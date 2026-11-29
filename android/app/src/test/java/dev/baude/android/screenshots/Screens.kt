@@ -91,6 +91,7 @@ abstract class Screens(private val theme: String) {
         Mesh.pictures.clear()
         Pictures.authors(emptyMap())
         dev.baude.android.Inbox.clear()
+        dev.baude.android.FeedbackDraft.clear()
     }
 
     @Test fun home() = render("01-home") { HomeScreen() }
@@ -1227,6 +1228,36 @@ abstract class Screens(private val theme: String) {
         show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
         laidOut()
         screen("inbox-waiting")
+
+    // (BaudeInternal#399: Dismissed folded till it's opened, then a heading for each day)
+    private fun dismissedFixture() {
+        inboxFixture()
+        val now = System.currentTimeMillis() / 1000.0
+        val gone = dev.baude.android.Inbox.asks.getValue("h1").take(3).zip(listOf(5_000.0, 100_000.0, 260_000.0)).mapIndexed { i, (a, ago) ->
+            Msg.InboxAsk.from(a.json().put("id", "gone$i").put("status", "answered").put("at", now - ago)
+                .put("answer", org.json.JSONObject().put("button", if (i == 0) -2 else 0).put("label", "Approve").put("values", org.json.JSONObject())
+                    .put("dismissed", i == 0).put("at", now - ago + 60)))
+        }
+        dev.baude.android.Inbox.asks["h1"] = dev.baude.android.Inbox.asks.getValue("h1").take(1) + gone
+    }
+
+    @Test @Config(qualifiers = "+h1300dp") fun inboxDismissedFolded() {
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+        dismissedFixture()
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-6-dismissed-folded")
+    }
+
+    @Test @Config(qualifiers = "+h1300dp") fun inboxDismissedOpen() {
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+        dismissedFixture()
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        tap(dev.baude.android.Wording.Inbox.dismissed)
+        laidOut()
+        screen("inbox-7-dismissed")
+        dev.baude.android.HomePrefs.inboxOpen.value = false
     }
 
     @Test @Config(qualifiers = "+h1300dp") fun inboxAsk() {
@@ -1366,6 +1397,22 @@ abstract class Screens(private val theme: String) {
         show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
         laidOut()
         screen("inbox-14-chat-list")
+    }
+
+    // (asks shown in the chats that made them: no sender (#397); a short one whole, no Show more (#396); one with
+    // pictures cut, Show more under it)
+    @Test @Config(qualifiers = "+h1600dp") fun inboxAskInChat() {
+        inboxFixture(chat = true)
+        show {
+            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {
+                dev.baude.android.AskInChat("chat")
+                dev.baude.android.AskInChat("logo")
+                dev.baude.android.AskInChat("limit") // (text and buttons only: whole)
+            }
+        }
+        laidOut()
+        screen("inbox-16-ask-in-chat")
     }
 
     @Test @Config(qualifiers = "+h1500dp") fun inboxChatStopped() {
@@ -2702,6 +2749,13 @@ I rewrote byte-pair merging to work on one flat array instead of a list of strin
         again.lines.addAll(longChat())
         repeat(30) { frame() }
         activity.window.decorView.captureRoboImage("build/screenshots/$theme/49-chat-reopened-host-back.png")
+    }
+
+    /** Send Feedback: the note box with its flat + icon button at the bottom right, text kept clear of it. */
+    @Test fun sendFeedback() {
+        dev.baude.android.FeedbackDraft.clear()
+        dev.baude.android.FeedbackDraft.text = "The bottom bar wraps onto two lines when the keyboard opens on a narrow screen."
+        render("51-send-feedback") { dev.baude.android.FeedbackScreen(listOf("screen: contacts"), back = {}) }
     }
 
     /** The keyboard up, then partway down past the bottom bar (as it is mid-way through going down): the keyboard

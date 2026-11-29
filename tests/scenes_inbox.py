@@ -190,6 +190,41 @@ def _(app):
     return win
 
 
+def dismiss(page, opened):
+    """Three asks of the Inbox dismissed, on three days, its Dismissed folded or opened."""
+    host = P.NET["lab"][1]
+    now = time.time()
+    for (key, a), ago in zip(list(host.inbox.items())[1:4], (60, 86400 + 60, 3 * 86400 + 60)):
+        host.inbox[key] = {**a, "status": "answered", "at": now - ago,
+                           "answer": {"button": -2, "label": "", "values": {}, "dismissed": True, "at": now}}
+    if opened != page.dismissed_open:
+        page.toggle_dismissed()
+    page.refresh()
+    T.pump(0.3)
+    adj = page.get_vadjustment()  # (to its foot: Dismissed in sight, under the asks)
+    adj.set_value(adj.get_upper())
+
+
+@scene("inbox-dismissed", "The Inbox's Dismissed folded, as it is till it's opened", size=SIZE)
+def _(app):
+    win = base(app)
+    page = win.open_inbox()
+    pictures(win)
+    tall(win, page, page.col)
+    dismiss(page, False)
+    return win
+
+
+@scene("inbox-dismissed-open", "The Inbox's Dismissed opened: a heading for each day its asks came, as the sidebar's", size=SIZE)
+def _(app):
+    win = base(app)
+    page = win.open_inbox()
+    pictures(win)
+    tall(win, page, page.col)
+    dismiss(page, True)
+    return win
+
+
 @scene("inbox-stopped", "The Inbox with an ask whose task went away: struck through, Not answered — the task stopped, "
                         "its buttons off", size=SIZE)
 def _(app):

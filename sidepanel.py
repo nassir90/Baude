@@ -58,14 +58,32 @@ class SidePanel(Gtk.Box):
     live = weakref.WeakSet()  # (every window's, while it's there: their commands' colours follow the theme)
     styled = False
 
+    def page_in_view(self):
+        """The switcher scrolled so the page shown's button is in view (the phone's bottom bar's does the same)."""
+        adj = self.switcher_scroll.get_hadjustment()
+        name = self.stack.get_visible_child_name()
+        pages = self.stack.get_pages()
+        n = pages.get_n_items()
+        i = next((k for k in range(n) if pages.get_item(k).get_name() == name), None)
+        if i is not None and n > 1 and adj.get_upper() > adj.get_page_size():
+            adj.set_value((adj.get_upper() - adj.get_page_size()) * i / (n - 1))
+        return False
+
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.add_css_class("side-panel")
         self.win, self.agent_rows, self.agent_boxes, self.proc_rows = win, {}, {}, {}
-        self.stack = Adw.ViewStack(vexpand=True)  # without this the pages get 0px of height
+        # (as wide at least as the page shown, not the widest page: the panel narrows as far as that page goes)
+        self.stack = Adw.ViewStack(vexpand=True, hhomogeneous=False)  # without vexpand the pages get 0px of height
         switcher = Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.NARROW,
                                     margin_top=6, margin_bottom=6, halign=Gtk.Align.CENTER)
-        self.append(switcher)  # (no rule under it: the frame has none: theming.CSS)
+        # (its pages in a row that scrolls sideways once the panel's narrower than they are, as the phone's bottom
+        # bar does, the page shown kept in view: they never hold the panel wide)
+        self.switcher_scroll = Gtk.ScrolledWindow(child=switcher, hscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+                                                  vscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_width=True,
+                                                  propagate_natural_height=True)
+        self.stack.connect("notify::visible-child", lambda *_: GLib.idle_add(self.page_in_view))
+        self.append(self.switcher_scroll)  # (no rule under it: the frame has none: theming.CSS)
         self.append(self.stack)
         self.switcher = switcher  # (a theme's skin draws it as a shelf of presents: themeskin.dress_shelf)
         if (skin := sys.modules.get("themeskin")) is not None and skin.active():

@@ -755,8 +755,8 @@ private const val RESTART_SNACK_MS = 10_000L
  * pause is let go of (restart free, only while it's still pending: never a restart of its own). See Thread on a row:
  * see(it), the restart held meanwhile (its snackbar says it's paused; Details, this again). */
 @Composable
-fun RestartBlockers(hostId: String, done: () -> Unit, see: ((Msg.RestartBlocker) -> Unit)? = null,
-                    initial: Msg.RestartState? = null) {
+fun RestartBlockers(hostId: String, done: () -> Unit, initial: Msg.RestartState? = null,
+                    see: ((Msg.RestartBlocker) -> Unit)? = null) {
     val c = LocalBaude.current
     Mesh.tick.value
     val conn = Mesh.conn(hostId)

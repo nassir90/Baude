@@ -255,11 +255,11 @@ class Backdrop(Gtk.GLArea):
     def _render(self, area, _ctx):
         if self.failed or not self.scene.ready:
             return False
+        import scenegl
+        fbo = scenegl.integer(self.scene.gl, scenegl.FRAMEBUFFER_BINDING)  # (GTK's, before a resize binds the scene's)
         s = area.get_scale_factor()
         w, h = area.get_width(), area.get_height()
         self.scene.resize(w, h, w * s, h * s)
-        import scenegl
-        fbo = scenegl.integer(self.scene.gl, scenegl.FRAMEBUFFER_BINDING)
         now = time.monotonic()
         dt = 0.0 if self.last is None else now - self.last
         self.last = now

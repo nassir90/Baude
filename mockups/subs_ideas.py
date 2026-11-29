@@ -39,7 +39,8 @@ def ago(s):
     if s < 24 * H:
         h, m = divmod(int(s // M), 60)
         return f"{h} h {m} min" if m and h < 3 else f"{h} h"
-    return f"{int(s // (24 * H))} days"
+    d = int(s // (24 * H))
+    return "1 day" if d == 1 else f"{d} days"
 
 
 def label(text, *classes, **kw):

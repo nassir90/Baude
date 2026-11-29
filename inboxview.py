@@ -875,6 +875,8 @@ class AskCard(Gtk.Box):
         self.append(head)
         self.view = AskView(win, ask, cut=True)
         self.append(self.view)
+        self.summary = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"], visible=False)  # (answered: what
+        self.append(self.summary)                                                             # was done, not the ask)
         touch = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         touch.connect("pressed", lambda *_: setattr(win, "inbox_selected", (self.ask["server"].key, self.ask["id"])))
         self.add_controller(touch)
@@ -891,6 +893,13 @@ class AskCard(Gtk.Box):
         self.title.set_tooltip_text(title)
         self.at.set_label(when(ask["at"]))
         self.at.set_visible(not gone)
+        done = ask.get("status") in ("answered", "withdrawn")
+        a = ask.get("answer") or {}
+        self.summary.set_label(wording.say("inbox.withdrawn") if ask.get("status") == "withdrawn" else
+                               wording.say("inbox.you_wrote", text=a["text"]) if a.get("text") else
+                               wording.say("inbox.you_pressed", button=a.get("label") or ""))
+        self.summary.set_visible(done)
+        self.view.set_visible(not done)
         self.dot.set_visible(False)  # (in the Inbox, every ask's there for you: no dot saying so, #379)
         (self.add_css_class if gone else self.remove_css_class)("ask-gone-card")
         self.title_label.set_opacity(0.55 if gone else 1.0)
@@ -908,13 +917,18 @@ class InboxPage(Gtk.ScrolledWindow):
         self.win, self.cards = win, {}
         self.col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_top=18, margin_bottom=18,
                            margin_start=28, margin_end=28)
+        self.asks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (what waits on you: no heading)
+        self.col.append(self.asks_box)
         self.pending_label = Gtk.Label(label=wording.say("inbox.comment_pending"), xalign=0,
                                        css_classes=["heading"], visible=False)
         self.col.append(self.pending_label)
-        self.pending_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.pending_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (answered, not yet taken)
         self.col.append(self.pending_box)
-        self.asks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
-        self.col.append(self.asks_box)
+        self.dismissed_label = Gtk.Label(label=wording.say("inbox.dismissed"), xalign=0,
+                                         css_classes=["heading"], visible=False)
+        self.col.append(self.dismissed_label)
+        self.dismissed_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)  # (answered lately: there to
+        self.col.append(self.dismissed_box)                                             # read again)
         self.others = pickers.TreeList(selection_mode=Gtk.SelectionMode.NONE, css_classes=["navigation-sidebar"])
         self.others.connect("row-activated", lambda _l, row: getattr(row, "info", None) and self.open_chat(row.info))
         others = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["session-sidebar"])
@@ -943,10 +957,11 @@ class InboxPage(Gtk.ScrolledWindow):
             card = self.cards.pop(key)
             card.get_parent().remove(card)
             discard(card)
-        prev = {self.pending_box: None, self.asks_box: None}
+        prev = {self.pending_box: None, self.asks_box: None, self.dismissed_box: None}
         for a in asks:
             key = (a["server"].key, a["id"])
-            group = self.pending_box if any(c.get("pending") for c in a.get("comments") or []) else self.asks_box
+            group = self.asks_box if a.get("status") in ("waiting", "stopped") else self.pending_box \
+                if any(c.get("pending") for c in a.get("comments") or []) else self.dismissed_box
             card = self.cards.get(key)
             if card is None:
                 card = self.cards[key] = AskCard(self.win, a, self.open_ask)
@@ -961,6 +976,7 @@ class InboxPage(Gtk.ScrolledWindow):
                     group.reorder_child_after(card, prev[group])
             prev[group] = card
         self.pending_label.set_visible(prev[self.pending_box] is not None)
+        self.dismissed_label.set_visible(prev[self.dismissed_box] is not None)
         self.fill_others()
         self.empty.set_visible(not asks and self.others.get_first_child() is None)
 
@@ -1189,7 +1205,9 @@ class AskInChat(Gtk.Box):
         self.connect("unmap", lambda *_: self.changed in network().listeners and network().listeners.remove(self.changed))
 
     def find(self):
-        return next((a for a in network().asks() if a.get("id") == self.aid), None)
+        """The ask, while it waits on the person (answered, or Dismissed: the call's own card, Answered)."""
+        return next((a for a in network().asks() if a.get("id") == self.aid and a.get("status") in
+                     ("waiting", "stopped")), None)
 
     @staticmethod
     def cut_card(card):

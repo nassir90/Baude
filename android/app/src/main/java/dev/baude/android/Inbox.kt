@@ -165,7 +165,11 @@ object Inbox {
         asks.clear(); forms.clear(); pictures.clear(); fetching.clear(); failed.clear(); versions.clear(); shown = null
     }
 
-    private fun kept(a: Msg.InboxAsk) = a.status == "waiting" || a.status == "stopped"
+    private fun kept(a: Msg.InboxAsk) = a.status in setOf("waiting", "stopped", "answered", "withdrawn") // (answered
+    // lately: Dismissed, as its host lists it)
+
+    /** Does it wait on you (the Inbox's top), not answered (Pending, Dismissed)? */
+    fun open(a: Msg.InboxAsk) = a.status == "waiting" || a.status == "stopped"
 
     /** (a link listed its sessions) Its host asked for its asks, once each link; one that says no has none. */
     fun listed(c: Connection) {
@@ -429,15 +433,23 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 10.dp)) {
-                    val (unsent, rest) = asks.partition { Inbox.pending(it.second) } // (written back to, not taken by its
-                    if (unsent.isNotEmpty()) {                                       // model yet: Pending, first: #639)
+                    val top = asks.filter { Inbox.open(it.second) } // (what waits on you: no heading)
+                    val unsent = asks.filter { !Inbox.open(it.second) && Inbox.pending(it.second) } // (answered, not yet
+                    val gone = asks.filter { !Inbox.open(it.second) && !Inbox.pending(it.second) } // taken; then Dismissed)
+                    items(top, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
+                        AskCard(h, a) { ask(h, a.id.orEmpty()) }
+                    }
+                    if (unsent.isNotEmpty()) {
                         item(key = "h:unsent") { GroupHead(Wording.Inbox.commentPending) }
                         items(unsent, key = { "u:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
-                            AskCard(h, a) { ask(h, a.id.orEmpty()) }
+                            DoneCard(h, a) { ask(h, a.id.orEmpty()) }
                         }
                     }
-                    items(rest, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
-                        AskCard(h, a) { ask(h, a.id.orEmpty()) }
+                    if (gone.isNotEmpty()) {
+                        item(key = "h:dismissed") { GroupHead(Wording.Inbox.dismissed) }
+                        items(gone, key = { "d:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
+                            DoneCard(h, a) { ask(h, a.id.orEmpty()) }
+                        }
                     }
                     if (pending.isNotEmpty()) {
                         item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests) }
@@ -555,8 +567,8 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                     if (!Inbox.chats(a) || a.status != "stopped") Box(Modifier.navigationBarsPadding()) {
                         AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot)) { text ->
                             Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r ->
-                                refused(r)?.let(::toast) ?: run { if (Inbox.chats(a)) back() } // (a chat's own: the
-                            }                                                          // words answer it, closed as a button's)
+                                refused(r)?.let(::toast) ?: back() // (the words answer it, closed as a button's)
+                            }
                         }
                     }
                 }
@@ -1104,7 +1116,7 @@ private fun ProposalDismiss(onClick: () -> Unit) {
 
 
 /** Is an ask in the Inbox now (waiting or stopped: AskInChat's to show in its call's place)? */
-fun inInbox(id: String) = Inbox.all().any { it.second.id == id }
+fun inInbox(id: String) = Inbox.all().any { it.second.id == id && Inbox.open(it.second) }
 
 /** An ask a chat's agent made (inboxview.AskInChat), in its call's place while it's in the Inbox: as the Inbox's list
  * shows it, drawn as a tool call is (no fill, the rule's border: Meta's settings as Settings' turned inside out), the
@@ -1113,7 +1125,7 @@ fun inInbox(id: String) = Inbox.all().any { it.second.id == id }
 fun AskInChat(id: String) {
     val c = LocalBaude.current
     Mesh.tick.value
-    val (h, a) = Inbox.all().firstOrNull { it.second.id == id } ?: return
+    val (h, a) = Inbox.all().firstOrNull { it.second.id == id && Inbox.open(it.second) } ?: return
     val v = a.versions?.lastOrNull() ?: return
     var open by remember(id) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().border(1.dp, c.rule, RoundedCornerShape(Gap.cardRadius))
@@ -1151,5 +1163,29 @@ private fun Comment(host: String, id: String, cm: JSONObject) {
                     }.padding(vertical = 4.dp))
             }
         }
+    }
+}
+
+
+/** An answered ask under Pending or Dismissed: its title and when, and what was done with it (You pressed …, You
+ * wrote …, Withdrawn), not the ask; opened, the ask. */
+@Composable
+private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
+    val c = LocalBaude.current
+    val v = a.versions?.lastOrNull() ?: return
+    val ans = a.answer
+    val said = when {
+        a.status == "withdrawn" -> Wording.Inbox.withdrawn
+        !ans?.text.isNullOrBlank() -> Wording.Inbox.youWrote(text = ans?.text.orEmpty())
+        else -> Wording.Inbox.youPressed(button = ans?.label.orEmpty())
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = Gap.inside, vertical = 4.dp).clip(RoundedCornerShape(10.dp))
+        .clickable(onClick = open).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(askTitle(v), style = Type.bold, color = c.fg, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim)
+        }
+        Text(said, style = Type.body, color = c.dim, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }

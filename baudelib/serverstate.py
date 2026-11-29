@@ -603,7 +603,11 @@ def bot_system(name, memory_path, memory):
             "work, what's in progress), and take out what's no longer true. Keep it short and current; the user can "
             "read and edit it too.\n"
             "Changes of yours the user rejects disappear from the file: don't put them back unless they ask you to "
-            "(memory.seen.md in the Bot folder is their copy of what they've accepted: leave it as it is).\n\n"
+            "(memory.seen.md in the Bot folder is their copy of what they've accepted: leave it as it is).\n"
+            "What the person does with your tasks' asks in their Inbox comes to you as a <baude-inbox ask=… title=… "
+            "task=…> block: <pressed> (a button) with its <field>s, or <wrote> (their words, which answer it as a "
+            "button would: it's out of the Inbox); <ask> holds the ask itself the first time you're told of it. Act "
+            "on it; to ask them again, your task raises it again, or revise it with mcp__mesh__revise_ask.\n\n"
             + ("Your memory as this run starts:\n<memory>\n" + told + "\n</memory>" + rest if told
                else "Your memory is empty so far."))
 

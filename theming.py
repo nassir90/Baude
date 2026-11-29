@@ -323,7 +323,6 @@ list.tasks-rows > row button { min-height: 24px; min-width: 24px; padding: 0; }
    row's), a rule over them; filling the page, on the panel's own */
 .side-panel .process-row { padding: 0; }
 .side-panel .process-header { background: transparent; }
-.side-panel .process-header > row { margin: 2px; }
 .side-panel .process-row .process-body { background-color: color-mix(in srgb, var(--card-shade-color) 50%, transparent);
   box-shadow: inset 0 1px var(--border-color); }
 /* (the inside's edge is the line. Filled as the frame is: left clear, the pixel between the panes shows the darker window

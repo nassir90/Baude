@@ -28,8 +28,8 @@ from baudelib import providers as providerslib  # noqa: E402
 from baudelib import tokens, toolnames, wording  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
 from baudelib.tasks import number_of  # noqa: E402
-from sessionlist import bot_picture, network, remote_info  # noqa: E402
-from widgets import Spinner, discard, ensure_icons, toast  # noqa: E402
+from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
+from widgets import Spinner, discard, ensure_icons, load_settings, save_settings, toast  # noqa: E402
 
 CUT = 160  # (px of an ask's body shown in the Inbox's list before Show more)
 FADE = 48  # (px the cut fades over)
@@ -948,11 +948,17 @@ class InboxPage(Gtk.ScrolledWindow):
         self.col.append(self.pending_label)
         self.pending_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (answered, not yet taken)
         self.col.append(self.pending_box)
-        self.dismissed_label = Gtk.Label(label=wording.say("inbox.dismissed"), xalign=0,
-                                         css_classes=["heading"], visible=False)
+        self.dismissed_open = bool(load_settings().get("inbox_dismissed_open"))  # (folded till opened, and kept)
+        self.dismissed_label = markdownview.group_header(wording.say("inbox.dismissed"), not self.dismissed_open,
+                                                         self.toggle_dismissed)
+        self.dismissed_label.set_margin_start(tokens.px("gap.header-start"))
+        self.dismissed_label.set_visible(False)
+        self.dismissed_label.add_css_class("session-sidebar")  # (the sidebar's header look: its small faint name)
         self.col.append(self.dismissed_label)
-        self.dismissed_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)  # (answered lately: there to
-        self.col.append(self.dismissed_box)                                             # read again)
+        self.dismissed_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,  # (answered lately: there to
+                                     css_classes=["session-sidebar"], visible=False)    # read again, a day's heading
+        self.col.append(self.dismissed_box)                                             # over each day's)
+        self.day_heads = {}  # (a day's key, sessionlist.date_group's: its heading)
         self.others = pickers.TreeList(selection_mode=Gtk.SelectionMode.NONE, css_classes=["navigation-sidebar"])
         self.others.connect("row-activated", lambda _l, row: getattr(row, "info", None) and self.open_chat(row.info))
         others = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["session-sidebar"])
@@ -981,7 +987,8 @@ class InboxPage(Gtk.ScrolledWindow):
             card = self.cards.pop(key)
             card.get_parent().remove(card)
             discard(card)
-        prev = {self.pending_box: None, self.asks_box: None, self.dismissed_box: None}
+        prev = {self.pending_box: None, self.asks_box: None}
+        gone = []  # (the Dismissed ones: placed under their days, below)
         for a in asks:
             key = (a["server"].key, a["id"])
             group = self.asks_box if a.get("status") in ("waiting", "stopped") else self.pending_box \
@@ -989,20 +996,63 @@ class InboxPage(Gtk.ScrolledWindow):
             card = self.cards.get(key)
             if card is None:
                 card = self.cards[key] = AskCard(self.win, a, self.open_ask)
-                group.insert_child_after(card, prev[group])
+                if group is not self.dismissed_box:
+                    group.insert_child_after(card, prev[group])
             else:
                 if card.ask != a or getattr(card.view, "face_alive", None) != (a["server"].state == "alive"):
                     card.update(a)  # (its host gone or back: drawn again too, #376)
-                if card.get_parent() is not group:
-                    card.get_parent().remove(card)
+                if group is self.dismissed_box:
+                    pass
+                elif card.get_parent() is not group:
+                    if card.get_parent() is not None:
+                        card.get_parent().remove(card)
                     group.insert_child_after(card, prev[group])
                 elif card.get_prev_sibling() is not prev[group]:
                     group.reorder_child_after(card, prev[group])
-            prev[group] = card
+            if group is self.dismissed_box:
+                gone.append(card)
+            else:
+                prev[group] = card
         self.pending_label.set_visible(prev[self.pending_box] is not None)
-        self.dismissed_label.set_visible(prev[self.dismissed_box] is not None)
+        self.fill_dismissed(gone)
         self.fill_others()
         self.empty.set_visible(not asks and self.others.get_first_child() is None)
+
+    def toggle_dismissed(self):
+        self.dismissed_open = not self.dismissed_open
+        save_settings(inbox_dismissed_open=self.dismissed_open)
+        self.dismissed_label.set_collapsed(not self.dismissed_open)
+        self.dismissed_box.set_visible(self.dismissed_open)
+
+    def fill_dismissed(self, gone):
+        """The Dismissed cards (newest first) under a heading for each day they came, as the sidebar's days are
+        (Today, Yesterday, Oct 20, Older): the section folded till it's opened."""
+        now, want, seen = time.time(), [], set()
+        for card in gone:
+            key, label = date_group(card.ask["at"], now)
+            if key not in seen:
+                seen.add(key)
+                if key not in self.day_heads:
+                    self.day_heads[key] = Gtk.Label(label=label, xalign=0, css_classes=["sidebar-folder"],
+                                                    margin_start=tokens.px("gap.header-start"))
+                self.day_heads[key].set_label(label)
+                want.append(self.day_heads[key])
+            want.append(card)
+        for key in [k for k in self.day_heads if k not in seen]:
+            head = self.day_heads.pop(key)
+            if head.get_parent() is not None:
+                head.get_parent().remove(head)
+        prev = None
+        for w in want:
+            if w.get_parent() is not self.dismissed_box:
+                if w.get_parent() is not None:
+                    w.get_parent().remove(w)
+                self.dismissed_box.insert_child_after(w, prev)
+            elif w.get_prev_sibling() is not prev:
+                self.dismissed_box.reorder_child_after(w, prev)
+            prev = w
+        self.dismissed_label.set_visible(bool(gone))
+        self.dismissed_box.set_visible(bool(gone) and self.dismissed_open)
 
     def fill_others(self):
         listed = [s for s in network().sessions() if not s.get("archived") and not s.get("draft")]

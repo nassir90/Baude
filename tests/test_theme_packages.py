@@ -1,0 +1,81 @@
+"""Theme packages on a host (baudelib/themes.py): a .baudetheme installed, listed with its size, SHA-256 and version,
+its colours read from inside it, given back in parts by theme_file, and one that reaches outside itself refused. The
+package is the app's own sample, Lanterns (android/tools/themes/sample.py)."""
+import base64
+import hashlib
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+import zipfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, ".."))
+from baudelib import themes  # noqa: E402
+
+SAMPLE = os.path.join(HERE, "..", "android", "app", "src", "test", "resources", "themes", "Lanterns.baudetheme")
+
+
+class ThemePackages(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.was = os.environ.get("XDG_DATA_HOME")
+        os.environ["XDG_DATA_HOME"] = self.dir
+        self.pkg = os.path.join(self.dir, "Lanterns.baudetheme")
+        shutil.copyfile(SAMPLE, self.pkg)
+
+    def tearDown(self):
+        if self.was is None:
+            os.environ.pop("XDG_DATA_HOME", None)
+        else:
+            os.environ["XDG_DATA_HOME"] = self.was
+        shutil.rmtree(self.dir)
+
+    def test_installed_listed_and_fetched_in_parts(self):
+        self.assertEqual(themes.install_package(self.pkg), "Lanterns")
+        t = {t["name"]: t for t in themes.listing()}["Lanterns"]
+        self.assertNotIn("error", t)
+        self.assertEqual(t["dark"]["libadwaita.accent_bg_color"], "#d97333")  # (tokens.json read from the package)
+        with open(self.pkg, "rb") as fh:
+            whole = fh.read()
+        self.assertEqual(t["package"], {"size": len(whole), "sha256": hashlib.sha256(whole).hexdigest(), "version": "1"})
+        got, offset = b"", 0
+        while True:
+            part = themes.package_part("Lanterns", offset, 1000)
+            self.assertEqual(part["sha256"], t["package"]["sha256"])
+            data = base64.b64decode(part["data"])
+            if not data:
+                break
+            got += data
+            offset += len(data)
+        self.assertEqual(got, whole)
+
+    def test_css_read_from_the_package(self):
+        with zipfile.ZipFile(self.pkg, "a") as z:
+            z.writestr("theme.css", "window { color: red; }\n")
+        themes.install_package(self.pkg)
+        self.assertIn("color: red", themes.theme("Lanterns")["css"])
+
+    def test_one_reaching_outside_refused(self):
+        bad = os.path.join(self.dir, "bad.baudetheme")
+        with zipfile.ZipFile(bad, "w") as z:
+            z.writestr("manifest.json", json.dumps({"name": "Bad"}))
+            z.writestr("../escape.txt", "x")
+        with self.assertRaises(ValueError):
+            themes.install_package(bad)
+        with zipfile.ZipFile(bad, "w") as z:  # (no manifest)
+            z.writestr("scene.json", "{}")
+        with self.assertRaises(ValueError):
+            themes.install_package(bad)
+
+    def test_no_package_no_part(self):
+        themes.save("Plain", css="label {}\n")
+        self.assertNotIn("package", themes.theme("Plain"))
+        with self.assertRaises(ValueError):
+            themes.package_part("Plain")
+
+
+if __name__ == "__main__":
+    unittest.main()

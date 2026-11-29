@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A theme's package as its host lists it: what the phone needs to know whether the one it has is this one.",
+  "properties": {
+    "size": {
+      "type": "integer",
+      "description": "Its size, in bytes."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Its SHA-256, in hex."
+    },
+    "version": {
+      "type": "string",
+      "description": "Its manifest's version, empty if it gives none."
+    }
+  },
+  "required": [
+    "size",
+    "sha256"
+  ],
+  "additionalProperties": false
+}

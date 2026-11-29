@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -425,16 +426,23 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 why = Msg.Error.from(r).said.orEmpty().ifBlank { Wording.BotBrowser.hostSaidNo }))
         }
     }
-    Box(Modifier.fillMaxSize().background(c.frame)) {
+    val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
+    val over = skin != null
+    Box(Modifier.fillMaxSize().background(if (over) androidx.compose.ui.graphics.Color.Transparent else c.frame).sceneTouches()) {
+    CompositionLocalProvider(LocalOverScene provides over) {
     Column(Modifier.fillMaxSize()) {
         Bar("Baude", left = true, end = {
             IconButton(Adwaita.Phone, Wording.ThisPhone.title, onClick = phone) // (its own agents: PhoneScreen)
             HomeMenu(settings, changelog, mesh, feedback, fixes, tool, subscriptions)
         })
         note()
+        // (the top: over a theme's scene it scrolls with the list, under the stage (open ground where the scene's
+        // tree and presents show), so the cards ride up over the scene; else it stays put over the list)
+        val top = @Composable {
         if (Mesh.hosts.isEmpty()) GreyBanner("Add a host to see its sessions.", onClick = { adding = true })
         // the top: New session and the host it's on, Open folder…, the Inbox, then the search and ⋮ (Baude's sidebar's top box)
-        Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)
+            .then(if (skin != null) Modifier.glass(skin).padding(6.dp) else Modifier), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 SidebarAction(Adwaita.DocumentNew, Wording.Sidebar.newSession, Modifier.weight(1f)) { newSession() }
                 HostPick()
@@ -454,19 +462,29 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
         val said = hostState(picked())
         val away = picked()?.let { !off(it) && Mesh.reach(it) == "away" } == true && said != null
         AnimatedVisibility(said != null, enter = expandVertically()) { if (away) Away() else HostBanner(said.orEmpty()) }
+        }
+        if (!over) Column { top() }
         val all = sections(query)
         val update = Update.state.value != ""
-        if (all.isEmpty()) {
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        LaunchedEffect(over) { if (over) listState.scrollToItem(0) } // (the stage come: shown, not scrolled past)
+        if (all.isEmpty() && !over) {
             Spacer(Modifier.weight(1f))
         } else LazyColumn(Modifier.fillMaxWidth().weight(1f).then(if (update) Modifier else Modifier.navigationBarsPadding())
-            .padding(horizontal = Gap.inside)) {
+            .padding(horizontal = Gap.inside), state = listState) {
+            if (over) {
+                item(key = "stage") { Spacer(Modifier.fillMaxWidth().height(ThemeScene.stage())) }
+                item(key = "top") { Column(Modifier.bleed(Gap.inside)) { top() } }
+            }
             for (sec in all) {
                 val folded = query.isBlank() && sec.key in HomePrefs.collapsed
                 if (sec.key != "bots") item(key = "h:" + sec.key) {
+                    Parcel(skin, top = true, bottom = folded || sec.rows.isEmpty()) {
                     Header(sec, folded, plus = sec.hostId?.takeIf { Mesh.conn(it)?.state == "up" }?.let { h ->
                         { newSession(h, sec.folder) } }) {
                         if (sec.key in HomePrefs.collapsed) HomePrefs.collapsed.remove(sec.key) else HomePrefs.collapsed.add(sec.key)
                         HomePrefs.save()
+                    }
                     }
                 }
                 if (folded) continue
@@ -478,13 +496,24 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 itemsIndexed(rows, key = { _, it -> sec.key + "/" + it.hostId + "/" + it.id }) { i, item ->
                     val kids = rows.getOrNull(i + 1)?.let { it.depth > item.depth } == true
                     CompositionLocalProvider(LocalOpenChat provides open) {
-                        if (isBot(item)) BotRow(item, kids) { open(item.hostId, item.id) }
-                        else SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
+                        if (isBot(item) && skin != null && skin.look("bot") == "postcard")
+                            Postcard(skin, Modifier.fillMaxWidth().padding(vertical = 4.dp).padding(start = 8.dp, top = 6.dp, bottom = 6.dp)) {
+                                BotRow(item, kids) { open(item.hostId, item.id) }
+                            }
+                        else if (isBot(item)) BotRow(item, kids) { open(item.hostId, item.id) }
+                        else if (skin == null) SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
+                        else if (sec.key == "bots") Box(Modifier.padding(vertical = 2.dp).glass(skin, 8.dp)) { // (a Bot on a host
+                            SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }            // that's gone)
+                        }
+                        else Parcel(skin, top = false, bottom = i == rows.lastIndex) {
+                            SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
+                        }
                     }
                 }
             }
         }
         if (update) UpdateBar()
+    }
     }
     // (each host keeping a restart of its daemon: a snackbar, as Baude toasts it)
     val restarts = Mesh.known().mapNotNull { (id, _, up) -> Mesh.conn(id)?.info?.restart?.takeIf { up }?.let { id to it } }
@@ -852,8 +881,10 @@ private fun Header(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle: (
         .padding(start = Tokens.Rows.padH + Gap.headerStart, end = Tokens.Rows.padH),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text(sec.label, style = Type.folder.copy(fontSize = 14.sp), color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.alpha(0.6f).weight(1f, fill = false))
+            val skin = LocalSkin.current?.takeIf { LocalOverScene.current }
+            Text(sec.label, style = if (skin != null) Type.folder.copy(fontSize = 14.sp).skinned(skin, 1.45f) else Type.folder.copy(fontSize = 14.sp),
+                color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.alpha(if (skin != null) 0.9f else 0.6f).weight(1f, fill = false))
             Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
                 Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
                     if (folded) Wording.Common.expand else Wording.Common.collapse, tint = c.fg, modifier = Modifier.size(16.dp.icon))
@@ -1111,5 +1142,17 @@ fun Menu(items: List<Pair<String, () -> Unit>>) {
         Popover(open, { open = false }) {
             for ((label, go) in items) MenuChoice(label, false) { open = false; go() }
         }
+    }
+}
+
+
+/** A part of a folder's parcel over a theme's scene (kraft paper tied with twine: its header at the top, its chats
+ * down it); as it was without one. */
+@Composable
+private fun Parcel(skin: Skin?, top: Boolean, bottom: Boolean, content: @Composable () -> Unit) {
+    if (skin == null || skin.look("folder") != "kraft") { content(); return }
+    Box(Modifier.fillMaxWidth().padding(top = if (top) 10.dp else 0.dp, start = 2.dp, end = 2.dp)
+        .kraft(skin, top, bottom).padding(start = 4.dp, end = 4.dp, top = if (top) 16.dp else 0.dp, bottom = if (bottom) 6.dp else 0.dp)) {
+        OnPaper(skin.kraft.ink, skin.kraft.dim) { content() }
     }
 }

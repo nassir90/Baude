@@ -1,5 +1,9 @@
 package dev.baude.android
 
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -321,6 +325,8 @@ private const val GRIP = 16f          // (the rule's width to a finger)
 @Composable
 fun BottomBar(pages: List<Page>, current: Int, modifier: Modifier = Modifier, pick: (Int) -> Unit) {
     val c = LocalBaude.current
+    val skin = LocalSkin.current?.takeIf { it.look("bottomBar") == "shelf" && it.presents.isNotEmpty() }
+    if (skin != null) { ShelfBar(skin, pages, current, modifier, pick); return }
     val scroll = rememberScrollState()
     LaunchedEffect(current, scroll.maxValue) { // (the page shown in view, where they don't all fit)
         if (pages.size > 1) scroll.animateScrollTo(scroll.maxValue * current / (pages.size - 1))
@@ -337,6 +343,44 @@ fun BottomBar(pages: List<Page>, current: Int, modifier: Modifier = Modifier, pi
                     Text(p.title, style = Type.caption.copy(fontWeight = if (on) androidx.compose.ui.text.font.FontWeight.Bold
                         else androidx.compose.ui.text.font.FontWeight.Normal), color = c.fg, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+/** The bottom bar as a theme's shelf (Skin.shelf): a present for each page standing on a wooden shelf with snow
+ * on it, a tag with the page's name hanging off it; the page shown lifted off the shelf, its tag in the skin's ink. */
+@Composable
+private fun ShelfBar(skin: Skin, pages: List<Page>, current: Int, modifier: Modifier, pick: (Int) -> Unit) {
+    val c = LocalBaude.current
+    val scroll = rememberScrollState()
+    LaunchedEffect(current, scroll.maxValue) {
+        if (pages.size > 1) scroll.animateScrollTo(scroll.maxValue * current / (pages.size - 1))
+    }
+    val tag = Skin.color(skin.shelf.optString("tag"), androidx.compose.ui.graphics.Color(0xFFFBF5E6))
+    val ink = Skin.color(skin.shelf.optString("tagInk"), androidx.compose.ui.graphics.Color(0xFFA3141C))
+    val twine = Skin.color(skin.shelf.optString("twine"), androidx.compose.ui.graphics.Color(0xFFD8C08A))
+    Box(modifier.fillMaxWidth().background(c.frame).navigationBarsPadding()) {
+        // (the shelf's board behind the tags, its snow behind the presents' feet)
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(30.dp).shelf(skin))
+        Row(Modifier.horizontalScroll(scroll).padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+            pages.forEachIndexed { i, p ->
+                val on = i == current
+                val lift by androidx.compose.animation.core.animateDpAsState(if (on) 7.dp else 0.dp)
+                Column(Modifier.width(66.dp).clip(RoundedCornerShape(8.dp)).clickable { pick(i) },
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Present(skin, i, Modifier.offset(y = 7.dp - lift).size(if (on) 50.dp else 44.dp))
+                    // its tag, hanging on the board's front: the page's icon and name
+                    Row(Modifier.padding(top = 2.dp).graphicsLayer { rotationZ = if (i % 2 == 0) -3f else 3f }
+                        .background(tag, RoundedCornerShape(3.dp)).border(0.5.dp, twine, RoundedCornerShape(3.dp))
+                        .padding(horizontal = 4.dp, vertical = 1.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(p.icon, null, tint = ink, modifier = Modifier.size(10.dp))
+                        Text(p.title, style = Type.caption.skinned(skin, 1.0f).copy(fontSize = 12.sp, lineHeight = 13.sp),
+                            color = if (on) ink else ink.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
         }

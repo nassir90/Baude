@@ -148,6 +148,7 @@ object Type {
 fun BaudeTheme(content: @Composable () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     Settings.load(ctx)
+    androidx.compose.runtime.LaunchedEffect(Settings.theme.value) { ThemeScene.load(ctx, list = false) } // (none picked: nothing read)
     val dark = when (Settings.appearance.value) {
         "light" -> false
         "dark" -> true
@@ -164,12 +165,15 @@ fun BaudeTheme(content: @Composable () -> Unit) {
         secondaryContainer = c.rowSelected, onSecondaryContainer = c.fg,
     )
     val density = androidx.compose.ui.platform.LocalDensity.current
-    CompositionLocalProvider(LocalBaude provides c, androidx.compose.ui.platform.LocalDensity provides
+    CompositionLocalProvider(LocalBaude provides c, LocalSkin provides ThemeScene.skin.value,
+        androidx.compose.ui.platform.LocalDensity provides
         androidx.compose.ui.unit.Density(density.density * Settings.BASE_SCALE * Settings.globalScale.value,
             density.fontScale * Settings.textScale.value)) {
         MaterialTheme(colorScheme = scheme, typography = Typography(bodyLarge = Type.body, bodyMedium = Type.body)) {
             // (turned on its side: kept clear of the phone's buttons and a camera cut-out at either edge, on every screen)
-            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().background(c.frame)
+            // (a theme's scene behind: nothing drawn over it here, each screen its own ground)
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
+                .background(if (ThemeScene.active.value?.scene != null) Color.Transparent else c.frame)
                 .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.systemBars
                     .union(androidx.compose.foundation.layout.WindowInsets.displayCutout)
                     .only(androidx.compose.foundation.layout.WindowInsetsSides.Horizontal))) { content() }

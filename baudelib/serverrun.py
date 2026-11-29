@@ -843,6 +843,12 @@ class ServerRunning:
             return None
         if op == "themes":  # (the themes kept here, each worked out: Settings → Theme, on every app)
             return reply("themes", themes=themes.listing())
+        if op == "theme_file":  # (a part of a theme's package: the phone fetches it and installs it)
+            try:
+                return reply("theme_file", **themes.package_part(themes.check_name(msg.get("name")), msg.get("offset"),
+                                                                 msg.get("length")))
+            except (OSError, ValueError) as e:
+                return reply("error", error=str(e))
         if op in ("theme_save", "theme_remove"):  # (Meta's create_theme and install_theme, and their undo)
             try:
                 if op == "theme_remove":

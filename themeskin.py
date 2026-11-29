@@ -145,9 +145,40 @@ def dress_sidebar(sb):
 # ---- the side panel's pages: a shelf of presents
 
 def dress_shelf(switcher):
+    """The side panel's switcher as the skin's shelf: each page a present (shelf.presents, in turn) with its icon on a
+    folded paper label on its front, in perspective (themeshelf), its name on a gift tag; or Baude's own again."""
     sk = _state["skin"]
-    (switcher.add_css_class if sk is not None and (sk.get("shelf") or {}).get("presents") else
-     switcher.remove_css_class)("skin-shelf")
+    on = sk is not None and bool((sk.get("shelf") or {}).get("presents"))
+    (switcher.add_css_class if on else switcher.remove_css_class)("skin-shelf")
+    switcher.set_halign(Gtk.Align.FILL if on else Gtk.Align.CENTER)  # (the board the panel's width; the pages centred)
+    stack = switcher.get_stack()
+    if stack is None:
+        return
+    if not getattr(switcher, "shelf_watched", False):  # (pages added later: their presents too)
+        switcher.shelf_watched = True
+        stack.get_pages().connect("items-changed", lambda *_: dress_shelf(switcher))
+    if not on:
+        return
+    import themeshelf
+    pkg, shelf = _state["pkg"], sk.get("shelf") or {}
+    presents = [pkg.file(p) for p in shelf.get("presents") or []]
+    faces = shelf.get("faces") or []
+    ink = _rgb_tuple(shelf.get("tagInk"), (0.64, 0.08, 0.11, 1))[:3]
+    where = os.path.join(pkg.dir, ".desktop")
+    rules, pages = [], stack.get_pages()
+    for i in range(pages.get_n_items()):
+        k = i % len(presents)
+        if not presents[k]:
+            continue
+        icon = pages.get_item(i).get_icon_name() or ""
+        out = os.path.join(where, f"present-{k}-{icon or 'none'}.png")
+        pic = themeshelf.picture(presents[k], faces[k] if k < len(faces) else None, icon, ink, out,
+                                 switcher.get_display()) or presents[k]
+        rules.append(f"viewswitcher.skin-shelf > button:nth-child({i + 1}) {{ background-image: {_url(pic)}; }}")
+    if _state.get("shelf") is None:
+        _state["shelf"] = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(switcher.get_display(), _state["shelf"], PRIORITY + 1)
+    _state["shelf"].load_from_string("\n".join(rules))
 
 
 # ---- pictures, drawn once into the package's cache folder
@@ -381,25 +412,25 @@ def css(pkg):
     presents = [pkg.file(p) for p in shelf.get("presents") or []]
     presents = [p for p in presents if p]
     wood = pkg.file(shelf.get("wood"))
+    tag, tag_ink = rgba(shelf.get("tag"), "rgb(251,245,230)"), rgba(shelf.get("tagInk"), "rgb(163,20,28)")
+    twine = rgba(shelf.get("twine"), "rgb(216,192,138)")
     if presents:
         add(f"""
-viewswitcher.skin-shelf {{ background-image: linear-gradient(to bottom, transparent calc(100% - 14px),
-    {rgba(shelf.get('snow'), '#f2f6ff')} calc(100% - 14px), {rgba(shelf.get('snow'), '#f2f6ff')} calc(100% - 11px),
-    transparent calc(100% - 11px)), {tex(wood, 1)};
-  background-position: 0 0, 0 100%; background-size: 100% 100%, auto 11px; background-repeat: no-repeat, repeat-x;
-  padding-bottom: 10px; }}
+viewswitcher.skin-shelf {{ background-image: linear-gradient(to bottom, transparent calc(100% - 24px),
+    {rgba(shelf.get('snow'), '#f2f6ff')} calc(100% - 24px), {rgba(shelf.get('snow'), '#f2f6ff')} calc(100% - 20px),
+    transparent calc(100% - 20px), transparent calc(100% - 4px), rgba(0,0,0,0.35) calc(100% - 4px)), {tex(wood, 1)};
+  background-position: 0 0, 0 calc(100% - 4px); background-size: 100% 100%, auto 16px;
+  background-repeat: no-repeat, repeat-x; padding: 0 6px 6px; }}
 viewswitcher.skin-shelf > button {{ background-color: transparent; background-repeat: no-repeat;
-  background-position: center bottom; background-size: contain; min-height: 46px; min-width: 44px;
-  padding: 14px 4px 2px;
-  box-shadow: none; color: #3a1d14; }}
-viewswitcher.skin-shelf > button label {{ color: white; text-shadow: 0 1px 3px rgba(0,0,0,0.9); font-size: 0.8em; }}
-viewswitcher.skin-shelf > button image {{ background-color: #fffefa; border-radius: 2px; padding: 2px; color: #a3141c;
-  box-shadow: 1px 1px 2px rgba(0,0,0,0.35); }}
-viewswitcher.skin-shelf > button:checked {{ margin-top: -4px; }}
+  background-position: center 7px; background-size: auto 46px; min-width: 62px; padding: 0 2px 2px;
+  box-shadow: none; }}
+viewswitcher.skin-shelf > button:checked {{ background-position: center 0; background-size: auto 50px; }}
+viewswitcher.skin-shelf > button image {{ opacity: 0; -gtk-icon-size: 50px; margin-bottom: 2px; }}
+viewswitcher.skin-shelf > button label {{ {title_font} font-size: 1em; color: alpha({tag_ink}, 0.75);
+  background-color: {tag}; border: 1px solid {twine}; border-radius: 3px; padding: 0 4px; transform: rotate(-3deg); }}
+viewswitcher.skin-shelf > button:nth-child(even) label {{ transform: rotate(3deg); }}
+viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
 """)
-        for i in range(12):
-            add(f"viewswitcher.skin-shelf > button:nth-child({len(presents)}n+{i + 1}) "
-                f"{{ background-image: {_url(presents[i % len(presents)])}; }}")
     # the scene behind the window: the frame see-through, the inside on glass (clear over the stage)
     if pkg.scene:
         add(f"""

@@ -195,17 +195,12 @@ class HostAccounts(val hostId: String) {
     }
 }
 
-/** Settings → Subscriptions (subscriptionpage.Page), Settings' second page: the Claude, Codex and Antigravity accounts
- * kept on the host picked beside New session, changed there: its name; for each provider, its heading, then a card for each subscription (CLI default first, where the host has the
- * provider's program), each with Disabled where it is and ⋮ (an account's Rename…, Sign In Again… or Replace Token…, Remove…; every
- * card's Disable or Enable, and, but Antigravity's, Auto Disable on Exhaustion, Auto Resume on Reset), and each card's usage as a
- * bar for each limit with its percentage (Antigravity's: its latest context's), read as the page is shown and every USAGE_S while it is and the app is in front; then Add account
- * (where the host lacks the provider's program, its Dependencies row instead: DepRow). */
 /** The hosts whose subscriptions can be shown: every computer host known (the phone keeps none). */
 fun subscriptionHosts(): List<String> =
     (Mesh.hosts.map { it.id } + Mesh.sessions.keys + Mesh.members.keys.map { "mesh:$it" }).distinct().filter { it != "phone" }
 
-/** Subscriptions' Hosts filter and view, kept (subscriptionpage.Page's settings: subscription_hosts, subscription_view):
+/** Subscriptions' Hosts filter, Group By and Sort By, kept (subscriptionpage.Page's settings: subscription_hosts,
+ * subscription_view, subscription_sort):
  * hosts null, the host picked beside New session; "all", every one; else those picked. */
 object SubscriptionPrefs {
     private fun prefs(ctx: android.content.Context) = ctx.getSharedPreferences("subscriptions", android.content.Context.MODE_PRIVATE)
@@ -215,6 +210,9 @@ object SubscriptionPrefs {
         if (v == null) remove("hosts") else putString("hosts", v.joinToString("\n")) }.apply()
     fun byProvider(ctx: android.content.Context) = prefs(ctx).getString("view", "host") == "provider"
     fun setByProvider(ctx: android.content.Context, on: Boolean) = prefs(ctx).edit().putString("view", if (on) "provider" else "host").apply()
+    /** How the rows are sorted (subscription_sort): "left", "reset", else null: by name. */
+    fun sort(ctx: android.content.Context) = prefs(ctx).getString("sort", null)?.takeIf { it == "left" || it == "reset" }
+    fun setSort(ctx: android.content.Context, v: String?) = prefs(ctx).edit().apply { if (v == null) remove("sort") else putString("sort", v) }.apply()
 }
 
 /** A host's subscriptions read, and its usage while the page's shown (as the page used to for its one host). */
@@ -243,14 +241,12 @@ private fun HostLoad(h: HostAccounts) {
     }
 }
 
-/** Settings → Subscriptions (subscriptionpage.Page), Settings' second page: a bar of By Host / By Provider, the Hosts
- * filter (All hosts and a tick for each host; the host picked beside New session till others are picked: kept) and
- * Add Subscription… (its kind and its host picked next); then, by host, each host's (named when there's more than one)
- * or, by provider, each provider's on each host: for each provider a heading, then a card for each subscription (CLI
- * default first), each with Disabled where it is and ⋮ (an account's Rename…, Sign In Again… or Replace Token…,
- * Remove…; every card's Disable or Enable, and, but Antigravity's, Auto Disable on Exhaustion, Auto Resume on Reset),
- * and each card's usage as a bar for each limit, read as the page is shown and every USAGE_S while it is. A provider a
- * host has none of isn't drawn (#381). */
+/** Settings → Subscriptions (subscriptionpage.Page), Settings' second page: Group By (Host / Provider) with the Hosts
+ * filter (All hosts and a tick for each host; the host picked beside New session till others are picked: kept), Sort By
+ * (Most Left / Resets Soonest; the one on tapped again, neither: by name), Add Subscription… (its kind and its host
+ * picked next); then the shown hosts' subscriptions as a ledger (Ledger): a row each, its limits as context bars with
+ * when they reset, read as the page is shown and every USAGE_S while it is; the exhausted last. A provider a host has
+ * none of isn't drawn (#381). */
 @Composable
 fun SubscriptionsPage() {
     val c = LocalBaude.current
@@ -266,15 +262,13 @@ fun SubscriptionsPage() {
     var dialog by remember { mutableStateOf<Triple<String, Any?, String>?>(null) } // (which dialog, its provider or account, its host)
     for (h in shown) key(h) { HostLoad(of(h)) }
     fun pick(p: Set<String>?) { picks = p; SubscriptionPrefs.setHosts(ctx, p) }
+    var sort by remember { mutableStateOf(SubscriptionPrefs.sort(ctx)) }
     Column(Modifier.fillMaxSize().background(c.frame)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))) {
-                for ((on, label) in listOf(false to Wording.Subscriptions.byHost, true to Wording.Subscriptions.byProvider))
-                    Box(Modifier.background(if (byProvider == on) c.fg.copy(alpha = 0.15f) else androidx.compose.ui.graphics.Color.Transparent)
-                        .clickable { byProvider = on; SubscriptionPrefs.setByProvider(ctx, on) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        Text(label, style = Type.bold, color = c.fg)
-                    }
+            Text(Wording.Subscriptions.groupBy, style = Type.body, color = c.dim, modifier = Modifier.widthIn(min = 64.dp))
+            Segments(listOf(Wording.NewSession.host, Wording.MetaSettings.provider), if (byProvider) 1 else 0) {
+                byProvider = it == 1; SubscriptionPrefs.setByProvider(ctx, byProvider)
             }
             Spacer(Modifier.weight(1f))
             var filter by remember { mutableStateOf(false) }
@@ -295,24 +289,21 @@ fun SubscriptionsPage() {
                 }
             }
         }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(Wording.Subscriptions.sortBy, style = Type.body, color = c.dim, modifier = Modifier.widthIn(min = 64.dp))
+            val sorts = listOf("left", "reset") // (the one on tapped again, neither: by name)
+            Segments(listOf(Wording.Subscriptions.mostLeft, Wording.Subscriptions.resetsSoonest), sorts.indexOf(sort)) {
+                sort = sorts[it].takeIf { v -> v != sort }; SubscriptionPrefs.setSort(ctx, sort)
+            }
+        }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             if (all.isNotEmpty()) BoxedList(listOf(Unit), "") { // (one Add for every host and kind: #328, #384)
                 ButtonRow(Wording.Subscriptions.addSubscription, Adwaita.ListAdd) {
                     dialog = Triple("pick", null, shown.firstOrNull() ?: default ?: all.first())
                 }
             }
-            if (byProvider) for ((provider, title) in HostAccounts.PROVIDERS) { // (#401: the provider once, then every
-                val having = shown.filter { of(it).has(provider) }               //  host's cards, "<name> (<host>)")
-                if (having.isEmpty()) continue
-                ProviderHeading(provider, title)
-                for (h in having) ProviderCards(of(h), provider, null, if (shown.size > 1) Mesh.label(h) else null) { k, a ->
-                    dialog = Triple(k, a, h) }
-            }
-            else for (h in shown) {
-                if (shown.size > 1) Text(Mesh.label(h), style = Type.title, color = c.fg,
-                    modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 2.dp))
-                for ((provider, title) in HostAccounts.PROVIDERS) ProviderCards(of(h), provider, title) { k, a -> dialog = Triple(k, a, h) }
-            }
+            Ledger(shown.map { of(it) }, byProvider, sort) { k, a, h -> dialog = Triple(k, a, h) }
         }
     }
     val (kind, thing, at) = dialog ?: return
@@ -353,108 +344,101 @@ private fun ProviderHeading(provider: String, heading: String) {
     }
 }
 
-/** A host's cards of a provider, under its heading (none: By Provider's, drawn once above every host's), each named
- * "<name> (<hostName>)" where hostName's given. */
+/** A segmented choice (By Host / By Provider's look): names, the one picked (-1: none) shaded; every segment as high
+ * as the others, whatever its text. */
 @Composable
-private fun ProviderCards(host: HostAccounts, provider: String, heading: String?, hostName: String? = null,
-                          open: (String, Any?) -> Unit) {
-    val error = host.error.value
-    val mine = host.accounts.value.filter { it.provider == provider }
-    if (!host.has(provider)) return
-    if (heading != null) ProviderHeading(provider, heading)
-    fun named(name: String) = if (hostName == null) name else Wording.NewSession.hostNamed(name = name, host = hostName)
-    if (error != null) {
-        BoxedList(listOf(Unit), "") { ActionRow(error, null) }
-        return
-    }
-    val cli = HostAccounts.cliKey(provider)
-    fun lastTracked(key: String) = if (provider == "antigravity") host.tracked.value[key] else null
-    if (host.cliCard(provider))
-        SubscriptionCard(named(Wording.Subscriptions.cliDefault), null, host.usage[cli], host.last.value[cli], true,
-            cli in host.disabled.value, cli in host.auto.value, cli in host.resumes.value, true,
-            lastTracked = lastTracked(cli)) { kind ->
-            host.switchPicked(kind, provider, cli) }
-    for (a in mine) SubscriptionCard(named(a.name.orEmpty()), a, host.usage[a.id.orEmpty()], host.last.value[a.id.orEmpty()],
-        provider != "codex" || host.codexUsage.value, a.id.orEmpty() in host.disabled.value,
-        a.id.orEmpty() in host.auto.value, a.id.orEmpty() in host.resumes.value, true,
-        lastTracked = lastTracked(a.id.orEmpty())) { kind ->
-        if (kind in listOf("disable", "auto", "resume")) host.switchPicked(kind, provider, a.id.orEmpty())
-        else open(kind, a) }
-}
-
-/** ⋮'s Disable (Enable), Auto Disable on Exhaustion or Auto Resume on Reset picked (kind: "disable", "auto", "resume")
- * on a subscription's card (key). */
-private fun HostAccounts.switchPicked(kind: String, provider: String, key: String) = when (kind) {
-    "disable" -> switch("disable", provider, key, key !in disabled.value)
-    "resume" -> switch("auto_resume", provider, key, key !in resumes.value)
-    else -> switch("auto_disable", provider, key, key !in auto.value)
-}
-
-/** A subscription's card: its name, Disabled where it is, and ⋮ with what can be done to it (pick: an account's
- * "rename", "again" or "remove"; every card's "disable", and where its provider has limits (limited) "auto", "resume"); its usage: a bar for each limit with its name and percentage over it, else what was
- * said instead. Till it's first read here, what the host last read (last) greyed (Checking… where it has none). */
-@Composable
-private fun SubscriptionCard(name: String, a: Msg.Account?, usage: HostAccounts.Usage?, last: List<HostAccounts.Limit>?,
-                             shown: Boolean, off: Boolean, auto: Boolean, resume: Boolean, limited: Boolean,
-                             lastTracked: HostAccounts.Tracked? = null, pick: (String) -> Unit) {
+private fun Segments(names: List<String>, picked: Int, pick: (Int) -> Unit) {
     val c = LocalBaude.current
-    val shape = RoundedCornerShape(12.dp)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).clip(shape).background(c.card)
-        .border(1.dp, c.rule, shape).padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (off) Text(Wording.Subscriptions.disabled, style = Type.body, color = c.dim, maxLines = 1,
-                modifier = Modifier.padding(horizontal = 8.dp))
-            AccountMenu(a, off, auto, resume, limited, pick)
+    Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min).clip(RoundedCornerShape(8.dp))
+        .background(c.fg.copy(alpha = 0.08f))) {
+        names.forEachIndexed { i, name ->
+            Box(Modifier.fillMaxHeight().background(if (i == picked) c.fg.copy(alpha = 0.15f) else androidx.compose.ui.graphics.Color.Transparent)
+                .clickable { pick(i) }.padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+                Text(name, style = Type.bold, color = c.fg, maxLines = 1)
+            }
         }
-        if (shown) UsageBars(usage, last, Modifier.padding(end = 6.dp), lastTracked = lastTracked)
     }
 }
 
-/** A subscription's usage (a Subscriptions card's, and ⋮'s usage row's): a line for each limit, its name and percentage,
- * its bar under it, and where they're as its chats' turns last said them, Last update <how long ago> dim under them;
- * an Antigravity subscription's quotas the same way, then its reported cost dim (not its latest context:
- * BaudeInternal#343); else what was said instead. Till it's read, what the host last read (last, or an Antigravity
- * subscription's lastTracked) greyed (Checking… where it has none). */
+/** A subscription as the ledger lays it out: its host's accounts, provider, usage key, name, account (null: the CLI's
+ * own sign-in's). */
+private class Entry(val host: HostAccounts, val provider: String, val key: String, val name: String, val account: Msg.Account?) {
+    val limits get() = host.usage[key]?.limits ?: host.last.value[key]
+    fun mostUsed() = limits?.maxOfOrNull { it.percent } ?: 101.0
+    fun nextReset(): Double? { val now = System.currentTimeMillis() / 1000.0; return limits?.mapNotNull { it.resets }?.filter { it > now }?.minOrNull() }
+    fun exhausted() = exhausted(limits, provider)
+}
+
+/** The subscriptions of the hosts shown as a ledger (subscriptionpage.Page.groups): each host's (byProvider false,
+ * named when there's more than one) or each provider's, a row each, sorted (sort: "left", the most left first;
+ * "reset", the soonest reset first; else by name); the exhausted last, under Exhausted; a host's error at its place. */
 @Composable
-private fun UsageBars(usage: HostAccounts.Usage?, last: List<HostAccounts.Limit>?, modifier: Modifier = Modifier,
-                      lastTracked: HostAccounts.Tracked? = null) {
+private fun Ledger(hosts: List<HostAccounts>, byProvider: Boolean, sort: String?, open: (String, Any?, String) -> Unit) {
     val c = LocalBaude.current
-    val stale = usage == null && (last != null || lastTracked?.cost != null)
-    Column(modifier.alpha(if (stale) Tokens.Subscriptions.staleOpacity.toFloat() else 1f),
+    val many = hosts.size > 1
+    val entries = hosts.filter { it.error.value == null }.flatMap { h ->
+        HostAccounts.PROVIDERS.flatMap { (p, _) ->
+            (if (h.cliCard(p)) listOf(Entry(h, p, HostAccounts.cliKey(p), Wording.Subscriptions.cliDefault, null)) else emptyList()) +
+                h.accounts.value.filter { it.provider == p }.map { Entry(h, p, it.id.orEmpty(), it.name.orEmpty(), it) }
+        }
+    }
+    val order: Comparator<Entry> = when (sort) {
+        "left" -> compareBy<Entry>({ it.mostUsed() }, { it.name.lowercase() }, { Mesh.label(it.host.hostId) })
+        "reset" -> compareBy<Entry>({ it.nextReset() ?: Double.MAX_VALUE }, { it.name.lowercase() }, { Mesh.label(it.host.hostId) })
+        else -> compareBy<Entry>({ it.name.lowercase() }, { Mesh.label(it.host.hostId) })
+    }
+    val live = entries.filter { !it.exhausted() }
+    for (h in hosts) h.error.value?.let { e ->
+        if (many) Text(Mesh.label(h.hostId), style = Type.title, color = c.fg, modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 2.dp))
+        BoxedList(listOf(Unit), "") { ActionRow(e, null) }
+    }
+    if (byProvider) for ((provider, title) in HostAccounts.PROVIDERS) {
+        val mine = live.filter { it.provider == provider }.sortedWith(order)
+        if (mine.isEmpty()) continue
+        ProviderHeading(provider, title)
+        BoxedList(mine, "") { LedgerRow(it, tagged = many, open = open) }
+    }
+    else for (h in hosts) {
+        val mine = live.filter { it.host === h }.sortedWith(order)
+        if (mine.isEmpty()) continue
+        if (many) Text(Mesh.label(h.hostId), style = Type.title, color = c.fg,
+            modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 2.dp))
+        BoxedList(mine, "") { LedgerRow(it, tagged = false, open = open) }
+    }
+    val spent = entries.filter { it.exhausted() }.sortedWith(order)
+    if (spent.isNotEmpty()) {
+        Text(Wording.Subscriptions.exhausted, style = Type.bold, color = c.fg, modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 10.dp))
+        BoxedList(spent, "") { LedgerRow(it, tagged = many, open = open) }
+    }
+}
+
+/** A subscription's ledger row (subscriptionpage.HostSubscriptions.card): its provider's logo, its name, its host's tag
+ * (tagged: where the row isn't under its host's heading) and Disabled where it is, ⋮ (an account's "rename", "again",
+ * "remove"; every row's "disable", "auto", "resume"); its limits under them, two to a line (LimitLines). */
+@Composable
+private fun LedgerRow(e: Entry, tagged: Boolean, open: (String, Any?, String) -> Unit) {
+    val c = LocalBaude.current
+    val h = e.host
+    val off = e.key in h.disabled.value
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        val tracked = if (stale) lastTracked else usage?.tracked
-        val limits = if (stale) last else usage?.limits
-        // (Antigravity's latest context isn't shown: it says nothing of the subscription, BaudeInternal#343; its
-        // cost is, under its quotas when it has them)
-        val cost = tracked?.cost?.let { Wording.Subscriptions.antigravityCost(cost = "%.4f".format(java.util.Locale.ROOT, it)) }
-        if (limits == null && cost != null) {
-            Text(cost, style = Type.body, color = c.dim)
-            return@Column
+        Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            modelLogo(when (e.provider) { "claude" -> "claude"; "codex" -> "gpt"; else -> "gemini" },
+                HostAccounts.PROVIDERS.first { it.first == e.provider }.second)?.let {
+                Icon(it, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
+            }
+            Text(e.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            if (tagged) HostTag(Mesh.label(h.hostId), c.dim)
+            if (off) Text(Wording.Subscriptions.disabled, style = Type.body, color = c.dim, maxLines = 1)
+            Spacer(Modifier.weight(1f))
+            AccountMenu(e.account, off, e.key in h.auto.value, e.key in h.resumes.value, true) { kind ->
+                if (kind in listOf("disable", "auto", "resume")) h.switchPicked(kind, e.provider, e.key) else open(kind, e.account, h.hostId)
+            }
         }
-        if (limits == null) Text(usage?.said ?: Wording.Subscriptions.checking, style = Type.body, color = c.dim)
-        else for (l in limits) UsageBar(limitLabel(l), if (l.name.isBlank()) null // (blank: ⋮'s placeholder, its height only)
-            else Wording.Subscriptions.usagePercent(percent = "%.4g".format(java.util.Locale.ROOT, l.percent).trimEnd('0').trimEnd('.')),
-            l.percent / 100)
-        if (cost != null) Text(cost, style = Type.body, color = c.dim)
-        val asOf = if (stale) null else usage?.asOf
-        if (limits != null && asOf != null) Text(Wording.Subscriptions.lastUpdate(ago = ago(asOf)), style = Type.body, color = c.dim)
-    }
-}
-
-/** A line of name and amount (dim, at its end) with a bar under it filled fraction of the way (subscriptionpage._bar):
- * a limit's. */
-@Composable
-private fun UsageBar(name: String, amount: String?, fraction: Double) {
-    val c = LocalBaude.current
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(name, style = Type.body, color = c.fg, modifier = Modifier.weight(1f))
-        if (amount != null) Text(amount, style = Type.body, color = c.dim)
-    }
-    Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)).background(c.fg.copy(alpha = 0.15f))) {
-        Box(Modifier.fillMaxWidth(fraction.toFloat().coerceIn(0f, 1f)).fillMaxHeight().clip(RoundedCornerShape(50))
-            .background(c.accentBg))
+        if (e.provider != "codex" || h.codexUsage.value)
+            LimitLines(h.usage[e.key], h.last.value[e.key], Modifier.padding(end = 8.dp),
+                lastTracked = if (e.provider == "antigravity") h.tracked.value[e.key] else null)
     }
 }
 
@@ -474,7 +458,7 @@ fun usageAccount(chat: Pair<String, String>?): Triple<String, String, String?>? 
 }
 
 /** ⋮'s usage row (subscriptionpage.MenuUsage): the subscription the chat (host, sid) runs under (usageAccount), its
- * name, then its limits as its Subscriptions card has them, read as ⋮ opens (again once USAGE_S has passed, after an
+ * name, then its limits one to a line as its Subscriptions row has them (LimitLines), read as ⋮ opens (again once USAGE_S has passed, after an
  * answer or an error); the host's last reading greyed till then; till the host's first answer, Checking… over two
  * empty limits. Always as wide to the menu as the longest limit line a host can say needs at the phone's clock and
  * text size (menuUsageWidth; a longer name cut with …), so ⋮ opens at its final width and keeps it; where the screen's
@@ -523,30 +507,24 @@ fun MenuUsage(chat: Pair<String, String>?, go: () -> Unit) {
         if (error != null) Text(error, style = Type.body, color = c.dim)
         else {
             Text(name, style = Type.bold, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (loading) UsageBars(null, List(2) { HostAccounts.Limit("", " ", 0.0, null) })
-            else UsageBars(host.usage[id], host.last.value[id],
+            if (loading) LimitLines(null, List(2) { HostAccounts.Limit("", " ", 0.0, null) }, columns = 1)
+            else LimitLines(host.usage[id], host.last.value[id], columns = 1,
                 lastTracked = if (provider == "antigravity") host.tracked.value[id] else null)
         }
     }
 }
 
-/** ⋮'s usage row's width: room for the longest limit line a host can say at the phone's clock and text size, Weekly
- * Limit (Resets <the longest day's name> <the widest time>) and 100%, beside the row's insets; menu-usage-width (in
- * Baude's px, at the text size) at least. */
+/** ⋮'s usage row's width: room for the longest limit line a host can say, Week and resets in 2h 59m as LimitLines draws
+ * it, beside the row's insets; menu-usage-width (in Baude's px, at the text size) at least. */
 @Composable
 private fun menuUsageWidth(): Dp {
     val measure = androidx.compose.ui.text.rememberTextMeasurer()
     val density = androidx.compose.ui.platform.LocalDensity.current
-    val h24 = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
     val start = menuTextStart()
-    return remember(measure, density, h24, start, Settings.textScale.value) {
-        val clock = java.time.format.DateTimeFormatter.ofPattern(if (h24) "HH:mm" else "h:mm a")
-        val days = java.time.DayOfWeek.values().map { it.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.getDefault()) }
-        val times = listOf(0, 10, 12, 20, 22, 23).map { java.time.LocalTime.of(it, 59).format(clock) }
-        fun w(text: String) = measure.measure(text, Type.body).size.width
-        val line = days.maxOf { d -> times.maxOf { t -> w(Wording.Subscriptions.weeklyLimit(day = d, time = t)) } } +
-            w(Wording.Subscriptions.usagePercent(percent = "100"))
-        val need = with(density) { line.toDp() } + 8.dp + start + Popups.inset
+    return remember(measure, density, start, Settings.textScale.value) {
+        fun w(text: String) = measure.measure(text, Type.caption).size.width
+        val line = w(Wording.Subscriptions.week) + w(Wording.Subscriptions.resetsIn(time = Wording.Time.hoursMinutes(hours = "2", minutes = "59")))
+        val need = with(density) { line.toDp() } + 6.dp + start + Popups.inset
         maxOf(Tokens.Subscriptions.menuUsageWidth.value.toFloat().dp.text, need)
     }
 }
@@ -576,26 +554,6 @@ object MenuUsageHosts {
         val id = want ?: h.defaults.value[provider].orEmpty()
         val account = id != "" && h.accounts.value.any { it.provider == provider && it.id.orEmpty() == id }
         return if (account) id else if (!h.cliCard(provider)) null else HostAccounts.cliKey(provider)
-    }
-}
-
-/** A limit's name over its bar, with when it resets in the viewer's local time and clock: Five Hour Limit (Resets 3:00 PM),
- * Weekly Limit (Resets Friday 3:00 PM), or just the time where it resets today. */
-@Composable
-private fun limitLabel(l: HostAccounts.Limit): String {
-    val resets = l.resets ?: return l.name
-    val ctx = LocalContext.current
-    val at = java.time.Instant.ofEpochSecond(resets.toLong()).atZone(java.time.ZoneId.systemDefault())
-    val clock = if (android.text.format.DateFormat.is24HourFormat(ctx)) "HH:mm" else "h:mm a"
-    val time = at.format(java.time.format.DateTimeFormatter.ofPattern(clock))
-    val day = at.format(java.time.format.DateTimeFormatter.ofPattern("EEEE"))
-    val today = at.toLocalDate() == java.time.LocalDate.now()
-    return when {
-        l.key == "five_hour" -> Wording.Subscriptions.fiveHourLimit(time = time)
-        l.key == "seven_day" && today -> Wording.Subscriptions.weeklyLimitToday(time = time)
-        l.key == "seven_day" -> Wording.Subscriptions.weeklyLimit(day = day, time = time)
-        today -> Wording.Subscriptions.otherLimitToday(name = l.name, time = time)
-        else -> Wording.Subscriptions.otherLimit(name = l.name, day = day, time = time)
     }
 }
 

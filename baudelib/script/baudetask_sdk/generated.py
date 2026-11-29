@@ -659,6 +659,8 @@ class InboxAsk(Obj):
         sent_to (string or None): The Bot it's been sent to answer (its session id), till it does.
         sent_to_name (string or None): That Bot's name.
         answer (InboxAnswer or None): How it was answered.
+        replied (integer or None): The version the person last wrote back to in its box (inbox_say): not needing
+            them again till a newer version's put (BaudeInternal#362).
     """
     _refs = {"versions": "InboxVersion", "proposal": "InboxProposal", "answer": "InboxAnswer"}
 
@@ -2740,8 +2742,8 @@ class Rotated(Obj):
     """rotate's answer.
 
         session (Session): The Bot, as it's listed now: in its new conversation.
-        thread (Session or None): Its past thread, as it's listed now: archived; null if it was only moved onto
-            another model, nothing said yet.
+        thread (Session or None): Its past thread, as it's listed now: archived (a demote's: a chat of its own
+            under the Bot); null if it was only moved onto another model, nothing said yet.
     """
     _refs = {"session": "Session", "thread": "Session"}
 
@@ -4662,7 +4664,7 @@ class Ops(Area):
         """
         return self._call("resume_cancel", {"session": session}, host, Obj)
 
-    def rotate(self, *, session=None, model=None, effort=None, host=None):
+    def rotate(self, *, session=None, model=None, effort=None, demote=None, host=None):
         """rotate (Rotate): A Bot's conversation archived as a past thread of its own ("<Bot> / <its title>", read-
         only), and the Bot carried on in a new, empty one with a new agent (on another model if one's given): its
         id, name, picture, memory, tasks, browser and rules as they were. Refused while it's at a turn or one of its
@@ -4672,8 +4674,12 @@ class Ops(Area):
             model (string or None): The model the Bot carries on on, of whatever program (null: its own). Given,
                 a Bot with nothing said yet is moved onto it without a past thread.
             effort (string or None): Its effort on model, if model's program has one (null: the Bot's own).
+            demote (boolean or None): Demote (BaudeInternal#373): its conversation made a chat of its own under
+                the Bot (not archived, not read-only, carried on in on any model), the Bot carried on afresh;
+                model is ignored.
         """
-        return self._call("rotate", {"session": session, "model": model, "effort": effort}, host, Obj)
+        return self._call("rotate", {"session": session, "model": model, "effort": effort,
+                                     "demote": demote}, host, Obj)
 
     def run_task(self, *, session=None, id=None, inputs=None, waited=None, host=None):
         """run_task (RunTask): One of a Bot's tasks run now, by hand.

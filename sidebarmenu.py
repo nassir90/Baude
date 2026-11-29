@@ -72,6 +72,7 @@ class SidebarMenu:
             # (after Bot Settings…; greyed out while at a turn, as Archive is)
             at = next((i + 1 for i, (_label, action) in enumerate(items) if action == "make_bot"), 1)
             items.insert(at, (wording.say("sidebar.rotate"), "rotate"))
+            items.insert(at + 1, (wording.say("sidebar.demote"), "demote"))  # (#373)
         if info.get("bot") and info.get("remote") is not None and info["remote"].state == "alive" and \
                 not info["remote"].deactivated and not info.get("dead"):
             items.insert(1, (wording.say("sidebar.new_session"), "new_session"))
@@ -80,6 +81,7 @@ class SidebarMenu:
             items.insert(len(items) - 1, (wording.say("access.access_ellipsis"), "access"))  # the host's rule)
         self.actions.lookup_action("archive").set_enabled(not active)
         self.actions.lookup_action("rotate").set_enabled(not active)
+        self.actions.lookup_action("demote").set_enabled(not active)
         for label, action in items:
             if action is None:
                 menu.append_submenu(label, self.group_submenu(info))
@@ -238,7 +240,12 @@ class SidebarMenu:
         if info is not None and info.get("bot") and info.get("remote") is not None:
             self.win.new_agent_session(info)
 
-    def rotate(self, info):
+    def demote(self, info):
+        """Demote to a Chat (#373): a Bot's conversation made a chat of its own under it, the Bot carried on afresh;
+        listed as the host answers, as rotate is."""
+        self.rotate(info, demote=True)
+
+    def rotate(self, info, demote=False):
         """Rotate: a Bot's conversation archived on its host as a past thread ("<Bot> / <its title>"), and the Bot
         carried on in a new, empty one: listed so as the host answers; a window with the Bot open shows the new one
         (on_network: its listed rotated)."""
@@ -257,7 +264,7 @@ class SidebarMenu:
                         r.forget_mirror(listed["id"])
                     r.sessions[listed["id"]] = listed
             r.network.changed()
-        r.request({"op": "rotate", "session": info["id"]}, done)
+        r.request({"op": "rotate", "session": info["id"], **({"demote": True} if demote else {})}, done)
 
     def bot_set(self, info, reply):
         """A host answered Make Bot…, Bot Settings…, a Bot's Rename… or Turn Back into a Chat: listed as it answered

@@ -8,7 +8,10 @@
       "description": "What it is."
     },
     "req": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "description": "The request's number, the client's pick: its answers carry it back."
     },
     "session": {
@@ -16,14 +19,30 @@
       "description": "The Bot's session id."
     },
     "model": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "The model the Bot carries on on, of whatever program (null: its own). Given, a Bot with nothing said yet is moved onto it without a past thread."
     },
     "effort": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Its effort on model, if model's program has one (null: the Bot's own)."
+    },
+    "demote": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Demote (BaudeInternal#373): its conversation made a chat of its own under the Bot (not archived, not read-only, carried on in on any model), the Bot carried on afresh; model is ignored."
     }
   },
-  "required": ["op", "session"],
+  "required": [
+    "op",
+    "session"
+  ],
   "additionalProperties": false
 }

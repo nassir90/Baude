@@ -3695,6 +3695,72 @@ def test_finished_bot_child_sidebar_dim(app):
         close(win)
 
 
+def test_chat_selection_up_from_left_edge(app):
+    """Dragging upward from the left margin or a quote's left rule level with a paragraph's bottom line includes that
+    bottom line in full, while dragging from the gap below spares the next paragraph and dragging down starts at the
+    line's beginning. (BaudeInternal#316)"""
+    win = app.window()
+    try:
+        p1 = " ".join(["First paragraph words that wrap across several lines in the chat"] * 4) + " bottom tail one."
+        p2 = " ".join(["Second paragraph words that wrap across several lines in the chat"] * 4) + " bottom tail two."
+        q1 = " ".join(["Quoted paragraph words along a left vertical rule wrapping onto lines"] * 4) + " quote tail."
+        view = markdownview.MarkdownView(f"{p1}\n\n{p2}\n\n> {q1}")
+        win.transcript.append(view)
+        pump(0.3)
+        labels = [w for w in widgets.walk(view) if isinstance(w, Gtk.Label) and w.get_selectable()]
+        assert len(labels) == 3, labels
+        for lbl in labels:
+            assert lbl.get_layout().get_line_count() >= 3, f"expected wrapped paragraph: {lbl.get_layout().get_line_count()}"
+        sel = win.text_selection
+
+        def in_win(widget, x, y):
+            ok, p = widget.compute_point(win, widgets.Graphene.Point().init(x, y))
+            assert ok
+            return p.x, p.y
+
+        def last_line_y(lbl):
+            _ox, oy = chatfind.layout_origin(lbl)
+            it = lbl.get_layout().get_iter()
+            while it.next_line():
+                pass
+            y0, y1 = it.get_line_yrange()
+            return oy + (y0 + y1) / (2 * Pango.SCALE)
+
+        def drag(start, end):
+            sel.pointer = start
+            sel._press(False)
+            sel.pointer = end
+            sel._move()
+            sel._release()
+            pump(0.05)
+
+        # 1. Single paragraph: left margin level with bottom line, dragged up to top-left
+        drag(in_win(labels[0], -10, last_line_y(labels[0])), in_win(labels[0], -10, 2))
+        assert sel.text() == p1, sel.text()
+
+        # 2. Across paragraphs: left margin level with second paragraph's bottom line, dragged up to first's top-left
+        drag(in_win(labels[1], -10, last_line_y(labels[1])), in_win(labels[0], -10, 2))
+        assert sel.text() == f"{p1}\n\n{p2}", sel.text()
+
+        # 3. Blockquote: on its left vertical rule/padding (inside the label widget), dragged up to its top
+        drag(in_win(labels[2], -6, last_line_y(labels[2])), in_win(labels[2], -6, 2))
+        assert sel.text() == q1, sel.text()
+
+        # 4. Gap below first paragraph: dragged up includes first paragraph's bottom line without taking the second
+        ok0, b0 = labels[0].compute_bounds(win)
+        ok1, b1 = labels[1].compute_bounds(win)
+        assert ok0 and ok1 and b1.get_y() > b0.get_y() + b0.get_height()
+        gap_y = (b0.get_y() + b0.get_height() + b1.get_y()) / 2
+        drag((b0.get_x() - 10, gap_y), in_win(labels[0], -10, 2))
+        assert sel.text() == p1, sel.text()
+
+        # 5. Dragging down from left margin still starts at the beginning of that line
+        drag(in_win(labels[0], -10, 2), in_win(labels[1], -10, last_line_y(labels[1])))
+        assert sel.text().startswith(p1 + "\n\n"), sel.text()
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

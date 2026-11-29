@@ -281,12 +281,21 @@ fun MemoryText(hostId: String, sid: String, here: Boolean) {
                 }
                 return@Box
             }
-            // its changes where they are, each to accept or reject; what's around them yours to edit
+            // its changes where they are, each to accept or reject; what's around them drawn as it reads (Edit: yours
+            // to edit, its Markdown as it's written)
+            var editing by remember(hostId, sid) { mutableStateOf(false) }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Gap.chatH, vertical = Gap.chatV),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(if (editing) Wording.Common.done else Wording.BotMemory.edit, suggested = editing) { editing = !editing }
+                }
                 @Composable
-                fun segment(from: Int, to: Int) { // (what's around its changes: yours to edit; between two of them, or
-                    if (from >= to) {               // before one at the top, a line to write in)
+                fun segment(from: Int, to: Int) { // (what's around its changes: as it reads, or, editing, yours to edit;
+                    if (!editing) {                 // between two of them, or before one at the top, a line to write in)
+                        if (from < to) Prose(a.subList(from, to).joinToString("\n"))
+                        return
+                    }
+                    if (from >= to) {
                         BasicTextField("", { now -> if (now.isNotEmpty())
                             m.edit((a.subList(0, from) + now.split("\n") + a.subList(from, a.size)).joinToString("\n")) },
                             textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),

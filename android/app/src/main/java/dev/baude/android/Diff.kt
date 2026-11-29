@@ -51,6 +51,9 @@ private fun wordLineDiff(old: String, new: String): String {
     val l = Array(n + 1) { IntArray(m + 1) }
     for (i in n - 1 downTo 0) for (j in m - 1 downTo 0)
         l[i][j] = if (x[i] == y[j]) l[i + 1][j + 1] + 1 else maxOf(l[i + 1][j], l[i][j + 1])
+    val words = x.count { it.isNotBlank() } + y.count { it.isNotBlank() }
+    if (words > 0 && 2 * l[0][0] < words / 2) // (more than half of it changed: the line taken out, then put in,
+        return mark(old, DEL_OPEN, DEL_CLOSE) + "  \n" + mark(new, INS_OPEN, INS_CLOSE) // whole, not a word here and there)
     val ops = ArrayList<Pair<Char, String>>() // ('=' same, '-' taken out, '+' put in), a token each
     var i = 0
     var j = 0

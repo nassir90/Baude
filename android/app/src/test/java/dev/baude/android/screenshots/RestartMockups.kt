@@ -187,7 +187,8 @@ abstract class RestartMockups(private val theme: String) {
         Mesh.hosts.add(h)
         try {
             activity.setContent { BaudeTheme { dev.baude.android.MeshScreen(back = {}) } }
-            settle()
+            repeat(30) { if (Wording.MeshVersions.title !in words()) settle() }
+            check(Wording.MeshVersions.title in words())
             tap(Wording.UpdateBar.update)
             repeat(30) { if (Wording.Hosts.restartBlockers !in words()) settle() }
             check(Wording.Hosts.restartBlockers in words())

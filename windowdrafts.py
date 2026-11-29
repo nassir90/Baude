@@ -32,7 +32,7 @@ from markdownview import ARTIFACT_TITLES, GIT_SCHEME, MarkdownView  # noqa: E402
 from codeview import CodePage  # noqa: E402,F401
 from startup import LAUNCHER  # noqa: E402
 from signalrefs import TOOL_NAMES  # noqa: E402
-from toolcards import ARTIFACT_URL, STOP_SAID_RE, ThinkingView, ToolCard, api_error_label, tool_label  # noqa: E402
+from toolcards import ARTIFACT_URL, STOP_SAID_RE, ThinkingView, ToolCard, api_error_label, is_gemini_model, tool_label  # noqa: E402
 from baudelib.hostlogin import login_error  # noqa: E402
 from chatinput import Attachment, attachment_widget  # noqa: E402
 from sessionlist import HERE_HOST, THIS_MACHINE, local_host, main_folder, network, on_main, remote_name  # noqa: E402
@@ -2113,7 +2113,7 @@ class WindowDrafts:
             if cb["type"] == "text":
                 self.blocks[key(ev["index"])] = self.add(self.reply_view(), parent)
             elif cb["type"] == "thinking":  # shown once it has words (most blocks never do)
-                view = ThinkingView()
+                view = ThinkingView(elide=is_gemini_model(self.model), streaming=True)
                 view.parent_tool = parent
                 self.reply_views.append(view.md)  # (its names link as a reply's do)
                 self.blocks[key(ev["index"])] = view
@@ -2153,11 +2153,12 @@ class WindowDrafts:
                     # words, aborted: said once, as the turn ends, h_result)
                     self.add(api_error_label(c["text"]), parent)
             return
-        self.render_assistant(m.get("content", []), parent, streamed=m.get("id") in self.streamed_ids)
+        self.render_assistant(m.get("content", []), parent, streamed=m.get("id") in self.streamed_ids,
+                              model=m.get("model"))
         if parent is None:
             self.refresh_context_soon()
 
-    def render_assistant(self, content, parent=None, streamed=False, written_at=None):
+    def render_assistant(self, content, parent=None, streamed=False, written_at=None, model=None):
         """Assistant content blocks. Streamed messages already drew their text and thinking."""
         for c in content if isinstance(content, list) else [{"type": "text", "text": str(content)}]:
             if c.get("type") in ("tool_use", "server_tool_use"):
@@ -2179,7 +2180,7 @@ class WindowDrafts:
             elif c.get("type") == "thinking" and c.get("thinking", "").strip():
                 self.queue_refs(c["thinking"], written_at)  # (its names link as a reply's do)
                 if not streamed:
-                    view = ThinkingView(c["thinking"])
+                    view = ThinkingView(c["thinking"], elide=is_gemini_model(model or self.model))
                     self.reply_views.append(view.md)
                     self.add(view, parent)
 

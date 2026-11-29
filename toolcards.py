@@ -477,24 +477,48 @@ class StatusSlot(Gtk.Box):
         self.append(self.icon)
 
 
+_THOUGHT_HEAD = re.compile(r"(?:^|\n\n)\*\*[^*\n]{2,120}\*\*(?:\n|$)")
+
+
+def is_gemini_model(model):
+    """Whether model is a Gemini / Antigravity-Gemini model whose verbose thinking traces should be elided."""
+    m = (model or "").lower()
+    return "gemini" in m or (m.startswith("antigravity/") and "claude" not in m)
+
+
+def thought_count(text):
+    """Distinct thoughts in a thinking trace (Gemini bold-headed sections, at least 1 if non-empty)."""
+    s = (text or "").strip()
+    if not s:
+        return 0
+    return max(1, len(_THOUGHT_HEAD.findall(s)))
+
+
 class ThinkingView(Gtk.Box):
     """Claude's narration between steps. Current models' thinking arrives summarized: a sentence
     or two ("The workspace and its 7 default apps are installing… I'll upgrade it once that's done"),
     which Claude Code and Claude Desktop show in the conversation, dimmed. That's what this is:
     visible text, not a folded "thinking…" (the model's raw reasoning comes as empty, signed
-    blocks, which are never drawn)."""
+    blocks, which are never drawn). Gemini's verbose reasoning traces (elide=True) fold into a ThoughtGroup."""
 
-    def __init__(self, text=""):
+    def __init__(self, text="", elide=False, streaming=False):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
+        self.elide, self.streaming = bool(elide), bool(streaming)
+        self.on_change = None
         self.add_css_class("thinking")
         self.md = MarkdownView(text)
         Gtk.Box.append(self, self.md)  # (append() itself takes streamed text, like MarkdownView's)
 
     def append(self, delta):  # streaming deltas, like MarkdownView
         self.md.append(delta)
+        if self.on_change is not None:
+            self.on_change()
 
     def finish(self):
+        self.streaming = False
         self.md.finish()
+        if self.on_change is not None:
+            self.on_change()
 
     def has_text(self):
         return bool(self.md.text.strip())
@@ -994,6 +1018,41 @@ class ToolGroup(Gtk.Grid):
                 self.row.append(self.status)
         if any(c.has_media() or c.asking is not None for c in cards) and not self.toggle.get_expanded():
             self.toggle.set_expanded(True)  # images are the point, and a call asking you is waiting on you: shown
+
+
+class ThoughtGroup(Gtk.Grid):
+    """Elided Gemini thinking trace(s) folded into one line, › 1 Thought / › N Thoughts (a spinner after it while
+    streaming); opened, the dimmed thinking traces under it, matching ToolGroup's disclosure style."""
+
+    def __init__(self):
+        super().__init__()
+        self.add_css_class("tool-group")
+        self.status = None
+        self.views = []
+        self.row = Gtk.Box(spacing=8)
+        self.attach(self.row, 0, 0, 1, 1)
+        self.toggle = Disclosure(self.row, self, 1, "")
+        self.toggle.text.remove_css_class("dim-label")
+        self.items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=4)
+        self.toggle.set_child(self.items)
+
+    def add_thought(self, view):
+        self.views.append(view)
+        view.on_change = self.refresh
+        self.items.append(view)
+        self.refresh()
+
+    def refresh(self):
+        n = max(1, sum(thought_count(v.md.text) for v in self.views))
+        label = wording.say("tool_calls.thought_one") if n == 1 else wording.say("tool_calls.thought_many", n=n)
+        self.toggle.set_label(label)
+        running = any(v.streaming for v in self.views)
+        if running and self.status is None:
+            self.status = _status_icon("running")
+            self.row.append(self.status)
+        elif not running and self.status is not None:
+            self.row.remove(self.status)
+            self.status = None
 
 
 class ProcessRow(Gtk.ListBoxRow):

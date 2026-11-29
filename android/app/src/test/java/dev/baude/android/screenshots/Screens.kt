@@ -1464,6 +1464,26 @@ abstract class Screens(private val theme: String) {
         screen("inbox-14-chat-list")
     }
 
+    // (a cut ask's pictures a taste in a row by its Show more: three landscape, four portrait, picture buttons'
+    // plain while it's cut; Show more pressed: all of it, as before)
+    private fun previews(key: String, opened: Boolean) {
+        inboxFixture(only = key)
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        if (opened) {
+            tap(dev.baude.android.Wording.Git.showMore)
+            laidOut()
+        }
+        screen("inbox-previews-$key${if (opened) "-opened" else ""}")
+    }
+
+    @Test @Config(qualifiers = "+h1100dp") fun inboxPreviewsDigest() = previews("digest", false)
+    @Test @Config(qualifiers = "+h1600dp") fun inboxPreviewsDigestOpened() = previews("digest", true)
+    @Test @Config(qualifiers = "+h1100dp") fun inboxPreviewsScreens() = previews("screens", false)
+    @Test @Config(qualifiers = "+h3000dp") fun inboxPreviewsScreensOpened() = previews("screens", true)
+    @Test @Config(qualifiers = "+h1100dp") fun inboxPreviewsLogo() = previews("logo", false)
+    @Test @Config(qualifiers = "+h1600dp") fun inboxPreviewsLogoOpened() = previews("logo", true)
+
     // (asks shown in the chats that made them: no sender (#397); a short one whole, no Show more (#396); one with
     // pictures cut, Show more under it)
     @Test @Config(qualifiers = "+h1600dp") fun inboxAskInChat() {
@@ -1535,14 +1555,14 @@ abstract class Screens(private val theme: String) {
      * pick, a morning digest and a limit's six coloured buttons and its form); stopped: the deploy one's task gone;
      * proposal: Opus's answer to the limit one, ready. Their pictures are scratch-BI-289's fixtures where build/inbox-fix
      * has them (copied there by hand: never kept), else a flat colour of their size. */
-    private fun inboxFixture(stopped: Boolean = false, proposal: Boolean = false, chat: Boolean = false) {
+    private fun inboxFixture(stopped: Boolean = false, proposal: Boolean = false, chat: Boolean = false, only: String? = null) {
         val now = System.currentTimeMillis() / 1000.0
         val dir = java.io.File("build/inbox-fix")
         val sizes = mapOf("tea-after.png" to (1920 to 1200), "dash-after.png" to (1920 to 1200), "week.png" to (2200 to 600),
             "logo-a.png" to (720 to 720), "logo-b.png" to (720 to 720), "logo-c.png" to (720 to 720),
             "meter-work.png" to (600 to 80), "meter-home.png" to (600 to 80), "meter-team.png" to (600 to 80),
             "use-work.png" to (600 to 168), "use-home.png" to (600 to 168), "use-team.png" to (600 to 168),
-            "timings.png" to (2400 to 660))
+            "timings.png" to (2400 to 660)) + (1..5).associate { "app-$it.png" to (720 to 1480) }
         fun bytes(name: String): ByteArray {
             java.io.File(dir, name).takeIf { it.exists() }?.let { return it.readBytes() }
             val (w, h) = sizes.getValue(name)
@@ -1664,7 +1684,27 @@ I rewrote byte-pair merging to work on one flat array instead of a list of strin
                     button("Revert", "red")),
                 form = listOf(field("branch", "text", "Branch", "tokenizer-flat-merge"),
                     field("bench", "bool", "Run the full benchmark first", true)))))
+        val screens = ask("screens", "Fern", "Store listing", "Kestrel app: store screenshots ready?", 1_800.0, """### Store screenshots ready?
+
+Five screens for the Kestrel Coffee app's store listing, at the phone's size.
+
+![Menu](app-1.png)
+
+![Your cup](app-2.png)
+
+![Rewards](app-3.png)
+
+![Shops](app-4.png)
+
+![Account](app-5.png)
+
+Upload them to replace the listing's screenshots, or have me redo them.
+""", listOf(button("Upload these", "primary"), button("Redo them")), (1..5).map { "app-$it.png" })
         dev.baude.android.Inbox.clear()
+        if (only != null) {
+            dev.baude.android.Inbox.asks["h1"] = listOf(deploy, review, logo, digest, screens).filter { it.id == only }
+            return
+        }
         dev.baude.android.Inbox.asks["h1"] = listOf(deploy, review, logo, digest, Msg.InboxAsk.from(limit.json().apply { remove("proposal") })) +
             (if (chat) listOf(tokenizer) else emptyList())
         if (proposal) dev.baude.android.Inbox.changed("h1", Msg.InboxChanged(ask = limit))

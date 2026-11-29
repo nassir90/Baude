@@ -31,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -65,14 +66,15 @@ class Reverting(val uuid: String, val draft: String) {
  * is markdown, and the revert button beside it, level with its last line, shown by a tap on the message (or a long
  * press, which starts selecting its text too) and hidden by another tap. */
 @Composable
-fun UserTurn(line: Line, revert: RevertOffer?) {
+fun UserTurn(line: Line, revert: RevertOffer?, unacked: Boolean = false) {
     val c = LocalBaude.current
     val level = rememberLastLine()
     Row(Modifier.fillMaxWidth().then(if (revert == null) Modifier else Modifier.revealOnTouch(revert.revealed, revert.show)),
         horizontalArrangement = Arrangement.End) {
         RevertButton(revert, Modifier.alignBy(level.buttons))
         Spacer(Modifier.width(6.dp))
-        Column(Modifier.alignBy(level.bubble).weight(1f, fill = false).clip(RoundedCornerShape(Gap.bubbleRadius))
+        Column(Modifier.alignBy(level.bubble).weight(1f, fill = false).alpha(if (unacked) 0.55f else 1f)
+            .clip(RoundedCornerShape(Gap.bubbleRadius))
             .background(c.bubble).padding(horizontal = Gap.bubbleH, vertical = Gap.bubbleV), horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (line.files.isNotEmpty()) Attachments(line.files, line.uuid)

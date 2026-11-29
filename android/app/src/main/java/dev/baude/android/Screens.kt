@@ -385,10 +385,12 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                         if (reverting?.asked == true) return@RevertOffer
                         reverting = Reverting(uuid, reverting?.draft ?: text)
                         text = line.text
-                    } else null)
+                    } else null, unacked = uuid != null && chat.unacked[uuid] == true)
                 }
             }
-            if (taken == null) items(chat.sent.flatMap { it.lines }) { line -> Said(line) }
+            if (taken == null) items(chat.sent.flatMap { it.lines }) { line ->
+                Said(line, unacked = line.uuid != null && chat.unacked[line.uuid] == true)
+            }
             if (taken == null && chat.streamingThought.value.isNotBlank()) item {
                 SelectionContainer { Thinking(chat.streamingThought.value) }
             }
@@ -838,7 +840,8 @@ val SAID_BY = Regex("""\A<baude-sender(?: [a-z_]+="[^"<>]*")*>[^<]*</baude-sende
  * text if it says (shown: a held answer sent, drawn as the held one was). waits: a task's ask whose run waits for its
  * answer (its Bot's task_asks), said on its from line. */
 @Composable
-fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, revert: RevertOffer? = null) {
+fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, revert: RevertOffer? = null,
+         unacked: Boolean = false) {
     val c = LocalBaude.current
     when {
         from != null -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -851,7 +854,7 @@ fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, rev
                 }
             }
         }
-        else -> SaidLine(line, revert)
+        else -> SaidLine(line, revert, unacked)
     }
 }
 
@@ -900,10 +903,10 @@ fun FromLine(from: Msg.StoredSender, waits: Boolean = false) {
 }
 
 @Composable
-private fun SaidLine(line: Line, revert: RevertOffer? = null) {
+private fun SaidLine(line: Line, revert: RevertOffer? = null, unacked: Boolean = false) {
     val c = LocalBaude.current
     when (line.kind) {
-        "you" -> UserTurn(line, revert)
+        "you" -> UserTurn(line, revert, unacked)
         "thinking" -> SelectionContainer { Thinking(line.text) }
         "tool" -> Text(line.text, style = Type.caption, color = c.dim, maxLines = 2, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.fillMaxWidth().card(c))

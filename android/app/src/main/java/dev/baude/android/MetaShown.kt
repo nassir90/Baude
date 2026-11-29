@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -363,7 +364,19 @@ fun MetaFoot() {
         verticalAlignment = Alignment.CenterVertically) {
         FootButton(Wording.Common.clear, Wording.Meta.clearTip, text) { Meta.clear() }
         FootButton(Wording.Common.copy, Wording.Meta.copyTip, text) { copyMetaReport(ctx) }
-        WorkingDots(Meta.chat.thinking.value)
+        val chat = Meta.chat
+        val working = chat.thinking.value
+        var now by remember(chat) { mutableStateOf(android.os.SystemClock.elapsedRealtime()) }
+        LaunchedEffect(chat, working) {
+            if (working) chat.activityAt = android.os.SystemClock.elapsedRealtime()
+            while (working) {
+                kotlinx.coroutines.delay(1000)
+                now = android.os.SystemClock.elapsedRealtime()
+            }
+        }
+        WorkingDots(dotsState(working, chat.asks.isNotEmpty(), chat.activityAt, now,
+            Meta.calls.values.any { it.state == "running" }),
+            ((now - chat.activityAt) / 1000).coerceAtLeast(0))
         Spacer(Modifier.weight(1f))
         ContextMeter(metaContextShown(), false, text)
     }

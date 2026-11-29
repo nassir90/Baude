@@ -19,6 +19,10 @@
       "type": "integer",
       "description": "Its size."
     },
+    "offset": {
+      "type": "integer",
+      "description": "Byte offset this chunk starts at."
+    },
     "truncated": {
       "type": "boolean",
       "description": "Cut short."

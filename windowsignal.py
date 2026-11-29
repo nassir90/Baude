@@ -921,7 +921,7 @@ class WindowSignal:
         CodeView.zoom_scroll(dy, ctl.get_unit() == Gdk.ScrollUnit.SURFACE, ctl.get_current_event_time())
         return True
 
-    def show_code(self, path, line=None, text=None, note=None):
+    def show_code(self, path, line=None, text=None, note=None, remote=None):
         """Show a file (or the text of a version of it) in a tab of its own in the main area, beside the chat (one
         open already: shown, at line). False if it isn't something to read here (a folder, a binary or very big
         file)."""
@@ -940,7 +940,7 @@ class WindowSignal:
         page = self.tabs.open(("code", os.path.realpath(path), note or ""), lambda: CodePage(self), name,
                               icon=themed_icon("text-x-script-symbolic", "text-x-generic-symbolic"), tooltip=path,
                               quiet=True)
-        page.show(path, text, line, note)
+        page.show(path, text, line, note, remote=remote)
         self.tabs.remember()  # (shown at another line: a step back and forward go through)
         return True
 

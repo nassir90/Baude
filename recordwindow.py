@@ -38,7 +38,7 @@ import metalook  # noqa: E402
 import spelling  # noqa: E402  (the pages' spelling and grammar, as they're written: beside this file)
 from recordstore import (  # noqa: E402
     HERE_HOST, HOME, Store, THIS_MACHINE, apps_place, book, file_part, full_name, install, installed,
-    local_remote, network, noun, parse_citation, restart_path, session_info, session_path, short_dir, short_page,
+    local_remote, network, noun, parse_citation, remote_name, restart_path, session_info, session_path, short_dir, short_page,
     uninstall,
 )
 from recordmeta import paned_grip  # noqa: E402
@@ -1147,7 +1147,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         reader.clamp.set_tightening_threshold(100_000 if on else 400)
         return reader
 
-    def show_code(self, path, line=None, text=None, note=None):
+    def show_code(self, path, line=None, text=None, note=None, remote=None):
         """A file (or a version's text) in a tab of its own (one open already: shown, at line), as Baude shows code.
         False if it isn't something to read here (a folder, a binary or very big file): its opener then opens it in
         the editor."""
@@ -1166,10 +1166,32 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         page = self.tabs.open(("code", os.path.realpath(path), note or ""), lambda: viewers.CodePage(self), name,
                               icon=widgets.themed_icon("text-x-script-symbolic", "text-x-generic-symbolic"),
                               tooltip=path, quiet=True)
-        page.show(path, text, line, note)
+        page.show(path, text, line, note, remote=remote)
         self.tabs.remember()  # (shown at another line: a step back and forward go through)
         self.present()
         return True
+
+    def open_remote_link(self, uri):
+        """A link in a mirrored remote chat open in Record: fetched from its host (shown as code or downloaded)."""
+        reader = self.tabs.current()
+        if not hasattr(reader, "remote_chat"):
+            return False
+        r, sid = reader.remote_chat()
+        if r is None:
+            return False
+        import codeview
+        home = (r.info or {}).get("home") or "/"
+        cwd = (r.sessions.get(sid) or {}).get("cwd") or reader.base_dir or home
+        hit = codeview.resolve_remote_uri(uri, cwd, home)
+        if hit is None:
+            return False
+        self.show_remote_file(r, hit[0], hit[1], session=sid)
+        return True
+
+    def show_remote_file(self, r, path, line=None, session=None):
+        """A file on r's host, fetched from it: text shown in a Code tab (with Download), binary/large downloaded."""
+        import codeview
+        codeview.open_remote_file(self, r, path, line, session=session, host_label=remote_name(r))
 
     def image_source(self):
         """What the large image view goes through with ← and →: the tab shown (a chat, a fix's images in the Feedback tab)."""

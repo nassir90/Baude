@@ -2409,6 +2409,7 @@ class File(Obj):
 
         path (string): The path asked for.
         size (integer): Its size.
+        offset (integer): Byte offset this chunk starts at.
         truncated (boolean): Cut short.
         data (string): What it holds.
         error (string): Why it can't be read.
@@ -4679,13 +4680,17 @@ class Ops(Area):
         """
         return self._call("quit", {"if_idle": if_idle, "restart": restart}, host, Obj)
 
-    def read_file(self, *, path=None, limit=None, host=None):
-        """read_file (ReadFile): A file in one of the host's sessions' folders.
+    def read_file(self, *, path=None, limit=None, offset=None, session=None, host=None):
+        """read_file (ReadFile): A file in one of the host's sessions' folders, or linked in a session.
 
             path (string): Its absolute path.
             limit (integer): This much at most.
+            offset (integer): Byte offset to read from.
+            session (string): The chat that names the file (allows files outside its folder that its transcript
+                links).
         """
-        return self._call("read_file", {"path": path, "limit": limit}, host, Obj)
+        return self._call("read_file", {"path": path, "limit": limit, "offset": offset,
+                                        "session": session}, host, Obj)
 
     def rename(self, *, session=None, title=None, host=None):
         """rename (Rename): A session renamed (by its agent if it's running; else as it would).

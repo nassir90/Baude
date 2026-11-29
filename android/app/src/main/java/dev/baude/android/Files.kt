@@ -2,10 +2,17 @@ package dev.baude.android
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.util.LruCache
+import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -61,6 +68,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Base64
@@ -130,7 +138,8 @@ private fun ensure(chat: Chat, st: FilesState, path: String) {
 fun FilesPage(chat: Chat) {
     val ctx = LocalContext.current
     FilesPrefs.load(ctx)
-    val cwd = Mesh.session(chat.hostId, chat.sid)?.cwd?.ifBlank { null } ?: return
+    val cwd = Mesh.session(chat.hostId, chat.sid)?.cwd?.ifBlank { null }
+        ?: Mesh.conn(chat.hostId)?.info?.home?.ifBlank { null } ?: "/"
     val st = filesState(chat)
     val root = st.root.value ?: cwd
     if (!st.started) {
@@ -169,7 +178,7 @@ fun FilesPage(chat: Chat) {
     val shown = st.gallery.value
     val wanted = HashSet<String>().apply { add(root); shown?.let { add(it) }; st.open.filter { it.value }.keys.forEach { add(it) } }
     LaunchedEffect(wanted) { wanted.forEach { ensure(chat, st, it) } }
-    st.file.value?.let { f -> return FileView(chat.hostId, f, st.line.value) { st.file.value = null; st.line.value = null } }
+    st.file.value?.let { f -> return FileView(chat.hostId, f, st.line.value, chat.sid) { st.file.value = null; st.line.value = null } }
     Column(Modifier.fillMaxSize()) {
         FilesHeader(chat, st, root, shown)
         Crossfade(shown, Modifier.weight(1f).fillMaxWidth(), label = "files") { folder ->
@@ -432,45 +441,235 @@ private fun GalleryTile(chat: Chat, st: FilesState, t: Tile, w: Float, h: Float)
 // ---- a file
 
 private val PICTURES = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
+private val ARCHIVES = setOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "apk", "jar", "war", "whl")
+private const val DOWNLOAD_CHUNK = 512 * 1024
 
-/** A file of the host's, read (read_file): its text in the code's type, a picture shown, or why it can't be. */
+private fun formatFileSize(bytes: Long?): String {
+    if (bytes == null || bytes < 0) return "?"
+    var v = bytes.toDouble()
+    for (unit in listOf("B", "KB", "MB", "GB", "TB")) {
+        if (v < 1024.0 || unit == "TB") return if (unit == "B") "${v.toLong()} B" else String.format(java.util.Locale.US, "%.1f %s", v, unit)
+        v /= 1024.0
+    }
+    return "$bytes B"
+}
+
+private fun guessMime(name: String): String {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+}
+
+/** Stream a remote file across the mesh in chunks into the phone's Downloads folder. Returns (uri, mime) or throws. */
+private suspend fun downloadRemoteFile(
+    ctx: Context,
+    hostId: String,
+    path: String,
+    sid: String?,
+    first: ByteArray?,
+    knownSize: Long?,
+    onProgress: (Long, Long?) -> Unit,
+): Pair<Uri, String> = withContext(Dispatchers.IO) {
+    val name = path.substringAfterLast('/').ifBlank { "download" }
+    val mime = guessMime(name)
+    var uri: Uri? = null
+    var fallbackFile: java.io.File? = null
+    val out = if (Build.VERSION.SDK_INT >= 29) {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, name)
+            put(MediaStore.Downloads.MIME_TYPE, mime)
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val inserted = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: throw java.io.IOException("Couldn't create download entry")
+        uri = inserted
+        ctx.contentResolver.openOutputStream(inserted) ?: throw java.io.IOException("Couldn't open download stream")
+    } else {
+        val dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            ?: java.io.File(ctx.cacheDir, "downloads").apply { mkdirs() }
+        dir.mkdirs()
+        var target = java.io.File(dir, name)
+        var i = 1
+        val stem = name.substringBeforeLast('.')
+        val ext = if ('.' in name) "." + name.substringAfterLast('.') else ""
+        while (target.exists()) target = java.io.File(dir, "$stem ($i)$ext").also { i++ }
+        fallbackFile = target
+        target.outputStream()
+    }
+    try {
+        out.use { stream ->
+            var pos = 0L
+            var total = knownSize
+            if (first != null && first.isNotEmpty()) {
+                stream.write(first)
+                pos = first.size.toLong()
+                onProgress(pos, total)
+            }
+            while (total == null || pos < total) {
+                coroutineContext.ensureActive()
+                val r = asked(hostId, Msg.ReadFile(path = path, limit = DOWNLOAD_CHUNK, offset = pos, session = sid).json())
+                val f = Msg.File.from(r)
+                if (r.optString("op") != Op.FILE || !f.error.isNullOrBlank()) {
+                    throw java.io.IOException(said(r, f.error).ifBlank { Wording.FileView.notText })
+                }
+                val chunk = Base64.getDecoder().decode(f.data.orEmpty())
+                f.size?.toLong()?.let { total = it }
+                if (chunk.isNotEmpty()) {
+                    stream.write(chunk)
+                    pos += chunk.size
+                    onProgress(pos, total)
+                }
+                if (f.truncated != true || chunk.isEmpty() || (total != null && pos >= total)) break
+            }
+            stream.flush()
+        }
+        if (Build.VERSION.SDK_INT >= 29 && uri != null) {
+            ctx.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            uri to mime
+        } else {
+            val f = fallbackFile!!
+            androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.images", f) to mime
+        }
+    } catch (e: Throwable) {
+        if (Build.VERSION.SDK_INT >= 29 && uri != null) try { ctx.contentResolver.delete(uri, null, null) } catch (_: Exception) {}
+        fallbackFile?.delete()
+        throw e
+    }
+}
+
+/** A file of the host's, read (read_file): its text in the code's type, a picture shown, or a download card for
+ * binary / archive / large files (plus a Download button in the bar for any file). */
 @Composable
-private fun FileView(hostId: String, path: String, line: Int? = null, back: () -> Unit) {
+private fun FileView(hostId: String, path: String, line: Int? = null, sid: String? = null, back: () -> Unit) {
     val c = LocalBaude.current
+    val ctx = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     BackHandler(onBack = back)
     var data by remember(path) { mutableStateOf<ByteArray?>(null) }
+    var fileSize by remember(path) { mutableStateOf<Long?>(null) }
     var why by remember(path) { mutableStateOf<String?>(null) }
     var cut by remember(path) { mutableStateOf(false) }
+    var downloadJob by remember(path) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var dlDone by remember(path) { mutableStateOf(0L) }
+    var dlTotal by remember(path) { mutableStateOf<Long?>(null) }
+    var savedUri by remember(path) { mutableStateOf<Pair<Uri, String>?>(null) }
+    var dlError by remember(path) { mutableStateOf<String?>(null) }
+
+    val name = path.substringAfterLast('/')
+    val ext = name.substringAfterLast('.', "").lowercase()
+    val hostLabel = Mesh.label(hostId)
+
     LaunchedEffect(path) {
-        Mesh.ask(hostId, Msg.ReadFile(path = path, limit = 1_000_000).json()) { r ->
+        Mesh.ask(hostId, Msg.ReadFile(path = path, limit = 1_000_000, offset = 0, session = sid).json()) { r ->
             val f = Msg.File.from(r)
             if (r.optString("op") == Op.FILE && f.error.isNullOrBlank()) {
                 data = Base64.getDecoder().decode(f.data.orEmpty())
-                cut = f.truncated == true || (f.size?.toLong() ?: 0L) > (data?.size ?: 0)
+                fileSize = f.size?.toLong() ?: data?.size?.toLong()
+                cut = f.truncated == true || (fileSize ?: 0L) > (data?.size ?: 0)
             } else why = said(r, f.error).ifBlank { Wording.FileView.notText }
         }
     }
+
+    fun startDownload() {
+        if (downloadJob != null) return
+        dlError = null
+        savedUri = null
+        dlDone = 0L
+        dlTotal = fileSize
+        downloadJob = scope.launch {
+            try {
+                val res = downloadRemoteFile(ctx, hostId, path, sid, data, fileSize) { done, total ->
+                    dlDone = done
+                    dlTotal = total
+                }
+                savedUri = res
+                toast(Wording.FileView.saved(name = name))
+            } catch (_: kotlinx.coroutines.CancellationException) {
+            } catch (e: Exception) {
+                dlError = e.message ?: Wording.FileView.notText
+                toast(Wording.FileView.downloadFailed(name = name, why = dlError.orEmpty()))
+            } finally {
+                downloadJob = null
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(path.substringAfterLast('/'), style = Type.title, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(Wording.FileView.onHost(host = Mesh.label(hostId)) + if (cut) " · its first part" else "", style = Type.caption, color = c.dim)
+                Text(name, style = Type.title, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(Wording.FileView.onHost(host = hostLabel) + if (cut) " · its first part" else "", style = Type.caption, color = c.dim)
+            }
+            if (why == null && data != null) {
+                IconButton(Adwaita.GoBottom, Wording.FileView.download, enabled = downloadJob == null) { startDownload() }
             }
             IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back)
         }
         Box(Modifier.fillMaxSize().padding(top = 6.dp).inside(c)) {
             val d = data
+            val isPicture = ext in PICTURES && d != null && BitmapFactory.decodeByteArray(d, 0, d.size) != null
+            val isBinary = d != null && d.take(8192).contains(0.toByte())
             when {
-                why != null -> Empty(Wording.FileView.unreadable(path = path, host = Mesh.label(hostId), why = why!!))
+                why != null -> Empty(Wording.FileView.unreadable(path = path, host = hostLabel, why = why!!))
                 d == null -> {}
-                path.substringAfterLast('.').lowercase() in PICTURES -> BitmapFactory.decodeByteArray(d, 0, d.size)?.let {
-                    Image(it.asImageBitmap(), path, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
-                } ?: Empty("Not a picture this phone can read")
-                d.take(8192).contains(0.toByte()) -> Empty(Wording.FileView.unreadable(path = path, host = Mesh.label(hostId),
-                    why = Wording.FileView.notText))
+                isPicture -> {
+                    val bmp = remember(d) { BitmapFactory.decodeByteArray(d, 0, d.size) }
+                    if (bmp != null) Image(bmp.asImageBitmap(), path, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().padding(8.dp))
+                }
+                isBinary -> {
+                    Column(
+                        Modifier.fillMaxSize().padding(24.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Icon(if (ext in ARCHIVES) Adwaita.PackageXGeneric else Adwaita.TextXGeneric, null,
+                            tint = c.dim, modifier = Modifier.size(48.dp.icon))
+                        Text(name, style = Type.title, color = c.fg, textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(top = 12.dp))
+                        Text("${formatFileSize(fileSize)} · ${Wording.FileView.onHost(host = hostLabel)}",
+                            style = Type.caption, color = c.dim, modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
+                        val job = downloadJob
+                        val saved = savedUri
+                        when {
+                            job != null -> {
+                                val frac = dlTotal?.takeIf { it > 0 }?.let { (dlDone.toFloat() / it).coerceIn(0f, 1f) }
+                                if (frac != null) androidx.compose.material3.LinearProgressIndicator({ frac },
+                                    Modifier.fillMaxWidth(0.75f).padding(bottom = 8.dp), color = c.accent, trackColor = c.rule)
+                                Text("${formatFileSize(dlDone)} / ${formatFileSize(dlTotal)}", style = Type.caption, color = c.dim,
+                                    modifier = Modifier.padding(bottom = 12.dp))
+                                Button(Wording.Common.cancel) { job.cancel() }
+                            }
+                            saved != null -> {
+                                Text(Wording.FileView.savedToDownloads, style = Type.caption, color = c.success,
+                                    modifier = Modifier.padding(bottom = 12.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(Wording.Common.open, suggested = true) {
+                                        try {
+                                            ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(saved.first, saved.second)
+                                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        } catch (_: Exception) {
+                                            toast(Wording.FileView.savedToDownloads)
+                                        }
+                                    }
+                                    Button(Wording.FileView.share) {
+                                        try {
+                                            ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND)
+                                                .setType(saved.second).putExtra(Intent.EXTRA_STREAM, saved.first)
+                                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), name)
+                                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        } catch (_: Exception) {}
+                                    }
+                                }
+                            }
+                            else -> {
+                                if (dlError != null) Text(dlError!!, style = Type.caption, color = c.destructive,
+                                    textAlign = TextAlign.Center, modifier = Modifier.padding(bottom = 12.dp))
+                                Button(Wording.FileView.download, suggested = true) { startDownload() }
+                            }
+                        }
+                    }
+                }
                 else -> {
                     val scroll = rememberScrollState()
-                    val scope = androidx.compose.runtime.rememberCoroutineScope()
                     Text(String(d, Charsets.UTF_8), style = Type.mono, color = c.fg, modifier = Modifier.fillMaxSize()
                         .verticalScroll(scroll).horizontalScroll(rememberScrollState()).padding(12.dp),
                         onTextLayout = { layout -> // (a link's line: scrolled to, a line from the top)

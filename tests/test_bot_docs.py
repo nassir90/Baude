@@ -53,6 +53,11 @@ class BotDocsTests(unittest.TestCase):
                                  "# Style\nplain")
                 self.assertEqual(ask(op="bot_docs", session=sid, action="read", path="Guide/New.md")["text"], "new")
                 self.assertEqual(ask(op="bot_docs", session=sid, action="read", path="Guide.md")["op"], "error")
+                ask(op="memory", session=sid, text="The owner likes short PRs.")
+                told = srv.child_told({"id": sid, "name": "Helper"})
+                self.assertIn("child of the Bot Helper", told)
+                self.assertIn("<memory>\nThe owner likes short PRs.\n</memory>", told)
+                self.assertNotIn("<memory>", srv.child_told({"id": "elsewhere", "name": "Far"}))
             finally:
                 ch.close()
                 srv.shutdown()

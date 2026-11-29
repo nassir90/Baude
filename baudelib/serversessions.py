@@ -244,6 +244,22 @@ class ServerSessions:
                 conn.send({"op": "claude", "session": s.id, "msg": {"type": "_tasks_ended", "task_ids": ended}})
         return had
 
+    def child_told(self, bot):
+        """What a chat a Bot started (bot: bot_of's) is told as it starts: that it's the Bot's, with the Bot's docs,
+        memory, tasks and the Inbox; and the Bot's memory itself, where the Bot's here (#339)."""
+        told = (f"You are working as a child of the Bot {bot['name']}. Its docs and memory are yours too: "
+                "use mcp__mesh__bot_docs to list its docs and read memory.md (paths are relative to docs/) "
+                "and the relevant documents "
+                "before you work. Its tasks are yours too; use the mesh task tools to create and run them. "
+                "You can raise an Inbox ask with your chat tools when the owner must decide.")
+        if (home := self.sessions.get(bot["id"])) is not None and home.meta.get("bot"):
+            try:
+                if (kept := (self.bot_memory(home).get("text") or "").strip()):
+                    told += f"\n\nThe Bot's memory as this run starts:\n<memory>\n{kept}\n</memory>"
+            except (OSError, ValueError):
+                pass
+        return told
+
     def ensure_proc(self, s):
         """(lock held) The session's claude, started if it isn't running: with its id until it's written a transcript,
         resumed after. One being stopped is let go of first (what's sent now is the next one's)."""
@@ -288,11 +304,7 @@ class ServerSessions:
             mem = self.bot_memory(s)                                              # start)
             told = bot_system(s.meta["bot"]["name"], mem["path"], mem["text"])
         elif (bot := s.bot_of()) is not None and run["program"] in ("claude", "pi", "codex", "apple", "antigravity"):
-            told = (f"You are working as a child of the Bot {bot['name']}. Its docs and memory are yours too: "
-                    "use mcp__mesh__bot_docs to list its docs and read memory.md (paths are relative to docs/) "
-                    "and the relevant documents "
-                    "before you work. Its tasks are yours too; use the mesh task tools to create and run them. "
-                    "You can raise an Inbox ask with your chat tools when the owner must decide.")
+            told = self.child_told(bot)
         if told is not None and run["program"] in ("claude", "pi"):
             if run["program"] == "claude" and "--append-system-prompt" in extra:  # (one: its own system with it)
                 at = extra.index("--append-system-prompt") + 1

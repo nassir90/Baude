@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -787,7 +788,8 @@ private val CUT_AT = 160.dp
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color, gone: Boolean = false, answered: () -> Unit = {},
-                    actions: Boolean = true) {
+                    actions: Boolean = true, sender: Boolean = true,
+                    textEnd: ((String, androidx.compose.ui.layout.LayoutCoordinates) -> Unit)? = null) {
     val c = LocalBaude.current
     val id = a.id.orEmpty()
     val all = a.versions.orEmpty()
@@ -798,22 +800,26 @@ private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color
     val stopped = a.status == "stopped"
     val pictures = remember(k, at, v) { VersionPictures(host, id, at + 1, v) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        FromRow(host, a, all, at)
+        if (sender) FromRow(host, a, all, at) // (none in the chat that asked: #397)
         val body = if (stopped) strikeFirstHeading(v.body.orEmpty()) else v.body.orEmpty()
+        fun ends(key: String) = textEnd?.let { told -> Modifier.onGloballyPositioned { told(key, it) } }
+            ?: Modifier // (where its text ends, and its pictures: AskInChat's to cut only for those, #396)
         CompositionLocalProvider(LocalMarkdownPictures provides pictures) {
-            Box(Modifier.alpha(if (stopped) 0.55f else 1f)) { Cut(inList, under) { MarkdownView(body, under = under) } }
+            Box(Modifier.alpha(if (stopped) 0.55f else 1f).then(ends("body"))) { Cut(inList, under) { MarkdownView(body, under = under) } }
         }
         if (gone) Text(Wording.Inbox.gone, style = Type.body, color = c.dim)
         val since = all.last().at?.toDouble() ?: 0.0 // (what you wrote to this version: the rest's in its thread)
-        for (cm in a.comments.orEmpty().filter { it.optDouble("at", 0.0) >= since }) Comment(host, id, cm)
-        if (actions) AskActions(host, a, gone, answered)
+        for ((i, cm) in a.comments.orEmpty().filter { it.optDouble("at", 0.0) >= since }.withIndex())
+            Box(ends("comment$i")) { Comment(host, id, cm) }
+        if (actions) AskActions(host, a, gone, answered, ends("pictures"))
     }
 }
 
 /** An ask's proposal, form and buttons (and Route to): under its body, or, on its own screen, pinned under the body
  * as it scrolls (#640). */
 @Composable
-internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, answered: () -> Unit = {}) {
+internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, answered: () -> Unit = {},
+                        picturesEnd: Modifier = Modifier) {
     val c = LocalBaude.current
     val id = a.id.orEmpty()
     val all = a.versions.orEmpty()
@@ -835,7 +841,7 @@ internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, an
             }
         }
         val (withPictures, plain) = v.buttons.orEmpty().withIndex().partition { !it.value.picture.isNullOrBlank() }
-        if (withPictures.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (withPictures.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().then(picturesEnd)) {
             val cols = ((maxWidth + PICTURE_GAP) / (PICTURE_BUTTON + PICTURE_GAP)).toInt().coerceIn(1, PICTURE_ROW)
             val cell = (maxWidth - PICTURE_GAP * (cols - 1)) / cols
             Column(verticalArrangement = Arrangement.spacedBy(PICTURE_GAP)) {
@@ -1135,16 +1141,25 @@ fun AskInChat(id: String) {
     val (h, a) = Inbox.all().firstOrNull { it.second.id == id && Inbox.open(it.second) } ?: return
     val v = a.versions?.lastOrNull() ?: return
     var open by remember(id) { mutableStateOf(false) }
+    val ends = remember(id) { androidx.compose.runtime.mutableStateMapOf<String, Float>() } // (how far down its text
+    var box by remember(id) { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) } // and pictures go:
+    val most = with(androidx.compose.ui.platform.LocalDensity.current) { 200.dp.toPx() } // cut only where those are
+    val cuts = (ends.values.maxOrNull() ?: 0f) > most + 1                                 // hidden, #396)
     Column(Modifier.fillMaxWidth().border(1.dp, c.rule, RoundedCornerShape(Gap.cardRadius))
         .padding(horizontal = Gap.cardH, vertical = Gap.cardV)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FadedLine(askTitle(v), Type.bold, c.fg, c.inside, Modifier.weight(1f).clickable { Inbox.openAsk?.invoke(h, id) })
             Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
         }
-        Box(if (open) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds()) {
-            Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true)) { AskView(h, a, inList = true, under = c.inside) }
+        Box((if (open || !cuts) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds())
+            .onGloballyPositioned { box = it }) {
+            Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true)) {
+                AskView(h, a, inList = false, under = c.inside, sender = false) { key, at ->
+                    box?.takeIf { it.isAttached && at.isAttached }?.let { ends[key] = it.localPositionOf(at, Offset.Zero).y + at.size.height }
+                }
+            }
         }
-        Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.body, color = c.accentBg,
+        if (cuts) Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.body, color = c.accentBg,
             modifier = Modifier.clickable { open = !open }.padding(vertical = 8.dp))
     }
 }

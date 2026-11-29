@@ -397,11 +397,13 @@ class AskMarkdown(markdownview.MarkdownView):
 
 
 class Cut(Gtk.Widget):
-    """Its child shown down to height at most (open: all of it); cut: told as it changes (on_cut(bool))."""
+    """Its child shown down to height at most (open: all of it); cut: told as it changes (on_cut(bool)). text_end(width):
+    how far down its text goes, where only text is worth cutting for: all of it shown when that's in height."""
 
-    def __init__(self, child, height, on_cut):
+    def __init__(self, child, height, on_cut, text_end=None):
         super().__init__(overflow=Gtk.Overflow.HIDDEN, hexpand=True)
         self.child, self.height, self.open, self.cut, self.on_cut = child, height, False, None, on_cut
+        self.text_end = text_end
         child.set_parent(self)
 
     def do_dispose(self):
@@ -414,14 +416,14 @@ class Cut(Gtk.Widget):
 
     def do_measure(self, orientation, for_size):
         mn, nat, _b1, _b2 = self.child.measure(orientation, for_size)
-        if orientation == Gtk.Orientation.VERTICAL and not self.open:
+        if orientation == Gtk.Orientation.VERTICAL and not self.open and self.hides_text(for_size):
             return min(mn, self.height), min(nat, self.height), -1, -1
         return mn, nat, -1, -1
 
     def do_size_allocate(self, width, height, baseline):
         nat = self.child.measure(Gtk.Orientation.VERTICAL, width)[1]
         self.child.allocate(width, max(height, nat), -1, None)
-        cut = nat > self.height + 1
+        cut = nat > self.height + 1 and self.hides_text(width)
         if cut != self.cut:
             self.cut = cut
             GLib.idle_add(lambda: (self.on_cut(cut), False)[1])
@@ -454,6 +456,9 @@ class Cut(Gtk.Widget):
     def set_open(self, on):
         self.open = on
         self.queue_resize()
+
+    def hides_text(self, width):
+        return self.text_end is None or self.text_end(width) > self.height + 1
 
 
 def field_rows(form):
@@ -540,7 +545,8 @@ class AskView(Gtk.Box):
         self.win, self.ask, self.cutting = win, ask, cut
         self.shown_n = len(ask["versions"])  # (the version shown: History picks another)
         self.fields, self.drawn = {}, None
-        top = Gtk.Box(spacing=8)
+        self.no_sender = False  # (shown in the chat that asked: who it's from not said, #397)
+        top = self.top = Gtk.Box(spacing=8)
         self.face = Gtk.Box()
         top.append(self.face)
         self.from_line = Gtk.Label(xalign=0, hexpand=True, valign=Gtk.Align.CENTER, ellipsize=Pango.EllipsizeMode.END)
@@ -598,7 +604,8 @@ class AskView(Gtk.Box):
         if child is None and (ask.get("run") or ask.get("bot")):  # (a Bot's picture; a chat that isn't one, none)
             self.face.append(avatar(info, ask.get("bot")))
         self.face_alive = alive
-        self.face.set_visible(self.face.get_first_child() is not None)
+        self.face.set_visible(self.face.get_first_child() is not None and not self.no_sender)
+        self.from_line.set_visible(not self.no_sender)
         self.from_line.set_markup(f'<a href="asker">{GLib.markup_escape_text(from_line(ask))}</a>'
                                   if ask.get("session") else GLib.markup_escape_text(from_line(ask)))
         state = wording.say("inbox.not_answered" if ask.get("run") else "inbox.chat_stopped") if self.gone() else \
@@ -606,6 +613,9 @@ class AskView(Gtk.Box):
         self.state.set_label(state)
         self.state.set_visible(bool(state))
         self.menu()
+        if self.no_sender:  # (in its chat: ⋮'s on its own page, opened by its title)
+            self.more.set_visible(False)
+        self.top.set_visible(not self.no_sender or self.state.get_visible())
         if key != self.drawn:
             kept = {name: read() for name, (_row, read, _w) in self.fields.items()}
             self.drawn = key
@@ -1292,15 +1302,25 @@ class AskInChat(Gtk.Box):
     @staticmethod
     def cut_card(card):
         """The whole ask cut CUT px down, its pictures, form and buttons too (in the Inbox only its body is: a chat
-        keeps its own text in view), Show more under it, as the Inbox's list has it."""
-        card.remove(card.view)
+        keeps its own text in view), Show more under it, as the Inbox's list has it; not cut where all it'd hide is its
+        form and buttons (BaudeInternal#396; its pictures are worth it). Who it's from not said: it's in the chat that asked (#397)."""
+        view = card.view
+        view.no_sender = True
+        view.draw()
+        card.remove(view)
         show = Gtk.Button(label=wording.say("git.show_more"), css_classes=["flat"], halign=Gtk.Align.START,
                           visible=False)
 
         def cut_changed(cut):
             show.set_visible(cut or clip.open)
             clip.queue_draw()
-        clip = card.clip = Cut(card.view, CUT, cut_changed)
+        def text_end(width):
+            end = 0
+            for w in (view.top, view.body_box, view.comments_box, view.pictures_row):  # (its pictures too: what it's about)
+                if w.get_visible():
+                    end += w.measure(Gtk.Orientation.VERTICAL, width)[1] + (view.get_spacing() if end else 0)
+            return end
+        clip = card.clip = Cut(view, CUT, cut_changed, text_end)
 
         def toggle(*_):
             clip.set_open(not clip.open)

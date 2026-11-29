@@ -38,7 +38,10 @@ SCHEMAS = {
                        "and, unless wait is false, wait for its answer. It runs as a chat there (listed in Baude), in "
                        "cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at "
                        "most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its "
-                       "id and its host's come back, to message it again (message_chat).",
+                       "id and its host's come back, to message it again (message_chat). Not for running a command "
+                       "or reading a file on another machine: ssh does that, sooner and for nothing. A subagent is for "
+                       "work worth its own model: a cheaper one for a cheap task, another subscription, or a host that "
+                       "stays up longer than this chat's.",
                        {"prompt": {"type": "string", "description": "The task, said in full: it doesn't see this chat"},
                         "host": {"type": "string", "description": "A host's id or name (hosts); this one if none"},
                         "model": {"type": "string", "description": "A model's value on that host (hosts)"},

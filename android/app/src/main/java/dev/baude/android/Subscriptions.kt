@@ -301,9 +301,13 @@ fun SubscriptionsPage() {
                     dialog = Triple("pick", null, shown.firstOrNull() ?: default ?: all.first())
                 }
             }
-            if (byProvider) for ((provider, title) in HostAccounts.PROVIDERS) for (h in shown)
-                ProviderCards(of(h), provider, if (shown.size > 1) Wording.Subscriptions.providerOn(provider = title, host = Mesh.label(h)) else title) { k, a ->
+            if (byProvider) for ((provider, title) in HostAccounts.PROVIDERS) { // (#401: the provider once, then every
+                val having = shown.filter { of(it).has(provider) }               //  host's cards, "<name> (<host>)")
+                if (having.isEmpty()) continue
+                ProviderHeading(provider, title)
+                for (h in having) ProviderCards(of(h), provider, null, if (shown.size > 1) Mesh.label(h) else null) { k, a ->
                     dialog = Triple(k, a, h) }
+            }
             else for (h in shown) {
                 if (shown.size > 1) Text(Mesh.label(h), style = Type.title, color = c.fg,
                     modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 2.dp))
@@ -332,12 +336,13 @@ fun SubscriptionsPage() {
 
 /** A provider's subscriptions on a host: its heading (heading), then a card for each (CLI default first); nothing at
  * all where the host has none of them (#381); its error, if it couldn't be read. */
+private fun HostAccounts.has(provider: String) =
+    error.value != null || accounts.value.any { it.provider == provider } || cliCard(provider)
+
+/** A provider's heading: its logo and name. */
 @Composable
-private fun ProviderCards(host: HostAccounts, provider: String, heading: String, open: (String, Any?) -> Unit) {
+private fun ProviderHeading(provider: String, heading: String) {
     val c = LocalBaude.current
-    val error = host.error.value
-    val mine = host.accounts.value.filter { it.provider == provider }
-    if (error == null && mine.isEmpty() && !host.cliCard(provider)) return
     val title = HostAccounts.PROVIDERS.first { it.first == provider }.second
     Row(Modifier.padding(start = 14.dp, end = 10.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -346,6 +351,18 @@ private fun ProviderCards(host: HostAccounts, provider: String, heading: String,
         }
         Text(heading, style = Type.bold, color = c.fg, modifier = Modifier.weight(1f))
     }
+}
+
+/** A host's cards of a provider, under its heading (none: By Provider's, drawn once above every host's), each named
+ * "<name> (<hostName>)" where hostName's given. */
+@Composable
+private fun ProviderCards(host: HostAccounts, provider: String, heading: String?, hostName: String? = null,
+                          open: (String, Any?) -> Unit) {
+    val error = host.error.value
+    val mine = host.accounts.value.filter { it.provider == provider }
+    if (!host.has(provider)) return
+    if (heading != null) ProviderHeading(provider, heading)
+    fun named(name: String) = if (hostName == null) name else Wording.NewSession.hostNamed(name = name, host = hostName)
     if (error != null) {
         BoxedList(listOf(Unit), "") { ActionRow(error, null) }
         return
@@ -353,11 +370,11 @@ private fun ProviderCards(host: HostAccounts, provider: String, heading: String,
     val cli = HostAccounts.cliKey(provider)
     fun lastTracked(key: String) = if (provider == "antigravity") host.tracked.value[key] else null
     if (host.cliCard(provider))
-        SubscriptionCard(Wording.Subscriptions.cliDefault, null, host.usage[cli], host.last.value[cli], true,
+        SubscriptionCard(named(Wording.Subscriptions.cliDefault), null, host.usage[cli], host.last.value[cli], true,
             cli in host.disabled.value, cli in host.auto.value, cli in host.resumes.value, true,
             lastTracked = lastTracked(cli)) { kind ->
             host.switchPicked(kind, provider, cli) }
-    for (a in mine) SubscriptionCard(a.name.orEmpty(), a, host.usage[a.id.orEmpty()], host.last.value[a.id.orEmpty()],
+    for (a in mine) SubscriptionCard(named(a.name.orEmpty()), a, host.usage[a.id.orEmpty()], host.last.value[a.id.orEmpty()],
         provider != "codex" || host.codexUsage.value, a.id.orEmpty() in host.disabled.value,
         a.id.orEmpty() in host.auto.value, a.id.orEmpty() in host.resumes.value, true,
         lastTracked = lastTracked(a.id.orEmpty())) { kind ->

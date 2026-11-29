@@ -710,5 +710,7 @@ def review(win, old, new):
     ed.scroll.set_propagate_natural_height(True)
     ed.scroll.set_vexpand(False)
     ed.set_vexpand(False)
+    ed.clamp.set_maximum_size(100_000)  # (the width it's given, not Record's page's column)
+    ed.clamp.set_tightening_threshold(100_000)
     ed.reload(pending=True)
     return ed

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Interrupt the asking chat so a pending Inbox comment can reach its model now.",
+  "properties": {
+    "op": {"const": "inbox_send_now"},
+    "req": {"type": ["integer", "null"]},
+    "ask": {"type": "string"},
+    "comment": {"type": "string"}
+  },
+  "required": ["op", "ask", "comment"],
+  "additionalProperties": false
+}

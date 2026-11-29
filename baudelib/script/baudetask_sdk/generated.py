@@ -661,6 +661,7 @@ class InboxAsk(Obj):
         answer (InboxAnswer or None): How it was answered.
         replied (integer or None): The version the person last wrote back to in its box (inbox_say): not needing
             them again till a newer version's put (BaudeInternal#362).
+        comments (array of object): What the person wrote in this ask's bottom box, oldest first.
     """
     _refs = {"versions": "InboxVersion", "proposal": "InboxProposal", "answer": "InboxAnswer"}
 
@@ -4376,6 +4377,14 @@ class Ops(Area):
             text (string): What they wrote.
         """
         return self._call("inbox_say", {"ask": ask, "text": text}, host, Obj)
+
+    def inbox_send_now(self, *, ask=None, comment=None, host=None):
+        """inbox_send_now (InboxSendNow): Interrupt the asking chat so a pending Inbox comment can reach its model now.
+
+            ask (string):
+            comment (string):
+        """
+        return self._call("inbox_send_now", {"ask": ask, "comment": comment}, host, Obj)
 
     def inbox_wait(self, *, ask=None, session=None, run=None, token=None, timeout=None, host=None):
         """inbox_wait (InboxWait): An ask's answer, waited for: a task's script's (run, token), till it's answered (or

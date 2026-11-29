@@ -45,7 +45,7 @@ _KINDS = (  # (a picture's kind, by how its bytes begin)
     (b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"),
     (b"GIF89a", "image/gif"))
 SCRIPT_OPS = ("inbox_raise", "inbox_withdraw", "inbox_wait")  # (a task's script's, on the host's own socket)
-OPS = ("inbox", "inbox_press", "inbox_route", "inbox_say", "inbox_remove", "inbox_picture", "inbox_revise",
+OPS = ("inbox", "inbox_press", "inbox_route", "inbox_say", "inbox_send_now", "inbox_remove", "inbox_picture", "inbox_revise",
        *SCRIPT_OPS)
 
 
@@ -642,12 +642,46 @@ class Inbox:
                 raise ValueError(wording.say("host_errors.no_task"))
             if is_chats(ask) and s.meta.get("archived"):  # (not started again by it)
                 raise ValueError(wording.say("inbox.chat_archived"))
-            srv.take_input(conn, s, {"type": "user", "uuid": str(uuid.uuid4()),
+            cid = str(uuid.uuid4())
+            pending = bool(s.busy)
+            srv.take_input(conn, s, {"type": "user", "uuid": cid,
                                      "message": {"role": "user", "content": told}})
         with self.lock:  # (written back to: theirs answered, till a newer version's put: BaudeInternal#362)
             ask["replied"] = ask["versions"][-1].get("n")
+            ask.setdefault("comments", []).append({"id": cid, "text": text[:TEXT_MAX], "at": time.time(),
+                                                    "pending": pending})
         self.save()
         self.tell(ask)
+        return {"ask": ask["id"]}
+
+    def delivered(self, s, ids=None, before=None):
+        """Comments taken into the asking chat's turn, as its messages are taken or its turn ends."""
+        changed = []
+        with self.lock:
+            for ask in self.asks.values():
+                if ask["session"] != s.id:
+                    continue
+                for comment in ask.get("comments") or []:
+                    if comment.get("pending") and (ids is not None and comment["id"] in ids or
+                                                   before is not None and comment["at"] < before):
+                        comment["pending"] = False
+                        changed.append(ask)
+        if changed:
+            self.save()
+            for ask in set(a["id"] for a in changed):
+                self.tell(self.asks[ask])
+
+    def send_now(self, conn, msg):
+        """A pending comment's asking chat interrupted so it can take what's already sent to it."""
+        ask, _s = self._find(conn, msg)
+        with self.lock:
+            if not any(c["id"] == msg.get("comment") and c.get("pending") for c in ask.get("comments") or []):
+                raise ValueError("no pending comment")
+        with self.server.lock:
+            s = self.server.sessions.get(ask["session"])
+            if s is not None and s.busy and s.proc is not None:
+                s.proc.send({"type": "control_request", "request_id": f"inbox_{uuid.uuid4()}",
+                             "request": {"subtype": "interrupt"}})
         return {"ask": ask["id"]}
 
     def route(self, conn, msg):
@@ -806,6 +840,7 @@ class Inbox:
                  "inbox_press": (lambda: self.press(conn, msg), "inbox_done"),
                  "inbox_route": (lambda: self.route(conn, msg), "inbox_done"),
                  "inbox_say": (lambda: self.say(conn, msg), "inbox_done"),
+                 "inbox_send_now": (lambda: self.send_now(conn, msg), "inbox_done"),
                  "inbox_remove": (lambda: self.remove(conn, msg), "inbox_done"),
                  "inbox_picture": (lambda: self.picture(conn, msg), "inbox_picture_data")}
         fn, kind = table[op]

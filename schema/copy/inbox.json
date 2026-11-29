@@ -19,6 +19,8 @@
     "send_to_bot": "Send to a Bot",
     "sent_to": "Sent to {$bot}",
     "send_to": "Send to {$bot}",
+    "comment_pending": "Pending",
+    "send_comment_now": "Send to model now",
     "model_answering": "{$model} is answering…",
     "model_would_press": "{$model} would press “{$button}”",
     "model_failed": "{$model} couldn't answer: {$why}",

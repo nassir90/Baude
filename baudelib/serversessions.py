@@ -735,6 +735,8 @@ class ServerSessions:
                     self.cut(s)
                     self.cutting.add(s.id)
                 self.changed()
+            if kind == "assistant" and not msg.get("parent_tool_use_id"):
+                self.inbox.delivered(s, before=s.turn_began)
             started = (msg.get("event") or {}).get("message") or {} if kind == "stream_event" and \
                 (msg.get("event") or {}).get("type") == "message_start" else None
             if s.queued and not msg.get("parent_tool_use_id") and models.program(s.meta.get("model"))["steers"] and (
@@ -764,6 +766,7 @@ class ServerSessions:
                 self.drop_waits(s)
             told = []
             if kind == "result":
+                self.inbox.delivered(s, {said for _message, said, _by in s.queued})
                 for message, said, _by in s.queued:
                     self.keep(s, "user", message, said)
                 told, s.queued = s.queued, []
@@ -814,6 +817,7 @@ class ServerSessions:
     def took_queued(self, s):
         """(lock held) Messages sent at a session's turn (queued), its program taking them in as the turn goes on
         (PROGRAMS' steers): kept where they're taken, before the turn's next message, and told those attached."""
+        self.inbox.delivered(s, {said for _message, said, _by in s.queued})
         for message, said, by in s.queued:
             self.keep(s, "user", message, said)
             self.tell_said(s, message, said, by)

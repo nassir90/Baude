@@ -22,7 +22,9 @@ SCHEMAS = {
 }
 WAIT_MAX_S = 600  # (an ask's answer waited for in one call, at most: baudelib/inbox.py's)
 PICTURE_MAX = wire.CONSTANTS["IMAGE_BYTES_MAX"]
-_TITLE = {"type": "string", "description": "What it's called in the Inbox's list (its body's first line if none)"}
+_TITLE = {"type": "string", "description": "What it's called in the Inbox's list (its body's first line if none): "
+                                          "plain and to the point, as a subject line is (\"Approve Baude APK "
+                                          "Deployment\"), not cut short to sound small"}
 _BODY = {"type": "string", "description": "What it says, in Markdown, as a message is written: headings, bold, lists, "
                                          "tables, code. ![alt](name) on a line of its own, or alone in a table's "
                                          "cell, shows one of its pictures there, by its name"}
@@ -30,9 +32,12 @@ _BUTTONS = {"type": "array", "description": "What the person may press, one at l
                                             "style?: primary|secondary|blue|teal|green|yellow|orange|red|pink|purple|"
                                             "slate, picture?: a picture's name, shown over its label}",
             "items": {"type": ["object", "string"]}}
-_FORM = {"type": "array", "description": "Fields for the person to fill, their values sent with the button pressed: "
-                                         "each {name, type: text|number|bool|choice, label?, choices? (a choice's), "
-                                         "default?, required?}", "items": {"type": "object"}}
+_FORM = {"type": "array", "description": "Fields for the person to fill, their values sent with the button pressed, "
+                                         "drawn above the buttons: each {name, type: text|number|bool|choice, label?, "
+                                         "choices? (a choice's), default?, required?}. Only for input the decision "
+                                         "needs (checks to tick, a value to give): never a free-text \"Anything "
+                                         "else? / Notes\" field, since their own words go in the Inbox's reply box",
+          "items": {"type": "object"}}
 _PICTURES = {"type": "array", "description": "Its pictures, for the body and buttons to show by name: each {name, "
                                              "path} (a picture file on this chat's host: one you made, say; relative "
                                              "to this chat's folder) or {name, data} (its bytes, base64). PNG, JPEG, "
@@ -48,7 +53,10 @@ SCHEMAS |= {
                  "every device of theirs (the desktop app and the phone), from this chat. Their answer (the button's "
                  "label, the form's values) comes to you as a message from the Inbox once you're idle, as your next "
                  "turn: end your turn rather than wait. For a short ask, wait_s waits for it here instead. Answers "
-                 "with the ask's id.",
+                 "with the ask's id. Ask only for what's theirs to decide: never for something you could do yourself "
+                 "(a command, a deploy, a check), and never make it sound small (\"just one\", \"a quick button\", "
+                 "\"that's all\"). Anything they'd rather say than press, they say in the Inbox's own reply box, "
+                 "which reaches you as their answer: don't add a button or a field for it.",
                  {"title": _TITLE, "body": _BODY, "buttons": _BUTTONS, "form": _FORM, "pictures": _PICTURES,
                   "wait_s": _WAIT}, ["body", "buttons"]),
     "revise_ask": ("Put a new version of one of this chat's asks (ask_user's): what it says, its pictures, its "

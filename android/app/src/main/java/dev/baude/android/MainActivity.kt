@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
             opened(intent)
         }
         Shares.restore(this, savedInstanceState, screen.value) // (made again after the app went: what was shared)
+        Inbox.openAsk = { h, id -> go(listOf("ask", h, id)) } // (an ask shown in a chat: AskInChat)
         setContent {
             BaudeTheme {
                 val now = screen.value

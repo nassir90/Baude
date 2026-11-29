@@ -142,6 +142,7 @@ fun ToolCard(call: Call, ask: Ask?, answer: @Composable (Ask) -> Unit, view: ((C
                 }
             }
             if (call.images.isNotEmpty()) Media(call.id, call.images.toList())
+            call.askId?.let { AskInChat(it) } // (the ask it made, as the Inbox shows it)
             if (ask != null) Box(Modifier.padding(top = 8.dp)) { answer(ask) }
         }
     }

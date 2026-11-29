@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -89,6 +90,7 @@ object Inbox {
     val failed = mutableStateMapOf<String, Boolean>() // (pictures that couldn't be fetched)
     val versions = mutableStateMapOf<String, Int>() // ("host/ask": the version ⋯ → History shows, by index; none: the last)
     var shown: Pair<String, String>? = null // (the ask open, or last opened: host, ask id)
+    var openAsk: ((String, String) -> Unit)? = null // (an ask's own screen opened: MainActivity's)
 
     fun key(host: String, id: String?) = "$host/${id.orEmpty()}"
 
@@ -365,7 +367,7 @@ private fun GroupHead(text: String) {
  * (title, when, the waiting dot; a stopped one's title struck through), then the ask as it's opened, its body cut a
  * few lines down. */
 @Composable
-private fun AskCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
+internal fun AskCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
     val c = LocalBaude.current
     val stopped = a.status == "stopped"
     val v = a.versions?.lastOrNull() ?: return
@@ -829,4 +831,31 @@ private fun ProposalDismiss(onClick: () -> Unit) {
     Text(Wording.CodeApart.dismiss, style = Type.bold, color = c.fg, modifier = Modifier.padding(top = 2.dp)
         .clip(RoundedCornerShape(6.dp)).background(c.fg.copy(alpha = 0.10f)).clickable(onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 6.dp))
+}
+
+
+/** An ask a chat's agent made (inboxview.AskInChat): as the Inbox's list shows it, the whole of it cut a few lines down
+ * with Show more; once it's answered (out of the Inbox), Answered in its place. */
+@Composable
+fun AskInChat(id: String) {
+    val c = LocalBaude.current
+    Mesh.tick.value
+    val found = Inbox.all().firstOrNull { it.second.id == id }
+    var seen by remember(id) { mutableStateOf(false) }
+    var open by remember(id) { mutableStateOf(false) }
+    if (found == null) {
+        if (seen) Text(Wording.Inbox.answeredInChat, style = Type.body, color = c.dim, modifier = Modifier.padding(top = 6.dp))
+        return
+    }
+    LaunchedEffect(id) { seen = true }
+    val (h, a) = found
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Box(if (open) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = 220.dp).clipToBounds()) {
+            Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true)) {
+                AskCard(h, a) { Inbox.openAsk?.invoke(h, id) }
+            }
+        }
+        Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.body, color = c.accentBg,
+            modifier = Modifier.clickable { open = !open }.padding(horizontal = Gap.inside, vertical = 8.dp))
+    }
 }

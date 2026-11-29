@@ -188,7 +188,7 @@ private fun PodButtons(st: KubeState, row: Msg.KubeRow) {
         RowButton(Adwaita.Logs, Wording.Kube.logs) { st.showLogs(row) }
         if (takes(st.hostId, "terminal")) RowButton(Adwaita.UtilitiesTerminal, Wording.Kube.shell) { st.showShell(row) }
         Box {
-            RowButton(Adwaita.ViewMore, Wording.Common.deleteEllipsis) { open = true }
+            RowButton(Adwaita.ViewMore, Wording.Common.delete) { open = true }
             Popover(open, { open = false }) {
                 MenuChoice(Wording.Common.delete, false) { open = false; st.deleting = row to false }
                 MenuChoice(Wording.Kube.forceDelete, false) { open = false; st.deleting = row to true }

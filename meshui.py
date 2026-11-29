@@ -504,8 +504,8 @@ def mesh_dialog(net):
 
     def menu(key):
         items = Gio.Menu()
-        for label, action in ((wording.say("common.rename_ellipsis"), "mesh.rename"),
-                              (wording.say("common.remove_ellipsis"), "mesh.remove")):
+        for label, action in ((wording.say("common.rename"), "mesh.rename"),
+                              (wording.say("common.remove"), "mesh.remove")):
             item = Gio.MenuItem.new(label, None)
             item.set_action_and_target_value(action, GLib.Variant.new_string(key))
             items.append_item(item)

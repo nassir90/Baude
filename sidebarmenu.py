@@ -47,27 +47,27 @@ class SidebarMenu:
         menu = Gio.Menu()
         active = (info["id"] == self.win.session_id and self.win.session_state() in ("working", "waiting")) or \
             background_proc(info.get("id"), type(self.win)) is not None
-        items = [(wording.say("common.rename_ellipsis"), "rename"),
+        items = [(wording.say("common.rename"), "rename"),
                  (wording.say("sidebar.unarchive") if info["id"] in self.archived_ids() else wording.say("sidebar.archive"),
                   "unarchive" if info["id"] in self.archived_ids() else "archive"),
-                 (wording.say("trash.move_dots"), "trash")]
+                 (wording.say("trash.move"), "trash")]
         if info.get("remote") is not None:  # (on a host: renamed, archived, stopped or trashed there while it's there;
             # while it's gone, only not listed here till it shows up again)
             active = not info.get("dead") and info.get("remote_state") in ("working", "waiting")
             archived = bool(info.get("archived")) or info["id"] in self.archived_ids()  # (here too: from before)
-            rename = (wording.say("common.rename_ellipsis"), "rename")
+            rename = (wording.say("common.rename"), "rename")
             items = [(wording.say("common.delete"), "hide")] if info.get("dead") or \
                 info["remote"].state != "alive" else \
                 [rename,
                  (wording.say("sidebar.unarchive"), "unarchive") if archived else
                  (wording.say("sidebar.archive"), "archive")] + \
                 ([(wording.say("common.stop"), "stop")] if active else []) + \
-                [(wording.say("trash.move_dots"), "trash")]
+                [(wording.say("trash.move"), "trash")]
         items.insert(1 if items[0][1] == "rename" else 0, (wording.say("sidebar.move_to_group"), None))  # (any chat's, on a host or not)
         if can_be_bot(info) and (top or info.get("bot")):  # (a Bot lives on its chat's host: one there, only)
-            items[1:1] = [(wording.say("sidebar.bot_settings_ellipsis"), "make_bot"),
+            items[1:1] = [(wording.say("bot_settings.settings"), "make_bot"),
                                 (wording.say("sidebar.unbot"), "unbot")] if info.get("bot") else \
-                [(wording.say("sidebar.make_bot_ellipsis"), "make_bot")]
+                [(wording.say("bot_settings.make_bot"), "make_bot")]
         if info.get("bot") and can_rotate(info):
             # (after Bot Settings…; greyed out while at a turn, as Archive is)
             at = next((i + 1 for i, (_label, action) in enumerate(items) if action == "make_bot"), 1)
@@ -78,7 +78,7 @@ class SidebarMenu:
             items.insert(1, (wording.say("sidebar.new_session"), "new_session"))
         if info.get("remote") is not None and not info.get("dead") and info["remote"].state == "alive" and \
                 info.get("taken_up") is not False:  # (who in the mesh may manage it; a Claude Desktop chat only listed:
-            items.insert(len(items) - 1, (wording.say("access.access_ellipsis"), "access"))  # the host's rule)
+            items.insert(len(items) - 1, (wording.say("access.title"), "access"))  # the host's rule)
         self.actions.lookup_action("archive").set_enabled(not active)
         self.actions.lookup_action("rotate").set_enabled(not active)
         self.actions.lookup_action("demote").set_enabled(not active)
@@ -114,7 +114,7 @@ class SidebarMenu:
             if part.get_n_items():
                 menu.append_section(None, part)
         edit = Gio.Menu()
-        for label, action in ((wording.say("common.rename_ellipsis"), "rename"),
+        for label, action in ((wording.say("common.rename"), "rename"),
                               (wording.say("sidebar.change_photo"), "make_bot")):
             if action in has:
                 item = Gio.MenuItem.new(label, None)

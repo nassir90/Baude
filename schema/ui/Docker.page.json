@@ -114,7 +114,7 @@
             "new_session.start",
             "common.stop",
             "shared_settings.restart",
-            "common.remove_ellipsis"
+            "common.remove"
           ],
           "actions": [
             {

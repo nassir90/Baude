@@ -122,10 +122,10 @@
           ],
           "copy": [
             "subscriptions.cli_default",
-            "common.rename_ellipsis",
+            "common.rename",
             "subscriptions.replace_token",
             "subscriptions.sign_in_again",
-            "common.remove_ellipsis",
+            "common.remove",
             "subscriptions.more_tip",
             "subscriptions.usage_percent",
             "subscriptions.checking",

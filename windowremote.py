@@ -225,7 +225,7 @@ class MeshCard(ToolCard):
         elif reply.get("still_working"):
             bits.append("stopped waiting for it" if (listed or {}).get("state") != "working" else "still working")
         elif reply.get("sent"):
-            bits.append("not waited for")
+            pass  # (sent, not waited for: nothing to say, BaudeInternal#404)
         elif reply.get("exited") is not None:
             bits.append(f"its claude exited ({reply['exited']})")
         elif reply.get("lost"):

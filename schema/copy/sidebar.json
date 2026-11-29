@@ -20,8 +20,7 @@
     "held": "held",
     "bot": "Bot",
     "through": "through {$via}",
-    "add_host": "Add Host…",
-    "open_folder": "Open folder…",
+    "add_host": "Add Host",
     "open_folder_tip": "Start a session in another folder",
     "open_folder_on": "Open a folder on {$host}",
     "host_picker_tip": "The host a new session is made on, and whose chats are listed. Right-click (or press and hold) for Add Host…",
@@ -30,12 +29,10 @@
     "unarchive": "Unarchive",
     "move_to_group": "Move to Group",
     "no_group_item": "No Group",
-    "new_group_ellipsis": "New Group…",
-    "make_bot_ellipsis": "Make Bot…",
-    "bot_settings_ellipsis": "Bot Settings…",
+    "new_group_ellipsis": "New Group",
     "unbot": "Turn Back into a Chat",
     "rotate": "Rotate",
-    "rename_group_ellipsis": "Rename Group…",
+    "rename_group_ellipsis": "Rename Group",
     "delete_group": "Delete Group",
     "group_deleted": "Group “{$name}” deleted",
     "rename_session": "Rename session",
@@ -43,6 +40,6 @@
     "host_didnt_rename": "{$host} didn't rename it: {$why}",
     "desktop_group": "Desktop",
     "demote": "Demote",
-    "change_photo": "Change Photo…"
+    "change_photo": "Change Photo"
   }
 }

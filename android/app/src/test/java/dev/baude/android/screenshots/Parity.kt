@@ -1042,7 +1042,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
                 androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
                     Home(open = { _, _ -> }, feedback = {})
                     androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.BottomCenter)) {
-                        dev.baude.android.MetaRowsOf(JSONObject().put("button", "trash").put("label", "Move to Trash…").put("host", h)
+                        dev.baude.android.MetaRowsOf(JSONObject().put("button", "trash").put("label", "Move to Trash").put("host", h)
                             .put("sid", first.getString("id")))
                     }
                 }

@@ -108,6 +108,21 @@
         "null"
       ],
       "description": "The version the person last wrote back to in its box (inbox_say): not needing them again till a newer version's put (BaudeInternal#362)."
+    },
+    "comments": {
+      "type": "array",
+      "description": "What the person wrote in this ask's bottom box, oldest first.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "text": {"type": "string"},
+          "at": {"type": "number"},
+          "pending": {"type": "boolean", "description": "The asking chat has not taken this comment into a turn yet."}
+        },
+        "required": ["id", "text", "at", "pending"],
+        "additionalProperties": false
+      }
     }
   },
   "required": [

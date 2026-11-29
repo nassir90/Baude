@@ -144,9 +144,15 @@ def stopped_wait(head, srv, sid, how):
     say(head, sid, f"CHAT TOOL ask_user {json.dumps(args)}")
     aid = wait(lambda: next((a["id"] for a in asks(head) if a["versions"][-1]["body"] == body), None), "the ask")
     wait(lambda: srv.inbox.waiters.get(aid), "the model waiting on it")
-    with srv.lock:  # (as a head's Stop interrupts it)
-        srv.sessions[sid].proc.send({"type": "control_request", "request_id": "int-" + how,
-                                     "request": {"subtype": "interrupt"}})
+    if how == "cancelled":
+        assert head.ask({"op": "inbox_say", "ask": aid, "text": "Please check the latest chart."})["op"] == "inbox_done"
+        comment = next(a for a in asks(head) if a["id"] == aid)["comments"][-1]
+        assert comment["pending"], comment
+        assert head.ask({"op": "inbox_send_now", "ask": aid, "comment": comment["id"]})["op"] == "inbox_done"
+    else:
+        with srv.lock:  # (as a head's Stop interrupts it)
+            srv.sessions[sid].proc.send({"type": "control_request", "request_id": "int-" + how,
+                                         "request": {"subtype": "interrupt"}})
     idle(srv, sid)
     wait(lambda: not srv.inbox.waiters.get(aid), "its wait ended")
     mark = len(log())
@@ -180,6 +186,8 @@ def main():
 
     mark = len(log())
     assert head.ask({"op": "inbox_say", "ask": aid, "text": "Can the line one have dots?"})["op"] == "inbox_done"
+    comment = next(a for a in asks(head) if a["id"] == aid)["comments"][-1]
+    assert comment["text"] == "Can the line one have dots?" and not comment["pending"], comment
     wait(lambda: told(mark, "Can the line one have dots?"), "the person's words in the chat")
     idle(alpha, sid)
     print("  written in the box: sent the asking chat", flush=True)

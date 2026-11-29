@@ -61,6 +61,7 @@ def css():
 button.picture-press {{ padding: 8px 12px; font-weight: bold; }}
 .ask-gone {{ opacity: 0.55; }}
 .ask-proposal {{ padding: 8px 12px; border-radius: 10px; background-color: alpha(@accent_bg_color, 0.1); }}
+.ask-comment {{ padding: 10px 14px; border-radius: 14px; background-color: alpha(@accent_bg_color, 0.14); }}
 button.ask-suggested {{ outline: 2px solid alpha(@accent_color, 0.8); outline-offset: 1px; }}
 """)
     p = Gtk.CssProvider()
@@ -493,6 +494,8 @@ class AskView(Gtk.Box):
         self.append(top)
         self.body_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.append(self.body_box)
+        self.comments_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.append(self.comments_box)
         self.form_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.append(self.form_box)
         self.proposal = Gtk.Box(spacing=10, visible=False, css_classes=["ask-proposal"])
@@ -549,8 +552,30 @@ class AskView(Gtk.Box):
             self.draw_form(kept)
             self.draw_buttons()
         self.draw_proposal()
+        self.draw_comments()
         for w in (self.form_box, self.buttons_row, self.route, *self.button_widgets):  # (its pictures still open)
             w.set_sensitive(self.live())
+
+    def draw_comments(self):
+        """The person's words beneath the ask, with an action while its model has yet to take them."""
+        box = self.comments_box
+        while (child := box.get_first_child()) is not None:
+            box.remove(child)
+        for comment in self.ask.get("comments") or []:
+            bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["ask-comment"],
+                             halign=Gtk.Align.END)
+            bubble.append(Gtk.Label(label=comment["text"], wrap=True, xalign=0, selectable=True,
+                                    max_width_chars=65))
+            if comment.get("pending"):
+                row = Gtk.Box(spacing=8)
+                row.append(Gtk.Label(label=wording.say("inbox.comment_pending"), css_classes=["dim-label", "caption"]))
+                send = Gtk.Button(label=wording.say("inbox.send_comment_now"), css_classes=["flat"],
+                                  sensitive=self.ask["server"].state == "alive")
+                send.connect("clicked", lambda _b, cid=comment["id"]: self.request(
+                    {"op": "inbox_send_now", "ask": self.ask["id"], "comment": cid}))
+                row.append(send)
+                bubble.append(row)
+            box.append(bubble)
 
     def menu(self):
         menu, hist = Gio.Menu(), Gio.Menu()
@@ -836,6 +861,11 @@ class InboxPage(Gtk.ScrolledWindow):
         self.win, self.cards = win, {}
         self.col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_top=18, margin_bottom=18,
                            margin_start=28, margin_end=28)
+        self.pending_label = Gtk.Label(label=wording.say("inbox.comment_pending"), xalign=0,
+                                       css_classes=["heading"], visible=False)
+        self.col.append(self.pending_label)
+        self.pending_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        self.col.append(self.pending_box)
         self.asks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.col.append(self.asks_box)
         self.others = pickers.TreeList(selection_mode=Gtk.SelectionMode.NONE, css_classes=["navigation-sidebar"])
@@ -864,21 +894,26 @@ class InboxPage(Gtk.ScrolledWindow):
         keep = {(a["server"].key, a["id"]) for a in asks}
         for key in [k for k in self.cards if k not in keep]:
             card = self.cards.pop(key)
-            self.asks_box.remove(card)
+            card.get_parent().remove(card)
             discard(card)
-        prev = None
+        prev = {self.pending_box: None, self.asks_box: None}
         for a in asks:
             key = (a["server"].key, a["id"])
+            group = self.pending_box if any(c.get("pending") for c in a.get("comments") or []) else self.asks_box
             card = self.cards.get(key)
             if card is None:
                 card = self.cards[key] = AskCard(self.win, a, self.open_ask)
-                self.asks_box.insert_child_after(card, prev)
+                group.insert_child_after(card, prev[group])
             else:
                 if card.ask != a or getattr(card.view, "face_alive", None) != (a["server"].state == "alive"):
                     card.update(a)  # (its host gone or back: drawn again too, #376)
-                if card.get_prev_sibling() is not prev:
-                    self.asks_box.reorder_child_after(card, prev)
-            prev = card
+                if card.get_parent() is not group:
+                    card.get_parent().remove(card)
+                    group.insert_child_after(card, prev[group])
+                elif card.get_prev_sibling() is not prev[group]:
+                    group.reorder_child_after(card, prev[group])
+            prev[group] = card
+        self.pending_label.set_visible(prev[self.pending_box] is not None)
         self.fill_others()
         self.empty.set_visible(not asks and self.others.get_first_child() is None)
 

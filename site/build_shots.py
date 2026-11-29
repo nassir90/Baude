@@ -5,7 +5,8 @@ Takes the screenshot matrix (../screenshots/, made by tests/screenshots.py or te
 converts the scenes listed below to WebP in both themes (full size, and a smaller one for the grid),
 makes the square card for mpts.ie/apps, writes index.html from page.html with the grid filled in, and puts the Android
 app beside it (baude-android.apk, from android/: npm run build:apk builds it), with what the app looks at to update
-itself (baude-android.json: the APK's versionCode and versionName, its size and sha256).
+itself (baude-android.json: the APK's versionCode and versionName, its size and sha256), and the theme index
+(themes.json, and the theme packages beside it in themes/: publish_themes) the apps look at for their themes.
 Needs Pillow.
 """
 import hashlib
@@ -28,6 +29,8 @@ MATRIX = os.path.join(HERE, "..", "screenshots")
 APK = os.path.join(HERE, "..", "android", "app", "build", "outputs", "apk", "debug", "app-debug.apk")
 OUT = os.path.join(HERE, "public", "apps", "baude")
 FEED = "https://mpts.ie/apps/baude/baude-android.json"  # (what the app looks at, as it's live: publish_apk's)
+# (the theme packages published: kept off the repo, in this folder (BAUDE_SITE_THEMES names another), each a .baudetheme)
+THEMES_DIR = os.environ.get("BAUDE_SITE_THEMES") or os.path.expanduser("~/projects/baude-site-themes")
 THEMES = ("light", "dark")
 GRID_WIDTH = 760  # the grid's image width: two columns on a 1040px page, sharp on 2x screens
 
@@ -104,6 +107,44 @@ def publish_apk(built_apk, out, live=FEED):
         f.write("\n")
 
 
+def publish_themes(folder, out):
+    """The theme index: each .baudetheme in folder copied into out/themes/ as <name>-<version>.baudetheme, and
+    out/themes.json listing them ({"themes": [{name, title, version, description, baude, size, sha256, url}]}, url
+    beside themes.json). baude is the Baude wire versions the package says it works with ({wire_min, wire_max}); an app
+    takes the newest version of a theme it works with. Nothing (an empty list) with no folder; a file that isn't a
+    package with a manifest naming it and its version stops the build."""
+    sys.path.insert(0, os.path.join(HERE, ".."))
+    from baudelib import themes as host_themes
+    found = sorted(f for f in os.listdir(folder) if f.endswith(".baudetheme")) if folder and os.path.isdir(folder) else []
+    dest = os.path.join(out, "themes")
+    if os.path.isdir(dest):
+        shutil.rmtree(dest)
+    os.makedirs(dest)
+    listed = []
+    for f in found:
+        src = os.path.join(folder, f)
+        try:
+            m = host_themes.read_manifest(src)
+        except ValueError as e:
+            sys.exit(f"not publishing the themes: {f}: {e}")
+        version = str(m.get("version") or "")
+        if not version:
+            sys.exit(f"not publishing the themes: {f}'s manifest gives no version")
+        name = f"{m['name']}-{version}.baudetheme".replace(" ", "-")
+        shutil.copyfile(src, os.path.join(dest, name))
+        with open(os.path.join(dest, name), "rb") as fh:
+            sha = hashlib.sha256(fh.read()).hexdigest()
+        compat = m.get("baude") if isinstance(m.get("baude"), dict) else {}
+        listed.append({"name": m["name"], "title": str(m.get("title") or m["name"]), "version": version,
+                       "description": str(m.get("description") or ""),
+                       "baude": {k: compat[k] for k in ("wire_min", "wire_max") if isinstance(compat.get(k), int)},
+                       "size": os.path.getsize(os.path.join(dest, name)), "sha256": sha, "url": f"themes/{name}"})
+    with open(os.path.join(out, "themes.json"), "w") as fh:
+        json.dump({"themes": listed}, fh, indent=1)
+        fh.write("\n")
+    return listed
+
+
 def main():
     missing = [f"{name}-{t}.png" for name, _ in SHOTS for t in THEMES
                if not os.path.exists(os.path.join(MATRIX, f"{name}-{t}.png"))]
@@ -133,6 +174,8 @@ def main():
     if not os.path.exists(APK):
         sys.exit(f"missing {os.path.normpath(APK)}: run npm run build:apk first")
     publish_apk(APK, OUT)
+    themes = publish_themes(THEMES_DIR, OUT)
+    print(f"{len(themes)} theme packages -> themes.json")
     total = sum(os.path.getsize(os.path.join(shots, n)) for n in os.listdir(shots))
     print(f"{len(SHOTS)} screenshots in two themes ({total / 1e6:.1f} MB) -> {os.path.relpath(OUT, HERE)}")
 

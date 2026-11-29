@@ -6,6 +6,7 @@ import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
+import dev.baude.android.WireConstants
 
 /** A theme package (a .baudetheme: a zip) as the phone keeps it: unpacked in files/themes/<name>/, with its
  * manifest.json naming its parts (android/README-themes.md has the format):
@@ -40,6 +41,30 @@ class ThemePackage(val dir: File, val manifest: JSONObject) {
         const val TOTAL_MAX = 200L * 1024 * 1024 // (unpacked, at most: a zip that grows past this is stopped)
 
         fun root(ctx: Context) = File(ctx.filesDir, "themes")
+
+        /** Whether a package of these Baude wire versions (a manifest's baude: {wire_min, wire_max}, either left out)
+         * works with this app's (WireConstants.VERSION). */
+        fun works(baude: JSONObject?, wire: Int = WireConstants.VERSION.toInt()): Boolean {
+            if (baude == null) return true
+            val min = baude.optInt("wire_min", 0)
+            val max = if (baude.has("wire_max")) baude.optInt("wire_max") else Int.MAX_VALUE
+            return wire in min..max
+        }
+
+        /** Whether version a is newer than b, their numbers compared in turn ("2026.11.29.1915" > "2025.12.1");
+         * any version is newer than none. As baudelib.themes.newer. */
+        fun newer(a: String?, b: String?): Boolean {
+            fun parts(v: String?) = Regex("\\d+").findAll(v.orEmpty()).map { it.value.toBigInteger() }.toList()
+            if (a.isNullOrEmpty()) return false
+            val x = parts(a); val y = parts(b)
+            for (i in 0 until maxOf(x.size, y.size)) {
+                val p = x.getOrNull(i); val q = y.getOrNull(i)
+                if (p == null) return false
+                if (q == null || p > q) return true
+                if (p < q) return false
+            }
+            return false
+        }
 
         /** The packages installed, by name. */
         fun installed(ctx: Context): List<ThemePackage> =
@@ -85,6 +110,9 @@ class ThemePackage(val dir: File, val manifest: JSONObject) {
                 val manifest = JSONObject(mf.readText())
                 val name = manifest.optString("name")
                 require(NAME.matches(name)) { "its manifest's name isn't 1 to 40 letters, digits, spaces, - or _" }
+                require(works(manifest.optJSONObject("baude"))) { // (made for another Baude: refused, said why)
+                    dev.baude.android.Wording.ThemePackages.otherBaude(have = WireConstants.VERSION.toString(),
+                        wants = manifest.optJSONObject("baude").toString()) }
                 File(tmp, SHA_FILE).writeText(digest.digest().joinToString("") { "%02x".format(it) })
                 val dest = File(root(ctx), name)
                 val old = File(root(ctx), ".old-${System.nanoTime()}")

@@ -73,6 +73,37 @@ class ThemePackageTest {
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
     }
 
+    @Test fun versionsAndBaudeCompat() {
+        assertTrue(ThemePackage.newer("2026.11.29.1915", "2025.12.1"))
+        assertTrue(ThemePackage.newer("1.10", "1.9"))
+        assertTrue(ThemePackage.newer("1", ""))
+        assertTrue(!ThemePackage.newer("1", "1"))
+        assertTrue(!ThemePackage.newer("", "1"))
+        assertTrue(ThemePackage.works(null))
+        assertTrue(ThemePackage.works(org.json.JSONObject("""{"wire_min": 1}"""), 55))
+        assertTrue(!ThemePackage.works(org.json.JSONObject("""{"wire_min": 56}"""), 55))
+        assertTrue(!ThemePackage.works(org.json.JSONObject("""{"wire_max": 54}"""), 55))
+    }
+
+    @Test fun madeForAnotherBaudeIsRefused() {
+        val bytes = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { z ->
+                java.util.zip.ZipInputStream(lanterns()).use { zin ->
+                    while (true) {
+                        val e = zin.nextEntry ?: break
+                        z.putNextEntry(ZipEntry(e.name))
+                        if (e.name == "manifest.json") z.write(org.json.JSONObject(zin.readBytes().decodeToString())
+                            .put("baude", org.json.JSONObject().put("wire_min", 100_000)).toString().toByteArray())
+                        else zin.copyTo(z)
+                    }
+                }
+            }
+        }.toByteArray()
+        val r = ThemePackage.install(ctx, bytes.inputStream())
+        assertTrue(r.isFailure)
+        assertTrue(ThemePackage.installed(ctx).none { it.name == "Lanterns" })
+    }
+
     @Test fun nothingReadWithNoThemePicked() {
         var reads = 0
         ThemeScene.io = { reads++; it() }

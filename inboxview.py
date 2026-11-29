@@ -54,6 +54,7 @@ def css():
     rules.append(f"""
 .ask-card {{ padding: 14px 16px 16px 16px; }}
 .ask-picture {{ border-radius: 12px; }}
+.sender-from link {{ color: inherit; text-decoration: none; }}  /* (#378: opens its chat, as it's clicked; not drawn as a link) */
 .ask-picture-frame {{ border-radius: 12px; border: 1px solid alpha(currentColor, 0.12); }}
 .ask-picture-frame picture:hover {{ filter: brightness(0.94); }}
 .picture-view {{ margin: 8px; padding: 6px; border-radius: 99px; background-color: alpha(black, 0.55); color: white; }}
@@ -654,8 +655,6 @@ class AskView(Gtk.Box):
         meta = next((p for p in self.ask["versions"][n - 1]["pictures"] if p["name"] == b["picture"]), {})
         pic = PicturePart(meta.get("width") or 4, meta.get("height") or 3, b["label"])
         frame = Gtk.Overlay(child=pic, overflow=Gtk.Overflow.HIDDEN, css_classes=["ask-picture-frame"])
-        frame.add_overlay(Gtk.Image(icon_name="system-search-symbolic", halign=Gtk.Align.END, valign=Gtk.Align.START,
-                                    can_target=False, css_classes=["picture-view"]))
 
         def got(data):
             if data is None:
@@ -815,8 +814,7 @@ class AskCard(Gtk.Box):
         self.title.set_tooltip_text(title)
         self.at.set_label(when(ask["at"]))
         self.at.set_visible(not gone)
-        from baudelib.inbox import needs_you
-        self.dot.set_visible(not gone and needs_you(ask))  # (written back to: not waiting on you, #362)
+        self.dot.set_visible(False)  # (in the Inbox, every ask's there for you: no dot saying so, #379)
         (self.add_css_class if gone else self.remove_css_class)("ask-gone-card")
         self.title_label.set_opacity(0.55 if gone else 1.0)
         self.view.update(ask)

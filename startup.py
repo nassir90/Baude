@@ -94,8 +94,8 @@ def take_restart_state(path):
 
 
 def record_item():
-    """The menu's item for Record (record.py)."""
-    return "Open in Record…"
+    """The menu's item for Record (record.py): it opens it at once, so no ellipsis (#407)."""
+    return wording.say("bot_memory.open_in_record")
 
 
 # the display's font resolution as it was (None: not changed), the icons' CSS with what it holds, and the sizes for

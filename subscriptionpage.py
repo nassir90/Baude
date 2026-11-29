@@ -36,6 +36,16 @@ def title_of(provider):
     return next(title for p, title, _logo in PROVIDERS if p == provider)
 
 
+def provider_heading(title, logo):
+    """A provider's heading: its logo and name."""
+    heading = Gtk.Box(spacing=8)
+    heading.append(Gtk.Image.new_from_file(os.path.join(icons.folder("models"), f"baude-model-{logo}-symbolic.svg")))
+    label = Gtk.Label(label=wording.say(title), hexpand=True, xalign=0)
+    label.add_css_class("heading")
+    heading.append(label)
+    return heading
+
+
 def clock_24h():
     """Whether the desktop shows the time of day on a 24-hour clock: its own setting where it has one, else its locale's."""
     source = Gio.SettingsSchemaSource.get_default()
@@ -285,13 +295,23 @@ class Page(Adw.PreferencesPage):
         while (child := self.body.get_first_child()) is not None:
             self.body.remove(child)
         self.sections = []
-        if self.view() == "provider":
-            for provider, title, _logo in PROVIDERS:
+        if self.view() == "provider":  # (BaudeInternal#401: the provider's heading once, then every host's cards
+            for provider, title, logo in PROVIDERS:  # under it, each named "<name> (<host>)")
+                group = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+                group.append(provider_heading(title, logo))
+                sections = []
                 for _k, where, name in shown:
                     section = HostSubscriptions(self.win, where, name, providers=(provider,),
                                                 named=len(shown) > 1)
-                    self.sections.append(section)
-                    self.body.append(section)
+                    sections.append(section)
+                    group.append(section)
+                def seen(*_a, group=group, sections=sections):  # (a provider no host has: not drawn at all)
+                    group.set_visible(any(s.get_visible() for s in sections))
+                for section in sections:
+                    section.connect("notify::visible", seen)
+                seen()
+                self.sections.extend(sections)
+                self.body.append(group)
             return
         for _k, where, name in shown:
             section = HostSubscriptions(self.win, where, name, named=len(shown) > 1)
@@ -410,15 +430,9 @@ class HostSubscriptions(Gtk.Box):
             if self.providers is not None and provider not in self.providers:
                 continue
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            heading = Gtk.Box(spacing=8)
-            heading.append(Gtk.Image.new_from_file(os.path.join(icons.folder("models"),
-                                                                f"baude-model-{logo}-symbolic.svg")))
-            said = wording.say(title) if self.providers is None or not self.named else \
-                wording.say("subscriptions.provider_on", provider=wording.say(title), host=self.host)
-            label = Gtk.Label(label=said, hexpand=True, xalign=0)
-            label.add_css_class("heading")
-            heading.append(label)
-            box.append(heading)
+            said = wording.say(title)
+            if self.providers is None:  # (By Provider's heading is the page's, once for every host)
+                box.append(provider_heading(title, logo))
             cards = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             box.append(cards)
             box.update_property([Gtk.AccessibleProperty.LABEL], [said])
@@ -565,8 +579,10 @@ class HostSubscriptions(Gtk.Box):
                          margin_start=12, margin_end=6)
         card.append(inside)
         top = Gtk.Box(spacing=8, height_request=34)  # (as high with ⋮ as without)
-        name = Gtk.Label(label=account["name"] if account else wording.say("subscriptions.cli_default"),
-                         xalign=0, hexpand=True, ellipsize=3)
+        named = account["name"] if account else wording.say("subscriptions.cli_default")
+        if self.providers is not None and self.named:  # (By Provider, more than one host: whose it is)
+            named = wording.say("new_session.host_named", name=named, host=self.host)
+        name = Gtk.Label(label=named, xalign=0, hexpand=True, ellipsize=3)
         top.append(name)
         if key in self.disabled:
             top.append(Gtk.Label(label=wording.say("subscriptions.disabled"), css_classes=["dim-label"]))

@@ -456,7 +456,9 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         # stage while no notebook's open)
         self.scene_hooks = {"host": host, "stage": lambda: self.content_stack, "items": None, "open": None,
                             "shot": lambda: "home" if self.content_stack.get_visible_child_name() in ("none", "empty")
-                            else "chat"}
+                            else "chat",
+                            "glass": lambda shot: ([(self.content_stack, 0)] if shot == "chat" else []) +
+                            [(self.paned.get_end_child(), 0)]}
         if (look := sys.modules.get("themelook")) is not None and (pkg := look.package()) is not None and pkg.scene:
             import themescene
             themescene.attach(self, pkg)

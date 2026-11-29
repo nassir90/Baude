@@ -71,7 +71,7 @@ SIGNATURES = {
     "GetUniformLocation": (_i, _u, C.c_char_p),
     "Uniform1f": (None, _i, _f), "Uniform1i": (None, _i, _i), "Uniform2f": (None, _i, _f, _f),
     "Uniform3f": (None, _i, _f, _f, _f), "Uniform4f": (None, _i, _f, _f, _f, _f),
-    "Uniform3fv": (None, _i, _i, _pf), "Uniform4fv": (None, _i, _i, _pf), "UniformMatrix4fv": (None, _i, _i, _b, _pf),
+    "Uniform1fv": (None, _i, _i, _pf), "Uniform3fv": (None, _i, _i, _pf), "Uniform4fv": (None, _i, _i, _pf), "UniformMatrix4fv": (None, _i, _i, _b, _pf),
     "Viewport": (None, _i, _i, _i, _i), "ClearColor": (None, _f, _f, _f, _f), "Clear": (None, _u),
     "Enable": (None, _u), "Disable": (None, _u), "BlendFunc": (None, _u, _u), "DepthMask": (None, _b),
     "DepthFunc": (None, _u), "CullFace": (None, _u), "PolygonOffset": (None, _f, _f),

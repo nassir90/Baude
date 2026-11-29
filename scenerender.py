@@ -93,6 +93,7 @@ class Scene:
         self.rw = self.rh = 1  # (the scene's own: the framebuffer's times renderScale)
         self.render_scale = min(1.0, max(0.3, float(self.scene.get("renderScale", 0.75))))
         self.stage = None  # ((x, y, w, h) in the widget's px: where the shot's framed; None, the whole of it)
+        self.frost = []  # ([(x, y, w, h, radius)] in the widget's px: the glass panes over it, the scene blurred there)
         self.shot = "home"
         self.draws, self.anims, self.lights, self.slots, self.templates = [], [], [], [], {}
         self.programs, self.hooks, self.stamped = {}, {}, {}
@@ -415,6 +416,14 @@ class Scene:
             f = G.framebuffer(gl, o, t)
             sized += [("Textures", t), ("Framebuffers", f)]
             self.bloom.append((t, f, w, h))
+            w, h = w // 2, h // 2
+        self.blur = []  # (the scene, halved and halved again: frosted glass's blur, read at its first)
+        w, h = max(1, rw // 2), max(1, rh // 2)
+        while len(self.blur) < 4 and w >= 4 and h >= 4:
+            t = G.target_texture(gl, o, w, h, G.RGBA16F, G.RGBA, G.HALF_FLOAT)
+            f = G.framebuffer(gl, o, t)
+            sized += [("Textures", t), ("Framebuffers", f)]
+            self.blur.append((t, f, w, h))
             w, h = w // 2, h // 2
 
     # ---- what the app asks for
@@ -1046,9 +1055,39 @@ class Scene:
                 self.up.v2("uTexel", 1 / w, 1 / h)
                 gl.DrawArrays(G.TRIANGLES, 0, 3)
             gl.Disable(G.BLEND)
+        frost = self._frost_rects() if self.frost and len(self.blur) > 1 else []
+        if frost:
+            self.down.use()  # (down the chain from the scene, then back up, each level written over)
+            src, sw, sh = self.scene_tex, self.rw, self.rh
+            for t, f, w, h in self.blur:
+                gl.BindFramebuffer(G.FRAMEBUFFER, f)
+                gl.Viewport(0, 0, w, h)
+                self.down.tex("uTex", 0, src)
+                self.down.v2("uTexel", 1 / sw, 1 / sh)
+                gl.DrawArrays(G.TRIANGLES, 0, 3)
+                src, sw, sh = t, w, h
+            self.up.use()
+            self.up.f("uRadius", 1.5)
+            for i in range(len(self.blur) - 1, 0, -1):
+                t, _f, w, h = self.blur[i]
+                _t, pf, pw, ph = self.blur[i - 1]
+                gl.BindFramebuffer(G.FRAMEBUFFER, pf)
+                gl.Viewport(0, 0, pw, ph)
+                self.up.tex("uTex", 0, t)
+                self.up.v2("uTexel", 1 / w, 1 / h)
+                gl.DrawArrays(G.TRIANGLES, 0, 3)
         gl.BindFramebuffer(G.FRAMEBUFFER, out_fbo)
         gl.Viewport(0, 0, self.dw, self.dh)
         self.composite.use()
+        self.composite.i("uFrostCount", len(frost))
+        if frost:
+            self.composite.tex("uFrost", 2, self.blur[0][0])
+            rects = (C.c_float * 32)(*[v for r in frost for v in r[:4]] + [0.0] * (32 - 4 * len(frost)))
+            radii = (C.c_float * 8)(*[r[4] for r in frost] + [0.0] * (8 - len(frost)))
+            if (loc := self.composite.loc("uFrostRect")) >= 0:
+                gl.Uniform4fv(loc, len(frost), rects)
+            if (loc := self.composite.loc("uFrostRadius")) >= 0:
+                gl.Uniform1fv(loc, len(frost), radii)
         self.composite.tex("uScene", 0, self.scene_tex)
         self.composite.tex("uBloom", 1, self.bloom[0][0] if levels else self.black)
         self.composite.f("uBloomStrength", strength / max(1, levels - 1) * 2 if levels else 0.0)
@@ -1056,6 +1095,12 @@ class Scene:
         gl.DrawArrays(G.TRIANGLES, 0, 3)
         gl.BindVertexArray(0)
         gl.ActiveTexture(G.TEXTURE0)
+
+    def _frost_rects(self):
+        """The glass panes' rects in the framebuffer's px, from its foot (GL's): (x0, y0, x1, y1, radius)."""
+        sx, sy = self.dw / self.width, self.dh / self.height
+        return [(x * sx, self.dh - (y + h) * sy, (x + w) * sx, self.dh - y * sy, r * sx)
+                for x, y, w, h, r in self.frost[:8]]
 
     def stats(self):
         """How its frames have gone, of late: their count, the mean and worst time drawing one (ms), draws and

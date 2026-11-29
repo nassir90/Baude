@@ -408,8 +408,12 @@ window.scene-on paned.main-split, window.scene-on paned.main-split > separator,
 window.scene-on .session-sidebar, window.scene-on .side-panel {{ background: none; background-color: transparent; }}
 window.scene-on .baude-frame headerbar label, window.scene-on .baude-frame headerbar button {{ color: {h_ink};
   text-shadow: 0 1px 6px {h_shadow}; }}
-window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, 0.84); border-color: {g_edge}; }}
-window.scene-on .side-panel {{ background-color: alpha(@window_bg_color, 0.78); }}
+window.scene-on .baude-frame headerbar, window.scene-on .baude-frame headerbar > windowhandle,
+window.scene-on .baude-frame headerbar > windowhandle > box {{ background: none; box-shadow: none; border: none; }}
+window.scene-on .baude-frame headerbar .title {{ {title_font} font-size: {1.5 if title else 1.1}em; }}
+window.scene-on .baude-inside tabbar tab label {{ {title_font} font-size: {1.25 if title else 1}em; }}
+window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, 0.55); border-color: {g_edge}; }}
+window.scene-on .side-panel {{ background-color: alpha(@window_bg_color, 0.55); }}
 window.scene-on.scene-home .baude-inside, window.scene-on.scene-inbox .baude-inside {{ background-color: transparent;
   border-color: transparent; }}
 window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box {{ background: none;

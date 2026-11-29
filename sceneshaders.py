@@ -378,7 +378,25 @@ uniform sampler2D uScene;
 uniform sampler2D uBloom;
 uniform float uBloomStrength;
 uniform float uExposure;
+uniform sampler2D uFrost;
+uniform vec4 uFrostRect[8];
+uniform float uFrostRadius[8];
+uniform int uFrostCount;
 out vec4 outColor;
+float frosted(vec2 p) {
+    // (1 inside one of the glass panes over it, rounded at their corners, 0 outside: the scene's blurred there)
+    float k = 0.0;
+    for (int i = 0; i < 8; i++) {
+        if (i >= uFrostCount) break;
+        vec4 r = uFrostRect[i];
+        vec2 c = (r.xy + r.zw) * 0.5, h = (r.zw - r.xy) * 0.5;
+        float rad = uFrostRadius[i];
+        vec2 q = abs(p - c) - h + rad;
+        float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
+        k = max(k, clamp(0.5 - d, 0.0, 1.0));
+    }
+    return k;
+}
 vec3 aces(vec3 x) {
     const mat3 i = mat3(0.59719, 0.07600, 0.02840, 0.35458, 0.90834, 0.13383, 0.04823, 0.01566, 0.83777);
     const mat3 o = mat3(1.60475, -0.10208, -0.00327, -0.53108, 1.10813, -0.07276, -0.07367, -0.00605, 1.07602);
@@ -389,6 +407,8 @@ vec3 aces(vec3 x) {
 }
 void main() {
     vec3 c = texture(uScene, vUv).rgb + texture(uBloom, vUv).rgb * uBloomStrength;
+    float f = uFrostCount > 0 ? frosted(gl_FragCoord.xy) : 0.0;
+    if (f > 0.0) c = mix(c, texture(uFrost, vUv).rgb + texture(uBloom, vUv).rgb * uBloomStrength * 0.6, f);
     c = aces(c * uExposure / 0.6);
     c = pow(c, vec3(1.0 / 2.2));
     c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) / 255.0;

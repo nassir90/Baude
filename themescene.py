@@ -206,7 +206,17 @@ class Backdrop(Gtk.GLArea):
             if ok and b.size.width > 40 and b.size.height > 40:
                 rect = (b.origin.x, b.origin.y, b.size.width, b.size.height)
         self.scene.stage = rect
-        return (self.scene.shot, self.scene.stage) != was
+        frost = []
+        for widget, radius in (hooks["glass"](shot) if hooks.get("glass") else ()):
+            if widget is not None and widget.get_mapped():
+                ok, b = widget.compute_bounds(self)
+                if ok and b.size.width > 4 and b.size.height > 4:
+                    if radius is None:
+                        radius = ((self.pkg.skin or {}).get("glass") or {}).get("radius", 14)
+                    frost.append((b.origin.x, b.origin.y, b.size.width, b.size.height, float(radius)))
+        changed = (self.scene.shot, self.scene.stage, self.scene.frost) != was + (frost,)
+        self.scene.frost = frost
+        return changed
 
     def _realize(self, area):
         area.make_current()

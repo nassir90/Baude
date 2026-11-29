@@ -620,7 +620,8 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         u = getattr(self.get_application(), "updater", None)
         if u is None or not u.pending():
             return
-        go = lambda: u.apply(self.restart)  # noqa: E731
+        go = lambda: u.apply(lambda note: meshui.update_daemon(  # noqa: E731  (the daemon brought along too)
+            local_remote(), note.get("to"), self.restart_host, lambda: self.restart(note)))
         if self.chat.ask is None:
             return go()
         dlg = Adw.AlertDialog(heading=wording.say("window.restart_now_heading"),

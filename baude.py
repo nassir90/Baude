@@ -298,10 +298,12 @@ class BaudeApp(Adw.Application):
 
         def go():
             host = local_host()
-            if host is not None and host.info.get("update"):
+            held = bool(host is not None and host.info.get("update"))  # (its commands said above, if it's held)
+            if self.updater is not None and self.updater.pending():  # (the daemon always brought along)
+                self.updater.apply(lambda note: meshui.update_daemon(
+                    local_host(), note.get("to"), win.restart_host, lambda: self.restart(note), now=held))
+            elif held:
                 win.restart_host(now=True)  # (it starts again on the new version, and comes back)
-            if self.updater is not None and self.updater.pending():
-                self.updater.apply(self.restart)
         if not why:
             return go()
         dlg = Adw.AlertDialog(heading=wording.say("window.restart_now_heading"), default_response="cancel",

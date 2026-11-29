@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -250,6 +251,72 @@ class AntigravityTests(unittest.TestCase):
             finally:
                 proc.kill()
                 accounts._cache.clear()
+
+    def test_unprompted_output_is_a_turn_that_ends(self):
+        """What agy says after its turn's over (it wakes its model as a background command it ran ends, the turn
+        cut short by its quota notice) is a turn of its own, over once agy's quiet: never one left going with nothing
+        to end it, its chat shown working for good (BaudeInternal#414). A late call's end alone isn't a turn; an
+        interrupt ends agy's own at once."""
+        late = FAKE.replace('''        send({"id": 900, "method": "session/request_permission", "params":''', '''        send({"method": "session/update", "params": {"sessionId": "ag-123", "update":
+              {"sessionUpdate": "tool_call", "toolCallId": "bg-1", "title": "sleep 9", "kind": "execute",
+               "rawInput": {"CommandLine": "sleep 9", "WaitMsBeforeAsync": 500}}}})
+        send({"id": prompt_id, "result": {"stopReason": "end_turn"}})
+        continue
+        send({"id": 900, "method": "session/request_permission", "params":''').replace("    elif rid == 900:", '''    elif method == "test/late":
+        send({"method": "session/update", "params": {"sessionId": "ag-123", "update":
+              {"sessionUpdate": "tool_call_update", "toolCallId": "bg-1", "status": "completed",
+               "rawOutput": {"output": "done"}}}})
+        if msg["params"]["say"]:
+            send({"method": "session/update", "params": {"sessionId": "ag-123", "update":
+                  {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "It finished."}}}})
+    elif method == "session/cancel":
+        pass
+    elif rid == 900:''')
+        with tempfile.TemporaryDirectory() as folder, patch.object(AntigravityProc, "OWN_TURN_QUIET_S", 0.3):
+            executable = os.path.join(folder, "agy")
+            with open(executable, "w") as file:
+                file.write(late)
+            os.chmod(executable, 0o700)
+            events, ready = [], threading.Event()
+
+            def received(_proc, msg):
+                events.append(msg)
+                if msg["type"] == "control_response":
+                    ready.set()
+
+            def results(n):
+                end = time.monotonic() + 5
+                while time.monotonic() < end and sum(e["type"] == "result" for e in events) < n:
+                    time.sleep(0.02)
+                return [e for e in events if e["type"] == "result"]
+
+            proc = AntigravityProc(received, lambda _code: None, folder, "antigravity/gemini-3", exe=executable)
+            try:
+                self.assertTrue(ready.wait(5))
+                proc.send({"type": "user", "message": {"role": "user", "content": "Start it"}})
+                self.assertEqual(len(results(1)), 1)
+                proc.write({"method": "test/late", "params": {"say": False}})  # (the call's end alone)
+                time.sleep(0.8)
+                self.assertFalse(proc.turn)
+                self.assertEqual(len(results(2)), 1, "a late call's end isn't a turn")
+                proc.write({"method": "test/late", "params": {"say": True}})
+                self.assertEqual(len(results(2)), 2, "agy's own turn ended once it was quiet")
+                self.assertEqual(results(2)[1]["result"], "It finished.")
+                self.assertFalse(proc.turn)
+                streamed = [i for i, e in enumerate(events) if e["type"] == "stream_event"]
+                self.assertLess(streamed[-1], events.index(results(2)[1]), "said within the turn")
+                proc.OWN_TURN_QUIET_S = 30  # (an interrupt ends it, not the quiet)
+                proc.write({"method": "test/late", "params": {"say": True}})
+                end = time.monotonic() + 5
+                while not proc.turn and time.monotonic() < end:
+                    time.sleep(0.02)
+                proc.request("int", {"subtype": "interrupt"})
+                over = results(3)
+                self.assertEqual(len(over), 3)
+                self.assertEqual(over[2]["subtype"], "error_during_execution")
+                self.assertFalse(proc.turn)
+            finally:
+                proc.kill()
 
     def test_tool_calls_named_as_tools(self):
         """agy's calls, as it sends them, reach Baude as the tools they are: a one-word name, the command and the

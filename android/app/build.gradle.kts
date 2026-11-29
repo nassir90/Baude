@@ -19,7 +19,7 @@ fun git(vararg args: String): String? = try {
     null
 }
 
-val FROM = 1000
+val FROM = 1010 // (1000, then 1010: a branch build, 1599, was published over main at 1595 on 2026-11-29)
 
 /** What goes into the APK (android/, emissioncontrol.py's scripts, schema/'s tokens and types): its commits count,
  * and emission.py's, where the scripts were (so the count never goes down). */

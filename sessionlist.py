@@ -120,8 +120,9 @@ def fork_tree(items):
                 parent[info["id"]] = by_id[up]
             continue
         if info.get("fork_from") or info.get("spawned_by"):  # (a host's fork, or a chat a Bot started: its host
-            came = info.get("fork_from") or info.get("spawned_by")  # says what it came from)
-            up = next((c for c in items if c is not info and came in (c["id"], c.get("cli_id"))), None)
+            came = info.get("fork_from") or info.get("spawned_by")  # says what it came from; exact id before cli_id)
+            up = next((c for c in items if c is not info and came == c["id"]), None) or \
+                next((c for c in items if c is not info and came == c.get("cli_id")), None)
             if up is not None:
                 parent[info["id"]] = up
             continue
@@ -577,6 +578,7 @@ def remote_info(s):
             "archived": bool(s.get("archived")), "bot": s.get("bot"), "rotated": s.get("rotated"),
             "desktop": bool(s.get("desktop")), "elsewhere": bool(s.get("elsewhere")),  # (Claude Desktop's; writing it now)
             "fork_from": s.get("fork_from"), "cli_id": s.get("cli_id"), "spawned_by": s.get("spawned_by"),
+            "bot_of": s.get("bot_of") if isinstance(s.get("bot_of"), dict) else None,  # (a Bot's subchat's Bot)
             "browser": s.get("browser") if isinstance(s.get("browser"), dict) else None,  # (whose: every chat's)
             "cut": bool(s.get("cut")),  # (cut short by a restart: waits on you to carry it on, #392)
             "bot_child_archive_at": s.get("bot_child_archive_at"),
@@ -590,7 +592,8 @@ def started_elsewhere(sessions):
     another host started (spawned_by: a session of another host, none of their own host's), and of those such a chat
     started in turn there: each is listed only under the agent that started it, never among its own host's chats
     (schema/ui/Sidebar.region.json, the phone's the same). One whose agent is nowhere (deleted, say) is its host's."""
-    by_host = {(host_key(s["server"]), i): s for s in sessions for i in (s["id"], s.get("cli_id")) if i}
+    by_host = {(host_key(s["server"]), s["cli_id"]): s for s in sessions if s.get("cli_id")}
+    by_host.update({(host_key(s["server"]), s["id"]): s for s in sessions if s.get("id")})  # (id always wins over cli_id)
     hosts_of = {}  # (an id: the hosts that have a session by it)
     for host, i in by_host:
         hosts_of.setdefault(i, set()).add(host)

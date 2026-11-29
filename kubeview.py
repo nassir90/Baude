@@ -1577,7 +1577,7 @@ class KubeView(Gtk.Box):
                               action_name="kube.logs")
             shell = Gtk.Button(icon_name="utilities-terminal-symbolic", tooltip_text=wording.say("kube.shell"),
                                action_name="kube.shell")
-            more = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text=wording.say("common.delete_ellipsis"))
+            more = Gtk.MenuButton(icon_name="view-more-symbolic", tooltip_text=wording.say("common.delete"))
             for b in (logs, shell, more):
                 b.add_css_class("flat")
                 b.add_css_class("kube-row-btn")

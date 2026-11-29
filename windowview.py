@@ -29,7 +29,8 @@ from widgets import ZOOM_MAX, ZOOM_MIN, fmt_scale, pretty_path, save_settings  #
 from markdownview import MarkdownView, link_markup, sel_label  # noqa: E402,F401
 from signalnames import Signal  # noqa: E402
 from toolcards import (  # noqa: E402
-    STOP_SAID_RE, ToolCard, ToolGroup, api_error_label, html_title, summarize_tool, task_note_widget,
+    STOP_SAID_RE, ThinkingView, ThoughtGroup, ToolCard, ToolGroup, api_error_label, html_title, summarize_tool,
+    task_note_widget,
 )
 from chatinput import Attachment, attachment_widget  # noqa: E402
 from sessionlist import main_folder, remote_info  # noqa: E402
@@ -85,6 +86,8 @@ class WindowView:
             target = self.render_target or self.transcript
         if isinstance(widget, ToolCard):
             self.add_activity(target, widget)
+        elif isinstance(widget, ThinkingView) and getattr(widget, "elide", False):
+            self.add_thought(target, widget)
         else:
             target.append(widget)
         if self.reverting is not None and target is self.transcript:  # (after the message being reverted: hidden too)
@@ -113,6 +116,17 @@ class WindowView:
             target.append(group)
             return widget
         target.append(widget)
+        return widget
+
+    def add_thought(self, target, widget):
+        """Fold elided Gemini thinking traces into a ThoughtGroup (› 1 Thought / › N Thoughts)."""
+        last = target.get_last_child()
+        if isinstance(last, ThoughtGroup):
+            last.add_thought(widget)
+            return widget
+        group = ThoughtGroup()
+        group.add_thought(widget)
+        target.append(group)
         return widget
 
     def task_note(self, note):
@@ -672,6 +686,8 @@ class WindowView:
         # Adw.Clamp can't be switched off, so "off" is just a limit wider than any screen
         self.clamp.set_maximum_size(100_000 if on else tokens.px("gap.chat-max"))
         self.clamp.set_tightening_threshold(100_000 if on else tokens.px("gap.chat-tighten"))
+        import inboxview
+        inboxview.full_width(on)  # (the Inbox's pages too: BaudeInternal#409)
 
     def on_fullwidth_toggled(self, action, value):
         action.set_state(value)

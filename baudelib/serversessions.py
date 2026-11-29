@@ -3,6 +3,7 @@ said to it and what it says, who its messages are from, renaming it, watching fo
 transcript, its subagents', its files and its folder's catalogue.
 """
 import base64
+import errno
 import json
 import os
 import re
@@ -32,6 +33,11 @@ BOT_CHILD_ARCHIVE_S = 600  # (a finished chat a Bot started: time to talk to it 
 _BACKGROUNDED_RE = re.compile(r"Command (?:running in background|was manually backgrounded by user) with ID: "
                               r"(\S+?)\.?\s+Output is being written to: (\S+)")
 _ASYNC_AGENT_RE = re.compile(r"agentId: (\w+)")
+
+
+def _id(v):
+    """A tool call's id as claude says it (track's): None if it isn't a string (a key it can't be)."""
+    return v if isinstance(v, str) else None
 
 
 class ServerSessions:
@@ -142,6 +148,8 @@ class ServerSessions:
                 s.attached_once = True
                 s.viewers.add(conn)
                 s.live.add(conn)
+            elif meta["draft"]:  # (a new chat its head hasn't attached to yet: gone if it never does, not left listed
+                self.drop_ephemeral(s)  # for good, one more each New session whose head went first)
             try:
                 if src is not None:  # (who its messages were from goes with the copy of them)
                     self.copy_senders(src, s)
@@ -554,7 +562,16 @@ class ServerSessions:
             self.changed()
             return
         if kind == "control_response":  # (an answer to what claude asked)
-            s.asks.pop((msg.get("response") or {}).get("request_id"), None)
+            response = msg.get("response") or {}
+            rid = response.get("request_id")
+            held = s.asks.get(rid)
+            decision = response.get("response") or {}
+            if decision.get("behavior") == "allow" and "updatedInput" not in decision:
+                if held is None:
+                    raise ValueError("That permission is no longer waiting")
+                original = (held.get("request") or {}).get("input") or {}
+                msg = {**msg, "response": {**response, "response": {**decision, "updatedInput": original}}}
+            s.asks.pop(rid, None)
             if s.proc is not None:
                 s.proc.send(msg)
             s.used = time.time()
@@ -678,7 +695,9 @@ class ServerSessions:
                     s.waiting_init = []
                 elif rid in s.routes:
                     conn, theirs, undo = s.routes.pop(rid)
-                    rewound = r.get("subtype") == "success" and (r.get("response") or {}).get("rewound")
+                    if s.busy and r.get("subtype") == "success" and (r.get("response") or {}).get("running") is False:
+                        self.not_at_turn(s)  # (an interrupt's answer: its agent isn't at a turn, BaudeInternal#414)
+                    rewound =r.get("subtype") == "success" and (r.get("response") or {}).get("rewound")
                     if rid in s.rewinds:  # (a revert its program made: marked in the transcript kept here)
                         last = s.rewinds.pop(rid)
                         if rewound:
@@ -788,8 +807,15 @@ class ServerSessions:
                     (acting := note_acting(s.acting_by, msg, s.streamed)) != s.acting:
                 s.acting = acting
                 self.changed()
-            if kind in ("assistant", "user", "system", "result") and self.track(s, msg):
-                self.changed()
+            if kind in ("assistant", "user", "system", "result"):
+                try:
+                    tracked = self.track(s, msg)
+                except Exception as e:  # noqa: BLE001 (shaped otherwise: what it runs left as it was, the rest of it
+                    tracked = False  # still handled, and the reader thread kept going)
+                    errorbook.caught()
+                    self.log(f"{s.id}: tracking a {kind}: {type(e).__name__}: {e}")
+                if tracked:
+                    self.changed()
             if kind == "result" and s.id in self.cutting and self.stopped.is_set() and msg.get("subtype") == "success":
                 self.cutting.discard(s.id)  # (it ended as it was stopped: not cut after all)
                 s.meta.pop("cut", None)
@@ -875,31 +901,33 @@ class ServerSessions:
         running in the background (is_backgrounded, run_in_background, or in one), which goes on past it. True if
         that's changed."""
         kind, changed = msg.get("type"), False
-        content = (msg.get("message") or {}).get("content")
-        blocks = [c for c in content if isinstance(c, dict)] if isinstance(content, list) else []
+        parent = _id(msg.get("parent_tool_use_id"))
+        blocks = []
+        if kind in ("assistant", "user") and isinstance(message := msg.get("message"), dict):
+            if isinstance(content := message.get("content"), list):
+                blocks = [c for c in content if isinstance(c, dict)]
         if kind == "assistant":
             for c in blocks:
                 if c.get("type") != "tool_use" or not isinstance(c.get("id"), str):
                     continue
                 inp = c.get("input") if isinstance(c.get("input"), dict) else {}
                 if c.get("name") in AGENT_TOOLS:
-                    s.agent_calls[c["id"]] = (msg.get("parent_tool_use_id"), inp.get("run_in_background") is True)
+                    s.agent_calls[c["id"]] = (parent, inp.get("run_in_background") is True)
                 elif c.get("name") in COMMAND_TOOLS and c["id"] not in s.calls:
                     s.calls[c["id"]] = {"id": c["id"], "what": _what(inp.get("description"), inp.get("command")),
-                                        "since": time.time(), "background": False,
-                                        "parent": msg.get("parent_tool_use_id")}
+                                        "since": time.time(), "background": False, "parent": parent}
                     changed = True
         elif kind == "user":
             for c in blocks:
                 if c.get("type") != "tool_result":
                     continue
-                tid_call = c.get("tool_use_id")
+                tid_call = _id(c.get("tool_use_id"))
                 call = s.calls.pop(tid_call, None)
                 if call is not None:
                     changed = True
                 raw = c.get("content")
                 parts = raw if isinstance(raw, list) else [raw]
-                text = "\n".join(p.get("text", "") if isinstance(p, dict) else str(p or "") for p in parts)
+                text = "\n".join(str((p.get("text") if isinstance(p, dict) else p) or "") for p in parts)
                 if call is not None and (m := _BACKGROUNDED_RE.search(text)) and m.group(1) not in s.tasks:
                     s.tasks[m.group(1)] = {"id": m.group(1), "what": call["what"], "since": call["since"],
                                            "background": True}
@@ -911,14 +939,14 @@ class ServerSessions:
                     changed = True
         elif kind == "system" and isinstance(tid := msg.get("task_id"), str):
             if msg.get("subtype") == "task_started" and msg.get("task_type") == "local_agent":
-                tool = msg.get("tool_use_id")
+                tool = _id(msg.get("tool_use_id"))
                 changed |= tid not in s.agent_tasks
                 s.agent_tasks[tid] = tool
-                parent, background = s.agent_calls.get(tool) or (None, False)
-                if tool is not None and (msg.get("is_backgrounded") or background or s.in_background_agent(parent)):
+                over, background = s.agent_calls.get(tool) or (None, False)
+                if tool is not None and (msg.get("is_backgrounded") or background or s.in_background_agent(over)):
                     s.background_agents.add(tool)  # (its calls go on past the turn's result)
             elif msg.get("subtype") == "task_started" and tid not in s.tasks:
-                call = s.calls.get(msg.get("tool_use_id")) or {}  # (a Bash run in the background: its call's)
+                call = s.calls.get(_id(msg.get("tool_use_id"))) or {}  # (a Bash run in the background: its call's)
                 s.tasks[tid] = {"id": tid, "what": _what(msg.get("description")) or call.get("what") or "a task",
                                 "since": call.get("since") or time.time(), "background": True}
                 changed = True
@@ -1079,6 +1107,17 @@ class ServerSessions:
                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, separators=(",", ":"), ensure_ascii=False) + "\n")
+
+    def not_at_turn(self, s):
+        """(lock held) A session listed at a turn whose agent says it isn't at one: listed idle, so no head shows it
+        working; what was sent at it kept, as a turn's end keeps it."""
+        for message, said, _by in s.queued:
+            self.keep(s, "user", message, said)
+        s.queued = []
+        s.busy, s.acting = False, False
+        s.acting_by.clear()
+        self.save(s)
+        self.changed()
 
     def claude_exited(self, s, made, code):
         with self.lock:
@@ -1709,21 +1748,37 @@ class ServerSessions:
         return {"offset": offset, "next": offset + len(whole), "size": size,
                 "data": base64.b64encode(whole).decode("ascii")}  # (as it is, byte for byte: the mirror's size is where it's up to)
 
-    def read_file(self, path, limit=None):
-        """A file in one of its sessions' folders (what a session's links name), not anywhere: there's no sign-in."""
+    def session_linked(self, sid, path):
+        """Is path (absolute, ~ expanded) linked or named in session sid's transcript?"""
+        if not isinstance(sid, str) or not sid:
+            return False
+        with self.lock:
+            s = self.sessions.get(sid)
+        if s is not None:
+            return s.has_linked_file(path)
+        return False
+
+    def read_file(self, path, limit=None, offset=0, session=None):
+        """A file in one of its sessions' folders, or linked/named in session's transcript (read in chunks via offset)."""
         path = os.path.expanduser(path or "")
         if not os.path.isabs(path):
             return {"path": path, "error": wording.say("host_errors.not_absolute")}
-        if not self.in_sessions(os.path.realpath(path)):
+        real = os.path.realpath(path)
+        if not self.in_sessions(real) and not (session and self.session_linked(session, path)):
             return {"path": path, "error": wording.say("host_errors.not_in_session_folder")}
+        if os.path.isdir(real):
+            return {"path": path, "error": os.strerror(errno.EISDIR)}
         try:
-            with open(path, "rb") as f:
-                data = f.read(min(int(limit or FILE_LIMIT), FILE_LIMIT) + 1)
-            size = os.path.getsize(path)
-        except OSError as e:
-            return {"path": path, "error": e.strerror or str(e)}
-        return {"path": path, "size": size, "truncated": len(data) > FILE_LIMIT,
-                "data": base64.b64encode(data[:FILE_LIMIT]).decode("ascii")}
+            pos = max(0, int(offset or 0))
+            n = max(1, min(int(limit or FILE_LIMIT), FILE_LIMIT))
+            with open(real, "rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                f.seek(min(pos, size))
+                data = f.read(n)
+        except (OSError, ValueError, TypeError) as e:
+            return {"path": path, "error": getattr(e, "strerror", None) or str(e)}
+        return {"path": path, "size": size, "offset": pos, "truncated": (pos + len(data)) < size,
+                "data": base64.b64encode(data).decode("ascii")}
 
     def task_output(self, sid, path, limit=None):
         """The last part of a background task's output file: one its session's transcript names, not any file."""

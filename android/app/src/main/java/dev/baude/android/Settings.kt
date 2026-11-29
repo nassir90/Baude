@@ -323,7 +323,7 @@ fun ThemeRow(fallback: String? = null, extra: (@Composable () -> Unit)? = null) 
     val busy = ThemeScene.fetching.entries.firstOrNull()
     Choice(Wording.SharedSettings.theme, names, Settings.theme.value ?: Themes.DEFAULT,
         { if (it == Themes.DEFAULT) Wording.MetaSettings.effortDefault else it },
-        subtitle = busy?.let { Wording.ThemePackages.fetching(name = it.key) + " ${(it.value * 100).toInt()}%" } ?: fallback,
+        subtitle = busy?.let { Wording.FileView.downloading(name = it.key) + " ${(it.value * 100).toInt()}%" } ?: fallback,
         extra = extra) { name ->
         Themes.pick(ctx, name)
     }

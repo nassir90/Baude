@@ -49,7 +49,8 @@ fun alwaysOffered(m: String?, hostId: String? = null): Boolean = m == null ||
  * error). Some aren't shown: "record", the end of a transcript record (uuid: its uuid, shown or not), "rewind", a
  * revert's mark (uuid: the record it keeps last; none, none kept), and "stopped", a turn stopped (a note, unless a call
  * of it says so). */
-data class Line(val kind: String, val text: String, val uuid: String? = null, val files: List<Sent> = emptyList())
+data class Line(val kind: String, val text: String, val uuid: String? = null, val files: List<Sent> = emptyList(),
+                val model: String? = null)
 
 /** A file or picture sent with a message of yours, as its record has it (kind: "image" or "file"; data: a picture's
  * base64). */
@@ -195,6 +196,8 @@ object Mesh {
     // was seen here, by its uuid)
     private val listedAt = HashMap<String, Long>() // (a connection: when it last listed its sessions, elapsedRealtime)
     var open: Chat? = null
+    var lastOpen by mutableStateOf<Pair<String, String>?>(null) // (host, session: the chat last opened, kept as it's
+    // closed: the chat list keeps it, archived, where it was, greyed, BaudeInternal#406)
     var shown = false // (the app in front: no notification for the chat open)
     private var visible = false // (the app on screen: the chat open answers what it asks)
     private val conns = HashMap<String, Connection>()
@@ -223,11 +226,20 @@ object Mesh {
         channel()
         hosts.forEach { connect(it) }
         start(PhoneHost.connection(app, ::heard) { conn -> main.post { changed(conn) } }) // (this phone's own agents)
-        try { // (the network back: each host that's down tried again at once)
+        try { // (the network back: each host that's down tried again at once, and each that's up asked if it's there)
             app.getSystemService(android.net.ConnectivityManager::class.java).registerDefaultNetworkCallback(
                 object : android.net.ConnectivityManager.NetworkCallback() {
+                    private var validated: android.net.Network? = null
                     override fun onAvailable(network: android.net.Network) {
                         main.post { conns.values.forEach { it.resume(fresh = false) } }
+                    }
+                    override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                        if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) || network == validated) return
+                        validated = network // (it reaches the internet now: a try begun as it came, before it could, made
+                        main.post { conns.values.forEach { it.kick() }; PhoneLink.resume() } // again; once each network)
+                    }
+                    override fun onLost(network: android.net.Network) {
+                        if (network == validated) validated = null
                     }
                     override fun onBlockedStatusChanged(network: android.net.Network, blocked: Boolean) { // (Doze over,
                         if (!blocked) main.post { conns.values.forEach { it.resume(fresh = false) }; PhoneLink.resume() } // or Data Saver)
@@ -495,6 +507,9 @@ object Mesh {
         }
         if (c.place is Place.Direct) {
             meshed()
+            if (c.state == "up") conns.values.forEach { // (members waiting on a host to be reached through: tried
+                if (it.place is Place.Member && (it.state == "down" || it.via?.state != "up")) it.kick() // now it's
+            }                                                                    // routed, not RELAY_RETRY_MS on)
             PhoneLink.look()
         }
         if (c.place !is Place.Phone) PhoneHost.changed() // (the models the mesh serves the phone's agents: heads told)
@@ -512,19 +527,15 @@ object Mesh {
         infos[h.id]?.mesh != null && states[h.id]?.state == "up"
     }?.id
 
-    /** A request to a host, its reply on the main thread (an error one if it isn't connected). */
+    /** A request to a host, its reply on the main thread (an error one if it isn't connected; one whose error is the
+     * user's noted, by Connection.request, with where it was made). */
     fun ask(hostId: String, msg: JSONObject, answered: (JSONObject) -> Unit) {
-        val then = PhoneErrors.FAILS[msg.optString("op")]?.let { kind -> { r: JSONObject ->
-            if (r.optString("op") == Op.ERROR) PhoneErrors.note(kind, msg.optString("op"), r.optString("error"),
-                r.optString("code").ifEmpty { null }, msg.optString("op"), r.opt("code")?.takeIf { it != JSONObject.NULL })
-            answered(r)
-        } } ?: answered
         val c = conns[hostId]
         if (c == null) {
-            then(Msg.Error(error = "the server isn't there").json())
+            PhoneErrors.watching(msg, answered)(Msg.Error(error = "the server isn't there").json())
             return
         }
-        c.request(msg) { r -> main.post { then(r) } }
+        c.request(msg) { r -> main.post { answered(r) } }
     }
 
     fun post(block: () -> Unit) {
@@ -719,9 +730,9 @@ object Mesh {
                 notified.add(rid)
                 if (inFront || (before == null && shown)) continue // (in front, or there as the app opened: seen)
                 val contact = contact(c.id, sid) ?: continue
-                val tool = McpNames.normalizeCall(ask.tool.orEmpty(), ask.input).first
-                post(contact, if (tool == "AskUserQuestion") Wording.Asks.hasQuestionForYou(name = contact.name)
-                    else Wording.Asks.waitingForTool(tool = toolTitle(tool).ifBlank { Wording.Asks.aTool }), "ask:$key/$rid")
+                post(contact, if (ask.tool == "AskUserQuestion") Wording.Asks.hasQuestionForYou(name = contact.name)
+                    else Wording.Asks.allowTool(tool = McpNames.permissionTitle(ask.tool.orEmpty(), ask.input)
+                        .ifBlank { Wording.Asks.aTool }), "ask:$key/$rid")
             }
         }
     }
@@ -763,6 +774,28 @@ object Mesh {
                 chat.said.value = "Couldn't answer: " + Msg.Error.from(r).said.orEmpty()
                 if (open === chat && chat.asks.none { it.rid == ask.rid }) chat.asks.add(ask) // (still asked: again)
             }
+        }
+    }
+
+    /** Answer a permission from the Inbox before its chat is opened. */
+    /** Continue a chat a restart cut short from the Inbox, as its own Continue does (CutShort). */
+    fun continueListed(hostId: String, sid: String) {
+        val msg = JSONObject().put("type", "user").put("uuid", java.util.UUID.randomUUID().toString())
+            .put("message", JSONObject().put("role", "user").put("content", Wording.CutShort.message))
+        this.ask(hostId, Msg.Input(session = sid, msg = msg).json()) { r ->
+            if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
+        }
+    }
+
+    fun answerListed(hostId: String, sid: String, ask: Msg.Ask, allow: Boolean) {
+        val rid = ask.requestId ?: return
+        if (session(hostId, sid)?.asks.orEmpty().none { it.requestId == rid }) return
+        val response = if (allow) JSONObject().put("behavior", "allow")
+            else JSONObject().put("behavior", "deny").put("message", "The user denied this tool use.")
+        val msg = JSONObject().put("type", "control_response").put("response", JSONObject().put("subtype", "success")
+            .put("request_id", rid).put("response", response))
+        this.ask(hostId, Msg.Input(session = sid, msg = msg).json()) { r ->
+            if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
         }
     }
 
@@ -825,6 +858,7 @@ object Mesh {
             }
         }
         open = chat
+        lastOpen = hostId to sid
         chat.restoring = LinkCache.has(hostId, sid)
         if (chat.restoring) LinkCache.chat(hostId, sid, TAIL) { kept -> // (as it was last read, its last TAIL of it,
             val lines = kept?.let { parse(String(it.second, Charsets.UTF_8), cutFirst = false) } // off the main thread:
@@ -1536,6 +1570,14 @@ object Mesh {
     /** The id of the host a connection's to (this phone's own host's too), if it's known. */
     fun hostIdOf(connId: String): String? = if (connId == "phone") PhoneHost.id else machine(connId)
 
+    /** The connection a host (its own id, as a listing names it: bot_of's host) is reached on here, if any: hostIdOf's
+     * other way round. */
+    fun connOfHost(hostId: String): String? = when {
+        hostId == PhoneHost.id -> "phone"
+        hostId in conns -> hostId
+        else -> conns.keys.firstOrNull { hostIdOf(it) == hostId } ?: "mesh:$hostId".takeIf { it in conns }
+    }
+
     /** Is a chat (its connection's id, its session's) in front of you on any machine of the mesh, this phone too, as
      * each host says of its own machine's apps (Info's front, from their telemetry)? */
     fun inFront(connId: String, sid: String): Boolean {
@@ -2029,6 +2071,7 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
             return
         }
         val msg = o.optJSONObject("message") ?: return
+        val msgModel = msg.optString("model").ifBlank { null }
         val blocks = when (val content = msg.opt("content")) {
             is JSONArray -> content.list()
             is String -> listOf(JSONObject().put("type", "text").put("text", content))
@@ -2039,7 +2082,7 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
         for (b in blocks) {
             when (b.optString("type")) {
                 "thinking" -> if (type == "assistant") b.optString("thinking").trim().takeIf { it.isNotEmpty() }?.let {
-                    out.add(Line("thinking", it, uuid))
+                    out.add(Line("thinking", it, uuid, model = msgModel))
                 }
                 "text" -> {
                     var t = b.optString("text")

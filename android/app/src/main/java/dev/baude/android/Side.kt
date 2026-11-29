@@ -50,13 +50,13 @@ import java.util.Base64
 
 // ------------------------------------------------------------------------------------------------- boxed lists --
 
-/** A side panel page's list (a boxed list: rounded 12, its edge, rows ruled apart), 10 in from the page's edges (or
- * inset: a dialog's, flush with its sides). */
+/** A boxed list (libadwaita's: a card rounded 12, rows ruled apart), 10 in from the page's edges (or inset: a dialog's,
+ * flush with its sides), drawn as libadwaita's card (adwCard), wherever it is. */
 @Composable
 fun <T> BoxedList(rows: List<T>, empty: String, inset: Dp = 10.dp, row: @Composable (T) -> Unit) {
     val c = LocalBaude.current
-    Column(Modifier.fillMaxWidth().padding(inset).clip(RoundedCornerShape(12.dp)).background(c.card)
-        .border(1.dp, c.rule, RoundedCornerShape(12.dp))) {
+    Column(Modifier.fillMaxWidth().padding(inset)
+        .adwCard(c)) { // (every boxed list's card: adwCard, the one look, side panel's and Settings' alike)
         if (rows.isEmpty()) Empty(empty)
         rows.forEachIndexed { i, r ->
             if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))

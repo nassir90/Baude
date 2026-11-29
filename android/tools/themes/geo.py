@@ -285,7 +285,7 @@ def catmull(points, steps):
     return out
 
 
-# ---- noise (Silkrun's: value noise, fbm)
+# ---- noise (value noise, fbm)
 
 def hash2(x, y):
     v = math.sin(x * 127.1 + y * 311.7) * 43758.5453

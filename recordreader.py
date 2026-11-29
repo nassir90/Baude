@@ -27,7 +27,7 @@ from baudelib import wording  # noqa: E402  (its words, Baude's: schema/copy)
 import livefeed  # noqa: E402  (a chat followed as it's written, as Baude's: beside this file)
 import metalook  # noqa: E402
 from baudelib import wire  # noqa: E402  (what a host takes: seen)
-from baudelib.client import unseen  # noqa: E402
+from baudelib.client import is_here, unseen  # noqa: E402
 from recordstore import (  # noqa: E402
     HOME, LINK_RE, MARKUP_MODES, base_name, citation_link, network, page_target, parse_records, passage_in,
     plain_words, short_page, without_to_learn,
@@ -206,12 +206,10 @@ class PagesList(Gtk.Box):
         self.head = markdownview.group_header("Pages", win.store.pages_folded, lambda: self.set_folded(not self.folded),
                                          plus=("list-add-symbolic", "New page (+Name in a page makes one under it)",
                                                self.new_page))
-        self.head.set_margin_start(12)
-        self.head.set_margin_end(8)
-        self.head.set_margin_top(6)
         self.append(self.head)
         self.index = pickers.TreeList(selection_mode=Gtk.SelectionMode.SINGLE)
         self.index.add_css_class("navigation-sidebar")
+        pickers.headed(self.head, self.index)  # (as a header in Baude's sessions list)
         self.index.connect("row-activated", lambda _l, row: self.open_row(row))
         self.revealer = Gtk.Revealer(child=Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                                               child=self.index),
@@ -296,7 +294,7 @@ class PagesList(Gtk.Box):
         rows = {}
         for name in order:
             depth = name.count(":")
-            box = Gtk.Box(spacing=6, margin_start=6 + depth * pickers.TreeList.INDENT, margin_end=4)
+            box = pickers.row_line(depth)
             lb = pickers.FadeLabel(label=self.shown_name(name), xalign=0, hexpand=True)  # (too long: it fades where it's cut)
             if name in grey:
                 lb.add_css_class("dim-label")
@@ -357,8 +355,8 @@ class PagesList(Gtk.Box):
         menu = Gio.Menu()
         sections = [(("New Page…", "pages.new-under"),)]
         if row.page != HOME:
-            sections.append(((wording.say("common.rename_ellipsis"), "pages.rename"),
-                             (wording.say("common.delete_ellipsis"), "pages.delete")))
+            sections.append(((wording.say("common.rename"), "pages.rename"),
+                             (wording.say("common.delete"), "pages.delete")))
         for items in sections:
             section = Gio.Menu()
             for label_, action in items:
@@ -681,21 +679,36 @@ class Reader(Gtk.Box):
                               ("#" in row.item["text"] or "/pull/" in row.item["text"])])
         self._cite_again()
 
+    def remote_chat(self):
+        """(Remote, session_id) if this Reader's transcript is a remote host's mirror (not this machine), else (None, None)."""
+        if not self.path:
+            return None, None
+        sid = os.path.basename(self.path).removesuffix(".jsonl")
+        if not wire.is_id(sid):
+            return None, None
+        real = os.path.realpath(self.path)
+        for r in network().remotes():
+            if r.sessions.get(sid) is not None and not is_here(r.info) and os.path.realpath(r.mirror(sid)) == real:
+                return r, sid
+        return None, None
+
     def activate(self):
         """Its chat's names the ones replies are linked with (markdownview.SIGNAL and MarkdownView.base_dir are
         everyone's: each chat open has its own, put in place as its tab's shown, and as it draws)."""
         if self.names is not None:
-            markdownview.SIGNAL, markdownview.MarkdownView.base_dir = self.names, self.base_dir
+            r, _ = self.remote_chat()
+            markdownview.SIGNAL, markdownview.MarkdownView.base_dir, markdownview.MarkdownView.remote = (
+                self.names, self.base_dir, r)
 
     def as_mine(self, fn):
         """fn() with this chat's names in place (activate); the shown chat's again after, if this isn't it."""
-        was = markdownview.SIGNAL, markdownview.MarkdownView.base_dir
+        was = markdownview.SIGNAL, markdownview.MarkdownView.base_dir, markdownview.MarkdownView.remote
         self.activate()
         try:
             return fn()
         finally:
             if self.win.reader is not self:
-                markdownview.SIGNAL, markdownview.MarkdownView.base_dir = was
+                markdownview.SIGNAL, markdownview.MarkdownView.base_dir, markdownview.MarkdownView.remote = was
 
     def stop(self):
         """Its tab closed (or the window going): its reading and its timers stopped (each holds it)."""

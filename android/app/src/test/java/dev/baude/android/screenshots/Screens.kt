@@ -91,6 +91,7 @@ abstract class Screens(private val theme: String) {
         Mesh.pictures.clear()
         Pictures.authors(emptyMap())
         dev.baude.android.Inbox.clear()
+        dev.baude.android.FeedbackDraft.clear()
     }
 
     @Test fun home() = render("01-home") { HomeScreen() }
@@ -144,7 +145,7 @@ abstract class Screens(private val theme: String) {
 
     // (Settings → Subscriptions on workshop, the host picked, which has claude: Claude's Work and Home, folders signed
     // in to with claude auth login, each card's usage read as the page is shown; Codex's Personal;
-    // then an account's ⋮, Add account (the sign-in, its page's link and the code box) and Remove…)
+    // then an account's ⋮, Add account (the sign-in, its page's link and the code box) and Remove)
     @Test fun subscriptions() {
         accountsFixture()
         show { SettingsScreen({}, {}, page = 1) }
@@ -165,6 +166,15 @@ abstract class Screens(private val theme: String) {
         screen("05k-subscriptions-codex-usage")
     }
 
+    // (Settings → Subscriptions with Work's model limits under Opus and Sonnet, Home weekly only (its Week in the Week
+    // column), Personal exhausted with extra usage under its own heading)
+    @Test fun subscriptionsLimits() {
+        accountsFixture(edges = true)
+        show { SettingsScreen({}, {}, page = 1) }
+        laidOut()
+        screen("05z-subscriptions-limits")
+    }
+
     // (Settings → Subscriptions opened while each card's usage read is still out: what workshop last read of each, greyed)
     @Test fun subscriptionsLastRead() {
         accountsFixture(reading = true)
@@ -175,6 +185,18 @@ abstract class Screens(private val theme: String) {
 
     // (the home screen's ⋮ with its usage row: Work's, the account a new chat on workshop takes; then, the host not
     // answering yet, its placeholder; each the menu's width written beside its picture)
+    // (the usage bar at levels from empty to full: the accent throughout, for review)
+    @Test fun usageLevels() {
+        show {
+            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                for (p in listOf(5, 30, 55, 70, 90, 100)) dev.baude.android.UsageMeter(p / 100.0, "$p%")
+            }
+        }
+        laidOut()
+        screen("05t-usage-levels")
+    }
+
     @Test fun menuUsage() = menuUsageScene("05m-menu-usage", listing = true)
 
     @Test fun menuUsageLoading() = menuUsageScene("05n-menu-usage-loading", listing = false)
@@ -273,6 +295,24 @@ abstract class Screens(private val theme: String) {
         show { dev.baude.android.MemoryPage("h1", "a", false) }
         laidOut()
         withMenus("05za-bot-memory-formatted")
+    }
+
+    // (a Bot's subchat's Memory page: its Bot's memory, BaudeInternal#400)
+    @Test fun botSubchatMemory() {
+        val md = "# Owner\n\nAda works on **Garden**.\n\n## In progress\n\n- Fix the `agy` tool names\n"
+        val bot = "22222222-2222-4222-8222-222222222222"
+        val m = dev.baude.android.MemoryState.of("h1", bot)
+        m.base = md
+        m.text = md
+        m.seen = md
+        val now = System.currentTimeMillis() / 1000.0
+        Mesh.sessions["h1"] = listOf(Msg.Session(id = bot, title = "Helper", state = "idle", updated = now, said = now,
+            created = now - 600, bot = Msg.BotListing(name = "Helper")),
+            Msg.Session(id = "c", title = "Look into the flaky test", state = "idle", updated = now, said = now,
+                created = now - 60, spawnedBy = bot, botOf = Msg.BotOf(id = bot, name = "Helper", host = "h1")))
+        show { ChatShell("h1", "c", back = {}, open = { _, _ -> }, feedback = {}, first = "memory") }
+        laidOut()
+        screen("05zb-bot-subchat-memory")
     }
 
     // (an Antigravity chat's header, its permission-mode picker open: agy's modes and Bypass permissions, on Auto)
@@ -430,8 +470,8 @@ abstract class Screens(private val theme: String) {
         accountsFixture()
         show { SettingsScreen({}, {}, page = 1) }
         laidOut()
-        tap("Change this account", nth = 1)
-        tap("Remove…")
+        tap("Change this account", nth = 2) // (the ledger's rows by name: the two CLI defaults, then Home)
+        tap("Remove")
         screen("05e-subscriptions-remove")
     }
 
@@ -472,7 +512,7 @@ abstract class Screens(private val theme: String) {
         show { SettingsScreen({}, {}, page = 1) }
         laidOut()
         tap("Change this account")
-        tap("Replace Token…")
+        tap("Replace Token")
         screen("05c-subscriptions-token")
     }
 
@@ -494,7 +534,7 @@ abstract class Screens(private val theme: String) {
     }
 
     // (☰ → Docker on workshop: colima's running containers (a Compose project, shop, and a redis), a row inspected as
-    // YAML, the categories, and Remove… asked first)
+    // YAML, the categories, and Remove asked first)
     @Test fun docker() {
         dockerFixture()
         show { dev.baude.android.DockerScreen(Mesh.hosts.first().id, {}) }
@@ -524,9 +564,9 @@ abstract class Screens(private val theme: String) {
         dockerFixture()
         show { dev.baude.android.DockerScreen(Mesh.hosts.first().id, {}) }
         laidOut()
-        tap(dev.baude.android.Wording.Common.removeEllipsis)
+        tap(dev.baude.android.Wording.Common.remove)
         laidOut()
-        tap(dev.baude.android.Wording.Common.removeEllipsis, nth = 4)
+        tap(dev.baude.android.Wording.Common.remove, nth = 4)
         laidOut()
         screen("41d-docker-remove")
     }
@@ -602,6 +642,19 @@ abstract class Screens(private val theme: String) {
         screen("40g-telemetry-errors")
     }
 
+    // (the same page's Connections: its links' latest drops, failed tries and comebacks, how and what the phone was doing)
+    @Test fun telemetryLinks() {
+        telemetryFixture()
+        show {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
+                .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = true).requiredHeight(2900.dp)) {
+                dev.baude.android.TelemetryPage()
+            }
+        }
+        laidOut()
+        screen("40i-telemetry-links")
+    }
+
     // (the foot on a host without line_profiler: what's missing and how it's installed, in Line Profiling's place)
     @Test fun telemetryNoProfiler() {
         telemetryFixture(profiler = false)
@@ -623,7 +676,7 @@ abstract class Screens(private val theme: String) {
         screen("40g-access")
     }
 
-    // (a chat's Access…: its own rules for managing it, Read its own, Write the host's)
+    // (a chat's Access: its own rules for managing it, Read its own, Write the host's)
     @Test fun chatAccess() {
         accessFixture()
         show { dev.baude.android.ChatAccess(Item("h1", Mesh.sessions.getValue("h1")[1], 0)) {} }
@@ -829,7 +882,7 @@ abstract class Screens(private val theme: String) {
                 "counted" -> out.put("counted", org.json.JSONArray(listOf(
                     listOf("phone", "screen", "Composer.region", 41, 9340.0), listOf("baude", "part", "Composer.region/send button", 212, 3.4),
                     listOf("baude", "screen", "Telemetry.dialog", 9, 410.0), listOf("phone", "part", "Settings.dialog|copy:telemetry.collect", 3, 0.02),
-                    listOf("record", "menu", "RecordMenu.menu/Settings…", 12, 0.9), listOf("host", "op", "input", 233, 1.2),
+                    listOf("record", "menu", "RecordMenu.menu/Settings", 12, 0.9), listOf("host", "op", "input", 233, 1.2),
                     listOf("baude", "part", "Sidebar.region/New session button", 17, 6.1), listOf("host", "op", "transcript", 88, 10.4),
                     listOf("baude", "callback", "windowview.WindowView.load_history", 30, 8.7),
                     listOf("baude", "callback", "windowview.WindowView.load_history_and_scroll_to_the_message_the_user_was_reading", 4, 2.1)).map { (app, kind, name, n, sec) ->
@@ -838,7 +891,10 @@ abstract class Screens(private val theme: String) {
                     org.json.JSONObject().put("app", "phone").put("kind", "send").put("fingerprint", "send:input:#")
                         .put("type", "input").put("message", "the server isn't there").put("count", 3)
                         .put("first", now - 7200).put("last", now - 240).put("commit", "1cb8c6ad0f3e").put("wire", 43)
-                        .put("wire_op", "input").put("screen", "Composer.region").put("stack", org.json.JSONArray())
+                        .put("wire_op", "input").put("screen", "Composer.region").put("file", "Header.kt").put("line", 378)
+                        .put("function", "HeaderKt.sendLine").put("stack", org.json.JSONArray(listOf(
+                            "Handler.java:959 Handler.dispatchMessage", "Header.kt:377 HeaderKt\$sendLine\$1.invoke",
+                            "Header.kt:378 HeaderKt.sendLine")))
                         .put("crumbs", org.json.JSONArray(listOf(
                             org.json.JSONObject().put("at", now - 420).put("action", "open").put("screen", "Sidebar.region"),
                             org.json.JSONObject().put("at", now - 300).put("action", "open").put("screen", "Composer.region"),
@@ -849,6 +905,19 @@ abstract class Screens(private val theme: String) {
                         .put("file", "windowdrafts.py").put("line", 331).put("function", "done").put("commit", "1cb8c6ad0f3e")
                         .put("wire", 43).put("screen", "Composer.region").put("part", "send button")
                         .put("stack", org.json.JSONArray()).put("crumbs", org.json.JSONArray()))))
+                "links" -> out.put("links", org.json.JSONArray(listOf(
+                    org.json.JSONObject().put("at", now - 3000).put("kind", "screen_off").put("screen", false),
+                    org.json.JSONObject().put("at", now - 2400).put("kind", "down").put("host", "h1").put("name", "Studio")
+                        .put("place", "lan").put("reason", "silent").put("cause", "frozen").put("up_seconds", 4210.0),
+                    org.json.JSONObject().put("at", now - 2390).put("kind", "failed").put("host", "h1").put("name", "Studio")
+                        .put("place", "lan").put("reason", "timeout").put("cause", "idle").put("attempts", 1)
+                        .put("error", "com.jcraft.jsch.JSchException: timeout: socket is not established"),
+                    org.json.JSONObject().put("at", now - 600).put("kind", "screen_on").put("screen", true),
+                    org.json.JSONObject().put("at", now - 590).put("kind", "up").put("host", "h1").put("name", "Studio")
+                        .put("place", "lan").put("down_seconds", 1810.0).put("attempts", 3),
+                    org.json.JSONObject().put("at", now - 200).put("kind", "down").put("host", "mesh:m1").put("name", "Laptop")
+                        .put("place", "relay").put("reason", "eof").put("cause", "network_changed").put("up_seconds", 390.0))
+                    .map { it.put("app", "phone") }))
                 "events" -> out.put("events", org.json.JSONArray(listOf("chat_opened", "chat_front", "turn_sent", "turn_ended",
                     "chat_left").mapIndexed { i, k -> org.json.JSONObject().put("at", now - 900 + i * 60).put("app", "baude")
                         .put("kind", k).put("host", Mesh.hosts.first().id).put("session", "c1a7e4f0-0000-4000-8000-000000000001")
@@ -957,7 +1026,7 @@ abstract class Screens(private val theme: String) {
 
     /** workshop's accounts; reading: each usage read left unanswered, the host's last reading of each in every answer. */
     private fun accountsFixture(reading: Boolean = false, listing: Boolean = true, disabled: Boolean = false,
-                                resume: Boolean = false) {
+                                resume: Boolean = false, edges: Boolean = false) {
         FixtureConnection.up(activity, Mesh.hosts.first()) { m ->
             if (m.optString("op") != "accounts" || (reading && m.optString("what") == "usage") ||
                 (!listing && m.optString("what") == "list")) null
@@ -968,7 +1037,16 @@ abstract class Screens(private val theme: String) {
                 .apply {
                     if (disabled) put("disabled", org.json.JSONArray(listOf("w1"))).put("auto_disable", org.json.JSONArray(listOf("h2")))
                     if (resume) put("auto_resume", org.json.JSONArray(listOf("h2")))
+                    fun limit(key: String, percent: Int, h: Int) = org.json.JSONObject().put("name", key.replace('_', ' '))
+                        .put("key", key).put("percent", percent).put("resets", System.currentTimeMillis() / 1000 + h * 3600 + 720)
                     fun limits(id: String): org.json.JSONArray {
+                        if (edges) when (id) { // (a Claude model's own limits, a weekly-only plan, extra usage)
+                            "w1" -> return org.json.JSONArray(listOf(limit("five_hour", 40, 2), limit("seven_day", 55, 50),
+                                limit("seven_day_opus", 70, 50), limit("seven_day_sonnet", 20, 50)))
+                            "h2" -> return org.json.JSONArray(listOf(limit("seven_day", 35, 80)))
+                            "p1" -> return org.json.JSONArray(listOf(limit("five_hour", 100, 1), limit("seven_day", 80, 30),
+                                limit("seven_day_overage", 15, 30)))
+                        }
                         val (five, seven) = mapOf("w1" to (25 to 40), "h2" to (72 to 18), "codex" to (37 to 61),
                             "p1" to (8 to 3))[id] ?: (5 to 12)
                         return org.json.JSONArray(listOf(
@@ -1054,22 +1132,22 @@ abstract class Screens(private val theme: String) {
 
     @Test fun mesh() {
         versionsFixture()
-        render("06-mesh") { MeshScreen {} }
+        render("06-mesh") { MeshScreen(back = {}) }
     }
 
     @Test fun meshRename() {
         versionsFixture()
-        show { MeshScreen {} }
+        show { MeshScreen(back = {}) }
         tap("Menu")
-        tap("Rename…")
+        tap("Rename")
         screen("06-mesh-rename")
     }
 
     @Test fun meshRemove() {
         versionsFixture()
-        show { MeshScreen {} }
+        show { MeshScreen(back = {}) }
         tap("Menu")
-        tap("Remove…")
+        tap("Remove")
         screen("06-mesh-remove")
     }
 
@@ -1085,10 +1163,10 @@ abstract class Screens(private val theme: String) {
 
     @Test fun folderPlusOpens() = newChat("93-folder-plus") { tap("New session in ~/garden, on workshop") }
 
-    /** Open folder…: the step from the host's home, its folders listed; a path typed, the folders it begins; a folder
+    /** Open folder: the step from the host's home, its folders listed; a path typed, the folders it begins; a folder
      * tapped, browsed into; Open: the chat in it. */
     @Test fun openFolderOpens() = newChat("95-open-folder-opened") {
-        tap("Open folder…")
+        tap("Open folder")
         screen("94-open-folder")
         typeIn("/home/dev/ga")
         screen("94b-open-folder-typed")
@@ -1097,10 +1175,10 @@ abstract class Screens(private val theme: String) {
         tap("Open")
     }
 
-    /** Open folder…'s keys, a keyboard's: a path's last part beginning one folder, Tab: it; Down twice: the second
+    /** Open folder's keys, a keyboard's: a path's last part beginning one folder, Tab: it; Down twice: the second
      * folder picked; a folder tapped, then Back: out of it again. */
     @Test fun openFolderKeys() = newChat("95b-open-folder-keys-opened") {
-        tap("Open folder…")
+        tap("Open folder")
         typeIn("/home/dev/ga")
         press(android.view.KeyEvent.KEYCODE_TAB)
         screen("94d-open-folder-tab")
@@ -1181,7 +1259,7 @@ abstract class Screens(private val theme: String) {
         render("41-home-phone") { HomeScreen() }
     }
 
-    @Test fun makeBot() { // (a chat on workshop, its row's Make Bot…: the Bot's name, its chat's title to keep or type over)
+    @Test fun makeBot() { // (a chat on workshop, its row's Make Bot: the Bot's name, its chat's title to keep or type over)
         show { BotSettings(Item("h1", Mesh.sessions.getValue("h1")[1], 0)) {} }
         screen("42-make-bot")
     }
@@ -1213,6 +1291,69 @@ abstract class Screens(private val theme: String) {
         screen("inbox-2-list")
     }
 
+    @Test fun inboxWaiting() {
+        inboxFixture()
+        dev.baude.android.Inbox.clear()
+        val now = System.currentTimeMillis() / 1000.0
+        Mesh.sessions["h1"] = listOf(
+            Msg.Session(id = "p", title = "Write the release notes for 2.4", state = "waiting", said = now,
+                asks = listOf(Msg.Ask(requestId = "perm-inbox", tool = "Bash",
+                    input = org.json.JSONObject().put("description", "Merge PR into main")
+                        .put("command", "git merge --ff-only")))),
+            Msg.Session(id = "c", title = "List the files in the build folder", state = "idle", cut = now - 60,
+                said = now - 60))
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-waiting")
+    }
+
+    // (BaudeInternal#399: Dismissed folded till it's opened, then a heading for each day)
+    private fun dismissedFixture() {
+        inboxFixture()
+        val now = System.currentTimeMillis() / 1000.0
+        val gone = dev.baude.android.Inbox.asks.getValue("h1").take(3).zip(listOf(5_000.0, 100_000.0, 260_000.0)).mapIndexed { i, (a, ago) ->
+            Msg.InboxAsk.from(a.json().put("id", "gone$i").put("status", "answered").put("at", now - ago)
+                .put("answer", org.json.JSONObject().put("button", if (i == 0) -2 else 0).put("label", "Approve").put("values", org.json.JSONObject())
+                    .put("dismissed", i == 0).put("at", now - ago + 60)))
+        }
+        dev.baude.android.Inbox.asks["h1"] = dev.baude.android.Inbox.asks.getValue("h1").take(1) + gone
+    }
+
+    @Test @Config(qualifiers = "+h1300dp") fun inboxDismissedFolded() {
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+        dismissedFixture()
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-6-dismissed-folded")
+    }
+
+    @Test @Config(qualifiers = "+h1300dp") fun inboxDismissedOpen() {
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+        dismissedFixture()
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        tap(dev.baude.android.Wording.Inbox.dismissed)
+        laidOut()
+        screen("inbox-7-dismissed")
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+    }
+
+    @Test @Config(qualifiers = "+h1300dp") fun inboxMarkdownBubble() {
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+        dismissedFixture()
+        val asks = dev.baude.android.Inbox.asks.getValue("h1").toMutableList()
+        val done = asks[1]
+        asks[1] = Msg.InboxAsk.from(done.json().put("answer", done.answer!!.json()
+            .put("text", "**Reviewed** the changes:\n- Added a chart\n- Fixed the empty week")))
+        dev.baude.android.Inbox.asks["h1"] = asks
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        tap(dev.baude.android.Wording.Inbox.dismissed)
+        laidOut()
+        screen("inbox-markdown-bubble")
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+    }
+
     @Test @Config(qualifiers = "+h1300dp") fun inboxAsk() {
         inboxFixture()
         show { dev.baude.android.AskScreen("h1", "deploy", {}) }
@@ -1236,13 +1377,54 @@ abstract class Screens(private val theme: String) {
         screen("inbox-5-proposal")
     }
 
-    @Test @Config(qualifiers = "+h1300dp") fun inboxAskHistory() {
+    // (an ask's thread (the owner's): Show Thread History opened at its foot, its earlier versions under Changes |
+    // Whole, drawn as Record draws a change, and what you wrote between them as bubbles)
+    private fun threadAsk() {
         inboxFixture()
-        show { dev.baude.android.AskScreen("h1", "review", {}) }
+        val now = System.currentTimeMillis() / 1000.0
+        val what = listOf("first draft", "fixed the empty week", "Mondays start the week", "added refunds")
+        val versions = what.mapIndexed { i, w ->
+            Msg.InboxVersion(at = now - (what.size - i) * 600.0, title = "Review #131: Orders chart",
+                body = "### #131 Orders chart, v${i + 1}\n\nWhat changed: **$w**.\n\n+${40 + i * 7} −${9 + i} in ${3 + i} files.",
+                pictures = emptyList(), buttons = listOf(Msg.InboxButton(label = "Merge", style = "green"),
+                    Msg.InboxButton(label = "Ask Bot to fix")), form = emptyList())
+        }
+        val comments = listOf("The week should start on Monday.", "Refunds are missing from the totals.").mapIndexed { i, t ->
+            org.json.JSONObject().put("id", "c$i").put("text", t).put("at", now - (what.size - 1 - i) * 600.0 + 60).put("pending", false)
+        }
+        dev.baude.android.Inbox.asks["h1"] = listOf(Msg.InboxAsk(id = "thread", session = "j", bot = "Juniper", task = "t-thread",
+            taskName = "Review pull requests", run = "r-thread", at = now - 2_400.0, status = "waiting", versions = versions,
+            comments = comments))
+        show { dev.baude.android.AskScreen("h1", "thread", {}) }
         laidOut()
-        tap(dev.baude.android.Wording.Inbox.more)
-        layOut()
-        withMenus("inbox-6-history")
+        tap("▸ " + dev.baude.android.Wording.Inbox.threadHistory)
+        laidOut()
+    }
+
+    @Test @Config(qualifiers = "+h2200dp") fun inboxThreadChanges() {
+        threadAsk()
+        screen("inbox-thread-changes")
+    }
+
+    @Test @Config(qualifiers = "+h2200dp") fun inboxThreadWhole() {
+        threadAsk()
+        tap(dev.baude.android.Wording.Inbox.whole)
+        laidOut()
+        screen("inbox-thread-whole")
+    }
+
+    // (a Bot's memory with a change of its waiting: drawn as Record draws one, Accept and Reject under it)
+    @Test fun botMemoryChange() {
+        val seen = "# Owner\n\nAda works on **Garden**.\n\n## In progress\n\n- Fix the `agy` tool names\n- Deploy the phone build\n"
+        val text = "# Owner\n\nAda works on **Garden** and **Baude**.\n\n## In progress\n\n- Fix the `agy` tool names\n" +
+            "- Deploy the phone build on Fridays\n- Review the Inbox thread\n"
+        val m = dev.baude.android.MemoryState.of("h1", "a")
+        m.base = text
+        m.text = text
+        m.seen = seen
+        show { dev.baude.android.MemoryPage("h1", "a", false) }
+        laidOut()
+        screen("05zb-bot-memory-change")
     }
 
     @Test @Config(qualifiers = "+h1300dp") fun inboxAskPictureButtons() {
@@ -1311,11 +1493,53 @@ abstract class Screens(private val theme: String) {
         screen("inbox-14-chat-list")
     }
 
+    // (asks shown in the chats that made them: no sender (#397); a short one whole, no Show more (#396); one with
+    // pictures cut, Show more under it)
+    @Test @Config(qualifiers = "+h1600dp") fun inboxAskInChat() {
+        inboxFixture(chat = true)
+        show {
+            androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {
+                dev.baude.android.AskInChat("chat")
+                dev.baude.android.AskInChat("logo")
+                dev.baude.android.AskInChat("limit") // (text and buttons only: whole)
+            }
+        }
+        laidOut()
+        screen("inbox-16-ask-in-chat")
+    }
+
     @Test @Config(qualifiers = "+h1500dp") fun inboxChatStopped() {
         inboxFixture(chat = true, stopped = true)
         show { dev.baude.android.AskScreen("h1", "chat", {}) }
         laidOut()
         screen("inbox-15-chat-stopped")
+    }
+
+    // (what was written in a stopped ask's box, its chat archived: kept, shown, not sendable, BaudeInternal#406)
+    @Test @Config(qualifiers = "+h1500dp") fun inboxChatStoppedDraft() {
+        inboxFixture(chat = true, stopped = true)
+        dev.baude.android.Inbox.draft("h1", "chat").value = "Go with the second layout, and keep the old name for now"
+        show { dev.baude.android.AskScreen("h1", "chat", {}) }
+        laidOut()
+        screen("inbox-15b-chat-stopped-draft")
+    }
+
+    // (the chat last open archived, and the Bot subchat it came from: listed under their Bot, greyed, BaudeInternal#406)
+    @Test fun homeArchivedOpen() {
+        val now = System.currentTimeMillis() / 1000.0
+        val bot = "22222222-2222-4222-8222-222222222222"
+        fun s(id: String, title: String, ago: Double, by: String? = null, archived: Boolean? = null) =
+            Msg.Session(id = id, title = title, cwd = "/home/dev/garden", updated = now - ago, said = now - ago,
+                created = now - ago - 600, state = "idle", spawnedBy = by, archived = archived)
+        Mesh.sessions["h1"] = Mesh.sessions.getValue("h1") + listOf(
+            Msg.Session(id = bot, title = "Helper", cwd = "/home/dev/garden", state = "idle", updated = now - 30,
+                said = now - 30, created = now - 6000, bot = Msg.BotListing(name = "Helper")),
+            s("sub", "Look into the flaky test", 900.0, by = bot, archived = true),
+            s("subsub", "Bisect the upload timeouts", 600.0, by = "sub", archived = true),
+            s("live", "Write the changelog", 300.0, by = bot))
+        Mesh.lastOpen = "h1" to "subsub"
+        try { render("01-home-archived-open") { HomeScreen() } } finally { Mesh.lastOpen = null }
     }
 
     @Test fun inboxEmpty() = render("inbox-9-empty") {
@@ -1413,7 +1637,7 @@ One test still fails:
 | chart with no orders | ✓ passed |
 | **chart in a time zone east of UTC** | **✗ failed**: Sunday counted twice |
 """, listOf(button("Merge", "green"), button("Ask Bot to fix"), button("Close", "red")), listOf("dash-after.png"),
-            listOf(field("note", "text", "Note for the Bot")), versions = 2)
+            emptyList(), versions = 2)
         val logo = ask("logo", "Fern", "Kestrel logo", "Kestrel logo: which direction?", 600.0, """### Which logo?
 
 Three directions for Kestrel Coffee's new sign and cups. Pick one and I'll make the full set (cup, sign, favicon).
@@ -1808,7 +2032,7 @@ I rewrote byte-pair merging to work on one flat array instead of a list of strin
         screen("09c-home-session-menu")
     }
 
-    @Test fun homeCodexSessionMenu() { // (a Codex chat's long-press menu: Make Bot… too)
+    @Test fun homeCodexSessionMenu() { // (a Codex chat's long-press menu: Make Bot too)
         Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
             if (it.title == "Why the build is slow") Msg.Session.from(it.json().put("model", "codex/default")) else it
         }
@@ -1818,7 +2042,7 @@ I rewrote byte-pair merging to work on one flat array instead of a list of strin
         screen("09c-home-codex-session-menu")
     }
 
-    // (a Bot's long-press menu: Rotate after Bot Settings…; then, rotated, its new chat empty, and a search finding its past
+    // (a Bot's long-press menu: Rotate after Bot Settings; then, rotated, its new chat empty, and a search finding its past
     // thread under Archived)
     @Test fun homeBotMenu() {
         workshopBot()
@@ -2645,6 +2869,13 @@ I rewrote byte-pair merging to work on one flat array instead of a list of strin
         again.lines.addAll(longChat())
         repeat(30) { frame() }
         activity.window.decorView.captureRoboImage("build/screenshots/$theme/49-chat-reopened-host-back.png")
+    }
+
+    /** Send Feedback: the note box with its flat + icon button at the bottom right, text kept clear of it. */
+    @Test fun sendFeedback() {
+        dev.baude.android.FeedbackDraft.clear()
+        dev.baude.android.FeedbackDraft.text = "The bottom bar wraps onto two lines when the keyboard opens on a narrow screen."
+        render("51-send-feedback") { dev.baude.android.FeedbackScreen(listOf("screen: contacts"), back = {}) }
     }
 
     /** The keyboard up, then partway down past the bottom bar (as it is mid-way through going down): the keyboard

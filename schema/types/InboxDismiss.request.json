@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "An ask the person dismisses without answering: out of the Inbox's top (Dismissed), its asker told it may raise it again if it's important.",
+  "properties": {
+    "op": {
+      "const": "inbox_dismiss",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "ask": {
+      "type": "string",
+      "description": "The ask's id."
+    },
+    "quiet": {
+      "type": "boolean",
+      "description": "Its asker never told: to it, it's still waiting."
+    }
+  },
+  "required": [
+    "op",
+    "ask"
+  ],
+  "additionalProperties": false
+}

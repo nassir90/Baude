@@ -151,13 +151,14 @@ def fmt_tokens(n):
 class ContextMeter(Gtk.LevelBar):
     """The context bar, its count ("24k / 200k") drawn in it: over the fill in the window's background colour, after
     it in its text colour, so each part reads against what's under it. WIDTH wide given the room, narrower as its
-    column is (a width_request held it open)."""
+    column is (a width_request held it open). start: the count at its start, not centred (a limit's percentage,
+    usage_meter: on the fill most of the time)."""
 
     WIDTH = 110  # px
 
-    def __init__(self, **kw):
+    def __init__(self, start=False, **kw):
         super().__init__(**kw)
-        self.text = ""
+        self.text, self.start = "", start
         self.add_css_class("context-meter")
         self.set_layout_manager(WidthLayout())
 
@@ -182,7 +183,7 @@ class ContextMeter(Gtk.LevelBar):
         layout.set_ellipsize(Pango.EllipsizeMode.END)
         layout.set_width((width - 6) * Pango.SCALE)
         text_w, text_h = (v / Pango.SCALE for v in layout.get_size())
-        origin = Graphene.Point().init(max(3, (width - text_w) / 2), (height - text_h) / 2)
+        origin = Graphene.Point().init(5 if self.start else max(3, (width - text_w) / 2), (height - text_h) / 2)
         fill = math.floor(width * (self.get_value() - self.get_min_value()) / ((self.get_max_value() - self.get_min_value()) or 1))
         if self.get_direction() == Gtk.TextDirection.RTL:
             spans = ((width - fill, width, True), (0, width - fill, False))
@@ -200,6 +201,17 @@ class ContextMeter(Gtk.LevelBar):
             snapshot.pop()
 
 
+def meter_levels(bar):
+    """A meter's levels as the context bar's (60%, 85%, full), every one the accent: no amber or red (the person's
+    accent, however full)."""
+    for name in ("low", "high", "full"):
+        bar.remove_offset_value(name)
+    bar.add_offset_value("ctx-low", 0.6)
+    bar.add_offset_value("ctx-mid", 0.85)
+    bar.add_offset_value("ctx-high", 1.0)
+    return bar
+
+
 class ContextUsage(Gtk.Box):
     """How much of its context window a session's used, Baude's chat's and Meta's alike: "context" and a bar with
     "24k / 200k" in it, amber past 60%, red past 85%; its tip, what the tokens are (set_usage: get_context_usage's
@@ -210,12 +222,7 @@ class ContextUsage(Gtk.Box):
         super().__init__(spacing=6, tooltip_text=wording.say("context_usage.tooltip"), **kw)
         self.window = window
         self.label = Gtk.Label(xalign=1, ellipsize=Pango.EllipsizeMode.END)
-        self.bar = ContextMeter(min_value=0, max_value=1, value=0, valign=Gtk.Align.CENTER)
-        for name in ("low", "high", "full"):
-            self.bar.remove_offset_value(name)
-        self.bar.add_offset_value("ctx-low", 0.6)
-        self.bar.add_offset_value("ctx-mid", 0.85)
-        self.bar.add_offset_value("ctx-high", 1.0)
+        self.bar = meter_levels(ContextMeter(min_value=0, max_value=1, value=0, valign=Gtk.Align.CENTER))
         self.append(self.label)
         self.append(self.bar)
         self.reset()

@@ -127,7 +127,7 @@ class ViewerHost:
     def jump_to_card(self, _card):
         pass
 
-    def show_code(self, path, line=None, text=None, note=None):
+    def show_code(self, path, line=None, text=None, note=None, remote=None):
         """A file (or a version's text) on the Code page. False if it isn't something to read here (a folder, a
         binary or very big file): its opener then opens it in the editor."""
         if text is None:
@@ -141,7 +141,7 @@ class ViewerHost:
             if len(data) > CODE_LIMIT or b"\0" in data[:8192]:
                 return False
             text = data.decode("utf-8", "replace")
-        self.code_page.show(path, text, line, note)
+        self.code_page.show(path, text, line, note, remote=remote)
         self.stack.get_page(self.code_page).set_title(os.path.basename(path))  # (its name at the top, as a tab's)
         self.stack.set_visible_child_name("code")
         self.present()

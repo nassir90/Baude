@@ -207,6 +207,8 @@ class ClaudeProc:
                 msg = json.loads(line)
             except json.JSONDecodeError:
                 msg = {"type": "_stderr", "text": line}
+            if not isinstance(msg, dict):  # (JSON that's no message: said as stderr is, not the reader's end)
+                msg = {"type": "_stderr", "text": line}
             if self.remember_profile and msg.get("type") == "system" and msg.get("subtype") == "init" and msg.get("session_id"):
                 accounts.remember_claude_session(msg["session_id"], self.profile)
                 self.remember_profile = False

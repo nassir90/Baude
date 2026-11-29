@@ -225,7 +225,7 @@ class MeshCard(ToolCard):
         elif reply.get("still_working"):
             bits.append("stopped waiting for it" if (listed or {}).get("state") != "working" else "still working")
         elif reply.get("sent"):
-            bits.append("not waited for")
+            pass  # (sent, not waited for: nothing to say, BaudeInternal#404)
         elif reply.get("exited") is not None:
             bits.append(f"its claude exited ({reply['exited']})")
         elif reply.get("lost"):
@@ -347,7 +347,9 @@ class WindowRemote:
         listed = r.sessions.get(parent["id"]) or {}
         self.agent_draft = {"parent": parent["id"], "parent_remote": r, "host": r,
                             "host_key": host_key(r), "host_name": remote_name(r), "cwd": listed.get("cwd"),
-                            "group": listed.get("group"), "account": None}
+                            "group": listed.get("group"), "account": None,
+                            "bot_of": {"id": parent["id"], "name": (listed.get("bot") or {}).get("name") or "Bot",
+                                       "host": (r.info or {}).get("id") or r.key}}
         self.model = listed.get("model") or self.model
         self.effort = listed.get("effort") or self.effort
         self.draft_group = self.agent_draft["group"] or ""
@@ -396,6 +398,7 @@ class WindowRemote:
                 if self.effort_dd.get_sensitive() else None
             params = {"op": "start", "prompt": "", "draft": True, "cwd": self.agent_folder(), "model": self.model,
                       "effort": effort, "mode": self.mode, "group": agent.get("group"), "spawned_by": agent["parent"],
+                      "bot_of": agent["bot_of"],  # (the Bot's chat, on whichever host it's started: #413)
                       **({"env": claude_env()} if r.mine else {}),
                       **({"account": agent["account"]} if agent.get("account") is not None else {})}
 
@@ -451,9 +454,13 @@ class WindowRemote:
         self.switching_chat = True
         cwd = info.get("cwd")
         if baudelib.client.is_here(r.info) and cwd and os.path.isdir(cwd):
+            MarkdownView.remote = None
             self.set_cwd(cwd)
         elif cwd:
+            MarkdownView.remote = None if baudelib.client.is_here(r.info) else r
             MarkdownView.base_dir = cwd  # (its relative links are its server's: not one of this machine's files)
+        else:
+            MarkdownView.remote = None if baudelib.client.is_here(r.info) else r
         self.reset_stream_state()
         self.session_id, self.remote, self.desktop_chat = info["id"], r, False
         self.shown_rotated = (r.sessions.get(info["id"]) or {}).get("rotated")  # (a Bot rotated since: on_network)
@@ -1136,33 +1143,24 @@ class WindowRemote:
         self.open_remote_soon(info)
 
     def open_remote_link(self, uri):
-        """A link in a network session to a file on its server, not this machine: fetched from it and shown in a tab, as
-        a file here is (show_code). False for anything else (a web address, a session on this machine)."""
+        """A link in a network session to a file on its server, not this machine: fetched from it (shown in a Code tab
+        if text, or prompted to download across the mesh if binary/large). False for web URLs or local sessions."""
         r = self.remote
-        if r is None or baudelib.client.is_here(r.info) or \
-                re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) and not uri.startswith("file:"):
+        if r is None or baudelib.client.is_here(r.info):
             return False
-        m = re.fullmatch(r"(?:file://)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?", uri)
-        if not m:
-            return False
+        import codeview
         home = r.info.get("home") or "/"
-        raw = urllib.parse.unquote(m[1])
-        raw = home + raw[1:] if raw == "~" or raw.startswith("~/") else raw
         cwd = (r.sessions.get(self.session_id) or {}).get("cwd") or home
-        self.show_remote_file(r, os.path.normpath(os.path.join(cwd, raw)), int(m[2] or m[3]) if m[2] or m[3] else None)
+        hit = codeview.resolve_remote_uri(uri, cwd, home)
+        if hit is None:
+            return False
+        self.show_remote_file(r, hit[0], hit[1], session=self.session_id)
         return True
 
-    def show_remote_file(self, r, path, line=None):
-        """A file on r's host, fetched from it (read_file) and shown in a tab, as a file here is (show_code)."""
-        def shown(reply):
-            data = base64.b64decode(reply.get("data") or "") if reply.get("op") == "file" else b""
-            if reply.get("op") != "file" or reply.get("error") or b"\0" in data[:8192]:
-                self.note(wording.say("file_view.unreadable", path=path, host=remote_name(r),
-                                      why=baudelib.wire.said(reply) or wording.say("file_view.not_text")))
-                return
-            self.show_code(path, line, text=data.decode("utf-8", "replace"),
-                           note=wording.say("file_view.on_host", host=remote_name(r)))
-        r.request({"op": "read_file", "path": path}, shown)
+    def show_remote_file(self, r, path, line=None, session=None):
+        """A file on r's host, fetched from it (read_file): text shown in a tab (with Download), binary/large downloaded."""
+        import codeview
+        codeview.open_remote_file(self, r, path, line, session=session or self.session_id, host_label=remote_name(r))
 
     def show_sessions(self):
         self.sidebar_slide.set_shown(True)
@@ -1183,6 +1181,7 @@ class WindowRemote:
         if self.busy and self.proc is not None:
             self.detach_proc()  # (the turn goes on: detach_proc; a host's chat's let go of, before it's not this one)
         self.remote, self.desktop_chat = None, bool(info.get("desktop")) or is_desktop(info.get("id"))
+        MarkdownView.remote = None
         MarkdownView.base_dir = self.run_cwd  # (not a network session's folder, whatever's set below)
         cwd = info.get("cwd")
         self.clear_transcript()
@@ -1552,7 +1551,8 @@ class WindowRemote:
         self.permission_card(rid, name, inp, req.get("tool_use_id"))
         self.tell_desktop(self.session_id, wording.say("asks.has_question_for_you", name="Claude")
                           if name == "AskUserQuestion"
-                          else wording.say("asks.waiting_for_tool", tool=tool_label(name) if name else wording.say("asks.a_tool")))
+                          else wording.say("asks.allow_tool", tool=toolnames.permission_title(name, inp)
+                                           or wording.say("asks.a_tool")))
 
     def sign_in(self, args=(), ask=None, login=None):
         """/login (or a turn that failed for want of it: ask, its error; a host's chat's sign-in as its host has it:
@@ -1726,7 +1726,7 @@ class WindowRemote:
         row = Gtk.Box(spacing=6)
         box = None
         asking = name == "AskUserQuestion" and isinstance(inp.get("questions"), list)
-        shown = tool_label(toolnames.normalize_call(name, inp)[0])  # (one kept by its title: the tool its input says)
+        shown = toolnames.permission_title(name, inp) or wording.say("asks.a_tool")
         if card is None:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
             box.add_css_class("perm-card")

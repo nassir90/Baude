@@ -144,11 +144,19 @@ def stopped_wait(head, srv, sid, how):
     say(head, sid, f"CHAT TOOL ask_user {json.dumps(args)}")
     aid = wait(lambda: next((a["id"] for a in asks(head) if a["versions"][-1]["body"] == body), None), "the ask")
     wait(lambda: srv.inbox.waiters.get(aid), "the model waiting on it")
-    if how == "cancelled":
+    if how == "cancelled":  # (written back to: the words answer it, as a button would; sent now, its turn stopped)
+        mark = len(log())
         assert head.ask({"op": "inbox_say", "ask": aid, "text": "Please check the latest chart."})["op"] == "inbox_done"
-        comment = next(a for a in asks(head) if a["id"] == aid)["comments"][-1]
-        assert comment["pending"], comment
+        ask = srv.inbox.asks[aid]
+        comment = ask["comments"][-1]
+        assert comment["pending"] and ask["status"] == "answered" and ask["answer"]["button"] == -1, ask
+        assert all(a["status"] == "answered" for a in asks(head) if a["id"] == aid), "answered in words: Dismissed"
         assert head.ask({"op": "inbox_send_now", "ask": aid, "comment": comment["id"]})["op"] == "inbox_done"
+        idle(srv, sid)
+        wait(lambda: not srv.inbox.waiters.get(aid), "its wait ended")
+        wait(lambda: not srv.inbox.asks[aid].get("_tell"), "the words given its model (its wait's, or a message)")
+        print(f"  stopped during a wait ({how}), written back to: answered in words, the words given it", flush=True)
+        return
     else:
         with srv.lock:  # (as a head's Stop interrupts it)
             srv.sessions[sid].proc.send({"type": "control_request", "request_id": "int-" + how,
@@ -186,12 +194,16 @@ def main():
 
     mark = len(log())
     assert head.ask({"op": "inbox_say", "ask": aid, "text": "Can the line one have dots?"})["op"] == "inbox_done"
-    comment = next(a for a in asks(head) if a["id"] == aid)["comments"][-1]
+    ask = alpha.inbox.asks[aid]
+    comment = ask["comments"][-1]
     assert comment["text"] == "Can the line one have dots?" and not comment["pending"], comment
+    assert ask["status"] == "answered" and ask["answer"]["text"] == "Can the line one have dots?", ask["answer"]
+    assert all(a["status"] == "answered" for a in asks(head) if a["id"] == aid), "written back to: Dismissed"
     wait(lambda: told(mark, "Can the line one have dots?"), "the person's words in the chat")
     line = told(mark, "Can the line one have dots?")
     assert ASK["title"] in line and "I drew the week's orders two ways" not in line, \
         "its own ask named, not said again whole: it's in its conversation"
+    assert "<baude-inbox" in line and "<wrote>" in line, "told as one block: its words, answered"
     idle(alpha, sid)
     print("  written in the box: sent the asking chat", flush=True)
 
@@ -207,7 +219,7 @@ def main():
     line = wait(lambda: told(mark, aid), "the answer sent into the chat")
     print(f"  answer in the chat: {json.loads(line)['message']['content'][:160]!r}", flush=True)
     idle(alpha, sid)
-    assert not any(a["id"] == aid for a in asks(head))
+    assert all(a["status"] == "answered" for a in asks(head) if a["id"] == aid)
     got = tool(head, alpha, sid, "read_ask", {"ask": aid})
     print(f"  read_ask: {got}", flush=True)
     assert got["status"] == "answered" and got["answer"]["label"] == "Line", got
@@ -225,11 +237,33 @@ def main():
     print(f"  the Bot's answer in the chat: {json.loads(line)['message']['content'].split(chr(10), 2)[2]!r}", flush=True)
     idle(alpha, sid)
 
+    got = tool(head, alpha, sid, "ask_user", {"body": "Archive the old reports?", "buttons": ["Yes", "No"]})
+    mark = len(log())
+    assert head.ask({"op": "inbox_dismiss", "ask": got["ask"]})["op"] == "inbox_done"
+    assert alpha.inbox.asks[got["ask"]]["answer"]["dismissed"], "dismissed: answered, unanswered"
+    line = wait(lambda: told(mark, "<dismissed>"), "its chat told it was dismissed")
+    assert "raise it again" in line, line
+    idle(alpha, sid)
+    print("  dismissed: its chat told, and that it may raise it again", flush=True)
+
+    got = tool(head, alpha, sid, "ask_user", {"body": "Rename the folder?", "buttons": ["Yes", "No"]})
+    hushed = got["ask"]
+    mark = len(log())
+    assert head.ask({"op": "inbox_dismiss", "ask": hushed, "quiet": True})["op"] == "inbox_done"
+    assert alpha.inbox.asks[hushed]["answer"]["quiet"], "dismissed quietly"
+    assert any(a["id"] == hushed and a["status"] == "answered" for a in asks(head)), "out of the top: Dismissed"
+    got = tool(head, alpha, sid, "read_ask", {"ask": hushed})
+    assert got["status"] == "waiting" and not got.get("answer"), f"to its asker, still waiting: {got}"
+    mark = len(log())
+    time.sleep(1.5)
+    assert not told(mark, hushed), "its chat never told"
+    print("  dismissed quietly: its chat not told, the ask still waiting to it", flush=True)
+
     got = tool(head, alpha, sid, "ask_user", {"body": "Send the report now?", "buttons": ["Send", "Not yet"]})
     gone = got["ask"]
     got = tool(head, alpha, sid, "withdraw_ask", {"ask": gone})
     print(f"  withdraw_ask: {got}", flush=True)
-    assert not any(a["id"] == gone for a in asks(head))
+    assert all(a["status"] == "withdrawn" for a in asks(head) if a["id"] == gone), "withdrawn: Dismissed"
 
     mark = len(log())
     other = Head(alpha.socket_path)

@@ -723,7 +723,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         val k = if (still) 1f else 1f - exp(-3.2f * dt)
         for (i in 0..2) { camPos[i] += (goalPos[i] - camPos[i]) * k; camAt[i] += (goalAt[i] - camAt[i]) * k }
         val aspect = width.toFloat() / height
-        // (a tall screen widens the view so the scene's width still fits, as Silkrun's does)
+        // (a tall screen widens the view so the scene's width still fits)
         val fov = Math.toDegrees(2 * atan(tan(Math.toRadians(camFov / 2.0)) * max(1.0, c.optDouble("fitAspect", 1.55) / aspect))).toFloat()
         view = Mat.lookAt(camPos, camAt)
         proj = Mat.perspective(min(fov, 100f), aspect, c.optDouble("near", 0.1).toFloat(), c.optDouble("far", 1200.0).toFloat())

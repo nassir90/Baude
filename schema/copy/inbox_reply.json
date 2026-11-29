@@ -1,0 +1,10 @@
+{
+  "description": "An Inbox answer drawn in its chat (inboxreply): what the asker's told of what the person did with its ask.",
+  "messages": {
+    "task": "Task “{$task}”",
+    "pressed": "Pressed",
+    "by": "by {$bot}",
+    "the_ask": "See original question",
+    "dismissed": "You dismissed it without answering"
+  }
+}

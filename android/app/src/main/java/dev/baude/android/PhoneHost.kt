@@ -94,6 +94,8 @@ object PhoneHost {
             root = File(ctx.filesDir, "phone")
             PhoneErrors.install(ctx.filesDir)
             PhoneErrors.wake = { Telemetry.errorsSoon() }
+            LinkLog.wake = { Telemetry.errorsSoon() }
+            LinkLog.install(ctx)
             TelemetryStore.start(root, id)
             PhoneAccess.start(root)
             for (d in listOf("sessions", "transcripts", "agents", "pictures", "trash", "senders")) File(root, d).mkdirs()
@@ -104,6 +106,10 @@ object PhoneHost {
                     val meta = JSONObject(f.readText())
                     if (!isId(meta.optString("id"))) continue
                     val s = PhoneSession(meta)
+                    if (leftDraft(meta) && !transcript(s).exists()) { // (a new chat never written in, kept by an app
+                        forget(s) // from before drafts were dropped: one more for each New session)
+                        continue
+                    }
                     sessions[s.id] = s
                     recover(s)
                 } catch (_: Exception) {
@@ -198,9 +204,10 @@ object PhoneHost {
         }
 
         override fun request(msg: JSONObject, then: (JSONObject) -> Unit) {
+            val noted = PhoneErrors.watching(msg, then)
             val req = next.getAndIncrement()
-            ownRefusal(msg.put("req", req))?.let { return then(it) }
-            waiting[req] = then
+            ownRefusal(msg.put("req", req))?.let { return noted(it) }
+            waiting[req] = noted
             send(msg)
         }
     }
@@ -228,24 +235,47 @@ object PhoneHost {
                 s.viewers.remove(head)
                 s.live.remove(head)
             }
+            sessions.values.filter { it.viewers.isEmpty() && leftDraft(it.meta) }.forEach { dropSoon(it) }
             sessions.values.filter { it.meta.optBoolean("ephemeral") && it.viewers.isEmpty() }
         }
         left.forEach { drop(it) }
     }
 
-    /** A side question (ephemeral) whose last head's gone: stopped, and gone with what it kept, as a host drops one. */
+    /** A new chat not written in yet (a draft), not a Bot: dropped once nobody's on it, as a host drops one. */
+    fun leftDraft(meta: JSONObject) = meta.optBoolean("draft") && meta.optJSONObject("bot") == null
+
+    /** (a draft nobody's on: its head left it, or never opened it) Gone in DRAFT_S, unless a head's on it by then or
+     * it's been written in (serverstate.DRAFT_S). */
+    private fun dropSoon(s: PhoneSession) {
+        work.schedule({
+            if (synchronized(lock) { sessions[s.id] === s && s.viewers.isEmpty() && leftDraft(s.meta) && !s.busy }) {
+                drop(s)
+                changed()
+            }
+        }, DRAFT_S, TimeUnit.SECONDS)
+    }
+
+    /** (lock held) What a session kept, gone with it: its record, transcript, senders, and its own folder. */
+    private fun forget(s: PhoneSession) {
+        File(root, "sessions/${s.id}.json").delete()
+        transcript(s).delete()
+        sendersFile(s).delete()
+        if (s.meta.optBoolean("own_folder")) s.folder.deleteRecursively()
+    }
+
+    /** A side question (ephemeral) whose last head's gone, or a draft nobody's on (dropSoon): stopped, and gone with
+     * what it kept, as a host drops one. */
     private fun drop(s: PhoneSession) {
         stopTurn(s)
         synchronized(lock) {
             if (sessions[s.id] !== s) return
             s.deleted = true
             sessions.remove(s.id)
-            transcript(s).delete()
-            sendersFile(s).delete()
-            if (s.meta.optBoolean("own_folder")) s.folder.deleteRecursively()
+            forget(s)
         }
     }
 
+    private const val DRAFT_S = 30L // (serverstate.DRAFT_S)
     private const val ASK_TOOL = "AskUserQuestion" // (never allowed without asking: its ask is the question)
 
     private fun handle(head: Head, msg: JSONObject) {
@@ -376,6 +406,7 @@ object PhoneHost {
                     s.viewers.remove(head)
                     s.live.remove(head)
                     head.mute.remove(s.id)
+                    if (s.viewers.isEmpty() && leftDraft(s.meta)) dropSoon(s)
                     s.meta.optBoolean("ephemeral") && s.viewers.isEmpty() && PhoneAccess.allowed(head, "manage_write", s.meta)
                     // (one that only reads it isn't its head: left for its head's going)
                 }
@@ -650,7 +681,7 @@ object PhoneHost {
             if (r.attach == true) {
                 s.viewers.add(head)
                 s.live.add(head)
-            }
+            } else if (leftDraft(s.meta)) dropSoon(s) // (its head not on it yet: gone if it never comes)
         }
         reply(Op.STARTED, arrayOf("session" to listing(s), "forked" to (src != null)))
         if (prompt.isNotBlank()) input(head, s, JSONObject().put("type", "user").put("message", textMessage(prompt)),
@@ -1086,7 +1117,8 @@ object PhoneHost {
     }
 
     private fun save(s: PhoneSession) {
-        if (s.deleted || s.meta.optBoolean("ephemeral")) return // (a side question's: kept nowhere)
+        if (s.deleted || s.meta.optBoolean("ephemeral") || leftDraft(s.meta)) return // (a side question's, a new
+        // chat's not written in yet: kept nowhere, as a host keeps neither)
         val f = File(root, "sessions/${s.id}.json")
         val tmp = File(f.path + ".new")
         tmp.writeText(s.meta.toString())
@@ -1295,18 +1327,45 @@ object PhoneHost {
         return blocks
     }
 
-    /** A file in one of its agents' folders, as a host's read_file serves one in a session's folder:
-     * {path, size, data (base64), error?}. */
+    /** A file in one of its agents' folders, or linked in a session's transcript, as a host's read_file serves one:
+     * {path, size, offset, truncated, data (base64), error?}. */
     private fun readFile(msg: JSONObject): Array<Pair<String, Any?>> {
         val r = Msg.ReadFile.from(msg)
         val path = r.path.orEmpty()
         val f = File(path).takeIf { path.startsWith("/") }?.canonicalFile ?: return arrayOf("path" to path, "error" to Wording.HostErrors.notAbsolute)
-        val inside = synchronized(lock) { sessions.values.any { f.path.startsWith(it.folder.canonicalPath + File.separator) } }
+        val sid = r.session
+        val inside = synchronized(lock) {
+            sessions.values.any { f.path.startsWith(it.folder.canonicalPath + File.separator) } ||
+                (sid != null && sessions[sid]?.let { s -> transcriptLinked(s, path, f) } == true)
+        }
         if (!inside) return arrayOf("path" to path, "error" to Wording.HostErrors.notInSessionFolder)
         if (!f.isFile) return arrayOf("path" to path, "error" to "No such file")
+        val size = f.length()
+        val offset = (r.offset?.toLong() ?: 0L).coerceAtLeast(0L)
         val limit = (r.limit?.toInt() ?: FILE_LIMIT).coerceIn(1, FILE_LIMIT)
-        val data = f.inputStream().use { it.readUpTo(limit + 1) }
-        return arrayOf("path" to path, "size" to f.length(), "data" to Base64.getEncoder().encodeToString(data))
+        val data = java.io.RandomAccessFile(f, "r").use { raf ->
+            val pos = offset.coerceAtMost(size)
+            raf.seek(pos)
+            val want = minOf(limit.toLong(), size - pos).toInt().coerceAtLeast(0)
+            val buf = ByteArray(want)
+            var got = 0
+            while (got < want) {
+                val n = raf.read(buf, got, want - got)
+                if (n <= 0) break
+                got += n
+            }
+            if (got == want) buf else buf.copyOf(got)
+        }
+        return arrayOf("path" to path, "size" to size, "offset" to offset, "truncated" to (offset + data.size < size),
+            "data" to Base64.getEncoder().encodeToString(data))
+    }
+
+    private fun transcriptLinked(s: PhoneSession, rawPath: String, target: File): Boolean {
+        val tf = transcript(s).takeIf { it.isFile } ?: return false
+        val norm = File(rawPath).toPath().normalize().toString()
+        val canon = target.path
+        val text = try { tf.readText() } catch (_: Exception) { return false }
+        return norm in text || canon in text
     }
 
     /** A folder in one of its agents' folders, as a host's list_dir has it: {path, entries: [{name, dir, size?,

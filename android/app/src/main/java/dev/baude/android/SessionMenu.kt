@@ -141,7 +141,7 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
         if (page == "edit") { // (a Bot's Edit ▸: Rename…, Change Photo…, as the desktop's submenu)
             MenuBack(Wording.BotMemory.edit) { page = "items" }
             MenuDivider()
-            MenuChoice(Wording.Common.renameEllipsis, false) { dismiss(); renaming = true }
+            MenuChoice(Wording.Common.rename, false) { dismiss(); renaming = true }
             MenuChoice(Wording.Sidebar.changePhoto, false) { dismiss(); botting = true }
             return@Popover
         }
@@ -157,9 +157,9 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
         // (in groups, as the desktop's bot_menu: what it is; its conversation; where it's kept; it gone)
         if (s.bot != null && !gone) {
             MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newBotSession(h, s, openChat) }
-            if (canBot) MenuChoice(Wording.Sidebar.botSettingsEllipsis, false) { dismiss(); botting = true }
+            if (canBot) MenuChoice(Wording.BotSettings.settings, false) { dismiss(); botting = true }
             if (canBot) MenuRow(Wording.BotMemory.edit) { page = "edit" } else
-                MenuChoice(Wording.Common.renameEllipsis, false) { dismiss(); renaming = true }
+                MenuChoice(Wording.Common.rename, false) { dismiss(); renaming = true }
             if (canBot) MenuChoice(Wording.Sidebar.unbot, false) {
                 dismiss()
                 Mesh.ask(h, Msg.Bot(session = sid, bot = null).json().put("bot", JSONObject.NULL)) { r ->
@@ -172,8 +172,8 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
                 MenuChoice(Wording.Sidebar.rotate, false, enabled = !active) { rotate() }
             }
         } else {
-            if (!gone) MenuChoice(Wording.Common.renameEllipsis, false) { dismiss(); renaming = true }
-            if (!gone && canBot && top) MenuChoice(Wording.Sidebar.makeBotEllipsis, false) { dismiss(); botting = true }
+            if (!gone) MenuChoice(Wording.Common.rename, false) { dismiss(); renaming = true }
+            if (!gone && canBot && top) MenuChoice(Wording.BotSettings.makeBot, false) { dismiss(); botting = true }
         }
         MenuDivider()
         MenuRow(Wording.Sidebar.moveToGroup) { page = "groups" }
@@ -181,7 +181,7 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
             dismiss()
             HomePrefs.hide(h, s, dead(h) || off(h))
         } else {
-            if (s.takenUp != false) MenuChoice(Wording.Access.accessEllipsis, false) { dismiss(); accessing = true } // (a
+            if (s.takenUp != false) MenuChoice(Wording.Access.title, false) { dismiss(); accessing = true } // (a
             // Claude Desktop chat only listed: the host's rule, till it's written in)
             if (active) MenuChoice(Wording.Common.stop, false) {
                 dismiss()
@@ -199,7 +199,7 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
                     if (r.optString("op") != "archived") toast(Wording.Trash.hostRefused(host = Mesh.label(h), op = "archive", why = said(r)))
                 }
             }
-            MenuChoice(Wording.Trash.moveDots, false) { dismiss(); trashing = true }
+            MenuChoice(Wording.Trash.move, false) { dismiss(); trashing = true }
         }
     }
     if (renaming) RenameSession(item) { renaming = false }

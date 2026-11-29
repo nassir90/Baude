@@ -62,6 +62,12 @@ class Reverting(val uuid: String, val draft: String) {
     var asked by androidx.compose.runtime.mutableStateOf(false) // (sent, claude's answer not in yet)
 }
 
+/** Markdown text shared by a person's chat and Inbox bubbles. */
+@Composable
+internal fun MessageBubbleMarkdown(text: String, under: androidx.compose.ui.graphics.Color) {
+    SelectionContainer { MarkdownView(text, under = under) }
+}
+
 /** A message of yours as Baude draws it (.user-bubble): a bubble at the right, its files in a row over its text, which
  * is markdown, and the revert button beside it, level with its last line, shown by a tap on the message (or a long
  * press, which starts selecting its text too) and hidden by another tap. */
@@ -78,9 +84,7 @@ fun UserTurn(line: Line, revert: RevertOffer?, unacked: Boolean = false) {
             .background(c.bubble).padding(horizontal = Gap.bubbleH, vertical = Gap.bubbleV), horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (line.files.isNotEmpty()) Attachments(line.files, line.uuid)
-            if (line.text.isNotBlank()) SelectionContainer {
-                MarkdownView(line.text, under = c.bubble.compositeOver(c.inside))
-            }
+            if (line.text.isNotBlank()) MessageBubbleMarkdown(line.text, c.bubble.compositeOver(c.inside))
         }
     }
 }

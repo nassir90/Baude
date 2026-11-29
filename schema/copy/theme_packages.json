@@ -5,7 +5,6 @@
   "installed": "Installed {$name}",
   "not_installed": "Couldn't install the theme: {$why}",
   "damaged": "it came damaged",
-  "fetching": "Downloading {$name}…",
   "remove": "Remove {$name}",
   "scene_failed": "The theme's scene couldn't be drawn: {$why}",
   "stats": "{$fps} fps · {$ms} ms a frame"

@@ -172,6 +172,14 @@ object McpNames {
         return describe(name)?.let { (source, title) -> "${source ?: Wording.ToolCalls.mcp} / $title" } ?: name
     }
 
+    /** A permission's call title, falling back to its tool name. */
+    fun permissionTitle(name: String, input: JSONObject?): String {
+        val (tool, args) = normalizeCall(name, input)
+        val title = ((args.opt("description") as? String)?.takeIf { it.isNotBlank() }
+            ?: args.opt("title") as? String)?.trim()?.split(Regex("\\s+"))?.joinToString(" ").orEmpty()
+        return title.ifBlank { label(tool) }
+    }
+
     /** ToolSearch's "select:a,b" query: the tools it names; null for a search. */
     fun selected(query: String): List<String>? =
         if (!query.startsWith("select:")) null else query.removePrefix("select:").split(",").map { it.trim() }.filter { it.isNotEmpty() }

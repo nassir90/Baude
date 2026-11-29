@@ -24,9 +24,10 @@
         "draft_save",
         "send",
         "page_load",
-        "crash"
+        "crash",
+        "stall"
       ],
-      "description": "What it was: an exception nothing caught (on the main thread; on another thread; in a main-loop callback, which carries on), a critical or warning GLib or GTK logged, an error answered on the wire, an agent that exited by itself with a code other than 0, a draft its host didn't save, a message not sent, a page Emission couldn't load, or the phone's app crashing."
+      "description": "What it was: an exception nothing caught (on the main thread; on another thread; in a main-loop callback, which carries on), a critical or warning GLib or GTK logged, an error answered on the wire, an agent that exited by itself with a code other than 0, a draft its host didn't save, a message not sent, a page Emission couldn't load, or the phone's app crashing, or the phone's app's main thread stalled (nothing it ran for STALL_S: an ANR's start)."
     },
     "fingerprint": {
       "type": "string",
@@ -66,7 +67,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Its frames (file:line function), the innermost last, at most 20 (the last time)."
+      "description": "Its frames (file:line function), the innermost last, at most 20 (the last time): an exception's where it was raised, Baude's own first where they're cut; a failed request's, the code that made it; a stall's, the main thread's as it stalled."
     },
     "count": {
       "type": "integer",

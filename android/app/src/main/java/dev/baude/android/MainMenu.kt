@@ -113,7 +113,7 @@ fun ChatMenu(hostId: String, sid: String, feedback: () -> Unit, screen: (String)
         ),
         listOf(usage(hostId to sid) { screen("subscriptions") }),
         listOf(
-            MenuItem(Wording.Window.settings) { screen("settings") },
+            MenuItem(Wording.Window.settingsTitle) { screen("settings") },
             MenuItem(Wording.Changelog.title) { screen("changelog") },
             MenuItem(Wording.MeshVersions.title) { screen("mesh") },
             MenuItem(Wording.Fixes.sendFeedback) { feedback() },
@@ -139,7 +139,7 @@ fun HomeMenu(settings: () -> Unit, changelog: () -> Unit, mesh: () -> Unit, feed
         ),
         listOf(usage(null, subscriptions)),
         listOf(
-            MenuItem(Wording.Window.settings) { settings() },
+            MenuItem(Wording.Window.settingsTitle) { settings() },
             MenuItem(Wording.Changelog.title) { changelog() },
             MenuItem(Wording.MeshVersions.title) { mesh() },
             MenuItem(Wording.Fixes.sendFeedback) { feedback() },

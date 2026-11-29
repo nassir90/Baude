@@ -10,6 +10,7 @@ a request's callback, RemoteProc's on_msg and on_exit) come through dispatch, as
 import base64
 import itertools
 import json
+import marshal
 import os
 import shutil
 import socket
@@ -295,7 +296,7 @@ class Remote:
             elif op == "inbox_changed":  # (an ask raised, put anew, answered or gone: every head told, as a draft's)
                 ask = msg.get("ask") or {}
                 if wire.is_id(ask.get("id") or ""):
-                    if msg.get("removed") or ask.get("status") not in ("waiting", "stopped"):
+                    if msg.get("removed") or ask.get("status") not in ("waiting", "stopped", "answered", "withdrawn"):
                         self.inbox.pop(ask["id"], None)
                     else:
                         self.inbox[ask["id"]] = ask
@@ -398,6 +399,72 @@ class Remote:
             self.calls.pop(req, None)
             return {"op": "error", "error": "the server didn't answer"}
         return got[0]
+
+    def read_file_all(self, path, *, session=None, first=None, size=None, limit=4 << 20, chunk=512 << 10, timeout=60):
+        """Read a remote file's bytes up to limit via chunked read_file calls (off the main loop).
+        Returns (bytes, None) or (None, error)."""
+        buf = bytearray(first or b"")
+        pos = len(buf)
+        while pos < limit and (size is None or pos < size):
+            ask = {"op": "read_file", "path": path, "offset": pos, "limit": min(chunk, limit - pos)}
+            if session:
+                ask["session"] = session
+            r = self.call(ask, timeout=timeout)
+            if r.get("op") != "file" or r.get("error"):
+                return None, wire.said(r) or wording.say("file_view.not_text")
+            part = base64.b64decode(r.get("data") or "")
+            if size is None and isinstance(r.get("size"), int):
+                size = r["size"]
+            buf.extend(part)
+            pos += len(part)
+            if not r.get("truncated") or not part:
+                break
+        return bytes(buf), None
+
+    def download_file(self, path, dest, *, session=None, first=None, size=None, progress=None, cancelled=None,
+                      chunk=512 << 10, timeout=60):
+        """Stream a remote file of any size to dest via chunked read_file calls (written to dest.part, then moved).
+        Off the main loop. progress(done, total) called as chunks arrive. Returns (True, None) or (False, error)."""
+        part_path = dest + ".part"
+        try:
+            parent = os.path.dirname(dest)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            pos = 0
+            with open(part_path, "wb") as out:
+                if first:
+                    out.write(first)
+                    pos = len(first)
+                    if progress is not None:
+                        progress(pos, size)
+                while size is None or pos < size:
+                    if cancelled is not None and cancelled():
+                        raise ValueError("cancelled")
+                    ask = {"op": "read_file", "path": path, "offset": pos, "limit": chunk}
+                    if session:
+                        ask["session"] = session
+                    r = self.call(ask, timeout=timeout)
+                    if r.get("op") != "file" or r.get("error"):
+                        raise ValueError(wire.said(r) or wording.say("file_view.not_text"))
+                    data = base64.b64decode(r.get("data") or "")
+                    if isinstance(r.get("size"), int):
+                        size = r["size"]
+                    if data:
+                        out.write(data)
+                        pos += len(data)
+                        if progress is not None:
+                            progress(pos, size)
+                    if not r.get("truncated") or not data or (size is not None and pos >= size):
+                        break
+            os.replace(part_path, dest)
+            return True, None
+        except (OSError, ValueError) as e:
+            try:
+                if os.path.exists(part_path):
+                    os.unlink(part_path)
+            except OSError:
+                pass
+            return False, getattr(e, "strerror", None) or str(e)
 
     def mirror(self, session_id):
         """Where a session's transcript is read here: on this machine (local), its own file, as the host lists it (none
@@ -591,6 +658,8 @@ class Network:
         self.readonly = readonly  # (servers.json read, never written: Record's, Baude's being the one that keeps it)
         self.servers, self.listeners, self.lock = {}, [], threading.RLock()
         self.saved_at, self.pending, self.looked = 0.0, False, float("-inf")
+        self.saving, self.save_lock = False, threading.Lock()  # (saving: a save in the background; save_lock: one at once)
+        self.read = None  # (servers.json as last read: ((mtime_ns, size), its marshal))
         self.stopped, self.forgotten = threading.Event(), set()  # (forgotten: gone FORGET_S, dropped from the file)
         self.linked_pid = None  # (the host process here that's been asked to link to the hosts given by hand)
         self.removed_known = self.removed_saved()  # (what servers.json listed as removed when last read)
@@ -612,24 +681,31 @@ class Network:
         threading.Thread(target=self._tick, daemon=True, name="network-tick").start()
 
     def _file(self):
-        """servers.json as it is on disk now, whole ({} if it can't be read)."""
+        """servers.json as it is on disk now, whole ({} if it can't be read): a copy of its own, parsed again only once
+        it's changed (by its mtime and size)."""
         try:
-            with open(os.path.join(self.home, "servers.json"), encoding="utf-8") as f:
-                cache = json.load(f)
+            with open(os.path.join(self.home, "servers.json"), "rb") as f:
+                st = os.fstat(f.fileno())
+                stamp, read = (st.st_mtime_ns, st.st_size), self.read
+                if read is not None and read[0] == stamp:
+                    return marshal.loads(read[1])
+                cache = json.loads(f.read())
         except (OSError, ValueError):
             return {}
-        return cache if isinstance(cache, dict) else {}
+        cache = cache if isinstance(cache, dict) else {}
+        self.read = (stamp, marshal.dumps(cache))
+        return cache
 
-    def saved(self):
-        """servers.json as it is on disk now: {key: what was kept of the host} (one from before hosts were reached by
-        ssh or their socket, at a port: none)."""
-        servers = self._file().get("servers")
+    def saved(self, file=None):
+        """servers.json as it is on disk now (or file, as _file had it): {key: what was kept of the host} (one from
+        before hosts were reached by ssh or their socket, at a port: none)."""
+        servers = (self._file() if file is None else file).get("servers")
         return {k: c for k, c in (servers if isinstance(servers, dict) else {}).items()
                 if isinstance(c, dict) and _where(c.get("where"))}
 
-    def removed_saved(self):
-        """servers.json's hosts removed here (remove), by id or key."""
-        removed = self._file().get("removed")
+    def removed_saved(self, file=None):
+        """servers.json's hosts removed here (remove), by id or key (or file's, as _file had it)."""
+        removed = (self._file() if file is None else file).get("removed")
         return {k for k in removed if isinstance(k, str)} if isinstance(removed, list) else set()
 
     def is_removed(self, key, cached=None):
@@ -923,10 +999,26 @@ class Network:
             with self.lock:
                 self.pending = False
             if time.time() - self.saved_at > 5:  # (a host says something changed every time a transcript grows)
-                self.save()
+                self.save_later()
             for fn in list(self.listeners):
                 fn()
         self.dispatch(tell)
+
+    def save_later(self):
+        """save, in the background (not on dispatch's thread: servers.json's big), one at once: while one's under
+        way, another isn't started."""
+        with self.lock:
+            if self.saving or self.readonly:
+                return
+            self.saving, self.saved_at = True, time.time()
+
+        def run():
+            try:
+                self.save()
+            finally:
+                with self.lock:
+                    self.saving = False
+        threading.Thread(target=run, daemon=True, name="network-save").start()
 
     def save(self, force=False, only=None):
         """servers.json: every host reached or given by hand, and what's in it that isn't known here (put there
@@ -936,9 +1028,15 @@ class Network:
         self.saved_at = time.time()
         if self.readonly and not force:
             return
-        if self.readonly:
-            return self._save_one(only)
-        on_disk, removed = self.saved(), self.removed_saved()
+        with self.save_lock:  # (the background's and the user's at once: one after the other)
+            if self.readonly:
+                return self._save_one(only)
+            self._save_all()
+
+    def _save_all(self):
+        """(save_lock held) save's, Baude's: every host known here."""
+        file = self._file()
+        on_disk, removed = self.saved(file), self.removed_saved(file)
         with self.lock:
             self.sync_removed(removed)
             removed = removed - self.unremoved
@@ -949,10 +1047,15 @@ class Network:
                         not any(r.where == c["where"] for r in self.servers.values()):
                     servers[key] = c
             data = {"servers": servers, **({"removed": sorted(self.removed)} if self.removed else {})}
+        self._write(data)
+
+    def _write(self, data):
+        """(save_lock held) servers.json written as data, at once."""
         target = os.path.join(self.home, "servers.json")
         try:
             os.makedirs(self.home, exist_ok=True)
-            tmp = f"{target}.{os.getpid()}.tmp"  # (another process's write at once: not into the same file)
+            # (another process's or thread's write at once: not into the same file)
+            tmp = f"{target}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f)
             os.replace(tmp, target)
@@ -962,7 +1065,8 @@ class Network:
     def _save_one(self, key):
         """servers.json with one host's entry as it is here (key; None: those removed here only), every other as it is
         there (a read-only Network's: what it knows of the rest may be older than Baude's)."""
-        on_file = self.removed_saved()
+        file = self._file()
+        on_file = self.removed_saved(file)
         with self.lock:
             self.sync_removed(on_file)
             r = self.servers.get(key) if key else None
@@ -970,18 +1074,11 @@ class Network:
             removed = self.removed | (on_file - self.unremoved)
         if mine is None and key:
             return
-        on_disk = {k: c for k, c in self.saved().items() if not (k in removed or (c.get("info") or {}).get("id") in removed)}
+        on_disk = {k: c for k, c in self.saved(file).items()
+                   if not (k in removed or (c.get("info") or {}).get("id") in removed)}
         if mine is not None:
             on_disk[key] = mine
-        target = os.path.join(self.home, "servers.json")
-        try:
-            os.makedirs(self.home, exist_ok=True)
-            tmp = f"{target}.{os.getpid()}.tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"servers": on_disk, **({"removed": sorted(removed)} if removed else {})}, f)
-            os.replace(tmp, target)
-        except OSError:
-            pass
+        self._write({"servers": on_disk, **({"removed": sorted(removed)} if removed else {})})
 
     def groups(self):
         """The groups the network has: those its hosts' sessions were started in, and each host's own."""

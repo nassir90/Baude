@@ -8,13 +8,13 @@
     {
       "name": "Rename…",
       "shows": "\"Rename…\"",
-      "copy": ["common.rename_ellipsis"],
+      "copy": ["common.rename"],
       "actions": [{"by": "click", "does": "Rename dialog (RecordAlerts) for the notebook. Also key F2 with the list focused."}]
     },
     {
       "name": "Delete…",
       "shows": "\"Delete…\"",
-      "copy": ["common.delete_ellipsis"],
+      "copy": ["common.delete"],
       "actions": [{"by": "click", "does": "Delete dialog (RecordAlerts)."}]
     }
   ],

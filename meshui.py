@@ -274,7 +274,7 @@ def let_go_restart(remote):
         remote.request({"op": "restart", "do": "free"}, lambda _r: None)
 
 
-def restart_dialog(remote, parent, ask, see=None, held=None):
+def restart_dialog(remote, parent, ask, see=None, held=None, initial=None, finished=None):
     """Restart Daemon: what remote's pending restart waits for (each chat running a command, each task's run, each
     agent run there for a chat elsewhere, each terminal there someone's attached to), the restart held while it's open
     (restart pause: every head shows it paused). Restart: it restarts once nothing's running; Force Restart: now, what's
@@ -304,11 +304,13 @@ def restart_dialog(remote, parent, ask, see=None, held=None):
         see(b)
         if held is not None:
             held()
+        if finished is not None:
+            finished()
 
     def draw():
         if not state["open"]:
             return False
-        blockers = (remote.info.get("restart") or {}).get("blockers") or []
+        blockers = (remote.info.get("restart") or initial or {}).get("blockers") or []
         if blockers == shown[0]:
             return True
         shown[0] = blockers
@@ -321,11 +323,20 @@ def restart_dialog(remote, parent, ask, see=None, held=None):
             title = (baudelib.client.chat_name(s) if s and s.get("bot") else None) or b.get("name") or b.get("what") or ""
             row = Adw.ActionRow(title=title, title_lines=1, use_markup=False,
                                 tooltip_text="\n".join(dict.fromkeys(filter(None, (title, b.get("what"))))) or None)
-            icon = Gtk.Image(icon_name="baude-waiting-symbolic" if b.get("waiting") else
-                             BLOCKER_ICONS.get(b.get("kind"), "utilities-terminal-symbolic"))
-            if b.get("waiting"):  # (a task's run waiting for input: as its Tasks page draws it)
-                icon.add_css_class("warning")
-            row.add_prefix(icon)
+            bot = blocker_bot(remote, b)
+            if bot is not None:
+                import imageviews
+                import sessionlist
+                name = (bot.get("bot") or {}).get("name") or title
+                avatar = Adw.Avatar(size=20, text=name, show_initials=True, valign=Gtk.Align.CENTER)
+                sessionlist.bot_picture(bot, lambda tex, a=avatar: tex is not None and a.set_custom_image(tex))
+                row.add_prefix(imageviews.shaded_picture(avatar))
+            else:
+                icon = Gtk.Image(icon_name="baude-waiting-symbolic" if b.get("waiting") else
+                                 BLOCKER_ICONS.get(b.get("kind"), "utilities-terminal-symbolic"))
+                if b.get("waiting"):  # (a task's run waiting for input: as its Tasks page draws it)
+                    icon.add_css_class("warning")
+                row.add_prefix(icon)
             if see is not None and (b.get("session") or b.get("terminal")):
                 go = Gtk.Button(label=wording.say("hosts.see_thread"), valign=Gtk.Align.CENTER)
                 go.connect("clicked", lambda _b, b=b: seen(b))
@@ -348,6 +359,8 @@ def restart_dialog(remote, parent, ask, see=None, held=None):
             GLib.source_remove(tick)
             dlg.force_close()
         let_go_restart(remote)
+        if finished is not None:
+            finished()
         return False
     closing = parent.connect("close-request", parent_closed)
     parent.restart_closing, parent.restart_held = closing, parent_closed
@@ -365,10 +378,30 @@ def restart_dialog(remote, parent, ask, see=None, held=None):
             ask(response == "force")
         else:
             let_go_restart(remote)
+        if finished is not None:
+            finished()
     dlg.connect("response", answered)
     remote.request({"op": "restart", "do": "pause"}, lambda _r: None)
     dlg.present(parent)
     return dlg
+
+
+def blocker_bot(remote, blocker):
+    """The Bot of a blocking chat, or of its subchat, as the sidebar draws it."""
+    if not blocker.get("session"):
+        return None
+    s = (getattr(remote, "sessions", None) or {}).get(blocker["session"])
+    if s is None:
+        return None
+    if s.get("bot"):
+        return {"id": s["id"], "bot": s["bot"], "remote": remote}
+    of = s.get("bot_of") or {}
+    host = of.get("host")
+    import sessionlist
+    r = remote if not host or remote.info.get("id") == host else \
+        next((r for r in sessionlist.network().remotes() if r.info.get("id") == host), None)
+    bot = (getattr(r, "sessions", None) or {}).get(of.get("id")) if r is not None else None
+    return {"id": bot["id"], "bot": bot["bot"], "remote": r} if bot and bot.get("bot") else None
 
 
 # ---- ☰ → Mesh: each machine in the mesh and each host known here, the code its daemon and the apps on it run
@@ -458,6 +491,7 @@ def mesh_dialog(net):
     toasts = Adw.ToastOverlay(child=view)
     dialog = Adw.Dialog(title=wording.say("mesh_versions.title"), content_width=640, content_height=720, child=toasts)
     shown = {"got": object(), "open": True}
+    pending, showing = [], [False]
 
     def remote(key):
         return next((r for r in net.remotes() if r.key == key), None)
@@ -474,6 +508,28 @@ def mesh_dialog(net):
     def behind(m):
         return any((x or {}).get("behind") for x in [m["daemon"], *(x for _c, x in m["apps"])])
 
+    def show_update_blockers():
+        if showing[0] or not pending or not shown["open"]:
+            return
+        parent = dialog.get_root()
+        if parent is None:
+            return
+        r, state = pending.pop(0)
+        showing[0] = True
+        see = getattr(parent, "see_blocker", None)
+        restarts = getattr(parent, "restart_toasts", None) or \
+            getattr(getattr(parent, "sidebar", None), "restart_toasts", None)
+
+        def finished():
+            showing[0] = False
+            GLib.idle_add(lambda: show_update_blockers() and False)
+
+        restart_dialog(r, parent, lambda now: ask_restart(r, now, lambda text:
+                       toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=6))),
+                       see=(lambda b: see(r, b)) if see is not None else None,
+                       held=(lambda: restarts.hold(r.key)) if restarts is not None else None,
+                       initial=state, finished=finished)
+
     def update(m):
         """A machine's Update (BaudeInternal#312): its host brings its checkout up to date and restarts onto it once
         nothing's running there, and the apps on it once they're idle; said in a toast."""
@@ -486,6 +542,9 @@ def mesh_dialog(net):
                 wording.say("mesh_versions.update_failed", host=m["name"],
                             why=baudelib.wire.said(reply) or reply.get("op") or "?")
             toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(said), timeout=6))
+            if reply.get("op") == "updating" and reply.get("restart"):
+                pending.append((r, reply["restart"]))
+                show_update_blockers()
         r.request({"op": "update"}, lambda reply: GLib.idle_add(lambda: got(reply) and False))
 
     update_all = Gtk.Button(label=wording.say("mesh_versions.update_all"), css_classes=["suggested-action"],
@@ -504,8 +563,8 @@ def mesh_dialog(net):
 
     def menu(key):
         items = Gio.Menu()
-        for label, action in ((wording.say("common.rename_ellipsis"), "mesh.rename"),
-                              (wording.say("common.remove_ellipsis"), "mesh.remove")):
+        for label, action in ((wording.say("common.rename"), "mesh.rename"),
+                              (wording.say("common.remove"), "mesh.remove")):
             item = Gio.MenuItem.new(label, None)
             item.set_action_and_target_value(action, GLib.Variant.new_string(key))
             items.append_item(item)

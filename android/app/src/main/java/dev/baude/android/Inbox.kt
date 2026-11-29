@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
@@ -61,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -69,8 +71,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -92,6 +96,8 @@ import java.util.Locale
 
 /** A picture or silent looping video of an ask's, fetched (inbox_picture): its bitmap (still images, GIF fallback),
  * its raw bytes (animated GIFs, MP4 videos, and the large view), and its MIME type. */
+const val TALLEST = 0.5f
+
 class AskPicture(val bitmap: ImageBitmap?, val bytes: ByteArray, val mime: String = "") {
     val isVideo: Boolean get() = mime == "video/mp4"
     val isGif: Boolean get() = mime == "image/gif"
@@ -147,6 +153,8 @@ object Inbox {
     val asks = mutableStateMapOf<String, List<Msg.InboxAsk>>() // (a connection's id: its host's asks, waiting or stopped)
     private val asked = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Connection, Boolean>()) // (the links asked for their asks: once each time one's up)
     private val forms = HashMap<String, SnapshotStateMap<String, Any>>() // ("host/ask": its form's values, text or on/off)
+    private val drafts = HashMap<String, MutableState<String>>() // ("host/ask": what's written in its box, not sent:
+    // kept as its screen's left or its chat's archived, BaudeInternal#406)
     val pictures = mutableStateMapOf<String, AskPicture>() // ("host/ask/version/name")
     private val fetching = HashSet<String>()
     val failed = mutableStateMapOf<String, Boolean>() // (pictures that couldn't be fetched)
@@ -160,12 +168,19 @@ object Inbox {
 
     fun key(host: String, id: String?) = "$host/${id.orEmpty()}"
 
+    /** What's written in an ask's box and not sent yet. */
+    fun draft(host: String, id: String): MutableState<String> = drafts.getOrPut(key(host, id)) { mutableStateOf("") }
+
     /** Everything forgotten (the screenshot rig's, between its scenes). */
     fun clear() {
-        asks.clear(); forms.clear(); pictures.clear(); fetching.clear(); failed.clear(); versions.clear(); shown = null
+        asks.clear(); forms.clear(); drafts.clear(); pictures.clear(); fetching.clear(); failed.clear(); versions.clear(); shown = null
     }
 
-    private fun kept(a: Msg.InboxAsk) = a.status == "waiting" || a.status == "stopped"
+    private fun kept(a: Msg.InboxAsk) = a.status in setOf("waiting", "stopped", "answered", "withdrawn") // (answered
+    // lately: Dismissed, as its host lists it)
+
+    /** Does it wait on you (the Inbox's top), not answered (Pending, Dismissed)? */
+    fun open(a: Msg.InboxAsk) = a.status == "waiting" || a.status == "stopped"
 
     /** (a link listed its sessions) Its host asked for its asks, once each link; one that says no has none. */
     fun listed(c: Connection) {
@@ -210,7 +225,9 @@ object Inbox {
 
     /** How many asks are waiting on you, on every host. */
     /** How many asks wait on you: not those you've written back to since their latest version (inbox.needs_you, #362). */
-    fun waiting(): Int = asks.values.sumOf { l -> l.count { it.status == "waiting" && it.replied != it.versions?.lastOrNull()?.n } }
+    fun waiting(): Int = asks.values.sumOf { l -> l.count { it.status == "waiting" && it.replied != it.versions?.lastOrNull()?.n } } +
+        Mesh.sessions.values.sumOf { l -> l.count { it.archived != true && it.draft != true &&
+            (Mesh.dot(it) == "waiting" || !it.asks.isNullOrEmpty()) } }
 
     /** The ask's form's values (its last version's fields, each its default till it's filled). */
     fun form(host: String, a: Msg.InboxAsk, v: Msg.InboxVersion): SnapshotStateMap<String, Any> {
@@ -427,10 +444,12 @@ fun nested(chats: List<Item>): List<Item> {
 @Composable
 fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, String) -> Unit) {
     val c = LocalBaude.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) { HomePrefs.load(ctx) }
     Mesh.tick.value
     val asks = Inbox.all()
-    val pending = chatsWhere { !it.asks.isNullOrEmpty() }
-    val running = chatsWhere { it.state == "working" && it.asks.isNullOrEmpty() }
+    val pending = chatsWhere { Mesh.dot(it) == "waiting" || !it.asks.isNullOrEmpty() }
+    val running = chatsWhere { it.state == "working" && Mesh.dot(it) != "waiting" && it.asks.isNullOrEmpty() }
     val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
     AskPictures {
     CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null)) {
@@ -444,34 +463,70 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 10.dp)) {
-                    val (unsent, rest) = asks.partition { Inbox.pending(it.second) } // (written back to, not taken by its
-                    if (unsent.isNotEmpty()) {                                       // model yet: Pending, first: #639)
-                        item(key = "h:unsent") { GroupHead(Wording.Inbox.commentPending) }
-                        items(unsent, key = { "u:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
-                            OnCard(skin) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
-                        }
-                    }
-                    items(rest, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
+                    val top = asks.filter { Inbox.open(it.second) } // (what waits on you: no heading)
+                    val unsent = asks.filter { !Inbox.open(it.second) && Inbox.pending(it.second) } // (answered, not yet
+                    val gone = asks.filter { !Inbox.open(it.second) && !Inbox.pending(it.second) } // taken; then Dismissed)
+                    items(top, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
                         OnCard(skin) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
                     }
+                    if (unsent.isNotEmpty()) {
+                        item(key = "h:unsent") { GroupHead(Wording.Inbox.commentPending) }
+                        items(unsent, key = { "u:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
+                            DoneCard(h, a) { ask(h, a.id.orEmpty()) }
+                        }
+                    }
+                    if (gone.isNotEmpty()) {
+                        item(key = "h:dismissed") {
+                            GroupHead(Wording.Inbox.dismissed, folded = !HomePrefs.inboxOpen.value) {
+                                HomePrefs.inboxOpen.value = !HomePrefs.inboxOpen.value
+                                HomePrefs.save()
+                            }
+                        }
+                        if (HomePrefs.inboxOpen.value) for ((n, day) in gone.groupBy { daysAgo(it.second.at?.toDouble() ?: 0.0) }.toSortedMap()) {
+                            item(key = "h:day:$n") { GroupHead(dayLabel(n), small = true) } // (a heading for each day, as the sidebar's)
+                            items(day, key = { "d:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
+                                DoneCard(h, a) { ask(h, a.id.orEmpty()) }
+                            }
+                        }
+                    }
+                    fun folds(name: String) = "inbox:$name" in HomePrefs.collapsed // (Pending, Running: folded as
+                    fun fold(name: String) {                                          //  left, #410)
+                        if (!HomePrefs.collapsed.remove("inbox:$name")) HomePrefs.collapsed.add("inbox:$name")
+                        HomePrefs.save()
+                    }
                     if (pending.isNotEmpty()) {
-                        item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests) }
-                        items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
+                        item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests, folded = folds("pending")) { fold("pending") } }
+                        if (!folds("pending")) items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
                             val first = item.s.asks?.firstOrNull()
-                            val tool = McpNames.normalizeCall(first?.tool.orEmpty(), first?.input).first
-                            Box(Modifier.padding(horizontal = Gap.inside).then(if (skin != null) Modifier.padding(vertical = 2.dp).glass(skin, 8.dp) else Modifier)) {
-                                ChatRow(item, Wording.Asks.allowTool(tool = toolTitle(tool).ifBlank { Wording.Asks.aTool })) {
-                                    open(item.hostId, item.id)
+                            Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
+                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).glass(skin, 8.dp) else Modifier)) { // (its text where the cards' is)
+                                ChatRow(item, first?.let { Wording.Asks.allowTool(tool =
+                                    McpNames.permissionTitle(it.tool.orEmpty(), it.input).ifBlank { Wording.Asks.aTool }) }
+                                    ?: if (item.s.cut != null) Wording.CutShort.line else null) {
+                                        open(item.hostId, item.id)
                                 }
+                                val up = Mesh.conn(item.hostId)?.state == "up"
+                                if (first != null && first.tool != "AskUserQuestion" && up)
+                                    Row(Modifier.padding(start = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Button(Wording.Common.allow, suggested = true) {
+                                            Mesh.answerListed(item.hostId, item.id, first, true)
+                                        }
+                                        Button(Wording.Common.deny, destructive = true) {
+                                            Mesh.answerListed(item.hostId, item.id, first, false)
+                                        }
+                                    }
+                                else if (first == null && item.s.cut != null && up) // (cut short: Continue, as Allow is)
+                                    Row(Modifier.padding(start = 6.dp)) {
+                                        Button(Wording.Common.`continue`, suggested = true) { Mesh.continueListed(item.hostId, item.id) }
+                                    }
                             }
                         }
                     }
                     if (running.isNotEmpty()) {
-                        item(key = "h:running") { GroupHead(Wording.Signal.running) }
-                        items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
-                            Box(Modifier.padding(horizontal = Gap.inside).then(if (skin != null) Modifier.padding(vertical = 2.dp).glass(skin, 8.dp) else Modifier)) {
-                                ChatRow(item, null) { open(item.hostId, item.id) }
-                            }
+                        item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
+                        if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
+                            Box(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
+                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).glass(skin, 8.dp) else Modifier)) { ChatRow(item, null) { open(item.hostId, item.id) } }
                         }
                     }
                 }
@@ -483,7 +538,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     }
 }
 
-/** An ask over a theme's scene: on a postcard (its skin's), as Silkrun's replies are; as it was without one. */
+/** An ask over a theme's scene: on a postcard (its skin's); as it was without one. */
 @Composable
 private fun OnCard(skin: Skin?, content: @Composable () -> Unit) {
     if (skin == null || skin.look("toolCard") != "postcard") { content(); return }
@@ -498,14 +553,23 @@ private fun ChatRow(item: Item, tag: String?, onClick: () -> Unit) {
     if (item.bot != null && !dead(item.hostId)) BotRow(item, false, tag, onClick) else SessionRow(item, emptySet(), false, tag, onClick)
 }
 
-/** A group's heading (Pending requests, Running), as home's sections' are. */
+/** A group's heading (Pending requests, Running), as home's sections' are; folded: Dismissed's, with the arrow home's
+ * sections have, tapped to fold it (toggle); small: a day's under it. */
 @Composable
-private fun GroupHead(text: String) {
+private fun GroupHead(text: String, folded: Boolean? = null, small: Boolean = false, toggle: () -> Unit = {}) {
     val c = LocalBaude.current
-    val skin = LocalSkin.current?.takeIf { LocalOverScene.current }
+    val skin = LocalSkin.current?.takeIf { LocalOverScene.current } // (over a theme's scene: the skin's title, white)
     val style = Type.folder.copy(fontSize = Type.body.fontSize * 0.93f).let { if (skin != null) it.skinned(skin, 1.5f).overScene(skin) else it }
-    Text(text, style = style, color = if (skin != null) style.color else c.fg, maxLines = 1,
-        modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).padding(start = Gap.inside + 4.dp, end = Gap.inside, top = 14.dp, bottom = 4.dp))
+    Row(Modifier.fillMaxWidth().padding(top = if (small) 6.dp else 14.dp, bottom = 4.dp)
+        .then(if (folded != null) Modifier.clickable(onClick = toggle) else Modifier),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(text, style = style, color = if (skin != null) style.color else c.fg, maxLines = 1,
+            modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).padding(start = Gap.inside + 14.dp)) // (where the cards' text starts)
+        if (folded != null) Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
+            Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
+                if (folded) Wording.Common.expand else Wording.Common.collapse, tint = c.fg, modifier = Modifier.size(16.dp.icon))
+        }
+    }
 }
 
 /** An ask in the Inbox: an inset card on the frame (Panel) as wide as the screen with the chat's gutters, its head
@@ -525,13 +589,21 @@ internal fun AskCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
                 StatusDot("", true)
             }
         }
-        AskView(host, a, inList = true, under = c.inside)
+        AskView(host, a, inList = true, under = c.inside, titled = true)
     } }
 }
 
 /** What an ask's called: its title, else its body's first line (its heading's marks off). */
 fun askTitle(v: Msg.InboxVersion): String = v.title?.ifBlank { null }
     ?: v.body.orEmpty().lineSequence().map { it.trim().trimStart('#', ' ') }.firstOrNull { it.isNotEmpty() }.orEmpty()
+
+/** Its body as shown under its title (a card's): its first heading left out where it says the title again
+ * (inbox.under_title). */
+fun underTitle(v: Msg.InboxVersion): String {
+    val body = v.body.orEmpty()
+    val m = Regex("^\\s*#{1,6}[ \t]+(.+?)[ \t#]*(?:\n|$)\\s*").find(body) ?: return body
+    return if (m.groupValues[1].trim() == askTitle(v).trim()) body.substring(m.range.last + 1) else body
+}
 
 /** A line of text on one line, fading out into under where it's cut. */
 @Composable
@@ -572,17 +644,18 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                 } else {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                         .padding(horizontal = Gap.chatH, vertical = 12.dp)) {
-                        AskView(host, a, inList = false, under = c.inside, gone = now == null, answered = back, actions = false)
-                    }
-                    Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(rememberScrollState())
-                        .padding(horizontal = Gap.chatH, vertical = 8.dp)) { // (pinned under the body as it scrolls: #640)
-                        AskActions(host, a, gone = now == null, answered = back)
-                    }
+                        AskView(host, a, inList = false, under = c.inside, gone = now == null, answered = back) // (its
+                        ThreadHistory(host, a)              // form and buttons under its body: only the box you write in
+                    }                                       // stays; its thread folded at its foot)
                     val bot = (if (Inbox.chats(a)) Inbox.asker(host, a).ifBlank { null } else null) ?: a.bot?.ifBlank { null }
                         ?: Mesh.contact(host, a.session.orEmpty())?.name ?: Wording.Sidebar.bot
-                    if (!Inbox.chats(a) || a.status != "stopped") Box(Modifier.navigationBarsPadding()) {
-                        AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot)) { text ->
-                            Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r -> refused(r)?.let(::toast) }
+                    val draft = Inbox.draft(host, id)
+                    val live = !Inbox.chats(a) || a.status != "stopped" // (stopped: shown only with what's written, not sent)
+                    if (live || draft.value.isNotBlank()) Box(Modifier.navigationBarsPadding()) {
+                        AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live) { text ->
+                            Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r ->
+                                refused(r)?.let(::toast) ?: back() // (the words answer it, closed as a button's)
+                            }
                         }
                     }
                 }
@@ -657,7 +730,9 @@ private class VersionPictures(val host: String, val id: String, val version: Int
             return
         }
         val shape = RoundedCornerShape(radius)
-        val box = Modifier.width(width).height(width * ratio).clip(shape)
+        val most = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * TALLEST).dp // (never the
+        val tall = minOf(width * ratio, most)                     // screen's height for being as wide as the text: a
+        val box = Modifier.width(tall / ratio).height(tall).clip(shape) // tall one narrower, its shape kept)
         when {
             got == null -> Box(box.background(c.raised))
             got.isVideo -> AskMedia(got, alt.ifBlank { Wording.Inbox.picture }, ContentScale.Fit, box.background(c.raised))
@@ -799,7 +874,8 @@ private val CUT_AT = 160.dp
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color, gone: Boolean = false, answered: () -> Unit = {},
-                    actions: Boolean = true) {
+                    actions: Boolean = true, sender: Boolean = true, titled: Boolean = false,
+                    textEnd: ((String, androidx.compose.ui.layout.LayoutCoordinates) -> Unit)? = null) {
     val c = LocalBaude.current
     val id = a.id.orEmpty()
     val all = a.versions.orEmpty()
@@ -810,21 +886,28 @@ private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color
     val stopped = a.status == "stopped"
     val pictures = remember(k, at, v) { VersionPictures(host, id, at + 1, v) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        FromRow(host, a, all, at)
-        val body = if (stopped) strikeFirstHeading(v.body.orEmpty()) else v.body.orEmpty()
+        if (sender) FromRow(host, a, all, at) // (none in the chat that asked: #397)
+        val shown = if (titled) underTitle(v) else v.body.orEmpty() // (under a card's title: not said twice)
+        val body = if (stopped && shown == v.body.orEmpty()) strikeFirstHeading(shown) else shown
+        fun ends(key: String) = textEnd?.let { told -> Modifier.onGloballyPositioned { told(key, it) } }
+            ?: Modifier // (where its text ends, and its pictures: AskInChat's to cut only for those, #396)
         CompositionLocalProvider(LocalMarkdownPictures provides pictures) {
-            Box(Modifier.alpha(if (stopped) 0.55f else 1f)) { Cut(inList, under) { MarkdownView(body, under = under) } }
+            Box(Modifier.alpha(if (stopped) 0.55f else 1f).then(ends("body"))) { Cut(inList, under) { MarkdownView(body, under = under) } }
         }
         if (gone) Text(Wording.Inbox.gone, style = Type.body, color = c.dim)
-        for (cm in a.comments.orEmpty()) Comment(host, id, cm) // (what you wrote in its box, as bubbles: #639)
-        if (actions) AskActions(host, a, gone, answered)
+        val since = all.last().at?.toDouble() ?: 0.0 // (what you wrote to this version: the rest's in its thread)
+        for ((i, cm) in a.comments.orEmpty().filter { it.optDouble("at", 0.0) >= since }.withIndex())
+            Box(ends("comment$i")) { Comment(host, id, cm) }
+        if (actions) AskActions(host, a, gone, answered, ends("pictures"))
     }
 }
 
 /** An ask's proposal, form and buttons (and Route to): under its body, or, on its own screen, pinned under the body
  * as it scrolls (#640). */
 @Composable
-internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, answered: () -> Unit = {}) {
+internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, answered: () -> Unit = {},
+                        picturesEnd: Modifier = Modifier) {
+    val c = LocalBaude.current
     val id = a.id.orEmpty()
     val all = a.versions.orEmpty()
     if (all.isEmpty()) return
@@ -845,7 +928,7 @@ internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, an
             }
         }
         val (withPictures, plain) = v.buttons.orEmpty().withIndex().partition { !it.value.picture.isNullOrBlank() }
-        if (withPictures.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (withPictures.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth().then(picturesEnd)) {
             val cols = ((maxWidth + PICTURE_GAP) / (PICTURE_BUTTON + PICTURE_GAP)).toInt().coerceIn(1, PICTURE_ROW)
             val cell = (maxWidth - PICTURE_GAP * (cols - 1)) / cols
             Column(verticalArrangement = Arrangement.spacedBy(PICTURE_GAP)) {
@@ -858,7 +941,34 @@ internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, an
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
             itemVerticalAlignment = Alignment.CenterVertically) {
             for ((i, b) in plain) AskButton(b, enabled = live, suggested = live && suggested == i) { press(i) }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) { RouteTo(host, a, enabled = live) }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    DismissButton(host, id, live, answered)
+                    RouteTo(host, a, enabled = live)
+                }
+            }
+        }
+    }
+}
+
+/** Dismiss (unanswered, out of the top: its asker told it may raise it again) and its ▾: Dismiss Without Telling (its
+ * asker never told), as the desktop's split button. */
+@Composable
+private fun DismissButton(host: String, id: String, live: Boolean, answered: () -> Unit) {
+    val c = LocalBaude.current
+    var open by remember { mutableStateOf(false) }
+    fun dismiss(quiet: Boolean) = Mesh.ask(host, JSONObject().put("op", "inbox_dismiss").put("ask", id)
+        .apply { if (quiet) put("quiet", true) }) { r -> refused(r)?.let(::toast) ?: answered() }
+    Box {
+        Row(Modifier.alpha(if (live) 1f else 0.4f), verticalAlignment = Alignment.CenterVertically) {
+            Text(Wording.CodeApart.dismiss, style = Type.bold, color = c.fg, modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                .clickable(enabled = live) { dismiss(false) }.padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 8.dp))
+            Box(Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = live) { open = true }.padding(4.dp)) {
+                Icon(Adwaita.PanDown, Wording.Inbox.dismissQuietly, tint = c.fg, modifier = Modifier.size(16.dp.icon))
+            }
+        }
+        Popover(open, { open = false }) {
+            MenuChoice(Wording.Inbox.dismissQuietly, false) { open = false; dismiss(true) }
         }
     }
 }
@@ -895,18 +1005,10 @@ private fun FromRow(host: String, a: Msg.InboxAsk, all: List<Msg.InboxVersion>, 
             style = Type.caption, color = c.dim, maxLines = 3, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).clickable(enabled = !a.session.isNullOrBlank()) { // (the asking chat, a
                 Inbox.openChat?.invoke(host, a.session.orEmpty()) })                         // task's Bot: #625)
-        Box {
+        if (a.status == "stopped") Box { // (its one item, Remove: its versions are its thread's, at its foot)
             IconButton(Adwaita.ViewMore, Wording.Inbox.more, side = 28.dp) { menu = true }
             Popover(menu, { menu = false }, ticks = Ticks.END) {
-                MenuHeading(Wording.Inbox.history)
-                for (i in all.indices.reversed()) {
-                    MenuChoice(Wording.Inbox.versionAt(n = i + 1, `when` = askWhen(all[i].at?.toDouble())), i == at) {
-                        menu = false
-                        if (i == all.lastIndex) Inbox.versions.remove(Inbox.key(host, a.id)) else Inbox.versions[Inbox.key(host, a.id)] = i
-                    }
-                }
-                if (a.status == "stopped") {
-                    MenuDivider()
+                if (a.status == "stopped") { // (its versions: its thread, at its foot, not a menu)
                     MenuChoice(Wording.Common.remove, false) {
                         menu = false
                         Mesh.ask(host, Msg.InboxRemove(ask = a.id).json()) { r -> refused(r)?.let(::toast) }
@@ -1130,7 +1232,7 @@ private fun ProposalDismiss(onClick: () -> Unit) {
 
 
 /** Is an ask in the Inbox now (waiting or stopped: AskInChat's to show in its call's place)? */
-fun inInbox(id: String) = Inbox.all().any { it.second.id == id }
+fun inInbox(id: String) = Inbox.all().any { it.second.id == id && Inbox.open(it.second) }
 
 /** An ask a chat's agent made (inboxview.AskInChat), in its call's place while it's in the Inbox: as the Inbox's list
  * shows it, drawn as a tool call is (no fill, the rule's border: Meta's settings as Settings' turned inside out), the
@@ -1139,19 +1241,28 @@ fun inInbox(id: String) = Inbox.all().any { it.second.id == id }
 fun AskInChat(id: String) {
     val c = LocalBaude.current
     Mesh.tick.value
-    val (h, a) = Inbox.all().firstOrNull { it.second.id == id } ?: return
+    val (h, a) = Inbox.all().firstOrNull { it.second.id == id && Inbox.open(it.second) } ?: return
     val v = a.versions?.lastOrNull() ?: return
     var open by remember(id) { mutableStateOf(false) }
+    val ends = remember(id) { androidx.compose.runtime.mutableStateMapOf<String, Float>() } // (how far down its text
+    var box by remember(id) { mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null) } // and pictures go:
+    val most = with(androidx.compose.ui.platform.LocalDensity.current) { 200.dp.toPx() } // cut only where those are
+    val cuts = (ends.values.maxOrNull() ?: 0f) > most + 1                                 // hidden, #396)
     Column(Modifier.fillMaxWidth().border(1.dp, c.rule, RoundedCornerShape(Gap.cardRadius))
         .padding(horizontal = Gap.cardH, vertical = Gap.cardV)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FadedLine(askTitle(v), Type.bold, c.fg, c.inside, Modifier.weight(1f).clickable { Inbox.openAsk?.invoke(h, id) })
             Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
         }
-        Box(if (open) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds()) {
-            Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true)) { AskView(h, a, inList = true, under = c.inside) }
+        Box((if (open || !cuts) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds())
+            .onGloballyPositioned { box = it }) {
+            Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true)) {
+                AskView(h, a, inList = false, under = c.inside, sender = false, titled = true) { key, at ->
+                    box?.takeIf { it.isAttached && at.isAttached }?.let { ends[key] = it.localPositionOf(at, Offset.Zero).y + at.size.height }
+                }
+            }
         }
-        Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.body, color = c.accentBg,
+        if (cuts) Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.body, color = c.accentBg,
             modifier = Modifier.clickable { open = !open }.padding(vertical = 8.dp))
     }
 }
@@ -1160,12 +1271,14 @@ fun AskInChat(id: String) {
 /** What the person wrote in an ask's box (#639): a bubble on the right; while its model hasn't taken it, Pending and
  * Send to model now (its chat interrupted so it takes it: inbox_send_now). */
 @Composable
-private fun Comment(host: String, id: String, cm: JSONObject) {
+private fun Comment(host: String, id: String, cm: JSONObject, time: Boolean = false) {
     val c = LocalBaude.current
+    val bubble = c.accentBg.copy(alpha = 0.14f).compositeOver(c.inside)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(c.accentBg.copy(alpha = 0.14f))
+        Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(bubble)
             .padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(cm.optString("text"), style = Type.body, color = c.fg)
+            MessageBubbleMarkdown(cm.optString("text"), bubble)
+            if (time) Text(askWhen(cm.optDouble("at", 0.0)), style = Type.caption, color = c.dim)
             if (cm.optBoolean("pending")) Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(Wording.Inbox.commentPending, style = Type.caption, color = c.dim)
@@ -1177,5 +1290,82 @@ private fun Comment(host: String, id: String, cm: JSONObject) {
                     }.padding(vertical = 4.dp))
             }
         }
+    }
+}
+
+
+/** An answered ask under Queued or Dismissed, on a card as the asks above it: its title and when, and what was done with it (You pressed …, You
+ * wrote …, Withdrawn), not the ask; opened, the ask. */
+@Composable
+private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
+    val c = LocalBaude.current
+    val v = a.versions?.lastOrNull() ?: return
+    val ans = a.answer
+    val queued = a.comments.orEmpty().lastOrNull { it.optBoolean("pending") } // (written, its asker yet to take it)
+    val said = queued?.optString("text")?.ifBlank { null } ?: ans?.text?.ifBlank { null }
+        ?: ans?.label?.takeIf { (ans.button?.toInt() ?: 0) >= 0 }?.ifBlank { null } // (its last word: a bubble, as the desktop's)
+    val note = when {
+        a.status == "withdrawn" -> Wording.Inbox.withdrawn
+        said != null -> null
+        ans?.quiet == true -> Wording.Inbox.dismissedQuietly
+        else -> Wording.Inbox.dismissed
+    }
+    Box(Modifier.padding(horizontal = Gap.inside, vertical = 5.dp)) { Panel { // (on a card, as the asks above it are)
+    Column(Modifier.fillMaxWidth().clickable(onClick = open), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(askTitle(v), style = Type.bold, color = c.fg, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim)
+        }
+        if (note != null) Text(note, style = Type.body, color = c.dim, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        else Comment(host, a.id.orEmpty(), queued ?: JSONObject().put("text", said).put("pending", false))
+    }
+    } }
+}
+
+
+/** Show thread history, folded, at an ask's foot (inboxview.AskPage.draw_thread): oldest first under Changes | Whole
+ * (for every version at once), each earlier version (what it changed from the one before, drawn as Record draws a
+ * change: diffMarkdown; or the whole of it) and what you wrote back between them, as bubbles. */
+@Composable
+private fun ThreadHistory(host: String, a: Msg.InboxAsk) {
+    val c = LocalBaude.current
+    val all = a.versions.orEmpty()
+    val items = all.dropLast(1).mapIndexed { i, v -> Triple(v.at?.toDouble() ?: 0.0, i + 1, null as JSONObject?) } +
+        a.comments.orEmpty().map { Triple(it.optDouble("at", 0.0), 0, it) }
+    if (items.isEmpty()) return
+    var open by remember(a.id) { mutableStateOf(false) }
+    var whole by remember(a.id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text((if (open) "▾ " else "▸ ") + Wording.Inbox.threadHistory, style = Type.bold, color = c.fg,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { open = !open }.padding(vertical = 6.dp))
+        if (!open) return@Column
+        if (all.size > 2) Row(Modifier.clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))) {
+            for ((on, label) in listOf(false to Wording.Meta.toolChanges, true to Wording.Inbox.whole))
+                Text(label, style = Type.bold, color = c.fg, modifier = Modifier
+                    .background(if (whole == on) c.fg.copy(alpha = 0.15f) else Color.Transparent)
+                    .clickable { whole = on }.padding(horizontal = 12.dp, vertical = 6.dp))
+        }
+        for ((_, n, comment) in items.sortedBy { it.first }) {
+            if (comment != null) Comment(host, a.id.orEmpty(), comment, time = true) else VersionItem(a, n, whole)
+        }
+    }
+}
+
+/** An earlier version in an ask's thread: Version n · when, then what it changed (the first: all of it), or all of it. */
+@Composable
+private fun VersionItem(a: Msg.InboxAsk, n: Int, whole: Boolean) {
+    val c = LocalBaude.current
+    val all = a.versions.orEmpty()
+    val v = all[n - 1]
+    Column(Modifier.fillMaxWidth().drawBehind { // (plain, a rule over it, not a pill)
+        drawLine(c.fg.copy(alpha = 0.12f), androidx.compose.ui.geometry.Offset(0f, 0f), androidx.compose.ui.geometry.Offset(size.width, 0f))
+    }.padding(top = 10.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(Wording.Inbox.versionN(n = n.toString()), style = Type.bold, color = c.fg)
+            Text(askWhen(v.at?.toDouble()), style = Type.caption, color = c.dim)
+        }
+        MarkdownView(if (whole || n == 1) v.body.orEmpty() else diffMarkdown(all[n - 2].body.orEmpty(), v.body.orEmpty()),
+            under = c.inside)
     }
 }

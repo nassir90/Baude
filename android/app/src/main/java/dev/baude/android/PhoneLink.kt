@@ -35,6 +35,13 @@ class WireLine(private val input: InputStream, private val output: OutputStream,
     @Volatile private var heard = SystemClock.elapsedRealtime() + START_MS + OPEN_MS
     @Volatile var closed = false
         private set
+    /** How it ended, as LinkLog has it: nothing heard for SILENT_MS, its stream ended, or the error it ended with. */
+    @Volatile var silent = false
+        private set
+    @Volatile var eof = false
+        private set
+    @Volatile var error: Throwable? = null
+        private set
 
     fun send(o: JSONObject) {
         if (!closed) checked(o)?.let { queue.put((it.toString() + "\n").toByteArray(Charsets.UTF_8)) }
@@ -60,7 +67,8 @@ class WireLine(private val input: InputStream, private val output: OutputStream,
                     output.write(b)
                     if (queue.isEmpty()) output.flush()
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (error == null && !closed) error = e
                 shut()
             }
         }
@@ -70,14 +78,21 @@ class WireLine(private val input: InputStream, private val output: OutputStream,
                     Thread.sleep(PING_MS)
                     send(Msg.Ping().json())
                     pinged()
-                    if (SystemClock.elapsedRealtime() - heard > SILENT_MS) shut()
+                    if (SystemClock.elapsedRealtime() - heard > SILENT_MS) {
+                        if (!closed) silent = true
+                        shut()
+                    }
                 }
             } catch (_: InterruptedException) {
             }
         }
         try {
             while (!closed) {
-                val text = line() ?: break
+                val text = line()
+                if (text == null) {
+                    eof = true
+                    break
+                }
                 heard = SystemClock.elapsedRealtime()
                 val o = try {
                     JSONObject(text)
@@ -87,7 +102,8 @@ class WireLine(private val input: InputStream, private val output: OutputStream,
                 WireStrict.check("read", o)
                 if (o.optString("op") != Op.PING) take(o)
             }
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            if (error == null && !closed) error = e
         } finally {
             shut()
             pinger.interrupt()
@@ -145,7 +161,8 @@ object PhoneLink {
     private val links = ConcurrentHashMap<String, Link>() // (a host's connection id: the link made over its ssh)
     private val records = ConcurrentHashMap<String, Pair<Msg.Record, Link>>() // (a member: its record, the link it came by
     // first; where a tunnel to it goes is route's)
-    private val fails = HashMap<String, Int>()
+    private val fails = ConcurrentHashMap<String, Int>()
+    private val downAt = ConcurrentHashMap<String, Long>() // (a host's link: when it last went, or was first tried)
     private val nextTry = HashMap<String, Long>() // (a host whose link failed: not tried again before this)
     private val pending = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>()) // (being linked)
     @Volatile private var seq = 0L
@@ -231,6 +248,7 @@ object PhoneLink {
     private class Link(val conn: Connection, val wire: WireLine) {
         @Volatile var peer: String? = null
         @Volatile var told = false // (its host's records have come: what it reaches is known)
+        @Volatile var joinedAt = 0L // (SystemClock.elapsedRealtime, as it joined)
         val ins = ConcurrentHashMap<Int, End>()
         val outs = ConcurrentHashMap<Int, End>()
         val next = java.util.concurrent.atomic.AtomicInteger(1)
@@ -271,21 +289,45 @@ object PhoneLink {
     }
 
     /** (main thread: a host's connection changed) A link to each of your hosts that's up and isn't reached through
-     * one already: one at a time, so the first one's records say what it reaches before another's made. */
+     * one already. Those whose meshes (as their hellos list them) are apart, at once; one whose mesh may be one being
+     * joined, once that one's records say what it reaches. */
     fun look() {
-        // (one joining: what it reaches known first)
-        if (pending.isNotEmpty() || links.values.any { it.peer == null || !it.told }) return
-        val reached = reachable()
+        val reached = reachable().toMutableSet()
+        for (c in pending.mapNotNull { Mesh.conn(it) } + links.values.filter { it.peer == null || !it.told }.map { it.conn })
+            reached += meshOf(c) ?: return // (one joining, its mesh not said: what it reaches known first)
         val now = SystemClock.elapsedRealtime()
-        val conn = Mesh.hosts.firstNotNullOfOrNull { h -> // (one that refused, or failed, lately: past it, to the next)
-            Mesh.conn(h.id)?.takeIf { it.state == "up" && !links.containsKey(it.id) && it.info?.id !in reached &&
-                (nextTry[it.id] ?: 0L) <= now }
-        } ?: return
+        for (h in Mesh.hosts) { // (one that refused, or failed, lately: past it, to the next)
+            val conn = Mesh.conn(h.id)?.takeIf { it.state == "up" && !links.containsKey(it.id) && it.id !in pending &&
+                it.info?.id !in reached && (nextTry[it.id] ?: 0L) <= now } ?: continue
+            val mesh = meshOf(conn)
+            if (mesh == null) { // (its mesh not said: on its own)
+                if (pending.isEmpty() && links.values.all { it.peer != null && it.told }) link(conn)
+                return
+            }
+            if (mesh.any { it in reached }) continue // (one mesh with one being joined: what it reaches known first)
+            reached += mesh
+            link(conn)
+        }
+    }
+
+    /** The members a host's mesh has, itself too, as its hello said them (null: it didn't say); not this phone, which
+     * joins meshes that are otherwise apart. */
+    private fun meshOf(c: Connection): Set<String>? {
+        val info = c.info ?: return null
+        val mesh = info.mesh ?: return null
+        return (mesh.members.orEmpty().mapNotNull { it.id } + listOfNotNull(info.id)).toSet() - PhoneHost.id
+    }
+
+    /** A link made over conn's ssh, on a thread of its own. */
+    private fun link(conn: Connection) {
+        val now = SystemClock.elapsedRealtime()
         pending.add(conn.id)
+        downAt.putIfAbsent(conn.id, now)
         shown()
         thread(name = "phone-link", isDaemon = true) { // (off the main thread: a channel's opened over the network)
             var said: String? = null
             var link: Link? = null
+            var failure: Exception? = null
             try {
                 val ch = conn.exec() ?: throw Exception("${conn.host?.label ?: "the host"} isn't connected")
                 link = Link(conn, WireLine(ch.inputStream, ch.outputStream) { ch.disconnect() })
@@ -299,10 +341,12 @@ object PhoneLink {
                 }
             } catch (e: Exception) {
                 said = e.message ?: e.javaClass.simpleName
+                failure = e
             } finally {
                 pending.remove(conn.id)
                 link?.let { dropped(it) }
             }
+            logEnd(conn, link, failure, said)
             main.post {
                 val joined = link?.peer != null
                 why.value = said ?: if (joined) Wording.HostStatus.linkDropped(host = conn.host?.label ?: "its host") else why.value
@@ -315,6 +359,20 @@ object PhoneLink {
                 main.postDelayed({ look() }, wait)
             }
         }
+    }
+
+    /** A link's try over (LinkLog's): down, if it had joined, else failed; how, by what its wire saw end it. */
+    private fun logEnd(conn: Connection, link: Link?, failure: Exception?, said: String?) {
+        val now = SystemClock.elapsedRealtime()
+        val joined = link?.joinedAt?.takeIf { it > 0 }
+        val w = link?.wire
+        val ours = failure?.javaClass == Exception::class.java // (thrown here: no channel, or the host said no to join)
+        val seen = LinkReasons.Seen(silent = w?.silent == true, eof = w?.eof == true, helloRefused = ours && w != null,
+            noRoute = ours && w == null, error = if (ours || w?.silent == true) null else failure ?: w?.error)
+        val since = downAt.getOrPut(conn.id) { now }
+        LinkLog.ended(joined != null, conn.id, conn.host?.label, "mesh", seen, said, joined?.let { now - it } ?: 0L,
+            now - since, (fails[conn.id] ?: 0) + 1)
+        if (joined != null) downAt[conn.id] = now
     }
 
     /** (main thread: the app brought back, or the network given back) Hosts whose link failed tried again now, not
@@ -500,6 +558,9 @@ object PhoneLink {
                     val peer = host?.id?.takeIf(::isId) ?: throw Exception(Wording.HostStatus.noId)
                     if (!pin(peer, host.key)) throw Exception(Wording.HostStatus.anotherKey(host = host.name ?: peer.take(8)))
                     link.peer = peer
+                    link.joinedAt = SystemClock.elapsedRealtime()
+                    LinkLog.up(link.conn.id, link.conn.host?.label, "mesh", link.joinedAt - (downAt[link.conn.id] ?: link.joinedAt),
+                        (fails[link.conn.id] ?: 0) + 1)
                     publish()
                     val known = records.values.map { it.first } // (what the other links reach: this one told)
                     if (known.isNotEmpty()) wire.send(Msg.MeshFrame(records = known).json())

@@ -17,6 +17,7 @@ its run ended) is stopped, shown struck through till it's removed (inbox_remove)
 chat's still there, and is stopped once the chat's archived or deleted (chat_gone). No GTK."""
 import base64
 import hashlib
+import html
 import json
 import os
 import re
@@ -46,7 +47,7 @@ _KINDS = (  # (a picture's kind, by how its bytes begin)
     (b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"),
     (b"GIF89a", "image/gif"))
 SCRIPT_OPS = ("inbox_raise", "inbox_withdraw", "inbox_wait")  # (a task's script's, on the host's own socket)
-OPS = ("inbox", "inbox_press", "inbox_route", "inbox_say", "inbox_send_now", "inbox_remove", "inbox_picture", "inbox_revise",
+OPS = ("inbox", "inbox_press", "inbox_route", "inbox_say", "inbox_dismiss", "inbox_send_now", "inbox_remove", "inbox_picture", "inbox_revise",
        *SCRIPT_OPS)
 
 
@@ -116,6 +117,13 @@ def title_of(version):
     return ""
 
 
+def under_title(version):
+    """Its body as shown under its title (a card's): its first heading left out where it says the title again."""
+    body = version.get("body", "")
+    m = re.match(r"\s*#{1,6}[ \t]+(.+?)[ \t#]*(?:\n|$)\s*", body)
+    return body[m.end():] if m and m.group(1).strip() == title_of(version).strip() else body
+
+
 def is_chats(ask):
     """Is it a chat's own ask (its model's, raised with the chat's tools), not a task's run's?"""
     return not ask.get("run")
@@ -128,15 +136,54 @@ def chat_of(s):
     return (s.meta.get("bot") or {}).get("name") or s.listing().get("title") or None
 
 
-def answer_said(ask):
-    """A chat's ask's answer, as its chat's told it: the button, the form's values, who answered it if not the
-    person."""
+DISMISSED_S = 2 * 86400  # (an ask answered or withdrawn: listed under Dismissed this long, there to read again)
+
+
+def dismissed(ask):
+    """Answered or withdrawn lately: the Inbox lists it under Dismissed (revised, it's back at its top)."""
+    return ask.get("status") in ("answered", "withdrawn") and time.time() - (ask.get("_done") or
+                                                                           (ask.get("answer") or {}).get("at") or 0) < DISMISSED_S
+
+
+def quiet(ask):
+    """Dismissed without its asker told: to it, still waiting (it never hears of it)."""
+    return bool((ask.get("answer") or {}).get("quiet"))
+
+
+def asker_sees(ask):
+    """An ask's status and answer as its asker's told them (a quiet dismissal: waiting, unanswered)."""
+    return ("waiting", None) if quiet(ask) else (ask["status"], ask.get("answer"))
+
+
+def _x(text):
+    return html.escape(str(text), quote=True)
+
+
+def answer_said(ask, whole=False):
+    """An ask's answer as its asker's told it: one <baude-inbox> block (its id, title and version; from a task, its
+    name), the button pressed (<pressed>) with the form's values (<field>s), or what the person wrote (<wrote>); whole:
+    the ask itself too (<ask>), a task's Bot not told it before. What it means is the asker's tools' to say, not each
+    message's (chattools, bot_system)."""
     a, v = ask["answer"], ask["versions"][-1]
-    lines = [wording.say("inbox.answered_said", title=title_of(v), ask=ask["id"], button=a["label"])]
+    attrs = f'ask="{_x(ask["id"])}" title="{_x(title_of(v))}" version="{v.get("n", len(ask["versions"]))}"'
+    if not is_chats(ask):
+        attrs += f' task="{_x(ask.get("task_name") or "")}"'
     if a.get("by"):
-        lines.append(wording.say("inbox.answered_by", bot=a["by"]))
-    if a.get("values"):
-        lines += ["", wording.say("inbox.values_said"), json.dumps(a["values"], ensure_ascii=False, indent=1)]
+        attrs += f' by="{_x(a["by"])}"'
+    lines = [f"<baude-inbox {attrs}>"]
+    if (a.get("button") or 0) >= 0 and a.get("label"):
+        lines.append(f'<pressed index="{a["button"]}">{_x(a["label"])}</pressed>')
+    labels = {f.get("name"): f.get("label") for f in v.get("form") or []}
+    for k, val in (a.get("values") or {}).items():
+        label = f' label="{_x(labels[k])}"' if labels.get(k) else ""
+        lines.append(f'<field name="{_x(k)}"{label}>{_x(val if isinstance(val, str) else json.dumps(val))}</field>')
+    if a.get("text"):
+        lines.append(f"<wrote>{_x(a['text'])}</wrote>")
+    if a.get("dismissed"):
+        lines.append(f"<dismissed>{_x(wording.say('inbox.dismissed_said'))}</dismissed>")
+    if whole:
+        lines.append(f"<ask>\n{_x(said(ask))}\n</ask>")
+    lines.append("</baude-inbox>")
     return "\n".join(lines)
 
 
@@ -170,11 +217,14 @@ class Inbox:
             if not isinstance(a, dict) or not wire.is_id(a.get("id") or "") or not a.get("versions"):
                 continue
             chat = server.sessions.get(a.get("session") or "") if is_chats(a) else None
-            if a.get("status") in ("answered", "withdrawn") and not (  # (its run's gone with the host: nobody to
+            if a.get("status") in ("answered", "withdrawn") and not dismissed(a) and not (  # (its run's gone with
                     chat is not None and (a.get("_tell") or time.time() - (a.get("_done") or 0) < DONE_KEEP_S)):
                 continue  # collect it; a chat's, its model may yet read, or be told)
             if a.get("status") == "waiting" and (not is_chats(a) or chat is None or chat.meta.get("archived")):
                 a["status"] = "stopped"  # (its run ended as the host stopped; its chat's gone meanwhile)
+            if a.get("status") == "answered" and a.get("_tell") and chat is not None and chat.meta.get("archived"):
+                a.pop("_tell")
+                a["status"] = "stopped"  # (written back to, its chat archived before it was told: chat_gone's)
             if (a.get("proposal") or {}).get("status") == "answering":
                 a["proposal"] = None
             a["sent_to"] = a["sent_to_name"] = None
@@ -286,7 +336,7 @@ class Inbox:
         srv = self.server
         with self.lock:
             asks = [shown(a) for a in sorted(self.asks.values(), key=lambda a: a["at"])
-                    if a["status"] in ("waiting", "stopped")]
+                    if a["status"] in ("waiting", "stopped") or dismissed(a)]
         with srv.lock:
             return [a for a in asks if srv.access.allowed(conn, "manage_read", srv.sessions.get(a["session"]))]
 
@@ -355,10 +405,11 @@ class Inbox:
             tasks._waiting(st, msg["run"], held, True)
         try:
             with self.lock:
-                while ask["status"] == "waiting" and not held.get("stop") and \
+                while asker_sees(ask)[0] == "waiting" and not held.get("stop") and \
                         (end is None or time.monotonic() < end):
                     self.cv.wait(0.5 if end is None else max(0.0, min(0.5, end - time.monotonic())))
-                return {"ask": ask["id"], "status": ask["status"], "answer": ask.get("answer")}
+                status, answer = asker_sees(ask)
+                return {"ask": ask["id"], "status": status, "answer": answer}
         finally:
             if waits:
                 tasks._waiting(st, msg["run"], held, False)
@@ -419,11 +470,12 @@ class Inbox:
             began = self.turns.get(sid, 0)
             self.waiters[ask["id"]] = self.waiters.get(ask["id"], 0) + 1
             try:
-                while ask["status"] == "waiting" and time.monotonic() < end and self._live(conn, sid, began):
+                while asker_sees(ask)[0] == "waiting" and time.monotonic() < end and self._live(conn, sid, began):
                     self.cv.wait(max(0.0, min(0.5, end - time.monotonic())))
                 if self._live(conn, sid, began):  # (its call's still there to be answered: told, if it's answered)
                     told = bool(ask.pop("_tell", None))
-                out = {"ask": ask["id"], "status": ask["status"], "answer": ask.get("answer"),
+                status, answer = asker_sees(ask)
+                out = {"ask": ask["id"], "status": status, "answer": answer,
                        "version": len(ask["versions"])}
             finally:
                 self.waiters[ask["id"]] -= 1
@@ -446,13 +498,16 @@ class Inbox:
             self.cv.notify_all()  # (its waits end)
 
     def chat_gone(self, sid):
-        """A chat archived or deleted: its asks still waiting, stopped; those it's done with, let go of."""
+        """A chat archived or deleted: its asks still waiting, stopped; one answered it's not been told of yet (what the
+        person wrote back, Pending) stopped too, what they wrote kept in its thread (BaudeInternal#406); those it's
+        done with, let go of."""
         changed, dropped = [], []
         with self.lock:
             for a in list(self.asks.values()):
                 if a["session"] != sid or not is_chats(a):
                     continue
-                if a["status"] == "waiting":
+                if a["status"] == "waiting" or a["status"] == "answered" and a.get("_tell"):
+                    a.pop("_tell", None)
                     a.update(status="stopped", proposal=None, sent_to=None, sent_to_name=None)
                     changed.append(a)
                 elif a["status"] in ("answered", "withdrawn"):
@@ -477,16 +532,21 @@ class Inbox:
                 s = srv.sessions.get(a["session"])
                 if s is not None and not s.deleting and not s.meta.get("archived") and s.busy:
                     continue
-                if s is None or s.deleting or s.meta.get("archived"):
+                if s is not None and not s.deleting and s.meta.get("archived"):
+                    self.chat_gone(s.id)  # (archived meanwhile: stopped, what was written kept)
+                    continue
+                if s is None or s.deleting:
                     with self.lock:
                         sent = bool(a.pop("_tell", None)) or sent  # (nobody to tell)
                     continue
                 if s.subscription_off():
                     continue  # (kept: told once it's on again)
                 said_id = str(uuid.uuid5(uuid.NAMESPACE_OID, f"{a['id']} {(a.get('answer') or {}).get('at')}"))
+                whole = not is_chats(a) and bool((a.get("answer") or {}).get("text")) and \
+                    a.get("_said_version") != a["versions"][-1].get("n")  # (a task's Bot: the ask once a version)
                 try:  # (its uuid the answer's: one taken already isn't taken twice)
                     srv.take_input(None, s, {"type": "user", "uuid": said_id,
-                                             "message": {"role": "user", "content": answer_said(a)}},
+                                             "message": {"role": "user", "content": answer_said(a, whole)}},
                                    {"kind": "host", "name": wording.say("inbox.title"), "host": srv.me["id"],
                                     "host_name": srv.me["name"], "session": s.id})
                 except Exception as e:  # noqa: BLE001 (Elsewhere, or its agent not started: kept, tried again)
@@ -497,6 +557,12 @@ class Inbox:
                 with self.lock:
                     self.untold.pop(a["id"], None)
                     sent = bool(a.pop("_tell", None)) or sent
+                    if whole:
+                        a["_said_version"] = a["versions"][-1].get("n")
+                    for c in a.get("comments") or []:  # (what was written: taken now)
+                        c["pending"] = False
+                    a.pop("_comment", None)
+                self.tell(a)
         if sent:
             self.save()
 
@@ -510,8 +576,8 @@ class Inbox:
                 if a["status"] == "waiting":
                     a.update(status="stopped", proposal=None, sent_to=None, sent_to_name=None)
                     changed.append(a)
-                elif a["status"] in ("answered", "withdrawn"):
-                    del self.asks[a["id"]]
+                elif a["status"] in ("answered", "withdrawn") and not dismissed(a):  # (one lately: kept, Dismissed,
+                    del self.asks[a["id"]]                                          # till it's old)
                     dropped = True
         if changed or dropped:
             self.save()
@@ -634,14 +700,6 @@ class Inbox:
         if not text.strip():
             raise ValueError("nothing to send")
         n = ask["versions"][-1].get("n")
-        title = title_of(ask["versions"][-1])
-        if is_chats(ask):  # (its own: it wrote it, it's in its conversation; named, never said again)
-            told = "\n\n".join((wording.say("inbox.person_wrote_chat", ask=ask["id"], title=title), text[:TEXT_MAX],
-                                wording.say("inbox.chat_may")))
-        else:  # (a task's: its Bot told it whole once a version, after that named)
-            whole = ask.get("_said_version") != n
-            told = "\n\n".join((wording.say("inbox.person_wrote", task=ask["task_name"], ask=ask["id"], title=title),
-                                text[:TEXT_MAX], *((said(ask),) if whole else ()), wording.say("inbox.bot_may")))
         srv = self.server
         with srv.lock:
             s = srv.sessions.get(ask["session"])
@@ -649,18 +707,50 @@ class Inbox:
                 raise ValueError(wording.say("host_errors.no_task"))
             if is_chats(ask) and s.meta.get("archived"):  # (not started again by it)
                 raise ValueError(wording.say("inbox.chat_archived"))
+            busy = bool(s.busy)
+        now = time.time()
+        with self.lock:  # (written back to: answered in words, as a button answers it, out of the Inbox's top: told its
+            # asker as a button's answer is (deliver), Pending till it's taken; revised, it's back. A task's script
+            # given the words, its Bot told them, the ask itself too the first time it's told of this version)
+            if ask["status"] not in ("waiting", "answered"):
+                raise ValueError(wording.say("inbox.not_waiting"))
             cid = str(uuid.uuid4())
-            pending = bool(s.busy)
-            srv.take_input(conn, s, {"type": "user", "uuid": cid,
-                                     "message": {"role": "user", "content": told}})
-        with self.lock:  # (written back to: theirs answered, till a newer version's put: BaudeInternal#362)
-            ask["replied"] = ask["versions"][-1].get("n")
-            if not is_chats(ask):
-                ask["_said_version"] = n  # (its Bot's been told it whole: named from now on)
-            ask.setdefault("comments", []).append({"id": cid, "text": text[:TEXT_MAX], "at": time.time(),
-                                                    "pending": pending})
+            ask["replied"] = n
+            ask["answer"] = {"button": -1, "label": "", "values": {}, "text": text[:TEXT_MAX], "by": None, "at": now}
+            ask.update(status="answered", proposal=None, sent_to=None, sent_to_name=None, _done=now, _tell=True,
+                       _comment=cid)
+            ask.setdefault("comments", []).append({"id": cid, "text": text[:TEXT_MAX], "at": now, "pending": True})
+        st = srv.tasks.stores.get(ask["session"])
+        if st is not None and ask.get("run") in st.runs:
+            st.log(ask["run"], "answer", text[:200])
         self.save()
         self.tell(ask)
+        srv.woken.set()  # (told once its asker's idle: deliver)
+        if not busy:
+            self.deliver()
+        return {"ask": ask["id"]}
+
+    def dismiss(self, conn, msg):
+        """An ask the person's dismissed, unanswered: out of the Inbox's top (Dismissed), its asker told so, and that
+        it may raise it again if it's important (answer_said's <dismissed>); a task's script given that (button -2).
+        quiet: its asker never told (to it, it's still waiting: asker_sees)."""
+        ask, _s = self._find(conn, msg)
+        now, hush = time.time(), bool(msg.get("quiet"))
+        with self.lock:
+            if ask["status"] != "waiting":
+                raise ValueError(wording.say("inbox.not_waiting"))
+            ask["answer"] = {"button": -2, "label": "", "values": {}, "dismissed": True, "by": None, "at": now,
+                             **({"quiet": True} if hush else {})}
+            ask.update(status="answered", proposal=None, sent_to=None, sent_to_name=None, _done=now, _tell=not hush)
+            if hush:
+                ask.pop("_tell", None)
+        st = self.server.tasks.stores.get(ask["session"])
+        if st is not None and ask.get("run") in st.runs:
+            st.log(ask["run"], "answer", "dismissed quietly" if hush else "dismissed")
+        self.save()
+        self.tell(ask)
+        self.server.woken.set()
+        self.deliver()
         return {"ask": ask["id"]}
 
     def delivered(self, s, ids=None, before=None):
@@ -849,6 +939,7 @@ class Inbox:
                  "inbox_press": (lambda: self.press(conn, msg), "inbox_done"),
                  "inbox_route": (lambda: self.route(conn, msg), "inbox_done"),
                  "inbox_say": (lambda: self.say(conn, msg), "inbox_done"),
+                 "inbox_dismiss": (lambda: self.dismiss(conn, msg), "inbox_done"),
                  "inbox_send_now": (lambda: self.send_now(conn, msg), "inbox_done"),
                  "inbox_remove": (lambda: self.remove(conn, msg), "inbox_done"),
                  "inbox_picture": (lambda: self.picture(conn, msg), "inbox_picture_data")}

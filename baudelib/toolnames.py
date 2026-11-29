@@ -248,6 +248,14 @@ def normalize_call(name, inp=None, kind=None, titled=None):
     return tool, out
 
 
+def permission_title(name, inp=None):
+    """A permission's call title, or its tool name when the call has no title."""
+    tool, args = normalize_call(name, inp)
+    description = (args.get("description") or args.get("title")) if isinstance(args, dict) else None
+    title = " ".join(description.split()) if isinstance(description, str) else ""
+    return title or label(tool, "MCP") if tool else title
+
+
 def label(name, unnamed="MCP"):
     """A tool's name as it's shown: an MCP server's as "Server / Tool" (unnamed: what a server known only by an id is
     called), an Antigravity web search title as "WebSearch", a title (is_title: a call kept by its ACP title, a whole

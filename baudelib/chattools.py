@@ -37,8 +37,10 @@ _BUTTONS = {"type": "array", "description": "What the person may press, one at l
 _FORM = {"type": "array", "description": "Fields for the person to fill, their values sent with the button pressed, "
                                          "drawn above the buttons: each {name, type: text|number|bool|choice, label?, "
                                          "choices? (a choice's), default?, required?}. Only for input the decision "
-                                         "needs (checks to tick, a value to give): never a free-text \"Anything "
-                                         "else? / Notes\" field, since their own words go in the Inbox's reply box",
+                                         "needs (checks to tick, a value to give): never a free-text field for notes, "
+                                         "advice, \"how\" or \"anything else\": the buttons are the decision, and "
+                                         "their own words go in the Inbox's reply box (a text field beside buttons "
+                                         "makes the ask incoherent)",
           "items": {"type": "object"}}
 _PICTURES = {"type": "array", "description": "Its pictures, for the body and buttons to show by name: each {name, "
                                              "path} (a picture file on this chat's host: one you made, say; relative "
@@ -52,9 +54,11 @@ SCHEMAS |= {
     "ask_user": ("Ask the person something in their Inbox, as a message they answer by pressing a button: a title, "
                  "a Markdown body (tables, pictures between paragraphs and in table cells: an artefact you compose, "
                  "pictures you made attached), buttons in styles or with pictures, and a form to fill. It's shown on "
-                 "every device of theirs (the desktop app and the phone), from this chat. Their answer (the button's "
-                 "label, the form's values) comes to you as a message from the Inbox once you're idle, as your next "
-                 "turn: end your turn rather than wait. For a short ask, wait_s waits for it here instead. Answers "
+                 "every device of theirs (the desktop app and the phone), from this chat. Their answer comes to you as "
+                 "a message from the Inbox once you're idle, as your next turn (end your turn rather than wait): a "
+                 "<baude-inbox ask=… title=…> block holding <pressed> (the button) with a <field> for each of the "
+                 "form's values, or <wrote> (what they wrote, which answers it just as a button would). Either way "
+                 "it's out of the Inbox: if you need more from them, ask again or revise_ask it. For a short ask, wait_s waits for it here instead. Answers "
                  "with the ask's id. Ask only for what's theirs to decide: never for something you could do yourself "
                  "(a command, a deploy, a check), and never make it sound small (\"just one\", \"a quick button\", "
                  "\"that's all\"). Anything they'd rather say than press, they say in the Inbox's own reply box, "

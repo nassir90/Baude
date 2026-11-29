@@ -864,6 +864,13 @@ def put_caret(view, caret):
         buf.select_range(buf.get_iter_at_offset(caret[0]), buf.get_iter_at_offset(caret[1]))
 
 
+def host_tag(name, apart=False):
+    """A host's name, verbatim, in a faint rounded box, as a chat's status bar shows the host it lives on. apart: on
+    its own (not in the status bar, whose smaller, dimmer text it takes)."""
+    return Gtk.Label(label=name, valign=Gtk.Align.CENTER,
+                     css_classes=["host-tag", "chat-host", "mono", *(["apart"] if apart else [])])
+
+
 def walk(widget):
     """widget and all its descendants, in document order."""
     yield widget
@@ -888,6 +895,20 @@ def discard(widget):
     all. Disposing each widget drops those handlers, and Python frees the rest. Done once the main loop is idle: what
     took it out is often its own click's handler, and GTK goes on through its controllers after that."""
     GLib.idle_add(_dispose_tree, widget)
+
+
+def gone(widget):
+    """Whether widget's been disposed (_dispose_tree: its dialog closed, its window, a chat switched away from): what
+    it's made of let go of, nothing of it to be touched again."""
+    return getattr(widget, "disposed", False)
+
+
+def unless_gone(widget, fn):
+    """fn, not run once widget's gone: a host's answer, or a timer, that comes after its dialog's closed touches
+    nothing of it (each touch a Gtk-CRITICAL, or worse)."""
+    def run(*args):
+        return False if gone(widget) else fn(*args)
+    return run
 
 
 def insert_actions(widget, prefix, group):
@@ -938,6 +959,7 @@ def _dispose_tree(widget):
         for c in [c for c in _children(w) if getattr(c, "set_on", None) is w]:
             c.unparent()  # (a popover of ours on it, set_popover's: a text view's dispose takes out its children one
             # by one, and one that isn't its own it can't, and tried again for ever. GTK's own popovers it sees to)
+        w.disposed = True  # (gone: what's still to come for it, a host's answer, a setting changed, left alone)
         w.run_dispose()
         # (its event controllers: a click's handler is the controller's, and dispose leaves those till the end. Taken
         # out after it: GTK's and libadwaita's own widgets use theirs in their dispose (a text view ends a selection's

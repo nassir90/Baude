@@ -263,6 +263,49 @@ def test_baude_uses_lookup():
 
 # ---------------------------------------------------------------- the window
 
+def test_bot_docs_under_bots(app):
+    """The left bar: the host picked's notebooks, then its Bots' docs under Bots, a row each by the Bot's picture (its
+    initials till it has one) and name; this machine's Bots' under this machine, not a host of their own in the
+    dropdown, which is in the window's bar right of the left bar's toggle. A Bot's picked: its docs shown, on this
+    machine's host process; a notebook again: this machine's."""
+    win, store = app.win, app.win.store
+    assert not win.bots_head.get_visible() and not win.bots_reveal.get_visible(), "no Bots: no heading"
+    bar = win.host_dd.get_ancestor(Adw.HeaderBar)
+    assert bar is not None and win.host_dd.get_ancestor(recordreader.FixedWidth) is None, "in the window's bar"
+    assert win.host_dd.compute_point(bar, Graphene.Point())[1].x > \
+        next(b for b in widgets.walk(bar) if isinstance(b, Gtk.ToggleButton) and
+             b.get_icon_name() == "sidebar-show-symbolic").compute_point(bar, Graphene.Point())[1].x, \
+        "right of the left bar's toggle"
+    assert recordstore.BOTS_HERE not in dict(win.picker_hosts())
+    store.take(recordstore.BOTS_HERE, "local's Bots", [
+        {"id": "bot:5c007000-0000-0000-0000-000000000000", "name": "Scout (Bot)", "pages": {"Home": "# Scout"}},
+        {"id": "bot:7e110000-0000-0000-0000-000000000000", "name": "Teller (Bot)", "pages": {"Home": "# Teller"}}])
+    try:
+        win.books_changed()
+        pump(0.1)
+        assert win.bots_head.get_visible() and win.bots_reveal.get_visible()
+        assert win.bots_head.name.get_label() == "Bots" and win.books_head.name.get_label() == "Notebooks"
+        bots = win.list_rows(win.bot_list)
+        assert [r.name.get_text() for r in bots] == ["Scout", "Teller"], "by the Bot's name"
+        assert all(isinstance(r.avatar, Adw.Avatar) and r.avatar.get_text() == r.name.get_text() for r in bots)
+        assert [r.notebook["id"] for r in win.list_rows(win.notebook_list)] == ["a", "b"], "the notebooks, apart"
+        shot(win, "record-bot-sections")
+        win.select_row(bots[0])
+        pump(0.1)
+        assert win.current is bots[0].notebook and store.host == recordstore.BOTS_HERE
+        assert win.notebook_list.get_selected_row() is None, "one row selected in the two lists"
+        assert win.host_dd.value() == recordstore.HERE_HOST, "still this machine's"
+        assert [r.name.get_text() for r in win.list_rows(win.notebook_list)] == ["Systems for me", "Biology reading"]
+        select(win, "a")
+        assert win.current["id"] == "a" and store.host == recordstore.HERE_HOST
+        assert win.bot_list.get_selected_row() is None
+    finally:
+        select(win, "a")
+        store.remote.pop(recordstore.BOTS_HERE, None)
+        store.remote_base.pop(recordstore.BOTS_HERE, None)
+        win.books_changed()
+
+
 def test_glossary_becomes_diary(app):
     """One from before diaries: its glossary is Home's list, a term with no meaning under To learn; its name
     as it was typed."""
@@ -1126,7 +1169,7 @@ def test_ongoing_feedback_tab(app):
         assert win.tabs.pages[("fixes",)].get_title().endswith("(1)")
         assert page.stack.get_visible_child_name() == "main"
         assert isinstance(page.refresh_btn, imageviews.RefreshButton)  # (it turns as it reads: test_refresh_turns, Baude's)
-        page.send_btn.emit("clicked")  # (+: Send Feedback…, in Record's window)
+        page.send_btn.emit("clicked")  # (+: Send Feedback, in Record's window)
         pump(0.1)
         assert isinstance(win.get_visible_dialog(), feedback.FeedbackDialog)
         win.get_visible_dialog().force_close()
@@ -2347,7 +2390,7 @@ def test_saves_links_and_blank_notebooks(app):
 
 def test_baude_niceties(app):
     """As Baude's: Ctrl+B the notebooks, Ctrl/⌘ + − 0 the zoom, ⌘, Settings (sizes, Show in Applications, feedback),
-    Send Feedback… saved with Record's context, ⌘K over the notebook's names (opened where they are), a reply drawn
+    Send Feedback saved with Record's context, ⌘K over the notebook's names (opened where they are), a reply drawn
     as Baude draws one (its code, its names linked with their logos), and an @name's @ its logo."""
     win = app.win
     select(win, "a")

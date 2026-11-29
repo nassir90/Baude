@@ -488,14 +488,69 @@ fun TaskNoteLine(json: String) {
     }
 }
 
-/** A chat's lines as items: runs of two or more calls as a group, a lone call as a card, every other line as line
- * draws it. A mesh call's card isn't grouped; it ends a run. asking: the permission it waits on, drawn with answer. */
+private val THOUGHT_HEAD = Regex("""(?:^|\n\n)\*\*[^*\n]{2,120}\*\*(?:\n|$)""")
+
+/** Whether model is a Gemini / Antigravity-Gemini model whose verbose thinking traces are elided. */
+fun isGeminiModel(model: String?): Boolean {
+    val m = (model ?: "").lowercase()
+    return "gemini" in m || (m.startsWith("antigravity/") && "claude" !in m)
+}
+
+/** Distinct thoughts in a thinking trace (Gemini bold-headed sections, at least 1 if non-empty). */
+fun thoughtCount(text: String): Int {
+    val s = text.trim()
+    if (s.isEmpty()) return 0
+    return maxOf(1, THOUGHT_HEAD.findAll(s).count())
+}
+
+/** Elided Gemini thinking trace(s) folded into a line, › 1 Thought / › N Thoughts (with a spinner while streaming);
+ * opened, the dimmed thinking traces under it, matching ToolGroup's style. */
+@Composable
+fun ThoughtGroup(thoughts: List<Line>, key: String, calls: ChatCalls, streaming: Boolean = false) {
+    val c = LocalBaude.current
+    val open = calls.opened[key] == true
+    val count = maxOf(1, thoughts.sumOf { thoughtCount(it.text) })
+    val label = if (count == 1) Wording.ToolCalls.thoughtOne else Wording.ToolCalls.thoughtMany(n = count)
+    Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+        Row(Modifier.clickable { calls.opened[key] = !open }.padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (open) Adwaita.PanDown else Adwaita.PanEnd, null, tint = c.fg.copy(alpha = 0.75f),
+                    modifier = Modifier.size(16.dp.icon))
+                Text(label, style = Type.body, color = c.fg.copy(alpha = 0.8f))
+            }
+            if (streaming) Spinner()
+        }
+        AnimatedVisibility(open, enter = expandVertically(slide), exit = shrinkVertically(slide)) {
+            SelectionContainer {
+                Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (t in thoughts) Thinking(t.text)
+                }
+            }
+        }
+    }
+}
+
+/** A chat's lines as items: runs of two or more calls as a group, a lone call as a card, elided Gemini thoughts as a
+ * ThoughtGroup (› N Thoughts), every other line as line draws it. A mesh call's card isn't grouped; it ends a run. */
 fun LazyListScope.drawn(lines: List<Line>, calls: ChatCalls, asking: (Call) -> Ask? = { null }, answer: @Composable (Ask) -> Unit = {},
-                        view: ((Call) -> Unit)? = null, background: ((Call) -> Unit)? = null, line: @Composable (Line) -> Unit) {
+                        view: ((Call) -> Unit)? = null, background: ((Call) -> Unit)? = null, chatModel: String? = null,
+                        line: @Composable (Line) -> Unit) {
     var i = 0
     val keyed = HashSet<String>()
     while (i < lines.size) {
         val l = lines[i]
+        if (l.kind == "thinking" && isGeminiModel(l.model ?: chatModel)) {
+            val start = i
+            val thoughts = ArrayList<Line>()
+            while (i < lines.size && lines[i].kind == "thinking" && isGeminiModel(lines[i].model ?: chatModel)) {
+                thoughts.add(lines[i])
+                i++
+            }
+            val key = "thought:${thoughts.first().uuid ?: start}:$start"
+            item { ThoughtGroup(thoughts, key, calls) }
+            continue
+        }
         val call = if (l.kind == "call") calls.byId[l.text] else null
         if (call == null) {
             item(key = summaryKey(l)?.takeIf { keyed.add(it) }) { line(l) } // (a summary keyed, once: SummaryPin)
@@ -521,10 +576,15 @@ fun LazyListScope.drawn(lines: List<Line>, calls: ChatCalls, asking: (Call) -> A
 
 /** Where call id is drawn, as drawn counts items: its item's index, and the group's key (as ToolGroup keys
  * calls.opened) when that item is a group. */
-fun itemOf(lines: List<Line>, calls: ChatCalls, id: String): Pair<Int, String?>? {
+fun itemOf(lines: List<Line>, calls: ChatCalls, id: String, chatModel: String? = null): Pair<Int, String?>? {
     var item = 0
     var i = 0
     while (i < lines.size) {
+        if (lines[i].kind == "thinking" && isGeminiModel(lines[i].model ?: chatModel)) {
+            while (i < lines.size && lines[i].kind == "thinking" && isGeminiModel(lines[i].model ?: chatModel)) i++
+            item++
+            continue
+        }
         val call = if (lines[i].kind == "call") calls.byId[lines[i].text] else null
         if (call == null) {
             item++

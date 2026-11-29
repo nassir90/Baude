@@ -5,6 +5,7 @@ file and terminal capabilities with agy; Baude only handles its permission
 requests and renders its events.  Sign in with ``agy acp --login`` first.
 """
 from collections import deque
+import hashlib
 import itertools
 import json
 import os
@@ -96,11 +97,56 @@ def _tool_output(update):
     return output
 
 
+_ISOLATION_KEYS = (
+    "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    "ANTIGRAVITY_CREDENTIAL_SCOPE",
+    "ANTIGRAVITY_GEMINI_DIR",
+    "ANTIGRAVITY_APP_DATA_DIR",
+    "JETSKI_OAUTH_TOKEN",
+    "GEMINI_API_KEY",
+    "AGY_ADC_AUTH",
+)
+
+
+def resolve_home(profile=""):
+    """Canonical isolated Gemini directory for a named account (or BAUDE_ANTIGRAVITY_HOME), or None for CLI default."""
+    home = accounts.antigravity_home(profile) if profile else os.environ.get("BAUDE_ANTIGRAVITY_HOME")
+    return os.path.realpath(os.path.expanduser(home)) if home else None
+
+
+def credential_scope(home):
+    """Stable per-directory credential scope so isolated accounts never share or touch default agy CLI credentials."""
+    real = os.path.realpath(os.path.expanduser(home))
+    return "baude-" + hashlib.sha256(real.encode("utf-8")).hexdigest()[:16]
+
+
+def launch_spec(exe=None, home=None, env=None, login=False):
+    """(argv, env) for running ``agy acp`` (or ``agy acp --login``) with strict per-account credential isolation.
+
+    An isolated ``home`` always forces file-backed token storage inside its own
+    ``--gemini-dir`` plus a directory-scoped ``ANTIGRAVITY_CREDENTIAL_SCOPE``,
+    so named Baude logins and chats never read or overwrite the default ``agy``
+    CLI keychain login or another named account.  ``home=None`` clears those
+    overrides so the CLI default uses its native sign-in.
+    """
+    args = [exe or antigravity_exe() or "agy", "acp"]
+    base = os.environ | (env or {})
+    child_env = {k: v for k, v in base.items() if k not in _ISOLATION_KEYS}
+    if home:
+        real = os.path.realpath(os.path.expanduser(home))
+        args += ["--gemini-dir", real, "--app-data-dir", "antigravity-acp"]
+        child_env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+        child_env["ANTIGRAVITY_CREDENTIAL_SCOPE"] = credential_scope(real)
+    if login:
+        args.append("--login")
+    return args, child_env
+
+
 def brain_dir(home=None):
     """Where agy keeps its conversations (each in brain/<id>/, its subagents' among them): an account's isolated
     Gemini directory's (home: run with --app-data-dir antigravity-acp), else the CLI's own sign-in's."""
     if home:
-        return os.path.join(os.path.abspath(os.path.expanduser(home)), "antigravity-acp", "brain")
+        return os.path.join(os.path.realpath(os.path.expanduser(home)), "antigravity-acp", "brain")
     return os.path.join(os.path.expanduser("~/.gemini"), "antigravity-cli", "brain")
 
 
@@ -260,10 +306,15 @@ class Subagents:
 
 
 class AntigravityProc(ClaudeProc):
-    """Translate ACP notifications and RPC responses to Baude's Claude-shaped host events."""
+    """Translate ACP notifications and RPC responses to Baude's Claude-shaped host events. What agy says with no
+    session/prompt going (it wakes its model itself as a background command it ran ends, a turn already over) is a turn
+    of its own (own_turn), over once agy's quiet for OWN_TURN_QUIET_S, so nothing shows it working after it's
+    stopped (BaudeInternal#414)."""
+
+    OWN_TURN_QUIET_S = 3
 
     def __init__(self, on_msg, on_exit, cwd, model, resume=None, env=None, exe=None, mode="default",
-                 on_models=None, instructions=None, profile=""):
+                 on_models=None, instructions=None, profile="", home=None):
         self.on_msg, self.on_exit = on_msg, on_exit
         self.dispatch = lambda fn: fn()
         self.cwd, self.model, self.mode = cwd, model, mode
@@ -278,6 +329,7 @@ class AntigravityProc(ClaudeProc):
         self.lock = threading.RLock()
         self.thread = None
         self.turn = False
+        self.own_turn = None  # (a turn agy started itself: its quiet timer, while it's going)
         self.prompts = set()  # (the turn's session/prompt requests not answered yet: its own and those steering it)
         self.turn_error = None
         self.turn_cancelled = False
@@ -293,15 +345,12 @@ class AntigravityProc(ClaudeProc):
         self.resume = resume
         self.config = []
         self.available_modes = []
-        args = [exe or antigravity_exe() or "agy", "acp"]
-        home = accounts.antigravity_home(profile) if profile else os.environ.get("BAUDE_ANTIGRAVITY_HOME")
-        if home:
-            args += ["--gemini-dir", os.path.abspath(os.path.expanduser(home)),
-                     "--app-data-dir", "antigravity-acp"]
+        home = os.path.realpath(os.path.expanduser(home)) if home else resolve_home(profile)
+        args, child_env = launch_spec(exe, home=home, env=env)
         self.subagents = Subagents(self, brain_dir(home))  # (agy's subagents, followed in its own records: #341)
         self.p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True,
-                                  env=os.environ | (env or {}))
+                                  env=child_env)
         threading.Thread(target=self._read_acp, daemon=True).start()
         threading.Thread(target=self._read_errors, daemon=True).start()
         self.rpc("initialize", {"protocolVersion": 1,
@@ -531,6 +580,33 @@ class AntigravityProc(ClaudeProc):
                   duration_ms=int((time.monotonic() - self.started_at) * 1000) if self.started_at else 0,
                   usage={})
 
+    def _said_unprompted(self, kind, update):
+        """agy said something: with no turn going, one of its own begun (a call's end alone isn't: its result's the
+        last turn's); with one of its own going, its quiet timer started again."""
+        with self.lock:
+            if self.turn and self.own_turn is None:
+                return
+            if not self.turn:
+                if kind in ("tool_call", "tool_call_update") and update.get("toolCallId") in self.tools:
+                    return
+                self.turn = True
+                self.last_text, self.text_parts, self.text_id, self.thought_parts = "", [], None, []
+                self.started_at, self.turn_error, self.turn_cancelled = time.monotonic(), None, False
+            else:
+                self.own_turn.cancel()
+            self.own_turn = threading.Timer(self.OWN_TURN_QUIET_S, self._own_turn_quiet)
+            self.own_turn.daemon = True
+            self.own_turn.start()
+
+    def _own_turn_quiet(self, interrupted=False):
+        """agy quiet since its own turn last said anything (or it's interrupted): that turn over."""
+        with self.lock:
+            if self.own_turn is None:
+                return
+            self.own_turn.cancel()
+            self.own_turn = None
+        self.finish(interrupted=interrupted)
+
     def finish(self, error=None, interrupted=False):
         self._flush_thought()
         self._flush_text()
@@ -584,14 +660,14 @@ class AntigravityProc(ClaudeProc):
 
     def _flush_thought(self):
         if self.thought_parts:
-            self.emit("assistant", message={"id": str(uuid.uuid4()), "role": "assistant", "content": [
-                {"type": "thinking", "thinking": "".join(self.thought_parts)}]})
+            self.emit("assistant", message={"id": str(uuid.uuid4()), "role": "assistant", "model": self.model,
+                "content": [{"type": "thinking", "thinking": "".join(self.thought_parts)}]})
             self.thought_parts = []
 
     def _flush_text(self):
         if self.text_parts:
-            self.emit("assistant", message={"id": self.text_id, "role": "assistant", "content": [
-                {"type": "text", "text": "".join(self.text_parts)}]})
+            self.emit("assistant", message={"id": self.text_id, "role": "assistant", "model": self.model,
+                "content": [{"type": "text", "text": "".join(self.text_parts)}]})
             self.text_parts = []
             self.text_id = None
 
@@ -623,6 +699,8 @@ class AntigravityProc(ClaudeProc):
                 return
             update = params.get("update") or {}
             kind = update.get("sessionUpdate")
+            if kind in ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"):
+                self._said_unprompted(kind, update)
             if kind == "agent_message_chunk":
                 self._text(update)
             elif kind == "agent_thought_chunk":
@@ -682,6 +760,10 @@ class AntigravityProc(ClaudeProc):
     def request(self, rid, request):
         subtype = request.get("subtype")
         if subtype == "interrupt":
+            if self.own_turn is not None:  # (agy's own: no prompt to cancel, so over now)
+                self.write({"method": "session/cancel", "params": {"sessionId": self.thread}})
+                self.reply(rid, {"running": True})
+                return self._own_turn_quiet(interrupted=True)
             if self.turn:
                 with self.lock:
                     open_asks, self.asks = list(self.asks), {}
@@ -710,6 +792,8 @@ class AntigravityProc(ClaudeProc):
 
     def kill(self):
         self.stopping = True
+        if self.own_turn is not None:
+            self.own_turn.cancel()
         self.subagents.stop()
         if self.p.poll() is None:
             try:
@@ -728,7 +812,7 @@ class AntigravityProc(ClaudeProc):
                 self.p.kill()
 
 
-def probe(exe, cwd, profile="", timeout=90):
+def probe(exe, cwd, profile="", timeout=90, home=None):
     """Ask a disposable ACP session whether this account is signed in and what models it offers."""
     import tempfile
     with tempfile.TemporaryDirectory(prefix="baude-antigravity-") as folder:
@@ -742,12 +826,17 @@ def probe(exe, cwd, profile="", timeout=90):
                 ready.set()
 
         proc = AntigravityProc(received, lambda _code: ready.set(), folder, "antigravity/default", exe=exe,
-                               on_models=lambda choices: result.extend(choices), profile=profile)
+                               on_models=lambda choices: result.extend(choices), profile=profile, home=home)
         try:
             ready.wait(timeout)
             return authed[0], result
         finally:
             proc.kill()
+
+
+def probe_home(exe, home, timeout=45):
+    """Check whether an isolated Gemini directory is signed in under its own file-backed storage."""
+    return probe(exe, home, profile="", timeout=timeout, home=home)
 
 
 def discover(exe, cwd, profile=""):

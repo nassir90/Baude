@@ -642,6 +642,19 @@ abstract class Screens(private val theme: String) {
         screen("40g-telemetry-errors")
     }
 
+    // (the same page's Connections: its links' latest drops, failed tries and comebacks, how and what the phone was doing)
+    @Test fun telemetryLinks() {
+        telemetryFixture()
+        show {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
+                .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = true).requiredHeight(1640.dp)) {
+                dev.baude.android.TelemetryPage()
+            }
+        }
+        laidOut()
+        screen("40i-telemetry-links")
+    }
+
     // (the foot on a host without line_profiler: what's missing and how it's installed, in Line Profiling's place)
     @Test fun telemetryNoProfiler() {
         telemetryFixture(profiler = false)
@@ -878,7 +891,10 @@ abstract class Screens(private val theme: String) {
                     org.json.JSONObject().put("app", "phone").put("kind", "send").put("fingerprint", "send:input:#")
                         .put("type", "input").put("message", "the server isn't there").put("count", 3)
                         .put("first", now - 7200).put("last", now - 240).put("commit", "1cb8c6ad0f3e").put("wire", 43)
-                        .put("wire_op", "input").put("screen", "Composer.region").put("stack", org.json.JSONArray())
+                        .put("wire_op", "input").put("screen", "Composer.region").put("file", "Header.kt").put("line", 378)
+                        .put("function", "HeaderKt.sendLine").put("stack", org.json.JSONArray(listOf(
+                            "Handler.java:959 Handler.dispatchMessage", "Header.kt:377 HeaderKt\$sendLine\$1.invoke",
+                            "Header.kt:378 HeaderKt.sendLine")))
                         .put("crumbs", org.json.JSONArray(listOf(
                             org.json.JSONObject().put("at", now - 420).put("action", "open").put("screen", "Sidebar.region"),
                             org.json.JSONObject().put("at", now - 300).put("action", "open").put("screen", "Composer.region"),
@@ -889,6 +905,19 @@ abstract class Screens(private val theme: String) {
                         .put("file", "windowdrafts.py").put("line", 331).put("function", "done").put("commit", "1cb8c6ad0f3e")
                         .put("wire", 43).put("screen", "Composer.region").put("part", "send button")
                         .put("stack", org.json.JSONArray()).put("crumbs", org.json.JSONArray()))))
+                "links" -> out.put("links", org.json.JSONArray(listOf(
+                    org.json.JSONObject().put("at", now - 3000).put("kind", "screen_off").put("screen", false),
+                    org.json.JSONObject().put("at", now - 2400).put("kind", "down").put("host", "h1").put("name", "Studio")
+                        .put("place", "lan").put("reason", "silent").put("cause", "frozen").put("up_seconds", 4210.0),
+                    org.json.JSONObject().put("at", now - 2390).put("kind", "failed").put("host", "h1").put("name", "Studio")
+                        .put("place", "lan").put("reason", "timeout").put("cause", "idle").put("attempts", 1)
+                        .put("error", "com.jcraft.jsch.JSchException: timeout: socket is not established"),
+                    org.json.JSONObject().put("at", now - 600).put("kind", "screen_on").put("screen", true),
+                    org.json.JSONObject().put("at", now - 590).put("kind", "up").put("host", "h1").put("name", "Studio")
+                        .put("place", "lan").put("down_seconds", 1810.0).put("attempts", 3),
+                    org.json.JSONObject().put("at", now - 200).put("kind", "down").put("host", "mesh:m1").put("name", "Laptop")
+                        .put("place", "relay").put("reason", "eof").put("cause", "network_changed").put("up_seconds", 390.0))
+                    .map { it.put("app", "phone") }))
                 "events" -> out.put("events", org.json.JSONArray(listOf("chat_opened", "chat_front", "turn_sent", "turn_ended",
                     "chat_left").mapIndexed { i, k -> org.json.JSONObject().put("at", now - 900 + i * 60).put("app", "baude")
                         .put("kind", k).put("host", Mesh.hosts.first().id).put("session", "c1a7e4f0-0000-4000-8000-000000000001")

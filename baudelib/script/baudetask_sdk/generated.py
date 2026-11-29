@@ -1902,8 +1902,9 @@ class TerminalInfo(Obj):
 
 
 class Theme(Obj):
-    """A theme as its host has it (its themes folder's <name>/: theme.css and tokens.json), worked out by the host for
-    every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its colours.
+    """A theme as its host has it (its themes folder's <name>/: theme.css, tokens.json and package.baudetheme), worked
+    out by the host for every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its
+    colours, and its package's skin and scene.
 
         name (string): Its name: its folder's.
         css (string): Its theme.css (GTK CSS, the desktop apps': drawn over all of theirs), empty if it has
@@ -1914,8 +1915,11 @@ class Theme(Obj):
         dark (object): Each colour of schema/tokens' libadwaita and baude groups the theme makes other than
             Baude's own in dark, by its token's path: #rrggbb, or #rrggbbaa where it's see-through. A colour
             made of another (baude.rule of libadwaita.borders) is here when that one's set.
+        package (ThemePackage): Its package (package.baudetheme: its skin and scene, models, textures and
+            shaders), if it has one: the phone fetches it with theme_file.
         error (string): Why its files can't be used, in place of the rest.
     """
+    _refs = {"package": "ThemePackage"}
 
 
 class ThemeFiles(Obj):
@@ -1926,6 +1930,15 @@ class ThemeFiles(Obj):
             its sources written in it) whose sets go over Baude's tokens, then its theme modifier's light or
             dark context over Baude's light or dark; colours of the libadwaita and baude groups only. null with
             none.
+    """
+
+
+class ThemePackage(Obj):
+    """A theme's package as its host lists it: what the phone needs to know whether the one it has is this one.
+
+        size (integer): Its size, in bytes.
+        sha256 (string): Its SHA-256, in hex.
+        version (string): Its manifest's version, empty if it gives none.
     """
 
 
@@ -3039,6 +3052,17 @@ class TerminalsReply(Obj):
     _refs = {"terminals": "TerminalInfo"}
 
 
+class ThemeFileReply(Obj):
+    """theme_file's answer: the piece asked for.
+
+        name (string): The theme's name.
+        offset (integer): Where the piece starts.
+        size (integer): The whole package's size.
+        sha256 (string): The whole package's SHA-256, in hex.
+        data (string): The piece; shorter than asked at its end, empty past it.
+    """
+
+
 class ThemeRemoved(Obj):
     """theme_remove's answer: what it had.
 
@@ -3138,10 +3162,10 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetryModel": TelemetryModel, "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc,
          "TelemetryProfile": TelemetryProfile, "TelemetryProfiling": TelemetryProfiling,
          "TelemetrySample": TelemetrySample, "TelemetryState": TelemetryState, "TelemetryUsage": TelemetryUsage,
-         "TerminalInfo": TerminalInfo, "Theme": Theme, "ThemeFiles": ThemeFiles, "ToolNames": ToolNames,
-         "TurnEnd": TurnEnd, "Update": Update, "UsageLimit": UsageLimit, "UsageReading": UsageReading,
-         "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState, "Where": Where,
-         "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
+         "TerminalInfo": TerminalInfo, "Theme": Theme, "ThemeFiles": ThemeFiles, "ThemePackage": ThemePackage,
+         "ToolNames": ToolNames, "TurnEnd": TurnEnd, "Update": Update, "UsageLimit": UsageLimit,
+         "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState,
+         "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
          "AccountsReply": AccountsReply, "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed,
          "Archived": Archived, "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
          "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened,
@@ -3167,9 +3191,10 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TaskReported": TaskReported, "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted,
          "TasksReply": TasksReply, "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
-         "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeRemoved": ThemeRemoved,
-         "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply, "TranscriptReply": TranscriptReply,
-         "Unarchived": Unarchived, "Unlinked": Unlinked, "Updating": Updating, "WaitsOnReply": WaitsOnReply}
+         "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeFileReply": ThemeFileReply,
+         "ThemeRemoved": ThemeRemoved, "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply,
+         "TranscriptReply": TranscriptReply, "Unarchived": Unarchived, "Unlinked": Unlinked, "Updating": Updating,
+         "WaitsOnReply": WaitsOnReply}
 Obj._types.update(TYPES)
 
 
@@ -5137,6 +5162,16 @@ class Ops(Area):
     def terminals(self, *, host=None):
         """terminals (Terminals): The terminals running on this host, to attach to."""
         return self._call("terminals", {}, host, TerminalsReply)
+
+    def theme_file(self, *, name=None, offset=None, length=None, host=None):
+        """theme_file (ThemeFile): A piece of a theme's package (package.baudetheme): the phone's, to install the
+        theme's skin and scene.
+
+            name (string): The theme's name.
+            offset (integer): Where in the package the piece starts; left out: 0.
+            length (integer): The piece's length at most; left out, or over 1 MiB: 1 MiB.
+        """
+        return self._call("theme_file", {"name": name, "offset": offset, "length": length}, host, ThemeFileReply)
 
     def theme_remove(self, *, name=None, host=None):
         """theme_remove (ThemeRemove): A theme taken away (the undo of one made).

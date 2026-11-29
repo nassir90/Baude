@@ -441,6 +441,19 @@ object Inbox {
  * "Inbox", then how many asks are waiting on every host and the waiting dot; with none, neither. */
 @Composable
 fun InboxRow(onClick: () -> Unit) {
+    val skin = LocalSkin.current?.takeIf { LocalOverScene.current && it.look("inbox") == "foil" }
+    if (skin != null) {
+        // (over a theme's scene: a gold-foil card, its words the foil's)
+        androidx.compose.foundation.layout.Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().foil(skin).padding(6.dp)) {
+            OnPaper(skin.c(skin.foil, "ink", androidx.compose.ui.graphics.Color(0xFFF7DC8A))) { InboxRowPlain(onClick) }
+        }
+        return
+    }
+    InboxRowPlain(onClick)
+}
+
+@Composable
+private fun InboxRowPlain(onClick: () -> Unit) {
     val c = LocalBaude.current
     val n = Inbox.waiting()
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).tip(Wording.Inbox.tip, onClick)
@@ -504,9 +517,11 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     val asks = Inbox.all()
     val pending = chatsWhere { Mesh.dot(it) == "waiting" || !it.asks.isNullOrEmpty() }
     val running = chatsWhere { it.state == "working" && Mesh.dot(it) != "waiting" && it.asks.isNullOrEmpty() }
+    val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
     AskPictures {
-    CompositionLocalProvider(LocalOpenChat provides open) {
-    Box(Modifier.fillMaxSize().background(c.frame)) {
+    CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null)) {
+    Box(Modifier.fillMaxSize().background(if (skin != null) androidx.compose.ui.graphics.Color.Transparent else c.frame)
+        .sceneTouches()) {
         Column(Modifier.fillMaxSize()) {
             Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
             if (asks.isEmpty() && pending.isEmpty() && running.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
@@ -519,7 +534,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     val unsent = asks.filter { !Inbox.open(it.second) && Inbox.pending(it.second) } // (answered, not yet
                     val gone = asks.filter { !Inbox.open(it.second) && !Inbox.pending(it.second) } // taken; then Dismissed)
                     items(top, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
-                        AskCard(h, a) { ask(h, a.id.orEmpty()) }
+                        OnCard(skin) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
                     }
                     if (unsent.isNotEmpty()) {
                         item(key = "h:unsent") { GroupHead(Wording.Inbox.commentPending) }
@@ -550,7 +565,8 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests, folded = folds("pending")) { fold("pending") } }
                         if (!folds("pending")) items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
                             val first = item.s.asks?.firstOrNull()
-                            Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)) { // (its text where the cards' is)
+                            Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
+                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).glass(skin, 8.dp) else Modifier)) { // (its text where the cards' is)
                                 ChatRow(item, first?.let { Wording.Asks.allowTool(tool =
                                     McpNames.permissionTitle(it.tool.orEmpty(), it.input).ifBlank { Wording.Asks.aTool }) }
                                     ?: if (item.s.cut != null) Wording.CutShort.line else null) {
@@ -576,7 +592,8 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     if (running.isNotEmpty()) {
                         item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
                         if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
-                            Box(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)) { ChatRow(item, null) { open(item.hostId, item.id) } }
+                            Box(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
+                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).glass(skin, 8.dp) else Modifier)) { ChatRow(item, null) { open(item.hostId, item.id) } }
                         }
                     }
                 }
@@ -585,6 +602,15 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
         ViewerOverlay()
     }
     }
+    }
+}
+
+/** An ask over a theme's scene: on a postcard (its skin's); as it was without one. */
+@Composable
+private fun OnCard(skin: Skin?, content: @Composable () -> Unit) {
+    if (skin == null || skin.look("toolCard") != "postcard") { content(); return }
+    Postcard(skin, Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).padding(start = 4.dp, top = 6.dp, bottom = 6.dp)) {
+        content()
     }
 }
 
@@ -599,11 +625,13 @@ private fun ChatRow(item: Item, tag: String?, onClick: () -> Unit) {
 @Composable
 private fun GroupHead(text: String, folded: Boolean? = null, small: Boolean = false, toggle: () -> Unit = {}) {
     val c = LocalBaude.current
+    val skin = LocalSkin.current?.takeIf { LocalOverScene.current } // (over a theme's scene: the skin's title, white)
+    val style = Type.folder.copy(fontSize = Type.body.fontSize * 0.93f).let { if (skin != null) it.skinned(skin, 1.5f).overScene(skin) else it }
     Row(Modifier.fillMaxWidth().padding(top = if (small) 6.dp else 14.dp, bottom = 4.dp)
         .then(if (folded != null) Modifier.clickable(onClick = toggle) else Modifier),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(text, style = Type.folder.copy(fontSize = Type.body.fontSize * 0.93f), color = c.fg, maxLines = 1,
-            modifier = Modifier.alpha(0.6f).padding(start = Gap.inside + 14.dp)) // (where the cards' text starts)
+        Text(text, style = style, color = if (skin != null) style.color else c.fg, maxLines = 1,
+            modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).padding(start = Gap.inside + 14.dp)) // (where the cards' text starts)
         if (folded != null) Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
             Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
                 if (folded) Wording.Common.expand else Wording.Common.collapse, tint = c.fg, modifier = Modifier.size(16.dp.icon))

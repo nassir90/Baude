@@ -424,7 +424,8 @@ def finish_task(tid, status="completed", summary=None):
         return
     system("task_updated", task_id=tid, patch={"status": status})
     system("task_notification", task_id=tid, tool_use_id=t["tool_use_id"], status=status,
-           output_file=t["output_file"], summary=summary or t["summary"], usage=t.get("usage"))
+           output_file=t["output_file"], summary=summary or t["summary"], message=summary or t["summary"],
+           usage=t.get("usage"))
     keep("user", {"role": "user", "content": f"<task-notification>\n<task-id>{tid}</task-id>\n<tool-use-id>"
                   f"{t['tool_use_id']}</tool-use-id>\n<output-file>{t['output_file']}</output-file>\n<status>{status}"
                   f"</status>\n<summary>{summary or t['summary']}</summary>\n</task-notification>"},

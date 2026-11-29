@@ -1068,7 +1068,8 @@ class ProcessRow(Gtk.ListBoxRow):
         self.task_id = tid
         rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.set_child(rows)
-        self.head = Adw.ActionRow(title_lines=1, subtitle_lines=1)
+        header = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["process-header"])
+        self.head = Adw.ActionRow(title_lines=1, subtitle_lines=1, activatable=False)
         self.status = StatusSlot()
         self.head.add_prefix(self.status)
         self.stop = Gtk.Button(icon_name="media-playback-stop-symbolic",
@@ -1091,7 +1092,8 @@ class ProcessRow(Gtk.ListBoxRow):
         self.head.add_controller(click)
         self.title, self.subtitle = (next(w for w in walk(self.head) if isinstance(w, Gtk.Label) and w.has_css_class(c))
                                      for c in ("title", "subtitle"))
-        rows.append(self.head)
+        header.append(self.head)
+        rows.append(header)
         # its command and its output: under its line, or the page's whole
         self.inside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_start=12, margin_end=12,

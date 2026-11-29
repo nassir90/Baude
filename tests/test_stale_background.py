@@ -81,7 +81,8 @@ class ServerStaleBackground(unittest.TestCase):
         self.assertEqual([c["id"] for c in s.commands()], ["bg1", "bg2"])
         self.assertEqual(s.listing()["running_tasks"], ["ag1", "bg1", "bg2"])
         # Notifications remove them
-        self.assertTrue(srv.track(s, {"type": "system", "subtype": "task_notification", "task_id": "bg1"}))
+        self.assertTrue(srv.track(s, {"type": "system", "subtype": "task_notification", "task_id": "bg1",
+                                      "message": "Command finished"}))
         self.assertTrue(srv.track(s, {"type": "system", "subtype": "task_notification", "task_id": "ag1"}))
         self.assertEqual(s.running_tasks(), ["bg2"])
 

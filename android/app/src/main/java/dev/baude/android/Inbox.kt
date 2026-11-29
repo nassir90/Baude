@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -473,9 +474,14 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                             }
                         }
                     }
+                    fun folds(name: String) = "inbox:$name" in HomePrefs.collapsed // (Pending, Running: folded as
+                    fun fold(name: String) {                                          //  left, #410)
+                        if (!HomePrefs.collapsed.remove("inbox:$name")) HomePrefs.collapsed.add("inbox:$name")
+                        HomePrefs.save()
+                    }
                     if (pending.isNotEmpty()) {
-                        item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests) }
-                        items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
+                        item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests, folded = folds("pending")) { fold("pending") } }
+                        if (!folds("pending")) items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
                             val first = item.s.asks?.firstOrNull()
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)) { // (its text where the cards' is)
                                 ChatRow(item, first?.let { Wording.Asks.allowTool(tool =
@@ -501,8 +507,8 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         }
                     }
                     if (running.isNotEmpty()) {
-                        item(key = "h:running") { GroupHead(Wording.Signal.running) }
-                        items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
+                        item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
+                        if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
                             Box(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)) { ChatRow(item, null) { open(item.hostId, item.id) } }
                         }
                     }
@@ -1237,12 +1243,14 @@ fun AskInChat(id: String) {
 /** What the person wrote in an ask's box (#639): a bubble on the right; while its model hasn't taken it, Pending and
  * Send to model now (its chat interrupted so it takes it: inbox_send_now). */
 @Composable
-private fun Comment(host: String, id: String, cm: JSONObject) {
+private fun Comment(host: String, id: String, cm: JSONObject, time: Boolean = false) {
     val c = LocalBaude.current
+    val bubble = c.accentBg.copy(alpha = 0.14f).compositeOver(c.inside)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(c.accentBg.copy(alpha = 0.14f))
+        Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(bubble)
             .padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(cm.optString("text"), style = Type.body, color = c.fg)
+            MessageBubbleMarkdown(cm.optString("text"), bubble)
+            if (time) Text(askWhen(cm.optDouble("at", 0.0)), style = Type.caption, color = c.dim)
             if (cm.optBoolean("pending")) Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(Wording.Inbox.commentPending, style = Type.caption, color = c.dim)
@@ -1310,13 +1318,7 @@ private fun ThreadHistory(host: String, a: Msg.InboxAsk) {
                     .clickable { whole = on }.padding(horizontal = 12.dp, vertical = 6.dp))
         }
         for ((_, n, comment) in items.sortedBy { it.first }) {
-            if (comment != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(c.accentBg.copy(alpha = 0.14f))
-                    .padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(comment.optString("text"), style = Type.body, color = c.fg)
-                    Text(askWhen(comment.optDouble("at", 0.0)), style = Type.caption, color = c.dim)
-                }
-            } else VersionItem(a, n, whole)
+            if (comment != null) Comment(host, a.id.orEmpty(), comment, time = true) else VersionItem(a, n, whole)
         }
     }
 }

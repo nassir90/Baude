@@ -3,7 +3,7 @@
   "messages": {
     "ongoing": "Ongoing",
     "all": "All",
-    "send_feedback": "Send Feedback…",
+    "send_feedback": "Send Feedback",
     "loading": "Loading issues…",
     "nothing_ongoing": "Nothing ongoing",
     "captures": ".input {$n :number} .match $n one {{ · {$n} capture}} * {{ · {$n} captures}}",
@@ -15,7 +15,7 @@
     "not_there_before": "Not there before this fix",
     "none": "None",
     "image_unreadable": "This image can't be read",
-    "ask_for_changes": "Ask for changes…",
+    "ask_for_changes": "Ask for changes",
     "send_tip": "Say it on the issue, and fix it again",
     "stop_tip": "Stop the fix running on this machine",
     "reopen": "Reopen",

@@ -28,6 +28,7 @@ import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos
 import telemetryview  # noqa: E402  (its chats' activity, told to this machine's host)
 from chatparts import QueuedTurn, SenderTurn, UserTurn  # noqa: E402
 from widgets import discard, load_settings, save_settings  # noqa: E402,F401
+import markdownview  # noqa: E402
 from markdownview import ARTIFACT_TITLES, GIT_SCHEME, MarkdownView  # noqa: E402,F401
 from codeview import CodePage  # noqa: E402,F401
 from startup import LAUNCHER  # noqa: E402
@@ -678,18 +679,17 @@ class WindowDrafts:
         return blocks
 
     def user_bubble(self, text, atts):
-        bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, halign=Gtk.Align.END)
-        bubble.add_css_class("user-bubble")
+        import inboxreply
+        said = baudelib.wire.unsaid(text).strip() or text
+        got = inboxreply.parse(said) if text else None
+        bubble = markdownview.message_bubble("" if got is not None else said)
         if atts:
             row = Gtk.Box(spacing=6, halign=Gtk.Align.END)
             for a in atts:
                 row.append(attachment_widget(a, 96))
-            bubble.append(row)
-        import inboxreply
-        if text and (got := inboxreply.parse(baudelib.wire.unsaid(text).strip() or text)) is not None:
+            bubble.prepend(row)
+        if got is not None:
             bubble.append(inboxreply.card(got))  # (an Inbox answer: a card, not its markup)
-        elif text:  # (never the line a host puts at a message's head for its agent, wherever it's drawn: #374)
-            bubble.append(MarkdownView(baudelib.wire.unsaid(text).strip() or text))
         return bubble
 
     def chat_senders(self):

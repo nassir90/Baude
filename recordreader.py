@@ -357,8 +357,8 @@ class PagesList(Gtk.Box):
         menu = Gio.Menu()
         sections = [(("New Page…", "pages.new-under"),)]
         if row.page != HOME:
-            sections.append(((wording.say("common.rename_ellipsis"), "pages.rename"),
-                             (wording.say("common.delete_ellipsis"), "pages.delete")))
+            sections.append(((wording.say("common.rename"), "pages.rename"),
+                             (wording.say("common.delete"), "pages.delete")))
         for items in sections:
             section = Gio.Menu()
             for label_, action in items:

@@ -145,7 +145,7 @@ abstract class Screens(private val theme: String) {
 
     // (Settings → Subscriptions on workshop, the host picked, which has claude: Claude's Work and Home, folders signed
     // in to with claude auth login, each card's usage read as the page is shown; Codex's Personal;
-    // then an account's ⋮, Add account (the sign-in, its page's link and the code box) and Remove…)
+    // then an account's ⋮, Add account (the sign-in, its page's link and the code box) and Remove)
     @Test fun subscriptions() {
         accountsFixture()
         show { SettingsScreen({}, {}, page = 1) }
@@ -450,7 +450,7 @@ abstract class Screens(private val theme: String) {
         show { SettingsScreen({}, {}, page = 1) }
         laidOut()
         tap("Change this account", nth = 1)
-        tap("Remove…")
+        tap("Remove")
         screen("05e-subscriptions-remove")
     }
 
@@ -491,7 +491,7 @@ abstract class Screens(private val theme: String) {
         show { SettingsScreen({}, {}, page = 1) }
         laidOut()
         tap("Change this account")
-        tap("Replace Token…")
+        tap("Replace Token")
         screen("05c-subscriptions-token")
     }
 
@@ -513,7 +513,7 @@ abstract class Screens(private val theme: String) {
     }
 
     // (☰ → Docker on workshop: colima's running containers (a Compose project, shop, and a redis), a row inspected as
-    // YAML, the categories, and Remove… asked first)
+    // YAML, the categories, and Remove asked first)
     @Test fun docker() {
         dockerFixture()
         show { dev.baude.android.DockerScreen(Mesh.hosts.first().id, {}) }
@@ -543,9 +543,9 @@ abstract class Screens(private val theme: String) {
         dockerFixture()
         show { dev.baude.android.DockerScreen(Mesh.hosts.first().id, {}) }
         laidOut()
-        tap(dev.baude.android.Wording.Common.removeEllipsis)
+        tap(dev.baude.android.Wording.Common.remove)
         laidOut()
-        tap(dev.baude.android.Wording.Common.removeEllipsis, nth = 4)
+        tap(dev.baude.android.Wording.Common.remove, nth = 4)
         laidOut()
         screen("41d-docker-remove")
     }
@@ -642,7 +642,7 @@ abstract class Screens(private val theme: String) {
         screen("40g-access")
     }
 
-    // (a chat's Access…: its own rules for managing it, Read its own, Write the host's)
+    // (a chat's Access: its own rules for managing it, Read its own, Write the host's)
     @Test fun chatAccess() {
         accessFixture()
         show { dev.baude.android.ChatAccess(Item("h1", Mesh.sessions.getValue("h1")[1], 0)) {} }
@@ -848,7 +848,7 @@ abstract class Screens(private val theme: String) {
                 "counted" -> out.put("counted", org.json.JSONArray(listOf(
                     listOf("phone", "screen", "Composer.region", 41, 9340.0), listOf("baude", "part", "Composer.region/send button", 212, 3.4),
                     listOf("baude", "screen", "Telemetry.dialog", 9, 410.0), listOf("phone", "part", "Settings.dialog|copy:telemetry.collect", 3, 0.02),
-                    listOf("record", "menu", "RecordMenu.menu/Settings…", 12, 0.9), listOf("host", "op", "input", 233, 1.2),
+                    listOf("record", "menu", "RecordMenu.menu/Settings", 12, 0.9), listOf("host", "op", "input", 233, 1.2),
                     listOf("baude", "part", "Sidebar.region/New session button", 17, 6.1), listOf("host", "op", "transcript", 88, 10.4),
                     listOf("baude", "callback", "windowview.WindowView.load_history", 30, 8.7),
                     listOf("baude", "callback", "windowview.WindowView.load_history_and_scroll_to_the_message_the_user_was_reading", 4, 2.1)).map { (app, kind, name, n, sec) ->
@@ -1080,7 +1080,7 @@ abstract class Screens(private val theme: String) {
         versionsFixture()
         show { MeshScreen {} }
         tap("Menu")
-        tap("Rename…")
+        tap("Rename")
         screen("06-mesh-rename")
     }
 
@@ -1088,7 +1088,7 @@ abstract class Screens(private val theme: String) {
         versionsFixture()
         show { MeshScreen {} }
         tap("Menu")
-        tap("Remove…")
+        tap("Remove")
         screen("06-mesh-remove")
     }
 
@@ -1104,10 +1104,10 @@ abstract class Screens(private val theme: String) {
 
     @Test fun folderPlusOpens() = newChat("93-folder-plus") { tap("New session in ~/garden, on workshop") }
 
-    /** Open folder…: the step from the host's home, its folders listed; a path typed, the folders it begins; a folder
+    /** Open folder: the step from the host's home, its folders listed; a path typed, the folders it begins; a folder
      * tapped, browsed into; Open: the chat in it. */
     @Test fun openFolderOpens() = newChat("95-open-folder-opened") {
-        tap("Open folder…")
+        tap("Open folder")
         screen("94-open-folder")
         typeIn("/home/dev/ga")
         screen("94b-open-folder-typed")
@@ -1116,10 +1116,10 @@ abstract class Screens(private val theme: String) {
         tap("Open")
     }
 
-    /** Open folder…'s keys, a keyboard's: a path's last part beginning one folder, Tab: it; Down twice: the second
+    /** Open folder's keys, a keyboard's: a path's last part beginning one folder, Tab: it; Down twice: the second
      * folder picked; a folder tapped, then Back: out of it again. */
     @Test fun openFolderKeys() = newChat("95b-open-folder-keys-opened") {
-        tap("Open folder…")
+        tap("Open folder")
         typeIn("/home/dev/ga")
         press(android.view.KeyEvent.KEYCODE_TAB)
         screen("94d-open-folder-tab")
@@ -1200,7 +1200,7 @@ abstract class Screens(private val theme: String) {
         render("41-home-phone") { HomeScreen() }
     }
 
-    @Test fun makeBot() { // (a chat on workshop, its row's Make Bot…: the Bot's name, its chat's title to keep or type over)
+    @Test fun makeBot() { // (a chat on workshop, its row's Make Bot: the Bot's name, its chat's title to keep or type over)
         show { BotSettings(Item("h1", Mesh.sessions.getValue("h1")[1], 0)) {} }
         screen("42-make-bot")
     }
@@ -1276,6 +1276,22 @@ abstract class Screens(private val theme: String) {
         tap(dev.baude.android.Wording.Inbox.dismissed)
         laidOut()
         screen("inbox-7-dismissed")
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+    }
+
+    @Test @Config(qualifiers = "+h1300dp") fun inboxMarkdownBubble() {
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+        dismissedFixture()
+        val asks = dev.baude.android.Inbox.asks.getValue("h1").toMutableList()
+        val done = asks[1]
+        asks[1] = Msg.InboxAsk.from(done.json().put("answer", done.answer!!.json()
+            .put("text", "**Reviewed** the changes:\n- Added a chart\n- Fixed the empty week")))
+        dev.baude.android.Inbox.asks["h1"] = asks
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        tap(dev.baude.android.Wording.Inbox.dismissed)
+        laidOut()
+        screen("inbox-markdown-bubble")
         dev.baude.android.HomePrefs.inboxOpen.value = false
     }
 
@@ -1957,7 +1973,7 @@ I rewrote byte-pair merging to work on one flat array instead of a list of strin
         screen("09c-home-session-menu")
     }
 
-    @Test fun homeCodexSessionMenu() { // (a Codex chat's long-press menu: Make Bot… too)
+    @Test fun homeCodexSessionMenu() { // (a Codex chat's long-press menu: Make Bot too)
         Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
             if (it.title == "Why the build is slow") Msg.Session.from(it.json().put("model", "codex/default")) else it
         }
@@ -1967,7 +1983,7 @@ I rewrote byte-pair merging to work on one flat array instead of a list of strin
         screen("09c-home-codex-session-menu")
     }
 
-    // (a Bot's long-press menu: Rotate after Bot Settings…; then, rotated, its new chat empty, and a search finding its past
+    // (a Bot's long-press menu: Rotate after Bot Settings; then, rotated, its new chat empty, and a search finding its past
     // thread under Archived)
     @Test fun homeBotMenu() {
         workshopBot()

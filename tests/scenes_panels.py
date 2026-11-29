@@ -351,7 +351,7 @@ def _(app):
 
 
 def open_folder_step(app, typed=None, into=None, keys=()):
-    """A window on lab-mac, Open folder… pressed: "Open a folder on lab-mac" from the folder last used there, its
+    """A window on lab-mac, Open folder pressed: "Open a folder on lab-mac" from the folder last used there, its
     folders listed; typed: a path typed instead; into: a folder in the list clicked; keys: then these pressed in the
     path (Gdk keyvals)."""
     win = network_window(app)
@@ -381,7 +381,7 @@ def open_folder_step(app, typed=None, into=None, keys=()):
     return win
 
 
-@scene("55f3-network-open-folder", "Open folder… with lab-mac picked: \"Open a folder on lab-mac\", from the folder "
+@scene("55f3-network-open-folder", "Open folder with lab-mac picked: \"Open a folder on lab-mac\", from the folder "
                                    "last used there, its folders listed under the path")
 def _(app):
     return open_folder_step(app)
@@ -464,7 +464,7 @@ def _(app):
     return win
 
 
-@scene("55k-network-add-server", "New session's host right-clicked → Add Host…: another machine's host, by where ssh goes (an "
+@scene("55k-network-add-server", "New session's host right-clicked → Add Host: another machine's host, by where ssh goes (an "
                                  "alias, or user@host); kept from then on, reached or not")
 def _(app):
     win = network_window(app)
@@ -530,7 +530,7 @@ def _(app):
     return win
 
 
-@scene("55s-network-host-menu", "Right-click New session's host, one reached over ssh: Deactivate, then Add Host…")
+@scene("55s-network-host-menu", "Right-click New session's host, one reached over ssh: Deactivate, then Add Host")
 def _(app):
     win = network_window(app, None, host=None)
     r = studio(win)
@@ -557,7 +557,7 @@ BOTS = {"Write the release notes for 2.4": "Juniper", "Plan the Q1 roadmap": "Fe
 
 
 def lab_bots(win):
-    """Two of lab-mac's chats made Bots (Juniper and Fern), as Make Bot… makes them, and the sidebar showing them; made
+    """Two of lab-mac's chats made Bots (Juniper and Fern), as Make Bot makes them, and the sidebar showing them; made
     chats again as the window goes, for the next scene."""
     server = NET["lab"][0]
 
@@ -582,7 +582,7 @@ def _(app):
     return win
 
 
-@scene("55w-network-make-bot", "Right-click a chat on lab-mac → Make Bot…: its picture, Choose Picture…, and the "
+@scene("55w-network-make-bot", "Right-click a chat on lab-mac → Make Bot: its picture, Choose Picture, and the "
                                "Bot's name, the chat's title to keep or type over")
 def _(app):
     win = network_window(app, None)
@@ -602,7 +602,7 @@ def _(app):
     return win
 
 
-@scene("55g-network-session-menu", "Right-click a network session: Rename…, Archive and Move to Trash…, done on its "
+@scene("55g-network-session-menu", "Right-click a network session: Rename, Archive and Move to Trash, done on its "
                                    "host; one at a turn: Stop; one whose host is gone: Delete (it comes back when it's "
                                    "used again)")
 def _(app):
@@ -627,7 +627,7 @@ def _(app):
     return win
 
 
-@scene("55j-network-renamed", "A network session renamed (Rename…, or F2): its server renames it, and it's listed "
+@scene("55j-network-renamed", "A network session renamed (Rename, or F2): its server renames it, and it's listed "
                               "and shown by its new name")
 def _(app):
     network_fixture()
@@ -1104,7 +1104,7 @@ def feedback_with_capture(win, regions=True):
     return cap
 
 
-@scene("90-feedback-dialog", "Menu → Send Feedback…: what's the issue or suggestion, and an empty box with + to "
+@scene("90-feedback-dialog", "Menu → Send Feedback: what's the issue or suggestion, and an empty box with + to "
                              "add a screen capture")
 def _(app):
     win = app.window(opts())
@@ -1294,7 +1294,7 @@ def window_png(app, css=None):
 
 
 def saved_note(name, text, png, issue=None):
-    """A note as Send Feedback… leaves it, with a capture."""
+    """A note as Send Feedback leaves it, with a capture."""
     folder = os.path.join(baude.feedback_dir(), name)
     os.makedirs(folder, exist_ok=True)
     with open(os.path.join(folder, "feedback.md"), "w") as f:

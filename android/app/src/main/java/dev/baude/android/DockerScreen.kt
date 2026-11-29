@@ -641,13 +641,13 @@ private fun RowButtons(st: DockerState, row: Msg.DockerRow) {
         button(Adwaita.Logs, Wording.Kube.logs, row.logs == true) { st.showLogs(row) }
         button(Adwaita.UtilitiesTerminal, Wording.Kube.shell, !row.shell.isNullOrEmpty() && takes(st.hostId, "terminal")) { st.showShell(row) }
         Box {
-            button(Adwaita.ViewMore, Wording.Common.removeEllipsis, !row.actions.isNullOrEmpty()) { open = true }
+            button(Adwaita.ViewMore, Wording.Common.remove, !row.actions.isNullOrEmpty()) { open = true }
             Popover(open, { open = false }) {
                 for (a in row.actions.orEmpty()) MenuChoice(when (a) {
                     "start" -> Wording.NewSession.start
                     "stop" -> Wording.Common.stop
                     "restart" -> Wording.SharedSettings.restart
-                    else -> Wording.Common.removeEllipsis
+                    else -> Wording.Common.remove
                 }, false) { open = false; st.act(row, a) }
             }
         }

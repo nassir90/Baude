@@ -306,7 +306,12 @@ class Subagents:
 
 
 class AntigravityProc(ClaudeProc):
-    """Translate ACP notifications and RPC responses to Baude's Claude-shaped host events."""
+    """Translate ACP notifications and RPC responses to Baude's Claude-shaped host events. What agy says with no
+    session/prompt going (it wakes its model itself as a background command it ran ends, a turn already over) is a turn
+    of its own (own_turn), over once agy's quiet for OWN_TURN_QUIET_S, so nothing shows it working after it's
+    stopped (BaudeInternal#414)."""
+
+    OWN_TURN_QUIET_S = 3
 
     def __init__(self, on_msg, on_exit, cwd, model, resume=None, env=None, exe=None, mode="default",
                  on_models=None, instructions=None, profile="", home=None):
@@ -324,6 +329,7 @@ class AntigravityProc(ClaudeProc):
         self.lock = threading.RLock()
         self.thread = None
         self.turn = False
+        self.own_turn = None  # (a turn agy started itself: its quiet timer, while it's going)
         self.prompts = set()  # (the turn's session/prompt requests not answered yet: its own and those steering it)
         self.turn_error = None
         self.turn_cancelled = False
@@ -574,6 +580,33 @@ class AntigravityProc(ClaudeProc):
                   duration_ms=int((time.monotonic() - self.started_at) * 1000) if self.started_at else 0,
                   usage={})
 
+    def _said_unprompted(self, kind, update):
+        """agy said something: with no turn going, one of its own begun (a call's end alone isn't: its result's the
+        last turn's); with one of its own going, its quiet timer started again."""
+        with self.lock:
+            if self.turn and self.own_turn is None:
+                return
+            if not self.turn:
+                if kind in ("tool_call", "tool_call_update") and update.get("toolCallId") in self.tools:
+                    return
+                self.turn = True
+                self.last_text, self.text_parts, self.text_id, self.thought_parts = "", [], None, []
+                self.started_at, self.turn_error, self.turn_cancelled = time.monotonic(), None, False
+            else:
+                self.own_turn.cancel()
+            self.own_turn = threading.Timer(self.OWN_TURN_QUIET_S, self._own_turn_quiet)
+            self.own_turn.daemon = True
+            self.own_turn.start()
+
+    def _own_turn_quiet(self, interrupted=False):
+        """agy quiet since its own turn last said anything (or it's interrupted): that turn over."""
+        with self.lock:
+            if self.own_turn is None:
+                return
+            self.own_turn.cancel()
+            self.own_turn = None
+        self.finish(interrupted=interrupted)
+
     def finish(self, error=None, interrupted=False):
         self._flush_thought()
         self._flush_text()
@@ -666,6 +699,8 @@ class AntigravityProc(ClaudeProc):
                 return
             update = params.get("update") or {}
             kind = update.get("sessionUpdate")
+            if kind in ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"):
+                self._said_unprompted(kind, update)
             if kind == "agent_message_chunk":
                 self._text(update)
             elif kind == "agent_thought_chunk":
@@ -725,6 +760,10 @@ class AntigravityProc(ClaudeProc):
     def request(self, rid, request):
         subtype = request.get("subtype")
         if subtype == "interrupt":
+            if self.own_turn is not None:  # (agy's own: no prompt to cancel, so over now)
+                self.write({"method": "session/cancel", "params": {"sessionId": self.thread}})
+                self.reply(rid, {"running": True})
+                return self._own_turn_quiet(interrupted=True)
             if self.turn:
                 with self.lock:
                     open_asks, self.asks = list(self.asks), {}
@@ -753,6 +792,8 @@ class AntigravityProc(ClaudeProc):
 
     def kill(self):
         self.stopping = True
+        if self.own_turn is not None:
+            self.own_turn.cancel()
         self.subagents.stop()
         if self.p.poll() is None:
             try:

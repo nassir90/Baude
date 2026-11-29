@@ -9,7 +9,7 @@
     {
       "name": "Rename…",
       "shows": "\"Rename…\". Shown for every session except a gone host's. Opens the Rename dialog (RenameSession.dialog.json).",
-      "copy": ["common.rename_ellipsis"],
+      "copy": ["common.rename"],
       "actions": [
         {"by": "click", "does": "Opens Rename session / Rename Bot."},
         {"by": "key F2", "does": "Same, on the focused or selected row."}
@@ -27,7 +27,7 @@
     {
       "name": "Bot items",
       "shows": "Only for a top-level session on a host that is alive, supports Bots, and runs a model of Claude's, pi's or Codex's program (not a fork): either \"Make Bot…\" (a plain chat) or both \"Bot Settings…\" and \"Turn Back into a Chat\" (a Bot). They sit right after Rename…, before Move to Group.",
-      "copy": ["sidebar.make_bot_ellipsis", "sidebar.bot_settings_ellipsis", "sidebar.unbot"],
+      "copy": ["bot_settings.make_bot", "bot_settings.settings", "sidebar.unbot"],
       "actions": [
         {"by": "click Make Bot… / Bot Settings…", "does": "Opens the Make Bot / Bot Settings dialog (BotSettings.dialog.json)."},
         {"by": "click Turn Back into a Chat", "does": "The host lists it as a plain chat again; its memory and picture stay on the host for if it is made a Bot again."}
@@ -78,14 +78,14 @@
     {
       "name": "Access…",
       "shows": "\"Access…\", for a chat on a host that's up, just before Move to Trash…; not for a Claude Desktop chat the host only lists (taken_up false), which goes by the host's rule. Opens Chat Access (ChatAccess.dialog.json).",
-      "copy": ["access.access_ellipsis"],
+      "copy": ["access.title"],
       "actions": [{"by": "click", "does": "Opens Chat Access."}],
       "decisions": [{"said": "Individual chats should have override policies for agent management (paraphrased)", "rule": "A host chat's row menu has Access…, before Move to Trash…, on every app", "decided": "2026-11-26", "source": [{"issue": "BaudeInternal#231"}]}]
     },
     {
       "name": "Move to Trash…",
       "shows": "\"Move to Trash…\" Opens the confirmation (MoveToTrash.dialog.json). Not shown for a session on a gone host (see Delete).",
-      "copy": ["trash.move_dots"],
+      "copy": ["trash.move"],
       "actions": [
         {"by": "click", "does": "Opens Move “<title>” to the trash?"}
       ]

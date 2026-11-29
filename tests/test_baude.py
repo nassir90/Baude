@@ -3961,6 +3961,27 @@ def test_cut_short_chat_has_a_yellow_dot(app):
         close(win)
 
 
+def test_sidebar_group_filter_kept_as_picked(app):
+    """The sidebar's groups are filtered as they were picked, across a restart (BaudeInternal#393): a group not listed
+    yet (Claude Desktop's, another host's, before they're listed) doesn't make every group shown again, and every
+    group listed so far being picked is kept as picked, not saved as all of them (which would bring Desktop back)."""
+    import widgets
+    win = app.window()
+    try:
+        widgets.save_settings(sidebar_groups=["Work", "Elsewhere"])
+        assert win.sidebar.group_filter() == {"Work", "Elsewhere"}
+        widgets.save_settings(sidebar_groups=["Not listed yet"])
+        assert win.sidebar.group_filter() == {"Not listed yet"}, "kept, not every group"
+        known = [k for k, *_ in win.sidebar.known_groups()]
+        win.sidebar.filtered(sidebar_groups=known)
+        assert widgets.load_settings().get("sidebar_groups") == sorted(known), "kept as picked, not as all"
+        win.sidebar.filtered(sidebar_groups=None)
+        assert widgets.load_settings().get("sidebar_groups") is None and win.sidebar.group_filter() is None
+    finally:
+        widgets.save_settings(sidebar_groups=None)
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

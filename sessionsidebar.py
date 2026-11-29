@@ -316,16 +316,13 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             [("", wording.say("sidebar.no_group"), "")]
 
     def picked(self, name, known):
-        """The groups picked (settings' sidebar_groups) that are still there (an empty set: none picked), or None: all
-        of them (none of those picked there, or every one there picked)."""
+        """The groups picked (settings' sidebar_groups; an empty set: none picked), or None: all of them. As they were
+        picked, whatever's listed yet: one not there yet (another host's, Claude Desktop's, not listed yet after a
+        start) keeps its place, and what wasn't picked stays out, never every group again (BaudeInternal#393)."""
         shown = load_settings().get(name)
         if not isinstance(shown, list):
             return None
-        if not shown:
-            return set()
-        keys = {key for key, *_ in known}
-        shown = set(shown) & keys
-        return shown if shown and shown != keys else None
+        return set(shown)
 
     def host_filter(self):
         """{the one host whose chats are listed}: New session's (shown_host)."""
@@ -342,9 +339,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
 
     def filtered(self, **picked):
         """Groups picked (sidebar_groups=[names], [] for none; None: all of them, as is every one there): listed."""
-        known = {"sidebar_groups": self.known_groups}
-        save_settings(**{name: None if keys is None or keys and set(keys) >= {k for k, *_ in known[name]()} else keys
-                         for name, keys in picked.items()})
+        save_settings(**{name: None if keys is None else sorted(keys) for name, keys in picked.items()})  # (all of
+        # them only as All's said it: not every group listed so far, which may be all but one not listed yet, #393)
         self.fill_filters()
         self.fill()
 

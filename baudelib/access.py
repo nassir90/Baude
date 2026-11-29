@@ -19,6 +19,7 @@ kept before its capability was split is both of its sides' (Access Rules': write
 them). The rule each op is checked for is OPS's; a chat's (FOUND) are checked as the chat's found (allowed's session),
 and some ask more of it (needs). What's refused is answered with wire's access_denied, naming the rule."""
 import os
+import re
 import threading
 
 from baudelib import wire, wording
@@ -182,20 +183,49 @@ def named(rule):
                        side=wording.say("access.read" if rule.endswith("_read") else "access.write"))
 
 
+GROUP = "group:"  # (a rule's member that's a group of hosts: "group:<its name>", BaudeInternal#319)
+GROUP_NAME = re.compile(r"[\w][\w .-]{0,39}")
+GROUPS_MAX = 32
+
+
+def group_of(member):
+    """The name of the group a rule's member names ("group:<name>"), or None for a member's own id."""
+    if isinstance(member, str) and member.startswith(GROUP) and GROUP_NAME.fullmatch(member[len(GROUP):]):
+        return member[len(GROUP):]
+    return None
+
+
 def clean(rule):
-    """A rule as it's kept: who, and chosen's members (ids, each once, in order); ValueError for one that isn't."""
+    """A rule as it's kept: who, and chosen's members (ids, or groups of them as "group:<name>"; each once, in
+    order); ValueError for one that isn't."""
     if not isinstance(rule, dict) or rule.get("who") not in WHO:
         raise ValueError(wording.say("access.bad_rule"))
     if rule["who"] != "chosen":
         return {"who": rule["who"]}
     members = rule.get("members") if isinstance(rule.get("members"), list) else []
-    return {"who": "chosen", "members": list(dict.fromkeys(m for m in members if wire.is_id(m)))[:MEMBERS_MAX]}
+    return {"who": "chosen", "members": list(dict.fromkeys(m for m in members if wire.is_id(m) or group_of(m)))[
+        :MEMBERS_MAX]}
 
 
-def lets(rule, member):
-    """Does rule let member (an id) in?"""
+def clean_groups(groups):
+    """Host groups as they're kept: {name: [member ids, each once]}; ValueError for any that aren't."""
+    if not isinstance(groups, dict) or len(groups) > GROUPS_MAX:
+        raise ValueError(wording.say("access.bad_groups"))
+    out = {}
+    for name, members in groups.items():
+        if not isinstance(name, str) or not GROUP_NAME.fullmatch(name.strip()) or not isinstance(members, list):
+            raise ValueError(wording.say("access.bad_groups"))
+        out[name.strip()] = list(dict.fromkeys(m for m in members if wire.is_id(m)))[:MEMBERS_MAX]
+    return out
+
+
+def lets(rule, member, groups=None):
+    """Does rule let member (an id) in: itself chosen, or a group of hosts it's in (groups: {name: ids})?"""
     who = (rule or EVERYBODY).get("who")
-    return who == "everybody" or who == "chosen" and member in (rule.get("members") or ())
+    if who == "everybody":
+        return True
+    chosen = rule.get("members") or () if who == "chosen" else ()
+    return member in chosen or any(member in (groups or {}).get(g, ()) for g in map(group_of, chosen) if g)
 
 
 def wider(a, b):
@@ -267,8 +297,12 @@ class Access:
         self.path = os.path.join(server.state_dir, FILE)
         self.lock = threading.Lock()
         from baudelib.serverstate import _read_json
-        kept = _read_json(self.path)
-        kept = kept.get("rules") if isinstance(kept, dict) and isinstance(kept.get("rules"), dict) else {}
+        whole = _read_json(self.path)
+        kept = whole.get("rules") if isinstance(whole, dict) and isinstance(whole.get("rules"), dict) else {}
+        try:  # (its groups of hosts, which its rules can name: BaudeInternal#319)
+            self.groups = clean_groups(whole.get("groups") or {}) if isinstance(whole, dict) else {}
+        except ValueError:
+            self.groups = {}
         self.rules = {}
         for name in RULES:
             cap = capability(name)
@@ -295,9 +329,9 @@ class Access:
         if capability(name) == "manage" and session is not None:  # (its write within its read: chat_rules)
             with self.lock:
                 host = {r: self.rules[r] for r in rules_of("manage")}
-            return lets(chat_rules(own_rules(getattr(session, "meta", None)), host)[name], member)
+            return lets(chat_rules(own_rules(getattr(session, "meta", None)), host)[name], member, self.groups)
         sides = (name, capability(name) + "_write") if name.endswith("_read") else (name,)
-        return any(lets(self.rule(r), member) for r in sides)
+        return any(lets(self.rule(r), member, self.groups) for r in sides)
 
     def needs(self, conn, msg, session):
         """What else than manage_write a chat's op asks of a member (session: the chat's), as it would let it run commands
@@ -365,7 +399,16 @@ class Access:
         with self.lock:
             self.rules[name] = rule
             kept_together(self.rules, name)
-            _write_json(self.path, {"rules": self.rules})
+            _write_json(self.path, {"rules": self.rules, "groups": self.groups})
+
+    def set_groups(self, groups):
+        """The host's groups of hosts set (groups: {name: member ids}), and kept: ValueError if they can't be. A rule
+        naming a group that's gone lets none of it in."""
+        groups = clean_groups(groups)
+        from baudelib.serverstate import _write_json
+        with self.lock:
+            self.groups = groups
+            _write_json(self.path, {"rules": self.rules, "groups": self.groups})
 
     def set_own(self, meta, name, rule):
         """A chat's own rule name (manage_read or manage_write) set in its meta (rule None: the host's again), its
@@ -398,8 +441,8 @@ class Access:
             if m.get("id") != me and wire.is_id(m.get("id") or "") and m["id"] not in out:
                 out[m["id"]] = str(m.get("name") or m["id"][:8])
         with self.lock:
-            named = [x for r in self.rules.values() for x in r.get("members") or ()]
-        for x in [*named, *extra]:
+            named = [x for r in self.rules.values() for x in r.get("members") or () if not group_of(x)]
+        for x in [*named, *(e for e in extra if not group_of(e))]:
             if x not in out and x != me:
                 out[x] = self.server.mesh.name_of(x)
         return [{"id": k, "name": v} for k, v in out.items()]
@@ -408,5 +451,7 @@ class Access:
         """As the wire's AccessState has it, for conn."""
         with self.lock:
             rules = {cap: dict(r) for cap, r in self.rules.items()}
-        return {"host": self.server.me["name"], "rules": rules, "members": self.members(extra),
+        with self.lock:
+            groups = {k: list(v) for k, v in self.groups.items()}
+        return {"host": self.server.me["name"], "rules": rules, "groups": groups, "members": self.members(extra),
                 "editable": self.allowed(conn, "access_write")}

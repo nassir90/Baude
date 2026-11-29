@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Told the apps on the host's machine as an update brings its checkout up to date: each restarts onto it once it's idle (BaudeInternal#312).",
+  "properties": {
+    "op": {
+      "const": "apps_update",
+      "description": "What it is."
+    },
+    "to": {
+      "type": "string",
+      "description": "The commit its checkout's on now."
+    }
+  },
+  "required": [
+    "op",
+    "to"
+  ],
+  "additionalProperties": false
+}

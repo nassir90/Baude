@@ -60,6 +60,16 @@
         }
       ],
       "description": "The rule (null, for a chat: the host's)."
+    },
+    "groups": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "description": "The host's groups of hosts, set as a whole (in place of capability and rule)."
     }
   },
   "required": [

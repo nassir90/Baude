@@ -3390,6 +3390,34 @@ def test_subscriptions_host_filter(app):
         close(win)
 
 
+def test_access_host_groups(app):
+    """Settings → Access's Host Groups (BaudeInternal#319): each group a row with its hosts; a rule's field offers the
+    groups beside the hosts; a group made or changed is sent as the host's groups."""
+    import accessview
+    from baudelib import access as accesslib
+    a, b = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+    rules = {r: {"who": "everybody"} for r in accesslib.RULES}
+    state = {"host": "here", "rules": rules, "members": [{"id": a, "name": "Lab"}, {"id": b, "name": "Phone"}],
+             "groups": {"mine": [a]}, "editable": True}
+    sent, old = [], accessview.ask
+    accessview.ask = lambda where, msg, done: sent.append(msg) or done({"op": "access", "state": state})
+    win = app.window()
+    try:
+        page = accessview.Page(win)
+        pump(0.2)
+        titles = [r.get_title() for r in page.group_rows if isinstance(r, baude.Adw.ActionRow)]
+        assert titles == ["mine"] and page.group_rows[0].get_subtitle() == "Lab", titles
+        field = next(iter(next(iter(page.rows.values())).buttons.values()))
+        assert "group:mine" in field.names, field.names
+        dlg = page.edit_group("mine")
+        dlg.emit("response", "save")
+        assert sent[-1]["op"] == "access_set" and sent[-1]["groups"] == {"mine": [a]}, sent[-1]
+        dlg.close()
+    finally:
+        accessview.ask = old
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

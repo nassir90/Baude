@@ -27,7 +27,8 @@ class AccessRule(Obj):
     own machine, or one over ssh, is never refused.
 
         who ('everybody' | 'nobody' | 'chosen'): Every member, none, or those in members.
-        members (array of string): chosen's: the members' ids.
+        members (array of string): chosen's: the members' ids, or groups of them as "group:<name>"
+            (AccessState's groups).
     """
 
 
@@ -101,6 +102,8 @@ class AccessState(Obj):
         members (array of AccessMember): The members its rules can name, by name.
         editable (boolean): The connection asking may change them (access_set): a head on its machine or over
             ssh, else a member the access_write rule allows.
+        groups (object): The host's groups of hosts (BaudeInternal#319): each by its name, its members' ids. A
+            rule's members name one as "group:<name>".
     """
     _refs = {"rules": "AccessRules", "members": "AccessMember"}
 
@@ -2991,6 +2994,16 @@ class Unlinked(Obj):
     """
 
 
+class Updating(Obj):
+    """update's answer: the commit it'll restart onto, and the restart it keeps (its pending restart, as info's restart
+    says it).
+
+        to (string): The commit it'll restart onto.
+        restart (RestartState or None): Its restart, or null: none pending.
+    """
+    _refs = {"restart": "RestartState"}
+
+
 class WaitsOnReply(Obj):
     """waits_on's answer.
 
@@ -3061,7 +3074,7 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
          "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeRemoved": ThemeRemoved,
          "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply, "TranscriptReply": TranscriptReply,
-         "Unarchived": Unarchived, "Unlinked": Unlinked, "WaitsOnReply": WaitsOnReply}
+         "Unarchived": Unarchived, "Unlinked": Unlinked, "Updating": Updating, "WaitsOnReply": WaitsOnReply}
 Obj._types.update(TYPES)
 
 
@@ -3384,7 +3397,9 @@ class Databases(Area):
 
 
 class Emission(Area):
-    """A Bot's browser tools: an MCP server on stdin and stdout (as baudelib.meshtools is), run on the Bot's host. Each
+    """A chat's browser tools: an MCP server on stdin and stdout (as baudelib.meshtools is), run on the chat's host.
+    Every chat has them (BaudeInternal#338): a Bot drives its own profile, a chat of a Bot's that Bot's, one started
+    with a named profile that, any other chat the chats' shared one (Session.browser_as; BAUDE_BROWSER_AS). Each
     call drives the Bot's own Emission profile on a host of the mesh (this one if none's named): through that host's
     process (wire's emission op), which starts Emission there for the Bot when it isn't running. A Bot only ever
     reaches its own profile; the sites it's signed in to are the ones its owner signed in to there, or copied in.
@@ -3708,7 +3723,7 @@ class Ops(Area):
         """
         return self._call("access", {"session": session}, host, AccessReply)
 
-    def access_set(self, *, capability=None, session=None, rule=None, host=None):
+    def access_set(self, *, capability=None, session=None, rule=None, groups=None, host=None):
         """access_set (AccessSet): One of a host's access rules set (capability: the rule's name), or a chat's own rule
         for managing it (session; capability manage_read or manage_write; rule null: the host's again). Refused
         (access_denied) from a member the access_write rule doesn't allow.
@@ -3716,9 +3731,10 @@ class Ops(Area):
             capability (any): The rule's name (AccessRules'): a chat's, manage_read or manage_write.
             session (string or None): A chat of the host's: its own rule.
             rule (AccessRule or None): The rule (null, for a chat: the host's).
+            groups (object): The host's groups of hosts, set as a whole (in place of capability and rule).
         """
-        return self._call("access_set", {"capability": capability, "session": session,
-                                         "rule": rule}, host, AccessSetReply)
+        return self._call("access_set", {"capability": capability, "session": session, "rule": rule,
+                                         "groups": groups}, host, AccessSetReply)
 
     def accounts(self, *, what=None, provider=None, id=None, session=None, name=None, token=None, home=None,
                  folder=None, on=None, code=None, method=None, url=None, cb=None, host=None):
@@ -5028,6 +5044,13 @@ class Ops(Area):
             id (string): A member's id.
         """
         return self._call("unlink", {"where": where, "id": id}, host, Obj)
+
+    def update(self, *, host=None):
+        """update (UpdateNow): The host brought up to date, as ☰ → Mesh's Update asks (BaudeInternal#312): its checkout
+        fetched and fast-forwarded, the new code checked to start, then a restart onto it once nothing's running (as
+        a head's Restart Daemon's), and the apps on its machine told (apps_update).
+        """
+        return self._call("update", {}, host, Obj)
 
     def waits_on(self, *, session=None, on=None, done=None, host=None):
         """waits_on (WaitsOnOp): A session's agent waits on another chat's answer, or (done) no longer. Kept with the

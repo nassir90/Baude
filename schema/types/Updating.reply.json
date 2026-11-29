@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "update's answer: the commit it'll restart onto, and the restart it keeps (its pending restart, as info's restart says it).",
+  "properties": {
+    "op": {
+      "const": "updating",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "to": {
+      "type": "string",
+      "description": "The commit it'll restart onto."
+    },
+    "restart": {
+      "anyOf": [
+        {
+          "$ref": "RestartState.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Its restart, or null: none pending."
+    }
+  },
+  "required": [
+    "op",
+    "to"
+  ],
+  "additionalProperties": false
+}

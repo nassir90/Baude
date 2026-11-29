@@ -61,9 +61,14 @@ data class Page(val key: String, val title: String, val icon: ImageVector)
 
 /** Whose memory a chat's Memory page shows, as (its host, its id), or null: a Bot's own; a Bot's subchat's, its
  * Bot's (bot_of), on the Bot's host (none named: the chat's own), BaudeInternal#400; null for a chat of no Bot's. */
-fun memoryOf(hostId: String, sid: String, s: Msg.Session?): Pair<String, String>? =
+fun memoryOf(hostId: String, sid: String, s: Msg.Session?, connOf: (String) -> String? = Mesh::connOfHost): Pair<String, String>? =
     if (s?.bot != null) hostId to sid
-    else s?.botOf?.let { of -> of.id?.takeIf(::isId)?.let { (of.host?.takeIf(::isId) ?: hostId) to it } }
+    else s?.botOf?.let { of ->
+        val bot = of.id?.takeIf(::isId) ?: return@let null
+        // (its host's own id: the connection it's reached on here, the chat's own where it's that one or none's said)
+        val host = of.host?.takeIf(::isId)?.let { h -> if (h == Mesh.hostIdOf(hostId)) hostId else connOf(h) } ?: if (of.host == null) hostId else null
+        host?.let { it to bot }
+    }
 
 /** The pages a chat has, in Baude's side panel's order: a Bot's tasks only while it's a Bot, its memory too (and a
  * Bot's subchat's, its Bot's: memoryHost, the Bot's host); each only where its host takes what it asks of it

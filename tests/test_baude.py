@@ -4193,6 +4193,8 @@ def test_archived_open_chat_listed_greyed(app):
         assert here and here[0] == [("fresh", 0, False), ("agent", 0, True), ("sub", 1, True), ("subsub", 2, True)], \
             groups
         assert [i for i, *_ in groups["archived"]] == ["other"], groups
+        win.sidebar.fill()
+        snapshot(win, "archived_open_sidebar")
         row = win.sidebar.session_row({**win.sidebar.sessions[2], "archived_open": True}, depth=2)
         assert row.tree_anchor.has_css_class("dim-label")
         win.session_id = "fresh"  # (another opened: the open one's own place, Archived)
@@ -4226,6 +4228,7 @@ def test_stopped_ask_keeps_what_was_written(app):
         ib.tell(ib.asks["scenereview"])
         wait_for(lambda: "stopped" in page.writing.gates, "the ask stopped")
         assert page.writing.get_visible() and page.writing.text() == words
+        snapshot(win, "stopped_ask_draft")
         win.inbox_tabs.close(("ask", key, "scenereview"))
         pump(0.2)
         page = win.open_ask(key, "scenereview")

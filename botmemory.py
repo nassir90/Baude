@@ -5,9 +5,11 @@ host). What you write, accept or reject is saved to its host a moment after, as 
 since it was read; if it has, the host says so with what it wrote, and what you did is put in with that (merge) and
 saved.
 
-Its other docs (BaudeInternal#356: docs/ in the Bot's folder, its memory memory.md among them) are reached from the
-breadcrumb over it (each folder's segment a menu of what's in that folder) or the tree beside it (☰ at the breadcrumb's
-end), each read and saved whole through the bot_docs op; a host without docs shows only the memory."""
+Its other docs (BaudeInternal#356: docs/ in the Bot's folder, its memory memory.md among them) are pages as Record's
+are: a page's file <name>.md, its sub-pages in a folder of its name beside it (Work.md, Work/Plans.md: Work:Plans), as
+Zim keeps them (recordstore.page_paths). They're reached from the breadcrumb over it (docs / a page / its sub-page: each
+a menu of the pages under it) or the list of pages beside it (☰ at the breadcrumb's end: Record's own, PagesList), each
+read and saved whole through the bot_docs op; a host without docs shows only the memory."""
 import difflib
 import time
 import uuid
@@ -23,7 +25,24 @@ from baudelib import wire, wording  # noqa: E402
 from baudelib.client import UNREACHED  # noqa: E402
 
 PAGE = "Memory"
-MEMORY = "memory.md"  # (the memory's path in the Bot's docs)
+MEMORY = "memory"  # (the memory's page: memory.md in the Bot's docs)
+
+
+def page_path(page):
+    """A page's file in docs/ (Work:Plans: Work/Plans.md)."""
+    return page.replace(":", "/") + ".md"
+
+
+def doc_pages(entries):
+    """The pages a docs listing has (bot_docs' entries): each .md file's, and each folder's (a parent with nothing
+    written yet, when it has no file of its own), sorted as Record's are; and those with a file."""
+    files = {e["path"][:-3].replace("/", ":") for e in entries if not e["directory"] and e["path"].endswith(".md")}
+    names = set(files) | {e["path"].replace("/", ":") for e in entries if e["directory"]}
+    for n in list(names):
+        while ":" in n:
+            n = n.rpartition(":")[0]
+            names.add(n)
+    return sorted(names, key=lambda n: [s.lower() for s in n.split(":")]), files
 SAVE_MS = 600  # (what's typed, saved this long after the last key)
 TRIES = 3  # (a save the Bot's writing came before: sent again on what it wrote, this many times in all)
 _css_loaded = False
@@ -185,7 +204,6 @@ class BotMemory(Gtk.Box):
 
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
-        widgets.inside(self, start=False)  # (the dark inside a subagent's chat and a Record page are read in)
         self.win, self.sid, self.remote, self.path, self.editor = win, None, None, None, None
         self.asked = 0  # (the read the page waits for: one asked for before another Bot's was is let be)
         self.base = None  # (its memory as its host last said: {text, seen, mtime}, what a save's sent on)
@@ -196,30 +214,27 @@ class BotMemory(Gtk.Box):
         self.after = {}  # (what's written in a Bot's memory left while a save of it was answered: {asked: (text, seen)},
         # sent once it is)
         self.failed = False  # (the last read failed: read again when it's shown again)
-        self.entries, self.doc, self.at_dir = [], None, None  # (its docs as listed; the one shown, None: the memory;
-        self.doc_base, self.doc_asked, self.doc_saving = None, 0, None  # a folder picked in the breadcrumb)
+        self.entries, self.doc, self.files = [], None, set()  # (its docs as listed; the page shown, None: the
+        self.doc_base, self.doc_asked, self.doc_saving = None, 0, None  # memory; the pages written in)
         self.bar = Gtk.Box(spacing=4, margin_start=8, margin_end=6, margin_top=4, margin_bottom=4, visible=False)
         self.crumbs = Gtk.Box(spacing=0)
         self.bar.append(Gtk.ScrolledWindow(child=self.crumbs, hexpand=True, vscrollbar_policy=Gtk.PolicyType.NEVER,
                                            hscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_height=True))
         self.tree_btn = Gtk.ToggleButton(icon_name="view-list-symbolic", css_classes=["flat"],
                                          tooltip_text=wording.say("bot_memory.all_docs"), valign=Gtk.Align.CENTER)
-        self.tree_btn.connect("toggled", lambda b: self.tree_scroll.set_visible(b.get_active()))
+        self.tree_btn.connect("toggled", lambda b: self.show_pages(b.get_active()))
         self.bar.append(self.tree_btn)
         self.append(self.bar)
         body = Gtk.Box(vexpand=True)
         import pickers
-        factory = Gtk.SignalListItemFactory()  # (as the Files page's tree is: codeview.FileTree)
-        factory.connect("setup", self._tree_setup)
-        factory.connect("bind", self._tree_bind)
-        self.tree = pickers.TreeListView(line_x=8, factory=factory, single_click_activate=True,
-                                         css_classes=["navigation-sidebar", "file-tree"])
-        self.tree.connect("activate", self._tree_activate)
-        self.tree_scroll = Gtk.ScrolledWindow(child=self.tree, width_request=220, visible=False,
+        self.tree = pickers.TreeList(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["navigation-sidebar"])
+        self.tree.connect("row-activated", lambda _l, row: self.pick(row.page))  # (Record's list of pages: PagesList)
+        self.tree_scroll = Gtk.ScrolledWindow(child=self.tree, width_request=200, visible=False,
                                               hscrollbar_policy=Gtk.PolicyType.NEVER)
         body.append(self.tree_scroll)
         self.main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
-        body.append(self.main)
+        widgets.inside(self.main, start=False)  # (the dark inside a subagent's chat and a Record page are read in; the
+        body.append(self.main)                  # bar and the pages on the side panel's own colour, as a sidebar is)
         self.append(body)
         self.offline = Gtk.Label(wrap=True, xalign=0, visible=False)  # (its host not reached: said above the memory,
         self.offline.add_css_class("memory-offline")                # greyed below it, as it was last read)
@@ -309,10 +324,10 @@ class BotMemory(Gtk.Box):
         self.flush_doc()
         self.asked += 1  # (what's asked and saved for the Bot shown before: let be as it's answered)
         self.sid, self.remote = (sid, remote) if bot else (None, None)
-        self.entries, self.doc, self.at_dir, self.doc_base = [], None, None, None
+        self.entries, self.doc, self.files, self.doc_base = [], None, set(), None
         self.bar.set_visible(False)
-        self.tree_scroll.set_visible(False)
         self.tree_btn.set_active(False)
+        self.show_pages(False)
         self.base, self.again, self.sending = None, False, 0
         if self.editor is not None:
             self.notebook["pages"][PAGE] = ""
@@ -489,43 +504,44 @@ class BotMemory(Gtk.Box):
         if reply.get("op") != "bot_docs":
             self.entries = []
             self.bar.set_visible(False)
-            self.tree_scroll.set_visible(False)
+            self.show_pages(False)
             return
         self.entries = reply.get("entries") or []
+        self.pages, self.files = doc_pages(self.entries)
         self.bar.set_visible(True)
         self.draw_crumbs()
         self.draw_tree()
 
-    def shown_path(self):
+    def show_pages(self, on):
+        """The list of pages beside the page, or not (☰)."""
+        self.tree_scroll.set_visible(on)
+        self.main.set_margin_start(widgets.INSIDE_GAP if on else 0)
+
+    def shown_page(self):
         return self.doc or MEMORY
 
-    def children(self, folder):
-        """What's in a folder of its docs ("" its top), folders first, each {path, directory}."""
-        def parent(p):
-            return p.rpartition("/")[0]
-        return sorted((e for e in self.entries if parent(e["path"]) == folder),
-                      key=lambda e: (not e["directory"], e["path"].lower()))
+    def under(self, page):
+        """The pages right under one ("" for the top)."""
+        return [n for n in getattr(self, "pages", []) if n.rpartition(":")[0] == page and n != page]
 
     def draw_crumbs(self):
-        """docs / a folder / … / the doc: each folder's a menu of what's in it; a folder picked, its menu opened."""
+        """docs / a page / … / the page shown: each a menu of the pages under it (the page shown's, if it has any)."""
         while (child := self.crumbs.get_first_child()) is not None:
             self.crumbs.remove(child)
-        folder = self.at_dir if self.at_dir is not None else self.shown_path().rpartition("/")[0]
-        parts = folder.split("/") if folder else []
-        last = None
+        parts = self.shown_page().split(":")
         for i in range(len(parts) + 1):
-            here = "/".join(parts[:i])
+            here = ":".join(parts[:i])
             if i:
                 self.crumbs.append(Gtk.Label(label="/", css_classes=["dim-label"]))
-            last = Gtk.MenuButton(child=Gtk.Label(label=parts[i - 1] if i else wording.say("bot_memory.docs")),
-                                  css_classes=["flat"], popover=self.level_menu(here))  # (a child of its own: no
-            last.folder = here                                                          # arrow beside it)
-            self.crumbs.append(last)
-        if self.at_dir is None:
-            self.crumbs.append(Gtk.Label(label="/", css_classes=["dim-label"]))
-            self.crumbs.append(Gtk.Label(label=self.shown_path().rpartition("/")[2], margin_start=6, margin_end=6,
-                                         css_classes=["heading"]))
-        return last
+            label = Gtk.Label(label=parts[i - 1] if i else wording.say("bot_memory.docs"),
+                              css_classes=["heading"] if i == len(parts) else [])
+            if i == len(parts) and not self.under(here):
+                label.set_margin_start(6)
+                label.set_margin_end(6)
+                self.crumbs.append(label)
+                continue
+            b = Gtk.MenuButton(child=label, css_classes=["flat"], popover=self.level_menu(here))  # (a child of its
+            self.crumbs.append(b)                                                                # own: no arrow)
 
     def crumb_labels(self):
         """What the breadcrumb says, in order (its tests')."""
@@ -535,97 +551,47 @@ class BotMemory(Gtk.Box):
             child = child.get_next_sibling()
         return out
 
-    def level_menu(self, folder):
-        """A folder's menu: what's in it, a folder opened in the breadcrumb, a doc shown."""
+    def level_menu(self, page):
+        """The pages under one (the top's, ""), as a menu: one picked, shown."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         pop = Gtk.Popover(child=box, css_classes=["menu"])
-        for e in self.children(folder):
-            name = e["path"].rpartition("/")[2]
-            b = Gtk.Button(css_classes=["flat"])
-            row = Gtk.Box(spacing=8)
-            row.append(Gtk.Image.new_from_icon_name("folder-symbolic") if e["directory"] else
-                       Gtk.Image.new_from_gicon(self._file_icon(name)))
-            row.append(Gtk.Label(label=name, xalign=0))
-            b.set_child(row)
-            b.connect("clicked", lambda _b, e=e: (pop.popdown(), self.pick(e["path"], e["directory"])))
+        for name in self.under(page):
+            b = Gtk.Button(child=Gtk.Label(label=name.rpartition(":")[2], xalign=0), css_classes=["flat"])
+            if name not in self.files:
+                b.get_child().add_css_class("dim-label")
+            b.connect("clicked", lambda _b, name=name: (pop.popdown(), self.pick(name)))
             box.append(b)
-        if box.get_first_child() is None:
-            box.append(Gtk.Label(label=wording.say("bot_memory.empty_folder"), css_classes=["dim-label"],
-                                 margin_top=6, margin_bottom=6, margin_start=8, margin_end=8))
         return pop
 
-    @staticmethod
-    def _file_icon(name):
-        import codeview
-        return codeview.file_icon(name)
-
-    def _nodes(self, folder):
-        import codeview
-        store = Gio.ListStore(item_type=codeview.FileNode)
-        for e in self.children(folder):
-            store.append(codeview.FileNode(e["path"], e["directory"]))
-        return store
-
     def draw_tree(self):
-        """Every doc and folder as the Files page's tree has them: folders open, joined lines down to what's in
-        them; the one shown picked."""
-        model = Gtk.TreeListModel.new(self._nodes(""), False, True,
-                                      lambda n: self._nodes(n.path) if n.is_dir else None)
-        self.tree_selection = Gtk.SingleSelection(model=model, autoselect=False, can_unselect=True)
-        self.tree.set_model(self.tree_selection)
-        for i in range(model.get_n_items()):
-            if model.get_row(i).get_item().path == self.shown_path():
-                self.tree_selection.set_selected(i)
-                break
+        """The pages as Record lists them (recordreader.PagesList): each sub-page on a line off its parent's,
+        indented; one with nothing written in it yet grey and italic; the one shown picked."""
+        import pickers
+        while (r := self.tree.get_row_at_index(0)) is not None:
+            self.tree.remove(r)
+        rows = {}
+        for name in self.pages:
+            depth = name.count(":")
+            box = Gtk.Box(spacing=6, margin_start=6 + depth * pickers.TreeList.INDENT, margin_end=4)
+            lb = pickers.FadeLabel(label=name.rpartition(":")[2], xalign=0, hexpand=True)
+            if name not in self.files:
+                lb.add_css_class("dim-label")
+                lb.add_css_class("page-placeholder")
+            box.append(lb)
+            row = rows[name] = Gtk.ListBoxRow(child=box, tooltip_text=name if depth else None)
+            row.page, row.tree_anchor = name, lb
+            row.tree_parent = rows.get(name.rpartition(":")[0]) if depth else None
+            self.tree.append(row)
+            if name == self.shown_page():
+                self.tree.select_row(row)
 
-    def _tree_setup(self, _factory, item):
-        exp = Gtk.TreeExpander(indent_for_icon=False, hide_expander=True)  # (a folder's open or closed icon says it)
-        box = Gtk.Box(spacing=6)
-        exp.tree_anchor = Gtk.Image(width_request=16)
-        box.append(exp.tree_anchor)
-        box.append(Gtk.Label(xalign=0, ellipsize=3, hexpand=True))
-        exp.set_child(box)
-        item.set_child(exp)
-
-    def _tree_bind(self, _factory, item):
-        row, exp = item.get_item(), item.get_child()
-        node = row.get_item()
-        exp.set_list_row(row)
-        icon, label = exp.get_child().get_first_child(), exp.get_child().get_last_child()
-        name = node.path.rpartition("/")[2]
-        if getattr(exp, "opened", None) is not None:
-            exp.opened[0].disconnect(exp.opened[1])
-            exp.opened = None
-        if node.is_dir:
-            def folder(*_a, row=row, icon=icon):
-                icon.set_from_icon_name("folder-open-symbolic" if row.get_expanded() else "folder-symbolic")
-            folder()
-            exp.opened = (row, row.connect("notify::expanded", folder))
-        else:
-            icon.set_from_gicon(self._file_icon(name))
-        label.set_label(name)
-
-    def _tree_activate(self, _view, pos):
-        row = self.tree_selection.get_model().get_row(pos)
-        node = row.get_item()
-        if node.is_dir:
-            row.set_expanded(not row.get_expanded())
-        else:
-            self.pick(node.path)
-
-    def pick(self, path, directory=False):
-        """A doc shown (its memory, or another, read whole from its host), or a folder opened in the breadcrumb."""
-        if directory:
-            self.at_dir = path
-            last = self.draw_crumbs()
-            if last is not None:
-                last.popup()
+    def pick(self, page):
+        """A page shown: the memory, or another, read whole from its host (one with nothing written yet: empty, made
+        as it's written in)."""
+        if page == self.shown_page():
             return
-        self.at_dir = None
-        if path == self.shown_path():
-            return self.draw_crumbs()
         self.flush()  # (what's written in the one shown saved first)
-        self.doc = None if path == MEMORY else path
+        self.doc = None if page == MEMORY else page
         self.draw_crumbs()
         self.draw_tree()
         if self.editor is not None:
@@ -637,11 +603,13 @@ class BotMemory(Gtk.Box):
             self._ask()
             return
         self.doc_asked += 1
-        asked, at = self.doc_asked, self.doc
-        self.remote.request({"op": "bot_docs", "session": self.sid, "action": "read", "path": at},
-                            lambda r: asked == self.doc_asked and self._doc_read(at, r))
+        if page not in self.files:
+            return self._doc_read(page, {"op": "bot_docs", "text": ""})
+        asked = self.doc_asked
+        self.remote.request({"op": "bot_docs", "session": self.sid, "action": "read", "path": page_path(page)},
+                            lambda r: asked == self.doc_asked and self._doc_read(page, r))
 
-    def _doc_read(self, path, reply):
+    def _doc_read(self, page, reply):
         if reply.get("op") != "bot_docs":
             widgets.toast(self, wording.say("bot_memory.couldnt_load_doc",
                                             why=wire.said(reply) or wording.say("bot_memory.no_reason")))
@@ -666,7 +634,8 @@ class BotMemory(Gtk.Box):
         if text == self.doc_base:
             return False
         self.doc_base = text
-        self.remote.request({"op": "bot_docs", "session": self.sid, "action": "write", "path": self.doc,
+        self.files.add(self.doc)
+        self.remote.request({"op": "bot_docs", "session": self.sid, "action": "write", "path": page_path(self.doc),
                              "text": text},
                             lambda r: r.get("op") != "bot_docs" and widgets.toast(self, wording.say(
                                 "bot_memory.couldnt_save", why=wire.said(r) or wording.say("bot_memory.no_reason"))))

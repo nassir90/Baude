@@ -3872,11 +3872,13 @@ def test_chat_selection_up_from_left_edge(app):
 
 
 def test_bot_docs_breadcrumb_and_tree(app):
-    """The Memory page reaches a Bot's other docs (BaudeInternal#356): docs › folder › doc over the memory, each folder a
-    menu of what's in it; ☰ shows the tree beside it; a doc picked is read whole from its host, and what's written in
-    it saved back whole."""
+    """The Memory page reaches a Bot's other docs as Record's pages (BaudeInternal#356): Guides.md and Guides/Style.md
+    are Guides and its sub-page Style, a folder with no page of its own a grey one; docs / Guides / Style over the
+    page, each a menu of the pages under it; ☰ shows Record's list of pages beside it, on the panel's own colour, the
+    page alone in the dark inside; a page picked is read whole from its host, and saved back whole."""
     import botmemory
-    docs = {"memory.md": "remember", "guides/style.md": "# Style", "guides/deep/x.md": "x"}
+    import pickers
+    docs = {"memory.md": "remember", "Guides.md": "# Guides", "Guides/Style.md": "# Style", "Notes/Deep/X.md": "x"}
     sent = []
 
     class Host:
@@ -3888,10 +3890,10 @@ def test_bot_docs_breadcrumb_and_tree(app):
                 done({"op": "memory", "session": msg["session"], "text": docs["memory.md"], "seen": docs["memory.md"],
                       "mtime": 1, "path": "/b/docs/memory.md"})
             elif msg["action"] == "list":
-                done({"op": "bot_docs", "session": msg["session"], "entries": [
-                    {"path": "guides", "directory": True}, {"path": "guides/deep", "directory": True},
-                    {"path": "guides/deep/x.md", "directory": False}, {"path": "guides/style.md", "directory": False},
-                    {"path": "memory.md", "directory": False}]})
+                dirs = {p.rpartition("/")[0] for p in docs if "/" in p} | {"Notes"}
+                done({"op": "bot_docs", "session": msg["session"], "entries":
+                      [{"path": d, "directory": True} for d in sorted(dirs)] +
+                      [{"path": f, "directory": False} for f in sorted(docs)]})
             elif msg["action"] == "read":
                 done({"op": "bot_docs", "session": msg["session"], "path": msg["path"], "text": docs[msg["path"]]})
             else:
@@ -3905,27 +3907,29 @@ def test_bot_docs_breadcrumb_and_tree(app):
         page.show({"id": "11111111-1111-4111-8111-111111111111", "remote": Host(), "bot": True})
         pump(0.3)
         assert page.bar.get_visible() and page.editor.kept() == "remember", page.editor.kept()
-        crumbs = page.crumb_labels()
-        assert crumbs == ["docs", "/", "memory.md"], crumbs
-        rows = page.tree_selection.get_model()
-        assert [rows.get_row(i).get_item().path for i in range(rows.get_n_items())] == \
-            ["guides", "guides/deep", "guides/deep/x.md", "guides/style.md", "memory.md"]
+        assert page.crumb_labels() == ["docs", "/", "memory"], page.crumb_labels()
+        assert not page.has_css_class("baude-inside") and page.main.has_css_class("baude-inside")
+        assert [r.page for r in iter_children(page.tree)] == ["Guides", "Guides:Style", "memory", "Notes",
+                                                             "Notes:Deep", "Notes:Deep:X"]
+        assert not any(isinstance(w, Gtk.Image) for w in walk(page.tree)) and \
+            isinstance(page.tree, pickers.TreeList) and page.tree.has_css_class("navigation-sidebar")
+        grey = [r.page for r in iter_children(page.tree) if r.tree_anchor.has_css_class("page-placeholder")]
+        assert grey == ["Notes", "Notes:Deep"], grey
         assert not any(isinstance(w, Gtk.Image) and w.get_icon_name() == "pan-down-symbolic" for w in walk(page.crumbs))
         page.tree_btn.set_active(True)
         assert page.tree_scroll.get_visible()
-        page.pick("guides/style.md")
+        page.pick("Guides:Style")
         pump(0.3)
-        assert page.editor.kept() == "# Style" and page.doc == "guides/style.md"
-        labels = page.crumb_labels()
-        assert labels == ["docs", "/", "guides", "/", "style.md"], labels
+        assert page.editor.kept() == "# Style" and page.doc == "Guides:Style"
+        assert page.crumb_labels() == ["docs", "/", "Guides", "/", "Style"], page.crumb_labels()
         page.notebook["pages"][botmemory.PAGE] = "# Style\nmore"
         page.editor.reload(pending=True)
-        page.doc_base = "# Style"
         page.flush()
-        assert docs["guides/style.md"] == "# Style\nmore", docs
-        page.pick("guides/deep", directory=True)
-        assert page.crumb_labels() == ["docs", "/", "guides", "/", "deep"]
-        page.pick("memory.md")
+        assert docs["Guides/Style.md"] == "# Style\nmore", docs
+        page.pick("Notes")
+        pump(0.2)
+        assert page.editor.kept() == "" and page.crumb_labels() == ["docs", "/", "Notes"]
+        page.pick("memory")
         pump(0.3)
         assert page.doc is None and page.editor.kept() == "remember"
     finally:

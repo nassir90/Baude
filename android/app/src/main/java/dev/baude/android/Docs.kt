@@ -34,44 +34,36 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 /** One of a Bot's docs or folders (BaudeInternal#356), by its path in docs/. */
-data class DocEntry(val path: String, val directory: Boolean) {
-    val name get() = path.substringAfterLast('/')
-    val parent get() = path.substringBeforeLast('/', "")
-}
+data class DocEntry(val path: String, val directory: Boolean)
 
-/** What's in a folder of docs ("" its top): folders first, then by name. */
-fun docChildren(entries: List<DocEntry>, folder: String) =
-    entries.filter { it.parent == folder }.sortedWith(compareBy({ !it.directory }, { it.path.lowercase() }))
-
-/** Every doc and folder in tree order, each with its depth. */
-fun docTree(entries: List<DocEntry>): List<Pair<DocEntry, Int>> {
-    val out = ArrayList<Pair<DocEntry, Int>>()
-    fun walk(folder: String, depth: Int) {
-        for (e in docChildren(entries, folder)) {
-            out.add(e to depth)
-            if (e.directory) walk(e.path, depth + 1)
-        }
+/** The pages a docs listing has, as Record's are (recordstore.page_paths: Work.md and Work/Plans.md are Work and its
+ * sub-page Work:Plans): each .md file's and each folder's (a parent with nothing written yet when it has no file),
+ * sorted as Record sorts them; and those with a file. */
+fun docPages(entries: List<DocEntry>): Pair<List<String>, Set<String>> {
+    val files = entries.filter { !it.directory && it.path.endsWith(".md") }.map { it.path.removeSuffix(".md").replace('/', ':') }.toSet()
+    val names = HashSet(files + entries.filter { it.directory }.map { it.path.replace('/', ':') })
+    for (n in names.toList()) {
+        var p = n
+        while (':' in p) { p = p.substringBeforeLast(':'); names.add(p) }
     }
-    walk("", 0)
-    return out
+    return names.sortedWith(compareBy<String> { it.split(':').joinToString("\u0000") { s -> s.lowercase() } }) to files
 }
 
-/** The breadcrumb's folders down to a doc or folder: "" (docs), then each folder above it. */
-fun docLevels(path: String, isFolder: Boolean): List<String> {
-    val folder = if (isFolder) path else path.substringBeforeLast('/', "")
-    val parts = if (folder.isEmpty()) emptyList() else folder.split('/')
-    return listOf("") + parts.indices.map { parts.subList(0, it + 1).joinToString("/") }
-}
+/** The pages right under one ("" for the top). */
+fun pagesUnder(pages: List<String>, page: String) = pages.filter { it.substringBeforeLast(':', "") == page && it != page }
 
-const val MEMORY_DOC = "memory.md"
+/** A page's file in docs/ (Work:Plans: Work/Plans.md). */
+fun pagePath(page: String) = page.replace(':', '/') + ".md"
+
+const val MEMORY_PAGE = "memory"
 
 /** A Bot's docs as this phone has them: the tree (its host's bot_docs list; empty where its host has none), the doc
  * shown (null: the memory, MemoryPage's), a folder opened in the breadcrumb, and the doc shown's text, saved whole
  * 600 ms after a change. */
 class DocsState(val hostId: String, val sid: String) {
-    var entries by mutableStateOf<List<DocEntry>>(emptyList())
+    var pages by mutableStateOf<List<String>>(emptyList())
+    var files by mutableStateOf<Set<String>>(emptySet())
     var doc by mutableStateOf<String?>(null)
-    var atDir by mutableStateOf<String?>(null)
     var text by mutableStateOf<String?>(null)
     var edits by mutableIntStateOf(0)
     private var base: String? = null
@@ -80,24 +72,25 @@ class DocsState(val hostId: String, val sid: String) {
         Mesh.ask(hostId, msg.put("op", "bot_docs").put("session", sid), answered)
 
     fun list() = ask(JSONObject().put("action", "list")) { r ->
-        if (r.optString("op") != "bot_docs") { entries = emptyList(); return@ask }
+        if (r.optString("op") != "bot_docs") { pages = emptyList(); return@ask }
         val got = r.optJSONArray("entries") ?: return@ask
-        entries = (0 until got.length()).map { got.getJSONObject(it) }
-            .map { DocEntry(it.optString("path"), it.optBoolean("directory")) }
+        val (p, f) = docPages((0 until got.length()).map { got.getJSONObject(it) }
+            .map { DocEntry(it.optString("path"), it.optBoolean("directory")) })
+        pages = p
+        files = f
     }
 
-    fun open(path: String, said: (String) -> Unit) {
-        atDir = null
-        if (path == (doc ?: MEMORY_DOC)) return
+    fun open(page: String, said: (String) -> Unit) {
+        if (page == (doc ?: MEMORY_PAGE)) return
         save(said)
-        doc = if (path == MEMORY_DOC) null else path
+        doc = if (page == MEMORY_PAGE) null else page
         text = null
         base = null
         edits = 0
         if (doc == null) return
-        val at = path
-        ask(JSONObject().put("action", "read").put("path", at)) { r ->
-            if (doc != at) return@ask
+        if (page !in files) { base = ""; text = ""; return } // (nothing written in it yet: made as it's written in)
+        ask(JSONObject().put("action", "read").put("path", pagePath(page))) { r ->
+            if (doc != page) return@ask
             if (r.optString("op") != "bot_docs") {
                 said(Wording.BotMemory.couldntLoadDoc(why = Msg.Error.from(r).said.orEmpty().ifBlank { Wording.BotMemory.noReason }))
                 return@ask
@@ -115,7 +108,8 @@ class DocsState(val hostId: String, val sid: String) {
         if (now == base) return
         base = now
         edits = 0
-        ask(JSONObject().put("action", "write").put("path", at).put("text", now)) { r ->
+        files = files + at
+        ask(JSONObject().put("action", "write").put("path", pagePath(at)).put("text", now)) { r ->
             if (r.optString("op") != "bot_docs")
                 said(Wording.BotMemory.couldntSave(why = Msg.Error.from(r).said.orEmpty().ifBlank { Wording.BotMemory.noReason }))
         }
@@ -147,14 +141,12 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
-                tree -> DocTree(d) { e -> if (e.directory) d.atDir = e.path else d.open(e.path, say); if (!e.directory) tree = false }
+                tree -> DocTree(d) { p -> d.open(p, say); tree = false }
                 d.doc == null -> MemoryText(hostId, sid, here)
                 else -> DocText(d)
             }
         }
-        if (d.entries.isNotEmpty()) DocsBar(d, tree, { tree = !tree }) { e ->
-            if (e.directory) d.atDir = e.path else { d.open(e.path, say); tree = false }
-        }
+        if (d.pages.isNotEmpty()) DocsBar(d, tree, { tree = !tree }) { p -> d.open(p, say); tree = false }
     }
 }
 
@@ -177,47 +169,47 @@ private fun DocText(d: DocsState) {
     }
 }
 
-/** docs / folder / … / doc along the bottom, scrolling sideways, and the tree's button at its end. */
+/** docs / a page / … / the page shown along the bottom, scrolling sideways (each a menu, upward, of the pages under
+ * it), and the list of pages' button at its end. */
 @Composable
-private fun DocsBar(d: DocsState, tree: Boolean, toggle: () -> Unit, pick: (DocEntry) -> Unit) {
+private fun DocsBar(d: DocsState, tree: Boolean, toggle: () -> Unit, pick: (String) -> Unit) {
     val c = LocalBaude.current
-    val shown = d.atDir ?: (d.doc ?: MEMORY_DOC)
-    val levels = docLevels(shown, d.atDir != null)
+    val shown = d.doc ?: MEMORY_PAGE
+    val parts = shown.split(':')
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-            for ((i, level) in levels.withIndex()) {
+            for (i in 0..parts.size) {
+                val here = parts.take(i).joinToString(":")
                 if (i > 0) Text("/", style = Type.body, color = c.dim)
-                var open by remember(level) { mutableStateOf(false) }
+                val under = pagesUnder(d.pages, here)
+                val last = i == parts.size
+                var open by remember(here) { mutableStateOf(false) }
                 Box {
-                    Text(if (level.isEmpty()) Wording.BotMemory.docs else level.substringAfterLast('/'), style = Type.body,
-                        color = c.fg, modifier = Modifier.clickable { open = true }.padding(horizontal = 8.dp, vertical = 10.dp))
+                    Text(if (i == 0) Wording.BotMemory.docs else parts[i - 1], style = if (last) Type.title else Type.body,
+                        color = c.fg, modifier = (if (under.isNotEmpty()) Modifier.clickable { open = true } else Modifier)
+                            .padding(horizontal = 8.dp, vertical = 10.dp))
                     Popover(open, { open = false }) {
-                        val kids = docChildren(d.entries, level)
-                        if (kids.isEmpty()) MenuChoice(Wording.BotMemory.emptyFolder, false) { open = false }
-                        for (e in kids) MenuChoice(if (e.directory) e.name + "/" else e.name, e.path == shown) { open = false; pick(e) }
+                        for (p in under) MenuChoice(p.substringAfterLast(':'), p == shown,
+                            textColor = if (p in d.files) null else c.dim) { open = false; pick(p) }
                     }
                 }
-            }
-            if (d.atDir == null) {
-                Text("/", style = Type.body, color = c.dim)
-                Text(shown.substringAfterLast('/'), style = Type.title, color = c.fg, modifier = Modifier.padding(horizontal = 8.dp))
             }
         }
         IconButton(Adwaita.ViewList, Wording.BotMemory.allDocs, tint = if (tree) c.accentBg else null) { toggle() }
     }
 }
 
-/** Every doc and folder, indented by depth: a doc shown, a folder opened in the breadcrumb. */
+/** The pages as Record lists them: each sub-page indented under its parent; one with nothing written in it yet grey
+ * and italic; the one shown in the accent. */
 @Composable
-private fun DocTree(d: DocsState, pick: (DocEntry) -> Unit) {
+private fun DocTree(d: DocsState, pick: (String) -> Unit) {
     val c = LocalBaude.current
-    val shown = d.doc ?: MEMORY_DOC
+    val shown = d.doc ?: MEMORY_PAGE
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
-        for ((e, depth) in docTree(d.entries)) Row(Modifier.fillMaxWidth().clickable { pick(e) }
-            .padding(start = (14 + 16 * depth).dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(if (e.directory) Adwaita.Folder else Adwaita.TextXGeneric, null, tint = c.dim, modifier = Modifier.size(16.dp))
-            Text(e.name, style = Type.body, color = if (e.path == shown) c.accentBg else c.fg)
-        }
+        for (p in d.pages) Text(p.substringAfterLast(':'), style = if (p in d.files) Type.body
+            else Type.body.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
+            color = if (p == shown) c.accentBg else if (p in d.files) c.fg else c.dim,
+            modifier = Modifier.fillMaxWidth().clickable { pick(p) }
+                .padding(start = (14 + 16 * p.count { it == ':' }).dp, end = 14.dp, top = 10.dp, bottom = 10.dp))
     }
 }

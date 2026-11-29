@@ -1279,6 +1279,22 @@ abstract class Screens(private val theme: String) {
         dev.baude.android.HomePrefs.inboxOpen.value = false
     }
 
+    @Test @Config(qualifiers = "+h1300dp") fun inboxMarkdownBubble() {
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+        dismissedFixture()
+        val asks = dev.baude.android.Inbox.asks.getValue("h1").toMutableList()
+        val done = asks[1]
+        asks[1] = Msg.InboxAsk.from(done.json().put("answer", done.answer!!.json()
+            .put("text", "**Reviewed** the changes:\n- Added a chart\n- Fixed the empty week")))
+        dev.baude.android.Inbox.asks["h1"] = asks
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        tap(dev.baude.android.Wording.Inbox.dismissed)
+        laidOut()
+        screen("inbox-markdown-bubble")
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+    }
+
     @Test @Config(qualifiers = "+h1300dp") fun inboxAsk() {
         inboxFixture()
         show { dev.baude.android.AskScreen("h1", "deploy", {}) }

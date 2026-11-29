@@ -157,8 +157,20 @@ SCHEMAS = {
                     "form": {"type": "array", "description": "Its form's fields, each {name, type: text|number|bool|"
                                                              "choice, label?, choices?, default?, required?}",
                              "items": {"type": "object"}}}, ["ask"]),
+    "call_op": ("Call one of a host's wire operations (schema/types: one no other tool of these covers), with its "
+                "arguments: never through Bash. Shown as the operation with its arguments as a table. The host judges "
+                "it as it would any request of yours (its access rules).",
+                {"op": {"type": "string", "description": "The operation's name, as the wire has it (e.g. "
+                                                         "\"accounts\", \"deps\", \"kube\")"},
+                 "args": {"type": "object", "description": "Its arguments, by name (op, req and the like are the "
+                                                           "tool's)"},
+                 "host": {"type": "string", "description": "A host's id or name (hosts); this one if none"},
+                 "timeout_s": {"type": "integer", "description": "How long to wait for its answer (default 30)"}},
+                ["op"]),
 }
-ASKED = ("set_task", "run_task")  # (run code on the host: asked about as Bash is, by the chat's permission mode)
+ASKED = ("set_task", "run_task", "call_op")  # (run code on the host, or anything: asked about as Bash is, by the chat's
+# permission mode)
+OWN_FIELDS = ("op", "req", "as", "as_meta", "as_agent")  # (what call_op sets itself, never its args)
 
 
 def _channel(where, timeout=10, as_=None, meta=False, agent=None):
@@ -273,6 +285,20 @@ class Mesh:
         m = next((m for m in (view.get("members") or []) + (view.get("gone") or []) if m.get("id") == where["host"]),
                  {})
         return {"host": where["host"], "host_name": m.get("name")}
+
+    def call_op(self, a):
+        """call_op: one of a host's wire operations, with its arguments (BaudeInternal#327): its answer, as it
+        gave it (an error's said)."""
+        op = a.get("op")
+        if not isinstance(op, str) or not op.strip():
+            raise ValueError("call_op needs an op")
+        args = a.get("args") if isinstance(a.get("args"), dict) else {}
+        msg = {"op": op.strip(), **{k: v for k, v in args.items() if k not in OWN_FIELDS}}
+        timeout = a.get("timeout_s") if isinstance(a.get("timeout_s"), int) and 0 < a["timeout_s"] <= 600 else 30
+        got = self.request(self.where(a.get("host")), msg, timeout=timeout)
+        if got.get("op") == "error":
+            raise ValueError(wire.said(got) or "the host said no")
+        return {k: v for k, v in got.items() if k != "req"}
 
     def request(self, where, msg, timeout=30):
         ch, _info = self.channel(where)

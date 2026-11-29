@@ -175,6 +175,8 @@ def summarize_tool(name, inp):
         return _first_line(str(qs[0].get("question", ""))) + (f" (+{len(qs) - 1} more)" if len(qs) > 1 else "")
     if name == ANSWER_TASK:
         return answer_line(inp)
+    if name == "mcp__mesh__call_op" and isinstance(inp.get("op"), str):  # (the operation, and where: #327)
+        return inp["op"] + (f" on {inp['host']}" if isinstance(inp.get("host"), str) and inp["host"] else "")
     if name == "ToolSearch" and (picked := toolnames.selected(inp.get("query"))) is not None:
         return ", ".join(tool_label(n) for n in picked)  # (the tools it loads, as their cards name them)
     if isinstance(inp.get("command"), str) and not (inp.get("description") or "").strip():
@@ -325,6 +327,8 @@ def tool_input_view(name, inp):
             text = html.escape(t.get("content") or t.get("activeForm") or "")
             add(sel_label(f"{mark}  <s>{text}</s>" if t.get("status") == "completed" else f"{mark}  {text}"))
         rest = None
+    elif name == "mcp__mesh__call_op":  # (its arguments as a table, not an "args" row of JSON: the header says the op)
+        rest = _kv_rows(inp.get("args") if isinstance(inp.get("args"), dict) else {}) if inp.get("args") else None
     elif base == "ToolSearch" and (picked := toolnames.selected(inp.get("query"))) is not None:
         for n in picked:  # (the tools it loads, a line each, as their cards name them)
             add(sel_label(html.escape(tool_label(n))))

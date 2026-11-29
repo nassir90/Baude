@@ -153,6 +153,57 @@ changes_toast(page)
 png(win, "a2-changes-toast")
 T.close(win)
 
+# A3 (the owner's second take): the bar flush along the page's bottom, grey as the can't-connect line is; Accept and
+# Reject in the accent, the change shown and on to the next; held, a fill slides over the button, and once it's
+# across, every change is accepted (or rejected)
+DOCK_CSS = Gtk.CssProvider()
+DOCK_CSS.load_from_string(
+    ".docs-dock { background: alpha(currentColor, 0.08); padding: 4px 8px 4px 14px; }"
+    ".docs-dock button.docs-act { min-height: 26px; padding: 0 14px; background: @accent_bg_color;"
+    " color: @accent_fg_color; border-radius: 6px; font-weight: bold; }"
+    ".docs-dock button.docs-act.holding { background-image: linear-gradient(to right, alpha(white, 0.32) 62%,"
+    " transparent 62%); }")
+Gtk.StyleContext.add_provider_for_display(__import__("gi.repository.Gdk", fromlist=["Gdk"]).Display.get_default(),
+                                          DOCK_CSS, 800)
+
+
+def bot_chat(win):
+    """The Bot's chat beside its docs: its name, a turn of it."""
+    win.title_label.set_label("Helper")
+    try:
+        win.user_bubble("From now on, UI asks come with rendered mockups.", [])
+        win.h_assistant({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "Got it. I've put that in my standing rules (memory.md), and tidied two lines "
+                                     "under In progress."}]}})
+    except Exception as e:  # (the chat's turn is decoration: the page is what's shown)
+        print("chat:", e)
+
+
+def changes_dock(page, holding=False):
+    dock = Gtk.Box(spacing=6, css_classes=["docs-dock"])
+    lb = Gtk.Label(label="Accept all 3 changes…" if holding else "3 changes since you last looked · 1 of 3",
+                   xalign=0, hexpand=True, css_classes=["caption"])
+    dock.append(lb)
+    if not holding:
+        for icon, tip in (("go-up-symbolic", "Previous change"), ("go-down-symbolic", "Next change")):
+            dock.append(btn(icon=icon, tip=tip))
+    for text in ("Accept", "Reject"):
+        b = Gtk.Button(label=text, css_classes=["docs-act"], valign=Gtk.Align.CENTER,
+                       tooltip_text=f"{text} this change and go to the next; hold: {text.lower()} them all")
+        if holding and text == "Accept":
+            b.add_css_class("holding")
+        dock.append(b)
+    page.main.append(dock)
+
+
+for holding in (False, True):
+    win, page = page_in_window()
+    bot_chat(win)
+    review_only(page)
+    changes_dock(page, holding)
+    png(win, "a3-dock-holding" if holding else "a3-dock")
+    T.close(win)
+
 CLEAN = True
 # B: a per-Bot setting on the bar: its changes kept as it writes them, or waiting for you (as today)
 win, page = page_in_window()

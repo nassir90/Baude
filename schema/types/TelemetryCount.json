@@ -35,7 +35,7 @@
     },
     "seconds": {
       "type": "number",
-      "description": "Their time added up: a part's or menu item's from its click till the app was free again (its handlers, and what they drew at once); a screen's in front, with someone at the machine; an op's handling; a callback's running; a function's running, added up (its calls' time with theirs in it); 0 for a program."
+      "description": "Their time added up: a part's or menu item's from its click till the app was free again (its handlers, and what they drew at once); a screen's in front, with someone at the machine; an op's handling; a callback's running; a function's running, added up (its calls' time with theirs in it); a program's from its start till it was waited for (0 in rows from before programs were timed)."
     },
     "max": {
       "type": [
@@ -43,6 +43,29 @@
         "null"
       ],
       "description": "The longest of them (a screen's: its longest stretch in front)."
+    },
+    "failures": {
+      "type": "object",
+      "properties": {
+        "nonzero": {
+          "type": "integer",
+          "description": "Exited with a code other than 0."
+        },
+        "signal": {
+          "type": "integer",
+          "description": "Ended by a signal."
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Ended by a signal after a wait for it ran out (subprocess.run's timeout)."
+        },
+        "unstarted": {
+          "type": "integer",
+          "description": "Never started (its program not found, not allowed)."
+        }
+      },
+      "additionalProperties": false,
+      "description": "A program's: how many of its runs failed, by how (none: every one waited for exited with 0, or none is waited for yet)."
     },
     "own": {
       "type": "number",

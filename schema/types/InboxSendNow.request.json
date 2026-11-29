@@ -5,6 +5,7 @@
   "properties": {
     "op": {"const": "inbox_send_now"},
     "req": {"type": ["integer", "null"]},
+    "trace": {"$ref": "Trace.json", "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."},
     "ask": {"type": "string"},
     "comment": {"type": "string"}
   },

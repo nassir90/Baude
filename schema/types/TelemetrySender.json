@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "One of the processes whose requests an error was answered to (TelemetryError's senders): as its trace's from said, or, for one that sent none, as its connection's hello said (its client and commit; host: the member a tunnel came from, or this host for a head on its machine).",
+  "properties": {
+    "app": {
+      "type": "string",
+      "description": "What it is (Trace's from's app, else its hello's client; \"?\" if neither said)."
+    },
+    "host": {
+      "type": ["string", "null"],
+      "description": "The id of the host it's on."
+    },
+    "pid": {
+      "type": ["integer", "null"],
+      "description": "Its process's id, the last time."
+    },
+    "commit": {
+      "type": ["string", "null"],
+      "description": "The commit its code is."
+    },
+    "trace": {
+      "type": ["string", "null"],
+      "description": "The trace id of its last request answered so (null: it sent none)."
+    },
+    "count": {
+      "type": "integer",
+      "description": "Times its requests were answered so."
+    },
+    "last": {
+      "type": "number",
+      "description": "When the last was, in seconds since the epoch."
+    }
+  },
+  "required": ["app", "count", "last"],
+  "additionalProperties": false
+}

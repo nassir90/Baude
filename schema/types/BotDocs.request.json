@@ -5,6 +5,7 @@
   "properties": {
     "op": {"const": "bot_docs"},
     "req": {"type": ["integer", "null"]},
+    "trace": {"$ref": "Trace.json", "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."},
     "session": {"type": "string", "description": "The Bot's session id."},
     "action": {"type": "string", "enum": ["list", "read", "write"]},
     "path": {"type": "string", "description": "A relative path within docs/."},

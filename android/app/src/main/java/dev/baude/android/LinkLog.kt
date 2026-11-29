@@ -106,12 +106,12 @@ object LinkReasons {
 
     /** A link's row as it goes down (it was up: down) or a try fails (failed): how, and what the device was doing. */
     fun ended(up: Boolean, at: Double, d: Device, host: String, name: String?, place: String?, s: Seen, said: String?,
-              upSeconds: Double?, downSeconds: Double?, attempt: Int): JSONObject {
+              upSeconds: Double?, downSeconds: Double?, attempt: Int, trace: String? = null): JSONObject {
         val reason = reason(s)
         return row(if (up) "down" else "failed", at, d, "host" to host, "name" to name, "place" to place, "reason" to reason,
             "cause" to if (reason == "let_go") null else cause(d), "error" to (s.error?.let(::errorSaid) ?: s.said.ifBlank { null }),
             "said" to said, "up_seconds" to if (up) upSeconds else null, "down_seconds" to if (up) null else downSeconds,
-            "attempts" to if (up) null else attempt)
+            "attempts" to if (up) null else attempt, "trace" to trace)
     }
 
     /** An exception as a row's error says it: its class and message, and its cause's where it has one. */
@@ -253,10 +253,11 @@ object LinkLog {
         "host" to host, "name" to name, "place" to place, "down_seconds" to downMs / 1000.0, "attempts" to attempts))
 
     /** A link down (up: it was) or a try failed: s, what it saw; said, why as the app says it; upMs, how long it was up;
-     * downMs, how long it's been down; attempt, which try. A failed try past the fifth is a row only each tenth. */
+     * downMs, how long it's been down; attempt, which try; trace, the trace id of the last request sent on it. A failed
+     * try past the fifth is a row only each tenth. */
     fun ended(up: Boolean, host: String, name: String?, place: String?, s: LinkReasons.Seen, said: String?, upMs: Long,
-              downMs: Long, attempt: Int) {
+              downMs: Long, attempt: Int, trace: String? = null) {
         if (!up && attempt > 5 && attempt % 10 != 0) return
-        add(LinkReasons.ended(up, now(), device(), host, name, place, s, said, upMs / 1000.0, downMs / 1000.0, attempt))
+        add(LinkReasons.ended(up, now(), device(), host, name, place, s, said, upMs / 1000.0, downMs / 1000.0, attempt, trace))
     }
 }

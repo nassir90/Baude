@@ -299,6 +299,16 @@ private fun countTitle(c: Msg.TelemetryCount): String {
     return name
 }
 
+/** What picked a function for line profiling (telemetryview.picked_said): its own time, in the stretch its counts were
+ * from where its pick says it. */
+private fun pickedSaid(k: Msg.TelemetryPick): String {
+    val secs = String.format(Locale.ROOT, "%.1f", k.seconds?.toDouble() ?: 0.0)
+    val from = k.from?.toDouble()
+    val to = k.to?.toDouble()
+    return if (from != null && to != null) Wording.Telemetry.pickedWindow(seconds = secs, span = saidSpan(to - from), ago = ago(to.toLong()))
+    else Wording.Telemetry.pickedBy(seconds = secs)
+}
+
 private fun saidSpan(seconds: Double): String {
     val s = seconds.toLong()
     return when {
@@ -636,7 +646,12 @@ private fun Profiling(state: Msg.TelemetryState, profiles: JSONObject?, dep: Msg
     ) + state.profiling.orEmpty().filter { it.app in PROFILED && !it.error.isNullOrEmpty() }.map { p ->
         { ActionRow(p.error.orEmpty(), null, prefix = logo(p.app)) } }, "") { it() }
     val lines = HashMap<Triple<String, String, Long>, Triple<Msg.TelemetryLine, Long, Double>>()
+    val picks = HashMap<Triple<String, String, String>, Msg.TelemetryPick>()
     profiles?.let { Msg.TelemetryReadReply.from(it).profiles }.orEmpty().filter { it.app in PROFILED }.forEach { p ->
+        for (k in p.picked.orEmpty()) { // (by its function's file and Class.method, as line_profiler says it)
+            val fn = k.function.orEmpty()
+            picks[Triple(p.app.orEmpty(), fn.substringBefore(":").replace('.', '/') + ".py", fn.substringAfter(":", ""))] = k
+        }
         for (x in p.lines.orEmpty()) {
             val k = Triple(p.app.orEmpty(), x.file.orEmpty(), x.line?.toLong() ?: 0)
             val got = lines[k]
@@ -651,8 +666,12 @@ private fun Profiling(state: Msg.TelemetryState, profiles: JSONObject?, dep: Msg
         Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             logo(k.first)()
-            Text("${x.file.orEmpty().substringAfterLast('/')}:${x.line}  ${x.code ?: x.function.orEmpty()}", style = Type.mono,
-                color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Column(Modifier.weight(1f)) {
+                Text("${x.file.orEmpty().substringAfterLast('/')}:${x.line}  ${x.code ?: x.function.orEmpty()}", style = Type.mono,
+                    color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                picks[Triple(k.first, x.file.orEmpty(), x.function.orEmpty())]?.let { // (aimed at by its counts: the
+                    Text(pickedSaid(it), style = Type.caption, color = c.dim, maxLines = 2) } // desktop's tooltip)
+            }
             Text(Wording.Time.seconds(seconds = String.format(Locale.ROOT, "%.3f", seconds)), style = Type.body,
                 color = c.dim, maxLines = 1) // (a phone's width: its time alone, the hits left to the desktop's)
         }

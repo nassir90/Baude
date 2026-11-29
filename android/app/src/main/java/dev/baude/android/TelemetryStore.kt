@@ -56,7 +56,7 @@ object TelemetryStore {
         .put("wire", WireConstants.VERSION)
     private var errs: LinkedHashMap<String, JSONObject>? = null // (errors.json's, as read: by process and fingerprint)
     private val LATEST = listOf("message", "file", "line", "function", "stack", "commit", "wire", "screen", "part",
-        "wire_op", "code", "crumbs") // (an error's, as it was the last time)
+        "wire_op", "code", "crumbs", "trace") // (an error's, as it was the last time)
 
     /** As PhoneHost starts: its state read, sampling started if it's on, and a crash as the app last went kept. */
     @Synchronized
@@ -210,7 +210,7 @@ object TelemetryStore {
         val kind = x.optString("kind").takeIf { it in LINK_KINDS } ?: return null
         val at = (x.opt("at") as? Number)?.toDouble() ?: return null
         val out = JSONObject().put("at", Math.round(at * 1000) / 1000.0).put("app", app).put("kind", kind)
-        for (k in listOf("host", "name", "error", "said", "network", "network_before"))
+        for (k in listOf("host", "name", "error", "said", "network", "network_before", "trace"))
             (x.opt(k) as? String)?.takeIf { it.isNotEmpty() }?.let { out.put(k, it.take(200)) }
         for ((k, known) in listOf("place" to LINK_PLACES, "reason" to LINK_REASONS, "cause" to LINK_CAUSES))
             (x.opt(k) as? String)?.takeIf { it in known }?.let { out.put(k, it) }

@@ -25,6 +25,13 @@ others attached to it live as {type: "_said", uuid, message, sender?} as it's gi
 turn Claude Code doesn't take into it, once that turn's over): its claude never says one back. sender: who it's from,
 as its sender store has it (shown too), if not its user.
 
+Traces. A request sent to a host whose hello says it takes one (Info's traces) carries a trace (Channel.send adds it:
+new_trace): W3C traceparent's ids, a trace id for what set it going and a span of its own, and who sent it (from: its
+app, host, pid and commit). One a host sends handling another's (within: a decide carried to the member with the
+decider, say) has that one's trace id, and its span for parent, so it's followed across the mesh. A host keeps the
+trace with each error it answers (its telemetry's errors, with the last few who sent them); one that doesn't say it
+takes traces is sent none.
+
 Senders. A message passed to a session from another than its user (input's as, a held message sent, a
 subagent's task) has a uuid its program keeps: Claude Code's as its transcript record's, pi's on its session entry
 (pi-claude's /baude-uuid), the host's own transcript's for the others (Server.keep). Its host keeps who it's from,
@@ -57,11 +64,13 @@ connects to any of them:
                                                     one listening at path), through it: relay
 """
 import collections
+import contextlib
 import dataclasses
 import json
 import keyword
 import os
 import re
+import secrets
 import select
 import socket
 import stat
@@ -206,6 +215,56 @@ def takes(info, op):
     """Does a host take op, as its hello says: no only for one that lists the ops it takes (a phone's) without it."""
     ops = (info or {}).get("ops")
     return not isinstance(ops, list) or op in ops
+
+
+# ---- traces: who a request's from, followed across the mesh (W3C traceparent's ids)
+TRACE_FROM = {}  # (what this process's traces say it is, where HEAD_CLIENT and HEAD_COMMIT don't: a host's app, host, commit)
+HERE_HOST = None  # (a head's: the id of its machine's host, as its hello there said)
+TRACED = frozenset(DEFS[n]["properties"]["op"]["const"] for n in MESSAGES
+                   if KIND[n] == "request" and "trace" in DEFS[n]["properties"])  # (the requests that may carry one)
+_TRACE_ID, _SPAN_ID = re.compile(r"[0-9a-f]{32}"), re.compile(r"[0-9a-f]{16}")
+_tracing = threading.local()
+
+
+def trace_from():
+    """This process, as a trace's from says it."""
+    return {"app": TRACE_FROM.get("app") or HEAD_CLIENT, "host": TRACE_FROM.get("host") or HERE_HOST,
+            "pid": os.getpid(), "commit": (TRACE_FROM.get("commit") or HEAD_COMMIT or "")[:12] or None}
+
+
+def is_trace_id(value, span=False):
+    """Is it a trace's id (span: a span's) as W3C's are: lowercase hex, not all zeros?"""
+    return isinstance(value, str) and bool((_SPAN_ID if span else _TRACE_ID).fullmatch(value)) and value.strip("0") != ""
+
+
+def is_trace(trace):
+    """Is it a trace as Trace has it, its ids as W3C's?"""
+    return isinstance(trace, dict) and is_trace_id(trace.get("id")) and is_trace_id(trace.get("span"), span=True)
+
+
+def new_trace(handling=None):
+    """A trace for a request sent from here: a new span in that of the request this thread's handling (within's, or
+    handling), its id the same and its span the parent; else a trace of its own."""
+    handling = handling if handling is not None else getattr(_tracing, "trace", None)
+    if not is_trace(handling):
+        return {"id": secrets.token_hex(16), "span": secrets.token_hex(8), "parent": None, "from": trace_from()}
+    return {"id": handling["id"], "span": secrets.token_hex(8), "parent": handling["span"], "from": trace_from()}
+
+
+@contextlib.contextmanager
+def within(trace):
+    """What's sent on this thread meanwhile is made handling a request with this trace (None: none): new_trace's."""
+    before = getattr(_tracing, "trace", None)
+    _tracing.trace = trace if is_trace(trace) else None
+    try:
+        yield
+    finally:
+        _tracing.trace = before
+
+
+def handling():
+    """The trace of the request this thread's handling (within's), or None."""
+    return getattr(_tracing, "trace", None)
 
 
 # ---- the classes
@@ -627,7 +686,7 @@ def docs():
     def fields(d, indent):
         out = []
         for f, p in d["properties"].items():
-            if f in ("op", "req"):
+            if f in ("op", "req", "trace"):
                 continue
             out.append(f"{indent}{f}: {kind(p)}. {p.get('description', '')}")
         return out
@@ -665,6 +724,7 @@ class Channel:
         self.serving = False  # (a host's, to a head: what it sends are answers, never requests of its own)
         self.inbox = collections.deque()  # (answers made here, read before what comes: a request refused as it went)
         self.refused_here = None  # (or what takes such an answer at once, for a channel whose reader's elsewhere)
+        self.traces = False  # (the host it's to takes a request's trace, as its hello said: each request sent has one)
 
     @classmethod
     def over(cls, sock):
@@ -681,6 +741,11 @@ class Channel:
         JSON goes as an error, for its request. passed: one passed on as it came (a tunnel's), not looked at."""
         if isinstance(msg, Def):
             msg = msg.to_wire()
+        if not passed and not self.serving and isinstance(msg, dict) and msg.get("op") in TRACED:
+            if not self.traces:  # (a host that doesn't say it takes one would refuse it)
+                msg = {k: v for k, v in msg.items() if k != "trace"} if "trace" in msg else msg
+            elif msg.get("trace") is None:
+                msg = {**msg, "trace": new_trace()}
         if not passed:
             msg = unnulled(msg)
             if (bad := check(msg)) is not None:
@@ -844,7 +909,12 @@ def _hello(ch, timeout, what, here=False, as_=None):
         ch.close()
         raise OSError(said(reply) or f"{what} isn't a Baude host")
     ch.sock.settimeout(None)
-    return ch, reply.get("server") or {}
+    info = reply.get("server") or {}
+    ch.traces = info.get("traces") is True
+    global HERE_HOST
+    if here and HERE_HOST is None and not TRACE_FROM.get("host") and is_id(info.get("id")):
+        HERE_HOST = info["id"]
+    return ch, info
 
 
 def own_socket(path):

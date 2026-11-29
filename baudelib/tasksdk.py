@@ -172,7 +172,7 @@ def _what_area(cls, op):
                                         f"Each method is one {op} request (its what), to host: this one if none's "
                                         f"given. Answers {reply or 'Obj'}."], 4), ""]
     for what in whats:
-        params = [(f, p) for f, p in _params(d["properties"], ("op", "req", "what"))
+        params = [(f, p) for f, p in _params(d["properties"], ("op", "req", "trace", "what"))
                   if (w := _whats_of(p.get("description"), whats)) is None or what in w]
         has = _answers(reply, what) if reply else None
         lines = [f"{op}'s {what}: answers {reply or 'Obj'}" + (f" {{{has}}}" if has else "") + "."]
@@ -215,10 +215,10 @@ def _ops_area():
         if op in NOT_OPS:
             continue
         reply = next((n for n in wire.OPS[op] if wire.KIND[n] == "reply"), None)
-        params = _params(d["properties"], ("op", "req"))
+        params = _params(d["properties"], ("op", "req", "trace"))
         lines = [f"{op} ({name}): {_one(d.get('description'))}"]
         if params:
-            lines += ["", *_fields_doc(d)]
+            lines += ["", *_fields_doc(d, ("op", "req", "trace"))]
         out += _method(_py(op), params, lines, "_call",
                        [_q(op), [f"{_q(f)}: {_py(f)}" for f, _p in params], "host", reply or "Obj"])
     return out
@@ -415,7 +415,7 @@ def docs():
             for what in whats:
                 if what in vars(cls) and what not in vars(base):
                     continue
-                params = [(f, p) for f, p in _params(d["properties"], ("op", "req", "what"))
+                params = [(f, p) for f, p in _params(d["properties"], ("op", "req", "trace", "what"))
                           if (w := _whats_of(p.get("description"), whats)) is None or what in w]
                 out += [f"### `{area}.{_py(what)}(...)`", "", f"{op}'s {what}.", "", *_table(params)]
         else:

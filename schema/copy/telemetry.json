@@ -64,6 +64,7 @@
     "slowest": "Slowest",
     "average_ms": "{$ms} ms Each",
     "picked_by": "Picked by Its Own Time: {$seconds}s in the Last Day",
+    "picked_window": "Picked by Its Own Time: {$seconds}s in the {$span} to {$ago}",
     "picked_within": "Mostly in {$name}: {$ms} ms Each"
   }
 }

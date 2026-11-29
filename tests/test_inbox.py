@@ -11,6 +11,7 @@ the stopped ask still there, then removed. Nothing must blow up and the hosts mu
 import base64
 import os
 import shlex
+import struct
 import sys
 import tempfile
 import threading
@@ -138,14 +139,33 @@ def asks(head):
     return head.ask({"op": "inbox"})["asks"]
 
 
+def mp4_clip(width, height, turned=False, version=0):
+    """An MP4's boxes as far as its size: ftyp, an mdat, then moov's trak's tkhd (width × height; turned, its matrix a
+    quarter turn, as a phone's portrait clip has it)."""
+    box = lambda kind, body: struct.pack(">I", 8 + len(body)) + kind + body  # noqa: E731
+    one, none = 0x10000, 0
+    matrix = (none, one, 0, -one, none, 0, 0, 0, 0x40000000) if turned else (one, 0, 0, 0, one, 0, 0, 0, 0x40000000)
+    times = bytes(32 if version else 20)
+    tkhd = bytes([version, 0, 0, 3]) + times + bytes(16) + struct.pack(">9i", *matrix) + \
+        struct.pack(">II", width << 16, height << 16)
+    return box(b"ftyp", b"isom\0\0\0\0isom") + box(b"mdat", bytes(40)) + \
+        box(b"moov", box(b"mvhd", bytes(100)) + box(b"trak", box(b"tkhd", tkhd) + box(b"mdia", bytes(8))))
+
+
 def main():
     mp4 = b"\0\0\0\x18ftypisom\0\0\0\0isom"
+    assert inbox.size_of(mp4, "video/mp4") == (None, None)
+    assert inbox.size_of(mp4_clip(1280, 720), "video/mp4") == (1280, 720)
+    assert inbox.size_of(mp4_clip(1280, 720, version=1), "video/mp4") == (1280, 720)
+    assert inbox.size_of(mp4_clip(1920, 1080, turned=True), "video/mp4") == (1080, 1920), "a phone's portrait clip"
     assert inbox.mime_of(mp4) == "video/mp4"
     assert inbox.mime_of(b"GIF89a\x01\x00\x01\x00") == "image/gif"
     assert inbox.mime_of(b"\0\0\0\x18bad!isom\0\0\0\0") is None
     alpha = host("alpha")
     clip = alpha.inbox._picture({"name": "clip.mp4", "data": base64.b64encode(mp4).decode()})
     assert clip["mime"] == "video/mp4" and clip["size"] == len(mp4), clip
+    tall = alpha.inbox._picture({"name": "tall.mp4", "data": base64.b64encode(mp4_clip(720, 1280)).decode()})
+    assert (tall["width"], tall["height"]) == (720, 1280), tall
     head = Head(alpha.socket_path)
     assert head.ask({"op": "subscribe"})["op"] == "sessions"
     folder = os.path.join(TMP, "bot")

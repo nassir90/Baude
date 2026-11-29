@@ -9,11 +9,19 @@
     },
     "count": {
       "type": "integer",
-      "description": "Its runs in the stretch it was picked from (the last day)."
+      "description": "Its runs in the stretch it was picked from (from, to: the last day)."
     },
     "seconds": {
       "type": "number",
       "description": "Its own time added up in that stretch (the processor time it took, less its counted callees')."
+    },
+    "from": {
+      "type": "number",
+      "description": "The stretch it was picked from (aim.SINCE_S: the last day's counts, as they were then): its start, in seconds since the epoch (none in what was kept before it was said)."
+    },
+    "to": {
+      "type": "number",
+      "description": "Its end: when it was picked."
     },
     "within": {
       "type": "object",

@@ -19,6 +19,10 @@
       "type": "integer",
       "description": "The wire version it speaks."
     },
+    "traces": {
+      "type": "boolean",
+      "description": "true: it takes a request's trace (Trace), and keeps who sent the requests it answers with an error; one that doesn't say would refuse a request with one."
+    },
     "models": {
       "type": "array",
       "items": {

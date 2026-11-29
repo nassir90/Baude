@@ -96,17 +96,23 @@ def card_for(sk, key, kids, bot):
     return leaf[zlib.crc32((key or "").encode()) % len(leaf)]
 
 
-CARD_CLASSES = ["skin-card", "card-top", "card-bottom", "skin-folder"] + [f"card-{k}" for k in
-                                                                          LEAF + ["greeting", "postcard", "letter"]]
+KINDS = LEAF + ["greeting", "postcard", "letter", "blob"]  # (the card looks drawn here; another's left as Baude's own)
+TINTS = 8  # (a blob card's tints, at most: skin.json's blob.tints)
+CARD_CLASSES = ["skin-card", "card-top", "card-bottom", "skin-folder", "skin-glass", "skin-blob"] + \
+    [f"card-{k}" for k in KINDS] + [f"blob-tint-{i}" for i in range(TINTS)]
 
 
 def dress_sidebar(sb):
     """sb's rows (SessionSidebar's, just filled) drawn as the skin's cards and titles, or as Baude's own again.
     Each top-level chat and the sub-chats under it are one card, in pieces (a row each)."""
     sk = _state["skin"]
-    top = getattr(sb, "top_box", None)
+    top = getattr(sb, "top_box", None)  # (the search's surface: glass, or a blob of liquid glass)
     if top is not None:
-        (top.add_css_class if sk is not None else top.remove_css_class)("skin-glass")
+        look = ((sk or {}).get("surfaces") or {}).get("search") if sk is not None else None
+        top.remove_css_class("skin-glass")
+        top.remove_css_class("skin-blob")
+        if sk is not None:
+            top.add_css_class("skin-blob" if look == "blob" and sk.get("blob") else "skin-glass")
     rows, i = [], 0
     while (row := sb.list.get_row_at_index(i)) is not None:
         rows.append(row)
@@ -133,9 +139,14 @@ def dress_sidebar(sb):
         head = g[0]
         info = head.info or {}
         kind = card_for(sk, info.get("id") or "", len(g) - 1, bool(info.get("bot")) and not info.get("dead"))
+        if kind not in KINDS or kind == "blob" and not sk.get("blob"):
+            continue
+        tints = (sk.get("blob") or {}).get("tints") or []
         for n, row in enumerate(g):
             row.add_css_class("skin-card")
             row.add_css_class(f"card-{kind}")
+            if kind == "blob" and tints:  # (a tint per card, picked by its chat)
+                row.add_css_class(f"blob-tint-{zlib.crc32((info.get('id') or '').encode()) % min(len(tints), TINTS)}")
             if n == 0:
                 row.add_css_class("card-top")
             if n == len(g) - 1:
@@ -148,8 +159,11 @@ def dress_shelf(switcher):
     """The side panel's switcher as the skin's shelf: each page a present (shelf.presents, in turn) with its icon on a
     folded paper label on its front, in perspective (themeshelf), its name on a gift tag; or Baude's own again."""
     sk = _state["skin"]
-    on = sk is not None and bool((sk.get("shelf") or {}).get("presents"))
+    look = ((sk or {}).get("surfaces") or {}).get("bottomBar") if sk is not None else None
+    orbs = look == "orbs" and bool(sk.get("orbs"))
+    on = not orbs and sk is not None and bool((sk.get("shelf") or {}).get("presents"))
     (switcher.add_css_class if on else switcher.remove_css_class)("skin-shelf")
+    (switcher.add_css_class if orbs else switcher.remove_css_class)("skin-orbs")
     switcher.set_halign(Gtk.Align.FILL if on else Gtk.Align.CENTER)  # (the board the panel's width; the pages centred)
     stack = switcher.get_stack()
     if stack is None:
@@ -394,8 +408,9 @@ def css(pkg):
 .session-sidebar .skin-glass entry {{ background-color: rgba(255,255,255,0.1); }}
 .session-sidebar .skin-glass entry text {{ background: none; }}
 """)
-    # the Inbox's asks: postcards
-    add(f"""
+    # the Inbox's asks: postcards (or blobs, below)
+    if ((sk.get("surfaces") or {}).get("inbox") != "blob" or not sk.get("blob")):
+        add(f"""
 .ask-card.card {{ background-color: {pc_paper}; color: {pc_ink}; border-radius: {pc_r}px;
   background-image: {_url(pics['stamp-postmarked'])}, {_url(pics['perforation'])}, {tex(pc_tex, 1)};
   background-position: calc(100% - 8px) 6px, calc(100% - 50px) 0, 0 0; background-repeat: no-repeat, repeat-y, repeat;
@@ -406,6 +421,66 @@ def css(pkg):
 .ask-card.card .dim-label {{ color: {pc_dim or pc_ink}; opacity: 0.8; }}
 .ask-card.card button:not(.suggested-action) {{ color: {pc_ink}; background-color: rgba(60,30,20,0.08); }}
 .ask-card.card button.suggested-action {{ background-color: #b81a22; color: #fff8ec; }}
+""")
+    # blob: liquid glass (format 2): cards, the Inbox's asks, the search's box; orbs: the side panel's pages
+    blob = sk.get("blob")
+    if blob:
+        fill = blob.get("fill") or ["#e0ffffff", "#bfe9f8ff"]
+        f0, f1 = rgba(fill[0], "rgba(255,255,255,0.88)"), rgba(fill[-1], "rgba(233,248,255,0.75)")
+        rim, gloss = rgba(blob.get("rim"), "rgba(255,255,255,0.95)"), rgba(blob.get("gloss"), "rgba(255,255,255,0.75)")
+        shadow = rgba(blob.get("shadow"), "rgba(6,61,112,0.18)")
+        b_ink, b_dim = rgba(blob.get("ink"), "#0b2a57"), rgba(blob.get("dim"), "#46658a")
+        b_r = float(blob.get("radius", 20))
+        look = f"""background-color: transparent;
+  background-image: radial-gradient(circle at 16px 9px, rgba(255,255,255,0.95) 0, rgba(255,255,255,0) 6px),
+    linear-gradient(to bottom, {gloss} 0, rgba(255,255,255,0) 45%), linear-gradient(to bottom, {f0}, {f1});
+  box-shadow: inset 0 1px 0 {rim}, inset 0 0 0 1px alpha({rim}, 0.55), 0 6px 14px -4px {shadow};
+  color: {b_ink};"""
+        add(f"""
+{R}.card-blob {{ {look} margin-left: 8px; margin-right: 8px; }}
+{R}.card-blob.card-top {{ border-top-left-radius: {b_r}px; border-top-right-radius: {b_r}px; }}
+{R}.card-blob.card-bottom {{ border-bottom-left-radius: {b_r}px; border-bottom-right-radius: {b_r}px;
+  box-shadow: inset 0 1px 0 {rim}, inset 0 0 0 1px alpha({rim}, 0.55), 0 6px 14px -4px {shadow}; }}
+{R}.card-blob .dim-label {{ color: {b_dim}; opacity: 1; }}
+.session-sidebar .skin-blob {{ {look} border-radius: {b_r}px; padding: 6px; }}
+.session-sidebar .skin-blob label, .session-sidebar .skin-blob image {{ color: {b_ink}; }}
+.session-sidebar .skin-blob entry {{ background-color: rgba(255,255,255,0.45); color: {b_ink}; }}
+""")
+        for i, tint in enumerate((blob.get("tints") or [])[:TINTS]):
+            add(f"{R}.card-blob.blob-tint-{i} {{ background-image: radial-gradient(circle at 16px 9px, "
+                f"rgba(255,255,255,0.95) 0, rgba(255,255,255,0) 6px), linear-gradient(to bottom, {gloss} 0, "
+                f"rgba(255,255,255,0) 45%), linear-gradient({rgba(tint, 'transparent')}, {rgba(tint, 'transparent')}), "
+                f"linear-gradient(to bottom, {f0}, {f1}); }}")
+        if (sk.get("surfaces") or {}).get("inbox") == "blob":
+            inbox = blob.get("inbox") or fill
+            i0, i1 = rgba(inbox[0], f0), rgba(inbox[-1], f1)
+            add(f"""
+.ask-card.card {{ {look} border-radius: {b_r}px; border: none;
+  background-image: linear-gradient(to bottom, {gloss} 0, rgba(255,255,255,0) 30%), linear-gradient(to bottom, {i0}, {i1}); }}
+.ask-card.card label, .ask-card.card .heading {{ color: {rgba(blob.get("inboxInk"), b_ink)}; }}
+.ask-card.card .heading {{ {title_font} }}
+.ask-card.card .dim-label {{ color: {b_dim}; opacity: 1; }}
+""")
+    orbs = sk.get("orbs")
+    if orbs:
+        cols = orbs.get("colors") or ["#0a4fc0", "#2a9be8", "#9debff"]
+        idle = orbs.get("idle") or cols
+        bar = (blob or {}).get("bar") or ["#8cffffff", "#66d2f1ff"]
+
+        def orb(c):
+            return (f"radial-gradient(circle at 50% 78%, {rgba(c[-1], 'white')} 0, {rgba(c[len(c) // 2], 'white')} 45%, "
+                    f"{rgba(c[0], 'white')} 100%)")
+        add(f"""
+viewswitcher.skin-orbs {{ background-image: linear-gradient(to bottom, {rgba(bar[0], 'white')}, {rgba(bar[-1], 'white')});
+  border-radius: 26px; padding: 4px 8px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.9), 0 4px 12px -4px rgba(0,40,90,0.3); }}
+viewswitcher.skin-orbs > button {{ background: none; box-shadow: none; min-width: 52px; padding: 2px 2px 0; }}
+viewswitcher.skin-orbs > button image {{ -gtk-icon-size: 18px; padding: 9px; border-radius: 999px;
+  color: {rgba(orbs.get('icon'), 'white')}; background-image: linear-gradient(to bottom, rgba(255,255,255,0.75) 0,
+  rgba(255,255,255,0) 48%), {orb(idle)}; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.6),
+  0 3px 6px {rgba(orbs.get('shadow'), 'rgba(0,60,140,0.33)')}; }}
+viewswitcher.skin-orbs > button:checked image {{ padding: 12px; background-image: linear-gradient(to bottom,
+  rgba(255,255,255,0.8) 0, rgba(255,255,255,0) 48%), {orb(cols)}; }}
+viewswitcher.skin-orbs > button label {{ color: {rgba(orbs.get('ink'), '#0b2a57')}; font-size: 0.8em; }}
 """)
     # the side panel's pages: presents on a shelf
     shelf = sk.get("shelf") or {}
@@ -437,8 +512,7 @@ viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
 window.scene-on, window.scene-on .baude-frame, window.scene-on .baude-frame headerbar,
 window.scene-on paned.main-split, window.scene-on paned.main-split > separator,
 window.scene-on .session-sidebar, window.scene-on .side-panel {{ background: none; background-color: transparent; }}
-window.scene-on .baude-frame headerbar label, window.scene-on .baude-frame headerbar button {{ color: {h_ink};
-  text-shadow: 0 1px 6px {h_shadow}; }}
+window.scene-on .baude-frame headerbar .title {{ color: {h_ink}; text-shadow: 0 1px 6px {h_shadow}; }}
 window.scene-on .baude-frame headerbar, window.scene-on .baude-frame headerbar > windowhandle,
 window.scene-on .baude-frame headerbar > windowhandle > box {{ background: none; box-shadow: none; border: none; }}
 window.scene-on .baude-frame headerbar .title {{ {title_font} font-size: {1.5 if title else 1.1}em; }}

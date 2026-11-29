@@ -16,7 +16,7 @@ import sceneshaders as S
 from scenemath import (about, compose, cross, identity, invert, look_at, mul, norm, ortho, perspective, rotate,
                        rotate_y, scale, transform, translate, yaw)
 from sceneglb import DEFAULT_MATERIAL, Glb
-from scenephysics import Body, Physics, Pull
+from scenephysics import Body, Hover, Physics, Pull
 from themepackage import decode_image
 
 
@@ -40,6 +40,34 @@ def linear(o, key, fallback):
     if isinstance(v, list) and len(v) >= 3:
         return [float(x) for x in v[:3]]
     return fallback
+
+
+def argb(hex_, fallback):
+    """#rrggbb or #aarrggbb (the phone's) as (r, g, b, a), 0 to 1."""
+    try:
+        v = hex_.lstrip("#")
+        if len(v) == 8:
+            return tuple(int(v[i:i + 2], 16) / 255 for i in (2, 4, 6, 0))
+        return tuple(int(v[i:i + 2], 16) / 255 for i in (0, 2, 4)) + (1.0,)
+    except (AttributeError, ValueError):
+        return fallback
+
+
+def _cairo_picture(texture):
+    """A Gdk.Texture as a cairo surface (premultiplied BGRA, as cairo's ARGB32 is here), or None."""
+    try:
+        import cairo
+        import gi
+        gi.require_version("Gdk", "4.0")
+        from gi.repository import Gdk
+        down = Gdk.TextureDownloader.new(texture)
+        down.set_format(Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED)
+        data, stride = down.download_bytes()
+        buf = bytearray(data.get_data())
+        return cairo.ImageSurface.create_for_data(buf, cairo.FORMAT_ARGB32, texture.get_width(),
+                                                  texture.get_height(), stride)
+    except Exception:  # noqa: BLE001 (no picture: its words alone)
+        return None
 
 
 def key_hash(key):
@@ -80,6 +108,7 @@ class Anim:
 class Slot:
     def __init__(self, key):
         self.key, self.draws, self.local, self.body, self.label = key, [], [], None, None
+        self.item = None  # (what its tag shows: (label, its picture's identity))
         self.model = identity()
 
 
@@ -102,6 +131,9 @@ class Scene:
         self.shot = "home"
         self.draws, self.anims, self.lights, self.slots, self.templates = [], [], [], [], {}
         self.programs, self.hooks, self.stamped = {}, {}, {}
+        self.string_calm, self.string_taut = [0.95, 0.82, 0.45], [0.75, 0.12, 0.1]
+        self.grab = False  # (a copy of the opaque scene each frame, for hooks that refract it: sceneColor)
+        self.grab_fbo = self.grab_tex = 0
         self.items, self.slot_spec, self.physics = None, None, None
         self.cam_pos, self.cam_at, self.goal_pos, self.goal_at = [0.0, 2.9, 8.6], [0.0, 3.1, 0.0], None, None
         self.cam_fov = 40.0
@@ -203,6 +235,7 @@ class Scene:
                 raise ValueError(f"no {path}")
             self.hooks[k] = text
         self.label_font = pkg.font("label")
+        self.grab = any("sceneColor" in h for h in self.hooks.values())
         models = {}
         for k, path in (sc.get("models") or {}).items():
             data = pkg.bytes(path)
@@ -260,8 +293,16 @@ class Scene:
                                 float(li.get("distance", 5.0)), li.get("cycle")))
         if (ph := sc.get("physics")) is not None:
             self.physics = Physics(float(ph.get("ground", 0.0)), ph.get("pillar"), ph.get("bounds"))
+            self.physics.gravity = float(ph.get("gravity", 9.8))
+            self.physics.round = ph.get("shape") == "ball"
+            if isinstance(hv := ph.get("hover"), dict):
+                self.physics.hover = Hover(float(hv.get("spring", 2.0)), float(hv.get("damping", 1.6)),
+                                           float(hv.get("wander", 0.25)), float(hv.get("upright", 1.5)))
         for s in sc.get("slots") or []:
-            for name in s.get("variants") or []:
+            names = set(s.get("variants") or [])
+            for kind in (s.get("kinds") or {}).values():  # (each kind of thing's own: a Bot's, an ask's)
+                names.update(kind or [])
+            for name in names:
                 self.templates[name] = place(s["model"], identity(), name, None)
             st = (s.get("drag") or {}).get("string")
             if st and self.physics is not None:
@@ -269,6 +310,9 @@ class Scene:
                 self.physics.force = float(st.get("force", 42))
                 self.physics.damping = float(st.get("damping", 3.2))
                 self.physics.snap = float(st.get("snap", 2.4))
+            if st:
+                self.string_calm = colour(st.get("color", "#f9e8b4"))
+                self.string_taut = colour(st.get("tautColor", "#e05a55"))
             self.slot_spec = s
         self.shadow_size = int((sc.get("shadow") or {}).get("size", 1024))
         self.look = self._read_look()
@@ -419,6 +463,11 @@ class Scene:
                 gl.FramebufferRenderbuffer(G.FRAMEBUFFER, attach, G.RENDERBUFFER, rb)
             if gl.CheckFramebufferStatus(G.FRAMEBUFFER) != G.FRAMEBUFFER_COMPLETE:
                 self.samples, self.ms_fbo = 0, 0
+        self.grab_fbo = self.grab_tex = 0
+        if self.grab:
+            self.grab_tex = G.target_texture(gl, o, rw, rh, G.RGBA16F, G.RGBA, G.HALF_FLOAT)
+            self.grab_fbo = G.framebuffer(gl, o, self.grab_tex)
+            sized += [("Textures", self.grab_tex), ("Framebuffers", self.grab_fbo)]
         self.bloom = []
         w, h = max(1, rw // 2), max(1, rh // 2)
         while len(self.bloom) < 6 and w >= 4 and h >= 4:
@@ -439,7 +488,9 @@ class Scene:
     # ---- what the app asks for
 
     def set_items(self, items):
-        """The things its slot's bound to, [(key, label)] (chats: their keys and names)."""
+        """The things its slot's bound to, [(key, label, kind, picture)]: a chat, a Bot or an ask, its key, what its
+        tag says, its kind ("chat", "bot", "ask": the slot's kinds may give each its own variants) and a picture for
+        its tag (a Bot's: a Gdk.Texture, or None); kind and picture may be left out."""
         self.items = list(items)
         if self.ready:
             self._apply_items(self.items)
@@ -451,10 +502,13 @@ class Scene:
         want = items[:int(spec.get("max", 12))]
         keep = {s.key: s for s in self.slots}
         nxt = []
-        for i, (key, label) in enumerate(want):
-            s = keep.get(key) or self._new_slot(spec, key, i)
-            if s.label != label:
-                s.label = label
+        for i, item in enumerate(want):
+            key, label = item[0], item[1]
+            kind = item[2] if len(item) > 2 else "chat"
+            picture = item[3] if len(item) > 3 else None
+            s = keep.get(key) or self._new_slot(spec, key, i, kind)
+            if s.item != (label, id(picture)):
+                s.item, s.label, s.picture = (label, id(picture)), label, picture
                 self._tag(s, spec)
             nxt.append(s)
         for old in self.slots:
@@ -467,9 +521,9 @@ class Scene:
                     self.physics.bodies.remove(old.body)
         self.slots = nxt
 
-    def _new_slot(self, spec, key, index):
+    def _new_slot(self, spec, key, index, kind="chat"):
         s = Slot(key)
-        variants = spec.get("variants") or []
+        variants = (spec.get("kinds") or {}).get(kind) or spec.get("variants") or []
         variant = variants[key_hash(key) % len(variants)] if variants else None
         template = self.templates.get(variant, [])
         box = [1e9, 1e9, 1e9, -1e9, -1e9, -1e9]
@@ -489,16 +543,33 @@ class Scene:
         c = [(box[k] + box[k + 3]) / 2 for k in range(3)]
         s.local = [mul(translate(-c[0], -c[1], -c[2]), m) for m in s.local]
         half = [(box[k + 3] - box[k]) / 2 for k in range(3)]
-        x, z, turn = self._arcs(index, spec.get("layout") or {})
+        layout = spec.get("layout") or {}
+        at = self._scatter(index, layout) if layout.get("type") == "scatter" else None
+        x, z, turn = (at[0], at[2], 0.0) if at else self._arcs(index, layout)
         if self.physics is not None:
             b = Body(half, float(spec.get("mass", 1.0)))
             b.p = [x, self.physics.ground + half[1] + (1.6 if self.ready and self.slots else 0.02), z]
             b.q = yaw(turn)
+            if at and self.physics.hover is not None:
+                # (a floating one's home is its place; a new one rises to it from the ground, the first ones are there)
+                b.home, b.phase = list(at), (key_hash(key) % 1000) / 1000
+                if not self.ready or not self.slots:
+                    b.p[1] = at[1]
+            elif at:
+                b.p[1] = at[1]
             self.physics.bodies.append(b)
             s.body = b
         else:
-            s.model = mul(translate(x, half[1], z), rotate_y(turn))
+            s.model = mul(translate(x, at[1] if at else half[1], z), rotate_y(turn))
         return s
+
+    @staticmethod
+    def _scatter(index, layout):
+        """The index'th place scattered through layout's box ([x0, x1, y0, y1, z0, z1]), evenly (an R3 low-
+        discrepancy sequence, from the front), so a chat keeps its place as others come and go after it."""
+        b = layout.get("box") or [-3.0, 3.0, 1.0, 5.0, -1.0, 1.0]
+        g = (0.8191725, 0.6710436, 0.5497005)
+        return [b[k * 2] + (b[k * 2 + 1] - b[k * 2]) * ((0.5 + g[k] * (index + 1)) % 1.0) for k in range(3)]
 
     @staticmethod
     def _arcs(index, layout):
@@ -516,7 +587,10 @@ class Scene:
             ring += 1
 
     def _tag(self, s, spec):
-        """A present's tag: its chat's name written on the tag's paper, a texture of its own."""
+        """A thing's tag: its name written on the tag's paper (tag.paper, #aarrggbb or #rrggbb), a texture of its own:
+        a hole for its string unless tag.hole is "none"; its words centred with align "center", a soft glow of
+        tag.glow behind them, in up to tag.lines lines; a picture of its own (a Bot's), round, over its words, which
+        then keep to one line under it."""
         t = spec.get("tag")
         if not t:
             return
@@ -529,13 +603,6 @@ class Scene:
         w, h = int(t.get("width", 320)), int(t.get("height", 96))
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
         cr = cairo.Context(surf)
-
-        def rgb(hex_, fallback):
-            try:
-                v = hex_.lstrip("#")
-                return tuple(int(v[i:i + 2], 16) / 255 for i in (0, 2, 4))
-            except (AttributeError, ValueError):
-                return fallback
         r = h * 0.19
         cr.new_sub_path()
         cr.arc(w - r, r, r, -math.pi / 2, 0)
@@ -543,28 +610,67 @@ class Scene:
         cr.arc(r, h - r, r, math.pi / 2, math.pi)
         cr.arc(r, r, r, math.pi, 3 * math.pi / 2)
         cr.close_path()
-        cr.set_source_rgb(*rgb(t.get("paper"), (0.97, 0.95, 0.89)))
+        cr.set_source_rgba(*argb(t.get("paper"), (0.97, 0.95, 0.89, 1.0)))
         cr.fill()
-        cr.set_source_rgb(*rgb(t.get("hole"), (0.79, 0.73, 0.56)))
-        cr.arc(h * 0.23, h / 2, h * 0.075, 0, 2 * math.pi)
-        cr.fill()
-        cr.set_source_rgb(*rgb(t.get("ink"), (0.16, 0.11, 0.08)))
+        hole = t.get("hole", "#c9b98f")
+        left = h * 0.15 if hole == "none" else h * 0.44
+        if hole != "none":
+            cr.set_source_rgba(*argb(hole, (0.79, 0.73, 0.56, 1.0)))
+            cr.arc(h * 0.23, h / 2, h * 0.075, 0, 2 * math.pi)
+            cr.fill()
+        lines = max(1, min(3, int(t.get("lines", 1))))
+        centre = t.get("align") == "center"
+        room = w - left - h * 0.15
+        glow = argb(t["glow"], None) if t.get("glow") else None
+        top, band = 0.0, float(h)
+        pic = getattr(s, "picture", None)
+        if pic is not None and centre:
+            d = h * 0.6
+            cx, cy = w / 2, h * 0.04 + d / 2
+            if glow:
+                cr.set_source_rgba(*glow)
+                cr.arc(cx, cy, d / 2 + h * 0.02, 0, 2 * math.pi)
+                cr.fill()
+            picture = _cairo_picture(pic)
+            if picture is not None:
+                pw, ph = picture.get_width(), picture.get_height()
+                sc = d / min(pw, ph)
+                cr.save()
+                cr.arc(cx, cy, d / 2, 0, 2 * math.pi)
+                cr.clip()
+                cr.translate(cx - pw * sc / 2, cy - ph * sc / 2)
+                cr.scale(sc, sc)
+                cr.set_source_surface(picture, 0, 0)
+                cr.paint()
+                cr.restore()
+            top, band, lines = h * 0.64, h * 0.36, 1
         layout = PangoCairo.create_layout(cr)
-        room = w - h * 0.44 - h * 0.15
-        size = h * 0.5
+        size = band * (0.78 if pic is not None and centre else 0.5) / min(lines, 2) * (1.25 if lines > 1 else 1)
         text = s.label or ""
-        while True:
+        layout.set_width(int(room * Pango.SCALE))
+        layout.set_alignment(Pango.Alignment.CENTER if centre else Pango.Alignment.LEFT)
+        if lines > 1:
+            layout.set_wrap(Pango.WrapMode.WORD_CHAR)
+            layout.set_height(-lines)
+        layout.set_ellipsize(Pango.EllipsizeMode.END)
+        while True:  # (smaller till it fits its lines, down to a sixth of its band)
             fd = Pango.FontDescription.from_string(self.label_font or "Serif Bold")
             fd.set_absolute_size(size * Pango.SCALE)
             layout.set_font_description(fd)
             layout.set_text(text, -1)
-            if layout.get_pixel_size()[0] <= room or size <= h * 0.2:
+            if not layout.is_ellipsized() and layout.get_line_count() <= lines or size <= band * 0.16:
                 break
             size -= 1
-        layout.set_width(int(room * Pango.SCALE))
-        layout.set_ellipsize(Pango.EllipsizeMode.END)
-        tw, th = layout.get_pixel_size()
-        cr.move_to(h * 0.44, (h - th) / 2)
+        _tw, th = layout.get_pixel_size()
+        y = top + (band - th) / 2
+        if glow:  # (a soft glow behind the words: their shape drawn a few times about them, faint)
+            cr.set_source_rgba(glow[0], glow[1], glow[2], glow[3] * 0.18)
+            spread = max(1.0, band * 0.08 / lines)
+            for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (-0.7, -0.7), (0.7, 0.7), (-0.7, 0.7), (0.7, -0.7)):
+                cr.move_to(left + dx * spread, y + dy * spread + band * 0.012)
+                PangoCairo.show_layout(cr, layout)
+        cr.set_source_rgba(*argb(t.get("ink"), (0.16, 0.11, 0.08, 1.0)))
+        cr.move_to(left, y)
         PangoCairo.show_layout(cr, layout)
         surf.flush()
         data = bytes(surf.get_data())
@@ -690,6 +796,8 @@ class Scene:
                 for _ in range(90):
                     self.physics.step(1 / 60)
         self._camera(dt)
+        if self.physics is not None:
+            self.physics.face = list(self.cam_pos)  # (floating things turn to the camera)
         self._animate(t)
         self._slots_frame()
         self.light_count = self._lights_now(t)
@@ -708,7 +816,8 @@ class Scene:
         c = self.scene.get("camera") or {}
         sx, sy, sw, sh = self._stage()
         shots = c.get("shots") or {}
-        base = shots.get(self.shot) or c
+        # (the desktop's own shot for its stage, where the package gives one: its window is wider than a phone's)
+        base = (shots.get("desktop") if self.shot == "home" else None) or shots.get(self.shot) or c
         s = base.get("portrait") or base if sh > sw else base
         p, a = s.get("position"), s.get("target")
         if not p or not a:
@@ -903,6 +1012,12 @@ class Scene:
         current = None
         for *_k, d in opaque:
             current = self._surface(d, t, current)
+        if self.grab_fbo and blended:  # (what's opaque copied (resolved, if multisampled) for the see-through to refract)
+            target = self.ms_fbo or self.scene_fbo
+            gl.BindFramebuffer(G.READ_FRAMEBUFFER, target)
+            gl.BindFramebuffer(G.DRAW_FRAMEBUFFER, self.grab_fbo)
+            gl.BlitFramebuffer(0, 0, self.rw, self.rh, 0, 0, self.rw, self.rh, G.COLOR_BUFFER_BIT, G.NEAREST)
+            gl.BindFramebuffer(G.FRAMEBUFFER, target)
         gl.Enable(G.BLEND)
         for *_k, d in blended:
             gl.BlendFunc(G.ONE, G.ONE) if d.mat.m.additive else gl.BlendFunc(G.ONE, G.ONE_MINUS_SRC_ALPHA)
@@ -925,6 +1040,8 @@ class Scene:
         p.tex("uMrTex", 1, d.mat.mr)
         p.tex("uNormalTex", 2, d.mat.normal)
         p.tex("uEmissiveTex", 3, d.mat.emissive)
+        if self.grab:
+            p.tex("uSceneColor", 5, self.grab_tex or self.black)
         p.v4("uBase", m.base_color)
         p.f("uMetallic", m.metallic)
         p.f("uRoughness", m.roughness)
@@ -973,6 +1090,8 @@ class Scene:
         self.string_program.use()
         self.string_program.m4("uViewProj", self.view_proj)
         self.string_program.f("uTaut", taut)
+        self.string_program.v3("uCalm", self.string_calm)
+        self.string_program.v3("uTautColor", self.string_taut)
         gl.Enable(G.BLEND)
         gl.BlendFunc(G.ONE, G.ONE_MINUS_SRC_ALPHA)
         gl.DepthMask(0)

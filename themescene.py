@@ -130,7 +130,8 @@ class Backdrop(Gtk.GLArea):
     def items_changed(self):
         items = self.win.scene_hooks.get("items")
         if items is not None:
-            self.scene.set_items(items())
+            slots = (self.pkg.scene or {}).get("slots") or [None]
+            self.scene.set_items(items(slots[0]))
             self._kick()
 
     def _tapped(self, key):
@@ -265,7 +266,13 @@ class Backdrop(Gtk.GLArea):
         self.last = now
         self.scene.settle = self.tick_id is None
         t0 = time.perf_counter()
-        self.scene.frame(fbo, dt)
+        try:
+            self.scene.frame(fbo, dt)
+        except Exception as e:  # noqa: BLE001 (a hook that won't compile, say: said once, the scene taken away)
+            import traceback
+            traceback.print_exc()
+            self._failed(str(e) or type(e).__name__)
+            return False
         if not self.scene.still:  # (moving: a few frames that each took too long, and it's still from then on)
             self.took = (self.took + [time.perf_counter() - t0])[-5:]
             if len(self.took) == 5 and min(self.took) > SLOW_S:

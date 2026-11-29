@@ -118,6 +118,11 @@ def _package(theme):
         except (OSError, ValueError) as e:
             _state["package"] = None
             scene_failed(theme["name"], str(e))
+        fmt = (_state["package"].manifest.get("format") or 1) if _state["package"] is not None else 1
+        if isinstance(fmt, int) and fmt > themepackage.FORMAT:  # (needs a newer app's engine: its colours only)
+            _state["package"] = None
+            scene_failed(theme["name"], wording.say("theme_packages.other_baude", have=str(wire.VERSION),
+                                                    wants=f"format {fmt}"))
     else:
         return
     import themeskin

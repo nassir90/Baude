@@ -1,9 +1,12 @@
 """scenephysics — boxes that fall, tumble and rest on the ground, and one of them pulled about on a string: what a
 scene's slot with "drag": {"string": {...}} does (presents under the tree), as the phone's Physics.kt does it.
-Impulses at the boxes' corners, friction, a pillar (the tree's trunk) and walls; boxes push each other apart. No GTK."""
+Impulses at the boxes' corners, friction, a pillar (the tree's trunk) and walls; boxes push each other apart. With
+hover (scene.json's physics.hover) a body with a home floats instead: no gravity, a damped spring to its home, a slow
+wander about it, kept upright and turned to face face (the camera); round bodies push each other apart as balls do.
+No GTK."""
 import math
 
-from scenemath import compose, conj, cross, rotate
+from scenemath import compose, conj, cross, rotate, yaw
 
 CORNERS = [(-1, -1, -1), (1, -1, -1), (-1, -1, 1), (1, -1, 1), (-1, 1, -1), (1, 1, -1), (-1, 1, 1), (1, 1, 1)]
 
@@ -16,6 +19,7 @@ class Body:
         self.inv_i = [12 / (mass * (4 * hy * hy + 4 * hz * hz)), 12 / (mass * (4 * hx * hx + 4 * hz * hz)),
                       12 / (mass * (4 * hx * hx + 4 * hy * hy))]
         self.still, self.asleep = 0.0, False
+        self.home, self.phase = None, 0.0  # (where it floats, with hover; None: it falls and rests as a box does)
         self.radius = math.sqrt(half[0] * half[0] + half[2] * half[2])
 
     def matrix(self):
@@ -59,14 +63,25 @@ def integrate(q, w, h):
         q[k] /= length
 
 
+class Hover:
+    """Floating, as bubbles do: spring (to home, per s²), damping (per s), wander (how far it drifts about home, m),
+    upright (how fast it turns back upright, facing face, per s)."""
+
+    def __init__(self, spring=2.0, damping=1.6, wander=0.25, upright=1.5):
+        self.spring, self.damping, self.wander, self.upright = spring, damping, wander, upright
+
+
 class Physics:
     def __init__(self, ground=0.0, pillar=None, bounds=None):
         self.ground, self.pillar, self.bounds = ground, pillar, bounds
+        self.gravity, self.hover, self.round, self.face, self.clock = 9.8, None, False, None, 0.0
         self.bodies, self.pull = [], None
         self.stretch, self.force, self.damping, self.snap = 1.4, 42.0, 3.2, 2.4
 
     def moving(self):
-        return self.pull is not None or any(not b.asleep for b in self.bodies)
+        """Whether something's moving that the next frames must show: one held, or one falling (not one floating
+        at its home: that's the scene's own motion, as its snow is)."""
+        return self.pull is not None or any(not b.asleep and b.home is None for b in self.bodies)
 
     def step(self, dt):
         h = min(dt, 1 / 30) / 4
@@ -89,11 +104,15 @@ class Physics:
                            for k in range(3)], anchor)
                 f = math.exp(-1.2 * h)
                 b.w = [c * f for c in b.w]
+        self.clock += h
         lin, ang = math.exp(-0.08 * h), math.exp(-0.5 * h)
         for b in self.bodies:
             if b.asleep:
                 continue
-            b.v[1] -= 9.8 * h
+            if self.hover is not None and b.home is not None:
+                self._float(b, h)
+            else:
+                b.v[1] -= self.gravity * h
             for k in range(3):
                 b.v[k] *= lin
                 b.w[k] *= ang
@@ -102,7 +121,7 @@ class Physics:
         for _ in range(2):
             self._contacts()
         for b in self.bodies:
-            if b.asleep or (self.pull is not None and self.pull.body is b):
+            if b.asleep or (self.pull is not None and self.pull.body is b) or (self.hover and b.home is not None):
                 continue
             v2, w2 = sum(c * c for c in b.v), sum(c * c for c in b.w)
             if v2 < 0.004 and w2 < 0.012:
@@ -111,6 +130,55 @@ class Physics:
                     b.asleep, b.v, b.w = True, [0.0] * 3, [0.0] * 3
             else:
                 b.still = 0.0
+
+    def _float(self, b, h):
+        """A floating body's step: its spring home, past a wandering point (three slow sines a body, its own phase),
+        and turned back upright, its front to face."""
+        hv, k, t = self.hover, b.phase * 6.2831, self.clock
+        goal = [b.home[0] + hv.wander * math.sin(t * 0.31 + k), b.home[1] + hv.wander * 0.6 * math.sin(t * 0.43 + k * 1.7),
+                b.home[2] + hv.wander * 0.5 * math.sin(t * 0.27 + k * 2.3)]
+        damp = math.exp(-hv.damping * h)
+        for i in range(3):
+            b.v[i] = (b.v[i] + (goal[i] - b.p[i]) * hv.spring * h) * damp
+        if self.pull is not None and self.pull.body is b:
+            return
+        f = self.face
+        turn = math.atan2(f[0] - b.p[0], f[2] - b.p[2]) if f is not None else 0.0
+        want = yaw(turn + 0.12 * math.sin(t * 0.5 + k))
+        sgn = -1.0 if sum(want[i] * b.q[i] for i in range(4)) < 0 else 1.0  # (the shorter way round)
+        e = 1 - math.exp(-hv.upright * h)
+        q = [b.q[i] + (want[i] * sgn - b.q[i]) * e for i in range(4)]
+        n = math.sqrt(sum(c * c for c in q)) or 1.0
+        b.q = [c / n for c in q]
+        wd = math.exp(-hv.upright * 2 * h)
+        b.w = [c * wd for c in b.w]
+
+    def _balls(self):
+        """Round bodies pushed apart in 3D, each a ball as wide as its smallest side, and bounced off each other."""
+        bodies = self.bodies
+        for i in range(len(bodies)):
+            for j in range(i + 1, len(bodies)):
+                a, b = bodies[i], bodies[j]
+                if a.asleep and b.asleep:
+                    continue
+                d = [b.p[k] - a.p[k] for k in range(3)]
+                length = math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+                r = min(a.half) + min(b.half)
+                if length >= r or length < 1e-4:
+                    continue
+                d = [c / length for c in d]
+                over = (r - length) * 0.5
+                for k in range(3):
+                    a.p[k] -= d[k] * over
+                    b.p[k] += d[k] * over
+                rv = sum((b.v[k] - a.v[k]) * d[k] for k in range(3))
+                if rv < 0:
+                    jj = -1.4 * rv / (1 / a.mass + 1 / b.mass)
+                    for k in range(3):
+                        a.v[k] -= jj * d[k] / a.mass
+                        b.v[k] += jj * d[k] / b.mass
+                a.wake()
+                b.wake()
 
     def _contacts(self):
         g = self.ground
@@ -158,6 +226,9 @@ class Physics:
                     b.p[2], b.v[2] = z1, -abs(b.v[2]) * 0.3
             if b.p[1] < g - 1:
                 b.p[1], b.v = g + b.half[1], [0.0] * 3
+        if self.round:  # (round ones as balls)
+            self._balls()
+            return
         bodies = self.bodies
         for i in range(len(bodies)):
             for j in range(i + 1, len(bodies)):

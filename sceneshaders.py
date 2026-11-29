@@ -43,7 +43,7 @@ vec3 srgbToLinear(vec3 c) { return pow(c, vec3(2.2)); }
 
 STRUCTS = """
 struct Surface { vec3 albedo; float alpha; float metallic; float roughness; vec3 normal; vec3 emissive; float occlusion; };
-struct Frag { vec3 position; vec3 normal; vec2 uv; vec4 color; vec4 custom; vec3 view; };
+struct Frag { vec3 position; vec3 normal; vec2 uv; vec4 color; vec4 custom; vec3 view; vec2 screen; };
 """
 
 
@@ -115,6 +115,7 @@ out vec4 outColor;
 {STRUCTS}
 #define SHADOW_PASS
 #define FRAGMENT_STAGE
+vec3 sceneColor(vec2 at) {{ return vec3(0.0); }}
 {hook or ""}
 void main() {{
     float a = uBase.a * texture(uBaseTex, vUv).a * vColor.a;
@@ -122,7 +123,7 @@ void main() {{
     Surface s; s.albedo = vec3(1.0); s.alpha = a; s.metallic = 0.0; s.roughness = 1.0; s.normal = normalize(vNormal);
     s.emissive = vec3(0.0); s.occlusion = 1.0;
     Frag f; f.position = vWorld; f.normal = normalize(vNormal); f.uv = vUv; f.color = vColor; f.custom = vCustom;
-    f.view = normalize(uCamPos - vWorld);
+    f.view = normalize(uCamPos - vWorld); f.screen = gl_FragCoord.xy / uViewport;
     surfaceHook(s, f);
     a = s.alpha;
 #endif
@@ -171,9 +172,13 @@ uniform float uFogOn;
 uniform vec4 uPointPos[{n}];
 uniform vec4 uPointColor[{n}];
 uniform int uPointCount;
+uniform sampler2D uSceneColor;
 out vec4 outColor;
 {STRUCTS}
 #define FRAGMENT_STAGE
+// (what's drawn behind (the opaque scene, before anything see-through), at a place on the screen (0 to 1), linear
+// HDR: for refraction; only filled while a hook of the package uses it)
+vec3 sceneColor(vec2 at) {{ return texture(uSceneColor, clamp(at, vec2(0.001), vec2(0.999))).rgb; }}
 {hook or ""}
 
 vec3 perturb(vec3 n, vec3 p, vec2 uv, vec3 map) {{
@@ -244,7 +249,7 @@ void main() {{
     s.occlusion = 1.0;
     Frag f;
     f.position = vWorld; f.normal = n; f.uv = vUv; f.color = vColor; f.custom = vCustom;
-    f.view = normalize(uCamPos - vWorld);
+    f.view = normalize(uCamPos - vWorld); f.screen = gl_FragCoord.xy / uViewport;
 #ifdef SURFACE_HOOK
     surfaceHook(s, f);
 #endif
@@ -298,10 +303,11 @@ STRING_FS = """#version 300 es
 precision highp float;
 in float vSide;
 uniform float uTaut;
+uniform vec3 uCalm;
+uniform vec3 uTautColor;
 out vec4 outColor;
 void main() {
-    vec3 calm = vec3(0.95, 0.82, 0.45), taut = vec3(0.75, 0.12, 0.1);
-    vec3 c = mix(calm, taut, smoothstep(0.4, 1.0, uTaut)) * 1.6;
+    vec3 c = mix(uCalm, uTautColor, smoothstep(0.4, 1.0, uTaut)) * 1.6;
     float a = 1.0 - smoothstep(0.6, 1.0, abs(vSide));
     outColor = vec4(c * a, a);
 }

@@ -228,20 +228,67 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
 
     _action = staticmethod(sidebar_action)  # (widgets': Record's New page is one too)
 
-    def scene_items(self):
-        """The chats listed at the top level (Bots, then the rest, as they're listed): [(id, name)], for a theme's
-        scene's presents."""
-        out, i = [], 0
+    def scene_items(self, spec=None):
+        """What a theme's scene's slot stands for (spec: the slot), as the phone's ThemeScene.items: [(key, name, kind,
+        picture)]. Its bind "chats" (or none): the chats listed at the top level, Bots and the rest, as they're listed
+        (14 at most); or a list of sources taken in turn, each up to take's count for it, till max: "bots" (with
+        their pictures), "asks" (what waits on you in the Inbox) and "recent" (the newest chats that aren't Bots)."""
+        rows, i = [], 0
         while (row := self.list.get_row_at_index(i)) is not None:
             i += 1
             info = getattr(row, "info", None)
             if info is not None and info.get("id") and not getattr(row, "depth", 0) and not info.get("ghost"):
-                out.append((info["id"], (info.get("bot") or {}).get("name") or chat_name(info)
-                            or wording.say("common.untitled")))
+                rows.append(info)
+
+        def bot(info):
+            return bool(info.get("bot")) and not info.get("dead")
+
+        def item(info):
+            name = (info.get("bot") or {}).get("name") or chat_name(info) or wording.say("common.untitled")
+            return (info["id"], name, "bot" if bot(info) else "chat", self.scene_picture(info) if bot(info) else None)
+        bind = (spec or {}).get("bind")
+        if not isinstance(bind, list):
+            return [item(r) for r in rows[:14]]
+        most, take, out = int(spec.get("max", 12)), spec.get("take") or {}, []
+        for src in bind:
+            n = min(int(take.get(src, most)), most - len(out))
+            if n <= 0:
+                continue
+            if src == "bots":
+                out += [item(r) for r in rows if bot(r)][:n]
+            elif src == "asks":
+                from baudelib.inbox import needs_you
+                from inboxview import latest, title_of
+                asks = [a for a in network().asks() if needs_you(a) and a.get("status") == "waiting"]
+                asks.sort(key=lambda a: -(a.get("at") or 0))
+                out += [(f"ask\0{a['server'].key}\0{a['id']}", title_of(latest(a)), "ask", None) for a in asks[:n]]
+            elif src == "recent":
+                taken = {o[0] for o in out}
+                fresh = sorted((r for r in rows if not bot(r) and r["id"] not in taken), key=last_used, reverse=True)
+                out += [item(r) for r in fresh[:n]]
         return out
 
+    def scene_picture(self, info):
+        """A Bot's picture for a theme's scene (its tag's), once it's come: None till then, its presents told again
+        as it comes."""
+        pics = self.__dict__.setdefault("scene_pictures", {})
+        if info["id"] not in pics:
+            pics[info["id"]] = None
+
+            def got(tex, sid=info["id"]):
+                if tex is not None and not self.closed():
+                    pics[sid] = tex
+                    if (scene := sys.modules.get("themescene")) is not None:
+                        scene.refresh_items(self.win)
+            bot_picture(info, got)
+        return pics[info["id"]]
+
     def open_scene_item(self, key):
-        """A present clicked in a theme's scene: its chat opened, as its row would be."""
+        """A present clicked in a theme's scene: its chat opened, as its row would be (an ask's: the ask, in the Inbox)."""
+        if key.startswith("ask\0"):
+            _a, host_key, aid = key.split("\0", 2)
+            self.win.open_ask(host_key, aid)
+            return
         i = 0
         while (row := self.list.get_row_at_index(i)) is not None:
             i += 1

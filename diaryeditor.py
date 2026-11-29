@@ -814,7 +814,8 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
             e["g1"] = self.buf.create_mark(None, self.buf.get_iter_at_offset(at + len(words) + 1 + len(trail)), True)
             e["lead"], e["body"], e["tie"] = len(lead), len(body), len(tie)
             e["controls"] = EditControls(self, p, self._control_px())
-            self.view.add_child_at_anchor(e["controls"], e["anchor"])
+            e["controls"].set_visible(not getattr(self, "review_only", False))  # (a change only to look at: Record's
+            self.view.add_child_at_anchor(e["controls"], e["anchor"])           # look, no Accept or Reject)
         for e in self.proposals:  # (a passage with nothing in it, where a green went in: its start back before that)
             a, b = self.buf.get_iter_at_mark(e["a"]), self.buf.get_iter_at_mark(e["b"])
             if a.compare(b) > 0:

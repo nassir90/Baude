@@ -281,12 +281,21 @@ fun MemoryText(hostId: String, sid: String, here: Boolean) {
                 }
                 return@Box
             }
-            // its changes where they are, each to accept or reject; what's around them yours to edit
+            // its changes where they are, each to accept or reject; what's around them drawn as it reads (Edit: yours
+            // to edit, its Markdown as it's written)
+            var editing by remember(hostId, sid) { mutableStateOf(false) }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = Gap.chatH, vertical = Gap.chatV),
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(if (editing) Wording.Common.done else Wording.BotMemory.edit, suggested = editing) { editing = !editing }
+                }
                 @Composable
-                fun segment(from: Int, to: Int) { // (what's around its changes: yours to edit; between two of them, or
-                    if (from >= to) {               // before one at the top, a line to write in)
+                fun segment(from: Int, to: Int) { // (what's around its changes: as it reads, or, editing, yours to edit;
+                    if (!editing) {                 // between two of them, or before one at the top, a line to write in)
+                        if (from < to) Prose(a.subList(from, to).joinToString("\n"))
+                        return
+                    }
+                    if (from >= to) {
                         BasicTextField("", { now -> if (now.isNotEmpty())
                             m.edit((a.subList(0, from) + now.split("\n") + a.subList(from, a.size)).joinToString("\n")) },
                             textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
@@ -309,16 +318,15 @@ fun MemoryText(hostId: String, sid: String, here: Boolean) {
     }
 }
 
-/** One of the Bot's changes: what it took out (red) and put in (green), Accept and Reject. */
+/** One of the Bot's changes, as Record draws one on its page (diffMarkdown: the words it took out struck through in red,
+ * those it put in green, the page's own formatting kept), then Accept and Reject. */
 @Composable
 private fun Proposal(removed: List<String>, added: List<String>, accept: () -> Unit, reject: () -> Unit) {
     val c = LocalBaude.current
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).border(1.dp, c.rule, RoundedCornerShape(6.dp))) {
-        for (l in removed) Text(l.ifEmpty { " " }, style = Type.body, color = c.fg,
-            modifier = Modifier.fillMaxWidth().background(c.removed.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp))
-        for (l in added) Text(l.ifEmpty { " " }, style = Type.body, color = c.fg,
-            modifier = Modifier.fillMaxWidth().background(c.added.copy(alpha = 0.18f)).padding(horizontal = 6.dp, vertical = 1.dp))
-        Row(Modifier.padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp)).border(1.dp, c.rule, RoundedCornerShape(6.dp))
+        .padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        MarkdownView(diffMarkdown(removed.joinToString("\n"), added.joinToString("\n")), under = c.inside)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button("Accept", suggested = true, onClick = accept)
             Button("Reject", onClick = reject)
         }

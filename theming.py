@@ -169,7 +169,8 @@ row.entry.focused, row.spin.focused, editablelabel:focus-within { outline: none;
 .api-error { margin-left: 11px; margin-right: 11px; }  /* (its text where a .tool-card's is: border and padding in) */
 .tool-card.error { border-color: @error_color; }
 .tool-card.asking { border-color: @warning_color; }
-.tool-card.ask-call { border: none; padding: 0; }  /* (an ask of the person in its place: its card's the call's) */  /* (waiting for you to allow it: the approval's colour) */
+.tool-card.ask-call { border: none; padding: 0; }
+.inbox-reply-button { padding: 3px 10px; border-radius: 8px; background: alpha(currentColor, 0.1); font-weight: bold; }  /* (an ask of the person in its place: its card's the call's) */  /* (waiting for you to allow it: the approval's colour) */
 /* a subagent started on the mesh, or a chat there messaged (baude's MeshCard): its line a row, as a subagent's in the
    side panel is, lit under the pointer as one is (it opens the chat); what the chat said back under it, a reply of
    its own: in a bubble as yours are, in the raised fill */

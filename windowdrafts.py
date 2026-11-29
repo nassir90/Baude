@@ -685,7 +685,10 @@ class WindowDrafts:
             for a in atts:
                 row.append(attachment_widget(a, 96))
             bubble.append(row)
-        if text:  # (never the line a host puts at a message's head for its agent, wherever it's drawn: #374)
+        import inboxreply
+        if text and (got := inboxreply.parse(baudelib.wire.unsaid(text).strip() or text)) is not None:
+            bubble.append(inboxreply.card(got))  # (an Inbox answer: a card, not its markup)
+        elif text:  # (never the line a host puts at a message's head for its agent, wherever it's drawn: #374)
             bubble.append(MarkdownView(baudelib.wire.unsaid(text).strip() or text))
         return bubble
 

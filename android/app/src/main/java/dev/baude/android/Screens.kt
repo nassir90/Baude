@@ -849,8 +849,10 @@ fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, rev
                 .padding(horizontal = Gap.bubbleH, vertical = Gap.bubbleV), horizontalAlignment = Alignment.End) {
                 FromLine(from, waits)
                 SelectionContainer {
-                    val shown = from.shown
-                    Prose(SAID_BY.replace(shown ?: line.text, "").trim(), under = c.raised.compositeOver(c.inside))
+                    val shown = SAID_BY.replace(from.shown ?: line.text, "").trim()
+                    val reply = inboxReply(shown) // (an Inbox answer: a card, not its markup)
+                    if (reply != null) InboxReplyCard(reply, under = c.raised.compositeOver(c.inside))
+                    else Prose(shown, under = c.raised.compositeOver(c.inside))
                 }
             }
         }

@@ -667,3 +667,50 @@ class BotMemory(Gtk.Box):
         self.flush()
         if self.editor is not None:
             self.editor.stop()
+
+
+class _Look:
+    """What a review's editor (review) takes for its owner: nothing's saved or decided, its page only looked at."""
+    path = None
+    editor = None
+
+    def save_soon(self):
+        pass
+
+    def decided(self, _p):
+        pass
+
+
+def review(win, old, new):
+    """What changed from old to new, drawn as Record draws a change on its page (diaryeditor.DiaryEditor: the old
+    struck through in red, the new in green after it, the page's own formatting kept), only to look at: no Accept or
+    Reject, nothing to write in (an Inbox ask's earlier version, its Changes)."""
+    global _css_loaded, _host_type
+    import diaryeditor
+    import recordui
+    if not _css_loaded:
+        css = Gtk.CssProvider()
+        css.load_from_string(recordui.EDITOR_CSS)
+        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        _css_loaded = True
+    if _host_type is None:
+        _host_type = type("BotMemoryHost", (_Host, recordui.EditorHost), {})
+    owner = _Look()
+    notebook = {"id": PAGE, "pages": {PAGE: old}, "messages": [{"proposals": changes(old, new)}]}
+    host = _host_type(owner, win)
+    host.current = notebook
+    ed = diaryeditor.DiaryEditor.__new__(diaryeditor.DiaryEditor)
+    ed.review_only = True
+    diaryeditor.DiaryEditor.__init__(ed, host, notebook, PAGE)
+    owner.editor = ed
+    ed.title.get_parent().set_visible(False)
+    ed.view.set_editable(False)
+    ed.view.set_cursor_visible(False)
+    ed.scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.NEVER)  # (as tall as it is: the page it's on scrolls)
+    ed.scroll.set_propagate_natural_height(True)
+    ed.scroll.set_vexpand(False)
+    ed.set_vexpand(False)
+    ed.clamp.set_maximum_size(100_000)  # (the width it's given, not Record's page's column)
+    ed.clamp.set_tightening_threshold(100_000)
+    ed.reload(pending=True)
+    return ed

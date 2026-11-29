@@ -295,7 +295,7 @@ class Remote:
             elif op == "inbox_changed":  # (an ask raised, put anew, answered or gone: every head told, as a draft's)
                 ask = msg.get("ask") or {}
                 if wire.is_id(ask.get("id") or ""):
-                    if msg.get("removed") or ask.get("status") not in ("waiting", "stopped"):
+                    if msg.get("removed") or ask.get("status") not in ("waiting", "stopped", "answered", "withdrawn"):
                         self.inbox.pop(ask["id"], None)
                     else:
                         self.inbox[ask["id"]] = ask

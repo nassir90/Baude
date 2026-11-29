@@ -1428,8 +1428,9 @@ abstract class Screens(private val theme: String) {
     }
 
     // (PROTOTYPE, fix/docs-changes-ideas: four ways a Bot's docs changes could be seen without approving them)
-    private fun docsIdea(which: Char, name: String, split: Boolean = false, holding: Boolean = false) {
+    private fun docsIdea(which: Char, name: String, split: Boolean = false, holding: Boolean = false, tree: Boolean = false) {
         dev.baude.android.docsHolding = holding
+        dev.baude.android.docsTree = tree
         val seen = "# Owner\n\nSolo dev, wants action. Keep updates short.\n\n## Standing rules\n\n- Deploy from main only.\n" +
             "- Never ask for a go-ahead.\n- Renders: desktop and phone.\n\n## In progress\n\n- Telemetry follow-up.\n- Phone fast reconnect.\n"
         val text = "# Owner\n\nSolo dev, wants action. Keep updates short, one line each.\n\n## Standing rules\n\n" +
@@ -1461,6 +1462,7 @@ abstract class Screens(private val theme: String) {
         } finally {
             dev.baude.android.docsIdea = null
             dev.baude.android.docsHolding = false
+            dev.baude.android.docsTree = false
         }
     }
 
@@ -1470,6 +1472,7 @@ abstract class Screens(private val theme: String) {
     @Test fun docsIdeaD() = docsIdea('D', "docs-idea-d")
     @Test fun docsIdeaE() = docsIdea('E', "docs-idea-e")
     @Test fun docsIdeaF() = docsIdea('F', "docs-idea-f")
+    @Test fun docsIdeaFTree() = docsIdea('F', "docs-idea-f-tree", tree = true)
     @Test fun docsIdeaFHolding() = docsIdea('F', "docs-idea-f-holding", holding = true)
     @Test @Config(qualifiers = "+land") fun docsIdeaFSplit() = docsIdea('F', "docs-idea-f-split", split = true)
     @Test @Config(qualifiers = "+land") fun docsIdeaESplit() = docsIdea('E', "docs-idea-e-split", split = true)

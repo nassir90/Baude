@@ -29,6 +29,9 @@ var docsIdea: Char? = null
 /** 'F' (the owner's second take on A): the bar flush along the bottom, grey; Accept held, its fill partway across. */
 var docsHolding = false
 
+/** (PROTOTYPE) the docs list shown at first. */
+var docsTree = false
+
 /** The page with the Bot's changes kept, nothing to accept: each change drawn as Record draws one, with the idea's
  * chrome over it. */
 @Composable
@@ -64,7 +67,8 @@ fun DocsIdeaMemory(a: List<String>, pending: List<Hunk>) {
             }
         }
         androidx.compose.foundation.layout.Box(Modifier.weight(1f).fillMaxWidth()) {
-        Column(Modifier.fillMaxSize().inside(c).verticalScroll(rememberScrollState())
+        Column(Modifier.fillMaxSize().inside(c)) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
             .padding(horizontal = Gap.chatH, vertical = Gap.chatV), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (docsIdea == 'B') { Prose(applied(a, pending).joinToString("\n")); return@Column }
             var at = 0
@@ -75,9 +79,10 @@ fun DocsIdeaMemory(a: List<String>, pending: List<Hunk>) {
             }
             if (at < a.size) Prose(a.subList(at, a.size).joinToString("\n"))
         }
+        if (docsIdea == 'F') ChangesDock()
+        }
         if (docsIdea == 'E') ChangesSnackbar(Modifier.align(Alignment.BottomCenter))
         }
-        if (docsIdea == 'F') ChangesDock()
     }
 }
 
@@ -149,7 +154,7 @@ fun DocsIdeaTree(pages: List<String>, files: Set<String>) {
                 .padding(start = Gap.rowStart + Tokens.Rows.start + Tokens.Rows.indent * p.count { it == ':' }, end = Gap.rowStart + 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(p.substringAfterLast(':'), style = if (n != null) Type.bold else Type.body,
-                    color = if (p in files) c.fg else c.dim, modifier = Modifier.weight(1f))
+                    color = if (p == MEMORY_PAGE) c.accentBg else if (p in files) c.fg else c.dim, modifier = Modifier.weight(1f))
                 if (n != null) Text("$n", style = Type.caption.copy(fontWeight = FontWeight.Bold), color = c.success)
             }
         }
@@ -169,7 +174,7 @@ private fun ChangesDock() = androidx.compose.foundation.layout.BoxWithConstraint
         .background(c.accentBg).androidx_fill(held, c)) {
         Text(label, style = Type.bold, color = c.accentFg, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = Gap.inside).background(c.fg.copy(alpha = 0.08f))
+    Column(Modifier.fillMaxWidth().background(c.fg.copy(alpha = 0.14f))
         .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(said, style = Type.caption, color = c.fg.copy(alpha = c.fg.alpha * 0.75f), modifier = Modifier.weight(1f))

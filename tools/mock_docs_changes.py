@@ -158,7 +158,7 @@ T.close(win)
 # across, every change is accepted (or rejected)
 DOCK_CSS = Gtk.CssProvider()
 DOCK_CSS.load_from_string(
-    ".docs-dock { background: alpha(currentColor, 0.08); padding: 4px 8px 4px 14px; }"
+    ".docs-dock { background: alpha(currentColor, 0.14); padding: 4px 8px 4px 14px; }"
     ".docs-dock button.docs-act { min-height: 26px; padding: 0 14px; background: @accent_bg_color;"
     " color: @accent_fg_color; border-radius: 6px; font-weight: bold; }"
     ".docs-dock button.docs-act.holding { background-image: linear-gradient(to right, alpha(white, 0.32) 62%,"
@@ -196,12 +196,27 @@ def changes_dock(page, holding=False):
     page.main.append(dock)
 
 
-for holding in (False, True):
+def mark_tree(page):
+    """The docs list beside the page: each page the Bot's changed since you decided, its name bold and how many."""
+    page.tree_btn.set_active(True)
+    marked = {"memory": 3, "Guides:Style": 1, "Deploys": 1}
+    for i in range(50):
+        r = page.tree.get_row_at_index(i)
+        if r is None:
+            break
+        if n := marked.get(r.page):
+            r.tree_anchor.add_css_class("heading")
+            r.get_child().append(Gtk.Label(label=str(n), css_classes=["caption", "success"], valign=Gtk.Align.CENTER))
+
+
+for holding, tree in ((False, False), (True, False), (False, True)):
     win, page = page_in_window()
     bot_chat(win)
     review_only(page)
     changes_dock(page, holding)
-    png(win, "a3-dock-holding" if holding else "a3-dock")
+    if tree:
+        mark_tree(page)
+    png(win, "a3-dock-tree" if tree else "a3-dock-holding" if holding else "a3-dock")
     T.close(win)
 
 CLEAN = True

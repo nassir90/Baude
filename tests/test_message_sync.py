@@ -8,6 +8,7 @@ from unittest.mock import patch
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from baudelib.serversessions import ServerSessions  # noqa: E402
+from baudelib.toolnames import permission_title  # noqa: E402
 
 
 class Head:
@@ -62,6 +63,25 @@ class Host(ServerSessions):
 
 
 class MessageSyncTests(unittest.TestCase):
+    def test_permission_title_prefers_description(self):
+        self.assertEqual(permission_title("Bash", {"description": "  Merge PR into main  ", "command": "git merge"}),
+                         "Merge PR into main")
+        self.assertEqual(permission_title("Bash", {"command": "git merge"}), "Bash")
+        self.assertEqual(permission_title("Merge PR into main", {"CommandLine": "git merge",
+                                                         "toolSummary": "Merge PR into main"}), "Merge PR into main")
+
+    def test_listed_permission_uses_original_input(self):
+        host = Host()
+        chat = Chat([])
+        chat.asks = {"ask1": {"request": {"input": {"description": "Merge PR into main",
+                                                      "command": "git merge --long-original-command"}}}}
+        chat.proc = host
+        host.take_input(None, chat, {"type": "control_response", "response": {
+            "subtype": "success", "request_id": "ask1", "response": {"behavior": "allow"}}})
+        self.assertEqual(host.inputs[0]["response"]["response"]["updatedInput"]["command"],
+                         "git merge --long-original-command")
+        self.assertFalse(chat.asks)
+
     def test_mid_turn_message_reaches_other_head_once(self):
         host, sender, other = Host(), Head(), Head()
         chat = Chat([sender, other])

@@ -1214,6 +1214,22 @@ abstract class Screens(private val theme: String) {
         screen("inbox-2-list")
     }
 
+    @Test fun inboxWaiting() {
+        inboxFixture()
+        dev.baude.android.Inbox.clear()
+        val now = System.currentTimeMillis() / 1000.0
+        Mesh.sessions["h1"] = listOf(
+            Msg.Session(id = "p", title = "Write the release notes for 2.4", state = "waiting", said = now,
+                asks = listOf(Msg.Ask(requestId = "perm-inbox", tool = "Bash",
+                    input = org.json.JSONObject().put("description", "Merge PR into main")
+                        .put("command", "git merge --ff-only")))),
+            Msg.Session(id = "c", title = "List the files in the build folder", state = "idle", cut = now - 60,
+                said = now - 60))
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-waiting")
+    }
+
     // (BaudeInternal#399: Dismissed folded till it's opened, then a heading for each day)
     private fun dismissedFixture() {
         inboxFixture()

@@ -454,3 +454,32 @@ def _(app):
     T.pump(1.5)
     tall(win, page, page.col)
     return win
+
+
+@scene("inbox-waiting", "The Inbox's titled permission and a chat cut short by a restart", size=SIZE)
+def _(app):
+    win = base(app, keys=())
+    server = P.NET["lab"][0]
+    with server.lock:
+        permission = server.sessions[P.NET["ids"]["Write the release notes for 2.4"]]
+        cut = server.sessions[P.NET["ids"]["List the files in the build folder"]]
+        old_asks = dict(cut.asks)
+        cut.asks.clear()
+        permission.asks["perm-inbox"] = {"request": {"subtype": "can_use_tool", "tool_name": "Bash",
+                                                        "input": {"description": "Merge PR into main",
+                                                                  "command": "git merge --ff-only"}}}
+        cut.meta["cut"] = time.time()
+        server.changed()
+
+    def gone(*_):
+        with server.lock:
+            permission.asks.pop("perm-inbox", None)
+            cut.meta.pop("cut", None)
+            cut.asks.update(old_asks)
+            server.changed()
+    win.connect("unrealize", gone)
+    T.wait_for(lambda: any(s.get("cut") for s in inboxview.network().sessions()), "cut listed", 20)
+    page = win.open_inbox()
+    T.pump(1)
+    tall(win, page, page.col)
+    return win

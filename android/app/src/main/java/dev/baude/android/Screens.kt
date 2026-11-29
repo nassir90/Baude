@@ -649,7 +649,7 @@ fun Asked(chat: Chat, ask: Ask, alwaysOffered: Boolean, name: String = "Claude")
             SelectionContainer {
                 Text(androidx.compose.ui.text.buildAnnotatedString {
                     withStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)) {
-                        append(Wording.Asks.allowTool(tool = toolTitle(tool)))
+                        append(Wording.Asks.allowTool(tool = McpNames.permissionTitle(ask.tool, ask.input)))
                     }
                     if (said.isNotEmpty()) withStyle(androidx.compose.ui.text.SpanStyle(color = c.fg.copy(alpha = c.fg.alpha * 0.6f))) {
                         append("  $said")

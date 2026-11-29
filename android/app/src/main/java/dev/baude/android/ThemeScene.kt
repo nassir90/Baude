@@ -16,6 +16,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -155,11 +157,57 @@ object ThemeScene {
 
     fun covered(p: Offset) = covers.values.any { it.contains(p) }
 
-    /** The chats the scene's presents stand for: Bots and the newest chats, as Home lists them. */
-    fun items(): List<SceneRenderer.SlotItem> = sections("").flatMap { it.rows }.filter { it.depth == 0 && it.s.archived != true }
-        .take(14).map { SceneRenderer.SlotItem("${it.hostId}\u0000${it.id}", chatName(it.s) ?: Wording.Common.untitled) }
+    /** What the scene's slot stands for, by its `bind`: "chats" (Bots and the newest chats, as Home lists them), or
+     * a list of sources taken in turn, each up to `take`'s count for it, till `max`: "bots" (with their pictures),
+     * "asks" (what waits on you in the Inbox) and "recent" (the newest chats that aren't Bots). */
+    fun items(spec: JSONObject?): List<SceneRenderer.SlotItem> {
+        val rows = sections("").flatMap { it.rows }.filter { it.depth == 0 && it.s.archived != true }
+        fun chat(it: Item, kind: String = "chat") = SceneRenderer.SlotItem("${it.hostId}\u0000${it.id}", chatName(it.s) ?: Wording.Common.untitled, kind)
+        val bind = spec?.optJSONArray("bind") ?: return rows.take(14).map { chat(it) }
+        val max = spec.optInt("max", 12)
+        val take = spec.optJSONObject("take")
+        val out = ArrayList<SceneRenderer.SlotItem>()
+        for (i in 0 until bind.length()) {
+            val src = bind.optString(i)
+            val n = minOf(take?.optInt(src, max) ?: max, max - out.size)
+            if (n <= 0) continue
+            out += when (src) {
+                "bots" -> rows.filter { it.bot != null && !dead(it.hostId) }.take(n).map { r ->
+                    val c = Contact(r.hostId, r.s)
+                    Mesh.picture(c)
+                    chat(r, "bot").copy(picture = Mesh.pictures[c.pictureKey]?.asAndroidBitmap() ?: initials(c.name))
+                }
+                "asks" -> Inbox.all().filter { (_, a) -> a.status == "waiting" }.take(n).mapNotNull { (h, a) ->
+                    val v = a.versions?.lastOrNull() ?: return@mapNotNull null
+                    SceneRenderer.SlotItem("ask\u0000$h\u0000${a.id}", askTitle(v), "ask")
+                }
+                "recent" -> rows.filter { it.bot == null }.sortedByDescending { (it.s.said ?: it.s.updated)?.toDouble() ?: 0.0 }
+                    .filter { r -> out.none { it.key == "${r.hostId}\u0000${r.id}" } }.take(n).map { chat(it) }
+                else -> emptyList()
+            }
+        }
+        return out
+    }
 
     var open: (String, String) -> Unit = { _, _ -> }
+
+    private val faces = HashMap<String, android.graphics.Bitmap>()
+
+    /** A Bot without a picture's face for the scene, as its avatar has it: its initials on its colours (avatarColors). */
+    private fun initials(name: String): android.graphics.Bitmap = faces.getOrPut(name) {
+        val (top, bottom, fg) = avatarColors(name)
+        val n = 128
+        val bmp = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(bmp)
+        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        p.shader = android.graphics.LinearGradient(0f, 0f, 0f, n.toFloat(), top.toArgb(), bottom.toArgb(), android.graphics.Shader.TileMode.CLAMP)
+        cv.drawRect(0f, 0f, n.toFloat(), n.toFloat(), p)
+        p.shader = null; p.color = fg.toArgb(); p.textSize = n * 0.42f; p.textAlign = android.graphics.Paint.Align.CENTER
+        p.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        val text = dev.baude.android.initials(name)
+        cv.drawText(text, n / 2f, n / 2f - (p.descent() + p.ascent()) / 2, p)
+        bmp
+    }
 }
 
 /** Home's stage over the scene: the open ground at the top of its list, where the tree and its presents show, as
@@ -226,8 +274,9 @@ fun SceneBackdrop() {
         SceneView(ctx, pkg, object : SceneRenderer.Events {
             override fun tapped(key: String) {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    val (h, s) = key.split('\u0000').let { it[0] to it.getOrElse(1) { "" } }
-                    ThemeScene.open(h, s)
+                    val parts = key.split('\u0000')
+                    if (parts[0] == "ask") Inbox.openAsk?.invoke(parts.getOrElse(1) { "" }, parts.getOrElse(2) { "" })
+                    else ThemeScene.open(parts[0], parts.getOrElse(1) { "" })
                 }
             }
             override fun stats(s: SceneRenderer.Stats) { SceneView.log(s) }
@@ -256,7 +305,7 @@ fun SceneBackdrop() {
         else view.shown(false)
     }
     Mesh.tick.value
-    val items = ThemeScene.items()
+    val items = ThemeScene.items(pkg.scene?.optJSONArray("slots")?.optJSONObject(0))
     LaunchedEffect(items) { view.items(items) }
     androidx.compose.runtime.key(view) { AndroidView({ view }, Modifier.fillMaxSize()) } // (a new view, a new AndroidView: its factory runs once)
     // (while it loads, a few seconds the first time: the scene's loading colours (scene.json's "loading", top to

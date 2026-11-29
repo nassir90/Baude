@@ -19,6 +19,10 @@
     "baude": {
       "$ref": "ThemeCompat.json",
       "description": "The Baude wire versions it says it works with, from its manifest's baude, if it says."
+    },
+    "format": {
+      "type": "integer",
+      "description": "Its manifest's format: the package format it's written in (an app draws those up to its own newest; 1 if it gives none)."
     }
   },
   "required": [

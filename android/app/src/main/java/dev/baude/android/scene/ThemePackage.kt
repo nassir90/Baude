@@ -42,6 +42,11 @@ class ThemePackage(val dir: File, val manifest: JSONObject) {
 
         fun root(ctx: Context) = File(ctx.filesDir, "themes")
 
+        /** The newest package format this app draws (a manifest's format): 1, the first; 2, refraction (sceneColor),
+         * floating slots and slot sources, the blob and orbs skins. One newer is refused, and never taken as an update:
+         * it needs features this app hasn't got, whatever wire version it gives. */
+        const val FORMAT = 2
+
         /** Whether a package of these Baude wire versions (a manifest's baude: {wire_min, wire_max}, either left out)
          * works with this app's (WireConstants.VERSION). */
         fun works(baude: JSONObject?, wire: Int = WireConstants.VERSION.toInt()): Boolean {
@@ -110,6 +115,9 @@ class ThemePackage(val dir: File, val manifest: JSONObject) {
                 val manifest = JSONObject(mf.readText())
                 val name = manifest.optString("name")
                 require(NAME.matches(name)) { "its manifest's name isn't 1 to 40 letters, digits, spaces, - or _" }
+                require(manifest.optInt("format", 1) <= FORMAT) { // (needs a newer app's engine)
+                    dev.baude.android.Wording.ThemePackages.otherBaude(have = WireConstants.VERSION.toString(),
+                        wants = "format ${manifest.optInt("format", 1)}") }
                 require(works(manifest.optJSONObject("baude"))) { // (made for another Baude: refused, said why)
                     dev.baude.android.Wording.ThemePackages.otherBaude(have = WireConstants.VERSION.toString(),
                         wants = manifest.optJSONObject("baude").toString()) }

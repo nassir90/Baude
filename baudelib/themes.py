@@ -125,6 +125,8 @@ def package(name):
             out["version"] = version
         if c := compat(manifest):
             out["baude"] = c
+        if isinstance(manifest.get("format"), int):
+            out["format"] = manifest["format"]
     except (KeyError, OSError, ValueError, zipfile.BadZipFile, AttributeError):
         pass
     return out

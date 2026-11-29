@@ -21,6 +21,10 @@ the tests install it.
   and the Baude wire versions it works with, `"baude": {"wire_min": 55, "wire_max": 60}` (either left out: no
   limit; the wire version is `schema/variables/VERSION.json`'s, the one number the phone, desktop and hosts share).
   An app refuses a package made for another Baude and never takes an update it can't draw.
+- `format` is the package format it's written in: `1`, the first; `2` adds refraction (`sceneColor`), floating
+  slots and slot sources, and the `blob` and `orbs` skins. An app draws formats up to its own newest
+  (`ThemePackage.FORMAT`) and refuses a newer one, whatever wire version it gives: a package using an engine feature
+  says the format that brought it.
 - **The site is the theme index.** `site/build_shots.py` publishes each `.baudetheme` in the folder
   `BAUDE_SITE_THEMES` names (default `~/projects/baude-site-themes`, kept off the repo) as
   `mpts.ie/apps/baude/themes/<name>-<version>.baudetheme`, listed in `themes.json` with its version, compat, size and
@@ -67,13 +71,31 @@ fonts/, skin/     the skin's fonts and pictures
 | `exposure`, `bloom`, `samples`, `renderScale`, `background` | ACES-filmic exposure; bloom `{strength, radius, threshold}` over HDR; MSAA samples; the scene's resolution against the screen's |
 | `stage` | how much of the screen's height Home leaves open at its top for the scene (0.45 if none) |
 | `loading` | colours, top to bottom, shown while it loads (the theme's ground colour if none) |
-| `physics` | `{ground, pillar: [x, z, r, top], bounds: [x0, x1, z0, z1]}` |
-| `slots` | things bound to the app's data: `[{bind: "chats", max, model, variants: [node, ...], layout: {r0, dr, spacing}, tag: {node, paper, ink, hole, width, height}, tap: "open", drag: {string: {stretch, force, damping, snap}}}]` |
+| `physics` | `{ground, pillar: [x, z, r, top], bounds: [x0, x1, z0, z1], gravity?, shape?, hover?}`: `gravity` (9.8 if none; 0 floats), `shape: "ball"` (bodies push each other apart as balls, in 3D, not as boxes on the ground), `hover: {spring, damping, wander, upright}` (below) |
+| `slots` | things bound to the app's data: `[{bind: "chats" \| ["bots", "asks", "recent"], take?, max, kinds?, model, variants: [node, ...], layout: {r0, dr, spacing} \| {type: "scatter", box}, tag: {node, paper, ink, hole, width, height, align?, lines?, glow?}, tap: "open", drag: {string: {stretch, force, damping, snap, color?, tautColor?}}}]` |
+
+`bind` is `"chats"` (Bots and the newest chats, as Home lists them, up to 14) or a list of sources taken in turn,
+each up to `take`'s count for it (`{"bots": 4, "asks": 4, "recent": 3}`), till `max`: `"bots"` (each with its picture,
+or its initials on its avatar's colours, drawn over its tag's words), `"asks"` (what waits on you in the Inbox: a tap
+opens the ask) and `"recent"` (the newest chats that aren't Bots). `kinds` gives each kind of thing its own variants
+(`{"bot": [...], "ask": [...]}`; a chat's are `variants`), so a Bot's can be bigger than a chat's.
 
 A slot makes one copy of a variant node for each chat (the variant picked by the chat's key), laid out in arcs
 facing the camera, each a box that falls and rests on the ground. Its `tag` node gets a texture of its own with
 the chat's name written on it in the skin's `label` font. A tap on one opens its chat; a drag pulls it about on a
-string (a spring with damping that snaps when stretched too far), drawn from where it's held to the finger.
+string (a spring with damping that snaps when stretched too far), drawn from where it's held to the finger, in the
+string's `color` when slack and `tautColor` as it's stretched (gold and red if none).
+
+- **Floating things.** `layout: {"type": "scatter", "box": [x0, x1, y0, y1, z0, z1]}` spreads the slot's copies
+  evenly through a box (a low-discrepancy sequence, so a chat keeps its place as others come and go after it) instead
+  of the arcs on the ground. With `physics.hover` each copy floats at its place: no gravity on it, a damped spring
+  (`spring` per s², `damping` per s) pulling it home past a point that wanders slowly about it (`wander` m), turned
+  back upright and to the camera (`upright` per s). A new one rises to its place from the ground; one tapped bobs,
+  one dragged springs back when it's let go. Floating ones never sleep, but they don't keep the shadows being drawn
+  again.
+- **Tags in the air.** A tag's `paper` may be see-through (`#00000000`), `hole: "none"` leaves its hole out, `align:
+  "center"` centres its words, `lines` (1 to 3) wraps them, and `glow` puts a soft shadow of that colour behind them
+  so they read over anything.
 
 ### Materials and hooks
 
@@ -96,7 +118,15 @@ void surfaceHook(inout Surface s, Frag f) { ... }  // s.albedo, alpha, metallic,
 ```
 
 Both see `uTime`, `uParams`, `uCamPos`, `uCamRight`, `uCamUp`, `uView`, `uProj`, `uViewProj`, `uViewport` and
-`uLight`, and the helpers `hash11`, `hash21` and `srgbToLinear`. `SHADOW_PASS` is defined while the shadow map's drawn,
+`uLight`, and the helpers `hash11`, `hash21` and `srgbToLinear`; a vertex hook sees `uModel` too (`uModel[3].xyz`:
+where its node is, a phase of its own for each copy of a slot's model). `Frag` has `screen`, where the pixel is on
+the screen (0 to 1).
+
+**Refraction.** A surface hook may call `sceneColor(f.screen + offset)`: what's opaque behind it, in linear HDR (as
+`emissive` is). The engine copies the opaque scene once a frame, after the opaque draws and before the see-through
+ones, and only when one of the package's hooks names `sceneColor`; without one it makes no copy and no target. A
+bubble bends what's behind it with the view-space normal (`mat3(uView) * n`): `sceneColor(f.screen - vn.xy * k)`,
+set as `emissive` with `alpha` near 1 at its rim and lower in its middle (see-through things behind it still show). `SHADOW_PASS` is defined while the shadow map's drawn,
 so a vertex hook moves the shadow with the mesh. The engine lights in linear HDR; bloom catches what's brighter than
 the threshold.
 
@@ -136,12 +166,27 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   gift tag (`tag`, `tagInk`, `twine`).
 - `fonts`: `title` (bars, folder names, tags), `label` (the presents' tags in the scene).
 - `header`: titles over the scene, `ink` with a `shadow`.
+- `blob`: liquid glass, for any of `cards`' kinds and the `inbox`, `toolCard`, `search` and `inboxRow` surfaces: see-
+  through `fill` (top to bottom colours), a tint per card picked by its chat from `tints`, a soft `shadow` under it, a
+  `gloss` band over its top, a bright `rim` and a spark of light at its top left; its outline wobbles by `wobble` dp,
+  slowly. `ink` and `dim` are its words'; `inbox` and `inboxInk` give the Inbox row its own fill and words, `bar` the
+  orb bar's strip. A card's pieces (a chat and its sub-chats) wobble only at its rounded ends, so they meet.
+- `orbs`: the bottom bar as glossy orbs, one for each page, its icon in it (`icon`), its name under it (`ink`): a
+  body lit from inside low down (`colors`, rim to middle; `idle` for the pages not shown), a gloss over its top half,
+  a rim and a soft `shadow`; the page shown is bigger and bobs by `bob` dp. `pictures` (one per page, like the
+  shelf's presents) stand in for the drawn bodies. Over the scene it sits on a strip of the blob's glass; elsewhere on
+  the frame.
+- `accent`: the accent of what's drawn on its cards (Christmas's red if none); `fonts.titleScale`: how much bigger
+  titles are in the title font than the app's (1.18 if none).
 
 ## How it behaves on the phone
 
 - It draws only while Home or the Inbox is shown and the app's in front: the GL thread is paused otherwise.
 - Battery Saver or Remove animations: a still frame, drawn till it's settled, then nothing until something
   changes (a present pulled about is drawn till it rests).
+- A skin that moves (a `blob` with `wobble`, `orbs` with `bob`) has one clock, ticking at 30 fps only while Home or
+  the Inbox is shown, the app's in front and motion's allowed (it stands still under Battery Saver and Remove
+  animations); a tick redraws the glass, it never recomposes.
 - At rest it's drawn at 30 fps, at 60 while a present's held. The shadow map is drawn again only while something
   moves (every 4th frame otherwise).
 - It loads in a few seconds the first time: `loading`'s colours stand in for it until its first frame.

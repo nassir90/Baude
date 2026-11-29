@@ -485,7 +485,15 @@ object Inbox {
  * "Inbox", then how many asks are waiting on every host and the waiting dot; with none, neither. */
 @Composable
 fun InboxRow(onClick: () -> Unit) {
-    val skin = LocalSkin.current?.takeIf { LocalOverScene.current && it.look("inbox") == "foil" }
+    val skin = LocalSkin.current?.takeIf { LocalOverScene.current && it.look("inbox") in setOf("foil", "blob") }
+    if (skin != null && skin.look("inbox") == "blob") {
+        // (over a theme's scene: a drop of liquid glass of its own tint, in the glass's ink)
+        androidx.compose.foundation.layout.Box(Modifier.padding(vertical = 4.dp).fillMaxWidth()
+            .coversScene().liquid(skin, seed = 7, fillKey = "inbox").padding(6.dp)) {
+            OnPaper(skin.c(skin.blob, "inboxInk", skin.blobPaper.ink)) { InboxRowPlain(onClick) }
+        }
+        return
+    }
     if (skin != null) {
         // (over a theme's scene: a gold-foil card, its words the foil's)
         androidx.compose.foundation.layout.Box(Modifier.padding(vertical = 4.dp).fillMaxWidth().foil(skin).padding(6.dp)) {
@@ -610,7 +618,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         if (!folds("pending")) items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
                             val first = item.s.asks?.firstOrNull()
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
-                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).glass(skin, 8.dp) else Modifier)) { // (its text where the cards' is)
+                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) { // (its text where the cards' is)
                                 ChatRow(item, first?.let { Wording.Asks.allowTool(tool =
                                     McpNames.permissionTitle(it.tool.orEmpty(), it.input).ifBlank { Wording.Asks.aTool }) }
                                     ?: if (item.s.cut != null) Wording.CutShort.line else null) {
@@ -637,7 +645,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
                         if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
                             Box(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
-                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).glass(skin, 8.dp) else Modifier)) { ChatRow(item, null) { open(item.hostId, item.id) } }
+                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) { ChatRow(item, null) { open(item.hostId, item.id) } }
                         }
                     }
                 }
@@ -652,6 +660,12 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
 /** An ask over a theme's scene: on a postcard (its skin's); as it was without one. */
 @Composable
 private fun OnCard(skin: Skin?, content: @Composable () -> Unit) {
+    if (skin != null && skin.look("toolCard") == "blob") {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).coversScene().liquid(skin, seed = 3).padding(10.dp)) {
+            OnPaper(skin.blobPaper.ink) { content() }
+        }
+        return
+    }
     if (skin == null || skin.look("toolCard") != "postcard") { content(); return }
     Postcard(skin, Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).padding(start = 4.dp, top = 6.dp, bottom = 6.dp)) {
         content()

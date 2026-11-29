@@ -374,7 +374,7 @@ object Themes {
      * here). Its version tells; one that gives none is taken if its sha256 isn't the one here. */
     fun hostNewer(t: Msg.Theme): Boolean {
         val p = t.`package` ?: return false
-        if (!dev.baude.android.scene.ThemePackage.works(p.baude?.json())) return false
+        if (!dev.baude.android.scene.ThemePackage.works(p.baude?.json()) || (p.format?.toInt() ?: 1) > dev.baude.android.scene.ThemePackage.FORMAT) return false
         val here = ThemeScene.installed.value.firstOrNull { it.name == t.name } ?: return true
         if (here.sha256 == p.sha256) return false
         return if (p.version.isNullOrEmpty()) true else dev.baude.android.scene.ThemePackage.newer(p.version, here.version)

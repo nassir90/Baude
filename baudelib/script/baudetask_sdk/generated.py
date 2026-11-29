@@ -2052,6 +2052,8 @@ class ThemePackage(Obj):
         version (string): Its manifest's version, empty if it gives none.
         baude (ThemeCompat): The Baude wire versions it says it works with, from its manifest's baude, if it
             says.
+        format (integer): Its manifest's format: the package format it's written in (an app draws those up to
+            its own newest; 1 if it gives none).
     """
     _refs = {"baude": "ThemeCompat"}
 

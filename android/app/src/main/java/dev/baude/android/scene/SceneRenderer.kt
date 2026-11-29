@@ -39,8 +39,9 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     data class Stats(val fps: Float, val frameMs: Float, val worstMs: Float, val draws: Int, val triangles: Int,
                      val width: Int, val height: Int, val samples: Int, val hdr: Boolean)
 
-    /** One thing a slot is bound to (a chat): its key, and what its tag says. */
-    data class SlotItem(val key: String, val label: String)
+    /** One thing a slot is bound to (a chat, a Bot, an ask): its key, what its tag says, its kind ("chat", "bot",
+     * "ask": the slot's `kinds` may give each its own variants) and a picture for its tag (a Bot's). */
+    data class SlotItem(val key: String, val label: String, val kind: String = "chat", val picture: Bitmap? = null)
 
     // ---- what the GL thread draws
 
@@ -114,6 +115,11 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     private val bloomW = IntArray(6)
     private val bloomH = IntArray(6)
     private var bloomLevels = 0
+    /** A copy of the opaque scene, for hooks that refract what's behind them (sceneColor): made and filled only when
+     * one of the package's hooks names it. */
+    private var grab = false
+    private var grabFbo = 0
+    private var grabTex = 0
     private var shadowFbo = 0
     private var shadowTex = 0
     private var shadowSize = 1024
@@ -203,6 +209,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     private fun load() {
         scene = pkg.scene ?: error("the package has no scene")
         scene.optJSONObject("shaders")?.let { s -> s.keys().forEach { k -> hooks[k] = pkg.text(s.getString(k)) ?: error("no ${s.getString(k)}") } }
+        grab = hooks.values.any { "sceneColor" in it }
         pkg.skin?.optJSONObject("fonts")?.optString("label")?.let { f ->
             pkg.file(f)?.let { fontFace = android.graphics.Typeface.createFromFile(it) }
         }
@@ -268,15 +275,22 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
                 l.optDouble("intensity", 1.0).toFloat(), l.optDouble("distance", 5.0).toFloat(), l.optJSONObject("cycle"))
         }
         scene.optJSONObject("physics")?.let { ph ->
-            physics = Physics(ph.optDouble("ground", 0.0).toFloat(), ph.optJSONArray("pillar")?.floats(), ph.optJSONArray("bounds")?.floats())
+            physics = Physics(ph.optDouble("ground", 0.0).toFloat(), ph.optJSONArray("pillar")?.floats(), ph.optJSONArray("bounds")?.floats()).apply {
+                gravity = ph.optDouble("gravity", 9.8).toFloat()
+                round = ph.optString("shape") == "ball"
+                hover = ph.optJSONObject("hover")?.let { hv ->
+                    Physics.Hover(hv.optDouble("spring", 2.0).toFloat(), hv.optDouble("damping", 1.6).toFloat(),
+                        hv.optDouble("wander", 0.25).toFloat(), hv.optDouble("upright", 1.5).toFloat())
+                }
+            }
         }
         for (s in (scene.optJSONArray("slots") ?: JSONArray()).objects()) {
-            val variants = s.getJSONArray("variants")
-            for (v in 0 until variants.length()) {
-                val name = variants.getString(v)
-                slotTemplates[name] = place(s.getString("model"), Mat.identity(), name, null)
-            }
+            val names = HashSet<String>()
+            s.getJSONArray("variants").let { a -> for (v in 0 until a.length()) names += a.getString(v) }
+            s.optJSONObject("kinds")?.let { k -> k.keys().forEach { kk -> k.optJSONArray(kk)?.let { a -> for (v in 0 until a.length()) names += a.getString(v) } } }
+            for (name in names) slotTemplates[name] = place(s.getString("model"), Mat.identity(), name, null)
             s.optJSONObject("drag")?.optJSONObject("string")?.let { st ->
+                stringCalm = color(st.optString("color", "#f9e8b4")); stringTaut = color(st.optString("tautColor", "#e05a55"))
                 physics?.apply {
                     stretch = st.optDouble("stretch", 1.4).toFloat(); force = st.optDouble("force", 42.0).toFloat()
                     damping = st.optDouble("damping", 3.2).toFloat(); snap = st.optDouble("snap", 2.4).toFloat()
@@ -434,6 +448,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             del(msFbo, sceneFbo); glDeleteRenderbuffers(3, intArrayOf(msColor, msDepth, sceneDepth), 0)
             glDeleteTextures(1, intArrayOf(sceneTex), 0)
             glDeleteFramebuffers(bloomLevels, bloomFbo, 0); glDeleteTextures(bloomLevels, bloomTex, 0)
+            if (grabFbo != 0) { del(grabFbo); glDeleteTextures(1, intArrayOf(grabTex), 0); grabFbo = 0 }
         }
         val format = if (hdr) GL_RGBA else GL_RGBA
         sceneTex = Gl.targetTexture(rw, rh, hdrInternal, format, hdrType)
@@ -463,6 +478,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
                 samples = 0; msFbo = 0
             }
         }
+        if (grab) { grabTex = Gl.targetTexture(rw, rh, hdrInternal, format, hdrType); grabFbo = Gl.framebuffer(grabTex) }
         var w = max(1, rw / 2); var h = max(1, rh / 2)
         bloomLevels = 0
         while (bloomLevels < 6 && w >= 4 && h >= 4) {
@@ -572,8 +588,8 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         val keep = slots.associateBy { it.key }
         val next = ArrayList<Slot>()
         for ((i, it) in want.withIndex()) {
-            val s = keep[it.key] ?: newSlot(spec, it.key, i)
-            if (s.item?.label != it.label) { s.item = it; tag(s, spec) }
+            val s = keep[it.key] ?: newSlot(spec, it.key, i, it.kind)
+            if (s.item != it) { s.item = it; tag(s, spec) }
             next += s
         }
         for (old in slots) if (old !in next) {
@@ -583,9 +599,9 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         slots.clear(); slots += next
     }
 
-    private fun newSlot(spec: JSONObject, key: String, index: Int): Slot {
+    private fun newSlot(spec: JSONObject, key: String, index: Int, kind: String): Slot {
         val s = Slot(key, spec)
-        val variants = spec.getJSONArray("variants")
+        val variants = spec.optJSONObject("kinds")?.optJSONArray(kind)?.takeIf { it.length() > 0 } ?: spec.getJSONArray("variants")
         val h = key.hashCode()
         val variant = variants.getString(Math.floorMod(h, variants.length()))
         val template = slotTemplates[variant].orEmpty()
@@ -608,18 +624,34 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         for (i in s.local.indices) s.local[i] = Mat.mul(Mat.translate(-c[0], -c[1], -c[2]), s.local[i])
         val half = floatArrayOf((box[3] - box[0]) / 2, (box[4] - box[1]) / 2, (box[5] - box[2]) / 2)
         val layout = spec.optJSONObject("layout") ?: JSONObject()
-        val (x, z, yaw) = arcs(index, layout)
+        val at = if (layout.optString("type") == "scatter") scatter(index, layout) else null
+        val (x, z, yaw) = if (at != null) Triple(at[0], at[2], 0f) else arcs(index, layout)
         physics?.let { ph ->
             val b = Physics.Body(half, spec.optDouble("mass", 1.0).toFloat())
             b.p[0] = x; b.p[2] = z
             b.p[1] = ph.groundY + half[1] + (if (ready && slots.isNotEmpty()) 1.6f else 0.02f)
+            if (at != null && ph.hover != null) {
+                // (a floating one's home is its place; a new one rises to it from the ground, the first ones are there)
+                b.home = at; b.phase = hash(key)
+                if (!ready || slots.isEmpty()) b.p[1] = at[1]
+            } else if (at != null) b.p[1] = at[1]
             Physics.yaw(yaw).copyInto(b.q)
             ph.bodies += b
             s.body = b
         }
-        if (physics == null) s.model = Mat.mul(Mat.translate(x, half[1], z), Mat.rotateY(yaw))
+        if (physics == null) s.model = Mat.mul(Mat.translate(x, at?.get(1) ?: half[1], z), Mat.rotateY(yaw))
         return s
     }
+
+    /** The index'th place scattered through layout's box ([x0, x1, y0, y1, z0, z1]), evenly (an R3 low-discrepancy
+     * sequence, from the front), so a chat keeps its place as others come and go after it. */
+    private fun scatter(index: Int, l: JSONObject): FloatArray {
+        val b = l.optJSONArray("box")?.floats() ?: floatArrayOf(-3f, 3f, 1f, 5f, -1f, 1f)
+        val g = floatArrayOf(0.8191725f, 0.6710436f, 0.5497005f)
+        return FloatArray(3) { k -> val u = (0.5f + g[k] * (index + 1)) % 1f; b[k * 2] + (b[k * 2 + 1] - b[k * 2]) * u }
+    }
+
+    private fun hash(key: String) = (Math.floorMod(key.hashCode() * 2654435761L.toInt(), 1000)) / 1000f
 
     /** The index'th place in front-facing arcs round the tree (rings out from radius r0, dr apart). */
     private fun arcs(index: Int, l: JSONObject): Triple<Float, Float, Float> {
@@ -646,24 +678,60 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         val t = spec.optJSONObject("tag") ?: return
         val node = t.optString("node", "tag")
         val label = s.item?.label.orEmpty()
-        val w = t.optInt("width", 320); val h = t.optInt("height", 96)
+        val w = t.optInt("width", 320); var h = t.optInt("height", 96)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val cv = android.graphics.Canvas(bmp)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         paint.color = android.graphics.Color.parseColor(t.optString("paper", "#f7f1e3"))
         cv.drawRoundRect(0f, 0f, w.toFloat(), h.toFloat(), h * 0.19f, h * 0.19f, paint)
-        paint.color = android.graphics.Color.parseColor(t.optString("hole", "#c9b98f"))
-        cv.drawCircle(h * 0.23f, h / 2f, h * 0.075f, paint)
+        // (a hole for its string, unless "hole" is "none"; its words centred with "align": "center", a soft glow of
+        // "glow" behind them, in up to "lines" lines)
+        val hole = t.optString("hole", "#c9b98f")
+        val left = if (hole == "none") h * 0.15f else h * 0.44f
+        if (hole != "none") { paint.color = android.graphics.Color.parseColor(hole); cv.drawCircle(h * 0.23f, h / 2f, h * 0.075f, paint) }
         paint.color = android.graphics.Color.parseColor(t.optString("ink", "#2a1d14"))
         paint.typeface = fontFace ?: android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD)
-        var size = h * 0.5f
-        val room = w - h * 0.44f - h * 0.15f
+        var lines = t.optInt("lines", 1).coerceIn(1, 3)
+        val centre = t.optString("align") == "center"
+        val room = w - left - h * 0.15f
+        // (a picture of its own (a Bot's), round, over its words, which then keep to one line under it)
+        val pic = s.item?.picture
+        if (pic != null && centre) {
+            val d = h * 0.6f
+            val shader = android.graphics.BitmapShader(pic, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+            val m = android.graphics.Matrix(); val sc = d / minOf(pic.width, pic.height)
+            m.setScale(sc, sc); m.postTranslate(w / 2f - pic.width * sc / 2, h * 0.04f + d / 2 - pic.height * sc / 2)
+            shader.setLocalMatrix(m)
+            val pp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader }
+            t.optString("glow").ifEmpty { null }?.let { g ->
+                cv.drawCircle(w / 2f, h * 0.04f + d / 2, d / 2 + h * 0.02f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.parseColor(g) }) }
+            cv.drawCircle(w / 2f, h * 0.04f + d / 2, d / 2, pp)
+            cv.translate(0f, h * 0.64f); h = (h * 0.36f).toInt(); lines = 1
+        }
+        val glow = t.optString("glow").ifEmpty { null }?.let(android.graphics.Color::parseColor)
+        if (glow != null) paint.setShadowLayer(h * 0.08f / lines, 0f, h * 0.012f, glow)
+        var size = h * (if (pic != null && centre) 0.78f else 0.5f) / lines.coerceAtMost(2) * (if (lines > 1) 1.25f else 1f)
         paint.textSize = size
-        while (paint.measureText(label) > room && size > h * 0.2f) { size -= 1f; paint.textSize = size }
-        var text = label
-        while (paint.measureText(text) > room && text.length > 1) text = text.dropLast(2) + "…"
+        fun split(): List<String> {
+            if (lines == 1 || paint.measureText(label) <= room) return listOf(label)
+            val words = label.split(' ')
+            val out = ArrayList<String>(); var line = ""
+            for (wd in words) {
+                val next = if (line.isEmpty()) wd else "$line $wd"
+                if (paint.measureText(next) <= room || line.isEmpty()) line = next else { out += line; line = wd }
+            }
+            if (line.isNotEmpty()) out += line
+            return if (out.size <= lines) out else out.take(lines - 1) + out.drop(lines - 1).joinToString(" ")
+        }
+        var rows = split()
+        while (rows.any { paint.measureText(it) > room } && size > h * 0.16f) { size -= 1f; paint.textSize = size; rows = split() }
+        rows = rows.map { r -> var x = r; while (paint.measureText(x) > room && x.length > 1) x = x.dropLast(2) + "…"; x }
         val fm = paint.fontMetrics
-        cv.drawText(text, h * 0.44f, h / 2f - (fm.ascent + fm.descent) / 2, paint)
+        val lh = (fm.descent - fm.ascent) * 1.02f
+        val top = h / 2f - lh * rows.size / 2f
+        if (centre) paint.textAlign = android.graphics.Paint.Align.CENTER
+        for ((i, r) in rows.withIndex())
+            cv.drawText(r, if (centre) left + room / 2 else left, top + lh * i - fm.ascent, paint)
         val tex = upload(bmp, false, true)
         bmp.recycle()
         for (d in s.draws) if (d.node == node) { if (d.tex != 0) glDeleteTextures(1, intArrayOf(d.tex), 0); d.tex = tex }
@@ -683,12 +751,13 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         // (still: the presents settled at once, in one go, unless one's being pulled about)
         physics?.let { ph -> if (!still || ph.pull != null) ph.step(dt) else if (drawnFrames < 3) repeat(90) { ph.step(1 / 60f) } }
         camera(dt)
+        physics?.face = camPos.copyOf()
         animate(t)
         slotsFrame(t)
         // (the shadows drawn again only while something casting one moves: a present awake, else every 4th frame for
         // the needles' stirring; a still frame draws them once)
         lightCount = lightsNow(t)
-        val moving = physics?.bodies?.any { !it.asleep } == true || physics?.pull != null
+        val moving = physics?.bodies?.any { !it.asleep && it.home == null } == true || physics?.pull != null
         if (moving || still || frameNo % 4 == 0) shadowPass(t)
         frameNo++
         mainPass(t)
@@ -879,6 +948,14 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         glDisable(GL_BLEND)
         var current: Program? = null
         for (d in opaque) current = drawSurface(d, t, current)
+        if (grabFbo != 0 && blended.isNotEmpty()) {
+            // (what's opaque copied (resolved, if multisampled) for the see-through to refract)
+            val target = if (msFbo != 0) msFbo else sceneFbo
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, target)
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, grabFbo)
+            glBlitFramebuffer(0, 0, rw, rh, 0, 0, rw, rh, GL_COLOR_BUFFER_BIT, GL_NEAREST)
+            glBindFramebuffer(GL_FRAMEBUFFER, target)
+        }
         glEnable(GL_BLEND)
         for ((d, _) in blended) {
             if (d.mat.m.additive) glBlendFunc(GL_ONE, GL_ONE) else glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
@@ -925,6 +1002,8 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         stringProgram.use()
         stringProgram.m4("uViewProj", viewProj)
         stringProgram.f("uTaut", taut)
+        stringProgram.v3("uCalm", stringCalm)
+        stringProgram.v3("uTautColor", stringTaut)
         glEnable(GL_BLEND)
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
         glDepthMask(false)
@@ -933,6 +1012,9 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         glDrawArrays(GL_TRIANGLE_STRIP, 0, STRING_SEGMENTS * 2)
         glBindVertexArray(0)
     }
+
+    private var stringCalm = floatArrayOf(0.95f, 0.82f, 0.45f)
+    private var stringTaut = floatArrayOf(0.75f, 0.12f, 0.1f)
 
     private val pointPos = FloatArray(MAX_LIGHTS * 4)
     private val pointCol = FloatArray(MAX_LIGHTS * 4)
@@ -1020,6 +1102,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         val l = look
         p.v3("uSunColor", l.sun)
         p.tex("uShadowMap", 4, shadowTex)
+        p.tex("uSceneColor", 5, if (grabFbo != 0) grabTex else black)
         p.f("uShadowOn", 1f)
         p.v2("uShadowTexel", 1f / shadowSize, 1f / shadowSize)
         p.v3("uSkyColor", l.sky)

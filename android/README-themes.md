@@ -114,7 +114,7 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   box's front face: `plate`, its four corners (top left, top right, bottom right, bottom left) as shares of the
   picture's width and height, and `out`, where a point a tenth of the plate's side off the face toward the eye
   moves; the theme's renderer works them out with the camera it rendered with. The app draws the page's icon there:
-  a white plate with an edge and the icon standing off it, mapped onto those corners. Each present's name is on a
+  a square of white paper, a corner folded over, the icon standing off it, mapped onto those corners. Each present's name is on a
   gift tag (`tag`, `tagInk`, `twine`).
 - `fonts`: `title` (bars, folder names, tags), `label` (the presents' tags in the scene).
 - `header`: titles over the scene, `ink` with a `shadow`.

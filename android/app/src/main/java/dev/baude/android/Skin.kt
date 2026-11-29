@@ -385,7 +385,7 @@ fun Present(skin: Skin, i: Int, modifier: Modifier = Modifier, icon: androidx.co
     val k = Math.floorMod(i, n)
     val img = skin.presents.getOrNull(k) ?: return
     // (its label's place, as the theme's renderer worked it out: skin.json's shelf.faces[k], a white plate on the box's
-    // front face as four corners in the picture (shares of its width and height: top left, top right, bottom right,
+    // front face (a square of paper, a corner folded) as four corners in the picture (shares of its width and height: top left, top right, bottom right,
     // bottom left), and `out`, where a point a tenth of the plate's side off the face toward the eye moves)
     val face = skin.shelf.optJSONArray("faces")?.optJSONObject(k)
     val painter = icon?.let { androidx.compose.ui.graphics.vector.rememberVectorPainter(it) }
@@ -407,22 +407,30 @@ fun Present(skin: Skin, i: Int, modifier: Modifier = Modifier, icon: androidx.co
                 draw()
                 drawContext.canvas.nativeCanvas.restore()
             }
-            val r = CornerRadius(12f)
-            val sq = Size(s, s)
-            for (t in listOf(0f, 0.15f, 0.3f)) layer(t) { drawRoundRect(Color(0xFFB4A890), size = sq, cornerRadius = r) }
-            layer(0.45f) {
-                drawRoundRect(Brush.linearGradient(listOf(Color.White, Color(0xFFE8E0CF)), Offset.Zero, Offset(s, s)), size = sq, cornerRadius = r)
-                drawRoundRect(Color(0x33000000), size = sq, cornerRadius = r, style = Stroke(1.2f))
+            // the label: a square of white paper, its top right corner folded over (the flap darker, its shadow
+            // under it), lying a little off the face
+            val fold = s * 0.26f
+            val sheet = Path().apply { moveTo(0f, 0f); lineTo(s - fold, 0f); lineTo(s, fold); lineTo(s, s); lineTo(0f, s); close() }
+            layer(0.12f) { drawPath(sheet, Color(0x40000000)) }
+            layer(0.3f) {
+                drawPath(sheet, Brush.linearGradient(listOf(Color(0xFFFFFEFA), Color(0xFFEFEADF)), Offset.Zero, Offset(s, s)))
+                drawPath(sheet, Color(0x22000000), style = Stroke(0.8f))
+                // the flap, folded down onto the paper, and the shadow it casts
+                val shade = Path().apply { moveTo(s - fold, 0f); lineTo(s, fold); lineTo(s - fold - 4f, fold + 4f); close() }
+                drawPath(shade, Color(0x30000000))
+                val flap = Path().apply { moveTo(s - fold, 0f); lineTo(s, fold); lineTo(s - fold, fold); close() }
+                drawPath(flap, Brush.linearGradient(listOf(Color(0xFFDCD5C6), Color(0xFFF7F3EA)), Offset(s - fold, fold), Offset(s - fold / 2, fold / 2)))
+                drawPath(flap, Color(0x26000000), style = Stroke(0.8f))
             }
             val iw = s * 0.76f
             val at = (s - iw) / 2
             val side = Color(ink.red * 0.5f, ink.green * 0.5f, ink.blue * 0.5f, 1f)
-            var t = 0.45f
-            while (t < 1.35f) {
+            var t = 0.3f
+            while (t < 1.2f) {
                 layer(t) { translate(at, at) { with(painter) { draw(Size(iw, iw), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(side)) } } }
                 t += 0.15f
             }
-            layer(1.4f) { translate(at, at) { with(painter) { draw(Size(iw, iw), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(ink)) } } }
+            layer(1.25f) { translate(at, at) { with(painter) { draw(Size(iw, iw), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(ink)) } } }
         }
     }
 }

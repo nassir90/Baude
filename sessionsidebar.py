@@ -937,8 +937,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                     lambda: self.win.new_session_on(r, folder)) if r.state == "alive" else None
         box = markdownview.group_header(short_group_label(key, label), collapsed, lambda: self.toggle_folder(key), plus,
                                    tooltip=label, current=is_here)
-        box.set_margin_top(tokens.px("gap.header-top"))
-        box.set_margin_start(tokens.px("gap.header-start"))
+        box.set_margin_top(tokens.px("rows.header-top"))
+        box.set_margin_start(tokens.px("rows.header-start"))
         row = Gtk.ListBoxRow(child=box, activatable=False, selectable=False)
         row.folder, row.key = folder, key
         return row
@@ -957,7 +957,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
     def bot_row(self, info):
         """A Bot: twice a chat's height, its picture (its initials till it has one) and its name, nothing else of its
         chat's; a dot as a chat's. What's under it (its threads) is nested as forks are."""
-        box = Gtk.Box(spacing=tokens.px("gap.avatar-gap"), margin_start=4, margin_end=4)
+        box = pickers.row_line(bot=True)
         bot = info.get("bot") or {}
         name = bot.get("name") or wording.say("sidebar.bot")
         avatar = Adw.Avatar(size=tokens.px("gap.avatar"), text=name, show_initials=True, valign=Gtk.Align.CENTER)
@@ -1009,7 +1009,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         marked, with Keep and Undo (metalook.mark_row). A Bot: bot_row."""
         if info.get("bot") and not depth and not info.get("dead"):
             return self.bot_row(info)
-        box = Gtk.Box(spacing=6, margin_start=6 + depth * TreeList.INDENT, margin_end=4)
+        box = pickers.row_line(depth)
         is_open = info.get("unsaved") or info["id"] == self.win.session_id
         dot = StatusDot(self.win.session_state() if is_open else self.file_state(info))
         label = info.get("fork_label") if depth else None

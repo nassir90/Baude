@@ -668,8 +668,7 @@ private fun folderKey(e: androidx.compose.ui.input.key.KeyEvent, k: FolderKeys):
 @Composable
 private fun HostBanner(text: String) {
     val c = LocalBaude.current
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp)).background(c.card)
-        .border(1.dp, c.rule, RoundedCornerShape(12.dp))) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).adwCard(c)) {
         Text(text, style = Type.body, color = c.dim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(12.dp))
     }
 }
@@ -846,7 +845,11 @@ internal fun dayLabel(n: Long, today: LocalDate = LocalDate.now()): String = whe
 @Composable
 private fun Header(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle: () -> Unit) {
     val c = LocalBaude.current
-    Row(Modifier.fillMaxWidth().padding(top = 6.dp, start = 4.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = toggle),
+    // (where the desktop's is, in a row of its list: the row's space and padding over it, its padding and the header's
+    // margin before it)
+    Row(Modifier.fillMaxWidth().padding(top = Tokens.Rows.space + Tokens.Rows.pad + Gap.headerTop, bottom = Tokens.Rows.pad)
+        .clip(RoundedCornerShape(6.dp)).clickable(onClick = toggle)
+        .padding(start = Tokens.Rows.padH + Gap.headerStart, end = Tokens.Rows.padH),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Text(sec.label, style = Type.folder.copy(fontSize = 14.sp), color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -883,11 +886,13 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
     var pressed by remember { mutableStateOf(Offset.Zero) }
     var height by remember { mutableStateOf(0) }
     Box(Modifier.onSizeChanged { height = it.height }) {
-        Row(Modifier.fillMaxWidth().treeLines(item.depth, through, c.fg.copy(alpha = 0.3f), root = if (underBot) BOT_START else 6.dp)
-            .padding(top = 1.dp).heightIn(min = Gap.homeRow).clip(RoundedCornerShape(6.dp))
+        Row(Modifier.fillMaxWidth().treeLines(item.depth, through, c.fg.copy(alpha = 0.3f), start = ROW_START,
+                root = if (underBot) BOT_START else ROW_START)
+            .padding(top = Tokens.Rows.space).heightIn(min = Gap.row).clip(RoundedCornerShape(6.dp))
             .pressed({ pressed = it }, onClick) { menu = true }
-            .padding(start = 6.dp + 18.dp * item.depth, end = 4.dp, top = 1.dp, bottom = 1.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            .padding(start = ROW_START + Tokens.Rows.indent * item.depth, end = Tokens.Rows.padH + Tokens.Rows.end,
+                top = Tokens.Rows.pad, bottom = Tokens.Rows.pad),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Rows.gap)) {
             val title = chatName(s) ?: Wording.Common.untitled
             val mark = metaMark(item.hostId, item.id)
             Text(markedName(title, mark?.how, mark != null), style = Type.body, color = if (dead || off ||
@@ -904,8 +909,9 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
     }
 }
 
-/** Where a Bot's row starts its picture in (bot_row's margin). */
-private val BOT_START = 4.dp
+/** Where a row's line starts in (pickers.row_line's, in its row's padding); a Bot's picture (its bot_row's). */
+private val ROW_START = Tokens.Rows.padH + Tokens.Rows.start
+private val BOT_START = Tokens.Rows.padH + Tokens.Rows.botStart
 
 /** A Bot's row (Baude's bot_row): its picture, its name (nothing else of its chat's), its status dot; a long-press: its
  * menu. kids: the line to the chats under it starts under its picture. */
@@ -921,9 +927,10 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, onClick: () 
         Row(Modifier.fillMaxWidth()
             .then(if (kids) Modifier.treeStem(BOT_START + 5.dp, c.fg.copy(alpha = 0.3f)) { (size.height + Gap.avatar.toPx()) / 2 }
                   else Modifier)
-            .heightIn(min = Gap.homeBotRow).clip(RoundedCornerShape(6.dp))
+            .padding(top = Tokens.Rows.space).heightIn(min = Gap.botRow).clip(RoundedCornerShape(6.dp))
             .pressed({ pressed = it }, onClick) { menu = true }
-            .padding(horizontal = BOT_START, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            .padding(start = BOT_START, end = Tokens.Rows.padH + Tokens.Rows.end, top = Tokens.Rows.pad, bottom = Tokens.Rows.pad),
+            verticalAlignment = Alignment.CenterVertically) {
             Avatar(contact.name, Mesh.pictures[contact.pictureKey])
             Spacer(Modifier.width(Gap.avatarGap))
             val mark = metaMark(item.hostId, item.id)

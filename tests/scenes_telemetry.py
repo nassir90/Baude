@@ -76,13 +76,26 @@ def seed(host_id):
             "at": now - 30, "from": now - 60, "app": app,
             "lines": [{"file": f, "line": n, "function": fn, "code": c, "hits": h, "seconds": s}
                       for f, n, fn, c, h, s in these]})
+    for back, kind, more in ((3000, "screen_off", {"screen": False}),  # (a phone's links, as its app told them)
+                             (2400, "down", {"host": "h1", "name": "Studio", "place": "lan", "reason": "silent",
+                                             "cause": "frozen", "up_seconds": 4210.0}),
+                             (2390, "failed", {"host": "h1", "name": "Studio", "place": "lan", "reason": "timeout",
+                                               "cause": "idle", "attempts": 1,
+                                               "error": "com.jcraft.jsch.JSchException: timeout: socket is not established"}),
+                             (600, "screen_on", {"screen": True}),
+                             (590, "up", {"host": "h1", "name": "Studio", "place": "lan", "down_seconds": 1810.0,
+                                          "attempts": 3}),
+                             (200, "down", {"host": "mesh:m1", "name": "Laptop", "place": "relay", "reason": "eof",
+                                            "cause": "network_changed", "up_seconds": 390.0})):
+        rows.setdefault(("links", datetime.date.fromtimestamp(now - back)), []).append(
+            {"at": now - back, "app": "phone", "kind": kind, **more})
     for (kind, day), these in rows.items():
         os.makedirs(os.path.join(folder, kind), exist_ok=True)
         with open(os.path.join(folder, kind, f"{day.isoformat()}.jsonl"), "a") as f:
             f.write("".join(json.dumps(r) + "\n" for r in these))
 
 
-def settings(app, profile=True, scrolled=False):
+def settings(app, profile=True, scrolled=False, links=False):
     win = app.window(opts())
     from baudelib import hosts
     assert hosts.start_here(), "this machine's host"
@@ -97,6 +110,15 @@ def settings(app, profile=True, scrolled=False):
     dialog.set_visible_page(page)
     T.wait_for(lambda: {"tokens", "machine", "processes", "profiling"} <= set(page.groups), "the host's telemetry", 30)
     T.pump(0.5)
+    if links:  # (to Connections: a phone's links' latest drops, failed tries and comebacks)
+        from gi.repository import Graphene, Gtk
+        T.wait_for(lambda: "links" in page.groups, "Connections", 30)
+        sw = T.find(page, Gtk.ScrolledWindow)[0]
+        for _ in range(3):
+            T.pump(0.5)
+            ok, pt = page.made["links"].compute_point(sw.get_child(), Graphene.Point())
+            sw.get_vadjustment().set_value(pt.y - 40)
+        T.pump(0.5)
     if scrolled:  # (its foot: the machine, the processes, line profiling)
         from gi.repository import Gtk
         sw = T.find(page, Gtk.ScrolledWindow)[0]
@@ -120,6 +142,13 @@ def _(app):
                              "line profiling with its top lines", size=(1200 + SIDEBAR, H + 100))
 def _(app):
     return settings(app, scrolled=True)
+
+
+@scene("39i-telemetry-links", "Settings → Telemetry at Connections: a phone's links' latest drops, failed tries and "
+                              "comebacks, each with how it went and what the phone was doing",
+       size=(1200 + SIDEBAR, H + 100))
+def _(app):
+    return settings(app, links=True)
 
 
 @scene("39h-telemetry-no-profiler", "Settings → Telemetry on a host without line_profiler (BAUDE_HIDE_DEPS="

@@ -137,28 +137,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         val markdown = toMarkdown(text)
         if (chat.sender != null || chat.reverting != null) return@LaunchedEffect
         if (chat.boxText.value != null) return@LaunchedEffect // (its host's draft not in the box yet: what's there isn't it)
-        if (markdown == chat.draftText) { // (written back to what its host has)
-            chat.draftTyping = false
-            if (chat.draftFlight == 0) {
-                chat.draftDirty = false
-                Mesh.releaseHeld(chat)
-            }
-            return@LaunchedEffect
-        }
-        if (markdown == chat.putText) return@LaunchedEffect // (as it was put there, not written)
-        chat.draftTypedIn = chat.draftEpoch // (written in the epoch its host's last said, or after this box's own send)
-        if (markdown.isNotBlank()) chat.draftSent = null
-        chat.draftDirty = true
-        chat.draftFailed = false
-        chat.draftTries = 0
-        if (!Mesh.keepsDraft(chat)) {
-            chat.draftTyping = false
-            return@LaunchedEffect
-        }
-        chat.draftTyping = true
-        if (markdown.isNotBlank()) kotlinx.coroutines.delay(Mesh.DRAFT_SAVE_MS)
-        chat.draftTyping = false
-        Mesh.saveDraft(chat, markdown)
+        chat.sync.typed(markdown) // (every box's rules: HostDraft)
     }
     androidx.compose.runtime.DisposableEffect(chat) { onDispose { Mesh.flushDraft(chat) } } // (left: saved now)
     val list = remember(chat) { androidx.compose.foundation.lazy.LazyListState() }

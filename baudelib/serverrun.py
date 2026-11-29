@@ -16,7 +16,7 @@ import time
 import uuid
 
 from baudelib import (
-    access, accounts, agentproxy, autofix, deciders, deps, desktopchats, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
+    access, accounts, agentproxy, autofix, deciders, deps, desktopchats, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
     hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, telemetry, themes,
     wire, wording, worktree,
 )
@@ -1000,7 +1000,8 @@ class ServerRunning:
             return reply("relaying")
         if op == "mcp_line" and getattr(conn, "agent_relay", None) is not None:
             return conn.agent_relay[0].relay_line(conn.agent_relay[1], msg.get("line"))
-        if op in inbox.OPS:  # (what a task asks of a person: raised, waited for and answered; baudelib/inbox.py)
+        if op in inbox.OPS or op == "draft_save" and msg.get("ask") is not None:  # (what a task asks of a person:
+            # raised, waited for and answered, and what's written in its box; baudelib/inbox.py)
             return self.inbox.op(conn, msg, reply)
         if op in ("task_report", "task_ask"):  # (a task's script, running here: on this machine's socket, its run's
             if conn.origin is not None or conn.member is not None:  # token its own)
@@ -1258,32 +1259,18 @@ class ServerRunning:
         return conn.send(wire.refused(wire.UNSUPPORTED, req, f"no op {op!r} here"))
 
     def save_draft(self, conn, s, msg):
-        """(lock held) draft_save: s's draft kept as msg's text, its revision one more than the last, and told every
-        other head attached that may write it (draft_changed); the reply's op and fields. One written before the
-        draft's last send (its epoch less) isn't kept (stale_draft); one a send makes (sent) empties it and starts
-        the next epoch, once for each send."""
-        text = msg.get("text")
+        """(lock held) draft_save of a chat's box: s's draft kept as drafts.save has it, and told every other head
+        attached that may write it (draft_changed); the reply's op and fields."""
         if s.id not in self.sessions:  # (a Claude Desktop chat only listed: Baude's own, on this machine, keeps its)
             return "error", {"error": f"no session {s.id}"}
-        if not isinstance(text, str) or len(text) > wire.CONSTANTS["DRAFT_CHARS_MAX"]:
-            return "error", {"error": wire.SAID[wire.INVALID], "code": wire.INVALID}
-        was = s.meta.get("composer") or {}
-        epoch, sent = int(was.get("epoch") or 0), msg.get("sent") if isinstance(msg.get("sent"), str) else None
-        if sent is not None and sent == was.get("sent"):  # (that send's own, made again: it's emptied it already)
-            return "draft_saved", {"session": s.id, "draft": was}
-        if msg["epoch"] < epoch:  # (written before the last send: what was sent, not to come back)
-            return "error", {"error": wire.SAID[wire.STALE], "code": wire.STALE, "session": s.id, "draft": was}
-        epoch = max(epoch, msg["epoch"])  # (a head's own send's, its save not come: it's emptied it there already)
-        if sent is not None:
-            text, epoch = "", epoch + 1
-        draft = {"text": text, "rev": int(was.get("rev") or 0) + 1, "epoch": epoch, "sent": sent or was.get("sent"),
-                 "head": msg["head"][:64] if isinstance(msg.get("head"), str) else None, "at": time.time()}
-        s.meta["composer"] = draft
-        self.save(s)
-        for v in list(s.viewers):
-            if v is not conn and self.access.allowed(v, "manage_write", s):
-                v.send({"op": "draft_changed", "session": s.id, "draft": draft})
-        return "draft_saved", {"session": s.id, "draft": draft}
+        kind, fields, draft = drafts.save(s.meta.get("composer"), msg)
+        if draft is not None:
+            s.meta["composer"] = draft
+            self.save(s)
+            for v in list(s.viewers):
+                if v is not conn and self.access.allowed(v, "manage_write", s):
+                    v.send({"op": "draft_changed", "session": s.id, "draft": draft})
+        return kind, ({"session": s.id, **fields} if "draft" in fields else fields)
 
     def started_by(self, sid):
         """(member, verified) that started the chat sid here (its meta's started_by), or None: a head here did."""

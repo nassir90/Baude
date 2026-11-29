@@ -4299,7 +4299,7 @@ def test_subscriptions_ledger(app):
         amber = next(e.row for s in page.sections for e in s.entries if e.name == "Amber")
         assert moss.tag.get_visible() and moss.tag.get_label() == "lab" and not amber.tag.get_visible()
         meters = [m.text for m in walk(amber) if isinstance(m, chatparts.ContextMeter)]
-        assert meters == ["10%", "30%"], meters
+        assert meters == ["30%", "10%"], "the week first, then 5h"
         assert "resets in 29m" in labels_text(amber) or "resets in 30m" in labels_text(amber), labels_text(amber)
         page.by_provider.emit("clicked")
         assert page.view() == "none" and names() == [["Amber", "Moss", "Zed"], ["Fern"]], "pressed again: not grouped"
@@ -4566,6 +4566,125 @@ def test_inbox_cut_ask_previews_its_pictures(app):
             "dismissed: a taste of its pictures, over what was done"
         assert "Show more" not in labels_text(first) and "+1" in labels_text(first), "+1, no Show more"
     finally:
+        close(win)
+
+
+def test_ask_box_draft_shared_with_other_heads(app):
+    """An Inbox ask's box keeps its draft on its host, as a chat's does: what another head (an app elsewhere) writes
+    comes into it while nothing's being typed here, what's typed here goes to that head, the same text each time and
+    never two copies of it, and a send empties it everywhere once."""
+    import threading
+    import scenes_inbox
+    from baudelib import wire
+    win = scenes_inbox.base(app, keys=("review",))
+    other = None
+    try:
+        server, key = scenes_inbox.P.NET["lab"][0], scenes_inbox.P.NET["lab"][1].key
+        other, _ = wire.connect_local(server.socket_path)
+        told = []
+        def read():
+            for r in other:
+                told.append(r)
+        threading.Thread(target=read, daemon=True).start()  # (what it's told, as it comes)
+        other.send({"op": "subscribe", "req": 1})
+        page = win.open_ask(key, "scenereview")
+        pump(0.3)
+        assert page.draft_host() is not None, "its host keeps the box's draft"
+        n = [1]
+
+        def save(text, epoch=0, **kw):
+            n[0] += 1
+            other.send({"op": "draft_save", "ask": "scenereview", "text": text, "epoch": epoch, "head": "phone",
+                        "req": n[0], **kw})
+
+        def heard():
+            """What the other head's been told of the box's draft since it was last asked."""
+            pump(0.2)
+            got = [r["draft"]["text"] for r in told if r.get("op") == "draft_changed" and r.get("ask") == "scenereview"]
+            told.clear()
+            return got
+
+        save("Keep the second layout")
+        wait_for(lambda: page.writing.text() == "Keep the second layout", "another head's draft in the box")
+        heard()
+        buf = page.writing.input.get_buffer()
+        for word in (", drop the banner", " and the footer"):  # (typed here: its host told, the other head too)
+            buf.insert(buf.get_end_iter(), word)
+            pump(0.6)
+        wait_for(lambda: not page.box_draft.hd["dirty"], "its host's taken what's typed")
+        whole = "Keep the second layout, drop the banner and the footer"
+        got = heard()
+        assert got[-1:] == [whole], (got, server.inbox.asks["scenereview"].get("_draft"), page.writing.text())
+        for i in range(4):  # (round and round: the last write, never one copy after another, #415)
+            save(whole + "!" * (i + 1), epoch=page.box_draft.hd["epoch"])
+            wait_for(lambda: page.writing.text() == whole + "!" * (i + 1), "its write in")
+        assert page.writing.text().count("Keep the second layout") == 1
+        pump(0.3)
+        heard()
+        page.enter_id = "send-1"  # (emptied by sending, as send's done empties it)
+        page.writing.input.get_buffer().set_text("")
+        page.enter_id = None
+        wait_for(lambda: server.inbox.asks["scenereview"].get("_draft", {}).get("epoch") == 1, "emptied by a send")
+        assert server.inbox.asks["scenereview"]["_draft"]["text"] == ""
+        save("old words, written before the send", epoch=0)
+        pump(0.5)
+        assert page.writing.text() == "", "nothing from before the send back"
+    finally:
+        if other is not None:
+            other.close()
+        close(win)
+
+
+def test_list_rows_one_mechanism(app):
+    """Every compact list on the left has one row (pickers.row_line in a .session-sidebar navigation list, schema/
+    tokens' rows): Baude's chats and Bots, a Bot's docs, Record's pages, notebooks and Bots. A nested row is rows.indent
+    further in; a Bot's as tall as two chats'; a header outside its list (Record's: pickers.headed) where one in a row
+    of the list is (Baude's header_row), its rows as far under it."""
+    import markdownview
+    import pickers
+    from baudelib import tokens
+    win = app.window()
+    side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["session-sidebar"], width_request=250)
+    try:
+        def line(text, depth=0, bot=False):
+            box = pickers.row_line(depth, bot=bot)
+            box.append(Gtk.Label(label=text, xalign=0, hexpand=True))
+            row = Gtk.ListBoxRow(child=box)
+            if bot:
+                row.add_css_class("bot-row")
+            return row
+        inside = pickers.TreeList(css_classes=["navigation-sidebar"])  # (Baude's: the header a row of the list)
+        inside.append(win.sidebar.header_row("rows-k", "Today", None, False))
+        for row in (line("chat"), line("fork", 1), line("Bot", bot=True)):
+            inside.append(row)
+        head = markdownview.group_header("Pages", False, lambda: None)  # (Record's: the header over its list)
+        outside = pickers.TreeList(css_classes=["navigation-sidebar"])
+        pickers.headed(head, outside)
+        outside.append(line("page"))
+        for w in (inside, head, outside):
+            side.append(w)
+        win.sidebar.append(side)
+        pump(0.3)
+
+        def at(w, to=side):
+            ok, b = w.compute_bounds(to)
+            assert ok, w
+            return b.get_x(), b.get_y(), b.get_width(), b.get_height()
+
+        rows = [inside.get_row_at_index(i) for i in range(4)] + [outside.get_row_at_index(0)]
+        tall = tokens.px("rows.row") + 2 * tokens.px("rows.pad")
+        assert [at(r)[3] for r in rows[1:]] == [tall, tall, tokens.px("rows.bot") + 2 * tokens.px("rows.pad"), tall], \
+            [at(r)[3] for r in rows]
+        name = lambda r: next(w for w in walk(r) if isinstance(w, Gtk.Label))  # noqa: E731
+        assert at(name(rows[2]))[0] - at(name(rows[1]))[0] == tokens.px("rows.indent")
+        assert at(name(rows[1]))[0] == at(name(rows[4]))[0], "a page's name where a chat's is"
+        in_head = rows[0].get_child()
+        assert at(in_head.name)[0] == at(head.name)[0], (at(in_head.name), at(head.name))
+        assert at(rows[1])[1] - (at(in_head)[1] + at(in_head)[3]) == at(rows[4])[1] - (at(head)[1] + at(head)[3]), \
+            "the rows as far under either"
+    finally:
+        if side.get_parent() is not None:
+            win.sidebar.remove(side)
         close(win)
 
 

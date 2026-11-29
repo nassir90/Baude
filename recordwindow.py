@@ -208,9 +208,6 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.books_head = markdownview.group_header(book(plural=True), self.store.books_folded,
                                                lambda: self.fold_books(not self.store.books_folded),
                                                plus=("list-add-symbolic", f"New {book()} (Ctrl+N)", self.new_notebook))
-        self.books_head.set_margin_start(12)
-        self.books_head.set_margin_end(8)
-        self.books_head.set_margin_top(10)
         # (the host whose notebooks are listed, by its name (this machine's local), as Baude's New session has its
         # hosts, in the window's bar right of the notebooks' toggle; kept in records.json, shown once that host's
         # there: pick_host, on_network)
@@ -238,6 +235,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.notebook_list = Gtk.ListBox()
         self.notebook_list.add_css_class("navigation-sidebar")
         self.notebook_list.add_css_class("notebook-sidebar")
+        pickers.headed(self.books_head, self.notebook_list)  # (as a header in Baude's sessions list)
         self.notebook_list.connect("row-selected", self._selected)
         keys = Gtk.EventControllerKey()  # (F2, as Baude's list renames a chat)
         keys.connect("key-pressed", lambda _c, kv, _k, _s: (kv == Gdk.KEY_F2 and self.rename()) or kv == Gdk.KEY_F2)
@@ -251,14 +249,12 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         # while there are some: fill_sidebar)
         self.bots_head = markdownview.group_header(wording.say("common.bots"), self.store.bots_folded,
                                                    lambda: self.fold_bots(not self.store.bots_folded))
-        self.bots_head.set_margin_start(12)
-        self.bots_head.set_margin_end(8)
-        self.bots_head.set_margin_top(10)
         self.bots_head.set_visible(False)
         books.append(self.bots_head)
         self.bot_list = Gtk.ListBox()
         self.bot_list.add_css_class("navigation-sidebar")
         self.bot_list.add_css_class("notebook-sidebar")
+        pickers.headed(self.bots_head, self.bot_list)
         self.bot_list.connect("row-selected", self._selected)
         self.bots_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=self.bot_list,
                                               propagate_natural_height=True)
@@ -924,9 +920,9 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
     def _row(self, t, host=None):
         row = Gtk.ListBoxRow()
         row.notebook, row.host = t, host  # (host: which half of this machine's it's in, else None: sidebar_books)
-        box = Gtk.Box(spacing=6, margin_start=6, margin_end=4)  # (a line, as a page's in the pages' list)
-        if is_bot_book(t):  # (a Bot's docs: its picture first, its initials till it has one, as Baude's left bar's)
-            box.set_spacing(tokens.px("gap.avatar-gap"))
+        box = pickers.row_line(bot=is_bot_book(t))  # (a line, as a page's in the pages' list; a Bot's as Baude's)
+        if is_bot_book(t):  # (a Bot's docs: its picture first, its initials till it has one, as Baude's left bar's,
+            row.add_css_class("bot-row")  # as tall)
             avatar = Adw.Avatar(size=tokens.px("gap.avatar"), text=bot_book_name(t), show_initials=True,
                                 valign=Gtk.Align.CENTER)
             sessionlist.bot_picture(self.bot_info(t, host),

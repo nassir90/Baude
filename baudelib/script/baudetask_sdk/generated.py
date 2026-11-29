@@ -210,8 +210,9 @@ class CallbackPage(Obj):
 
 
 class ChatDraft(Obj):
-    """A chat's draft, as its host keeps it: the text written in its box and not sent, the same on every head that
-    opens the chat, on any machine. Only the text: what's attached is a file on the head's own machine, kept there.
+    """A box's draft, as its host keeps it: the text written in it and not sent, the same on every head that shows it,
+    on any machine; a chat's box (keyed by its session), or an Inbox ask's (by the ask's id). Only the text: what's
+    attached is a file on the head's own machine, kept there.
 
         text (string): What's written (empty once it's sent).
         rev (integer): Its revision: one more with every save, never less (a head drops one it's seen a later
@@ -676,8 +677,11 @@ class InboxAsk(Obj):
         replied (integer or None): The version the person last wrote back to in its box (inbox_say): not needing
             them again till a newer version's put (BaudeInternal#362).
         comments (array of object): What the person wrote in this ask's bottom box, oldest first.
+        draft (ChatDraft or None): What's written in its box and not sent, as its host keeps it (draft_save's
+            ask), told a head that may write back to it (null: nothing written yet; not there: a host that
+            doesn't keep it, or a head that may only read it).
     """
-    _refs = {"versions": "InboxVersion", "proposal": "InboxProposal", "answer": "InboxAnswer"}
+    _refs = {"versions": "InboxVersion", "proposal": "InboxProposal", "answer": "InboxAnswer", "draft": "ChatDraft"}
 
 
 class InboxButton(Obj):
@@ -1621,10 +1625,11 @@ class TelemetryError(Obj):
         app ('host' | 'baude' | 'record' | 'phone' | 'emission'): The process it was in: the host's, Baude's,
             Record's, the phone's app, or Emission's.
         kind ('exception' | 'thread' | 'callback' | 'log' | 'wire' | 'agent_exit' | 'draft_save' | 'send' |
-            'page_load' | 'crash'): What it was: an exception nothing caught (on the main thread; on another
-            thread; in a main-loop callback, which carries on), a critical or warning GLib or GTK logged, an
-            error answered on the wire, an agent that exited by itself with a code other than 0, a draft its
-            host didn't save, a message not sent, a page Emission couldn't load, or the phone's app crashing.
+            'page_load' | 'crash' | 'stall'): What it was: an exception nothing caught (on the main thread; on
+            another thread; in a main-loop callback, which carries on), a critical or warning GLib or GTK
+            logged, an error answered on the wire, an agent that exited by itself with a code other than 0, a
+            draft its host didn't save, a message not sent, a page Emission couldn't load, or the phone's app
+            crashing, or the phone's app's main thread stalled (nothing it ran for STALL_S: an ANR's start).
         fingerprint (string): What it's kept by: its kind, its type and the frame of Baude's own code it was
             raised in (its file and function), or for one without a stack what tells it apart (the op and code,
             a log's domain and its message with numbers taken out).
@@ -1634,7 +1639,8 @@ class TelemetryError(Obj):
         line (integer or None): Its line there.
         function (string or None): The function.
         stack (array of string): Its frames (file:line function), the innermost last, at most 20 (the last
-            time).
+            time): an exception's where it was raised, Baude's own first where they're cut; a failed request's,
+            the code that made it; a stall's, the main thread's as it stalled.
         count (integer): Times it happened.
         first (number): When it first happened, in seconds since the epoch.
         last (number): When it last happened.
@@ -1704,6 +1710,54 @@ class TelemetryLine(Obj):
         code (string or None): The line's text, stripped.
         hits (integer): Times it ran.
         seconds (number): Time spent on it.
+    """
+
+
+class TelemetryLink(Obj):
+    """A link to a host going down, failing to come up or coming back up, as an app saw it, or what the app's device
+    did that a link may go with (the app in front or put away, the screen on or off, Doze, the network changing, the
+    process frozen): kept by its machine's host as it's told (telemetry), read back with telemetry_read, so a drop
+    can be lined up with what the device was doing.
+
+        at (number): When, in seconds since the epoch (to the millisecond).
+        app ('phone' | 'baude' | 'record'): The app that saw it.
+        kind ('down' | 'failed' | 'up' | 'front' | 'back' | 'screen_on' | 'screen_off' | 'idle_on' | 'idle_off'
+            | 'network' | 'frozen'): What happened: a link that was up went down; a try to make one failed; one
+            came up (again); the app came in front or was put away; the screen went on or off; the device went
+            into Doze or came out of it; its default network changed (or went); the app's process was found to
+            have been frozen (its threads stopped, the device asleep or the app cached).
+        host (string or None): A link's: the id of what it's to, as the app has it (a host's, mesh:<member>, or
+            the phone's mesh link's host).
+        name (string or None): A link's: what the app calls that host.
+        place (string or None): A link's: how it goes: ssh to a host's public address (direct) or one on the
+            local network (lan); to a member of the mesh through a host's (relay); the phone's own link into the
+            mesh, over a host's ssh (mesh). One of: direct, lan, relay, mesh.
+        reason (string or None): A down's or failed's: how it went: let go of here (stopped, removed, switched
+            off); nothing heard for the wire's SILENT_S (its pings unanswered); the stream ended; the host's end
+            closed it, saying why or exiting; a socket error; a connect that timed out; refused (the connection,
+            or the relay); the name not found; the phone's key not taken; the host's key waiting to be trusted;
+            nothing to reach it through; the host's answer to hello not one. One of: let_go, silent, eof,
+            server_closed, socket, timeout, refused, dns, auth, key, no_route, hello_refused.
+        cause (string or None): A down's or failed's: what the device was doing that it likely went with, the
+            likeliest first: no network; the network changed just before; the process frozen just before; Doze;
+            the app put away; the screen off; null: none of them. One of: network_lost, network_changed, frozen,
+            idle, background, screen_off.
+        error (string or None): A down's or failed's: the exception (its class and message) or what the host
+            said, as it was.
+        said (string or None): A down's or failed's: why, as the app says it to the user.
+        up_seconds (number or None): A down's: how long it had been up.
+        down_seconds (number or None): An up's: how long it had been down (since it went, or since the app
+            started); a failed's: so far.
+        attempts (integer or None): An up's: the tries it took (1: the first); a failed's: which try it was.
+        network (string or None): The default network as it is (its transport and id: "wifi 104"), null with
+            none.
+        network_before (string or None): A network's: the one before it.
+        screen (boolean or None): Whether the screen was on.
+        front (boolean or None): Whether the app was in front.
+        idle (boolean or None): Whether the device was in Doze.
+        frozen_seconds (number or None): A frozen's: how long the process was stopped.
+        commit (string or None): The commit the app that saw it runs (its first 12 characters), as it started.
+        wire (integer or None): The wire's version the app that saw it speaks.
     """
 
 
@@ -2305,7 +2359,9 @@ class DockerText(Obj):
 class DraftSaved(Obj):
     """draft_save's answer.
 
-        session (string): The session's id.
+        session (string): The session's id: its chat's draft (or ask).
+        ask (string): An Inbox ask's id: the draft of its box (what's written back to whoever asked), kept by
+            its host as a chat's is, in place of session.
         draft (ChatDraft): Its draft as kept now.
     """
     _refs = {"draft": "ChatDraft"}
@@ -2397,6 +2453,7 @@ class Error(Obj):
         seen (string or None): memory's refusal: what the user's accepted of it.
         mtime (number or None): memory's refusal: its mtime (ns; a phone's, seconds).
         path (string): memory's refusal: where it is.
+        ask (string): stale_draft's, of an Inbox ask's box: the ask.
     """
     _refs = {"gone": "GoneFolder", "missing": "Dep", "draft": "ChatDraft"}
 
@@ -2923,6 +2980,8 @@ class TelemetryReadReply(Obj):
         host (string): The host's id.
         state (TelemetryState): Its telemetry state.
         events (array of TelemetryEvent): Its chat events.
+        links (array of TelemetryLink): Its apps' links' drops, failed tries and comebacks, and what their
+            devices did.
         metrics (array of TelemetrySample): Its samples.
         profiles (array of TelemetryProfile): Its line profiles.
         errors (array of TelemetryError): The errors of the processes on its machine that happened in the
@@ -2931,12 +2990,12 @@ class TelemetryReadReply(Obj):
         counted (array of TelemetryCount): Its processes' counts added up over the stretch, by process, kind and
             name, the most times first.
         usage (TelemetryUsage or None): Its turns added up.
-        truncated (array of 'events' | 'metrics' | 'profiles' | 'counters' | 'errors' | 'counted'): Each list
-            cut short by limit (the latest kept): a read is never cut short without saying so.
+        truncated (array of 'events' | 'links' | 'metrics' | 'profiles' | 'counters' | 'errors' | 'counted'):
+            Each list cut short by limit (the latest kept): a read is never cut short without saying so.
     """
-    _refs = {"state": "TelemetryState", "events": "TelemetryEvent", "metrics": "TelemetrySample",
-             "profiles": "TelemetryProfile", "errors": "TelemetryError", "counters": "TelemetryCounters",
-             "counted": "TelemetryCount", "usage": "TelemetryUsage"}
+    _refs = {"state": "TelemetryState", "events": "TelemetryEvent", "links": "TelemetryLink",
+             "metrics": "TelemetrySample", "profiles": "TelemetryProfile", "errors": "TelemetryError",
+             "counters": "TelemetryCounters", "counted": "TelemetryCount", "usage": "TelemetryUsage"}
 
 
 class TelemetrySetReply(Obj):
@@ -3075,38 +3134,38 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TaskRunRef": TaskRunRef, "TaskTrigger": TaskTrigger, "TaskVariable": TaskVariable,
          "TelemetryCount": TelemetryCount, "TelemetryCounters": TelemetryCounters, "TelemetryCrumb": TelemetryCrumb,
          "TelemetryDay": TelemetryDay, "TelemetryError": TelemetryError, "TelemetryEvent": TelemetryEvent,
-         "TelemetryFront": TelemetryFront, "TelemetryLine": TelemetryLine, "TelemetryModel": TelemetryModel,
-         "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc, "TelemetryProfile": TelemetryProfile,
-         "TelemetryProfiling": TelemetryProfiling, "TelemetrySample": TelemetrySample,
-         "TelemetryState": TelemetryState, "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo,
-         "Theme": Theme, "ThemeFiles": ThemeFiles, "ToolNames": ToolNames, "TurnEnd": TurnEnd, "Update": Update,
-         "UsageLimit": UsageLimit, "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay,
-         "WatchState": WatchState, "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply,
-         "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply, "Activated": Activated,
-         "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived, "Attached": Attached,
-         "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply, "BotPictureReply": BotPictureReply,
-         "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened, "Busy": Busy, "CatalogueReply": CatalogueReply,
-         "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet, "DatabasesReply": DatabasesReply,
-         "Deactivated": Deactivated, "Decided": Decided, "DecidersReply": DecidersReply, "Deleted": Deleted,
-         "DepsReply": DepsReply, "Dir": Dir, "DockerEnd": DockerEnd, "DockerReply": DockerReply,
-         "DockerText": DockerText, "DraftSaved": DraftSaved, "EditReply": EditReply, "EditsReply": EditsReply,
-         "EmissionFrame": EmissionFrame, "EmissionReply": EmissionReply, "EmissionServing": EmissionServing,
-         "EmissionWatchEnd": EmissionWatchEnd, "EmissionWatching": EmissionWatching, "Error": Error,
-         "FeedbackFiled": FeedbackFiled, "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply,
-         "GitReply": GitReply, "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered,
-         "InboxDone": InboxDone, "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised,
-         "InboxReply": InboxReply, "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead,
-         "Joined": Joined, "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply,
-         "KubeRows": KubeRows, "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd,
-         "LoginSaid": LoginSaid, "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply,
-         "NotesReply": NotesReply, "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed,
-         "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
-         "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply,
-         "SignalNamesReply": SignalNamesReply, "Started": Started, "Stopped": Stopped,
-         "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer, "TaskAnswered": TaskAnswered,
-         "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply, "TaskReported": TaskReported,
-         "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted, "TasksReply": TasksReply,
-         "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
+         "TelemetryFront": TelemetryFront, "TelemetryLine": TelemetryLine, "TelemetryLink": TelemetryLink,
+         "TelemetryModel": TelemetryModel, "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc,
+         "TelemetryProfile": TelemetryProfile, "TelemetryProfiling": TelemetryProfiling,
+         "TelemetrySample": TelemetrySample, "TelemetryState": TelemetryState, "TelemetryUsage": TelemetryUsage,
+         "TerminalInfo": TerminalInfo, "Theme": Theme, "ThemeFiles": ThemeFiles, "ToolNames": ToolNames,
+         "TurnEnd": TurnEnd, "Update": Update, "UsageLimit": UsageLimit, "UsageReading": UsageReading,
+         "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState, "Where": Where,
+         "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
+         "AccountsReply": AccountsReply, "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed,
+         "Archived": Archived, "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
+         "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened,
+         "Busy": Busy, "CatalogueReply": CatalogueReply, "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet,
+         "DatabasesReply": DatabasesReply, "Deactivated": Deactivated, "Decided": Decided,
+         "DecidersReply": DecidersReply, "Deleted": Deleted, "DepsReply": DepsReply, "Dir": Dir,
+         "DockerEnd": DockerEnd, "DockerReply": DockerReply, "DockerText": DockerText, "DraftSaved": DraftSaved,
+         "EditReply": EditReply, "EditsReply": EditsReply, "EmissionFrame": EmissionFrame,
+         "EmissionReply": EmissionReply, "EmissionServing": EmissionServing, "EmissionWatchEnd": EmissionWatchEnd,
+         "EmissionWatching": EmissionWatching, "Error": Error, "FeedbackFiled": FeedbackFiled,
+         "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply, "GitReply": GitReply,
+         "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered, "InboxDone": InboxDone,
+         "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised, "InboxReply": InboxReply,
+         "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead, "Joined": Joined,
+         "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply, "KubeRows": KubeRows,
+         "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd, "LoginSaid": LoginSaid,
+         "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "NotesReply": NotesReply,
+         "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed, "Relaying": Relaying,
+         "Renamed": Renamed, "RestartPending": RestartPending, "ResumeCancelled": ResumeCancelled,
+         "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply, "SignalNamesReply": SignalNamesReply,
+         "Started": Started, "Stopped": Stopped, "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer,
+         "TaskAnswered": TaskAnswered, "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply,
+         "TaskReported": TaskReported, "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted,
+         "TasksReply": TasksReply, "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
          "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeRemoved": ThemeRemoved,
          "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply, "TranscriptReply": TranscriptReply,
@@ -4086,14 +4145,16 @@ class Ops(Area):
         """
         return self._call("docker_follow", {"what": what, "context": context, "page": page, "id": id}, host, Obj)
 
-    def draft_save(self, *, session=None, text=None, epoch=None, sent=None, head=None, host=None):
-        """draft_save (DraftSave): A chat's draft written (a change to the chat: Agent Management's write), kept by its
-        host as the newest whatever was there (the last write wins), and told every other head attached to it
-        (draft_changed). Sent a moment after typing stops, as the chat's left, and at once as the box is emptied by
-        sending (sent). One written before the draft's last send is refused (stale_draft), its draft as kept now
-        with it.
+    def draft_save(self, *, session=None, ask=None, text=None, epoch=None, sent=None, head=None, host=None):
+        """draft_save (DraftSave): A box's draft written: a chat's (session: a change to the chat, Agent Management's
+        write), or an Inbox ask's box (ask: as its ask's written back to), kept by its host as the newest whatever
+        was there (the last write wins), and told every other head attached to it (draft_changed). Sent a moment
+        after typing stops, as the chat's left, and at once as the box is emptied by sending (sent). One written
+        before the draft's last send is refused (stale_draft), its draft as kept now with it.
 
-            session (string): The session's id.
+            session (string): The session's id: its chat's draft (or ask).
+            ask (string): An Inbox ask's id: the draft of its box (what's written back to whoever asked), kept
+                by its host as a chat's is, in place of session.
             text (string): What's written in its box now (empty: nothing, as once it's sent).
             epoch (integer): The draft's epoch its text was written in (ChatDraft's epoch, as this head last had
                 it): one less than its host's now (a send's emptied it since), and it's refused (stale_draft),
@@ -4103,7 +4164,7 @@ class Ops(Area):
             head (string or None): The box writing it, an id of the head's own pick (one each window or chat
                 page): carried in the draft as it's told, so the box knows its own save.
         """
-        return self._call("draft_save", {"session": session, "text": text, "epoch": epoch, "sent": sent,
+        return self._call("draft_save", {"session": session, "ask": ask, "text": text, "epoch": epoch, "sent": sent,
                                          "head": head}, host, Obj)
 
     def edit_adopt(self, *, edits=None, host=None):
@@ -4976,8 +5037,8 @@ class Ops(Area):
         """
         return self._call("tasks", {"session": session, "set": set, "delete": delete}, host, TasksReply)
 
-    def telemetry(self, *, app=None, pid=None, events=None, profile=None, profile_error=None, commit=None,
-                  wire=None, errors=None, counters=None, host=None):
+    def telemetry(self, *, app=None, pid=None, events=None, links=None, profile=None, profile_error=None,
+                  commit=None, wire=None, errors=None, counters=None, host=None):
         """telemetry (Telemetry): An app's telemetry, told to its own machine's host as it happens (the phone's app to
         its own host), never on to another: what was done in chats, and what it profiled. Kept on that machine only
         (its state folder's telemetry/), while the host's telemetry is on. Its process id is how the host samples
@@ -4987,6 +5048,8 @@ class Ops(Area):
                 Emission (its errors only).
             pid (integer): The app's process id.
             events (array of TelemetryEvent): What happened since it last told (each at its own time).
+            links (array of TelemetryLink): Its links' drops, failed tries and comebacks, and what its device
+                did, since it last told (each at its own time).
             profile (TelemetryProfile or None): What it profiled since it last told, if it's profiling.
             profile_error (string or None): Why it isn't profiling what it's told to, if it isn't.
             commit (string or None): The commit the app runs (its first 12 characters), as it started: kept on
@@ -4996,20 +5059,20 @@ class Ops(Area):
                 how many times it happened (added to what the host keeps of it).
             counters (TelemetryCounters or None): What it counted since it last told them (about once a minute).
         """
-        return self._call("telemetry", {"app": app, "pid": pid, "events": events, "profile": profile,
-                                        "profile_error": profile_error, "commit": commit, "wire": wire,
-                                        "errors": errors, "counters": counters}, host, Obj)
+        return self._call("telemetry", {"app": app, "pid": pid, "events": events, "links": links,
+                                        "profile": profile, "profile_error": profile_error, "commit": commit,
+                                        "wire": wire, "errors": errors, "counters": counters}, host, Obj)
 
     def telemetry_read(self, *, from_=None, to=None, what=None, limit=None, host=None):
         """telemetry_read (TelemetryRead): A host's telemetry over a stretch: its chat events, its samples, its line
-        profiles, and its turns added up, its errors, its processes' counts (each minute's, or added up); its
-        telemetry state with it. Any member of the mesh may ask any other: one machine pulls every host's and puts
-        them together by their times.
+        profiles, and its turns added up, its errors, its processes' counts (each minute's, or added up), its apps'
+        links' drops; its telemetry state with it. Any member of the mesh may ask any other: one machine pulls every
+        host's and puts them together by their times.
 
             from (number): From, in seconds since the epoch.
             to (number or None): To (null: now).
-            what (array of 'events' | 'metrics' | 'profiles' | 'usage' | 'errors' | 'counters' | 'counted'):
-                What's wanted (none: only the state).
+            what (array of 'events' | 'metrics' | 'profiles' | 'usage' | 'errors' | 'counters' | 'counted' |
+                'links'): What's wanted (none: only the state).
             limit (integer or None): The most events, samples, profiles, counts and errors each (default 5000):
                 what's cut is said in the answer's truncated.
         """

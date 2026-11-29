@@ -62,6 +62,10 @@
     "path": {
       "type": "string",
       "description": "memory's refusal: where it is."
+    },
+    "ask": {
+      "type": "string",
+      "description": "stale_draft's, of an Inbox ask's box: the ask."
     }
   },
   "required": ["op", "error"],

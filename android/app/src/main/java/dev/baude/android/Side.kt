@@ -51,14 +51,12 @@ import java.util.Base64
 // ------------------------------------------------------------------------------------------------- boxed lists --
 
 /** A boxed list (libadwaita's: a card rounded 12, rows ruled apart), 10 in from the page's edges (or inset: a dialog's,
- * flush with its sides). outlined: a side panel's or Meta's, its edge the rule and no shadow (theming.CSS's .side-panel
- * .boxed-list, metalook's); else a page's, shadowed as libadwaita's are (adwCard). */
+ * flush with its sides), drawn as libadwaita's card (adwCard), wherever it is. */
 @Composable
-fun <T> BoxedList(rows: List<T>, empty: String, inset: Dp = 10.dp, outlined: Boolean = false, row: @Composable (T) -> Unit) {
+fun <T> BoxedList(rows: List<T>, empty: String, inset: Dp = 10.dp, row: @Composable (T) -> Unit) {
     val c = LocalBaude.current
-    val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth().padding(inset)
-        .then(if (outlined) Modifier.clip(shape).background(c.card).border(1.dp, c.rule, shape) else Modifier.adwCard(c))) {
+        .adwCard(c)) { // (every boxed list's card: adwCard, the one look, side panel's and Settings' alike)
         if (rows.isEmpty()) Empty(empty)
         rows.forEachIndexed { i, r ->
             if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
@@ -147,7 +145,7 @@ fun SubagentsPage(chat: Chat) {
     val a = shown
     if (a == null) {
         Scrolled {
-            BoxedList(chat.agents.toList(), Wording.SidePanel.noSubagents, outlined = true) { agent ->
+            BoxedList(chat.agents.toList(), Wording.SidePanel.noSubagents) { agent ->
                 ActionRow(agent.description, describe(agent), onClick = { shown = agent }, prefix = { AgentStatus(agent.status.value) },
                     suffix = { Icon(Adwaita.GoNext, null, tint = LocalBaude.current.dim, modifier = Modifier.size(16.dp.icon)) })
             }
@@ -285,7 +283,7 @@ fun ArtifactsPage(chat: Chat) {
         Toast.makeText(ctx, "No browser to open it in", Toast.LENGTH_SHORT).show()
     }
     Scrolled {
-        BoxedList(chat.artifacts.toList(), Wording.SidePanel.noArtifacts, outlined = true) { a ->
+        BoxedList(chat.artifacts.toList(), Wording.SidePanel.noArtifacts) { a ->
             ActionRow(a.title, a.url.removePrefix("https://").let { link ->
                 a.version?.let { Wording.Artifacts.linkVersion(link = link, version = it) } ?: link }, onClick = { open(a.url) },
                 prefix = { Icon(artifactIcon(a.icon), null, tint = c.accent, modifier = Modifier.size(16.dp.icon)) },

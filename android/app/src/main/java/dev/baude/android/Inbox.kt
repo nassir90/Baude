@@ -171,9 +171,68 @@ object Inbox {
     /** What's written in an ask's box and not sent yet. */
     fun draft(host: String, id: String): MutableState<String> = drafts.getOrPut(key(host, id)) { mutableStateOf("") }
 
+    // ---- an ask's box's draft, as its host keeps it (draft_save's ask), the same on every head, as a chat's is
+    // (HostDraft: the rules); what's written here kept here too (drafts), shown while its host can't be reached
+    private val boxes = HashMap<String, HostDraft>() // ("host/ask": its box's)
+    private val hostDrafts = HashMap<String, Msg.ChatDraft?>() // ("host/ask": its draft as its host last said it)
+    private val keeping = HashSet<String>() // ("host/ask": asks whose host keeps their box's draft, as it's listed them)
+    var showing: String? = null // ("host/ask": the ask whose screen is shown now)
+
+    /** The draft its host has for an ask's box, as it last said (none: nothing written, or it doesn't keep it). */
+    fun hostDraft(host: String, id: String): Msg.ChatDraft? = hostDrafts[key(host, id)]
+
+    /** Text for an ask's box in place of what's written: its host's draft, on its way into it (AskBox's incoming). */
+    fun incoming(host: String, id: String): MutableState<String?> = incomings.getOrPut(key(host, id)) { mutableStateOf(null) }
+    private val incomings = HashMap<String, MutableState<String?>>()
+
+    /** An ask's box's HostDraft, bound to what's written in it (draft) and to its host. */
+    fun box(host: String, id: String): HostDraft = boxes.getOrPut(key(host, id)) {
+        val k = key(host, id)
+        val text = draft(host, id)
+        val into = incoming(host, id)
+        HostDraft("ask") { id }.also { b ->
+            b.markdown = { toMarkdown(into.value ?: text.value) }
+            b.put = { t ->
+                b.putText = toMarkdown(t)
+                into.value = t
+            }
+            b.keeps = { k in keeping && Mesh.conn(host)?.state == "up" }
+            b.request = { msg, done ->
+                Mesh.ask(host, msg, done)
+                true
+            }
+            b.shown = { showing == k }
+            b.left = { md -> if (b.flight == 0 && !b.typing && b.markdown() == md) b.dirty = false } // (its screen left
+            // as its save went: taken, nothing written since)
+        }
+    }
+
+    /** (an ask's listing, raw) Whether its host keeps its box's draft (it says what it has, if only none), and that
+     * draft taken: in its box if it's open. */
+    private fun tookDraft(host: String, raw: JSONObject?) {
+        val id = raw?.optString("id")?.ifBlank { null } ?: return
+        val k = key(host, id)
+        if (!raw.has("draft")) {
+            keeping.remove(k)
+            return
+        }
+        keeping.add(k)
+        val d = raw.optJSONObject("draft")?.let { Msg.ChatDraft.from(it) }
+        hostDrafts[k] = d
+        boxes[k]?.let { if (showing == k) it.came(d) }
+    }
+
+    /** Another head's write of an ask's box's draft (draft_changed's ask). */
+    fun draftChanged(host: String, id: String, d: Msg.ChatDraft?) {
+        val k = key(host, id)
+        hostDrafts[k] = d
+        if (showing == k) boxes[k]?.came(d)
+    }
+
     /** Everything forgotten (the screenshot rig's, between its scenes). */
     fun clear() {
         asks.clear(); forms.clear(); drafts.clear(); pictures.clear(); fetching.clear(); failed.clear(); versions.clear(); shown = null
+        boxes.clear(); hostDrafts.clear(); keeping.clear(); incomings.clear(); showing = null
     }
 
     private fun kept(a: Msg.InboxAsk) = a.status in setOf("waiting", "stopped", "answered", "withdrawn") // (answered
@@ -191,7 +250,10 @@ object Inbox {
             Mesh.post {
                 if (Mesh.conn(id) !== c) return@post
                 if (r.optString("op") != Op.INBOX_REPLY) asks.remove(id)
-                else asks[id] = Msg.InboxReply.from(r).asks.orEmpty().filter(::kept)
+                else {
+                    asks[id] = Msg.InboxReply.from(r).asks.orEmpty().filter(::kept)
+                    r.optJSONArray("asks")?.let { l -> for (i in 0 until l.length()) tookDraft(id, l.optJSONObject(i)) }
+                }
             }
         }
     }
@@ -204,8 +266,13 @@ object Inbox {
 
     /** An ask as its host says it is now: answered, withdrawn or removed, out; else put in (or in its place). A model's
      * answer that's just come fills the form with its values, for the person to check. */
-    fun changed(host: String, ev: Msg.InboxChanged) {
+    fun changed(host: String, ev: Msg.InboxChanged, raw: JSONObject? = null) {
         val a = ev.ask ?: return
+        raw?.optJSONObject("ask")?.let { j -> Mesh.post { tookDraft(host, j) } }
+        if (ev.removed == true || !kept(a)) Mesh.post { // (gone: its box's draft with it)
+            val k = key(host, a.id)
+            boxes.remove(k); hostDrafts.remove(k); keeping.remove(k)
+        }
         val before = asks[host].orEmpty().firstOrNull { it.id == a.id }
         val rest = asks[host].orEmpty().filter { it.id != a.id }
         asks[host] = if (ev.removed != true && kept(a)) rest + a else rest
@@ -622,9 +689,22 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                     val bot = (if (Inbox.chats(a)) Inbox.asker(host, a).ifBlank { null } else null) ?: a.bot?.ifBlank { null }
                         ?: Mesh.contact(host, a.session.orEmpty())?.name ?: Wording.Sidebar.bot
                     val draft = Inbox.draft(host, id)
+                    val box = remember(host, id) { Inbox.box(host, id) } // (what's written, as its host keeps it too)
+                    DisposableEffect(box) {
+                        Inbox.showing = Inbox.key(host, id)
+                        box.attached(Inbox.hostDraft(host, id))
+                        onDispose {
+                            box.flush() // (left: saved now)
+                            if (Inbox.showing == Inbox.key(host, id)) Inbox.showing = null
+                        }
+                    }
+                    val into = Inbox.incoming(host, id)
+                    LaunchedEffect(box, draft.value) { if (into.value == null) box.typed(toMarkdown(draft.value)) }
                     val live = !Inbox.chats(a) || a.status != "stopped" // (stopped: shown only with what's written, not sent)
                     if (live || draft.value.isNotBlank()) Box(Modifier.navigationBarsPadding()) {
-                        AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live) { text ->
+                        AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live,
+                            incoming = into) { text ->
+                            box.sentNow() // (a send of its own: its host's draft emptied, nothing from before it back)
                             Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r ->
                                 refused(r)?.let(::toast) ?: back() // (the words answer it, closed as a button's)
                             }
@@ -1365,8 +1445,9 @@ private fun Comment(host: String, id: String, cm: JSONObject, time: Boolean = fa
 }
 
 
-/** An answered ask under Pending or Dismissed: its title and when, and what was done with it (You pressed …, You
- * wrote …, Withdrawn), not the ask, then a taste of its pictures (Previews); opened, the ask. */
+/** An answered ask under Queued or Dismissed, on a card as the asks above it: its title and when, and what was done
+ * with it (its last word, or Dismissed, Withdrawn), not the ask, then a taste of its pictures (Previews); opened, the
+ * ask. */
 @Composable
 private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
     val c = LocalBaude.current
@@ -1381,8 +1462,8 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
         ans?.quiet == true -> Wording.Inbox.dismissedQuietly
         else -> Wording.Inbox.dismissed
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = Gap.inside, vertical = 4.dp).clip(RoundedCornerShape(10.dp))
-        .clickable(onClick = open).padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    Box(Modifier.padding(horizontal = Gap.inside, vertical = 5.dp)) { Panel { // (on a card, as the asks above it are)
+    Column(Modifier.fillMaxWidth().clickable(onClick = open), verticalArrangement = Arrangement.spacedBy(8.dp)) { // (its title clear of what's under it)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(askTitle(v), style = Type.bold, color = c.fg, maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -1395,6 +1476,7 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
         if (note != null) Text(note, style = Type.body, color = c.dim, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         else Comment(host, a.id.orEmpty(), queued ?: JSONObject().put("text", said).put("pending", false))
     }
+    } }
 }
 
 

@@ -694,6 +694,21 @@ class Scene:
                 return s.key
         return None
 
+    def hop(self, key):
+        """The present key hops (the pointer's come to it): a little kick up and a turn; a floating one bobs. Whether
+        it could."""
+        s = next((s for s in self.slots if s.key == key), None)
+        b = s.body if s is not None else None
+        if b is None or self.still:
+            return False
+        if b.home is not None:
+            b.v[1] += 0.9
+        else:
+            b.v[1] += 1.7
+            b.w[1] += 1.0 if key_hash(key) % 2 else -1.0  # (a little turn: its tag still to the front)
+        b.wake()
+        return True
+
     def press(self, x, y):
         o, d = self._ray(x, y)
         best, best_t, best_local = None, 1e30, None

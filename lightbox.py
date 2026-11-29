@@ -20,7 +20,7 @@ def image_description(data, tex):
     kb = (data if isinstance(data, int) else len(data)) / 1024
     size = wording.say("images.size_mb", mb=f"{kb / 1024:.1f}") if kb > 1024 else \
         wording.say("images.size_kb", kb=f"{kb:.0f}")
-    return f"{tex.get_width()}×{tex.get_height()} · {size}"
+    return f"{tex.get_intrinsic_width()}×{tex.get_intrinsic_height()} · {size}"
 
 
 class ZoomPicture(Gtk.Picture):
@@ -41,7 +41,7 @@ class ZoomPicture(Gtk.Picture):
     def fitted(self):
         """The image's size fitted (it's letterboxed; a small one isn't blown up): (width, height)."""
         tex, W, H = self.get_paintable(), self.get_width(), self.get_height()
-        iw, ih = tex.get_intrinsic_width(), tex.get_intrinsic_height()
+        iw, ih = max(1, tex.get_intrinsic_width()), max(1, tex.get_intrinsic_height())  # (a clip not yet read: none)
         k = min(W / iw, H / ih)
         if self.get_content_fit() == Gtk.ContentFit.SCALE_DOWN:
             k = min(k, 1.0)
@@ -117,6 +117,7 @@ class Lightbox(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, visible=False, focusable=True)
         self.add_css_class("lightbox")
         self.win, self.items, self.index = win, [], 0
+        self.playing = None  # (the clip shown, held while it is: videos.Video)
         self.shown, self.flying, self.closing, self.source, self.hidden = 0.0, None, False, None, None
         bar = view_bar(spacing=8, margin_start=16, margin_end=12, margin_top=10, margin_bottom=6)
         self.title = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, hexpand=True)
@@ -202,14 +203,26 @@ class Lightbox(Gtk.Box):
 
     def open(self, widget):
         """Show `widget`'s image; the others where it is (what it's in that has an image_group of its own: an ask; else
-        win.image_source: a chat, the Feedback tab) become the ←/→ sequence."""
+        win.image_source: a chat, the Feedback tab) become the ←/→ sequence, pictures and videos alike. One shown in two
+        places (an ask's picture in its body and in its previews, by media_key): there once, where it first is, as the
+        one clicked if that's one of them, else as one in sight."""
         source = widget.get_parent()
         while source is not None and not getattr(source, "image_group", False):
             source = source.get_parent()
-        self.items = [w for w in walk(source or self.win.image_source())
-                      if getattr(w, "image_actions", None) is not None and not isinstance(w, Gtk.Overlay)]
-        if widget not in self.items:
-            self.items.append(widget)
+        found = [w for w in walk(source or self.win.image_source())
+                 if getattr(w, "image_actions", None) is not None and not isinstance(w, Gtk.Overlay)]
+        if widget not in found:
+            found.append(widget)
+        self.items, at = [], {}
+        for w in found:
+            key = getattr(w, "media_key", None)
+            if key is None or key not in at:
+                if key is not None:
+                    at[key] = len(self.items)
+                self.items.append(w)
+            elif w is widget or (w.get_mapped() and not self.items[at[key]].get_mapped()
+                                 and self.items[at[key]] is not widget):
+                self.items[at[key]] = w
         self.index = self.items.index(widget)
         self.strip.set_visible(False)
         self.strip_paths.splice(0, self.strip_paths.get_n_items(), [])
@@ -312,7 +325,7 @@ class Lightbox(Gtk.Box):
             around = around.get_parent()
         if right <= left or bottom <= top:
             return None
-        iw, ih = tex.get_intrinsic_width(), tex.get_intrinsic_height()
+        iw, ih = max(1, tex.get_intrinsic_width()), max(1, tex.get_intrinsic_height())
         # (an attachment's thumbnail is cropped; a picture's letterboxed)
         k = (max if isinstance(widget, Gtk.Image) else min)(w / iw, h / ih)
         return (x + (w - iw * k) / 2, y + (h - ih * k) / 2, iw * k, ih * k), (left, top, right - left, bottom - top)
@@ -380,6 +393,7 @@ class Lightbox(Gtk.Box):
                 self.anim.pause()
                 self.anim = None
             self.picture.set_paintable(None)  # (a full-size image: let it go)
+            self.play(None)
             self.let_go()
             self.items = []
             self.strip_paths.splice(0, self.strip_paths.get_n_items(), [])
@@ -399,6 +413,7 @@ class Lightbox(Gtk.Box):
             self.let_go(acts)
             tex = acts.full[1] if acts.full else acts.texture()
         self.picture.set_paintable(tex)
+        self.play(getattr(acts, "video", None))
         self.move_to(1.0, 0.0, 0.0, animate=False)  # (each image from fitted)
         if isinstance(acts, FileImageActions) and acts.full is None:
             self.picture.set_content_fit(Gtk.ContentFit.CONTAIN)  # (its thumbnail, filling it as a photo will)
@@ -421,6 +436,15 @@ class Lightbox(Gtk.Box):
             self.strip_view.scroll_to(self.index, Gtk.ListScrollFlags.NONE, None)
         self.show_title(acts)
 
+    def play(self, video):
+        """video (a clip's: videos.Video) played while it's shown, the one before let go."""
+        if video is not self.playing:
+            if self.playing is not None:
+                self.playing.release()
+            self.playing = video
+            if video is not None:
+                video.hold()
+
     def let_go(self, keep=None):
         """The originals read for the images not shown (each tens of megabytes decoded): read again if shown again."""
         for widget in self.items:
@@ -429,7 +453,7 @@ class Lightbox(Gtk.Box):
 
     def fit(self, tex):
         # big images fill the window; small ones aren't blown up into a blur
-        big = max(tex.get_width(), tex.get_height()) >= 400
+        big = max(tex.get_intrinsic_width(), tex.get_intrinsic_height()) >= 400
         self.picture.set_content_fit(Gtk.ContentFit.CONTAIN if big else Gtk.ContentFit.SCALE_DOWN)
 
     def sharpen(self, tex):

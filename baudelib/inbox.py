@@ -89,9 +89,47 @@ def size_of(data, mime):
             if data[12:16] == b"VP8L":
                 b = int.from_bytes(data[21:25], "little")
                 return (b & 0x3FFF) + 1, ((b >> 14) & 0x3FFF) + 1
+        if mime == "video/mp4":
+            return mp4_size(data) or (None, None)
     except (struct.error, IndexError):
         pass
     return None, None
+
+
+def _boxes(data, start, end):
+    """An MP4's boxes from start to end: (type, where its insides start, where it ends)."""
+    i = start
+    while i + 8 <= end:
+        size, kind = struct.unpack(">I4s", data[i:i + 8])
+        head = 8
+        if size == 1:
+            size, head = struct.unpack(">Q", data[i + 8:i + 16])[0], 16
+        elif size == 0:
+            size = end - i
+        if size < head:
+            return
+        yield kind, i + head, min(i + size, end)
+        i += size
+
+
+def mp4_size(data):
+    """(width, height) an MP4's video is shown at (its first track with a size: tkhd's, turned a quarter as its matrix
+    has it, as a phone's portrait clip is), or None."""
+    for kind, at, end in _boxes(data, 0, len(data)):
+        if kind != b"moov":
+            continue
+        for trak, t_at, t_end in _boxes(data, at, end):
+            if trak != b"trak":
+                continue
+            for box, b_at, _b_end in _boxes(data, t_at, t_end):
+                if box != b"tkhd":
+                    continue
+                m = b_at + (52 if data[b_at] == 1 else 40)  # (its matrix, past version 1's 64-bit times or 0's)
+                a, b = struct.unpack(">ii", data[m:m + 8])
+                w, h = (v >> 16 for v in struct.unpack(">II", data[m + 36:m + 44]))
+                if w and h:
+                    return (h, w) if a == 0 and b != 0 else (w, h)
+    return None
 
 
 def shown(ask):

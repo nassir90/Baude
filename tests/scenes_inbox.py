@@ -132,6 +132,21 @@ Five screens for the Kestrel Coffee app's store listing, at the phone's size.
 
 Upload them to replace the listing's screenshots, or have me redo them.
 """),
+    "tour": dict(
+        bot="Fern", task="Store listing", title="Kestrel app: walkthrough video for the listing?", ago=900,
+        buttons=[("Lead with the video", None, "app-tour.mp4"), ("Lead with the screenshot", None, "app-1.png"),
+                 ("Redo both", None)],
+        pictures=["app-1.png", "app-tour.mp4"],
+        body="""### Walkthrough for the store listing
+
+The Menu screen, and a short recording of it scrolling, at the phone's size.
+
+![Menu](app-1.png)
+
+![Menu, scrolling](app-tour.mp4)
+
+Which one leads the listing?
+"""),
 }
 ORDER = ("logo", "review", "limit", "digest", "deploy")
 
@@ -348,6 +363,29 @@ def viewed(app, key, step=0):
         win.lightbox.step(1)
         T.pump(0.5)
     return win
+
+
+@scene("inbox-ask-tour", "An ask with a portrait video in its body and on a picture button, playing", size=SIZE)
+def _(app):
+    return opened(app, "tour")[0]
+
+
+def tour_viewed(app, step=0):
+    """The tour ask's body picture clicked open in the large view, then stepped on (→) step times: its video next."""
+    win, page = opened(app, "tour", whole=False)
+    pic = next(w for w in T.walk(page.view) if getattr(w, "image_actions", None) is not None)
+    pic.image_actions.view()
+    T.pump(0.5)
+    for _ in range(step):
+        win.lightbox.step(1)
+        T.pump(0.8)
+    return win
+
+
+@scene("inbox-ask-tour-viewer-video", "The large view stepped from an ask's picture on to its video, playing there",
+       size=SIZE)
+def _(app):
+    return tour_viewed(app, 1)
 
 
 @scene("inbox-ask-logo-viewer", "A picture button's picture clicked: the large view chat pictures open in", size=SIZE)

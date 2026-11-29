@@ -1361,6 +1361,7 @@ abstract class Screens(private val theme: String) {
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {
                 dev.baude.android.AskInChat("chat")
                 dev.baude.android.AskInChat("logo")
+                dev.baude.android.AskInChat("limit") // (text and buttons only: whole)
             }
         }
         laidOut()

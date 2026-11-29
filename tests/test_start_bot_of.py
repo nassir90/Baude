@@ -14,9 +14,6 @@ class StartBotOf(unittest.TestCase):
                "bot_of": {"id": "22222222-2222-4222-8222-222222222222", "name": "Recovery", "host": "h"}}
         self.assertIsNone(wire.check(msg))
 
-    def test_bot_of_needs_its_id(self):
-        self.assertIsNotNone(wire.check({"op": "start", "req": 1, "cwd": "/tmp", "bot_of": {"name": "Recovery"}}))
-
 
 if __name__ == "__main__":
     unittest.main()

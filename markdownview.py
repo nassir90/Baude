@@ -1166,6 +1166,15 @@ COPY_LINK = wording.say("tabs.copy_link_to_page")
 COPY_LINK_KEY = "<Meta><Shift>l" if sys.platform == "darwin" else "<Control><Shift>l"  # (<primary> is Control here, on a Mac too)
 
 
+def message_bubble(text, css_class="user-bubble", spacing=6):
+    """A person's Markdown message, in the chat or an Inbox thread."""
+    bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing, halign=Gtk.Align.END,
+                     css_classes=[css_class])
+    if text:
+        bubble.append(MarkdownView(text))
+    return bubble
+
+
 class MarkdownView(Gtk.Box):
     """Markdown as widgets, one per block. While a reply streams in, only what changed is
     touched: finished blocks keep their widgets, the one still growing is updated in place,

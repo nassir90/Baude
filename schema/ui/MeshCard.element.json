@@ -35,7 +35,7 @@
         },
         {
           "name": "subtitle",
-          "shows": "Caption size, dimmed, ellipsized, parts joined by \" · \": \"Subagent on <host>\" (or \"Subagent\") then the model's display name if known; or \"Messaged on <host>\" (or \"Messaged\"). Then at most one of: \"interrupted\", \"the wait ran out\", \"denied\", \"waiting for an answer\", \"still working\" / \"stopped waiting for it\", \"not waited for\", \"its claude exited (<code>)\", \"its host went before it answered\".",
+          "shows": "Caption size, dimmed, ellipsized, parts joined by \" · \": \"Subagent on <host>\" (or \"Subagent\") then the model's display name if known; or \"Messaged on <host>\" (or \"Messaged\"). Then at most one of: \"interrupted\", \"the wait ran out\", \"denied\", \"waiting for an answer\", \"still working\" / \"stopped waiting for it\", \"its claude exited (<code>)\", \"its host went before it answered\".",
           "text": [
             "Subagent on",
             "Messaged on",
@@ -45,7 +45,6 @@
             "waiting for an answer",
             "still working",
             "stopped waiting for it",
-            "not waited for",
             "its claude exited",
             "its host went before it answered"
           ]

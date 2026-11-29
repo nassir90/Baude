@@ -690,7 +690,9 @@ class ServerSessions:
                     s.waiting_init = []
                 elif rid in s.routes:
                     conn, theirs, undo = s.routes.pop(rid)
-                    rewound = r.get("subtype") == "success" and (r.get("response") or {}).get("rewound")
+                    if s.busy and r.get("subtype") == "success" and (r.get("response") or {}).get("running") is False:
+                        self.not_at_turn(s)  # (an interrupt's answer: its agent isn't at a turn, BaudeInternal#414)
+                    rewound =r.get("subtype") == "success" and (r.get("response") or {}).get("rewound")
                     if rid in s.rewinds:  # (a revert its program made: marked in the transcript kept here)
                         last = s.rewinds.pop(rid)
                         if rewound:
@@ -1091,6 +1093,17 @@ class ServerSessions:
                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())}
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, separators=(",", ":"), ensure_ascii=False) + "\n")
+
+    def not_at_turn(self, s):
+        """(lock held) A session listed at a turn whose agent says it isn't at one: listed idle, so no head shows it
+        working; what was sent at it kept, as a turn's end keeps it."""
+        for message, said, _by in s.queued:
+            self.keep(s, "user", message, said)
+        s.queued = []
+        s.busy, s.acting = False, False
+        s.acting_by.clear()
+        self.save(s)
+        self.changed()
 
     def claude_exited(self, s, made, code):
         with self.lock:

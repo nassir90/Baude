@@ -335,7 +335,7 @@
       "name": "Settings…",
       "shows": "\"Settings…\", key Ctrl+, (Cmd+, on macOS), in the app section.",
       "copy": [
-        "window.settings"
+        "window.settings_title"
       ],
       "actions": [
         {

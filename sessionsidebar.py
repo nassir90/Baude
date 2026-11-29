@@ -99,7 +99,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         self.new_btn = self._action("document-new-symbolic", wording.say("sidebar.new_session"), "Ctrl+N",
                                     self.new_chat)
         self.new_btn.set_hexpand(True)
-        self.folder_btn = self._action("folder-open-symbolic", wording.say("sidebar.open_folder"), wording.say("sidebar.open_folder_tip"),
+        self.folder_btn = self._action("folder-open-symbolic", wording.say("feedback.open_folder"), wording.say("sidebar.open_folder_tip"),
                                        self.open_folder)
         # (beside it: the host a new session's made on, by its name, verbatim (this machine's local), and whose chats
         # are listed; kept in settings.json's new_session_host: fill_new_hosts, shown_host. A right-click, or press and
@@ -627,6 +627,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         mine = hosts is None or HERE_HOST in hosts  # (this machine's own chats)
         groups, listed, gone = {}, [], []
         archived, hidden = self.archived_ids(), self.hidden_remote()
+        kept = self.open_archived(archived)  # (the open chat archived, and its archived agents: where they were, greyed)
         # (a server's sessions aren't this machine's own chats, though one on this machine keeps their transcripts here)
         remote = self.remote_ids = frozenset(i for s in network().sessions() for i in (s["id"], s.get("cli_id")) if i)
         ghosts = [g for g in self.meta_ghosts() if not any(i["id"] == g["id"] for i in self.sessions)]
@@ -640,7 +641,9 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             if q and q not in f"{info.get('title') or ''} {label} {tree} {(info.get('bot') or {}).get('name') or ''}" \
                     .lower():
                 continue
-            if info["id"] in archived and info["id"] not in marks:
+            if info["id"] in kept:
+                info = {**info, "archived_open": True}
+            elif info["id"] in archived and info["id"] not in marks:
                 gone.append(info)
                 continue
             listed.append((info, key, label, folder))
@@ -674,7 +677,9 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             if q and q not in " ".join([info.get("title") or "", info.get("cwd") or "", remote_name(r),
                                         (info.get("bot") or {}).get("name") or ""]).lower():
                 continue
-            if (info.get("archived") or info["id"] in archived) and info["id"] not in marks:  # (archived on its host;
+            if info["id"] in kept:
+                info["archived_open"] = True
+            elif (info.get("archived") or info["id"] in archived) and info["id"] not in marks:  # (archived on its host;
                 gone.append(info)  # or here, before hosts did)
                 continue
             if info["id"] in hidden:
@@ -787,6 +792,18 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         if gone:
             out.append(("archived", wording.say("sidebar.archived"), None, fork_tree(gone)))
         return out
+
+    def open_archived(self, archived):
+        """The open chat, if it's archived, and those up its spawned_by chain that are too: listed where they'd be,
+        greyed (BaudeInternal#406), till another chat's opened."""
+        infos = {s["id"]: s for s in network().sessions()} | {i["id"]: i for i in self.sessions}
+        out, seen, at = set(), set(), self.win.session_id
+        while at and at not in seen and (info := infos.get(at)) is not None:
+            seen.add(at)
+            if at in archived or info.get("archived"):
+                out.add(at)
+            at = info.get("spawned_by")
+        return out if self.win.session_id in out else set()
 
     def section_of(self, info, folder, assigned):
         """(key, label) of the section a chat's listed in: Desktop ("desktop"), for a chat in the Desktop group (Claude
@@ -948,6 +965,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         box.append(imageviews.shaded_picture(avatar))
         title = pickers.FadeLabel(label=name, xalign=0, hexpand=True, valign=Gtk.Align.CENTER)
         title.add_css_class("bot-name")
+        if info.get("archived_open"):  # (archived, the open chat its: open_archived)
+            title.add_css_class("dim-label")
         box.append(title)
         is_open = info["id"] == self.win.session_id
         dot = StatusDot(self.win.session_state() if is_open else self.file_state(info))
@@ -1001,7 +1020,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             title.add_css_class("fork-title")
         box.append(title)
         r = info.get("remote")
-        if info.get("dead") or info.get("bot_child_archive_at"):  # (a finished Bot child: on its archive clock)
+        if info.get("dead") or info.get("bot_child_archive_at") or info.get("archived_open"):  # (a finished Bot
+            # child: on its archive clock; the open chat archived, or its agent: open_archived)
             title.add_css_class("dim-label")
         if info.get("dead") and not info.get("off"):  # (no connection to its host: a crossed-out cloud)
             cloud = Gtk.Image.new_from_icon_name("baude-no-connection-symbolic")

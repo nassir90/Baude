@@ -3250,7 +3250,7 @@ def test_dependencies_by_host(app):
 
 
 def test_add_subscription_picks_its_kind(app):
-    """Settings → Subscriptions has one Add Subscription… in its top bar (BaudeInternal#384), which asks which host
+    """Settings → Subscriptions has one Add Subscription in its top bar (BaudeInternal#384), which asks which host
     and which kind (a program the host lacks greyed), then goes on to that kind's own Add on that host (#328)."""
     import subscriptionpage
     win = app.window()
@@ -3275,7 +3275,7 @@ def test_add_subscription_picks_its_kind(app):
         pump(0.2)
         assert picked == ["lab"], picked
         assert not any(isinstance(r, baude.Adw.ButtonRow) for s in outer.sections for r in walk(s))
-        assert outer.add_btn.get_label() == "Add Subscription…"
+        assert outer.add_btn.get_label() == "Add Subscription"
     finally:
         subscriptionpage.add_claude, subscriptionpage.hosts_here = old, old_hosts
         close(win)
@@ -3686,28 +3686,28 @@ def test_subscriptions_kept_and_empty_providers_hidden(app):
 
 
 def test_bot_menu_in_groups(app):
-    """A Bot's ⋮ (BaudeInternal#385, #386): New session, Bot Settings…, Edit (Rename…, Change Photo…), Turn Back into a
-    Chat; Demote, Rotate; Move to Group, Access…; Archive, Move to Trash; no Rename at the top."""
+    """A Bot's ⋮ (BaudeInternal#385, #386): New session, Bot Settings, Edit (Rename, Change Photo), Turn Back into a
+    Chat; Demote, Rotate; Move to Group, Access; Archive, Move to Trash; no Rename at the top."""
     win = app.window()
     try:
-        has = {"new_session": "New session", "make_bot": "Bot Settings…", "unbot": "Turn Back into a Chat",
-               "rename": "Rename…", "rotate": "Rotate", "demote": "Demote", "access": "Access…",
+        has = {"new_session": "New session", "make_bot": "Bot Settings", "unbot": "Turn Back into a Chat",
+               "rename": "Rename", "rotate": "Rotate", "demote": "Demote", "access": "Access",
                "archive": "Archive", "trash": "Move to Trash"}
         menu = win.sidebar.bot_menu({"id": "b1", "bot": {"name": "Ada"}}, GLib.Variant.new_string("b1"), has)
 
         def labels(m):
             return [m.get_item_attribute_value(i, "label", None).get_string() for i in range(m.get_n_items())]
         sections = [labels(menu.get_item_link(i, "section")) for i in range(menu.get_n_items())]
-        assert sections == [["New session", "Bot Settings…", "Edit", "Turn Back into a Chat"], ["Demote", "Rotate"],
-                            ["Move to Group", "Access…"], ["Archive", "Move to Trash"]], sections
+        assert sections == [["New session", "Bot Settings", "Edit", "Turn Back into a Chat"], ["Demote", "Rotate"],
+                            ["Move to Group", "Access"], ["Archive", "Move to Trash"]], sections
         edit = menu.get_item_link(0, "section").get_item_link(2, "submenu")
-        assert labels(edit) == ["Rename…", "Change Photo…"], labels(edit)
+        assert labels(edit) == ["Rename", "Change Photo"], labels(edit)
     finally:
         close(win)
 
 
 def test_sign_in_again_starts_at_once(app):
-    """Sign In Again… signs in at once, with no Sign In to press first (BaudeInternal#389); while there's a code to
+    """Sign In Again signs in at once, with no Sign In to press first (BaudeInternal#389); while there's a code to
     paste, Cancel sits beside Continue (#390)."""
     import subscriptionpage
     win = app.window()
@@ -4226,6 +4226,127 @@ def test_inbox_dismissed_folded_under_days(app):
         assert not page.dismissed_box.get_visible() and baude.load_settings()["inbox_dismissed_open"] is False
     finally:
         baude.save_settings(inbox_dismissed_open=False)
+        close(win)
+
+
+def test_archived_open_chat_listed_greyed(app):
+    """The open chat archived stays where it was in the sidebar, greyed, with its archived agents up its spawned_by
+    chain (BaudeInternal#406); once another's opened, they're under Archived again."""
+    win = app.window()
+    saved = widgets.load_settings().get("archived")
+    try:
+        now = time.time()
+        def info(sid, title, ago, **kw):
+            return {"id": sid, "title": title, "cwd": win.cwd, "folder": win.cwd, "mtime": now - ago, "said": now - ago,
+                    "prompts": 1, "path": "", **kw}
+        win.sidebar.sessions = [info("agent", "Plan the release", 50), info("sub", "Check the links", 40,
+                                spawned_by="agent"), info("subsub", "Fix the broken link", 30, spawned_by="sub"),
+                                info("other", "Old notes", 20), info("fresh", "New notes", 10)]
+        widgets.save_settings(archived=["agent", "sub", "subsub", "other"])
+        win.session_id = "subsub"
+        groups = {k: [(i["id"], d, bool(i.get("archived_open"))) for i, d, _l in rows]
+                  for k, _label, _f, rows in win.sidebar.groups()}
+        here = [g for k, g in groups.items() if k != "archived"]
+        assert here and here[0] == [("fresh", 0, False), ("agent", 0, True), ("sub", 1, True), ("subsub", 2, True)], \
+            groups
+        assert [i for i, *_ in groups["archived"]] == ["other"], groups
+        win.sidebar.fill()
+        snapshot(win, "archived_open_sidebar")
+        row = win.sidebar.session_row({**win.sidebar.sessions[2], "archived_open": True}, depth=2)
+        assert row.tree_anchor.has_css_class("dim-label")
+        win.session_id = "fresh"  # (another opened: the open one's own place, Archived)
+        groups = {k: [i["id"] for i, _d, _l in rows] for k, _label, _f, rows in win.sidebar.groups()}
+        assert sorted(groups["archived"]) == ["agent", "other", "sub", "subsub"], groups
+    finally:
+        widgets.save_settings(archived=saved)
+        win.session_id = None
+        close(win)
+
+
+def test_stopped_ask_keeps_what_was_written(app):
+    """What's written in an ask's box survives its chat archived (BaudeInternal#406): stopped, the box stays with the
+    text in it, not sendable; its tab closed and opened again, the text's still there."""
+    import inboxview
+    import scenes_inbox
+    win = scenes_inbox.base(app, keys=("review",))
+    try:
+        server, key = scenes_inbox.P.NET["lab"][0], scenes_inbox.P.NET["lab"][1].key
+        ib = server.inbox
+        with ib.lock:
+            ib.asks["scenereview"]["run"] = None  # (a chat's own ask)
+        ib.tell(ib.asks["scenereview"])
+        pump(0.5)
+        page = win.open_ask(key, "scenereview")
+        pump(0.3)
+        words = "Keep the second layout, drop the banner"
+        page.writing.input.get_buffer().set_text(words)
+        with ib.lock:
+            ib.asks["scenereview"]["status"] = "stopped"
+        ib.tell(ib.asks["scenereview"])
+        wait_for(lambda: "stopped" in page.writing.gates, "the ask stopped")
+        assert page.writing.get_visible() and page.writing.text() == words
+        snapshot(win, "stopped_ask_draft")
+        win.inbox_tabs.close(("ask", key, "scenereview"))
+        pump(0.2)
+        page = win.open_ask(key, "scenereview")
+        pump(0.3)
+        assert page.writing.get_visible() and page.writing.text() == words, "kept as its tab closed"
+        page.writing.input.get_buffer().set_text("")
+        assert (key, "scenereview") not in inboxview.DRAFTS
+        page.refresh()
+        assert not page.writing.get_visible(), "stopped and empty: no box"
+    finally:
+        close(win)
+
+
+def test_inbox_reply_composer_and_bubbles(app):
+    """An Inbox reply uses the chat's list keys and its comments draw as Markdown."""
+    import scenes_inbox
+    import inboxview
+    import markdownview
+    from gi.repository import Gdk
+    win = scenes_inbox.base(app, keys=("review",))
+    try:
+        win.open_inbox()
+        page = win.open_ask(scenes_inbox.P.NET["lab"][1].key, "scenereview")
+        buf = page.writing.input.get_buffer()
+        buf.set_text("• first")
+        buf.place_cursor(buf.get_end_iter())
+        assert page._key(None, Gdk.KEY_Return, 0, 0)
+        assert buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True) == "• first\n• "
+        assert page._key(None, Gdk.KEY_Tab, 0, 0)
+        assert buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True).endswith("  ◦ ")
+        bubble = markdownview.message_bubble("- **first**", "ask-comment")
+        assert isinstance(bubble.get_first_child(), markdownview.MarkdownView)
+        assert bubble.has_css_class("ask-comment")
+    finally:
+        close(win)
+
+
+def test_inbox_folds_and_follows_full_width(app):
+    """The Inbox's Running and Pending fold, kept so (BaudeInternal#410); its pages are as wide as the chat's column,
+    or the whole pane with Full-width text on (#409)."""
+    import inboxview
+    import scenes_inbox
+    import widgets
+    win = scenes_inbox.base(app, keys=())
+    try:
+        widgets.save_settings(inbox_folded=[], full_width=False)
+        page = win.open_inbox()
+        pump(0.5)
+        clamp = page.get_child().get_child() if isinstance(page.get_child(), Gtk.Viewport) else page.get_child()
+        assert isinstance(clamp, Adw.Clamp) and clamp.get_maximum_size() < 100_000
+        inboxview.full_width(True)
+        assert clamp.get_maximum_size() == 100_000
+        inboxview.full_width(False)
+        page.fold("running")
+        pump(0.3)
+        assert "running" in widgets.load_settings().get("inbox_folded")
+        page.fold("running")
+        pump(0.3)
+        assert "running" not in widgets.load_settings().get("inbox_folded")
+    finally:
+        widgets.save_settings(inbox_folded=None, full_width=None)
         close(win)
 
 

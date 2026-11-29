@@ -225,7 +225,7 @@ class MeshCard(ToolCard):
         elif reply.get("still_working"):
             bits.append("stopped waiting for it" if (listed or {}).get("state") != "working" else "still working")
         elif reply.get("sent"):
-            bits.append("not waited for")
+            pass  # (sent, not waited for: nothing to say, BaudeInternal#404)
         elif reply.get("exited") is not None:
             bits.append(f"its claude exited ({reply['exited']})")
         elif reply.get("lost"):
@@ -347,7 +347,9 @@ class WindowRemote:
         listed = r.sessions.get(parent["id"]) or {}
         self.agent_draft = {"parent": parent["id"], "parent_remote": r, "host": r,
                             "host_key": host_key(r), "host_name": remote_name(r), "cwd": listed.get("cwd"),
-                            "group": listed.get("group"), "account": None}
+                            "group": listed.get("group"), "account": None,
+                            "bot_of": {"id": parent["id"], "name": (listed.get("bot") or {}).get("name") or "Bot",
+                                       "host": (r.info or {}).get("id") or r.key}}
         self.model = listed.get("model") or self.model
         self.effort = listed.get("effort") or self.effort
         self.draft_group = self.agent_draft["group"] or ""
@@ -396,6 +398,7 @@ class WindowRemote:
                 if self.effort_dd.get_sensitive() else None
             params = {"op": "start", "prompt": "", "draft": True, "cwd": self.agent_folder(), "model": self.model,
                       "effort": effort, "mode": self.mode, "group": agent.get("group"), "spawned_by": agent["parent"],
+                      "bot_of": agent["bot_of"],  # (the Bot's chat, on whichever host it's started: #413)
                       **({"env": claude_env()} if r.mine else {}),
                       **({"account": agent["account"]} if agent.get("account") is not None else {})}
 

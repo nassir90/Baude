@@ -156,8 +156,8 @@ fun MeshScreen(back: () -> Unit, open: ((String, String) -> Unit)? = null, tool:
                 Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { Heading(m.name) }
                     if (updatable(m)) Button(Wording.UpdateBar.update) { update(m) { host, state -> blockers.add(host to state) } }
-                    if (m.conn != null) Menu(listOf(Wording.Common.renameEllipsis to { renaming = m },
-                        Wording.Common.removeEllipsis to { removing = m }))
+                    if (m.conn != null) Menu(listOf(Wording.Common.rename to { renaming = m },
+                        Wording.Common.remove to { removing = m }))
                 }
                 val rows = when {
                     m.down != null -> emptyList()

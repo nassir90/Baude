@@ -748,7 +748,7 @@ def docker_window(app, page=None):
 @scene("38f-docker", "Docker (☰ → Docker): the host's Docker laid out as the Kubernetes view is: its categories "
                      "(Containers, running and all; Images; Volumes; Networks; Compose Projects), a page's objects "
                      "sorted by any column, a status tone each; at a row's end its log, a shell and ⋮ (Start, Stop, "
-                     "Restart, Remove…, as it is); a row selected, inspected beside the table",
+                     "Restart, Remove, as it is); a row selected, inspected beside the table",
        size=(1200 + SIDEBAR, H))
 def _(app):
     win, dv = docker_window(app, "containers")
@@ -796,7 +796,7 @@ def _(app):
     return win
 
 
-@scene("38f-docker-remove", "Docker: Remove… on a running container, asked first: what it is, the context, and what "
+@scene("38f-docker-remove", "Docker: Remove on a running container, asked first: what it is, the context, and what "
                             "goes with it", size=(1200 + SIDEBAR, H))
 def _(app):
     win, dv = docker_window(app)
@@ -1296,7 +1296,7 @@ def _(app):
     return win
 
 
-@scene("53-rename-session", "Rename: F2 on a session in the sidebar (or right-click → Rename…)")
+@scene("53-rename-session", "Rename: F2 on a session in the sidebar (or right-click → Rename)")
 def _(app):
     proj = os.path.join(T.TMP, "sessions-proj")
     sidebar_sessions(proj)
@@ -1306,7 +1306,7 @@ def _(app):
     return win
 
 
-@scene("53b-sidebar-menu", "Right-click a session: Rename…, Archive, Move to Trash…")
+@scene("53b-sidebar-menu", "Right-click a session: Rename, Archive, Move to Trash")
 def _(app):
     proj = os.path.join(T.TMP, "sessions-proj")
     sidebar_sessions(proj)

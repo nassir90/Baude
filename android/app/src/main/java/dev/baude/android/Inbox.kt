@@ -49,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
@@ -70,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -151,6 +153,8 @@ object Inbox {
     val asks = mutableStateMapOf<String, List<Msg.InboxAsk>>() // (a connection's id: its host's asks, waiting or stopped)
     private val asked = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Connection, Boolean>()) // (the links asked for their asks: once each time one's up)
     private val forms = HashMap<String, SnapshotStateMap<String, Any>>() // ("host/ask": its form's values, text or on/off)
+    private val drafts = HashMap<String, MutableState<String>>() // ("host/ask": what's written in its box, not sent:
+    // kept as its screen's left or its chat's archived, BaudeInternal#406)
     val pictures = mutableStateMapOf<String, AskPicture>() // ("host/ask/version/name")
     private val fetching = HashSet<String>()
     val failed = mutableStateMapOf<String, Boolean>() // (pictures that couldn't be fetched)
@@ -164,9 +168,12 @@ object Inbox {
 
     fun key(host: String, id: String?) = "$host/${id.orEmpty()}"
 
+    /** What's written in an ask's box and not sent yet. */
+    fun draft(host: String, id: String): MutableState<String> = drafts.getOrPut(key(host, id)) { mutableStateOf("") }
+
     /** Everything forgotten (the screenshot rig's, between its scenes). */
     fun clear() {
-        asks.clear(); forms.clear(); pictures.clear(); fetching.clear(); failed.clear(); versions.clear(); shown = null
+        asks.clear(); forms.clear(); drafts.clear(); pictures.clear(); fetching.clear(); failed.clear(); versions.clear(); shown = null
     }
 
     private fun kept(a: Msg.InboxAsk) = a.status in setOf("waiting", "stopped", "answered", "withdrawn") // (answered
@@ -467,9 +474,14 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                             }
                         }
                     }
+                    fun folds(name: String) = "inbox:$name" in HomePrefs.collapsed // (Pending, Running: folded as
+                    fun fold(name: String) {                                          //  left, #410)
+                        if (!HomePrefs.collapsed.remove("inbox:$name")) HomePrefs.collapsed.add("inbox:$name")
+                        HomePrefs.save()
+                    }
                     if (pending.isNotEmpty()) {
-                        item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests) }
-                        items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
+                        item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests, folded = folds("pending")) { fold("pending") } }
+                        if (!folds("pending")) items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
                             val first = item.s.asks?.firstOrNull()
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)) { // (its text where the cards' is)
                                 ChatRow(item, first?.let { Wording.Asks.allowTool(tool =
@@ -495,8 +507,8 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         }
                     }
                     if (running.isNotEmpty()) {
-                        item(key = "h:running") { GroupHead(Wording.Signal.running) }
-                        items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
+                        item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
+                        if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
                             Box(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)) { ChatRow(item, null) { open(item.hostId, item.id) } }
                         }
                     }
@@ -609,8 +621,10 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                     }                                       // stays; its thread folded at its foot)
                     val bot = (if (Inbox.chats(a)) Inbox.asker(host, a).ifBlank { null } else null) ?: a.bot?.ifBlank { null }
                         ?: Mesh.contact(host, a.session.orEmpty())?.name ?: Wording.Sidebar.bot
-                    if (!Inbox.chats(a) || a.status != "stopped") Box(Modifier.navigationBarsPadding()) {
-                        AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot)) { text ->
+                    val draft = Inbox.draft(host, id)
+                    val live = !Inbox.chats(a) || a.status != "stopped" // (stopped: shown only with what's written, not sent)
+                    if (live || draft.value.isNotBlank()) Box(Modifier.navigationBarsPadding()) {
+                        AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live) { text ->
                             Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r ->
                                 refused(r)?.let(::toast) ?: back() // (the words answer it, closed as a button's)
                             }
@@ -1229,12 +1243,14 @@ fun AskInChat(id: String) {
 /** What the person wrote in an ask's box (#639): a bubble on the right; while its model hasn't taken it, Pending and
  * Send to model now (its chat interrupted so it takes it: inbox_send_now). */
 @Composable
-private fun Comment(host: String, id: String, cm: JSONObject) {
+private fun Comment(host: String, id: String, cm: JSONObject, time: Boolean = false) {
     val c = LocalBaude.current
+    val bubble = c.accentBg.copy(alpha = 0.14f).compositeOver(c.inside)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(c.accentBg.copy(alpha = 0.14f))
+        Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(bubble)
             .padding(horizontal = 14.dp, vertical = 10.dp)) {
-            Text(cm.optString("text"), style = Type.body, color = c.fg)
+            MessageBubbleMarkdown(cm.optString("text"), bubble)
+            if (time) Text(askWhen(cm.optDouble("at", 0.0)), style = Type.caption, color = c.dim)
             if (cm.optBoolean("pending")) Row(verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(Wording.Inbox.commentPending, style = Type.caption, color = c.dim)
@@ -1302,13 +1318,7 @@ private fun ThreadHistory(host: String, a: Msg.InboxAsk) {
                     .clickable { whole = on }.padding(horizontal = 12.dp, vertical = 6.dp))
         }
         for ((_, n, comment) in items.sortedBy { it.first }) {
-            if (comment != null) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(c.accentBg.copy(alpha = 0.14f))
-                    .padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(comment.optString("text"), style = Type.body, color = c.fg)
-                    Text(askWhen(comment.optDouble("at", 0.0)), style = Type.caption, color = c.dim)
-                }
-            } else VersionItem(a, n, whole)
+            if (comment != null) Comment(host, a.id.orEmpty(), comment, time = true) else VersionItem(a, n, whole)
         }
     }
 }

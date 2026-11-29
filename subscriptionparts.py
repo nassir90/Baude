@@ -65,6 +65,9 @@ def family(key):
     return (0, None)
 
 
+ORDER = {1: 0, 0: 1}  # (a limit's place by its slot: the week first, what says how much it's really been used; then 5h)
+
+
 def slot(key):
     """A limit's order in its group: 5h's first, Week's second; None for another (after them)."""
     return 0 if ("five_hour" in key or "5_hour" in key) else 1 if ("seven_day" in key or "7_day" in key) else None
@@ -102,7 +105,7 @@ def limit_lines(grid, read, as_of=None, columns=2, narrow=None):
     its limits, each its short name, when it
     resets at the right (its full time as the tip), the context bar under them with its percentage (Antigravity's
     under a heading for each kind of model; a Claude model's own under its name; extra usage last, under its own:
-    family), 5h before Week (slot), one alone on its line as wide as the row; its reported cost dim; Last update <how long ago> dim where
+    family), Week before 5h (ORDER), one alone on its line as wide as the row; its reported cost dim; Last update <how long ago> dim where
     they're as its chats' turns last said them (as_of). narrow (☰'s: its width in characters): a name cut with … where it
     doesn't fit, what's said instead wrapped within it. The limits drawn, back."""
     while (child := grid.get_first_child()) is not None:
@@ -124,7 +127,7 @@ def limit_lines(grid, read, as_of=None, columns=2, narrow=None):
         if said is not None:
             grid.attach(Gtk.Label(label=said, xalign=0, css_classes=["caption-heading"]), 0, y, columns, 1)
             y += 1
-        limits = sorted(limits, key=lambda lim: 2 if slot(lim[0]) is None else slot(lim[0]))  # (5h, Week, the rest)
+        limits = sorted(limits, key=lambda lim: ORDER.get(slot(lim[0]), 2))  # (Week, 5h, the rest)
         for i, (key, name, percent, resets) in enumerate(limits):
             cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             line = Gtk.Box(spacing=6)

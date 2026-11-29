@@ -344,6 +344,14 @@ private fun ProviderHeading(provider: String, heading: String) {
     }
 }
 
+/** ⋮'s Disable (Enable), Auto Disable on Exhaustion or Auto Resume on Reset picked (kind: "disable", "auto", "resume")
+ * on a subscription's row (key). */
+private fun HostAccounts.switchPicked(kind: String, provider: String, key: String) = when (kind) {
+    "disable" -> switch("disable", provider, key, key !in disabled.value)
+    "resume" -> switch("auto_resume", provider, key, key !in resumes.value)
+    else -> switch("auto_disable", provider, key, key !in auto.value)
+}
+
 /** A segmented choice (By Host / By Provider's look): names, the one picked (-1: none) shaded; every segment as high
  * as the others, whatever its text. */
 @Composable

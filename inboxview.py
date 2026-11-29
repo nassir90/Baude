@@ -582,6 +582,7 @@ class AskView(Gtk.Box):
         remove.connect("activate", lambda *_: self.request({"op": "inbox_remove", "ask": self.ask["id"]}))
         actions.add_action(remove)
         self.insert_action_group("ask", actions)
+        self.actions = actions
         self.version_action = pick
         self.draw()
 
@@ -675,8 +676,9 @@ class AskView(Gtk.Box):
             self.body_box.remove(c)
             discard(c)
         v = self.ask["versions"][self.shown_n - 1]
-        text = v["body"]
-        if self.gone():  # (its first heading, struck through)
+        from baudelib.inbox import under_title
+        text = under_title(v) if self.cutting else v["body"]  # (a card's: its title not said twice)
+        if self.gone() and text == v["body"]:  # (its first heading, struck through)
             text = re.sub(r"^(#{1,6})\s+(.+)$", lambda m: f"{m.group(1)} ~~{m.group(2).strip()}~~", text, count=1,
                           flags=re.M)
         md = AskMarkdown({**self.ask, "versions": [*self.ask["versions"][:self.shown_n - 1], {**v, "body": text}]},
@@ -754,10 +756,17 @@ class AskView(Gtk.Box):
             self.ask, lambda model: self.request({"op": "inbox_route", "ask": self.ask["id"], "model": model}),
             lambda bot: self.request({"op": "inbox_route", "ask": self.ask["id"], "bot": bot}))))
         self.route = route
-        dismiss = Gtk.Button(label=wording.say("code_apart.dismiss"), css_classes=["flat"], valign=Gtk.Align.START,
-                             tooltip_text=wording.say("inbox.dismiss_tip"))
-        dismiss.connect("clicked", lambda *_: self.request({"op": "inbox_dismiss", "ask": self.ask["id"]},
-                                                           lambda r: r.get("op") != "error" and self.concluded is not None and self.concluded()))
+        def dismissed(quiet):
+            self.request({"op": "inbox_dismiss", "ask": self.ask["id"], **({"quiet": True} if quiet else {})},
+                         lambda r: r.get("op") != "error" and self.concluded is not None and self.concluded())
+        quietly = Gio.Menu()
+        quietly.append(wording.say("inbox.dismiss_quietly"), "ask.dismiss-quietly")
+        dismiss = Adw.SplitButton(label=wording.say("code_apart.dismiss"), menu_model=quietly, css_classes=["flat"],
+                                  valign=Gtk.Align.START, tooltip_text=wording.say("inbox.dismiss_tip"))
+        dismiss.connect("clicked", lambda *_: dismissed(False))
+        hush = Gio.SimpleAction.new("dismiss-quietly", None)  # (its asker never told: #dismiss-quietly)
+        hush.connect("activate", lambda *_: dismissed(True))
+        self.actions.add_action(hush)
         self.dismiss_btn = dismiss  # (unanswered, out of the top: its asker told it may raise it again)
         self.buttons_row.append(dismiss)
         self.buttons_row.append(route)

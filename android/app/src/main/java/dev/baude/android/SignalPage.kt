@@ -110,7 +110,7 @@ fun SignalPage(hostId: String, sid: String, here: Boolean) {
             val first = { r: Msg.SignalRef -> firsts[r.surface.orEmpty()] ?: Int.MAX_VALUE }
             Text(if (group == "pending") Wording.Signal.lookingUpGroup else KINDS[group] ?: group, style = Type.folder, color = c.dim,
                 modifier = Modifier.padding(start = 14.dp, top = 8.dp))
-            BoxedList(rows.sortedWith(compareBy({ first(it) }, { it.surface.orEmpty().lowercase() })), "", outlined = true) { r ->
+            BoxedList(rows.sortedWith(compareBy({ first(it) }, { it.surface.orEmpty().lowercase() })), "") { r ->
                 NameRow(r) { card = r.surface }
             }
         }
@@ -240,7 +240,7 @@ private fun ToolExtras(r: Msg.SignalRef) {
     val dim60 = c.fg.copy(alpha = c.fg.alpha * 0.6f)
     if (fields != null && fields.length() > 0) {
         Text(Wording.SignalCard.inputs, style = Type.folder, color = c.dim)
-        BoxedList((0 until fields.length()).mapNotNull { fields.optJSONObject(it) }, "", outlined = true) { f ->
+        BoxedList((0 until fields.length()).mapNotNull { fields.optJSONObject(it) }, "") { f ->
             SelectionContainer {
                 Text(buildAnnotatedString {
                     withStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)) { append(f.optString("name")) }

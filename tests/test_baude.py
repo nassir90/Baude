@@ -4298,7 +4298,7 @@ def test_subscriptions_ledger(app):
         amber = next(e.row for s in page.sections for e in s.entries if e.name == "Amber")
         assert moss.tag.get_visible() and moss.tag.get_label() == "lab" and not amber.tag.get_visible()
         meters = [m.text for m in walk(amber) if isinstance(m, chatparts.ContextMeter)]
-        assert meters == ["10%", "30%"], meters
+        assert meters == ["30%", "10%"], "the week first, then 5h"
         assert "resets in 29m" in labels_text(amber) or "resets in 30m" in labels_text(amber), labels_text(amber)
         page.by_provider.emit("clicked")
         assert page.view() == "none" and names() == [["Amber", "Moss", "Zed"], ["Fern"]], "pressed again: not grouped"
@@ -4496,6 +4496,34 @@ def test_closed_settings_left_alone(app):
     err.seek(0)
     said = err.read().decode(errors="replace")
     assert "CRITICAL" not in said and "Traceback" not in said, said[-3000:]
+
+
+def test_kept_drafts_never_written_out_twice(app):
+    """A chat's draft kept as it's left, with another window's older copy of it there, is the box's text once, never
+    the copy and then the box that went on from it (BaudeInternal#415: the same paragraphs over and over, each a
+    bit longer)."""
+    win = app.window()
+    first = "In terms of initial bugs:\n- Fix (1) and (2)"
+    later = first + "\n- Host thread crash, try fix that too"
+    join = type(win).join_drafts
+    atts = {"attachments": []}
+    assert join({"text": first, **atts}, {"text": later, **atts})["text"] == later
+    assert join({"text": later, **atts}, {"text": first, **atts})["text"] == later
+    assert join({"text": "one", **atts}, {"text": "two", **atts})["text"] == "one\n\ntwo", "two drafts: both kept"
+    try:
+        win.remote = type("R", (), {"state": "alive", "sessions": {}})()
+        win.hd_open = lambda: True
+        win.flush_host_draft = lambda: False
+        win.hd = {"sid": win.session_id, "rev": 3, "text": later, "flight": 0, "held": None, "dirty": False,
+                  "failed": False, "tries": 0, "epoch": 0, "base": later, "typed_in": 0, "sent": None}
+        win.DRAFTS["k415"] = {"text": "older, edited away", "caret": None, "attachments": [], "dirty": False}
+        win.set_box(later)
+        win.keep_draft("k415")
+        assert win.DRAFTS["k415"]["text"] == later, "its host's copy, gone on from here: the box's alone"
+    finally:
+        win.DRAFTS.pop("k415", None)
+        win.remote = None
+        close(win)
 
 
 def text_of(rows, title):

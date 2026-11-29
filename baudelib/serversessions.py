@@ -143,6 +143,8 @@ class ServerSessions:
                 s.attached_once = True
                 s.viewers.add(conn)
                 s.live.add(conn)
+            elif meta["draft"]:  # (a new chat its head hasn't attached to yet: gone if it never does, not left listed
+                self.drop_ephemeral(s)  # for good, one more each New session whose head went first)
             try:
                 if src is not None:  # (who its messages were from goes with the copy of them)
                     self.copy_senders(src, s)

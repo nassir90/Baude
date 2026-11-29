@@ -570,7 +570,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         # (and the host listed: this machine's again while the one picked is gone)
         seen = (sorted(hosts), sorted((s["id"], s.get("title"), s.get("state"), s["server"].state, s.get("cwd"),
                                        s.get("said"), s.get("group"), bool(s.get("archived")), len(s.get("held") or []),
-                                       str(s.get("bot")))  # (a Bot made, renamed, its picture changed, or a chat again)
+                                       str(s.get("bot")), s.get("bot_child_archive_at"))  # (a Bot made, renamed, its
+                                       # picture changed, or a child finished)
                                       for s in network().sessions() if self.shows(s, hosts, groups, assigned)
                                       or s["id"] in getattr(self, "listed_remote", ())))
         if ids != self.remote_ids or seen != getattr(self, "remote_seen", None):
@@ -998,7 +999,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             title.add_css_class("fork-title")
         box.append(title)
         r = info.get("remote")
-        if info.get("dead"):  # (its server's gone from the network, or deactivated: listed as it was last seen)
+        if info.get("dead") or info.get("bot_child_archive_at"):  # (a finished Bot child: on its archive clock)
             title.add_css_class("dim-label")
         if info.get("dead") and not info.get("off"):  # (no connection to its host: a crossed-out cloud)
             cloud = Gtk.Image.new_from_icon_name("baude-no-connection-symbolic")

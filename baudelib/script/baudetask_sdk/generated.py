@@ -1245,6 +1245,8 @@ class Session(Obj):
         fork_from (string or None): The session it was forked from.
         spawned_by (string or None): The chat whose mesh tools started it (start's spawned_by), or the Bot whose
             task's run started it.
+        bot_child_archive_at (number or None): A finished chat a Bot started: when its host will archive it
+            unless someone speaks to it first, epoch seconds; null when it is off the clock.
         task_asks (array of string): A Bot's: the uuids of the messages its tasks' runs have sent it as asks,
             each run waiting for input (asking) till the turn that message began ends. Empty for every other.
         task_run (TaskRunRef or None): The task's run that started it (start's task_run), on its Bot's host.

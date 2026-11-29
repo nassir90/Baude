@@ -143,6 +143,10 @@
       "type": ["string", "null"],
       "description": "The chat whose mesh tools started it (start's spawned_by), or the Bot whose task's run started it."
     },
+    "bot_child_archive_at": {
+      "type": ["number", "null"],
+      "description": "A finished chat a Bot started: when its host will archive it unless someone speaks to it first, epoch seconds; null when it is off the clock."
+    },
     "task_asks": {
       "type": "array",
       "items": {"type": "string"},

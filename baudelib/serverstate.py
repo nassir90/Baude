@@ -481,6 +481,7 @@ class Session:
                 "context": context_listing(self.meta.get("context_usage")),
                 "on_phone": self.server.phones.phone(self.id) is not None,
                 "fork_from": self.meta.get("fork_from"), "spawned_by": self.meta.get("spawned_by"),
+                "bot_child_archive_at": self.meta.get("bot_child_archive_at"),
                 "task_run": {k: v for k, v in self.meta["task_run"].items() if k in ("bot", "task", "run", "name")}
                 if isinstance(self.meta.get("task_run"), dict) else None,
                 "desktop": bool(self.meta.get("desktop")), "elsewhere": desktopchats.elsewhere(self),

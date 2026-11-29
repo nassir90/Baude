@@ -190,6 +190,10 @@ class Page(Adw.PreferencesPage):
         bar = Gtk.Box(spacing=8)  # (no card round it: the view's toggles at the left, the hosts' menu at the right, #375)
         bar.append(views)
         bar.append(Gtk.Box(hexpand=True))
+        self.add_btn = Gtk.Button(label=wording.say("subscriptions.add_subscription"), valign=Gtk.Align.CENTER,
+                                  css_classes=["suggested-action"])  # (one Add for every host and kind: #384)
+        self.add_btn.connect("clicked", lambda _b: self.pick_kind())
+        bar.append(self.add_btn)
         bar.append(self.hosts_btn)
         top.add(bar)
         self.add(top)
@@ -197,6 +201,9 @@ class Page(Adw.PreferencesPage):
         self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
         self.body_group.add(self.body)
         self.add(self.body_group)
+        self.spare = Gtk.Box(visible=False)  # (a host's subscriptions to add to when it isn't shown: never seen)
+        self.body_group.add(self.spare)
+        self.spares = {}
         (self.by_provider if self.view() == "provider" else self.by_host).set_active(True)
         for button, view in ((self.by_host, "host"), (self.by_provider, "provider")):
             button.connect("toggled", lambda b, view=view: b.get_active() and self.set_view(view))
@@ -282,7 +289,7 @@ class Page(Adw.PreferencesPage):
             for provider, title, _logo in PROVIDERS:
                 for _k, where, name in shown:
                     section = HostSubscriptions(self.win, where, name, providers=(provider,),
-                                                named=len(shown) > 1, adding=False)
+                                                named=len(shown) > 1)
                     self.sections.append(section)
                     self.body.append(section)
             return
@@ -290,6 +297,78 @@ class Page(Adw.PreferencesPage):
             section = HostSubscriptions(self.win, where, name, named=len(shown) > 1)
             self.sections.append(section)
             self.body.append(section)
+
+    def section_for(self, key):
+        """The host's subscriptions to add to: its section shown By Host, else one kept out of sight."""
+        where, name = next((w, n) for k, w, n in hosts_here(self.win) if k == key)
+        if self.view() == "host":
+            for section in self.sections:
+                if section.where == where:
+                    return section
+        if key not in self.spares:
+            self.spares[key] = HostSubscriptions(self.win, where, name)
+            self.spare.append(self.spares[key])
+        return self.spares[key]
+
+    def pick_kind(self):
+        """Add Subscription… (BaudeInternal#384): the host (the first one shown, else the one picked beside New
+        session) and which kind, each by its logo and name (one whose program isn't on that host greyed, said so),
+        then that kind's own Add on that host; every section of that host read again after."""
+        adders = {"claude": add_claude, "codex": add_codex, "antigravity": add_antigravity}
+        hosts = hosts_here(self.win)
+        picked = self.picked()
+        first = next((k for k, _w, _n in hosts if picked == "all" or k in picked), self.default_key())
+        keys = [k for k, _w, _n in hosts]
+        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        host_row = Adw.ComboRow(title=wording.say("new_session.host"),
+                                model=Gtk.StringList.new([n for _k, _w, n in hosts]))
+        host_row.set_selected(keys.index(first) if first in keys else 0)
+        rows.append(host_row)
+        dlg = Adw.AlertDialog(heading=wording.say("subscriptions.add_heading"), extra_child=rows,
+                              close_response="cancel", default_response="cancel")
+        dlg.add_response("cancel", wording.say("common.cancel"))
+        kinds = []
+        for provider, title, logo in PROVIDERS:
+            row = Adw.ActionRow(title=wording.say(title))
+            row.add_prefix(Gtk.Image.new_from_file(os.path.join(icons.folder("models"),
+                                                                f"baude-model-{logo}-symbolic.svg")))
+            row.next = Gtk.Image.new_from_icon_name("go-next-symbolic")
+            row.add_suffix(row.next)
+            row.provider = provider
+            rows.append(row)
+            kinds.append(row)
+        dlg.section = None
+
+        def grey(*_):
+            section = dlg.section = self.section_for(keys[host_row.get_selected()])
+            for row in kinds:
+                missing = section.missing.get(row.provider) is not None
+                row.set_activatable(not missing)
+                row.set_sensitive(not missing)
+                row.next.set_visible(not missing)
+                row.set_subtitle(GLib.markup_escape_text(wording.say("subscriptions.not_installed", host=section.host))
+                                 if missing else "")
+            return section
+
+        def chose(row):
+            if getattr(row, "provider", None) is None or not row.get_activatable():
+                return
+            dlg.close()
+            section = dlg.section
+            added = adders[row.provider](section)
+            if added is not None:
+                added.connect("closed", lambda *_: self.reread(section.where))
+        host_row.connect("notify::selected", lambda *_: grey().ask({"what": "list"}, lambda _r: grey()))
+        grey()
+        rows.connect("row-activated", lambda _l, row: chose(row))
+        dlg.present(self.get_root())
+        return dlg
+
+    def reread(self, where):
+        """Every section of the host (By Provider's, one per provider) read again: one was added to."""
+        for section in self.sections:
+            if section.where == where:
+                section.ask({"what": "list"})
 
 
 _KEPT = {}  # (each host's subscriptions as last read here, by where: a section made again (a view switched, a host
@@ -310,7 +389,7 @@ class HostSubscriptions(Gtk.Box):
     it is; till its first read answers, what the host last read (last: id → its limits), greyed. named: titled with its
     host's name (more than one shown)."""
 
-    def __init__(self, win, where, host, named=False, providers=None, adding=True):
+    def __init__(self, win, where, host, named=False, providers=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=18)
         self.where, self.host, self.named = where, host, named
         self.providers = providers  # (By Provider's: only that provider's, its heading named with its host)
@@ -327,13 +406,6 @@ class HostSubscriptions(Gtk.Box):
         self.tracked = {}
         self.as_of = {}  # (a subscription's usage as its chats' turns last said it: when, by usage key)
         self.shown, self.timer, self.window_watch = None, None, None
-        self.adding = None
-        if adding:  # (one Add for every kind, the kind picked next: BaudeInternal#328)
-            rows = self.adding = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
-            add = Adw.ButtonRow(title=wording.say("subscriptions.add_subscription"), end_icon_name="list-add-symbolic")
-            add.connect("activated", lambda _row: self.pick_kind())
-            rows.append(add)
-            self.append(rows)
         for provider, title, logo in PROVIDERS:
             if self.providers is not None and provider not in self.providers:
                 continue
@@ -479,31 +551,8 @@ class HostSubscriptions(Gtk.Box):
             # (a provider the host has none of: not drawn at all, nor what it'd need; Dependencies says that, and Add
             # Subscription… greys what can't be added: BaudeInternal#381)
             cards.get_parent().set_visible(cards.get_first_child() is not None)
-        self.set_visible(error is not None or self.adding is not None or
+        self.set_visible(error is not None or
                          any(c.get_first_child() is not None for c in self.lists.values()))
-
-    def pick_kind(self):
-        """Add Subscription…: which kind, each by its logo and name (one whose program isn't on the host greyed, said
-        so), then that kind's own Add."""
-        adders = {"claude": add_claude, "codex": add_codex, "antigravity": add_antigravity}
-        rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
-        dlg = Adw.AlertDialog(heading=wording.say("subscriptions.add_heading"), extra_child=rows,
-                              close_response="cancel", default_response="cancel")
-        dlg.add_response("cancel", wording.say("common.cancel"))
-        for provider, title, logo in PROVIDERS:
-            missing = self.missing.get(provider) is not None
-            row = Adw.ActionRow(title=wording.say(title), activatable=not missing, sensitive=not missing)
-            row.add_prefix(Gtk.Image.new_from_file(os.path.join(icons.folder("models"),
-                                                                f"baude-model-{logo}-symbolic.svg")))
-            if missing:
-                row.set_subtitle(GLib.markup_escape_text(wording.say("subscriptions.not_installed", host=self.host)))
-            else:
-                row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
-            row.provider = provider
-            rows.append(row)
-        rows.connect("row-activated", lambda _l, row: (dlg.close(), adders[row.provider](self)))
-        dlg.present(self.get_root())
-        return dlg
 
     def card(self, provider, account):
         """A subscription's card: its name, Disabled where it is, and ⋮ (an account's: Rename…, Sign In Again… or
@@ -1115,6 +1164,7 @@ def add_claude(page):
     dialog.connect("response", lambda *_: login.stop())
     dialog.present(page)
     return dialog
+    return dialog
 
 
 class _ClaudeLogin(Gtk.Box):
@@ -1254,6 +1304,7 @@ def add_claude_token(page):
     token.connect("activate", save)
     dialog.present(page)
     return dialog
+    return dialog
 
 
 def add_codex(page):
@@ -1290,6 +1341,7 @@ def add_codex(page):
     name.connect("activate", save)
     dialog.connect("response", lambda *_: card.stop())
     dialog.present(page)
+    return dialog
     return dialog
 
 
@@ -1339,6 +1391,7 @@ def add_antigravity(page):
     folder.connect("activate", save)
     dialog.connect("response", lambda *_: card.stop())
     dialog.present(page)
+    return dialog
     return dialog
 
 

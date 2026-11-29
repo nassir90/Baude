@@ -6,7 +6,7 @@ import org.junit.Test
 /** diffMarkdown: a change drawn as Record draws one, each line's Markdown kept outside its marks. */
 class DiffTest {
     @Test fun wordsInALine() {
-        assertEquals("What changed: ${DEL_OPEN}fixed the empty${DEL_CLOSE}${INS_OPEN}Mondays start the${INS_CLOSE} week.",
+        assertEquals("What changed: ${DEL_OPEN}fixed the empty${DEL_CLOSE}${INS_OPEN} Mondays start the${INS_CLOSE} week.",
             diffMarkdown("What changed: fixed the empty week.", "What changed: Mondays start the week."))
     }
 

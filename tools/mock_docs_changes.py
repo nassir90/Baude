@@ -55,14 +55,18 @@ def small(text, dim=False, bold=False):
 
 
 app = T.App()
-app.next_size = (1180, 720)
+app.next_size = (1280, 760)
 
 
 def page_in_window():
     win = app.window()
-    page = botmemory.BotMemory(win)
-    win.panel.stack.add_named(page, "docs-mock")
+    page = win.panel.memory
+    win.panel.memory_page.set_visible(True)
+    win.show_panel(True, "memory")
+    T.pump(0.4)
     win.panel.stack.set_visible_child(page)
+    if hasattr(win.split, "set_position"):
+        win.split.set_position(app.next_size[0] - 700)
     page.show({"id": "11111111-1111-4111-8111-111111111111", "remote": Host(), "bot": True})
     T.pump(0.5)
     return win, page

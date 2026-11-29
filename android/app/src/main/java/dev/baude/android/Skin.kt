@@ -263,7 +263,7 @@ fun Modifier.shelf(skin: Skin): Modifier {
     val snow = skin.c(s, "snow", Color(0xFFF2F6FF))
     val brush = tiled(skin.wood)
     return this.coversScene().drawBehind {
-        val board = 16.dp.toPx()
+        val board = 18.dp.toPx()
         val top = size.height - board - 6.dp.toPx()
         // brackets
         for (x in listOf(size.width * 0.12f, size.width * 0.88f)) {

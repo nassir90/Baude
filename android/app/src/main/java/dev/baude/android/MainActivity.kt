@@ -129,6 +129,7 @@ class MainActivity : ComponentActivity() {
      * Baude, the home screen to choose the chat. */
     private fun opened(intent: Intent?) {
         Update.opened(this, intent)
+        if (BuildConfig.DEBUG && intent?.getStringExtra("theme_demo") != null) ThemeScene.demoChats()
         if (intent?.action == Intent.ACTION_VIEW && intent.data != null && themeFile(intent.data!!)) { // (a .baudetheme opened)
             ThemeScene.installFrom(this, intent.data!!) { toast(it) }
             setIntent(Intent(this, MainActivity::class.java))

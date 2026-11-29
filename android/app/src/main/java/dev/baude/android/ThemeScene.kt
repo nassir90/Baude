@@ -10,6 +10,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
@@ -44,6 +47,8 @@ object ThemeScene {
     val fetching = mutableStateMapOf<String, Float>()
     val stats = mutableStateOf<SceneRenderer.Stats?>(null)
     val failed = mutableStateOf<String?>(null)
+    /** Whether the scene's first frame is drawn: till then, its sky stands in for it. */
+    val drawn = mutableStateOf(false)
     var view: SceneView? = null
     /** Whether a screen that shows the scene is up, and which shot of it. */
     val shot = mutableStateOf<String?>(null)
@@ -136,10 +141,34 @@ object ThemeScene {
     fun covered(p: Offset) = covers.values.any { it.contains(p) }
 
     /** The chats the scene's presents stand for: Bots and the newest chats, as Home lists them. */
-    fun items(): List<SceneRenderer.SlotItem> = sections("").flatMap { it.rows }.filter { it.depth == 0 && it.s.archived != true }
+    fun items(): List<SceneRenderer.SlotItem> = demo.value ?: sections("").flatMap { it.rows }.filter { it.depth == 0 && it.s.archived != true }
         .take(14).map { SceneRenderer.SlotItem("${it.hostId}\u0000${it.id}", chatName(it.s) ?: Wording.Common.untitled) }
 
     var open: (String, String) -> Unit = { _, _ -> }
+
+    val demo = mutableStateOf<List<SceneRenderer.SlotItem>?>(null)
+
+    /** Stand-in chats on the first host, in a debug build only (adb: am start ... --es theme_demo 1), for screenshots
+     * on an emulator whose host can't be reached: two Bots, and chats in two folders. */
+    fun demoChats() {
+        val h = Mesh.hosts.firstOrNull()?.id ?: return
+        val now = System.currentTimeMillis() / 1000.0
+        fun s(id: String, title: String, cwd: String, ago: Double, state: String = "idle", bot: String? = null) =
+            Msg.Session(id = id, title = title, cwd = cwd, updated = now - ago, said = now - ago, created = now - ago - 600,
+                state = state, model = "opus", effort = "high", mode = "default",
+                bot = bot?.let { Msg.BotListing(name = it) })
+        Mesh.sessions[h] = listOf(
+            s("b1", "Alex Doe", "~", 30.0, bot = "Alex Doe"),
+            s("b2", "Sam Roe", "~", 90.0, "waiting", bot = "Sam Roe"),
+            s("a", "Plan the spring catalogue", "~/garden-site", 60.0, "working"),
+            s("b", "Fix the header layout", "~/garden-site", 3_600.0, "waiting"),
+            s("c", "Run the dev server", "~/garden-site", 7_200.0),
+            s("d", "Tidy this week's notes", "~/notes", 86_400.0),
+            s("e", "Check the backup logs", "~/notes", 172_800.0),
+            s("f", "Sketch the settings page", "~/notes", 200_000.0),
+        )
+        Mesh.tick.value++
+    }
 }
 
 /** Covers the scene where it's drawn: touches there are the UI's. */
@@ -184,6 +213,7 @@ fun SceneBackdrop() {
     val shot = ThemeScene.shot.value
     val owner = LocalLifecycleOwner.current
     val view = remember(pkg.dir, pkg.sha256) {
+        ThemeScene.drawn.value = false
         SceneView(ctx, pkg, object : SceneRenderer.Events {
             override fun tapped(key: String) {
                 android.os.Handler(android.os.Looper.getMainLooper()).post {
@@ -192,6 +222,9 @@ fun SceneBackdrop() {
                 }
             }
             override fun stats(s: SceneRenderer.Stats) { SceneView.log(s); ThemeScene.stats.value = s }
+            override fun drawn() {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { ThemeScene.drawn.value = true }
+            }
             override fun failed(why: String) {
                 android.os.Handler(android.os.Looper.getMainLooper()).post { ThemeScene.failed.value = why }
             }
@@ -217,5 +250,12 @@ fun SceneBackdrop() {
     val items = ThemeScene.items()
     LaunchedEffect(items) { view.items(items) }
     AndroidView({ view }, Modifier.fillMaxSize())
+    // (while it loads, a few seconds the first time: the night sky's colours, fading out once it's drawn)
+    val veil by androidx.compose.animation.core.animateFloatAsState(if (ThemeScene.drawn.value) 0f else 1f,
+        androidx.compose.animation.core.tween(600))
+    if (veil > 0f) androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()
+        .alpha(veil).background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(
+            androidx.compose.ui.graphics.Color(0xFF030921), androidx.compose.ui.graphics.Color(0xFF1C3366),
+            androidx.compose.ui.graphics.Color(0xFF6F7FA8)))))
 }
 

@@ -32,6 +32,8 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         fun tapped(key: String)
         fun stats(s: Stats)
         fun failed(why: String)
+        /** The first frame's drawn (what stood in for it can go). */
+        fun drawn() {}
     }
 
     data class Stats(val fps: Float, val frameMs: Float, val worstMs: Float, val draws: Int, val triangles: Int,
@@ -146,6 +148,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     private var drawCount = 0
     private var triCount = 0
     private var ready = false
+    private var announced = false
     @Volatile var veil = 0f
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -545,7 +548,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     // ---- slots
 
     private fun applyItems(items: List<SlotItem>) {
-        val spec = scene.optJSONObject("_slot") ?: return
+        val spec = scene.optJSONObject("_slot") ?: return Unit.also { Log.w(Gl.TAG, "no slots for ${items.size} items") }
         val max = spec.optInt("max", 12)
         val want = items.take(max)
         val keep = slots.associateBy { it.key }
@@ -560,6 +563,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             old.body?.let { physics?.bodies?.remove(it) }
         }
         slots.clear(); slots += next
+        Log.i(Gl.TAG, "slots: ${slots.size} of ${items.size} (${slots.sumOf { it.draws.size }} draws)")
     }
 
     private fun newSlot(spec: JSONObject, key: String, index: Int): Slot {
@@ -666,6 +670,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         shadowPass(t)
         mainPass(t)
         post()
+        if (!announced) { announced = true; events.drawn() }
         stats(t0)
     }
 
@@ -1017,6 +1022,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         if (now - statsAt >= 2000) {
             val s = Stats(frames * 1000f / (now - statsAt), frameMsSum / frames, worst, drawCount, triCount, rw, rh, samples, hdr)
             events.stats(s)
+            if (Log.isLoggable(Gl.TAG, Log.DEBUG) || true) Log.d(Gl.TAG, "bodies: " + slots.mapNotNull { it.body }.joinToString { b -> "(%.1f,%.1f,%.1f)".format(b.p[0], b.p[1], b.p[2]) })
             frames = 0; frameMsSum = 0f; worst = 0f; statsAt = now
         }
     }

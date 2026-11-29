@@ -410,9 +410,11 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     val asks = Inbox.all()
     val pending = chatsWhere { !it.asks.isNullOrEmpty() }
     val running = chatsWhere { it.state == "working" && it.asks.isNullOrEmpty() }
+    val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
     AskPictures {
-    CompositionLocalProvider(LocalOpenChat provides open) {
-    Box(Modifier.fillMaxSize().background(c.frame)) {
+    CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null)) {
+    Box(Modifier.fillMaxSize().background(if (skin != null) androidx.compose.ui.graphics.Color.Transparent else c.frame)
+        .sceneTouches()) {
         Column(Modifier.fillMaxSize()) {
             Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
             if (asks.isEmpty() && pending.isEmpty() && running.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
@@ -425,18 +427,18 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     if (unsent.isNotEmpty()) {                                       // model yet: Pending, first: #639)
                         item(key = "h:unsent") { GroupHead(Wording.Inbox.commentPending) }
                         items(unsent, key = { "u:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
-                            AskCard(h, a) { ask(h, a.id.orEmpty()) }
+                            OnCard(skin) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
                         }
                     }
                     items(rest, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
-                        AskCard(h, a) { ask(h, a.id.orEmpty()) }
+                        OnCard(skin) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
                     }
                     if (pending.isNotEmpty()) {
                         item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests) }
                         items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
                             val first = item.s.asks?.firstOrNull()
                             val tool = McpNames.normalizeCall(first?.tool.orEmpty(), first?.input).first
-                            Box(Modifier.padding(horizontal = Gap.inside)) {
+                            Box(Modifier.padding(horizontal = Gap.inside).then(if (skin != null) Modifier.padding(vertical = 2.dp).glass(skin, 8.dp) else Modifier)) {
                                 ChatRow(item, Wording.Asks.allowTool(tool = toolTitle(tool).ifBlank { Wording.Asks.aTool })) {
                                     open(item.hostId, item.id)
                                 }
@@ -446,7 +448,9 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     if (running.isNotEmpty()) {
                         item(key = "h:running") { GroupHead(Wording.Signal.running) }
                         items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
-                            Box(Modifier.padding(horizontal = Gap.inside)) { ChatRow(item, null) { open(item.hostId, item.id) } }
+                            Box(Modifier.padding(horizontal = Gap.inside).then(if (skin != null) Modifier.padding(vertical = 2.dp).glass(skin, 8.dp) else Modifier)) {
+                                ChatRow(item, null) { open(item.hostId, item.id) }
+                            }
                         }
                     }
                 }
@@ -455,6 +459,15 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
         ViewerOverlay()
     }
     }
+    }
+}
+
+/** An ask over a theme's scene: on a postcard (its skin's), as Silkrun's replies are; as it was without one. */
+@Composable
+private fun OnCard(skin: Skin?, content: @Composable () -> Unit) {
+    if (skin == null || skin.look("toolCard") != "postcard") { content(); return }
+    Postcard(skin, Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).padding(start = 4.dp, top = 6.dp, bottom = 6.dp)) {
+        content()
     }
 }
 
@@ -468,8 +481,10 @@ private fun ChatRow(item: Item, tag: String?, onClick: () -> Unit) {
 @Composable
 private fun GroupHead(text: String) {
     val c = LocalBaude.current
-    Text(text, style = Type.folder.copy(fontSize = Type.body.fontSize * 0.93f), color = c.fg, maxLines = 1,
-        modifier = Modifier.alpha(0.6f).padding(start = Gap.inside + 4.dp, end = Gap.inside, top = 14.dp, bottom = 4.dp))
+    val skin = LocalSkin.current?.takeIf { LocalOverScene.current }
+    val style = Type.folder.copy(fontSize = Type.body.fontSize * 0.93f).let { if (skin != null) it.skinned(skin, 1.5f).overScene(skin) else it }
+    Text(text, style = style, color = if (skin != null) style.color else c.fg, maxLines = 1,
+        modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).padding(start = Gap.inside + 4.dp, end = Gap.inside, top = 14.dp, bottom = 4.dp))
 }
 
 /** An ask in the Inbox: an inset card on the frame (Panel) as wide as the screen with the chat's gutters, its head

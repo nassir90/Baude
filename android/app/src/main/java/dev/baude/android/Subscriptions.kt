@@ -399,8 +399,7 @@ private fun SubscriptionCard(name: String, a: Msg.Account?, usage: HostAccounts.
                              lastTracked: HostAccounts.Tracked? = null, pick: (String) -> Unit) {
     val c = LocalBaude.current
     val shape = RoundedCornerShape(12.dp)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).clip(shape).background(c.card)
-        .border(1.dp, c.rule, shape).padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 12.dp),
+    Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).adwCard(c).padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

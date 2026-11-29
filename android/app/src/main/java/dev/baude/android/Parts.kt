@@ -39,6 +39,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -223,6 +225,35 @@ fun Modifier.inside(c: BaudeColors): Modifier = this.padding(start = Gap.inside,
 /** A box with Baude's one edge (.tool-card's: a 1px rule, rounded 8). */
 fun Modifier.card(c: BaudeColors): Modifier =
     this.border(1.dp, c.rule, RoundedCornerShape(Gap.cardRadius)).padding(horizontal = Gap.cardH, vertical = Gap.cardV)
+
+/** libadwaita's card (.card, list.boxed-list): card_bg_color rounded 12, and its shadows instead of an edge (a 1px ring
+ * of RGB 0 0 6 at 3%, 0 1px 3px 1px at 7%, 0 2px 6px 2px at 3%; light and dark alike), drawn round it only, so a
+ * dark card's see-through fill doesn't take them in. */
+fun Modifier.adwCard(c: BaudeColors, radius: Dp = 12.dp): Modifier = this.drawBehind {
+    val r = radius.toPx()
+    val card = androidx.compose.ui.graphics.Path().apply {
+        addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, size.height, r, r))
+    }
+    androidx.compose.ui.graphics.drawscope.clipPath(card, androidx.compose.ui.graphics.ClipOp.Difference) {
+        drawIntoCanvas { canvas ->
+            for ((y, blur, spread, alpha) in ADW_CARD_SHADOWS) {
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = android.graphics.Color.argb((alpha * 255).toInt(), 0, 0, 6)
+                    if (blur > 0f) maskFilter = android.graphics.BlurMaskFilter(blur.dp.toPx(), android.graphics.BlurMaskFilter.Blur.NORMAL)
+                }
+                val s = spread.dp.toPx()
+                canvas.nativeCanvas.drawRoundRect(-s, y.dp.toPx() - s, size.width + s, size.height + y.dp.toPx() + s, r + s, r + s, paint)
+            }
+        }
+    }
+}.clip(RoundedCornerShape(radius)).background(c.card)
+
+/** libadwaita's card shadows (box-shadow's y, blur, spread, alpha), in its px as dp. */
+private val ADW_CARD_SHADOWS = listOf(
+    listOf(0f, 0f, 1f, 0.03f),
+    listOf(1f, 3f, 1f, 0.07f),
+    listOf(2f, 6f, 2f, 0.03f),
+)
 
 /** Each row's levels whose parent has a child further down (its line runs on past the row, top to bottom): a level
  * is open from a row at depth level + 1 up to the first row above that's at that depth or less. */

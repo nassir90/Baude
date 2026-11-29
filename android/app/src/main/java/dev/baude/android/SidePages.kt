@@ -167,7 +167,7 @@ fun SideQuestionsPage(chat: Chat) {
         Box(Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp)) {
             AskBox("Ask a side question", enabled = takes(hostId, "ephemeral") && Mesh.session(hostId, chat.sid) != null) { askSide(chat, it) }
         }
-        if (chat.btw.isNotEmpty()) BoxedList(chat.btw.toList(), "") { sq ->
+        if (chat.btw.isNotEmpty()) BoxedList(chat.btw.toList(), "", outlined = true) { sq ->
             ActionRow(sq.question, sq.thread.getOrNull(1)?.text?.lines()?.firstOrNull(), onClick = { shown = sq },
                 prefix = if (sq.status.value != "done") ({ AgentStatus(if (sq.status.value == "error") "failed" else sq.status.value) }) else null,
                 suffix = { androidx.compose.material3.Icon(Adwaita.GoNext, null, tint = c.dim, modifier = Modifier.size(16.dp.icon)) })

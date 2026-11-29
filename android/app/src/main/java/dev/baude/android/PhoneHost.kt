@@ -113,6 +113,7 @@ object PhoneHost {
                     }
                     sessions[s.id] = s
                     recover(s)
+                    if (s.meta.optJSONObject("bot") != null) foldMemory(s.folder) // (its memory its Home, once: an update's)
                 } catch (_: Exception) {
                 }
             }
@@ -565,7 +566,7 @@ object PhoneHost {
             Op.BOT_PICTURE -> reply(Op.BOT_PICTURE, "session" to s.id, "picture" to
                 (picture(s).takeIf { it.exists() }?.let { Base64.getEncoder().encodeToString(it.readBytes()) } ?: JSONObject.NULL))
             Op.MEMORY -> {
-                val file = File(s.folder, MEMORY)
+                val file = memory(s)
                 Msg.Memory.from(msg).text?.let { t -> live(s) { file.writeText(t) } }
                 reply(Op.MEMORY, "session" to s.id, "text" to (if (file.exists()) file.readText() else ""),
                     "path" to MEMORY, "mtime" to if (file.exists()) file.lastModified() / 1000.0 else JSONObject.NULL)
@@ -984,7 +985,7 @@ object PhoneHost {
         }, (seconds * 1000).toLong(), TimeUnit.MILLISECONDS)
     }
 
-    /** Is a call a Bot's edit of its own memory (memory.md, in its folder): never asked, as a host's Bot's isn't
+    /** Is a call a Bot's edit of its own memory (Home.md, in its folder): never asked, as a host's Bot's isn't
      * (edits_memory)? */
     private fun editsMemory(s: PhoneSession, tool: String, input: JSONObject): Boolean {
         if (s.meta.isNull("bot") || tool !in setOf("Write", "Edit")) return false
@@ -1469,5 +1470,26 @@ object PhoneHost {
     private const val CATALOGUE_LIMIT = 5000
     private const val DIR_LIMIT = 2000 // (hostfiles.DIR_LIMIT)
     private val SUBAGENT_MODES = setOf("auto", "acceptEdits", "default", "plan") // (meshtools.SUBAGENT_MODES)
-    const val MEMORY = "memory.md" // (a Bot's memory, in its own folder: its file tools edit it)
+    const val MEMORY = "Home.md" // (a Bot's memory, in its own folder, its docs' Home as Record's notebooks have: its
+    // file tools edit it)
+    const val OLD_MEMORY = "memory.md" // (where it was till then: folded into Home as it's next seen, foldMemory)
+
+    /** A Bot's memory file (Home.md, in its folder): one left in memory.md, or written there since by an agent told
+     * so, folded in first (foldMemory). */
+    fun memory(s: PhoneSession): File = File(s.folder, MEMORY).also { foldMemory(s.folder) }
+
+    /** A Bot's memory where it was (memory.md, in its folder) folded into its Home (Home.md) and taken away, as
+     * docsreview.fold_memory does a host's: Home becomes it if Home's blank, or is it, a blank line, then what Home
+     * had. Whether it did. */
+    fun foldMemory(folder: File): Boolean {
+        val old = File(folder, OLD_MEMORY)
+        if (!old.isFile) return false
+        val home = File(folder, MEMORY)
+        val text = old.readText()
+        val kept = if (home.exists()) home.readText() else ""
+        if (kept.isNotBlank() && text.isNotBlank() && kept.trim() != text.trim()) home.writeText(text.trimEnd('\n') + "\n\n" + kept)
+        else if (kept.isBlank()) home.writeText(text)
+        old.delete()
+        return true
+    }
 }

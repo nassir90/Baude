@@ -1525,7 +1525,7 @@ abstract class Screens(private val theme: String) {
         m.text = text
         m.seen = seen
         val d = dev.baude.android.DocsState.of("h1", "a")
-        d.pages = listOf("Deploys", "Guides", "Guides:Style", "memory", "Old", "People")
+        d.pages = listOf("Deploys", "Guides", "Guides:Style", "Home", "Old", "People")
         d.files = d.pages.toSet()
         d.marks = mapOf("Deploys" to "added", "Guides:Style" to "edited", "Old" to "removed", "People" to "moved")
         show { dev.baude.android.MemoryPage("h1", "a", false) }

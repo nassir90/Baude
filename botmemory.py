@@ -1,11 +1,11 @@
-"""A Bot's memory, on the side panel's Memory page: its memory.md on its host (the memory op), in Record's page editor
+"""A Bot's memory, on the side panel's Memory page: its docs' Home on its host (Home.md: the memory op), in Record's page editor
 (diaryeditor.DiaryEditor). What the Bot wrote there since you last decided is shown as Record shows Meta's edits, each
 change green and red, with decisions in the review bar, against what you've accepted (memory.seen.md, beside it on its
 host). What you write, accept or reject is saved to its host a moment after, as long as the Bot hasn't written in it
 since it was read; if it has, the host says so with what it wrote, and what you did is put in with that (merge) and
 saved.
 
-Its other docs (BaudeInternal#356: docs/ in the Bot's folder, its memory memory.md among them) are pages as Record's
+Its other docs (BaudeInternal#356: docs/ in the Bot's folder, its memory their Home, Home.md, as every Record notebook has) are pages as Record's
 are: a page's file <name>.md, its sub-pages in a folder of its name beside it (Work.md, Work/Plans.md: Work:Plans), as
 Zim keeps them (recordstore.page_paths). They're reached from the breadcrumb over it (docs / a page / its sub-page: each
 a menu of the pages under it) or the list of pages beside it (☰ at the breadcrumb's end: Record's own, PagesList), each
@@ -26,7 +26,7 @@ from baudelib import wire, wording  # noqa: E402
 from baudelib.client import UNREACHED  # noqa: E402
 
 PAGE = "Memory"
-MEMORY = "memory"  # (the memory's page: memory.md in the Bot's docs)
+MEMORY = "Home"  # (the memory's page: Home.md in the Bot's docs, Record's recordstore.HOME)
 
 
 def page_path(page):

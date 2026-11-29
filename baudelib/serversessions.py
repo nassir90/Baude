@@ -256,7 +256,7 @@ class ServerSessions:
         """What a chat a Bot started (bot: bot_of's) is told as it starts: that it's the Bot's, with the Bot's docs,
         memory, tasks and the Inbox; and the Bot's memory itself, where the Bot's here (#339)."""
         told = (f"You are working as a child of the Bot {bot['name']}. Its docs and memory are yours too: "
-                "use mcp__mesh__bot_docs to list its docs and read memory.md (paths are relative to docs/) "
+                "use mcp__mesh__bot_docs to list its docs and read Home.md, its memory (paths are relative to docs/) "
                 "and the relevant documents "
                 "before you work. Its tasks are yours too; use the mesh task tools to create and run them. "
                 "You can raise an Inbox ask with your chat tools when the owner must decide.")

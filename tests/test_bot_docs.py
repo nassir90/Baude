@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from baudelib import meshtools, wire
+from baudelib import docsreview, meshtools, wire
 from baudelib.server import Server
 from baudelib.serverstate import bot_dir
 
@@ -45,7 +45,7 @@ class BotDocsTests(unittest.TestCase):
                 listed = ask(op="notes")
                 book = next(b for b in listed["notebooks"] if b["id"] == "bot:" + sid)
                 self.assertEqual(book["name"], "Helper (Bot)")
-                self.assertEqual(book["pages"], {"memory": "", "Guide": "# Guide", "Guide:Style": "# Style"})
+                self.assertEqual(book["pages"], {"Home": "", "Guide": "# Guide", "Guide:Style": "# Style"})
                 self.assertIn("bot:" + sid, listed["ids"])
                 got = ask(op="notes", action="write", changes=[{"id": "bot:" + sid, "pages": {
                     "Guide:Style": "# Style\nplain", "Guide:New": "new", "Guide": None}}])
@@ -87,12 +87,12 @@ class BotDocsTests(unittest.TestCase):
                 self.assertNotEqual(ask(op="bot", session=sid, bot={"name": "Test Bot"})["op"], "error")
                 folder = bot_dir(srv.state_dir, srv.sessions[sid].meta)
                 legacy = os.path.join(folder, "memory.md")
-                os.remove(os.path.join(folder, "docs", "memory.md"))  # (an older Bot before docs existed)
+                os.remove(os.path.join(folder, "docs", "Home.md"))  # (an older Bot before docs existed)
                 with open(legacy, "w") as f:
                     f.write("kept memory")
                 self.assertEqual(ask(op="memory", session=sid)["text"], "kept memory")
                 self.assertFalse(os.path.exists(legacy))
-                self.assertEqual(ask(op="bot_docs", session=sid, action="read", path="memory.md")["text"],
+                self.assertEqual(ask(op="bot_docs", session=sid, action="read", path="Home.md")["text"],
                                  "kept memory")
                 self.assertEqual(ask(op="bot_docs", session=sid, action="write", path="guide/style.md",
                                      text="Use concise PRs")["text"], "Use concise PRs")
@@ -103,7 +103,7 @@ class BotDocsTests(unittest.TestCase):
                     return ask(op="bot_docs", session=sid, action=action, review=True, **fields)
 
                 style = "guide/style.md"
-                self.assertEqual(review("list")["changes"], {"memory.md": "edited", style: "added"})
+                self.assertEqual(review("list")["changes"], {"Home.md": "edited", style: "added"})
                 added = review("read", path=style)
                 self.assertEqual(added["change"], "added")
                 self.assertIsNone(review("review", path=style, revision=added["revision"], decision=True)["change"])
@@ -129,7 +129,7 @@ class BotDocsTests(unittest.TestCase):
                 self.assertEqual(removed["change"], "removed")
                 review("review", path=style, revision=removed["revision"], decision=False)
                 self.assertEqual(file.read_text(), "First change\nUse concise PRs")
-                self.assertEqual(review("list")["changes"], {"memory.md": "edited"})
+                self.assertEqual(review("list")["changes"], {"Home.md": "edited"})
                 history = subprocess.check_output(["git", "-C", folder, "log", "--format=%s", "--", "docs"],
                                                   text=True)
                 self.assertIn("Update Bot docs", history)
@@ -171,6 +171,90 @@ class BotDocsTests(unittest.TestCase):
             finally:
                 ch.close()
                 srv.shutdown()
+
+
+class HomeMigrationTests(unittest.TestCase):
+    """A Bot's memory, docs/memory.md till now (its folder's memory.md before that), becomes its docs' Home
+    (docs/Home.md) as its host starts or its docs are next used: nothing lost, done once."""
+
+    def folder(self, tmp, memory=None, home=None, legacy=None, seen=None):
+        folder = Path(tmp, "bot")
+        Path(folder, "docs").mkdir(parents=True)
+        for path, text in ((Path(folder, "docs", "memory.md"), memory), (Path(folder, "docs", "Home.md"), home),
+                           (Path(folder, "memory.md"), legacy)):
+            if text is not None:
+                path.write_text(text)
+        if seen is not None:
+            Path(folder, "docs.seen.json").write_text(json.dumps(seen))
+        return str(folder)
+
+    def migrated(self, folder):
+        for _ in range(2):  # (twice: the second does nothing)
+            Server.docs_folder(folder)
+        self.assertFalse(os.path.exists(os.path.join(folder, "docs", "memory.md")))
+        self.assertFalse(os.path.exists(os.path.join(folder, "memory.md")))
+        return Path(folder, "docs", "Home.md").read_text()
+
+    def test_memory_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self.folder(tmp, memory="Likes short PRs.\n")
+            self.assertEqual(self.migrated(folder), "Likes short PRs.\n")
+            log = subprocess.check_output(["git", "-C", folder, "log", "--format=%s"], text=True).split("\n")
+            self.assertEqual([line for line in log if line], ["Update Bot docs"])  # (once)
+
+    def test_blank_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.migrated(self.folder(tmp, memory="kept", home="\n  \n")), "kept")
+
+    def test_both_merged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.migrated(self.folder(tmp, memory="memory\n", home="# Home\nnotes\n")),
+                             "memory\n\n# Home\nnotes\n")
+
+    def test_legacy_folder_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(self.migrated(self.folder(tmp, legacy="older")), "older")
+
+    def test_stray_write_folded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self.folder(tmp, memory="memory")
+            self.migrated(folder)
+            Path(folder, "docs", "memory.md").write_text("an old prompt's note")
+            self.assertEqual(self.migrated(folder), "an old prompt's note\n\nmemory")
+            Path(folder, "docs", "memory.md").write_text("an old prompt's note\n\nmemory")
+            self.assertEqual(self.migrated(folder), "an old prompt's note\n\nmemory")  # (the same: not twice)
+
+    def test_seen_entry_dropped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = self.folder(tmp, memory="m", home="", seen={"Home.md": "", "memory.md": "m", "Guide.md": "g"})
+            self.migrated(folder)
+            self.assertEqual(json.loads(Path(folder, "docs.seen.json").read_text()), {"Guide.md": "g"})
+            Path(folder, "docs", "Guide.md").write_text("g")
+            self.assertEqual(docsreview.Review(Path(folder, "docs")).changes(), {})
+
+    def test_host_start(self):
+        """Every Bot's migrated as its host starts."""
+        with tempfile.TemporaryDirectory(prefix="baude-docs-") as tmp:
+            state = os.path.join(tmp, "state")
+            srv = Server(state_dir=state, name="docs-host", log=lambda _t: None,
+                         socket_path=os.path.join(tmp, "host.sock"))
+            cwd = os.path.join(tmp, "work")
+            os.mkdir(cwd)
+            s = srv.start({"prompt": "", "cwd": cwd, "draft": True})
+            s.meta.pop("draft", None)  # (written in: kept)
+            srv.set_bot(s, {"name": "Helper"})
+            folder = bot_dir(state, s.meta)
+            os.remove(os.path.join(folder, "docs", "Home.md"))
+            Path(folder, "docs", "memory.md").write_text("from before")
+            srv.shutdown()
+            again = Server(state_dir=state, name="docs-host", log=lambda _t: None,
+                           socket_path=os.path.join(tmp, "host.sock"))
+            try:
+                self.assertEqual(Path(folder, "docs", "Home.md").read_text(), "from before")
+                self.assertFalse(os.path.exists(os.path.join(folder, "docs", "memory.md")))
+                self.assertEqual(again.bot_memory(again.sessions[s.id])["path"], os.path.join(folder, "docs", "Home.md"))
+            finally:
+                again.shutdown()
 
 
 if __name__ == "__main__":

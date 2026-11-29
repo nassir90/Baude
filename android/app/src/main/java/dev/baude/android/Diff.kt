@@ -59,10 +59,6 @@ private fun wordLineDiff(old: String, new: String): String {
         else if (j < m && (i == n || l[i][j + 1] >= l[i + 1][j])) { ops.add('+' to y[j]); j++ }
         else { ops.add('-' to x[i]); i++ }
     }
-    val gone = ops.filter { it.first == '-' }.sumOf { it.second.length }
-    val body = old.length - head.length
-    if (body > 0 && gone * 2 > body) // (more than half of it changed: the line taken out, then put in, whole, not a
-        return mark(old, DEL_OPEN, DEL_CLOSE) + "  \n" + mark(new, INS_OPEN, INS_CLOSE) // piece here and there)
     // (a short run kept between two changes, spaces and a short word or two, taken into them: one change reads as
     // one, not a word here and there, as Record's do)
     val runs = ArrayList<Pair<Char, List<String>>>()
@@ -71,7 +67,9 @@ private fun wordLineDiff(old: String, new: String): String {
     val sb = StringBuilder(head)
     val del = StringBuilder()
     val ins = StringBuilder()
+    var gone = 0 // (how much of it's struck through, short runs kept between changes too)
     fun flush() {
+        gone += del.length
         if (del.isNotEmpty()) sb.append(DEL_OPEN).append(del).append(DEL_CLOSE)
         if (ins.isNotEmpty()) sb.append(INS_OPEN).append(ins).append(INS_CLOSE)
         del.clear(); ins.clear()
@@ -88,5 +86,8 @@ private fun wordLineDiff(old: String, new: String): String {
         }
     }
     flush()
+    val body = old.length - head.length
+    if (body > 0 && gone * 2 > body) // (more than half of it changed: the line taken out, then put in, whole, not a
+        return mark(old, DEL_OPEN, DEL_CLOSE) + "  \n" + mark(new, INS_OPEN, INS_CLOSE) // piece here and there)
     return sb.toString()
 }

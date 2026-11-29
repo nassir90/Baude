@@ -1154,6 +1154,7 @@ class InboxPage(Gtk.ScrolledWindow):
 
     def __init__(self, win):
         super().__init__(vexpand=True, hexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.add_css_class("inbox-page")  # (the Inbox itself, for a theme's CSS)
         css()
         self.win, self.cards = win, {}
         self.col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_top=18, margin_bottom=18,

@@ -91,6 +91,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, width_request=250)
         self.add_css_class("session-sidebar")
+        self.add_css_class("baude-sidebar")  # (this sidebar itself, for a theme's CSS: session-sidebar is its rows' look, others have it too)
         self.win, self.sessions, self.expanded, self.loading = win, [], set(), False
         self.monitors, self.turn_cache, self.expiry = {}, {}, None  # see watch_rows
         self.clock, self.day, self.midnight = time.time, None, None  # see track_days

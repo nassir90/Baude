@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -234,7 +235,7 @@ fun Modifier.adwCard(c: BaudeColors, radius: Dp = 12.dp): Modifier = this.drawBe
     val card = androidx.compose.ui.graphics.Path().apply {
         addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, size.height, r, r))
     }
-    androidx.compose.ui.graphics.drawscope.clipPath(card, androidx.compose.ui.graphics.ClipOp.Difference) {
+    clipPath(card, androidx.compose.ui.graphics.ClipOp.Difference) {
         drawIntoCanvas { canvas ->
             for ((y, blur, spread, alpha) in ADW_CARD_SHADOWS) {
                 val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {

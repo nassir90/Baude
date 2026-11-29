@@ -28,7 +28,7 @@ from baudelib import wording  # noqa: E402
 from widgets import (  # noqa: E402
     ACCENTS, INSIDE_GAP, PR_COLORS, SCALE_MAX, SCALE_MIN, SETTINGS_WAIT_MS, SHARED_SETTINGS, ZOOM_STEP, _accent,
     _settings_path, _watch, accent_rgba, accent_text_rgba, load_settings, notifications_on, save_settings,
-    theme_accent_rgba, walk,
+    gone, theme_accent_rgba, walk,
 )
 from refkinds import LinkLabel  # noqa: E402
 from pickers import snapshot_faded  # noqa: E402
@@ -105,7 +105,7 @@ def _settings_read():
             import themelook
             themelook.setting_changed()
         for row in list(_following):
-            if row.setting_key in keys:
+            if row.setting_key in keys and not gone(row):  # (not a closed Settings')
                 row.syncing = True
                 try:
                     row.show_setting(now.get(row.setting_key))

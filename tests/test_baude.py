@@ -4433,6 +4433,71 @@ def test_inbox_folds_and_follows_full_width(app):
         close(win)
 
 
+def test_closed_settings_left_alone(app):
+    """Settings closed (and disposed: widgets.discard) is left alone by what comes for it after: the hosts' late
+    answers to its Subscriptions, Telemetry, Dependencies and Theme, Meta's rows synced, a shared setting (Auto restart
+    on update) changed in another app. None of it touches its widgets: no Gtk-CRITICAL, no exception."""
+    import depsview
+    import meta
+    import subscriptionpage
+    import theming
+    import widgets
+    from baudelib import wording
+    win = app.window()
+    asked, old_ask, old_deps = [], subscriptionpage.Ask, depsview.ask
+    subscriptionpage.Ask = lambda where, msg, answered, *a, **kw: asked.append((msg, answered)) or \
+        type("A", (), {"stop": lambda self: None, "send": lambda self, m: False})()
+    depsview.ask = lambda where, done, msg=None: asked.append((msg or {"op": "deps"}, done))
+    before = widgets.load_settings().get("auto_update")
+    err = tempfile.TemporaryFile()
+    saved = os.dup(2)
+    try:
+        dialog = win.open_settings()
+        pump(0.3)
+        row = next(r for r in walk(dialog) if isinstance(r, Adw.SwitchRow)
+                   and r.get_title() == wording.say("updates.auto_restart"))
+        row.set_active(not row.get_active())
+        pump(0.1)
+        first = list(asked)
+        assert any(m.get("what") == "list" for m, _d in first) and any(m.get("op") == "telemetry_read" for m, _d in first)
+        sys.stderr.flush()
+        os.dup2(err.fileno(), 2)
+        dialog.close()
+        pump(0.3)
+        assert widgets.gone(row), "closed: disposed"
+        again = win.open_settings()
+        pump(0.3)
+        assert again is not dialog
+        for msg, done in first:  # (each answered only now, the page it was for closed)
+            op = msg.get("op")
+            done({"accounts": [{"id": "a1", "provider": "claude", "name": "Fern", "kind": "folder"}],
+                  "claude_cli": True, "missing": {}} if op is None and msg.get("what") == "list" else
+                 {"usage": []} if op is None else
+                 {"op": op, "state": {"on": False}} if op in ("telemetry_read", "telemetry_set") else
+                 {"op": op, "deciders": []} if op == "deciders" else
+                 {"op": op, "themes": [{"name": "Mist"}]} if op == "themes" else
+                 {"op": op, "deps": []} if op == "deps" else {"op": "error", "error": "gone"})
+        shared = widgets.load_settings()  # (Record changing them: settings.json written, not through save_settings)
+        with open(widgets._settings_path(), "w") as f:
+            json.dump({**shared, "auto_update": not shared.get("auto_update"),
+                       "meta_code_mode": not shared.get("meta_code_mode")}, f)
+        theming._settings_read()
+        meta.sync_rows()
+        pump(0.5)
+        again.close()
+        pump(0.3)
+    finally:
+        sys.stderr.flush()
+        os.dup2(saved, 2)
+        os.close(saved)
+        subscriptionpage.Ask, depsview.ask = old_ask, old_deps
+        widgets.save_settings(auto_update=before)
+        close(win)
+    err.seek(0)
+    said = err.read().decode(errors="replace")
+    assert "CRITICAL" not in said and "Traceback" not in said, said[-3000:]
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

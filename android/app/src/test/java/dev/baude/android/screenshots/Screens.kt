@@ -458,7 +458,7 @@ abstract class Screens(private val theme: String) {
         accountsFixture()
         show { SettingsScreen({}, {}, page = 1) }
         laidOut()
-        tap("Change this account", nth = 1)
+        tap("Change this account", nth = 2) // (the ledger's rows by name: the two CLI defaults, then Home)
         tap("Remove")
         screen("05e-subscriptions-remove")
     }

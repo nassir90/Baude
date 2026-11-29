@@ -811,6 +811,21 @@ class Presence(Gtk.Widget):
 GLOW_TEXTURES = {}  # ((its pixels' width and height, the accent, the scale): the glow's texture, made once for each)
 
 
+def whose_for(info):
+    """The browser a chat (the sidebar's info) has, {id, name}, or None (none: not a host's chat): a Bot's own; else
+    the profile its host says its tools drive (its listing's browser: a named one, its Bot's, the chats' shared one);
+    else, from a host that doesn't say, the chats' shared one (BaudeInternal#338)."""
+    info = info or {}
+    if not info.get("id") or info.get("remote") is None:
+        return None
+    if info.get("bot"):
+        return {"id": info["id"], "name": (info.get("bot") or {}).get("name") or "Bot"}
+    got = info.get("browser")
+    if isinstance(got, dict) and isinstance(got.get("id"), str) and got["id"]:
+        return {"id": got["id"], "name": str(got.get("name") or got["id"])}
+    return {"id": "chats", "name": "Chats"}
+
+
 class BrowserPane(Gtk.Box):
     """The Browser page: the open Bot's browser on a host (its chat's, or another it uses), watched while shown. bound:
     the BrowserWindow it's in instead (one Bot's, whatever chat's open: an Emission window's bars, not the panel's)."""
@@ -965,11 +980,13 @@ class BrowserPane(Gtk.Box):
     # (whose browser, where)
 
     def show(self, info):
-        """The open chat (the sidebar's info, or None): a Bot's browser watched while this page is shown, on its
-        chat's host to begin with."""
+        """The open chat (the sidebar's info, or None): its browser (whose_for: a Bot's own, else the profile its
+        tools drive, the chats' shared one most often) watched while this page is shown, on its chat's host to begin
+        with."""
         info = info or {}
-        bot = bool(info.get("bot")) and info.get("id") and info.get("remote") is not None
-        sid = info.get("id") if bot else None
+        whose = whose_for(info)
+        bot = whose is not None
+        sid = whose["id"] if bot else None
         if sid == self.sid and (not bot or info.get("remote") is self.home):
             return
         self.stop()
@@ -978,8 +995,9 @@ class BrowserPane(Gtk.Box):
         self.presence.pointer, self.pointer_seen = emissionpointer.BotPointer(), None  # (another Bot's: its own
         # pointer)
         self.sid, self.home, self.info = sid, info.get("remote") if bot else None, info if bot else None
+        self.session = info.get("id") if bot else None  # (the chat's own, its host lists it by: sid's its browser's)
         self.remote = self.home
-        self.name = (info.get("bot") or {}).get("name") if bot else None
+        self.name = whose["name"] if bot else None
         held = (widgets.load_settings().get("browser_read_only") or {}).get(sid or "", False)
         self.read_only.set_active(bool(held))
         self.read_only_set(bool(held))
@@ -1090,7 +1108,7 @@ class BrowserPane(Gtk.Box):
 
     def on_phone(self):
         """Whether the Bot's browser on its chat's host is on a phone now (its host's listing: phonebrowser)."""
-        listed = (getattr(self.home, "sessions", None) or {}).get(self.sid) or {}
+        listed = (getattr(self.home, "sessions", None) or {}).get(getattr(self, "session", None)) or {}
         return self.sid is not None and self.remote is self.home and bool(listed.get("on_phone"))
 
     def show_phone(self):
@@ -1254,7 +1272,7 @@ class BrowserPane(Gtk.Box):
                 self.watch_if_shown()
             else:
                 self.show_phone()
-        listed = (getattr(self.home, "sessions", None) or {}).get(self.sid) or {}
+        listed = (getattr(self.home, "sessions", None) or {}).get(getattr(self, "session", None)) or {}
         acting = bool(listed.get("acting")) and listed.get("state") == "working" and not self.is_out() and \
             getattr(self.home, "state", "alive") == "alive"
         c = widgets.accent_rgba()

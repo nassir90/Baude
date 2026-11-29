@@ -410,10 +410,11 @@ class SidePanel(Gtk.Box):
     def bot_changed(self, info):
         """The open chat (info: the sidebar's, or None) a Bot or not: its Memory page shown, and read, or hidden."""
         bot = bool(info and info.get("bot"))
-        if not bot and self.stack.get_visible_child_name() in ("memory", "browser", "tasks"):
+        if not bot and self.stack.get_visible_child_name() in ("memory", "tasks") or \
+                self.stack.get_visible_child_name() == "browser" and browserpane.whose_for(info) is None:
             self.stack.set_visible_child_name("meta")
         self.memory_page.set_visible(bot)
-        self.browser_page.set_visible(bot)
+        self.browser_page.set_visible(browserpane.whose_for(info) is not None)  # (every chat on a host has one)
         self.tasks_page.set_visible(bot)
         self.tasks.show(info)
         self.browser.show(info)

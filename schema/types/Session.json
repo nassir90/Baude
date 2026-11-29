@@ -146,6 +146,10 @@
       "type": ["string", "null"],
       "description": "The session it was forked from."
     },
+    "browser": {
+      "anyOf": [{"$ref": "BotRef.json"}, {"type": "null"}],
+      "description": "The browser profile its browser tools drive (a Bot's own, a named one, its Bot's, or the chats' shared one): what a head's Browser page watches for it."
+    },
     "spawned_by": {
       "type": ["string", "null"],
       "description": "The chat whose mesh tools started it (start's spawned_by), or the Bot whose task's run started it."

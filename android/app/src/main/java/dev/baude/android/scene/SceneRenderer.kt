@@ -39,8 +39,9 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
     data class Stats(val fps: Float, val frameMs: Float, val worstMs: Float, val draws: Int, val triangles: Int,
                      val width: Int, val height: Int, val samples: Int, val hdr: Boolean)
 
-    /** One thing a slot is bound to (a chat): its key, and what its tag says. */
-    data class SlotItem(val key: String, val label: String)
+    /** One thing a slot is bound to (a chat, a Bot, an ask): its key, what its tag says, its kind ("chat", "bot",
+     * "ask": the slot's `kinds` may give each its own variants) and a picture for its tag (a Bot's). */
+    data class SlotItem(val key: String, val label: String, val kind: String = "chat", val picture: Bitmap? = null)
 
     // ---- what the GL thread draws
 
@@ -284,11 +285,10 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
             }
         }
         for (s in (scene.optJSONArray("slots") ?: JSONArray()).objects()) {
-            val variants = s.getJSONArray("variants")
-            for (v in 0 until variants.length()) {
-                val name = variants.getString(v)
-                slotTemplates[name] = place(s.getString("model"), Mat.identity(), name, null)
-            }
+            val names = HashSet<String>()
+            s.getJSONArray("variants").let { a -> for (v in 0 until a.length()) names += a.getString(v) }
+            s.optJSONObject("kinds")?.let { k -> k.keys().forEach { kk -> k.optJSONArray(kk)?.let { a -> for (v in 0 until a.length()) names += a.getString(v) } } }
+            for (name in names) slotTemplates[name] = place(s.getString("model"), Mat.identity(), name, null)
             s.optJSONObject("drag")?.optJSONObject("string")?.let { st ->
                 stringCalm = color(st.optString("color", "#f9e8b4")); stringTaut = color(st.optString("tautColor", "#e05a55"))
                 physics?.apply {
@@ -588,8 +588,8 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         val keep = slots.associateBy { it.key }
         val next = ArrayList<Slot>()
         for ((i, it) in want.withIndex()) {
-            val s = keep[it.key] ?: newSlot(spec, it.key, i)
-            if (s.item?.label != it.label) { s.item = it; tag(s, spec) }
+            val s = keep[it.key] ?: newSlot(spec, it.key, i, it.kind)
+            if (s.item != it) { s.item = it; tag(s, spec) }
             next += s
         }
         for (old in slots) if (old !in next) {
@@ -599,9 +599,9 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         slots.clear(); slots += next
     }
 
-    private fun newSlot(spec: JSONObject, key: String, index: Int): Slot {
+    private fun newSlot(spec: JSONObject, key: String, index: Int, kind: String): Slot {
         val s = Slot(key, spec)
-        val variants = spec.getJSONArray("variants")
+        val variants = spec.optJSONObject("kinds")?.optJSONArray(kind)?.takeIf { it.length() > 0 } ?: spec.getJSONArray("variants")
         val h = key.hashCode()
         val variant = variants.getString(Math.floorMod(h, variants.length()))
         val template = slotTemplates[variant].orEmpty()
@@ -678,7 +678,7 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         val t = spec.optJSONObject("tag") ?: return
         val node = t.optString("node", "tag")
         val label = s.item?.label.orEmpty()
-        val w = t.optInt("width", 320); val h = t.optInt("height", 96)
+        val w = t.optInt("width", 320); var h = t.optInt("height", 96)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val cv = android.graphics.Canvas(bmp)
         val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
@@ -691,12 +691,26 @@ class SceneRenderer(private val pkg: ThemePackage, private val events: Events) :
         if (hole != "none") { paint.color = android.graphics.Color.parseColor(hole); cv.drawCircle(h * 0.23f, h / 2f, h * 0.075f, paint) }
         paint.color = android.graphics.Color.parseColor(t.optString("ink", "#2a1d14"))
         paint.typeface = fontFace ?: android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.BOLD)
-        val lines = t.optInt("lines", 1).coerceIn(1, 3)
+        var lines = t.optInt("lines", 1).coerceIn(1, 3)
         val centre = t.optString("align") == "center"
         val room = w - left - h * 0.15f
+        // (a picture of its own (a Bot's), round, over its words, which then keep to one line under it)
+        val pic = s.item?.picture
+        if (pic != null && centre) {
+            val d = h * 0.6f
+            val shader = android.graphics.BitmapShader(pic, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+            val m = android.graphics.Matrix(); val sc = d / minOf(pic.width, pic.height)
+            m.setScale(sc, sc); m.postTranslate(w / 2f - pic.width * sc / 2, h * 0.04f + d / 2 - pic.height * sc / 2)
+            shader.setLocalMatrix(m)
+            val pp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { this.shader = shader }
+            t.optString("glow").ifEmpty { null }?.let { g ->
+                cv.drawCircle(w / 2f, h * 0.04f + d / 2, d / 2 + h * 0.02f, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.parseColor(g) }) }
+            cv.drawCircle(w / 2f, h * 0.04f + d / 2, d / 2, pp)
+            cv.translate(0f, h * 0.64f); h = (h * 0.36f).toInt(); lines = 1
+        }
         val glow = t.optString("glow").ifEmpty { null }?.let(android.graphics.Color::parseColor)
         if (glow != null) paint.setShadowLayer(h * 0.08f / lines, 0f, h * 0.012f, glow)
-        var size = h * 0.5f / lines.coerceAtMost(2) * (if (lines > 1) 1.25f else 1f)
+        var size = h * (if (pic != null && centre) 0.78f else 0.5f) / lines.coerceAtMost(2) * (if (lines > 1) 1.25f else 1f)
         paint.textSize = size
         fun split(): List<String> {
             if (lines == 1 || paint.measureText(label) <= room) return listOf(label)

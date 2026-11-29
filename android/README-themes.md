@@ -50,7 +50,13 @@ fonts/, skin/     the skin's fonts and pictures
 | `stage` | how much of the screen's height Home leaves open at its top for the scene (0.45 if none) |
 | `loading` | colours, top to bottom, shown while it loads (the theme's ground colour if none) |
 | `physics` | `{ground, pillar: [x, z, r, top], bounds: [x0, x1, z0, z1], gravity?, shape?, hover?}`: `gravity` (9.8 if none; 0 floats), `shape: "ball"` (bodies push each other apart as balls, in 3D, not as boxes on the ground), `hover: {spring, damping, wander, upright}` (below) |
-| `slots` | things bound to the app's data: `[{bind: "chats", max, model, variants: [node, ...], layout: {r0, dr, spacing} \| {type: "scatter", box}, tag: {node, paper, ink, hole, width, height, align?, lines?, glow?}, tap: "open", drag: {string: {stretch, force, damping, snap, color?, tautColor?}}}]` |
+| `slots` | things bound to the app's data: `[{bind: "chats" \| ["bots", "asks", "recent"], take?, max, kinds?, model, variants: [node, ...], layout: {r0, dr, spacing} \| {type: "scatter", box}, tag: {node, paper, ink, hole, width, height, align?, lines?, glow?}, tap: "open", drag: {string: {stretch, force, damping, snap, color?, tautColor?}}}]` |
+
+`bind` is `"chats"` (Bots and the newest chats, as Home lists them, up to 14) or a list of sources taken in turn,
+each up to `take`'s count for it (`{"bots": 4, "asks": 4, "recent": 3}`), till `max`: `"bots"` (each with its picture,
+or its initials on its avatar's colours, drawn over its tag's words), `"asks"` (what waits on you in the Inbox: a tap
+opens the ask) and `"recent"` (the newest chats that aren't Bots). `kinds` gives each kind of thing its own variants
+(`{"bot": [...], "ask": [...]}`; a chat's are `variants`), so a Bot's can be bigger than a chat's.
 
 A slot makes one copy of a variant node for each chat (the variant picked by the chat's key), laid out in arcs
 facing the camera, each a box that falls and rests on the ground. Its `tag` node gets a texture of its own with

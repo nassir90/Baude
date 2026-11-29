@@ -120,11 +120,12 @@ class WindowDrafts:
     @staticmethod
     def join_drafts(first, then):
         """Two drafts for one chat (another window's, and this one's) as one: first's text, then then's (the same text
-        once), and what's attached to either; the caret where then's was."""
+        once: one that has the other's in it already is the two, BaudeInternal#415), and what's attached to either;
+        the caret where then's was."""
         a, b = first["text"], then["text"]
-        if not a.strip() or a.strip() == b.strip():
+        if not a.strip() or a.strip() in b:
             text, caret = b, then.get("caret")
-        elif not b.strip():
+        elif not b.strip() or b.strip() in a:
             text, caret = a, first.get("caret")
         else:
             text, caret = f"{a}\n\n{b}", [c + len(a) + 2 for c in then.get("caret") or [len(b)] * 2]
@@ -145,12 +146,15 @@ class WindowDrafts:
         chat's typing not yet saved goes to its host first (flush_host_draft); dirty: its host hadn't taken it yet."""
         text, atts = widgets.typed_text(self.input), list(self.attachments)
         dirty = self.flush_host_draft()
+        hosts = self.hd_open() and self.hd.get("text") is not None  # (the box had its host's draft: its own newer)
         epoch, base = (self.hd.get("typed_in", 0), self.hd.get("base", "")) if self.hd_open() else (0, "")
         self.hd = {"sid": None}  # (its host's draft no longer this box's)
         if text.strip() or atts or queue:
             draft = {"text": text, "caret": widgets.caret_of(self.input), "attachments": atts, "dirty": dirty,
                      "epoch": epoch, "base": base, **({"queue": queue} if queue else {})}
             if (other := self.DRAFTS.pop(key, None)) is not None:
+                if hosts and not other.get("dirty"):  # (another window's copy of what its host had: older than this
+                    other = {**other, "text": ""}      # box's, which went on from it, not written into it again: #415)
                 draft = {**self.join_drafts(other, draft), "epoch": epoch, "base": base}
                 draft["dirty"] = dirty or bool(other.get("dirty"))
             self.DRAFTS[key] = draft

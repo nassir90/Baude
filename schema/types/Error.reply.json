@@ -8,7 +8,10 @@
       "description": "What it is."
     },
     "req": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "description": "The request's number, the client's pick: its answers carry it back."
     },
     "error": {
@@ -16,15 +19,39 @@
       "description": "What's wrong."
     },
     "code": {
-      "enum": ["unsupported_operation", "invalid_data_type", "access_denied", "stale_draft"],
-      "description": "One of the schema's own refusals; stale_draft: a draft_save written before the draft's last send (its epoch less than its host's), not kept."
+      "enum": [
+        "unsupported_operation",
+        "invalid_data_type",
+        "access_denied",
+        "stale_draft",
+        "background_running"
+      ],
+      "description": "One of the schema's own refusals; stale_draft: a draft_save written before the draft's last send (its epoch less than its host's), not kept. background_running: a Bot's rotate refused as it's listed running something in the background (detail: what); rotate anyway goes ahead."
     },
     "detail": {
       "type": "string",
       "description": "A refusal's: what was wrong (the op, or the field and why), for a person to read; code, not this, says which refusal it is."
     },
     "denied": {
-      "enum": ["shell", "browser_read", "browser_write", "providers", "model_files", "spawn", "manage_read", "manage_write", "kube_read", "kube_write", "docker_read", "docker_write", "databases", "subscriptions_read", "subscriptions_write", "access_read", "access_write"],
+      "enum": [
+        "shell",
+        "browser_read",
+        "browser_write",
+        "providers",
+        "model_files",
+        "spawn",
+        "manage_read",
+        "manage_write",
+        "kube_read",
+        "kube_write",
+        "docker_read",
+        "docker_write",
+        "databases",
+        "subscriptions_read",
+        "subscriptions_write",
+        "access_read",
+        "access_write"
+      ],
       "description": "access_denied's: the rule refused (AccessRules'): a capability, or one side of one split into read and write."
     },
     "plain": {
@@ -52,11 +79,17 @@
       "description": "memory's refusal: the memory as the Bot left it."
     },
     "seen": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "memory's refusal: what the user's accepted of it."
     },
     "mtime": {
-      "type": ["number", "null"],
+      "type": [
+        "number",
+        "null"
+      ],
       "description": "memory's refusal: its mtime (ns; a phone's, seconds)."
     },
     "path": {
@@ -68,6 +101,9 @@
       "description": "stale_draft's, of an Inbox ask's box: the ask."
     }
   },
-  "required": ["op", "error"],
+  "required": [
+    "op",
+    "error"
+  ],
   "additionalProperties": false
 }

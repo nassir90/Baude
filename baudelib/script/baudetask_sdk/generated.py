@@ -2592,9 +2592,10 @@ class Error(Obj):
     host's access rules refuse is answered with code access_denied (error "access denied"), denied naming the rule.
 
         error (string): What's wrong.
-        code ('unsupported_operation' | 'invalid_data_type' | 'access_denied' | 'stale_draft'): One of the
-            schema's own refusals; stale_draft: a draft_save written before the draft's last send (its epoch
-            less than its host's), not kept.
+        code ('unsupported_operation' | 'invalid_data_type' | 'access_denied' | 'stale_draft' |
+            'background_running'): One of the schema's own refusals; stale_draft: a draft_save written before
+            the draft's last send (its epoch less than its host's), not kept. background_running: a Bot's rotate
+            refused as it's listed running something in the background (detail: what); rotate anyway goes ahead.
         detail (string): A refusal's: what was wrong (the op, or the field and why), for a person to read; code,
             not this, says which refusal it is.
         denied ('shell' | 'browser_read' | 'browser_write' | 'providers' | 'model_files' | 'spawn' |
@@ -4976,7 +4977,7 @@ class Ops(Area):
         """
         return self._call("resume_cancel", {"session": session}, host, Obj)
 
-    def rotate(self, *, session=None, model=None, effort=None, demote=None, host=None):
+    def rotate(self, *, session=None, model=None, effort=None, demote=None, anyway=None, host=None):
         """rotate (Rotate): A Bot's conversation archived as a past thread of its own ("<Bot> / <its title>", read-
         only), and the Bot carried on in a new, empty one with a new agent (on another model if one's given): its
         id, name, picture, memory, tasks, browser and rules as they were. Refused while it's at a turn or one of its
@@ -4989,9 +4990,12 @@ class Ops(Area):
             demote (boolean or None): Demote (BaudeInternal#373): its conversation made a chat of its own under
                 the Bot (not archived, not read-only, carried on in on any model), the Bot carried on afresh;
                 model is ignored.
+            anyway (boolean or None): Rotated even while it's listed as running something in the background
+                (refused so, code background_running): what's listed is let go of, as its agent is. A task can
+                end without its agent saying so and stay listed.
         """
-        return self._call("rotate", {"session": session, "model": model, "effort": effort,
-                                     "demote": demote}, host, Obj)
+        return self._call("rotate", {"session": session, "model": model, "effort": effort, "demote": demote,
+                                     "anyway": anyway}, host, Obj)
 
     def run_task(self, *, session=None, id=None, inputs=None, waited=None, host=None):
         """run_task (RunTask): One of a Bot's tasks run now, by hand.

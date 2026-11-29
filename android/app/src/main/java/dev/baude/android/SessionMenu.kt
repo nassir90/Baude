@@ -1,5 +1,7 @@
 package dev.baude.android
 
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -113,6 +115,8 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
     val sid = s.id.orEmpty()
     var page by remember { mutableStateOf("items") }
     var renaming by remember { mutableStateOf(false) }
+    var anyway by remember { mutableStateOf<Pair<Boolean, String>?>(null) } // (a rotate refused as it's listed running
+    // something in the background: (demote, what), to rotate anyway)
     var trashing by remember { mutableStateOf(false) }
     var botting by remember { mutableStateOf(false) }
     var grouping by remember { mutableStateOf(false) }
@@ -148,11 +152,7 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
         val canRotate = !gone && s.bot != null && takes(h, "rotate")
         fun rotate(demote: Boolean = false) {
             dismiss()
-            val msg = Msg.Rotate(session = sid).json()
-            if (demote) msg.put("demote", true) // (the conversation a chat of its own under the Bot: #373)
-            Mesh.ask(h, msg) { r ->
-                if (r.optString("op") != "rotated") toast(Wording.Trash.hostRefused(host = Mesh.label(h), op = "rotate", why = said(r)))
-            }
+            rotateBot(h, sid, demote, false) { what -> anyway = demote to what }
         }
         // (in groups, as the desktop's bot_menu: what it is; its conversation; where it's kept; it gone)
         if (s.bot != null && !gone) {
@@ -203,8 +203,39 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
         }
     }
     if (renaming) RenameSession(item) { renaming = false }
+    anyway?.let { (demote, what) ->
+        val c = LocalBaude.current
+        AlertDialog(
+            onDismissRequest = { anyway = null },
+            title = { Text(Wording.Sidebar.rotateAnywayHeading) },
+            text = { Text(Wording.Sidebar.rotateAnywayBody(what = what), style = Type.body, color = c.fg) },
+            confirmButton = { Button(Wording.Sidebar.rotateAnyway, destructive = true) {
+                anyway = null
+                rotateBot(item.hostId, item.s.id.orEmpty(), demote, true) { _ -> }
+            } },
+            dismissButton = { Button(Wording.Common.cancel) { anyway = null } },
+            containerColor = c.dialog,
+        )
+    }
     if (trashing) MoveToTrash(item) { trashing = false }
     if (botting) BotSettings(item) { botting = false }
     if (grouping) GroupName(new = true, moveKey = "$h/$sid") { grouping = false }
     if (accessing) ChatAccess(item) { accessing = false }
+}
+
+
+/** A Bot's conversation rotated (demote: made a chat of its own under the Bot, #373) on its host; anyway: even while
+ * it's listed as running something in the background. A refusal for that calls refused with what's listed (to offer
+ * Rotate Anyway); any other's toasted. */
+fun rotateBot(h: String, sid: String, demote: Boolean, anyway: Boolean, refused: (String) -> Unit) {
+    val msg = Msg.Rotate(session = sid).json()
+    if (demote) msg.put("demote", true)
+    if (anyway) msg.put("anyway", true)
+    Mesh.ask(h, msg) { r ->
+        when {
+            r.optString("op") == "rotated" -> {}
+            r.optString("code") == "background_running" -> refused(r.optString("detail"))
+            else -> toast(Wording.Trash.hostRefused(host = Mesh.label(h), op = "rotate", why = Msg.Error.from(r).said.orEmpty()))
+        }
+    }
 }

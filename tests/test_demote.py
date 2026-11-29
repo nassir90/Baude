@@ -15,7 +15,7 @@ class DemoteTests(unittest.TestCase):
                                              "fork_from": "old", "bot_of": "other",
                                              "title": "Juniper / Planning the release"})
         saved, said = [], []
-        host = types.SimpleNamespace(rotate=lambda s, emit=True: thread, save=saved.append, log=said.append,
+        host = types.SimpleNamespace(rotate=lambda s, emit=True, anyway=False: thread, save=saved.append, log=said.append,
                                      changed=lambda: None)
         bot = types.SimpleNamespace(id="b1", meta={"bot": {"name": "Juniper"}})
         got = ServerRunning.demote(host, bot)

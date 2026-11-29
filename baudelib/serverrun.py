@@ -29,6 +29,14 @@ def catalogued_kube(item):
     return item.get("kind") == "k8s" or item.get("icon") == "k8s"
 
 
+
+class BackgroundRunning(ValueError):
+    """A Bot can't be rotated: it's listed as running these in the background (whats)."""
+
+    def __init__(self, whats):
+        super().__init__(wording.say("host_errors.background_running"))
+        self.whats = [w for w in whats if w] or ["?"]
+
 class ServerRunning:
     """Server's running: serving its socket, shutting down, a head's requests, feedback, tasks and Bots."""
 
@@ -1187,8 +1195,12 @@ class ServerRunning:
                 return reply("bot_set", session=self.set_bot(s, msg.get("bot")))
             if op == "rotate":  # (a Bot's conversation archived as a past thread of its own; the Bot goes on afresh,
                 try:              # on model if it's given)
-                    thread = self.demote(s) if msg.get("demote") else self.rotate(s) if msg.get("model") is None \
+                    thread = self.demote(s, anyway=bool(msg.get("anyway"))) if msg.get("demote") else \
+                        self.rotate(s, anyway=bool(msg.get("anyway"))) if msg.get("model") is None \
                         else self.rotate_to(s, msg["model"], msg.get("effort"))
+                except BackgroundRunning as e:  # (what it says is running: the head may rotate anyway)
+                    return reply("error", error=str(e), plain=True, code="background_running",
+                                 detail=", ".join(e.whats))
                 except (OSError, ValueError) as e:
                     return reply("error", error=str(e), plain=True)
                 return reply("rotated", session=s.listing(), thread=thread.listing() if thread is not None else None)
@@ -1479,7 +1491,7 @@ class ServerRunning:
     THREAD_KEYS = ("path", "cli_id", "title", "prompt", "said", "written", "cut", "context_usage", "codex_started",
                    "fork_from", "adopted", "desktop", "ended", "seen")
 
-    def rotate(self, s, emit=True):
+    def rotate(self, s, emit=True, anyway=False):
         """(under the lock) A Bot's conversation archived as a past thread (a session of its own, read-only, named
         "<Bot> / <its title>"), and the Bot carried on in a new, empty one with a new agent: its id, name, picture,
         memory, tasks, browser, rules and place all as they were. Refused (ValueError) while it's at a turn, asking,
@@ -1488,7 +1500,10 @@ class ServerRunning:
         one left half done is undone or finished as the host next starts (settle_rotations), or at once if a step
         fails here. The thread: the new session, as it's kept."""
         bot = s.meta.get("bot")
-        self.can_rotate(s)
+        self.can_rotate(s, anyway)
+        if anyway:  # (what it's listed as running: let go of, as its agent goes too)
+            self.forget_session_commands(s)
+            s.background_agents.clear()
         if s.transcript() is None:
             raise ValueError(wording.say("host_errors.nothing_to_rotate"))
         self.rescan(s)  # (its title as its transcript has it now)
@@ -1551,12 +1566,12 @@ class ServerRunning:
             self.changed()
         return thread
 
-    def demote(self, s):
+    def demote(self, s, anyway=False):
         """(under the lock) A Bot's conversation made a chat of its own, nested under the Bot (BaudeInternal#373): as
         rotate, but its past thread isn't archived nor read-only, it's a chat as any other, under the Bot
         (spawned_by), named as it was, to carry on in on whatever model (one out of quota, say, gone on in on another);
         the Bot carries on afresh. Refused as rotate is. The chat: the new session."""
-        thread = self.rotate(s, emit=False)
+        thread = self.rotate(s, emit=False, anyway=anyway)
         for key in ("archived", "thread_of", "seen", "fork_from", "desktop", "bot_of",
                     "bot_child_archive_at", "bot_child_reused"):
             thread.meta.pop(key, None)
@@ -1568,15 +1583,17 @@ class ServerRunning:
         self.changed()
         return thread
 
-    def can_rotate(self, s):
+    def can_rotate(self, s, anyway=False):
         """(under the lock) Refused (ValueError) if a session can't be rotated now: it isn't a Bot, or it's at a turn,
-        asking, running commands or agents in the background, or a task's ask waits on it."""
+        asking, running commands or agents in the background (BackgroundRunning, saying what: anyway, rotated all the
+        same, what it ran let go with its agent: a task can end without its agent saying so, and stay listed), or a
+        task's ask waits on it."""
         if not s.meta.get("bot"):
             raise ValueError(wording.say("host_errors.not_a_bot"))
         if s.busy or s.asks or s.queued:
             raise ValueError(wording.say("host_errors.at_a_turn"))
-        if s.commands() or s.background_agents:
-            raise ValueError(wording.say("host_errors.background_running"))
+        if (s.commands() or s.background_agents) and not anyway:
+            raise BackgroundRunning([c["what"] for c in s.commands()] + sorted(s.background_agents))
         if self.tasks.asking(s.id):
             raise ValueError(wording.say("host_errors.task_asking"))
 

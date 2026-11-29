@@ -4854,6 +4854,23 @@ def test_sidebar_bot_picture_after_row_disposal(app):
         close(win)
 
 
+
+def test_rotate_anyway_when_listed_running(app):
+    """A Bot listed as running something in the background (a task that ended without its agent saying so, say):
+    rotate's refused with code background_running and what's listed; rotate anyway goes ahead, and lets it go."""
+    from baudelib import serverrun
+    from types import SimpleNamespace as NS
+    s = NS(id="b1", meta={"bot": {"name": "Fern"}}, busy=False, asks={}, queued=[], background_agents=set(),
+           commands=lambda: [{"id": "m1", "what": "watch PRs", "since": 0, "background": True}])
+    host = NS(tasks=NS(asking=lambda _sid: False))
+    try:
+        serverrun.ServerRunning.can_rotate(host, s)
+        raise AssertionError("refused")
+    except serverrun.BackgroundRunning as e:
+        assert e.whats == ["watch PRs"]
+    serverrun.ServerRunning.can_rotate(host, s, anyway=True)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

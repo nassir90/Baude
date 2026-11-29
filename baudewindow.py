@@ -713,6 +713,31 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
                 self.schema: "databases", self.lightbox: "image",
                 self.terminal: "terminal"}
 
+    def inbox_state(self):
+        """What of the Inbox a restart puts back (BaudeInternal#372): whether its page was shown, the asks open in its
+        tabs (by host key and id) and the one shown; None if it wasn't opened."""
+        tabs = getattr(self, "inbox_tabs", None)
+        if tabs is None or tabs.get(("inbox",)) is None:
+            return None
+        current = tabs.current()
+        asks = [list(k[1:]) for k in tabs.pages if isinstance(k, tuple) and k and k[0] == "ask"]
+        shown = next((list(k[1:]) for k, page in tabs.pages.items() if isinstance(k, tuple) and k and k[0] == "ask"
+                      and panels.tab_child(page) is current), None)
+        return {"shown": self.main_stack.get_visible_child_name() == "inbox", "asks": asks, "ask": shown}
+
+    def put_inbox(self, state):
+        """The Inbox as a restart found it (inbox_state): its asks' tabs opened again (those still there), the one
+        shown shown, its page shown if it was."""
+        if not isinstance(state, dict):
+            return False
+        for key, aid in state.get("asks") or ():
+            self.open_ask(key, aid, select=False)
+        if state.get("shown"):
+            self.open_inbox()
+            if state.get("ask"):
+                self.open_ask(*state["ask"])
+        return False
+
     def restart_state(self):
         """What a restart brings back: the chat, where it was scrolled to, the window, and whatever's being written: the
         draft (its caret and attachments too), its queue, a side question typed over their list, a Feedback note put
@@ -733,6 +758,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             "queue": self.queue_saved(q) if (q := self.queue_state()) else None,  # (the open chat's: put_queue)
             "feedback_draft": self.feedback_draft.state() if self.feedback_draft else None,
             "fixes": fixes_page.state() if fixes_page else None, "fixes_shown": self.tabs.current() is fixes_page,
+            "inbox": self.inbox_state(),  # (the Inbox's page and its asks' tabs, the one shown: #372)
             "model": self.model, "mode": self.mode, "cost": self.total_cost,
             "size": [self.get_width(), self.get_height()], "maximized": self.is_maximized(),
             "frame": window_frame(self),  # (macOS: the display it's on, where; put back by put_back)
@@ -773,6 +799,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             self.update_status()
         if state.get("fixes"):
             self.open_fixes(select=bool(state.get("fixes_shown"))).restore(state["fixes"])
+        if state.get("inbox"):
+            GLib.timeout_add(1500, lambda: self.put_inbox(state["inbox"]) and False)  # (once the hosts have said
+            # their asks, as they're reached again)
         if self.resume_pending and not state.get("viewing"):
             # baude itself was running this session: nobody else is writing it
             self.tail.last_written, self.tail.turn_open = 0.0, False

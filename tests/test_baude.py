@@ -3178,6 +3178,8 @@ def test_start_prompt_without_sender_tag():
     said = labels_text(view)
     assert "baude-sender" not in said and "not from your user" not in said, said
     assert "Fix the streaming bug" in said, said
+    win_bubble = baude.BaudeWindow.user_bubble(types.SimpleNamespace(), head, [])
+    assert "baude-sender" not in labels_text(win_bubble), "nor in a message drawn as yours (#374)"
 
 def test_draft_on_a_model_not_here_starts_on_default(app):
     """A new chat whose model the host can't run (picked for another host: BaudeInternal#351) starts there all the
@@ -3372,19 +3374,19 @@ def test_subscriptions_host_filter(app):
     import subscriptionpage
     import widgets
     win = app.window()
-    hosts = [("local", {"via": "local"}, "Here"), ("lab", {"via": "ssh", "dest": "lab"}, "Lab")]
+    hosts = [("local", {"via": "local"}, "local"), ("lab", {"via": "ssh", "dest": "lab"}, "Lab")]
     old = subscriptionpage.hosts_here
     subscriptionpage.hosts_here = lambda _w: hosts
     widgets.save_settings(subscription_hosts=None, subscription_view=None)
     try:
         page = subscriptionpage.Page(win)
-        assert [s.host for s in page.sections] == ["Here"] and not page.sections[0].named
+        assert [s.host for s in page.sections] == ["local"] and not page.sections[0].named
         popover = page.hosts_btn.get_popover()
         page.checks["lab"].set_active(True)
         assert page.hosts_btn.get_popover() is popover, "the menu made once: left open as it's ticked"
-        assert [s.host for s in page.sections] == ["Here", "Lab"] and page.sections[1].named
+        assert [s.host for s in page.sections] == ["local", "Lab"] and page.sections[1].named
         page.by_provider.set_active(True)
-        assert [(s.providers, s.host) for s in page.sections][:2] == [(("claude",), "Here"), (("claude",), "Lab")]
+        assert [(s.providers, s.host) for s in page.sections][:2] == [(("claude",), "local"), (("claude",), "Lab")]
         page.every.set_active(True)
         assert page.hosts_btn.get_label() == "All hosts"
         again = subscriptionpage.Page(win)
@@ -3420,6 +3422,33 @@ def test_access_host_groups(app):
         dlg.close()
     finally:
         accessview.ask = old
+        close(win)
+
+
+def test_restart_puts_the_inbox_back(app):
+    """A restart puts back the Inbox as it was (BaudeInternal#372): its page if it was shown, the asks open in its
+    tabs, the one shown."""
+    import scenes_inbox
+    import scenes_panels
+    win = scenes_inbox.base(app)
+    try:
+        page = win.open_inbox()
+        pump(0.3)
+        aid = next(iter(page.cards))[1]
+        key = scenes_panels.NET["lab"][1].key
+        win.open_ask(key, aid)
+        pump(0.2)
+        state = win.restart_state()["inbox"]
+        assert state == {"shown": True, "asks": [[key, aid]], "ask": [key, aid]}, state
+        win.inbox_tabs.close(("ask", key, aid))
+        win.show_chat()
+        pump(0.2)
+        win.put_inbox(state)
+        pump(0.3)
+        assert win.main_stack.get_visible_child_name() == "inbox"
+        assert win.inbox_tabs.get(("ask", key, aid)) is not None
+        assert isinstance(win.inbox_tabs.current(), baude.inboxview.AskPage)
+    finally:
         close(win)
 
 

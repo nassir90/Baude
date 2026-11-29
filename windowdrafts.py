@@ -685,8 +685,8 @@ class WindowDrafts:
             for a in atts:
                 row.append(attachment_widget(a, 96))
             bubble.append(row)
-        if text:
-            bubble.append(MarkdownView(text))
+        if text:  # (never the line a host puts at a message's head for its agent, wherever it's drawn: #374)
+            bubble.append(MarkdownView(baudelib.wire.unsaid(text).strip() or text))
         return bubble
 
     def chat_senders(self):

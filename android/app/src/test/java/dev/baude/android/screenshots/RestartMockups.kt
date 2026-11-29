@@ -66,7 +66,10 @@ abstract class RestartMockups(private val theme: String) {
 
     private fun host(paused: Boolean, other: Boolean = false) {
         val c = FixtureConnection.up(activity, Host(id = "h1", name = "lab-mac", user = "dev", address = "lab-mac")) {
-            sent.add(it.toString()); null }
+            sent.add(it.toString())
+            if (it.optString("op") == "update") org.json.JSONObject().put("op", "updating")
+                .put("restart", Mesh.conn("h1")?.info?.restart?.json()) else null
+        }
         c.info = Msg.Info(id = "h1", name = "lab-mac", home = "/home/dev", restart = Msg.RestartState(by = "head",
             paused = paused, blockers = listOf(
                 Msg.RestartBlocker(kind = "chat", session = "s1", name = "Refactor settings", what = "npm test -- --watch=false"),
@@ -169,6 +172,26 @@ abstract class RestartMockups(private val theme: String) {
         host(true)
         tap(Wording.Hosts.restartDetails)
         shoot("blockers")
+    }
+
+    @Test fun updateBlockers() {
+        host(true)
+        val c = Mesh.conn("h1")!!
+        val info = Msg.Info(id = "h1", name = "lab-mac", home = "/home/dev", commit = "a".repeat(40), behind = 1,
+            mesh = Msg.MeshView(newest = "b".repeat(40)), restart = c.info?.restart)
+        c.info = info
+        Mesh.infos["h1"] = info
+        val h = Host(id = "h1", name = "lab-mac", user = "dev", address = "lab-mac")
+        Mesh.hosts.add(h)
+        try {
+            activity.setContent { BaudeTheme { dev.baude.android.MeshScreen(back = {}) } }
+            settle()
+            tap(Wording.UpdateBar.update)
+            shoot("update-blockers")
+        } finally {
+            Mesh.hosts.remove(h)
+            Mesh.infos.remove("h1")
+        }
     }
 
     @Test fun seeThread() {

@@ -489,6 +489,7 @@ class WindowView:
             listed = self.remote.sessions.get(self.session_id) or {}
             return "inactive" if self.remote.state == "dead" else \
                 {"working": "working", "waiting": "waiting"}.get(listed.get("state"),
+                                                                 "waiting" if listed.get("cut") else  # (#392)
                                                                  "done" if unseen(listed) else "inactive")
         if self.resume_pending:  # only viewing: what the program writing it is doing
             return self.tail.state()
@@ -496,8 +497,9 @@ class WindowView:
             return "waiting"
         if self.busy or self.running_tasks():
             return "working"
-        if self.remote is not None:  # (a host's chat between turns: done till its turn's end is seen on a head)
-            return "done" if unseen(self.remote.sessions.get(self.session_id)) else "inactive"
+        if self.remote is not None:  # (a host's chat between turns: done till its turn's end is seen on a head; cut
+            listed = self.remote.sessions.get(self.session_id) or {}  # short by a restart, waiting on you: #392)
+            return "waiting" if listed.get("cut") else "done" if unseen(listed) else "inactive"
         if getattr(self, "turn_finished", False) and self.proc is not None:
             return "done"
         return "inactive"

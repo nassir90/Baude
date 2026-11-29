@@ -156,6 +156,13 @@
         "null"
       ],
       "description": "The wire's version the app that saw it speaks."
+    },
+    "trace": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A down's or failed's: the trace id (Trace's) of the last request sent on it, to find what that request did on its host (its errors' rows)."
     }
   },
   "required": [

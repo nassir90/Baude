@@ -1,0 +1,302 @@
+package dev.baude.android
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.baude.android.scene.ThemePackage
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** A theme package's skin (skin.json): how the app's surfaces look over its scene. Each surface (a Bot's row, a
+ * folder of chats, the Inbox, a tool's card, the search, the bottom bar, the header) is given one of the looks the
+ * app draws, with the package's colours, papers and fonts:
+ *  - postcard: cream card stock, a stamp at the top right (a Bot's picture in it) and a postmark over it, a rule;
+ *  - kraft: brown paper with its grain, tied with twine (one strand across, one down);
+ *  - foil: red foil card, a gold rule inset;
+ *  - glass: the night seen through dark glass;
+ *  - shelf: (the bottom bar) a wooden shelf with snow on it, a present for each page and a tag with its name;
+ *  - header: titles in the theme's font, white, with a shadow to stand out of the scene. */
+class Skin(val pkg: ThemePackage, private val o: JSONObject) {
+    val title: FontFamily? = font("title")
+    val ink = color(o.optString("ink"), Color(0xFFF6F1E6))
+    val inkDim = color(o.optString("inkDim"), ink.copy(alpha = 0.72f))
+    val gold = color(o.optString("gold"), Color(0xFFFFD36B))
+
+    class Paper(val paper: Color, val ink: Color, val dim: Color, val radius: Dp, val texture: ImageBitmap?, val o: JSONObject)
+
+    val postcard = paper("postcard", Color(0xFFF6EEDB), Color(0xFF2A1D14))
+    val kraft = paper("kraft", Color(0xFFC4A074), Color(0xFF3A2614))
+    val foil = o.optJSONObject("foil") ?: JSONObject()
+    val glass = o.optJSONObject("glass") ?: JSONObject()
+    val shelf = o.optJSONObject("shelf") ?: JSONObject()
+    val wood: ImageBitmap? = image(shelf.optString("wood"))
+    val presents: List<ImageBitmap> = (shelf.optJSONArray("presents") ?: JSONArray()).let { a -> (0 until a.length()).mapNotNull { image(a.getString(it)) } }
+    val header = o.optJSONObject("header") ?: JSONObject()
+
+    /** The look a surface is given (skin.json's surfaces), or null: as the app has it. */
+    fun look(surface: String): String? = o.optJSONObject("surfaces")?.optString(surface)?.ifEmpty { null }
+
+    fun c(o: JSONObject, key: String, fallback: Color) = color(o.optString(key), fallback)
+
+    private fun paper(key: String, paper: Color, ink: Color): Paper {
+        val p = o.optJSONObject(key) ?: JSONObject()
+        return Paper(color(p.optString("paper"), paper), color(p.optString("ink"), ink), color(p.optString("dim"), ink.copy(alpha = 0.7f)),
+            p.optDouble("radius", 4.0).dp, image(p.optString("texture")), p)
+    }
+
+    private fun font(key: String): FontFamily? = o.optJSONObject("fonts")?.optString(key)?.let(pkg::file)?.let {
+        FontFamily(androidx.compose.ui.text.font.Font(it))
+    }
+
+    private fun image(path: String?): ImageBitmap? = path?.takeIf { it.isNotEmpty() }?.let(pkg::file)?.let {
+        BitmapFactory.decodeFile(it.path)?.asImageBitmap()
+    }
+
+    companion object {
+        fun of(pkg: ThemePackage): Skin? = pkg.skin?.let { Skin(pkg, it) }
+
+        /** #rrggbb or #aarrggbb (Android's), else fallback. */
+        fun color(hex: String?, fallback: Color): Color = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
+    }
+}
+
+val LocalSkin = staticCompositionLocalOf<Skin?> { null }
+
+/** Whether what's drawn is over a theme's scene (Home, the Inbox): bars see-through, surfaces in the skin's looks. */
+val LocalOverScene = androidx.compose.runtime.compositionLocalOf { false }
+
+/** A title in the skin's font (Instrument Serif in Christmas's), else as it was. */
+fun TextStyle.skinned(skin: Skin?, scale: Float = 1.18f): TextStyle =
+    if (skin?.title == null) this else copy(fontFamily = skin.title, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal,
+        fontSize = fontSize * scale, letterSpacing = 0.sp)
+
+/** Words drawn over the scene (the header's, a folder's name): white, with a shadow. */
+fun TextStyle.overScene(skin: Skin?): TextStyle = if (skin == null) this else copy(
+    color = Skin.color(skin.header.optString("ink"), Color.White),
+    shadow = Shadow(Skin.color(skin.header.optString("shadow"), Color(0x73000000)), Offset(0f, 2f), 12f))
+
+/** Content drawn on a paper: the app's colours made the paper's ink, so what's in it reads. */
+@Composable
+fun OnPaper(ink: Color, dim: Color = ink.copy(alpha = 0.66f), content: @Composable () -> Unit) {
+    val c = LocalBaude.current
+    CompositionLocalProvider(LocalBaude provides c.copy(fg = ink, rule = ink.copy(alpha = 0.18f), card = ink.copy(alpha = 0.06f),
+        raised = ink.copy(alpha = 0.07f), accent = Color(0xFFA3141C), dark = false), content = content)
+}
+
+private fun tiled(img: ImageBitmap?) = img?.let { ShaderBrush(ImageShader(it, TileMode.Repeated, TileMode.Repeated)) }
+
+/** A postcard: its paper (and grain), a soft shadow, a rule down near its right edge, a stamp in the top right
+ * with a perforated edge (picture: what's in it, else a star) and a postmark over the stamp's edge. Its content
+ * keeps clear of the stamp. */
+@Composable
+fun Postcard(skin: Skin, modifier: Modifier = Modifier, stampSize: Dp = 34.dp, picture: (@Composable BoxScope.() -> Unit)? = null,
+             content: @Composable BoxScope.() -> Unit) {
+    val p = skin.postcard
+    val stampColor = skin.c(p.o, "stamp", Color(0xFFC8261D))
+    val stampInk = skin.c(p.o, "stampInk", Color(0xFFFFE9B0))
+    val postmark = skin.c(p.o, "postmark", Color(0x662828A0))
+    val divider = skin.c(p.o, "divider", Color(0x473C1E5A))
+    val brush = tiled(p.texture)
+    val sw = stampSize
+    val sh = stampSize * 1.18f
+    Box(modifier.coversScene().drawBehind {
+        val r = CornerRadius(p.radius.toPx())
+        drawRoundRect(Color(0x55000000), Offset(0f, 3.dp.toPx()), size, r)
+        drawRoundRect(p.paper, cornerRadius = r)
+        if (brush != null) drawRoundRect(brush, cornerRadius = r, alpha = 0.55f)
+        val pad = 8.dp.toPx()
+        val x0 = size.width - pad - sw.toPx()
+        drawLine(divider, Offset(x0 - 10.dp.toPx(), pad), Offset(x0 - 10.dp.toPx(), size.height - pad), 1.dp.toPx())
+        // the stamp: its paper ring, perforations bitten out of it, its colour inside
+        val s = Size(sw.toPx(), sh.toPx())
+        val at = Offset(x0, pad)
+        drawRect(Color.White.copy(alpha = 0.9f), at - Offset(3.dp.toPx(), 3.dp.toPx()), Size(s.width + 6.dp.toPx(), s.height + 6.dp.toPx()))
+        drawRect(stampColor, at, s)
+        val hole = 1.6.dp.toPx()
+        val step = 4.5.dp.toPx()
+        var x = at.x - 3.dp.toPx() + step / 2
+        while (x < at.x + s.width + 3.dp.toPx()) {
+            drawCircle(p.paper, hole, Offset(x, at.y - 3.dp.toPx())); drawCircle(p.paper, hole, Offset(x, at.y + s.height + 3.dp.toPx()))
+            x += step
+        }
+        var y = at.y - 3.dp.toPx() + step / 2
+        while (y < at.y + s.height + 3.dp.toPx()) {
+            drawCircle(p.paper, hole, Offset(at.x - 3.dp.toPx(), y)); drawCircle(p.paper, hole, Offset(at.x + s.width + 3.dp.toPx(), y))
+            y += step
+        }
+        if (picture == null) star(Offset(at.x + s.width / 2, at.y + s.height / 2), s.width * 0.26f, stampInk)
+    }.drawWithCache {
+        onDrawWithContent {
+            drawContent()
+            // the postmark, over the stamp's left edge, on top of whatever's in it
+            val pad = 8.dp.toPx()
+            val c = Offset(size.width - pad - sw.toPx() - 2.dp.toPx(), pad + sh.toPx() * 0.72f)
+            val rr = 13.dp.toPx()
+            drawCircle(postmark, rr, c, style = Stroke(1.6.dp.toPx()))
+            drawCircle(postmark, rr * 0.72f, c, style = Stroke(1.dp.toPx()))
+            rotate(-12f, c) {
+                for (k in 0..3) {
+                    val yy = c.y - rr * 0.6f + k * rr * 0.4f
+                    val path = Path()
+                    path.moveTo(c.x + rr * 1.1f, yy)
+                    for (i in 1..12) path.lineTo(c.x + rr * 1.1f + i * rr * 0.22f, yy + sin(i * 1.4f) * 1.4.dp.toPx())
+                    drawPath(path, postmark, style = Stroke(1.2.dp.toPx()))
+                }
+            }
+        }
+    }.padding(end = sw + 22.dp)) {
+        OnPaper(p.ink, p.dim) { content() }
+    }
+    if (picture != null) Box(Modifier) // (the picture's laid by the caller in the stamp's place: see StampPicture)
+}
+
+private fun DrawScope.star(c: Offset, r: Float, color: Color) {
+    val path = Path()
+    for (i in 0 until 10) {
+        val a = -PI / 2 + i * PI / 5
+        val rr = if (i % 2 == 0) r else r * 0.42f
+        val p = Offset(c.x + (cos(a) * rr).toFloat(), c.y + (sin(a) * rr).toFloat())
+        if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+    }
+    path.close()
+    drawPath(path, color)
+}
+
+/** Kraft paper, tied with twine. Parts of one parcel (a folder's header and its chats) share its edges: top rounds
+ * its top corners and ties the strand across; bottom rounds its bottom; a strand runs down all of them. */
+fun Modifier.kraft(skin: Skin, top: Boolean, bottom: Boolean): Modifier {
+    val p = skin.kraft
+    val twine = skin.c(p.o, "twine", Color(0xFFE3C99A))
+    val twineShadow = skin.c(p.o, "twineShadow", Color(0x733C2814))
+    val brush = tiled(p.texture)
+    return this.coversScene().drawBehind {
+        val r = p.radius.toPx()
+        val path = Path().apply {
+            addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, size.height,
+                topLeftCornerRadius = CornerRadius(if (top) r else 0f), topRightCornerRadius = CornerRadius(if (top) r else 0f),
+                bottomLeftCornerRadius = CornerRadius(if (bottom) r else 0f), bottomRightCornerRadius = CornerRadius(if (bottom) r else 0f)))
+        }
+        drawPath(path, p.paper)
+        if (brush != null) drawPath(path, brush, alpha = 0.9f)
+        if (bottom) drawRect(Color(0x33000000), Offset(0f, size.height), Size(size.width, 2.dp.toPx()))
+        val w = 3.dp.toPx()
+        val vx = size.width * 0.82f
+        drawRect(twineShadow, Offset(vx + 1, 0f), Size(w, size.height))
+        drawRect(twine, Offset(vx, 0f), Size(w, size.height))
+        if (top) {
+            val hy = 13.dp.toPx()
+            drawRect(twineShadow, Offset(0f, hy + 1), Size(size.width, w))
+            drawRect(twine, Offset(0f, hy), Size(size.width, w))
+            // the knot where they cross
+            drawCircle(twineShadow, w * 1.3f, Offset(vx + w / 2 + 1, hy + w / 2 + 1))
+            drawCircle(twine, w * 1.3f, Offset(vx + w / 2, hy + w / 2))
+        }
+    }
+}
+
+/** A red foil card with a gold rule inset. */
+fun Modifier.foil(skin: Skin): Modifier {
+    val f = skin.foil
+    val from = skin.c(f, "from", Color(0xFFA3141C))
+    val to = skin.c(f, "to", Color(0xFF5E0B10))
+    val rule = skin.c(f, "rule", Color(0xFFE6BD5A))
+    val ruleDark = skin.c(f, "ruleDark", Color(0xFF8A6418))
+    return this.coversScene().drawBehind {
+        val r = CornerRadius(f.optDouble("radius", 6.0).dp.toPx())
+        drawRoundRect(Color(0x66000000), Offset(0f, 4.dp.toPx()), size, r)
+        drawRoundRect(Brush.radialGradient(listOf(from, to), Offset(size.width * 0.2f, 0f), size.maxDimension * 1.2f), cornerRadius = r)
+        val i1 = 5.dp.toPx()
+        drawRoundRect(rule, Offset(i1, i1), Size(size.width - 2 * i1, size.height - 2 * i1), CornerRadius(2.dp.toPx()), style = Stroke(1.6.dp.toPx()))
+        val i2 = i1 + 2.dp.toPx()
+        drawRoundRect(ruleDark, Offset(i2, i2), Size(size.width - 2 * i2, size.height - 2 * i2), CornerRadius(1.dp.toPx()), style = Stroke(0.8.dp.toPx()))
+    }
+}
+
+/** The night through dark glass: see-through navy, a faint light edge. */
+fun Modifier.glass(skin: Skin, radius: Dp? = null): Modifier {
+    val g = skin.glass
+    val fill = skin.c(g, "fill", Color(0x94091430))
+    val edge = skin.c(g, "edge", Color(0x24FFFFFF))
+    return this.coversScene().drawBehind {
+        val r = CornerRadius((radius ?: g.optDouble("radius", 14.0).dp).toPx())
+        drawRoundRect(fill, cornerRadius = r)
+        drawRoundRect(edge, cornerRadius = r, style = Stroke(1.dp.toPx()))
+    }
+}
+
+/** The bottom bar's shelf: wood (its grain tiled, tinted), a lip of snow along its back, brackets underneath. */
+fun Modifier.shelf(skin: Skin): Modifier {
+    val s = skin.shelf
+    val tint = skin.c(s, "tint", Color(0xFFD8B48C))
+    val snow = skin.c(s, "snow", Color(0xFFF2F6FF))
+    val brush = tiled(skin.wood)
+    return this.coversScene().drawBehind {
+        val board = 18.dp.toPx()
+        val top = size.height - board - 6.dp.toPx()
+        // brackets
+        for (x in listOf(size.width * 0.12f, size.width * 0.88f)) {
+            drawRect(Color(0xFF4A2E1A), Offset(x - 5.dp.toPx(), top + board), Size(10.dp.toPx(), 6.dp.toPx()))
+        }
+        // the board: its top face (lighter), its front edge (darker)
+        val face = 7.dp.toPx()
+        if (brush != null) {
+            drawRect(brush, Offset(0f, top), Size(size.width, board))
+            drawRect(tint.copy(alpha = 0.35f), Offset(0f, top), Size(size.width, board))
+        } else drawRect(tint, Offset(0f, top), Size(size.width, board))
+        drawRect(Color.White.copy(alpha = 0.10f), Offset(0f, top), Size(size.width, face))
+        drawRect(Color.Black.copy(alpha = 0.28f), Offset(0f, top + face), Size(size.width, board - face))
+        drawRect(Color.Black.copy(alpha = 0.35f), Offset(0f, top + board), Size(size.width, 1.dp.toPx()))
+        // snow lying along its back edge, in drifts
+        val path = Path()
+        path.moveTo(0f, top + 2.dp.toPx())
+        var x = 0f
+        var i = 0
+        while (x <= size.width) {
+            val h = (2f + 4.5f * kotlin.math.abs(sin(1.3f * i) * sin(0.41f * i)) + if (i % 4 == 0) 2f else 0f).dp.toPx()
+            path.lineTo(x, top - h + 2.dp.toPx())
+            x += 18.dp.toPx(); i++
+        }
+        path.lineTo(size.width, top + 3.dp.toPx())
+        path.close()
+        drawPath(path, snow)
+    }
+}
+
+/** A present on the shelf: one of the skin's pictures (by i), lifted a little when it's the page shown. */
+@Composable
+fun Present(skin: Skin, i: Int, modifier: Modifier = Modifier) {
+    val img = skin.presents.getOrNull(Math.floorMod(i, maxOf(1, skin.presents.size))) ?: return
+    Image(img, null, modifier)
+}

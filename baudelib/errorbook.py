@@ -11,12 +11,13 @@ import threading
 import time
 import traceback
 
-from baudelib import lineprofile, wire
+from baudelib import funccount, lineprofile, wire
 
 STACK_MAX = 20
 TEXT_MAX = 300
 PENDING_MAX = 500  # (fingerprints held for a host that isn't there yet; each counts on)
 KINDS = tuple(wire.DEFS["TelemetryError"]["properties"]["kind"]["enum"])
+_OWN = {os.path.realpath(p) for p in funccount.OWN}  # (telemetry's own code: never where an error's put down to)
 _NUMBERS = re.compile(r"0x[0-9a-fA-F]+|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\d+")
 
 
@@ -56,6 +57,32 @@ def of_note(kind, type_, message, key=None, **more):
     shape)."""
     return {"kind": kind, "type": str(type_)[:TEXT_MAX], "message": plain(message) or str(type_),
             "fingerprint": f"{kind}:{type_}:{shape(message) if key is None else key}", "stack": [], **more}
+
+
+def logged(type_, message, frame=None, running=None, last=None, loop=None):
+    """A critical or warning GLib or GTK logged, as an error (without its count and times): where it was logged
+    from, frame on, the frames of Baude's own code (telemetry's left out; on the main loop, those it ran: from loop,
+    the code of the frame it runs in, in), the innermost last, after the main-loop callback it was logged in
+    (running), else, where none of Baude's code was running (GTK laying out or drawing), after the last that ran
+    (last); at most STACK_MAX. Its fingerprint its type, its message's shape, and the innermost of those frames' file
+    and function (not its line), so it's put down to code and an edit above it doesn't make it another."""
+    frames, f = [], frame
+    while f is not None and (loop is None or f.f_code is not loop):
+        frames.append(f)
+        f = f.f_back
+    mine = [(f.f_code.co_filename, f.f_lineno, f.f_code.co_name) for f in reversed(frames)
+            if ours(f.f_code.co_filename) and os.path.realpath(f.f_code.co_filename) not in _OWN]
+    stack = [f"{lineprofile.shown_path(path)}:{line} {name}" for path, line, name in mine[1 - STACK_MAX:]]
+    if running:
+        stack.insert(0, f"(in callback {running})")
+    elif last and not mine:
+        stack.insert(0, f"(after callback {last})")
+    out = of_note("log", type_, message, stack=stack)
+    if mine:
+        path, line, name = mine[-1]
+        out.update(file=lineprofile.shown_path(path), line=line, function=name)
+        out["fingerprint"] += f"@{out['file']}:{name}"
+    return out
 
 
 class Book:

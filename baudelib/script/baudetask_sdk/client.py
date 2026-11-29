@@ -8,6 +8,7 @@ through this one's relay, as from the Bot. Outside a task, this user's own host 
 import base64
 import json
 import os
+import secrets
 import socket
 import threading
 import time
@@ -59,6 +60,7 @@ class Conn:
 
     def __init__(self, where=None):
         self.where, self.sock, self.buf, self.req, self.sent, self.info = where, None, b"", 0, time.monotonic(), {}
+        self.here = None  # (this host's id, as its hello said: what the run's traces say it's on)
 
     def _send(self, msg):
         self.sock.sendall((json.dumps(msg) + "\n").encode())
@@ -101,6 +103,7 @@ class Conn:
         try:
             self.sock.connect(socket_path())
             self.info = self._hello(end)
+            self.here = self.info.get("id")
             if self.where is not None:  # (through this host to a member of the mesh: from the run's Bot)
                 self._send({"op": "relay", "to": self.where, "req": 0})
                 got = self.line(end + 20)
@@ -130,6 +133,9 @@ class Conn:
             self.connect()
         self.req += 1
         req = self.req
+        if self.info.get("traces") and "trace" not in msg:  # (who it's from, for a host that takes it: wire.new_trace)
+            msg = {**msg, "trace": {"id": secrets.token_hex(16), "span": secrets.token_hex(8), "parent": None,
+                                    "from": {"app": "task", "host": self.here, "pid": os.getpid(), "commit": None}}}
         try:
             self._send({**msg, "req": req})
             end = time.monotonic() + timeout

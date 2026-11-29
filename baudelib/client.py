@@ -122,10 +122,11 @@ FAILS = {"input": "send", "start": "send", "held": "send", "queue": "send", "dra
 # requests whose error is an error of the user's: a message not sent, a draft not saved)
 
 
-def _noting(kind, op, reply):
+def _noting(kind, op, reply, trace=None):
     def noted(r):
         if r.get("op") == "error":
-            errorbook.note(kind, op, r.get("error") or "", key=r.get("code"), wire_op=op, code=r.get("code"))
+            errorbook.note(kind, op, r.get("error") or "", key=r.get("code"), wire_op=op, code=r.get("code"),
+                           **({"trace": trace} if trace else {}))
         reply(r)
     return noted
 
@@ -356,14 +357,16 @@ class Remote:
         refusal of it, at once, if it isn't one the schema has). A message not sent, or a draft not saved, kept as
         an error of this process's (errorbook's)."""
         reply = (lambda r: self.network.dispatch(lambda: done(r))) if done else (lambda r: None)
-        if (kind := FAILS.get(msg.get("op"))) is not None:
-            reply = _noting(kind, msg["op"], reply)
+        ch = self.ch
+        trace = wire.new_trace() if ch is not None and ch.traces and msg.get("op") in wire.TRACED else None
+        if (kind := FAILS.get(msg.get("op"))) is not None:  # (its trace with it: the one its host has)
+            reply = _noting(kind, msg["op"], reply, trace)
         with self.lock:
             ch = self.ch
             req = next(self.reqs)
             if ch is not None:
                 self.calls[req] = reply
-        if ch is None or not ch.send({**msg, "req": req}):
+        if ch is None or not ch.send({**msg, "req": req, **({"trace": trace} if trace else {})}):
             self.calls.pop(req, None)
             reply({"op": "error", "error": "the server isn't there"})
 

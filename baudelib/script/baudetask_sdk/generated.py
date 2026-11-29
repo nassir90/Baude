@@ -753,6 +753,8 @@ class Info(Obj):
         name (string): Its name.
         group (string): Its default group.
         version (integer): The wire version it speaks.
+        traces (boolean): true: it takes a request's trace (Trace), and keeps who sent the requests it answers
+            with an error; one that doesn't say would refuse a request with one.
         models (array of object): Every model it can run: {value, displayName}, a Codex model's as its catalogue
             has it.
         host (string): Its machine's host name.
@@ -1561,8 +1563,11 @@ class TelemetryCount(Obj):
         seconds (number): Their time added up: a part's or menu item's from its click till the app was free
             again (its handlers, and what they drew at once); a screen's in front, with someone at the machine;
             an op's handling; a callback's running; a function's running, added up (its calls' time with theirs
-            in it); 0 for a program.
+            in it); a program's from its start till it was waited for (0 in rows from before programs were
+            timed).
         max (number or None): The longest of them (a screen's: its longest stretch in front).
+        failures (object): A program's: how many of its runs failed, by how (none: every one waited for exited
+            with 0, or none is waited for yet).
         own (number): A function's own time added up: the processor time its runs took on their thread, less
             what the functions of Baude's own it called took (what it ran itself, not what it waited for: what
             line profiling is aimed by).
@@ -1632,7 +1637,8 @@ class TelemetryError(Obj):
             crashing, or the phone's app's main thread stalled (nothing it ran for STALL_S: an ANR's start).
         fingerprint (string): What it's kept by: its kind, its type and the frame of Baude's own code it was
             raised in (its file and function), or for one without a stack what tells it apart (the op and code,
-            a log's domain and its message with numbers taken out).
+            a log's domain and its message with numbers taken out, and the frame of Baude's own code it was
+            logged from, its file and function, where there was one).
         type (string): The exception's class, the log's domain and level, the op, the agent's program.
         message (string): What it said, its first line (the last time).
         file (string or None): The file it was raised in, under the checkout, relative to it.
@@ -1640,7 +1646,10 @@ class TelemetryError(Obj):
         function (string or None): The function.
         stack (array of string): Its frames (file:line function), the innermost last, at most 20 (the last
             time): an exception's where it was raised, Baude's own first where they're cut; a failed request's,
-            the code that made it; a stall's, the main thread's as it stalled.
+            the code that made it; a stall's, the main thread's as it stalled; a log's, the frames of Baude's
+            own code it was logged from, after "(in callback module.Class.method)", the main-loop callback it
+            was logged in, or, where none of Baude's code was running (GTK laying out or drawing), "(after
+            callback module.Class.method)" alone, the last that ran.
         count (integer): Times it happened.
         first (number): When it first happened, in seconds since the epoch.
         last (number): When it last happened.
@@ -1654,10 +1663,14 @@ class TelemetryError(Obj):
         wire_op (string or None): The wire op it happened answering (a wire error's, an exception in a host's
             op).
         code (string or integer or None): A wire error's code (Error's), an agent's exit code.
+        trace (Trace or None): The trace of the request it happened answering (a wire error's, an exception in a
+            host's op; an app's own, of the request it sent), the last time.
+        senders (array of TelemetrySender): Who sent the requests it was answered to (a host's wire error's, an
+            exception in its op's), the last 5 distinct ones (by app, host and commit), the latest first.
         crumbs (array of TelemetryCrumb): The user's last actions before it (at most 8), the earliest first, the
             last time.
     """
-    _refs = {"crumbs": "TelemetryCrumb"}
+    _refs = {"trace": "Trace", "senders": "TelemetrySender", "crumbs": "TelemetryCrumb"}
 
 
 class TelemetryEvent(Obj):
@@ -1772,6 +1785,8 @@ class TelemetryLink(Obj):
         frozen_seconds (number or None): A frozen's: how long the process was stopped.
         commit (string or None): The commit the app that saw it runs (its first 12 characters), as it started.
         wire (integer or None): The wire's version the app that saw it speaks.
+        trace (string or None): A down's or failed's: the trace id (Trace's) of the last request sent on it, to
+            find what that request did on its host (its errors' rows).
     """
 
 
@@ -1825,9 +1840,12 @@ class TelemetryPick(Obj):
     time, weighted up by the slow clicks and ops it ran within).
 
         function (string): What's profiled, as its count names it (module:Class.method).
-        count (integer): Its runs in the stretch it was picked from (the last day).
+        count (integer): Its runs in the stretch it was picked from (from, to: the last day).
         seconds (number): Its own time added up in that stretch (the processor time it took, less its counted
             callees').
+        from (number): The stretch it was picked from (aim.SINCE_S: the last day's counts, as they were then):
+            its start, in seconds since the epoch (none in what was kept before it was said).
+        to (number): Its end: when it was picked.
         within (object): The click or op it ran within that weighted it most (none: it ran within none).
     """
 
@@ -1908,6 +1926,21 @@ class TelemetrySample(Obj):
     _refs = {"procs": "TelemetryProc"}
 
 
+class TelemetrySender(Obj):
+    """One of the processes whose requests an error was answered to (TelemetryError's senders): as its trace's from
+    said, or, for one that sent none, as its connection's hello said (its client and commit; host: the member a
+    tunnel came from, or this host for a head on its machine).
+
+        app (string): What it is (Trace's from's app, else its hello's client; "?" if neither said).
+        host (string or None): The id of the host it's on.
+        pid (integer or None): Its process's id, the last time.
+        commit (string or None): The commit its code is.
+        trace (string or None): The trace id of its last request answered so (null: it sent none).
+        count (integer): Times its requests were answered so.
+        last (number): When the last was, in seconds since the epoch.
+    """
+
+
 class TelemetrySite(Obj):
     """A line that allocated what a process still holds (tracemalloc's), in a memory snapshot taken while memory's
     traced.
@@ -1971,8 +2004,9 @@ class TerminalInfo(Obj):
 
 
 class Theme(Obj):
-    """A theme as its host has it (its themes folder's <name>/: theme.css and tokens.json), worked out by the host for
-    every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its colours.
+    """A theme as its host has it (its themes folder's <name>/: theme.css, tokens.json and package.baudetheme), worked
+    out by the host for every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its
+    colours, and its package's skin and scene.
 
         name (string): Its name: its folder's.
         css (string): Its theme.css (GTK CSS, the desktop apps': drawn over all of theirs), empty if it has
@@ -1983,8 +2017,11 @@ class Theme(Obj):
         dark (object): Each colour of schema/tokens' libadwaita and baude groups the theme makes other than
             Baude's own in dark, by its token's path: #rrggbb, or #rrggbbaa where it's see-through. A colour
             made of another (baude.rule of libadwaita.borders) is here when that one's set.
+        package (ThemePackage): Its package (package.baudetheme: its skin and scene, models, textures and
+            shaders), if it has one: the phone fetches it with theme_file.
         error (string): Why its files can't be used, in place of the rest.
     """
+    _refs = {"package": "ThemePackage"}
 
 
 class ThemeFiles(Obj):
@@ -1998,6 +2035,15 @@ class ThemeFiles(Obj):
     """
 
 
+class ThemePackage(Obj):
+    """A theme's package as its host lists it: what the phone needs to know whether the one it has is this one.
+
+        size (integer): Its size, in bytes.
+        sha256 (string): Its SHA-256, in hex.
+        version (string): Its manifest's version, empty if it gives none.
+    """
+
+
 class ToolNames(Obj):
     """How a host's MCP tools are named, for its heads to show (mcp__<server>__<tool> as "Server / Tool"): what its MCP
     servers and their tools say they're called, and the names its claude says its servers are configured as.
@@ -2006,6 +2052,33 @@ class ToolNames(Obj):
             letter, digit, _ or - made _): mesh: Mesh, claude_ai_Slack: Slack.
         tools (object): A tool's title, by its whole name, where its server gives one
             (mcp__emission__javascript_tool: Run JavaScript).
+    """
+
+
+class Trace(Obj):
+    """Who a request is from, so it can be followed across the mesh, as W3C's traceparent has it: one id for the whole
+    of what a person or a process set going, a span for each request in it, and the span of the request it was made
+    handling (a host passing it on, or doing something for it on another). Sent only to a host whose hello says it
+    takes it (Info's traces); open, so a field a later one adds isn't refused.
+
+        id (string): The trace's id: 16 bytes, 32 lowercase hex digits, the same on every request made for it.
+        span (string): This request's own: 8 bytes, 16 lowercase hex digits.
+        parent (string or None): The span of the request this one was made handling (null: the first of its
+            trace).
+        from (TraceFrom): The process that sent it.
+    """
+    _refs = {"from": "TraceFrom"}
+
+
+class TraceFrom(Obj):
+    """A process that sent a request (Trace's from), or a few of those that sent one an error's kept for
+    (TelemetryError's senders). Open, as Trace is.
+
+        app (string): What it is, as its hello's client says (baude, record, baude-android, tool, task), or
+            host: a host process.
+        host (string or None): The id of the host it's on (a host process's own), if it knows it.
+        pid (integer or None): Its process's id (null: one that didn't say, the phone's app).
+        commit (string or None): The commit its code is (its first 12 characters).
     """
 
 
@@ -3111,6 +3184,17 @@ class TerminalsReply(Obj):
     _refs = {"terminals": "TerminalInfo"}
 
 
+class ThemeFileReply(Obj):
+    """theme_file's answer: the piece asked for.
+
+        name (string): The theme's name.
+        offset (integer): Where the piece starts.
+        size (integer): The whole package's size.
+        sha256 (string): The whole package's SHA-256, in hex.
+        data (string): The piece; shorter than asked at its end, empty past it.
+    """
+
+
 class ThemeRemoved(Obj):
     """theme_remove's answer: what it had.
 
@@ -3210,9 +3294,10 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetryLink": TelemetryLink, "TelemetryMemory": TelemetryMemory, "TelemetryModel": TelemetryModel,
          "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc, "TelemetryProfile": TelemetryProfile,
          "TelemetryProfiling": TelemetryProfiling, "TelemetrySample": TelemetrySample,
-         "TelemetrySite": TelemetrySite, "TelemetryState": TelemetryState, "TelemetryTotal": TelemetryTotal,
-         "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo, "Theme": Theme, "ThemeFiles": ThemeFiles,
-         "ToolNames": ToolNames, "TurnEnd": TurnEnd, "Update": Update, "UsageLimit": UsageLimit,
+         "TelemetrySender": TelemetrySender, "TelemetrySite": TelemetrySite, "TelemetryState": TelemetryState,
+         "TelemetryTotal": TelemetryTotal, "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo,
+         "Theme": Theme, "ThemeFiles": ThemeFiles, "ThemePackage": ThemePackage, "ToolNames": ToolNames,
+         "Trace": Trace, "TraceFrom": TraceFrom, "TurnEnd": TurnEnd, "Update": Update, "UsageLimit": UsageLimit,
          "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState,
          "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
          "AccountsReply": AccountsReply, "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed,
@@ -3240,9 +3325,10 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TaskReported": TaskReported, "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted,
          "TasksReply": TasksReply, "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
-         "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeRemoved": ThemeRemoved,
-         "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply, "TranscriptReply": TranscriptReply,
-         "Unarchived": Unarchived, "Unlinked": Unlinked, "Updating": Updating, "WaitsOnReply": WaitsOnReply}
+         "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeFileReply": ThemeFileReply,
+         "ThemeRemoved": ThemeRemoved, "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply,
+         "TranscriptReply": TranscriptReply, "Unarchived": Unarchived, "Unlinked": Unlinked, "Updating": Updating,
+         "WaitsOnReply": WaitsOnReply}
 Obj._types.update(TYPES)
 
 
@@ -5218,6 +5304,16 @@ class Ops(Area):
     def terminals(self, *, host=None):
         """terminals (Terminals): The terminals running on this host, to attach to."""
         return self._call("terminals", {}, host, TerminalsReply)
+
+    def theme_file(self, *, name=None, offset=None, length=None, host=None):
+        """theme_file (ThemeFile): A piece of a theme's package (package.baudetheme): the phone's, to install the
+        theme's skin and scene.
+
+            name (string): The theme's name.
+            offset (integer): Where in the package the piece starts; left out: 0.
+            length (integer): The piece's length at most; left out, or over 1 MiB: 1 MiB.
+        """
+        return self._call("theme_file", {"name": name, "offset": offset, "length": length}, host, ThemeFileReply)
 
     def theme_remove(self, *, name=None, host=None):
         """theme_remove (ThemeRemove): A theme taken away (the undo of one made).

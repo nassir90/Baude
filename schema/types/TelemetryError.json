@@ -31,7 +31,7 @@
     },
     "fingerprint": {
       "type": "string",
-      "description": "What it's kept by: its kind, its type and the frame of Baude's own code it was raised in (its file and function), or for one without a stack what tells it apart (the op and code, a log's domain and its message with numbers taken out)."
+      "description": "What it's kept by: its kind, its type and the frame of Baude's own code it was raised in (its file and function), or for one without a stack what tells it apart (the op and code, a log's domain and its message with numbers taken out, and the frame of Baude's own code it was logged from, its file and function, where there was one)."
     },
     "type": {
       "type": "string",
@@ -67,7 +67,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Its frames (file:line function), the innermost last, at most 20 (the last time): an exception's where it was raised, Baude's own first where they're cut; a failed request's, the code that made it; a stall's, the main thread's as it stalled."
+      "description": "Its frames (file:line function), the innermost last, at most 20 (the last time): an exception's where it was raised, Baude's own first where they're cut; a failed request's, the code that made it; a stall's, the main thread's as it stalled; a log's, the frames of Baude's own code it was logged from, after \"(in callback module.Class.method)\", the main-loop callback it was logged in, or, where none of Baude's code was running (GTK laying out or drawing), \"(after callback module.Class.method)\" alone, the last that ran."
     },
     "count": {
       "type": "integer",
@@ -130,6 +130,24 @@
         "null"
       ],
       "description": "A wire error's code (Error's), an agent's exit code."
+    },
+    "trace": {
+      "anyOf": [
+        {
+          "$ref": "Trace.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The trace of the request it happened answering (a wire error's, an exception in a host's op; an app's own, of the request it sent), the last time."
+    },
+    "senders": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetrySender.json"
+      },
+      "description": "Who sent the requests it was answered to (a host's wire error's, an exception in its op's), the last 5 distinct ones (by app, host and commit), the latest first."
     },
     "crumbs": {
       "type": "array",

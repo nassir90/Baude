@@ -355,7 +355,7 @@ class ServerRunning:
         ch = wire.Channel.over(sock)
         ch.serving = True
         conn = Conn(ch, origin, sender, verified)
-        conn.errored = self.wire_errored
+        conn.errored, conn.host_id = self.wire_errored, self.me["id"]
         with self.lock:
             self.conns.add(conn)
         self.woken.set()  # (someone's here: watched for them)
@@ -379,7 +379,8 @@ class ServerRunning:
                 began = time.perf_counter()
                 was = funccount.within("op", str(msg.get("op"))[:64])  # (what its handling runs: this op's, to aim)
                 try:
-                    self.handle(conn, msg)
+                    with wire.within(msg.get("trace")):  # (what it sends meanwhile, a span of this one's trace)
+                        self.handle(conn, msg)
                 except worktree.Gone as e:  # (a chat's folder gone: what to do, said as it is)
                     conn.send({"op": "error", "req": msg.get("req"), "error": str(e), "plain": True,
                                "gone": {"why": e.why, "folder": e.folder}})
@@ -430,10 +431,10 @@ class ServerRunning:
             if conn.subscribed:
                 self.heads_look()
 
-    def wire_errored(self, msg, op):
-        """An error answered on a connection (Conn's), kept as the host's with the op it answered: one answered from
-        an except block that exception with its stack, unless it's one of the schema's refusals or said for the user
-        as it is."""
+    def wire_errored(self, msg, op, trace=None):
+        """An error answered on a connection (Conn's), kept as the host's with the op it answered and its request's
+        trace (who sent it: its trace's from, else the connection's own, Conn.untraced): one answered from an except
+        block that exception with its stack, unless it's one of the schema's refusals or said for the user as it is."""
         t, e, tb = sys.exc_info()
         code = msg.get("code") or msg.get("denied")
         if t is not None and not msg.get("plain") and not code:
@@ -441,6 +442,8 @@ class ServerRunning:
         else:
             err = errorbook.of_note("wire", op or "?", msg.get("error") or "", key=f"{code}" if code else None,
                                     wire_op=op, code=code)
+        if isinstance(trace, dict):
+            err["trace"] = trace
         self.telemetry.note(err)
 
     def emission_watch(self, conn, req, bot, msg):
@@ -840,6 +843,12 @@ class ServerRunning:
             return None
         if op == "themes":  # (the themes kept here, each worked out: Settings → Theme, on every app)
             return reply("themes", themes=themes.listing())
+        if op == "theme_file":  # (a part of a theme's package: the phone fetches it and installs it)
+            try:
+                return reply("theme_file", **themes.package_part(themes.check_name(msg.get("name")), msg.get("offset"),
+                                                                 msg.get("length")))
+            except (OSError, ValueError) as e:
+                return reply("error", error=str(e))
         if op in ("theme_save", "theme_remove"):  # (Meta's create_theme and install_theme, and their undo)
             try:
                 if op == "theme_remove":
@@ -1028,7 +1037,10 @@ class ServerRunning:
             if msg.get("run") is not None and conn.origin is None and conn.member is None and \
                     self.tasks.held(msg) is None:  # the mesh: as it may use providers)
                 return reply("error", error=wording.say("host_errors.no_run"))
-            threading.Thread(target=self.decide, args=(msg, reply), daemon=True, name="decide").start()
+            def decide():
+                with wire.within(msg.get("trace")):  # (carried to another member: a span of this one's trace)
+                    self.decide(msg, reply)
+            threading.Thread(target=decide, daemon=True, name="decide").start()
             return None
         if op in ("deactivate", "activate"):  # (a member, by its id or where a link from here goes: mesh.deactivate)
             where = msg.get("where") if wire.is_where(msg.get("where")) else None

@@ -35,6 +35,35 @@ fun checked(msg: JSONObject, answer: Boolean = false): JSONObject? {
     return if (answer) WireCheck.refused(WireCheck.INVALID, req, bad) else null
 }
 
+/** Traces, as wire.py's: a request's W3C ids (a trace id for what set it going, a span of its own, the span of the
+ * request it was made handling, if any) and who sent it, carried to a host whose hello says it takes them (Info's
+ * traces); one that doesn't is sent none. */
+object Traces {
+    private val random = java.security.SecureRandom()
+    @Volatile var host: String? = null // (the id of the phone's own host: PhoneHost's)
+
+    private fun hex(n: Int) = ByteArray(n).also { random.nextBytes(it) }.joinToString("") { "%02x".format(it) }
+
+    /** This app, as a trace's from says it. */
+    fun from(): JSONObject = JSONObject().put("app", "baude-android").put("host", host ?: JSONObject.NULL)
+        .put("pid", android.os.Process.myPid()).put("commit", BuildConfig.COMMIT.take(12).ifEmpty { null } ?: JSONObject.NULL)
+
+    /** A new trace: a span of handling's (its id, its span the parent) if it's one, else a trace of its own. */
+    fun new(handling: JSONObject? = null): JSONObject {
+        val id = handling?.optString("id")?.takeIf { Regex("[0-9a-f]{32}").matches(it) }
+        val span = handling?.optString("span")?.takeIf { id != null && Regex("[0-9a-f]{16}").matches(it) }
+        return JSONObject().put("id", id ?: hex(16)).put("span", hex(8)).put("parent", span ?: JSONObject.NULL).put("from", from())
+    }
+
+    /** msg as it goes to a host (takes: its hello says it takes traces): a traced request given one if it has none;
+     * one it doesn't take, left without. */
+    fun onto(msg: JSONObject, takes: Boolean): JSONObject {
+        if (msg.optString("op") !in WireCheck.TRACED) return msg
+        if (!takes) msg.remove("trace") else if (msg.optJSONObject("trace") == null) msg.put("trace", new())
+        return msg
+    }
+}
+
 /** A head's own request that the schema hasn't (an op, a field: WireCheck.problem), as its INVALID refusal, for its
  * caller: it isn't sent (null: it's one the schema has). */
 fun ownRefusal(msg: JSONObject): JSONObject? {
@@ -185,6 +214,7 @@ open class Connection(
     @Volatile var state = "connecting" // (connecting, up, down, key: the host's key waits to be trusted)
     @Volatile var why: String? = null
     @Volatile var info: Msg.Info? = null
+    @Volatile private var lastTrace: String? = null // (the trace id of the last request sent: a drop's row has it)
     @Volatile var shown: ShownKey? = null
     @Volatile var via: Connection? = null // (a member's: the host it's reached through, this time)
     @Volatile var listed = true // (a member's: whether a host that's up lists it)
@@ -251,7 +281,7 @@ open class Connection(
     private fun ended(reached: Boolean, why: String?) {
         val now = SystemClock.elapsedRealtime()
         if (logged) LinkLog.ended(reached, id, named(), LinkReasons.place(place), seen.copy(stopped = stopped), why,
-            if (reached) now - upAt else 0L, now - downAt, tries)
+            if (reached) now - upAt else 0L, now - downAt, tries, lastTrace)
         if (reached) downAt = now
     }
 
@@ -582,6 +612,7 @@ open class Connection(
      * hasn't, said in the log, isn't sent). */
     open fun send(msg: JSONObject): Boolean {
         val q = writes ?: return false
+        Traces.onto(msg, info?.traces == true).optJSONObject("trace")?.let { lastTrace = it.optString("id") }
         val line = checked(msg) ?: return true
         q.put((line.toString() + "\n").toByteArray(Charsets.UTF_8))
         return true

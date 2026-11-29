@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A theme as its host has it (its themes folder's <name>/: theme.css and tokens.json), worked out by the host for every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its colours.",
+  "description": "A theme as its host has it (its themes folder's <name>/: theme.css, tokens.json and package.baudetheme), worked out by the host for every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its colours, and its package's skin and scene.",
   "properties": {
     "name": {
       "type": "string",
@@ -32,6 +32,10 @@
         "pattern": "^#[0-9a-f]{6}([0-9a-f]{2})?$"
       },
       "description": "Each colour of schema/tokens' libadwaita and baude groups the theme makes other than Baude's own in dark, by its token's path: #rrggbb, or #rrggbbaa where it's see-through. A colour made of another (baude.rule of libadwaita.borders) is here when that one's set."
+    },
+    "package": {
+      "$ref": "ThemePackage.json",
+      "description": "Its package (package.baudetheme: its skin and scene, models, textures and shaders), if it has one: the phone fetches it with theme_file."
     },
     "error": {
       "type": "string",

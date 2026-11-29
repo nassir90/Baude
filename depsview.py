@@ -168,6 +168,11 @@ class Page(Adw.PreferencesPage):
         self.connect("map", lambda *_: [s.look() for s in self.sections])  # (looked at again each time it's shown:
         # something installed since, BaudeInternal#329)
 
+    @property
+    def groups(self):
+        """Every shown host's groups, in order."""
+        return [g for s in self.sections for g in s.groups]
+
     def show_hosts(self):
         """A section for each host picked, Deciders last (the first's)."""
         import decidersview

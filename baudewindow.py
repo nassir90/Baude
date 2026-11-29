@@ -569,6 +569,12 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         host.add_overlay(self.repaint)
         self.set_content(host)
         self.connect("notify::visible-dialog", BaudeWindow.dialog_shown)
+        # (where a theme's scene goes, behind it all, and what it shows: themescene, made only with one drawn)
+        self.scene_hooks = {"host": host, "stage": lambda: self.main_stack, "items": self.sidebar.scene_items,
+                            "open": self.sidebar.open_scene_item, "shot": self.scene_shot, "glass": self.scene_glass}
+        if (look := sys.modules.get("themelook")) is not None and (pkg := look.package()) is not None and pkg.scene:
+            import themescene
+            themescene.attach(self, pkg)
 
         self.meta_from = None  # (where the focus was last outside the side panel: close_meta)
         self.connect("notify::focus-widget", BaudeWindow._focus_moved)
@@ -963,6 +969,27 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
 
     # macOS: once a dialog has opened, the whole window drawn afresh (see Repaint), unless every frame already is
     REPAINT_AFTER_DIALOG = sys.platform == "darwin" and not full_redraws()  # (baude.py's FULL_REDRAWS, set before gi)
+
+    def scene_shot(self):
+        """A theme's scene's shot for what the window shows: inbox, home (the chat empty, the scene its stage) or
+        chat."""
+        if self.main_stack.get_visible_child_name() == "inbox":
+            return "inbox"
+        return "home" if self.transcript.get_first_child() is None and self.tabs.current() in (None, self.chat_column) \
+            else "chat"
+
+    def scene_glass(self, shot):
+        """What's on glass over a theme's scene in shot, [(widget, its corners' radius in px)]: the scene's blurred under
+        each. The chat on glass once it has something in it; the box you write in over the stage; the sidebar's top;
+        the side panel, open."""
+        out = [(self.sidebar.top_box, None)]  # (None: the skin's glass's radius, as themeskin draws it)
+        if shot == "chat":
+            out.append((self.tabs, 0))
+        elif shot == "home":
+            out.append((self.composer_box, tokens.px("radius.composer")))
+        if self.panel.get_visible():
+            out.append((self.panel, 0))
+        return out
 
     def dialog_shown(self, _pspec):
         if self.REPAINT_AFTER_DIALOG and self.get_visible_dialog() is not None and self.repaint_wait is None:

@@ -1,6 +1,8 @@
 """scenes_themes — tests/screenshots.py's scenes of themes (baudelib.themes, themelook): three themes saved on this
 machine's host as Meta's create_theme saves them (theme_save), each drawn over a finished turn, and Settings → Theme
 listing them."""
+import os
+
 import test_baude as T  # noqa: E402  (sets up the throwaway env: fake claude, temp config dirs)
 
 from scenelib import H, SIDEBAR, opts, scene
@@ -119,3 +121,41 @@ def _(app):
        size=(1000 + SIDEBAR, H + 100))
 def _(app):
     return accent_settings(app, "red")
+
+
+LANTERNS = os.path.join(os.path.dirname(T.HERE), "android", "app", "src", "test", "resources", "themes",
+                        "Lanterns.baudetheme")
+
+
+def packaged(app):
+    """The sample package (Lanterns: a pond, a lantern's light, cubes for the chats) kept on this machine's host
+    and picked, a window open on chats listed: its scene behind the window, its chats under the lantern."""
+    import themelook
+    from baudelib import themes
+    from scenelib import sidebar_sessions
+    themelook.pick(themes.install_package(LANTERNS))
+    proj = os.path.join(T.TMP, "baude-app")
+    os.makedirs(proj, exist_ok=True)
+    sidebar_sessions(proj)
+    win = app.window(opts(proj))
+    T.wait_for(lambda: getattr(win, "scene_backdrop", None) is not None, "the scene")
+    win.connect("unrealize", lambda *_: themelook.pick(None))  # (the scenes after it: Baude's own look)
+    T.pump(1.5)
+    return win
+
+
+@scene("39o-theme-package-stage", "A theme package with a scene: drawn behind the window, the new chat its stage, the "
+                                  "sidebar's chats on cards over it")
+def _(app):
+    return packaged(app)
+
+
+@scene("39p-theme-package-chat", "A theme package with a scene: a finished turn on the inside's glass over it")
+def _(app):
+    win = packaged(app)
+    T.type_and_send(win, "list the files")
+    T.wait_for(lambda: T.button(win, "Allow"), "permission")
+    T.button(win, "Allow").emit("clicked")
+    T.wait_for(lambda: not win.busy, "turn end")
+    T.pump(1.0)
+    return win

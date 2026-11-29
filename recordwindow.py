@@ -449,8 +449,19 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.apart_banner = Adw.Banner(revealed=False)
         self.apart_banner.connect("button-clicked", lambda *_: self.act_host_apart())
         framed.add_top_bar(self.apart_banner)
-        self.toasts = Adw.ToastOverlay(child=self.viewer_overlays(framed))  # (Kubernetes, Databases: over it all)
+        host = self.viewer_overlays(framed)
+        self.toasts = Adw.ToastOverlay(child=host)  # (Kubernetes, Databases: over it all)
         self.set_content(self.toasts)
+        # (where a theme's scene goes, behind it all: themescene, made only with one drawn. The notes on glass; its
+        # stage while no notebook's open)
+        self.scene_hooks = {"host": host, "stage": lambda: self.content_stack, "items": None, "open": None,
+                            "shot": lambda: "home" if self.content_stack.get_visible_child_name() in ("none", "empty")
+                            else "chat",
+                            "glass": lambda shot: ([(self.content_stack, 0)] if shot == "chat" else []) +
+                            [(self.paned.get_end_child(), 0)]}
+        if (look := sys.modules.get("themelook")) is not None and (pkg := look.package()) is not None and pkg.scene:
+            import themescene
+            themescene.attach(self, pkg)
         self.fill_sidebar()
         chats = list(self.store.chats)  # (taken first: showing a notebook keeps what's open, and none is yet)
         if rows := self.book_rows():

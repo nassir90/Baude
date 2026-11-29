@@ -24,7 +24,7 @@ import widgets  # noqa: E402
 from widgets import ACCENT_TOKENS, THEMED, load_settings, save_settings, walk  # noqa: E402
 
 _state = {"display": None, "provider": None, "preview": None, "shown": None, "errors": [], "offset": 0,
-          "monitors": [], "wait": None, "off": None, "toast": None, "tries": 0}
+          "monitors": [], "wait": None, "off": None, "toast": None, "tries": 0, "package": None}
 FAINT = 1.5  # (a probe's text against its background, as WCAG's contrast ratio: at least this, or it can't be read)
 VARIABLES = {"borders": "border-color"}  # (a named colour whose CSS variable isn't its name's)
 DEFAULT = "default"
@@ -87,7 +87,56 @@ def apply(display=None):
         theme = None
     _state["shown"] = theme
     _load()
+    _package(theme)
     _watch(name)
+
+
+def package():
+    """The package of the theme drawn now (themepackage.ThemePackage: its skin and scene), or None: a theme without
+    one, or Default."""
+    return _state["package"]
+
+
+def _package(theme):
+    """The drawn theme's package read (unpacked once) and its skin and scene drawn, or theirs taken away. Nothing's
+    loaded for a theme without one."""
+    info = (theme or {}).get("package")
+    was = _state["package"]
+    if info is not None and not themes.works(info.get("baude") or {}):  # (made for another Baude: its colours only)
+        import json
+        scene_failed(theme["name"], wording.say("theme_packages.other_baude", have=str(wire.VERSION),
+                                                wants=json.dumps(info["baude"])))
+        info = None
+    if info is None:
+        if was is None:
+            return
+        _state["package"] = None
+    elif was is None or was.sha256 != info.get("sha256") or was.name != theme["name"]:
+        import themepackage
+        try:
+            _state["package"] = themepackage.load(theme["name"])
+        except (OSError, ValueError) as e:
+            _state["package"] = None
+            scene_failed(theme["name"], str(e))
+        fmt = (_state["package"].manifest.get("format") or 1) if _state["package"] is not None else 1
+        if isinstance(fmt, int) and fmt > themepackage.FORMAT:  # (needs a newer app's engine: its colours only)
+            _state["package"] = None
+            scene_failed(theme["name"], wording.say("theme_packages.other_baude", have=str(wire.VERSION),
+                                                    wants=f"format {fmt}"))
+    else:
+        return
+    import themeskin
+    themeskin.apply(_state["package"])
+    import themescene
+    themescene.apply(_state["package"])
+
+
+def scene_failed(name, why):
+    """name's package couldn't be drawn (why): its colours still are; a toast says so."""
+    _state["toast"] = wording.say("theme_packages.scene_failed", why=why or name)
+    print(f"baude: {name}'s package: {why}", file=sys.stderr)
+    if _state["tries"] == 0:
+        _tell()
 
 
 def picked_accent_css(dark):
@@ -338,35 +387,156 @@ def said(name):
 
 
 def settings_row():
-    """Settings → Theme: Default (Baude's own look), then the themes this machine's host keeps. Picking one draws
-    it at once, in every window here and the other apps', and keeps it."""
+    """Settings → Theme: Default (Baude's own look), then the themes this machine's host keeps, then those with a
+    package that the mesh's other hosts keep and this one hasn't, made for this Baude (Name on Host). Picking one
+    draws it at once, in every window here and the other apps', and keeps it; one from another host is fetched first
+    (theme_file, a MiB at a time, its SHA-256 checked) and kept here (baudelib.themes.install_package)."""
     import depsview
     from theming import follow_setting
     names = [DEFAULT] + ([picked()] if picked() else [])
+    elsewhere = {}  # (an entry's index in names: (its host's name, where, its package's {size, sha256}))
     row = Adw.ComboRow(title=wording.say("shared_settings.theme"), model=Gtk.StringList.new([said(n) for n in names]),
                        selected=len(names) - 1)
     row.syncing = False
+    here = []
 
-    def show(listed):
+    def label(i, n):
+        if i in elsewhere:
+            return wording.say("theme_packages.on_host", name=n, host=elsewhere[i][0])
+        return said(n)
+
+    def show(listed, remote=()):
         row.syncing = True
         try:
             names[:] = listed
-            row.set_model(Gtk.StringList.new([said(n) for n in names]))
+            elsewhere.clear()
+            for host, where, t in remote:
+                elsewhere[len(names)] = (host, where, t["package"])
+                names.append(t["name"])
+            row.set_model(Gtk.StringList.new([label(i, n) for i, n in enumerate(names)]))
             row.set_selected(names.index(picked()) if picked() in names else 0)
         finally:
             row.syncing = False
 
     def took(reply):
         if "error" not in reply:
-            show([DEFAULT] + [t["name"] for t in reply.get("themes") or []] +
-                 ([picked()] if picked() and picked() not in [t["name"] for t in reply.get("themes") or []] else []))
+            here[:] = reply.get("themes") or []
+            local = [t["name"] for t in here]
+            show([DEFAULT] + local + ([picked()] if picked() and picked() not in local else []))
+            _mesh_packages(widgets.unless_gone(row, others))
+        return False
+
+    def others(found):
+        local = {t["name"]: (t.get("package") or {}).get("sha256") for t in here}
+        remote = [(host, where, t) for host, where, t in found if t["name"] not in local]
+        if remote:
+            show(list(names[:len(names) - len(elsewhere)]), remote)
         return False
 
     def changed(r, _p):
         if r.syncing or r.get_selected() >= len(names):
             return
-        name = names[r.get_selected()]
+        i = r.get_selected()
+        name = names[i]
+        if i in elsewhere:
+            host, where, pkg = elsewhere[i]
+            fetch(where, name, pkg, widgets.unless_gone(row, lambda ok: ok and pick(name)))
+            return
         pick(None if name == DEFAULT else name)
     row.connect("notify::selected", changed)
     depsview.ask({"via": "local"}, widgets.unless_gone(row, took), {"op": "themes"})
-    return follow_setting(row, "theme", lambda v: show(names + ([v] if v and v not in names else [])))
+    return follow_setting(row, "theme", lambda v: show(names[:len(names) - len(elsewhere)] +
+                                                       ([v] if v and v not in names else [])))
+
+
+def _mesh_packages(done):
+    """done([(host's name, where, theme)]) on the main thread: the themes with a package this Baude draws that the
+    mesh's other hosts keep, each asked off it (a host that doesn't answer in a few seconds is left out)."""
+    import threading
+
+    def run():
+        out = []
+        try:
+            ch, info = wire.reach({"via": "local"}, timeout=3)
+            ch.close()
+            members = [m for m in (info.get("mesh") or {}).get("members") or []
+                       if wire.is_id(m.get("id") or "") and m.get("id") != info.get("id")]
+        except (OSError, ValueError):
+            members = []
+        for m in members:
+            where = {"via": "mesh", "host": m["id"]}
+            try:
+                ch, _info = wire.reach(where, timeout=4)
+                try:
+                    ch.sock.settimeout(6)
+                    ch.send({"op": "themes", "req": 1})
+                    for msg in ch:
+                        if msg.get("req") == 1:
+                            out += [(m.get("name") or m["id"][:8], where, t) for t in msg.get("themes") or []
+                                    if isinstance(t.get("package"), dict) and t.get("name")
+                                    and themes.works(t["package"].get("baude") or {})]  # (one this Baude draws)
+                            break
+                finally:
+                    ch.close()
+            except (OSError, ValueError):
+                continue
+        GLib.idle_add(done, out)
+    threading.Thread(target=run, daemon=True, name="theme-hosts").start()
+
+
+def fetch(where, name, pkg, done):
+    """name's package fetched from the host at where (theme_file, a MiB at a time), its SHA-256 checked against
+    pkg's, and kept here: done(True) on the main thread once it's in this machine's themes folder; done(False), with
+    a toast saying why, if it couldn't be."""
+    import base64
+    import hashlib
+    import tempfile
+    import threading
+
+    def run():
+        why = None
+        tmp = tempfile.NamedTemporaryFile(prefix="theme-", suffix=".baudetheme", delete=False)
+        try:
+            h, offset, size = hashlib.sha256(), 0, int(pkg.get("size") or 0)
+            ch, _info = wire.reach(where, timeout=10)
+            try:
+                ch.sock.settimeout(30)
+                while True:
+                    ch.send({"op": "theme_file", "name": name, "offset": offset, "req": offset + 1})
+                    piece = None
+                    for msg in ch:
+                        if msg.get("req") == offset + 1:
+                            if msg.get("op") != "theme_file":
+                                raise ValueError(wire.said(msg))
+                            piece = base64.b64decode(msg.get("data") or "")
+                            break
+                    if piece is None:
+                        raise OSError(wording.say("host_status.connection_dropped"))
+                    tmp.write(piece)
+                    h.update(piece)
+                    offset += len(piece)
+                    if not piece or offset >= size:
+                        break
+            finally:
+                ch.close()
+            tmp.close()
+            if h.hexdigest() != pkg.get("sha256"):
+                raise ValueError(wording.say("theme_packages.damaged"))
+            themes.install_package(tmp.name)
+        except (OSError, ValueError) as e:
+            why = str(e) or wording.say("host_status.no_answer")
+        finally:
+            tmp.close()
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+        GLib.idle_add(finished, why)
+
+    def finished(why):
+        _state["toast"] = wording.say("theme_packages.installed", name=name) if why is None else \
+            wording.say("theme_packages.not_installed", why=why)
+        _tell()
+        done(why is None)
+        return False
+    threading.Thread(target=run, daemon=True, name="theme-fetch").start()

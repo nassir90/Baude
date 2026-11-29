@@ -247,23 +247,29 @@ private fun LimitBar(name: String, pct: Int, resets: String, modifier: Modifier 
     }
 }
 
-/** A ledger row: the provider's logo, the name (its host in brackets where it isn't this machine's), ⋮; its limits
- * two to a line, each with when it resets. */
+/** A ledger row: the provider's logo, the name and (not this machine's) its host's tag (HostTag), ⋮; its limits, 5h
+ * and Week on a line, each with when it resets (Antigravity's under a heading for each model family: Neon, Claude). */
 @Composable
 private fun LedgerRow(s: Sub) {
     val c = LocalBaude.current
-    val limits = AG[s.name] ?: listOf(Triple("5h", s.five, s.resets), Triple("Week", s.week, WEEK.getValue(s.name)))
+    val groups = AG[s.name]?.let { ag -> listOf("Neon", "Claude").map { f -> f to ag.filter { it.first.startsWith(f) }
+        .map { (n, pct, r) -> Triple(n.substringAfter(' '), pct, r) } } }
+        ?: listOf(null to listOf(Triple("5h", s.five, s.resets), Triple("Week", s.week, WEEK.getValue(s.name))))
     Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 2.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             modelLogo(when (s.p) { "claude" -> "claude"; "codex" -> "gpt"; else -> "gemini" }, TITLE.getValue(s.p))?.let {
                 Icon(it, null, tint = c.fg, modifier = Modifier.size(16.dp))
             }
-            Text(if (s.host == "workshop") s.name else "${s.name} (${s.host})", style = Type.body, color = c.fg,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(s.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (s.host != "workshop") dev.baude.android.HostTag(s.host, c.dim)
+            Spacer(Modifier.weight(1f))
             IconButton(Adwaita.ViewMore, "More") {}
         }
-        for (pair in limits.chunked(if (s.p == "antigravity") 1 else 2)) Row(Modifier.padding(end = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            for ((n, pct, r) in pair) LimitBar(n, pct, r, Modifier.weight(1f))
+        for ((family, limits) in groups) {
+            if (family != null) Text(family, style = Type.caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), color = c.fg)
+            Row(Modifier.padding(end = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                for ((n, pct, r) in limits) LimitBar(n, pct, r, Modifier.weight(1f))
+            }
         }
     }
 }
@@ -272,7 +278,6 @@ private fun LedgerRow(s: Sub) {
 private fun Ledger() {
     Caption("A · Ledger", "One compact list for every host, sorted by what's left.")
     TopRow("By Host", "By Provider")
-    Stats("10" to "subscriptions", "7" to "with room", "3" to "exhausted")
     Segments("Most Left", "Resets Soonest", "Host", "Name")
     BoxedList(named("Spare", "Night", "Home", "Ultra", "Personal", "Team B", "Work"), "") { LedgerRow(it) }
     Heading("Exhausted")

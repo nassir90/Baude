@@ -205,14 +205,32 @@ def limit_bar(name, pct, reset, width=230):
 
 
 def ledger_row(p, name, host, five, week, r5, rw):
-    row = Adw.ActionRow(title=name if host == LOCAL else f"{name} ({host})")
-    row.add_prefix(logo(p))
-    limits = AG.get(name) or [("5h", five, r5), ("Week", week, rw)]
-    bars = Gtk.Grid(column_spacing=20, row_spacing=10, margin_top=10, margin_bottom=10, valign=Gtk.Align.CENTER)
-    for i, (n, pct, r) in enumerate(limits):
-        bars.attach(limit_bar(n, pct, r), i % 2, i // 2, 1, 1)
+    """A ledger row: the provider's logo, the name and (not this machine's) its host's tag at its top left; its limits
+    at the right, 5h and Week on a line (Antigravity's under a heading for each model family: Neon, Claude)."""
+    import widgets
+    row = Adw.ActionRow()
+    who = Gtk.Box(spacing=8, valign=Gtk.Align.START, margin_top=12)
+    who.append(logo(p))
+    who.append(label(name))
+    if host != LOCAL:
+        who.append(widgets.host_tag(host, apart=True))
+    row.add_prefix(who)
+    groups = [(f, [(n.split()[1], pct, r) for n, pct, r in AG[name] if n.startswith(f)]) for f in ("Neon", "Claude")] \
+        if name in AG else [(None, [("5h", five, r5), ("Week", week, rw)])]
+    bars = Gtk.Grid(column_spacing=20, row_spacing=8, margin_top=10, margin_bottom=10, valign=Gtk.Align.CENTER)
+    y = 0
+    for family, limits in groups:
+        if family:
+            bars.attach(label(family, "caption-heading"), 0, y, 2, 1)
+            y += 1
+        for i, (n, pct, r) in enumerate(limits):
+            bars.attach(limit_bar(n, pct, r), i, y, 1, 1)
+        y += 1
     row.add_suffix(bars)
-    row.add_suffix(more())
+    m = more()
+    m.set_valign(Gtk.Align.START)
+    m.set_margin_top(6)
+    row.add_suffix(m)
     return row
 
 
@@ -225,9 +243,6 @@ def ledger(page):
             "Every host's subscriptions as one compact list, a row each, sorted by what's left; exhausted ones apart.")
     g = Adw.PreferencesGroup()
     top_bar(g)
-    page.add(g)
-    g = Adw.PreferencesGroup()
-    g.add(strip(("10", "subscriptions"), ("7", "with room left"), ("3", "exhausted · next back in 50 min")))
     page.add(g)
     g = Adw.PreferencesGroup()
     bar = Gtk.Box(spacing=8)

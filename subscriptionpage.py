@@ -1,8 +1,11 @@
-"""Settings → Subscriptions (Baude's and Record's; the phone's SubscriptionsScreen the same): the Claude and Codex
-subscription accounts kept on the host picked beside New session (win.terminal_host, as ☰ → Terminal, Kubernetes and
-Databases are), changed there through its accounts op (hostaccounts): for each provider, a card per subscription (Disabled where it is; ⋮: an account's Rename…, Sign In Again… or Replace
-Token…, Remove…, and every card's Disable or Enable, Auto Disable on Exhaustion and Auto Resume on Reset; each card with its usage as a bar per limit, read every USAGE_S while the page is shown in the window in front), and Add
-account (where the host lacks the provider's program, what Settings → Dependencies says of it instead: depsview.row).
+"""Settings → Subscriptions (Baude's and Record's; the phone's SubscriptionsScreen the same): the Claude, Codex and Antigravity
+subscription accounts kept on the hosts picked (the host picked beside New session by default), changed there through
+each host's accounts op (hostaccounts): a ledger, a row per subscription (its provider's logo, name, its host's tag
+where it isn't under its host's heading, Disabled where it is; its limits as context bars with when they reset,
+subscriptionparts; ⋮: an account's Rename…, Sign In Again… or Replace Token…, Remove…, and every row's Disable or
+Enable, Auto Disable on Exhaustion and Auto Resume on Reset), read every USAGE_S while the page is shown in the window in
+front, grouped by host or provider (Group By), sorted by usage or time to reset (Sort By), the exhausted last; and Add
+Subscription… (where the host lacks the provider's program, greyed: Settings → Dependencies says what it needs).
 A Claude account is signed in to with claude auth login run on
 the host with the account's own folder: the page to open shown as a link, and a box for the code it shows; or added
 with a pasted token from claude setup-token or an Anthropic API key (the only way where the host has no claude), or an

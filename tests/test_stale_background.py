@@ -2,6 +2,7 @@
 import threading
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from baudelib.serversessions import ServerSessions
 from baudelib.serverstate import Session
@@ -85,6 +86,47 @@ class ServerStaleBackground(unittest.TestCase):
                                       "message": "Command finished"}))
         self.assertTrue(srv.track(s, {"type": "system", "subtype": "task_notification", "task_id": "ag1"}))
         self.assertEqual(s.running_tasks(), ["bg2"])
+
+    def test_track_takes_messages_shaped_otherwise(self):
+        """A message (or its blocks) a str where a dict was: not the reader thread's end (the host's
+        AttributeError: 'str' object has no attribute 'get' at track, from_claude)."""
+        srv = FakeServer()
+        s = make_session(srv)
+        s.tasks["bg1"] = {"id": "bg1", "what": "sleep 60", "since": 1.0, "background": True}
+        for kind in ("assistant", "user", "system", "result"):
+            srv.track(s, {"type": kind, "message": "Command finished"})
+        self.assertTrue(srv.track(s, {"type": "system", "subtype": "task_notification", "task_id": "bg1",
+                                      "message": "Command finished"}))
+        # ids that aren't strings, a result's parts with no text or another: the rest of it still taken
+        self.assertTrue(srv.track(s, {"type": "assistant", "parent_tool_use_id": {"id": "x"}, "message": {"content": [
+            "text", {"type": "tool_use", "id": "tb1", "name": "Bash", "input": "sleep 60"},
+            {"type": "tool_use", "id": "ta1", "name": "Agent", "input": ["run_in_background"]}]}}))
+        self.assertIsNone(s.calls["tb1"]["parent"])
+        srv.track(s, {"type": "system", "subtype": "task_started", "task_id": "ag1", "tool_use_id": ["ta1"],
+                      "task_type": "local_agent", "is_backgrounded": True})
+        srv.track(s, {"type": "system", "subtype": "task_started", "task_id": "bg2", "tool_use_id": {"id": "tb1"}})
+        self.assertTrue(srv.track(s, {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": ["tb1"], "content": "x"},
+            {"type": "tool_result", "tool_use_id": "tb1", "content": [
+                {"type": "text", "text": None}, {"type": "image", "text": {"a": 1}}, "plain",
+                {"type": "text", "text": "Command running in background with ID: bg3. Output is being written to: /tmp/bg3.out"}]}]}}))
+        self.assertEqual(s.running_tasks(), ["ag1", "bg2", "bg3"])
+
+    def test_from_claude_goes_on_past_a_tracking_error(self):
+        """track failing, however: what else the message says still handled (sent on to those attached)."""
+        srv = FakeServer()
+        s = make_session(srv)
+        logged, conn = [], FakeConn()
+        srv.log = logged.append
+        srv.track = lambda *_a: {}.get("x").get("y")
+        s.proc = SimpleNamespace()
+        s.live.add(conn)
+        msg = {"type": "system", "subtype": "task_notification", "task_id": "bg1", "message": "Command finished"}
+        with patch("baudelib.serversessions.errorbook.caught") as caught:
+            srv.from_claude(s, s.proc, msg)
+        self.assertEqual(conn.sent, [{"op": "claude", "session": "s1", "msg": msg}])
+        self.assertIn("AttributeError", logged[0])
+        caught.assert_called_once()
 
     def test_silent_proc_restart_clears_commands_and_notifies_live_heads(self):
         srv = FakeServer()

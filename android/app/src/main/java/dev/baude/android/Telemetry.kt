@@ -75,14 +75,15 @@ object Telemetry {
             look()
         }
 
-    /** (any thread) This app has an error (PhoneErrors' wake): told in a moment, with any meanwhile. */
+    /** (any thread) This app has an error (PhoneErrors' wake), or a link went or came (LinkLog's): told in a moment,
+     * with any meanwhile. */
     fun errorsSoon() {
         main.post {
             if (!errorsDue) {
                 errorsDue = true
                 main.postDelayed({
                     errorsDue = false
-                    if (!TelemetryStore.on) PhoneErrors.take()
+                    if (!TelemetryStore.on) { PhoneErrors.take(); LinkLog.take() }
                     else if (!sending) { sending = true; tell() }
                 }, 1000)
             }
@@ -115,6 +116,8 @@ object Telemetry {
         /** In front (MainActivity's onResume). */
     fun resumed() {
         shown = true
+        LinkLog.front(true)
+        PhoneErrors.watchMain(true)
         PhoneCounts.front(PhoneErrors.shownScreen())
         if (!counting) {
             counting = true
@@ -126,6 +129,8 @@ object Telemetry {
     /** Gone to the background (onPause). */
     fun paused() {
         shown = false
+        LinkLog.front(false)
+        PhoneErrors.watchMain(false)
         PhoneCounts.front(null)
         look()
     }
@@ -164,17 +169,20 @@ object Telemetry {
         val events = ArrayList(queue)
         queue.clear()
         val errors = PhoneErrors.take()
-        if (events.isEmpty() && errors.isEmpty()) {
+        val links = LinkLog.take()
+        if (events.isEmpty() && errors.isEmpty() && links.isEmpty()) {
             sending = false
             return
         }
         val msg = Msg.Telemetry(app = "phone", pid = Process.myPid(), events = events,
             commit = BuildConfig.COMMIT.take(12).ifEmpty { null }, wire = WireConstants.VERSION).json()
         if (errors.isNotEmpty()) msg.put("errors", org.json.JSONArray(errors))
+        if (links.isNotEmpty()) msg.put("links", org.json.JSONArray(links))
         Mesh.ask("phone", msg) { r ->
             if (r.optString("op") != "telemetry_kept") { // (kept: told next time)
                 queue.addAll(0, events)
                 PhoneErrors.giveBack(errors)
+                LinkLog.giveBack(links)
             }
             sending = false
             if (r.optString("op") == "telemetry_kept" && queue.isNotEmpty()) {
@@ -317,6 +325,37 @@ private fun CountRow(c: Msg.TelemetryCount, slow: Boolean) {
             modifier = Modifier.widthIn(max = 72.dp)) })
 }
 private const val ERRORS_DAYS = 7
+private const val LINKS_DAYS = 3 // (Connections: its apps' links' latest drops, failed tries and comebacks)
+private const val LINKS_SHOWN = 20
+private val LINK_SHOWN = setOf("down", "failed", "up") // (what the device did is in the rows, by their cause)
+
+/** A link row (TelemetryLink) as Connections says it (telemetryview.link_said): (title, subtitle): what happened to
+ * which host, and how it went (its place, how long it was up, the tries, what the device was doing, the error). */
+internal fun linkSaid(r: Msg.TelemetryLink): Pair<String, String> {
+    val name = r.name ?: r.host ?: "–"
+    val title = if (r.kind == "up") Wording.Telemetry.linkUp(name = name, down = saidSpan(r.downSeconds?.toDouble() ?: 0.0))
+    else if (r.kind == "down") Wording.Telemetry.linkDown(name = name, reason = r.reason ?: "–")
+    else Wording.Telemetry.linkFailed(name = name, reason = r.reason ?: "–")
+    val bits = listOf(r.place,
+        r.upSeconds?.takeIf { r.kind == "down" }?.let { Wording.Telemetry.linkWasUp(span = saidSpan(it.toDouble())) },
+        r.attempts?.toLong()?.takeIf { r.kind != "down" && it > 0 }?.let { Wording.Telemetry.linkTries(count = it) },
+        r.cause, r.error?.take(80)?.ifEmpty { null })
+    return title to bits.filterNotNull().joinToString(" · ")
+}
+
+/** Connections' rows (telemetryview.link_rows): the latest LINKS_SHOWN drops, failed tries and comebacks, the latest first. */
+internal fun linkRows(rows: List<Msg.TelemetryLink>): List<Msg.TelemetryLink> =
+    rows.asReversed().filter { it.kind in LINK_SHOWN }.take(LINKS_SHOWN)
+
+/** A link row (telemetryview.link_row): its app's logo, what happened and how, how long ago. */
+@Composable
+private fun LinkRow(r: Msg.TelemetryLink) {
+    val c = LocalBaude.current
+    val (title, sub) = linkSaid(r)
+    ActionRow(title, sub, titleLines = 2,
+        prefix = { Icon(APP_LOGOS[r.app] ?: Adwaita.AppBaude, null, tint = c.fg, modifier = Modifier.size(16.dp.icon)) },
+        suffix = { Text(ago(r.at?.toLong() ?: 0L), style = Type.body, color = c.dim, maxLines = 1) })
+}
 
 private fun whereSaid(screen: String?, part: String?) = listOfNotNull(screen, part).joinToString(" · ").ifEmpty { "–" }
 
@@ -451,6 +490,7 @@ fun TelemetryPage() {
     var profiles by remember(hostId, asked) { mutableStateOf<JSONObject?>(null) }
     var errors by remember(hostId, asked) { mutableStateOf<JSONObject?>(null) }
     var counted by remember(hostId, asked) { mutableStateOf<JSONObject?>(null) }
+    var links by remember(hostId, asked) { mutableStateOf<JSONObject?>(null) }
     var deps by remember(hostId) { mutableStateOf<Msg.Dep?>(null) }
     fun read(from: Double, what: String, limit: Int?, then: (JSONObject) -> Unit) =
         Mesh.ask(hostId, Msg.TelemetryRead(from = from, what = listOf(what), limit = limit).json(), then)
@@ -461,6 +501,7 @@ fun TelemetryPage() {
         while (true) { // (its errors read again every 30 seconds, as the desktop's are)
             read(System.currentTimeMillis() / 1000.0 - ERRORS_DAYS * 86400.0, "errors", ERRORS_SHOWN) { errors = it }
             read(System.currentTimeMillis() / 1000.0 - COUNTS_DAYS * 86400.0, "counted", 2000) { counted = it }
+            read(System.currentTimeMillis() / 1000.0 - LINKS_DAYS * 86400.0, "links", 2000) { links = it }
             delay(30_000)
         }
     }
@@ -562,6 +603,13 @@ fun TelemetryPage() {
             Heading(Wording.Telemetry.errors)
             if (list.isEmpty()) BoxedList(listOf(Wording.Telemetry.noErrors), "") { ActionRow(it, null) }
             else BoxedList(list, "") { e -> errorExpander(e)() }
+        }
+        links?.takeIf { it.optString("op") == Op.TELEMETRY_READ }?.let { r -> // (a host that keeps none, an older one: none)
+            val rows = linkRows(Msg.TelemetryReadReply.from(r).links.orEmpty())
+            if (rows.isNotEmpty()) {
+                Heading(Wording.Telemetry.links)
+                BoxedList(rows, "") { LinkRow(it) }
+            }
         }
         if (hostId != "phone" && state != null) Profiling(state, profiles, deps, { asked++ }) { set(it) }
     }

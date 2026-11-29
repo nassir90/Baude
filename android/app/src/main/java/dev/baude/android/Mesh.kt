@@ -515,19 +515,15 @@ object Mesh {
         infos[h.id]?.mesh != null && states[h.id]?.state == "up"
     }?.id
 
-    /** A request to a host, its reply on the main thread (an error one if it isn't connected). */
+    /** A request to a host, its reply on the main thread (an error one if it isn't connected; one whose error is the
+     * user's noted, by Connection.request, with where it was made). */
     fun ask(hostId: String, msg: JSONObject, answered: (JSONObject) -> Unit) {
-        val then = PhoneErrors.FAILS[msg.optString("op")]?.let { kind -> { r: JSONObject ->
-            if (r.optString("op") == Op.ERROR) PhoneErrors.note(kind, msg.optString("op"), r.optString("error"),
-                r.optString("code").ifEmpty { null }, msg.optString("op"), r.opt("code")?.takeIf { it != JSONObject.NULL })
-            answered(r)
-        } } ?: answered
         val c = conns[hostId]
         if (c == null) {
-            then(Msg.Error(error = "the server isn't there").json())
+            PhoneErrors.watching(msg, answered)(Msg.Error(error = "the server isn't there").json())
             return
         }
-        c.request(msg) { r -> main.post { then(r) } }
+        c.request(msg) { r -> main.post { answered(r) } }
     }
 
     fun post(block: () -> Unit) {

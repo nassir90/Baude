@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A link to a host going down, failing to come up or coming back up, as an app saw it, or what the app's device did that a link may go with (the app in front or put away, the screen on or off, Doze, the network changing, the process frozen): kept by its machine's host as it's told (telemetry), read back with telemetry_read, so a drop can be lined up with what the device was doing.",
+  "properties": {
+    "at": {
+      "type": "number",
+      "description": "When, in seconds since the epoch (to the millisecond)."
+    },
+    "app": {
+      "enum": [
+        "phone",
+        "baude",
+        "record"
+      ],
+      "description": "The app that saw it."
+    },
+    "kind": {
+      "enum": [
+        "down",
+        "failed",
+        "up",
+        "front",
+        "back",
+        "screen_on",
+        "screen_off",
+        "idle_on",
+        "idle_off",
+        "network",
+        "frozen"
+      ],
+      "description": "What happened: a link that was up went down; a try to make one failed; one came up (again); the app came in front or was put away; the screen went on or off; the device went into Doze or came out of it; its default network changed (or went); the app's process was found to have been frozen (its threads stopped, the device asleep or the app cached)."
+    },
+    "host": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A link's: the id of what it's to, as the app has it (a host's, mesh:<member>, or the phone's mesh link's host)."
+    },
+    "name": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A link's: what the app calls that host."
+    },
+    "place": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A link's: how it goes: ssh to a host's public address (direct) or one on the local network (lan); to a member of the mesh through a host's (relay); the phone's own link into the mesh, over a host's ssh (mesh). One of: direct, lan, relay, mesh."
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A down's or failed's: how it went: let go of here (stopped, removed, switched off); nothing heard for the wire's SILENT_S (its pings unanswered); the stream ended; the host's end closed it, saying why or exiting; a socket error; a connect that timed out; refused (the connection, or the relay); the name not found; the phone's key not taken; the host's key waiting to be trusted; nothing to reach it through; the host's answer to hello not one. One of: let_go, silent, eof, server_closed, socket, timeout, refused, dns, auth, key, no_route, hello_refused."
+    },
+    "cause": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A down's or failed's: what the device was doing that it likely went with, the likeliest first: no network; the network changed just before; the process frozen just before; Doze; the app put away; the screen off; null: none of them. One of: network_lost, network_changed, frozen, idle, background, screen_off."
+    },
+    "error": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A down's or failed's: the exception (its class and message) or what the host said, as it was."
+    },
+    "said": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A down's or failed's: why, as the app says it to the user."
+    },
+    "up_seconds": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "A down's: how long it had been up."
+    },
+    "down_seconds": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "An up's: how long it had been down (since it went, or since the app started); a failed's: so far."
+    },
+    "attempts": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "An up's: the tries it took (1: the first); a failed's: which try it was."
+    },
+    "network": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The default network as it is (its transport and id: \"wifi 104\"), null with none."
+    },
+    "network_before": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A network's: the one before it."
+    },
+    "screen": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Whether the screen was on."
+    },
+    "front": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Whether the app was in front."
+    },
+    "idle": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Whether the device was in Doze."
+    },
+    "frozen_seconds": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "A frozen's: how long the process was stopped."
+    },
+    "commit": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The commit the app that saw it runs (its first 12 characters), as it started."
+    },
+    "wire": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The wire's version the app that saw it speaks."
+    }
+  },
+  "required": [
+    "at",
+    "kind"
+  ],
+  "additionalProperties": false
+}

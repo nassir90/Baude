@@ -136,9 +136,8 @@ class LinkTelemetryTest {
             override fun connect(ms: Int) {}
             override fun disconnect() {}
         }
-        var conn: Connection? = null
-        conn = object : Connection(ctx, Place.Direct(Host(id = "h1", name = "Studio", user = "u", address = "192.168.1.5")),
-            identify = { _, _ -> }, route = { null }, heard = { _, _ -> }, changed = { c -> if (c.state == "down") conn?.stop() }) {
+        val conn = object : Connection(ctx, Place.Direct(Host(id = "h1", name = "Studio", user = "u", address = "192.168.1.5")),
+            identify = { _, _ -> }, route = { null }, heard = { _, _ -> }, changed = {}) {
             override fun open(): Pipe = pipe
         }
         conn.start()
@@ -148,6 +147,7 @@ class LinkTelemetryTest {
             rows.addAll(LinkLog.take())
             Thread.sleep(20)
         }
+        conn.stop()
         val up = rows.first { it.getString("kind") == "up" }
         assertEquals("h1", up.getString("host"))
         assertEquals("lan", up.getString("place"))

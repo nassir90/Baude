@@ -102,9 +102,10 @@ fun newBotSession(h: String, s: Msg.Session, open: (String, String) -> Unit) {
     }
 }
 
-/** A session row's menu (Baude's show_menu), opened at the finger by a long-press: Rename…, a Bot's New session, Bot items (Rotate among them),
- * Move to Group ▸ (its list in place of the items, a back row first), Archive, Stop, Access…, Move to Trash…; Delete alone
- * while its host's gone. at: where it was pressed, in the row. */
+/** A session row's menu (Baude's show_menu; a Bot's in its bot_menu's groups), opened at the finger by a long-press: a
+ * Bot's New session, Bot Settings…, Edit ▸ (Rename…, Change Photo…), Turn Back into a Chat; Demote, Rotate; a chat's
+ * Rename…, Make Bot…; then Move to Group ▸ (its list in place of the items, a back row first), Access…, Stop; Archive,
+ * Move to Trash…; Delete alone while its host's gone. at: where it was pressed, in the row. */
 @Composable
 fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
     val s = item.s
@@ -137,33 +138,56 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
             MenuChoice(Wording.Sidebar.newGroupEllipsis, false) { dismiss(); grouping = true }
             return@Popover
         }
-        if (!gone) MenuChoice(Wording.Common.renameEllipsis, false) { dismiss(); renaming = true }
-        if (!gone && s.bot != null) MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newBotSession(h, s, openChat) }
+        if (page == "edit") { // (a Bot's Edit ▸: Rename…, Change Photo…, as the desktop's submenu)
+            MenuBack(Wording.BotMemory.edit) { page = "items" }
+            MenuDivider()
+            MenuChoice(Wording.Common.renameEllipsis, false) { dismiss(); renaming = true }
+            MenuChoice(Wording.Sidebar.changePhoto, false) { dismiss(); botting = true }
+            return@Popover
+        }
         val canRotate = !gone && s.bot != null && takes(h, "rotate")
-        fun rotate() {
+        fun rotate(demote: Boolean = false) {
             dismiss()
-            Mesh.ask(h, Msg.Rotate(session = sid).json()) { r ->
+            val msg = Msg.Rotate(session = sid).json()
+            if (demote) msg.put("demote", true) // (the conversation a chat of its own under the Bot: #373)
+            Mesh.ask(h, msg) { r ->
                 if (r.optString("op") != "rotated") toast(Wording.Trash.hostRefused(host = Mesh.label(h), op = "rotate", why = said(r)))
             }
         }
-        if (canRotate && !canBot) MenuChoice(Wording.Sidebar.rotate, false, enabled = !active) { rotate() }
-        if (!gone && canBot && (top || s.bot != null)) {
-            if (s.bot != null) {
-                MenuChoice(Wording.Sidebar.botSettingsEllipsis, false) { dismiss(); botting = true }
-                if (canRotate) MenuChoice(Wording.Sidebar.rotate, false, enabled = !active) { rotate() }
-                MenuChoice(Wording.Sidebar.unbot, false) {
-                    dismiss()
-                    Mesh.ask(h, Msg.Bot(session = sid, bot = null).json().put("bot", JSONObject.NULL)) { r ->
-                        if (r.optString("op") == Op.ERROR) toast(Wording.BotSettings.failed(why = said(r)))
-                    }
+        // (in groups, as the desktop's bot_menu: what it is; its conversation; where it's kept; it gone)
+        if (s.bot != null && !gone) {
+            MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newBotSession(h, s, openChat) }
+            if (canBot) MenuChoice(Wording.Sidebar.botSettingsEllipsis, false) { dismiss(); botting = true }
+            if (canBot) MenuRow(Wording.BotMemory.edit) { page = "edit" } else
+                MenuChoice(Wording.Common.renameEllipsis, false) { dismiss(); renaming = true }
+            if (canBot) MenuChoice(Wording.Sidebar.unbot, false) {
+                dismiss()
+                Mesh.ask(h, Msg.Bot(session = sid, bot = null).json().put("bot", JSONObject.NULL)) { r ->
+                    if (r.optString("op") == Op.ERROR) toast(Wording.BotSettings.failed(why = said(r)))
                 }
-            } else MenuChoice(Wording.Sidebar.makeBotEllipsis, false) { dismiss(); botting = true }
+            }
+            if (canRotate) {
+                MenuDivider()
+                MenuChoice(Wording.Sidebar.demote, false, enabled = !active) { rotate(demote = true) }
+                MenuChoice(Wording.Sidebar.rotate, false, enabled = !active) { rotate() }
+            }
+        } else {
+            if (!gone) MenuChoice(Wording.Common.renameEllipsis, false) { dismiss(); renaming = true }
+            if (!gone && canBot && top) MenuChoice(Wording.Sidebar.makeBotEllipsis, false) { dismiss(); botting = true }
         }
+        MenuDivider()
         MenuRow(Wording.Sidebar.moveToGroup) { page = "groups" }
         if (gone) MenuChoice(Wording.Common.delete, false) {
             dismiss()
             HomePrefs.hide(h, s, dead(h) || off(h))
         } else {
+            if (s.takenUp != false) MenuChoice(Wording.Access.accessEllipsis, false) { dismiss(); accessing = true } // (a
+            // Claude Desktop chat only listed: the host's rule, till it's written in)
+            if (active) MenuChoice(Wording.Common.stop, false) {
+                dismiss()
+                Mesh.conn(h)?.request(Msg.Stop(session = sid).json()) {}
+            }
+            MenuDivider()
             if (archived) MenuChoice(Wording.Sidebar.unarchive, false) {
                 dismiss()
                 Mesh.ask(h, Msg.Unarchive(session = sid).json()) { r ->
@@ -175,12 +199,6 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
                     if (r.optString("op") != "archived") toast(Wording.Trash.hostRefused(host = Mesh.label(h), op = "archive", why = said(r)))
                 }
             }
-            if (active) MenuChoice(Wording.Common.stop, false) {
-                dismiss()
-                Mesh.conn(h)?.request(Msg.Stop(session = sid).json()) {}
-            }
-            if (s.takenUp != false) MenuChoice(Wording.Access.accessEllipsis, false) { dismiss(); accessing = true } // (a
-            // Claude Desktop chat only listed: the host's rule, till it's written in)
             MenuChoice(Wording.Trash.moveDots, false) { dismiss(); trashing = true }
         }
     }

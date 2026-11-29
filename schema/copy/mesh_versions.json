@@ -13,6 +13,13 @@
     "rename_heading": "Rename {$host}",
     "rename_body": "The name it has on this device only. Left empty, it has its own: {$name}.",
     "remove_heading": "Remove {$host}?",
-    "remove_body": "It isn't listed on this device any more, nor are its chats, and this device's link to it is let go of, till it's added again. Nothing on the host changes."
+    "remove_body": "It isn't listed on this device any more, nor are its chats, and this device's link to it is let go of, till it's added again. Nothing on the host changes.",
+    "update_all": "Update All",
+    "updating": "Updating {$host}: it restarts once nothing's running there",
+    "update_failed": "{$host} couldn't update: {$why}",
+    "update_none": "it's on the newest code already",
+    "update_dirty": "its checkout has changes of its own",
+    "update_diverged": "its checkout has commits of its own and won't fast-forward",
+    "update_broken": "the newest code doesn't start"
   }
 }

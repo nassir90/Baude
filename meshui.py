@@ -453,12 +453,46 @@ def mesh_dialog(net):
     rename it here or remove it (another machine's). Looked at again every MESH_VERSIONS_S while it's shown (what the
     hosts say comes as it changes: a host's record, a head come or gone)."""
     view = Adw.ToolbarView()
-    view.add_top_bar(Adw.HeaderBar())
-    dialog = Adw.Dialog(title=wording.say("mesh_versions.title"), content_width=640, content_height=720, child=view)
+    bar = Adw.HeaderBar()
+    view.add_top_bar(bar)
+    toasts = Adw.ToastOverlay(child=view)
+    dialog = Adw.Dialog(title=wording.say("mesh_versions.title"), content_width=640, content_height=720, child=toasts)
     shown = {"got": object(), "open": True}
 
     def remote(key):
         return next((r for r in net.remotes() if r.key == key), None)
+
+    def host_of(m):
+        """The Remote a machine's Update asks: this machine's own host, or the one known here by its key."""
+        if m["phone"] or m["down"]:
+            return None
+        if m["key"] is None:
+            import sessionlist
+            return sessionlist.local_host()
+        return remote(m["key"])
+
+    def behind(m):
+        return any((x or {}).get("behind") for x in [m["daemon"], *(x for _c, x in m["apps"])])
+
+    def update(m):
+        """A machine's Update (BaudeInternal#312): its host brings its checkout up to date and restarts onto it once
+        nothing's running there, and the apps on it once they're idle; said in a toast."""
+        r = host_of(m)
+        if r is None:
+            return
+
+        def got(reply):
+            said = wording.say("mesh_versions.updating", host=m["name"]) if reply.get("op") == "updating" else \
+                wording.say("mesh_versions.update_failed", host=m["name"],
+                            why=baudelib.wire.said(reply) or reply.get("op") or "?")
+            toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(said), timeout=6))
+        r.request({"op": "update"}, lambda reply: GLib.idle_add(lambda: got(reply) and False))
+
+    update_all = Gtk.Button(label=wording.say("mesh_versions.update_all"), css_classes=["suggested-action"],
+                            visible=False)
+    update_all.connect("clicked", lambda _b: [update(m) for m in (mesh_machines(net) or (None, []))[1]
+                                             if behind(m) and host_of(m) is not None])
+    bar.pack_end(update_all)
 
     actions = Gio.SimpleActionGroup()
     for name, ask in (("rename", mesh_rename), ("remove", mesh_remove)):
@@ -488,10 +522,18 @@ def mesh_dialog(net):
             prefs.add(Adw.PreferencesGroup(description=wording.say("mesh_versions.none")))
         else:
             newest, machines = got
+            update_all.set_visible(any(behind(m) and host_of(m) is not None for m in machines))
             for m in machines:
                 group = Adw.PreferencesGroup(title=GLib.markup_escape_text(m["name"]))
+                suffix = Gtk.Box(spacing=6)
+                if behind(m) and host_of(m) is not None:
+                    button = Gtk.Button(label=wording.say("update_bar.update"), valign=Gtk.Align.CENTER)
+                    button.connect("clicked", lambda _b, m=m: update(m))
+                    suffix.append(button)
                 if m["key"] is not None:
-                    group.set_header_suffix(menu(m["key"]))
+                    suffix.append(menu(m["key"]))
+                if suffix.get_first_child() is not None:
+                    group.set_header_suffix(suffix)
                 if m["down"]:
                     group.set_description(GLib.markup_escape_text(m["down"]))
                     group.add_css_class("dim-label")  # (out of reach: greyed, as New session's dropdown has it)

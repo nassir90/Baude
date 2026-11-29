@@ -300,6 +300,9 @@ class Remote:
                     else:
                         self.inbox[ask["id"]] = ask
                     self.network.changed()
+            elif op == "apps_update":  # (its checkout brought up to date: the apps on its machine to restart onto
+                self.apps_update = msg.get("to")  # it once they're idle: BaudeApp.apps_update_check, #312)
+                self.network.changed()
             elif op == "turn_ended":  # (said before any listing has it: what a notification of it is known by)
                 if wire.is_id(msg.get("uuid") or "") and isinstance(msg.get("size"), int):
                     self.ended[msg.get("session")] = {"uuid": msg["uuid"], "size": msg["size"], "at": time.monotonic()}

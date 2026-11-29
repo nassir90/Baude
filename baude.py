@@ -111,6 +111,7 @@ class BaudeApp(Adw.Application):
     def do_startup(self):
         Adw.Application.do_startup(self)
         GLib.set_application_name("Baude")
+        GLib.timeout_add_seconds(5, self.apps_update_check)  # (☰ → Mesh's Update on this machine: BaudeInternal#312)
         if sys.platform == "darwin":
             for fn in (macos_dock_icon, macos_appearance):
                 try:
@@ -225,6 +226,20 @@ class BaudeApp(Adw.Application):
             if (bar := getattr(getattr(w, "sidebar", None), "update_bar", None)) is not None:
                 bar.say(why, u.why if u is not None and not u.pending() else None, u is not None and u.busy)
                 w.sidebar.restart_toasts.say(restart, new=w is front)
+
+    def apps_update_check(self):
+        """This machine's host brought its checkout up to date (☰ → Mesh's Update, its apps_update): Baude restarted
+        onto it, every window put back, once nothing's in its way (update_blockers but you at it: what you're doing
+        waits; a minute idle and it goes). Looked at every 5 s, for as long as Baude runs."""
+        host = local_host()
+        to = getattr(host, "apps_update", None) if host is not None else None
+        if not to or to == update.STARTED:
+            return True
+        why = [w for win in self.windows() for w in win.restart_blockers()]
+        if not why:
+            host.apps_update = None
+            self.restart(updated={"commits": 0})
+        return True
 
     def quit_everything(self, win):
         """☰ → Quit Baude: a full shutdown. This machine's host process (the daemon: its claudes stopped, their chats

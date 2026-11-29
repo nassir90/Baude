@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -198,21 +199,30 @@ class HostAccounts(val hostId: String) {
  * card's Disable or Enable, and, but Antigravity's, Auto Disable on Exhaustion, Auto Resume on Reset), and each card's usage as a
  * bar for each limit with its percentage (Antigravity's: its latest context's), read as the page is shown and every USAGE_S while it is and the app is in front; then Add account
  * (where the host lacks the provider's program, its Dependencies row instead: DepRow). */
+/** The hosts whose subscriptions can be shown: every computer host known (the phone keeps none). */
+fun subscriptionHosts(): List<String> =
+    (Mesh.hosts.map { it.id } + Mesh.sessions.keys + Mesh.members.keys.map { "mesh:$it" }).distinct().filter { it != "phone" }
+
+/** Subscriptions' Hosts filter and view, kept (subscriptionpage.Page's settings: subscription_hosts, subscription_view):
+ * hosts null, the host picked beside New session; "all", every one; else those picked. */
+object SubscriptionPrefs {
+    private fun prefs(ctx: android.content.Context) = ctx.getSharedPreferences("subscriptions", android.content.Context.MODE_PRIVATE)
+    fun hosts(ctx: android.content.Context): Set<String>? = prefs(ctx).getString("hosts", null)?.let { v ->
+        if (v.isEmpty()) emptySet() else v.split("\n").toSet() }
+    fun setHosts(ctx: android.content.Context, v: Set<String>?) = prefs(ctx).edit().apply {
+        if (v == null) remove("hosts") else putString("hosts", v.joinToString("\n")) }.apply()
+    fun byProvider(ctx: android.content.Context) = prefs(ctx).getString("view", "host") == "provider"
+    fun setByProvider(ctx: android.content.Context, on: Boolean) = prefs(ctx).edit().putString("view", if (on) "provider" else "host").apply()
+}
+
+/** A host's subscriptions read, and its usage while the page's shown (as the page used to for its one host). */
 @Composable
-fun SubscriptionsPage() {
-    val c = LocalBaude.current
-    val hostId = picked()?.takeIf { it != "phone" } ?: Mesh.hosts.firstOrNull()?.id // (computer hosts only: the phone keeps no accounts)
-    val host = remember(hostId) { hostId?.let { HostAccounts(it) } }
-    var dialog by remember { mutableStateOf<Pair<String, Any?>?>(null) } // (which dialog, and its provider or account)
-    LaunchedEffect(hostId) {
-        val h = host ?: return@LaunchedEffect
-        Mesh.ask(h.hostId, Msg.Accounts(what = "list").json()) { r -> h.took(r)?.let { e -> h.error.value = e } }
-    }
-    val ids = host?.usageIds().orEmpty()
-    val agPending = host?.antigravityCliPending?.value == true
+private fun HostLoad(h: HostAccounts) {
+    LaunchedEffect(h.hostId) { Mesh.ask(h.hostId, Msg.Accounts(what = "list").json()) { r -> h.took(r)?.let { e -> h.error.value = e } } }
+    val ids = h.usageIds()
+    val agPending = h.antigravityCliPending.value
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(hostId, agPending, lifecycle) {
-        val h = host ?: return@LaunchedEffect
+    LaunchedEffect(h.hostId, agPending, lifecycle) {
         if (!agPending) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (h.antigravityCliPending.value) {
@@ -221,8 +231,7 @@ fun SubscriptionsPage() {
             }
         }
     }
-    LaunchedEffect(hostId, ids, lifecycle) {
-        val h = host ?: return@LaunchedEffect
+    LaunchedEffect(h.hostId, ids, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { // (the app in front: read at once, then every USAGE_S)
             while (true) {
                 h.readUsage(ids)
@@ -230,58 +239,83 @@ fun SubscriptionsPage() {
             }
         }
     }
+}
+
+/** Settings → Subscriptions (subscriptionpage.Page), Settings' second page: a bar of By Host / By Provider, the Hosts
+ * filter (All hosts and a tick for each host; the host picked beside New session till others are picked: kept) and
+ * Add Subscription… (its kind and its host picked next); then, by host, each host's (named when there's more than one)
+ * or, by provider, each provider's on each host: for each provider a heading, then a card for each subscription (CLI
+ * default first), each with Disabled where it is and ⋮ (an account's Rename…, Sign In Again… or Replace Token…,
+ * Remove…; every card's Disable or Enable, and, but Antigravity's, Auto Disable on Exhaustion, Auto Resume on Reset),
+ * and each card's usage as a bar for each limit, read as the page is shown and every USAGE_S while it is. A provider a
+ * host has none of isn't drawn (#381). */
+@Composable
+fun SubscriptionsPage() {
+    val c = LocalBaude.current
+    val ctx = LocalContext.current
+    Mesh.tick.value
+    val all = subscriptionHosts()
+    var picks by remember { mutableStateOf(SubscriptionPrefs.hosts(ctx)) }
+    var byProvider by remember { mutableStateOf(SubscriptionPrefs.byProvider(ctx)) }
+    val default = picked()?.takeIf { it != "phone" } ?: all.firstOrNull()
+    val shown = picks.let { p -> when { p == null -> listOfNotNull(default); "all" in p -> all; else -> all.filter { it in p } } }
+    val accounts = remember { mutableStateMapOf<String, HostAccounts>() }
+    fun of(h: String) = accounts.getOrPut(h) { HostAccounts(h) }
+    var dialog by remember { mutableStateOf<Triple<String, Any?, String>?>(null) } // (which dialog, its provider or account, its host)
+    for (h in shown) key(h) { HostLoad(of(h)) }
+    fun pick(p: Set<String>?) { picks = p; SubscriptionPrefs.setHosts(ctx, p) }
     Column(Modifier.fillMaxSize().background(c.frame)) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-            BoxedList(listOf(Unit), "") {
-                ActionRow(Wording.NewSession.host, null, suffix = {
-                    Text(hostId?.let { Mesh.label(it) } ?: Wording.MeshVersions.none, style = Type.body, color = c.dim)
-                })
-            }
-            if (host != null && host.error.value == null) BoxedList(listOf(Unit), "") { // (one Add for every kind, its
-                // kind picked next: BaudeInternal#328)
-                ButtonRow(Wording.Subscriptions.addSubscription, Adwaita.ListAdd) { dialog = "pick" to null }
-            }
-            if (host != null) for ((provider, title) in HostAccounts.PROVIDERS) {
-                val error = host.error.value
-                val mine = host.accounts.value.filter { it.provider == provider }
-                Row(Modifier.padding(start = 14.dp, end = 10.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    modelLogo(when (provider) { "claude" -> "claude"; "codex" -> "gpt"; else -> "gemini" }, title)?.let {
-                        Icon(it, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))) {
+                for ((on, label) in listOf(false to Wording.Subscriptions.byHost, true to Wording.Subscriptions.byProvider))
+                    Box(Modifier.background(if (byProvider == on) c.fg.copy(alpha = 0.15f) else androidx.compose.ui.graphics.Color.Transparent)
+                        .clickable { byProvider = on; SubscriptionPrefs.setByProvider(ctx, on) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(label, style = Type.bold, color = c.fg)
                     }
-                    Text(title, style = Type.bold, color = c.fg, modifier = Modifier.weight(1f))
+            }
+            Spacer(Modifier.weight(1f))
+            var filter by remember { mutableStateOf(false) }
+            Box {
+                Text(if (picks?.contains("all") == true) Wording.Subscriptions.allHosts
+                    else shown.joinToString(", ") { Mesh.label(it) }.ifBlank { Wording.Subscriptions.noHosts },
+                    style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 140.dp).clip(RoundedCornerShape(6.dp)).clickable { filter = true }
+                        .padding(horizontal = 8.dp, vertical = 8.dp))
+                Popover(filter, { filter = false }, ticks = Ticks.START) { // (ticking leaves it open, as the desktop's)
+                    MenuChoice(Wording.Subscriptions.allHosts, picks?.contains("all") == true) {
+                        pick(if (picks?.contains("all") == true) emptySet() else setOf("all"))
+                    }
+                    for (h in all) MenuChoice(Mesh.label(h), h in shown) {
+                        val now = (if (picks?.contains("all") == true) all.toSet() else shown.toSet()).let { if (h in it) it - h else it + h }
+                        pick(if (now.containsAll(all)) setOf("all") else now)
+                    }
                 }
-                if (error != null) {
-                    BoxedList(listOf(Unit), "") { ActionRow(error, null) }
-                    continue
+            }
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            if (all.isNotEmpty()) BoxedList(listOf(Unit), "") { // (one Add for every host and kind: #328, #384)
+                ButtonRow(Wording.Subscriptions.addSubscription, Adwaita.ListAdd) {
+                    dialog = Triple("pick", null, shown.firstOrNull() ?: default ?: all.first())
                 }
-                val cli = HostAccounts.cliKey(provider)
-                val limited = provider != "antigravity" // (Antigravity's card's usage, till read: what the host tracked of it)
-                // (an Antigravity card's, till the page's own read answers: what the host's list tracked of it)
-                fun usage(key: String) = host.usage[key] ?: if (limited) null
-                    else host.tracked.value[key]?.let { HostAccounts.Usage(null, null, tracked = it) }
-                if (host.cliCard(provider))
-                    SubscriptionCard(Wording.Subscriptions.cliDefault, null, usage(cli), host.last.value[cli], true,
-                        cli in host.disabled.value, cli in host.auto.value, cli in host.resumes.value, true) { kind ->
-                        host.switchPicked(kind, provider, cli) }
-                for (a in mine) SubscriptionCard(a.name.orEmpty(), a, usage(a.id.orEmpty()), host.last.value[a.id.orEmpty()],
-                    provider != "codex" || host.codexUsage.value, a.id.orEmpty() in host.disabled.value,
-                    a.id.orEmpty() in host.auto.value, a.id.orEmpty() in host.resumes.value, true) { kind -> // (Antigravity's too: its
-                    // quota notice stops a turn as a limit does, BaudeInternal#346)
-                    if (kind in listOf("disable", "auto", "resume")) host.switchPicked(kind, provider, a.id.orEmpty())
-                    else dialog = kind to a }
-                val lacks = host.missing.value[provider] // (its program isn't on the host: what Dependencies says)
-                if (lacks != null) BoxedList(listOf(Unit), "") { DepRow(lacks, depTitle(lacks, title)) }
+            }
+            if (byProvider) for ((provider, title) in HostAccounts.PROVIDERS) for (h in shown)
+                ProviderCards(of(h), provider, if (shown.size > 1) Wording.Subscriptions.providerOn(provider = title, host = Mesh.label(h)) else title) { k, a ->
+                    dialog = Triple(k, a, h) }
+            else for (h in shown) {
+                if (shown.size > 1) Text(Mesh.label(h), style = Type.title, color = c.fg,
+                    modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 2.dp))
+                for ((provider, title) in HostAccounts.PROVIDERS) ProviderCards(of(h), provider, title) { k, a -> dialog = Triple(k, a, h) }
             }
         }
     }
-    val (kind, of) = dialog ?: return
+    val (kind, thing, at) = dialog ?: return
     val close = { dialog = null }
-    if (host == null) return
-    val a = of as? Msg.Account
+    val host = of(at)
+    val a = thing as? Msg.Account
     when {
-        kind == "pick" -> PickKind(host, hostId?.let { Mesh.label(it) }.orEmpty(), close) { dialog = "add" to it }
-        kind == "add" -> AddAccount(host, of as String, close)
+        kind == "pick" -> PickKind(host, all, { dialog = Triple("pick", null, it) }, close) { dialog = Triple("add", it, at) }
+        kind == "add" -> AddAccount(host, thing as String, close)
         a == null -> close()
         kind == "rename" -> RenameAccount(host, a, close)
         kind == "again" && a.kind == "token" -> ReplaceToken(host, a, close)
@@ -292,6 +326,41 @@ fun SubscriptionsPage() {
         kind == "again" -> CodexSignIn(host, a.id.orEmpty(), null, close)
         kind == "remove" -> RemoveAccount(host, a, close)
     }
+}
+
+/** A provider's subscriptions on a host: its heading (heading), then a card for each (CLI default first); nothing at
+ * all where the host has none of them (#381); its error, if it couldn't be read. */
+@Composable
+private fun ProviderCards(host: HostAccounts, provider: String, heading: String, open: (String, Any?) -> Unit) {
+    val c = LocalBaude.current
+    val error = host.error.value
+    val mine = host.accounts.value.filter { it.provider == provider }
+    if (error == null && mine.isEmpty() && !host.cliCard(provider)) return
+    val title = HostAccounts.PROVIDERS.first { it.first == provider }.second
+    Row(Modifier.padding(start = 14.dp, end = 10.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        modelLogo(when (provider) { "claude" -> "claude"; "codex" -> "gpt"; else -> "gemini" }, title)?.let {
+            Icon(it, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
+        }
+        Text(heading, style = Type.bold, color = c.fg, modifier = Modifier.weight(1f))
+    }
+    if (error != null) {
+        BoxedList(listOf(Unit), "") { ActionRow(error, null) }
+        return
+    }
+    val cli = HostAccounts.cliKey(provider)
+    val limited = provider != "antigravity"
+    fun usage(key: String) = host.usage[key] ?: if (limited) null
+        else host.tracked.value[key]?.let { HostAccounts.Usage(null, null, tracked = it) }
+    if (host.cliCard(provider))
+        SubscriptionCard(Wording.Subscriptions.cliDefault, null, usage(cli), host.last.value[cli], true,
+            cli in host.disabled.value, cli in host.auto.value, cli in host.resumes.value, true) { kind ->
+            host.switchPicked(kind, provider, cli) }
+    for (a in mine) SubscriptionCard(a.name.orEmpty(), a, usage(a.id.orEmpty()), host.last.value[a.id.orEmpty()],
+        provider != "codex" || host.codexUsage.value, a.id.orEmpty() in host.disabled.value,
+        a.id.orEmpty() in host.auto.value, a.id.orEmpty() in host.resumes.value, true) { kind ->
+        if (kind in listOf("disable", "auto", "resume")) host.switchPicked(kind, provider, a.id.orEmpty())
+        else open(kind, a) }
 }
 
 /** ⋮'s Disable (Enable), Auto Disable on Exhaustion or Auto Resume on Reset picked (kind: "disable", "auto", "resume")
@@ -589,11 +658,25 @@ private fun send(host: HostAccounts, msg: Msg.Accounts, busy: (Boolean) -> Unit,
 /** Add Subscription…: which kind, each by its logo and name (one whose program isn't on the host greyed, said so),
  * then that kind's own Add (subscriptionpage.Page.pick_kind). */
 @Composable
-private fun PickKind(host: HostAccounts, hostName: String, done: () -> Unit, picked: (String) -> Unit) {
+private fun PickKind(host: HostAccounts, hosts: List<String>, moved: (String) -> Unit, done: () -> Unit, picked: (String) -> Unit) {
     val c = LocalBaude.current
+    LaunchedEffect(host.hostId) { if (!host.loaded.value) Mesh.ask(host.hostId, Msg.Accounts(what = "list").json()) { r -> host.took(r) } }
+    val hostName = Mesh.label(host.hostId)
+    var choosing by remember { mutableStateOf(false) }
     AlertDialog(done, confirmButton = { Button(Wording.Common.cancel) { done() } },
         title = { Text(Wording.Subscriptions.addHeading) }, text = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Box { // (the host it's added on: #384)
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { choosing = true }
+                        .padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(Wording.NewSession.host, style = Type.body, color = c.fg, modifier = Modifier.weight(1f))
+                        Text(hostName, style = Type.body, color = c.dim)
+                        Icon(Adwaita.PanDown, null, tint = c.dim, modifier = Modifier.size(16.dp.icon))
+                    }
+                    Popover(choosing, { choosing = false }, ticks = Ticks.END) {
+                        for (h in hosts) MenuChoice(Mesh.label(h), h == host.hostId) { choosing = false; moved(h) }
+                    }
+                }
                 for ((provider, title) in HostAccounts.PROVIDERS) {
                     val missing = host.missing.value[provider] != null
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).alpha(if (missing) 0.5f else 1f)

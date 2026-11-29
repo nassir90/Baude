@@ -193,7 +193,7 @@ abstract class RestartMockups(private val theme: String) {
             check(Wording.MeshVersions.title in words())
             tap(Wording.UpdateBar.update)
             repeat(30) { if (Wording.Hosts.restartBlockers !in words()) settle() }
-            check(Wording.Hosts.restartBlockers in words())
+            check(Wording.Hosts.restartBlockers in words()) { "$sent | ${words()}" }
             shoot("update-blockers")
         } finally {
             Mesh.hosts.remove(h)

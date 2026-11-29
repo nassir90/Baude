@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import hashlib
 import zipfile
 
@@ -118,12 +119,95 @@ def package(name):
     out = {"size": st.st_size, "sha256": kept[2]}
     try:
         with zipfile.ZipFile(path) as z:
-            version = json.loads(z.read("manifest.json")).get("version")
+            manifest = json.loads(z.read("manifest.json"))
+        version = manifest.get("version")
         if isinstance(version, str) and version:
             out["version"] = version
-    except (KeyError, OSError, ValueError, zipfile.BadZipFile):
+        if c := compat(manifest):
+            out["baude"] = c
+    except (KeyError, OSError, ValueError, zipfile.BadZipFile, AttributeError):
         pass
     return out
+
+
+def compat(manifest):
+    """The Baude wire versions a package's manifest says it works with ({wire_min, wire_max}, either left out), or {}."""
+    c = manifest.get("baude") if isinstance(manifest, dict) else None
+    return {k: c[k] for k in ("wire_min", "wire_max") if isinstance(c, dict) and isinstance(c.get(k), int)}
+
+
+def works(c, wire_version=None):
+    """Whether a package of compat c (compat()) works with this wire version (this host's, if none's given)."""
+    from baudelib import wire
+    v = wire.VERSION if wire_version is None else wire_version
+    return c.get("wire_min", 0) <= v and (c.get("wire_max") is None or v <= c["wire_max"])
+
+
+def newer(a, b):
+    """Whether version a is newer than b: their numbers compared in turn ("2026.11.29.1915" > "2025.12.1"); any
+    version is newer than none."""
+    def parts(v):
+        return [int(n) for n in re.findall(r"\d+", v or "")]
+    return bool(a) and parts(a) > parts(b)
+
+
+SITE_INDEX = "https://mpts.ie/apps/baude/themes.json"  # (the site's theme index: site/build_shots.py's publish_themes)
+SITE_EVERY_S = 3600  # (how often a host looks there, at most, as its themes are listed)
+_site = {"at": 0.0}
+
+
+def site_update(index_url=SITE_INDEX, fetch=None):
+    """Each theme kept here as a package brought up to date from the site's index: the newest version of it there
+    newer than the one here and working with this host's wire version, downloaded, checked against the index's size
+    and sha256, and installed. The names updated."""
+    import urllib.parse
+    import urllib.request
+    fetch = fetch or (lambda url: urllib.request.urlopen(urllib.request.Request(
+        url, headers={"Cache-Control": "no-cache", "User-Agent": "baude-host"}), timeout=60).read())
+    index = json.loads(fetch(index_url)).get("themes") or []
+    updated = []
+    for name in names():
+        here = package(name)
+        if here is None:
+            continue
+        offered = [t for t in index if isinstance(t, dict) and t.get("name") == name and works(t.get("baude") or {})
+                   and newer(str(t.get("version") or ""), here.get("version", ""))]
+        if not offered:
+            continue
+        best = offered[0]
+        for t in offered[1:]:
+            if newer(str(t["version"]), str(best["version"])):
+                best = t
+        data = fetch(urllib.parse.urljoin(index_url, best["url"]))
+        if len(data) != best.get("size") or hashlib.sha256(data).hexdigest() != best.get("sha256"):
+            continue  # (not what the index says: left as it is, looked at again later)
+        tmp = os.path.join(folder(), name, PACKAGE_FILE + ".site")
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+        try:
+            install_package(tmp)
+            updated.append(name)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+    return updated
+
+
+def _site_soon():
+    """The site looked at for newer packages, in the background, if it wasn't in the last SITE_EVERY_S (and
+    BAUDE_THEME_SITE isn't "0": tests)."""
+    import threading
+    import time
+    if os.environ.get("BAUDE_THEME_SITE") == "0" or time.time() - _site["at"] < SITE_EVERY_S:
+        return
+    _site["at"] = time.time()
+
+    def run():
+        try:
+            site_update()
+        except Exception as e:  # (offline, the site down: looked at again later)
+            print(f"themes: the site: {e}", file=sys.stderr)
+    threading.Thread(target=run, name="themes-site", daemon=True).start()
 
 
 def package_part(name, offset=0, length=None):
@@ -311,6 +395,8 @@ def theme(name):
 
 
 def listing():
+    if any(os.path.isfile(package_path(n)) for n in names()):
+        _site_soon()  # (a theme here that's a package: kept up to date from the site's index)
     return [theme(n) for n in names()]
 
 

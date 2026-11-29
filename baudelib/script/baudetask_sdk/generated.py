@@ -2024,6 +2024,15 @@ class Theme(Obj):
     _refs = {"package": "ThemePackage"}
 
 
+class ThemeCompat(Obj):
+    """The Baude wire versions a theme package works with (its manifest's baude): an app takes a package, or an update
+    of it, only if its own wire version is in the range.
+
+        wire_min (integer): The oldest wire version it works with; left out: any.
+        wire_max (integer): The newest wire version it works with; left out: any newer one too.
+    """
+
+
 class ThemeFiles(Obj):
     """A theme's files as they're written: what's kept to put one back (an undo).
 
@@ -2041,7 +2050,10 @@ class ThemePackage(Obj):
         size (integer): Its size, in bytes.
         sha256 (string): Its SHA-256, in hex.
         version (string): Its manifest's version, empty if it gives none.
+        baude (ThemeCompat): The Baude wire versions it says it works with, from its manifest's baude, if it
+            says.
     """
+    _refs = {"baude": "ThemeCompat"}
 
 
 class ToolNames(Obj):
@@ -2580,9 +2592,10 @@ class Error(Obj):
     host's access rules refuse is answered with code access_denied (error "access denied"), denied naming the rule.
 
         error (string): What's wrong.
-        code ('unsupported_operation' | 'invalid_data_type' | 'access_denied' | 'stale_draft'): One of the
-            schema's own refusals; stale_draft: a draft_save written before the draft's last send (its epoch
-            less than its host's), not kept.
+        code ('unsupported_operation' | 'invalid_data_type' | 'access_denied' | 'stale_draft' |
+            'background_running'): One of the schema's own refusals; stale_draft: a draft_save written before
+            the draft's last send (its epoch less than its host's), not kept. background_running: a Bot's rotate
+            refused as it's listed running something in the background (detail: what); rotate anyway goes ahead.
         detail (string): A refusal's: what was wrong (the op, or the field and why), for a person to read; code,
             not this, says which refusal it is.
         denied ('shell' | 'browser_read' | 'browser_write' | 'providers' | 'model_files' | 'spawn' |
@@ -3301,34 +3314,35 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetryProfiling": TelemetryProfiling, "TelemetrySample": TelemetrySample,
          "TelemetrySender": TelemetrySender, "TelemetrySite": TelemetrySite, "TelemetryState": TelemetryState,
          "TelemetryTotal": TelemetryTotal, "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo,
-         "Theme": Theme, "ThemeFiles": ThemeFiles, "ThemePackage": ThemePackage, "ToolNames": ToolNames,
-         "Trace": Trace, "TraceFrom": TraceFrom, "TurnEnd": TurnEnd, "Update": Update, "UsageLimit": UsageLimit,
-         "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState,
-         "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
-         "AccountsReply": AccountsReply, "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed,
-         "Archived": Archived, "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
-         "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened,
-         "Busy": Busy, "CatalogueReply": CatalogueReply, "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet,
-         "DatabasesReply": DatabasesReply, "Deactivated": Deactivated, "Decided": Decided,
-         "DecidersReply": DecidersReply, "Deleted": Deleted, "DepsReply": DepsReply, "Dir": Dir,
-         "DockerEnd": DockerEnd, "DockerReply": DockerReply, "DockerText": DockerText, "DraftSaved": DraftSaved,
-         "EditReply": EditReply, "EditsReply": EditsReply, "EmissionFrame": EmissionFrame,
-         "EmissionReply": EmissionReply, "EmissionServing": EmissionServing, "EmissionWatchEnd": EmissionWatchEnd,
-         "EmissionWatching": EmissionWatching, "Error": Error, "FeedbackFiled": FeedbackFiled,
-         "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply, "GitReply": GitReply,
-         "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered, "InboxDone": InboxDone,
-         "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised, "InboxReply": InboxReply,
-         "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead, "Joined": Joined,
-         "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply, "KubeRows": KubeRows,
-         "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd, "LoginSaid": LoginSaid,
-         "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "NotesReply": NotesReply,
-         "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed, "Relaying": Relaying,
-         "Renamed": Renamed, "RestartPending": RestartPending, "ResumeCancelled": ResumeCancelled,
-         "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply, "SignalNamesReply": SignalNamesReply,
-         "Started": Started, "Stopped": Stopped, "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer,
-         "TaskAnswered": TaskAnswered, "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply,
-         "TaskReported": TaskReported, "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted,
-         "TasksReply": TasksReply, "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
+         "Theme": Theme, "ThemeCompat": ThemeCompat, "ThemeFiles": ThemeFiles, "ThemePackage": ThemePackage,
+         "ToolNames": ToolNames, "Trace": Trace, "TraceFrom": TraceFrom, "TurnEnd": TurnEnd, "Update": Update,
+         "UsageLimit": UsageLimit, "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay,
+         "WatchState": WatchState, "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply,
+         "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply, "Activated": Activated,
+         "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived, "Attached": Attached,
+         "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply, "BotPictureReply": BotPictureReply,
+         "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened, "Busy": Busy, "CatalogueReply": CatalogueReply,
+         "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet, "DatabasesReply": DatabasesReply,
+         "Deactivated": Deactivated, "Decided": Decided, "DecidersReply": DecidersReply, "Deleted": Deleted,
+         "DepsReply": DepsReply, "Dir": Dir, "DockerEnd": DockerEnd, "DockerReply": DockerReply,
+         "DockerText": DockerText, "DraftSaved": DraftSaved, "EditReply": EditReply, "EditsReply": EditsReply,
+         "EmissionFrame": EmissionFrame, "EmissionReply": EmissionReply, "EmissionServing": EmissionServing,
+         "EmissionWatchEnd": EmissionWatchEnd, "EmissionWatching": EmissionWatching, "Error": Error,
+         "FeedbackFiled": FeedbackFiled, "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply,
+         "GitReply": GitReply, "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered,
+         "InboxDone": InboxDone, "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised,
+         "InboxReply": InboxReply, "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead,
+         "Joined": Joined, "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply,
+         "KubeRows": KubeRows, "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd,
+         "LoginSaid": LoginSaid, "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply,
+         "NotesReply": NotesReply, "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed,
+         "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
+         "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply,
+         "SignalNamesReply": SignalNamesReply, "Started": Started, "Stopped": Stopped,
+         "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer, "TaskAnswered": TaskAnswered,
+         "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply, "TaskReported": TaskReported,
+         "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted, "TasksReply": TasksReply,
+         "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
          "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeFileReply": ThemeFileReply,
          "ThemeRemoved": ThemeRemoved, "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply,
@@ -4963,7 +4977,7 @@ class Ops(Area):
         """
         return self._call("resume_cancel", {"session": session}, host, Obj)
 
-    def rotate(self, *, session=None, model=None, effort=None, demote=None, host=None):
+    def rotate(self, *, session=None, model=None, effort=None, demote=None, anyway=None, host=None):
         """rotate (Rotate): A Bot's conversation archived as a past thread of its own ("<Bot> / <its title>", read-
         only), and the Bot carried on in a new, empty one with a new agent (on another model if one's given): its
         id, name, picture, memory, tasks, browser and rules as they were. Refused while it's at a turn or one of its
@@ -4976,9 +4990,12 @@ class Ops(Area):
             demote (boolean or None): Demote (BaudeInternal#373): its conversation made a chat of its own under
                 the Bot (not archived, not read-only, carried on in on any model), the Bot carried on afresh;
                 model is ignored.
+            anyway (boolean or None): Rotated even while it's listed as running something in the background
+                (refused so, code background_running): what's listed is let go of, as its agent is. A task can
+                end without its agent saying so and stay listed.
         """
-        return self._call("rotate", {"session": session, "model": model, "effort": effort,
-                                     "demote": demote}, host, Obj)
+        return self._call("rotate", {"session": session, "model": model, "effort": effort, "demote": demote,
+                                     "anyway": anyway}, host, Obj)
 
     def run_task(self, *, session=None, id=None, inputs=None, waited=None, host=None):
         """run_task (RunTask): One of a Bot's tasks run now, by hand.

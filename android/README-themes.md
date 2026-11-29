@@ -15,10 +15,28 @@ the tests install it.
   (a MiB a piece, base64), checks its sha256 and installs it. A newer one on the host is fetched again when the
   themes are next listed. The desktop apps take the package's `tokens.json` colours as they take any theme's.
 
+## Versions, Baude compatibility and updates
+
+- A package's manifest gives its `version` (numbers compared in turn: `2026.11.29.1951` is newer than `2025.12.1`)
+  and the Baude wire versions it works with, `"baude": {"wire_min": 55, "wire_max": 60}` (either left out: no
+  limit; the wire version is `schema/variables/VERSION.json`'s, the one number the phone, desktop and hosts share).
+  An app refuses a package made for another Baude and never takes an update it can't draw.
+- **The site is the theme index.** `site/build_shots.py` publishes each `.baudetheme` in the folder
+  `BAUDE_SITE_THEMES` names (default `~/projects/baude-site-themes`, kept off the repo) as
+  `mpts.ie/apps/baude/themes/<name>-<version>.baudetheme`, listed in `themes.json` with its version, compat, size and
+  sha256. Publishing a new version is: put the new build in that folder and deploy the site.
+- **The phone** looks at the site (`SiteIndex`) for the app and its themes together: as it starts, comes back in front
+  and every hour. Each theme installed here that the site has a newer version of, made for this Baude, is downloaded
+  (on an unmetered network, unless Update on metered connections is on), checked and installed by itself; the one
+  drawn is redrawn at once. Settings → Theme lists the site's themes beside the host's.
+- **A host** keeps the packages in its themes folder up to date from the same index (`baudelib.themes.site_update`,
+  at most hourly, as its themes are listed), so a desktop or phone attached to it gets updates through it too. The
+  phone takes a host's package only if it's newer than the one it has (never an older one over it).
+
 ## What's in it
 
 ```
-manifest.json     {"format": 1, "name", "title", "version", "description",
+manifest.json     {"format": 1, "name", "title", "version", "description", "baude": {"wire_min", "wire_max"},
                    "tokens": "tokens.json", "colours": "colours.json", "skin": "skin.json", "scene": "scene.json",
                    "credits": [{"asset", "title", "author", "license", "url"?}]}
 tokens.json       the colours, as a host theme's tokens.json (schema/tokens' resolver format)

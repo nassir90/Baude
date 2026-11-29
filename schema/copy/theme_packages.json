@@ -6,6 +6,7 @@
   "not_installed": "Couldn't install the theme: {$why}",
   "damaged": "it came damaged",
   "remove": "Remove {$name}",
-  "scene_failed": "The theme's scene couldn't be drawn: {$why}"
+  "scene_failed": "The theme's scene couldn't be drawn: {$why}",
+  "other_baude": "it's made for another version of Baude (this one's wire version is {$have}; it wants {$wants}): update Baude, or get a version of it made for this one"
  }
 }

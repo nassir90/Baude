@@ -42,6 +42,13 @@
         "null"
       ],
       "description": "Demote (BaudeInternal#373): its conversation made a chat of its own under the Bot (not archived, not read-only, carried on in on any model), the Bot carried on afresh; model is ignored."
+    },
+    "anyway": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Rotated even while it's listed as running something in the background (refused so, code background_running): what's listed is let go of, as its agent is. A task can end without its agent saying so and stay listed."
     }
   },
   "required": [

@@ -15,6 +15,10 @@
     "version": {
       "type": "string",
       "description": "Its manifest's version, empty if it gives none."
+    },
+    "baude": {
+      "$ref": "ThemeCompat.json",
+      "description": "The Baude wire versions it says it works with, from its manifest's baude, if it says."
     }
   },
   "required": [

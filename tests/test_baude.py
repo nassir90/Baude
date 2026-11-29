@@ -4797,6 +4797,80 @@ def test_bot_docs_review_bar(app):
         close(win)
 
 
+def test_update_brings_the_daemon_along():
+    """Update clicked: this machine's daemon restarted onto the new version too, even when it never found the update
+    itself (auto update off on hosts), then the app; already on it, or another checkout's, as each should be."""
+    import meshui
+    from baudelib import selfupdate
+
+    class Host:
+        def __init__(self, **info):
+            self.info, self.asked = info, []
+
+        def request(self, msg, cb):
+            self.asked.append(msg)
+            cb({"op": "updating"})
+
+    done, restarts = [], []
+
+    def restart_host(then=None, now=False):
+        restarts.append(now)
+        then()
+    then = lambda: done.append(1)  # noqa: E731
+    meshui.update_daemon(Host(commit="old", checkout=selfupdate.HERE), "new", restart_host, then)
+    assert restarts == [False] and done == [1]  # (behind, this checkout: restarted, once free; then the app)
+    meshui.update_daemon(Host(commit="new", checkout=selfupdate.HERE), "new", restart_host, then)
+    assert restarts == [False] and done == [1, 1]  # (on it already: just the app)
+    meshui.update_daemon(None, "new", restart_host, then)
+    assert done == [1, 1, 1]  # (none running: the new app starts one)
+    other = Host(commit="old", checkout="/elsewhere")
+    meshui.update_daemon(other, "new", restart_host, then)
+    pump()
+    assert other.asked == [{"op": "update"}] and restarts == [False] and done == [1, 1, 1, 1]
+
+
+def test_sidebar_bot_picture_after_row_disposal(app):
+    import sessionsidebar
+    from widgets import discard, gone
+
+    callbacks, applied = [], []
+    fetch = sessionsidebar.bot_picture
+    win = app.window()
+    sessionsidebar.bot_picture = lambda info, done: callbacks.append(done)
+    try:
+        info = {"id": "bot", "bot": {"name": "Build Bot"}}
+        stale = win.sidebar.bot_row(info)
+        current = win.sidebar.bot_row(info)
+        stale.tree_anchor.set_custom_image = lambda tex: applied.append(("stale", tex))
+        current.tree_anchor.set_custom_image = lambda tex: applied.append(("current", tex))
+        discard(stale)
+        wait_for(lambda: gone(stale), "the old row is disposed")
+        image = object()
+        for done in callbacks:
+            done(image)
+        assert applied == [("current", image)]
+    finally:
+        sessionsidebar.bot_picture = fetch
+        close(win)
+
+
+
+def test_rotate_anyway_when_listed_running(app):
+    """A Bot listed as running something in the background (a task that ended without its agent saying so, say):
+    rotate's refused with code background_running and what's listed; rotate anyway goes ahead, and lets it go."""
+    from baudelib import serverrun
+    from types import SimpleNamespace as NS
+    s = NS(id="b1", meta={"bot": {"name": "Fern"}}, busy=False, asks={}, queued=[], background_agents=set(),
+           commands=lambda: [{"id": "m1", "what": "watch PRs", "since": 0, "background": True}])
+    host = NS(tasks=NS(asking=lambda _sid: False))
+    try:
+        serverrun.ServerRunning.can_rotate(host, s)
+        raise AssertionError("refused")
+    except serverrun.BackgroundRunning as e:
+        assert e.whats == ["watch PRs"]
+    serverrun.ServerRunning.can_rotate(host, s, anyway=True)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

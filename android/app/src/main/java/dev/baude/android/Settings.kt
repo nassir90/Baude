@@ -361,8 +361,8 @@ object Themes {
         Mesh.ask(h, Msg.Themes().json()) { r ->
             if (r.optString("op") != Op.ERROR) listed.value = Msg.ThemesReply.from(r).themes.orEmpty().filter { it.error == null }
             val now = listed.value.firstOrNull { it.name == Settings.theme.value }
-            // (a package the host has a newer one of: fetched again)
-            if (now?.`package` != null && ThemeScene.active.value?.sha256 != now.`package`.sha256) ThemeScene.fetch(ctx, h, now)
+            // (a package the host has a newer version of, made for this Baude: fetched; never an older one over it)
+            if (now?.`package` != null && hostNewer(now)) ThemeScene.fetch(ctx, h, now)
             else if (now != null && now.`package` == null && now.json().toString() != Settings.themeColours.value?.json()?.toString()) {
                 Settings.themeColours.value = now
                 Settings.save(ctx)
@@ -370,15 +370,35 @@ object Themes {
         }
     }
 
+    /** Whether the host's package of t is one to take: made for this Baude, and newer than the one here (or none's
+     * here). Its version tells; one that gives none is taken if its sha256 isn't the one here. */
+    fun hostNewer(t: Msg.Theme): Boolean {
+        val p = t.`package` ?: return false
+        if (!dev.baude.android.scene.ThemePackage.works(p.baude?.json())) return false
+        val here = ThemeScene.installed.value.firstOrNull { it.name == t.name } ?: return true
+        if (here.sha256 == p.sha256) return false
+        return if (p.version.isNullOrEmpty()) true else dev.baude.android.scene.ThemePackage.newer(p.version, here.version)
+    }
+
     fun names(): List<String> = (listOf(DEFAULT) + listed.value.mapNotNull { it.name } +
-        ThemeScene.installed.value.map { it.name }).distinct()
+        ThemeScene.installed.value.map { it.name } + SiteThemes.listed.value.map { it.name }).distinct()
 
     /** name drawn and kept (DEFAULT: Baude's own look), with its colours as they're listed; false if it isn't. */
     fun pick(ctx: Context, name: String): Boolean {
         val t = listed.value.firstOrNull { it.name == name }
         val h = host()
-        if (t?.`package` != null && h != null) { ThemeScene.fetch(ctx, h, t) { why -> if (why != null) toast(why) }; return true }
-        ThemeScene.installed.value.firstOrNull { it.name == name }?.takeIf { t == null }?.let { ThemeScene.use(ctx, it); return true }
+        val here = ThemeScene.installed.value.firstOrNull { it.name == name }
+        val site = SiteThemes.listed.value.firstOrNull { it.name == name }
+        // (the newest of the host's, the site's and the one here: the host's if it's newer than here, else the
+        // site's if that is, else the one here)
+        if (t?.`package` != null && h != null && hostNewer(t) &&
+            (site == null || !dev.baude.android.scene.ThemePackage.newer(site.version, t.`package`.version))) {
+            ThemeScene.fetch(ctx, h, t) { why -> if (why != null) toast(why) }; return true
+        }
+        if (site != null && dev.baude.android.scene.ThemePackage.newer(site.version, here?.version)) {
+            SiteThemes.pick(ctx, site) { why -> if (why != null) toast(Wording.ThemePackages.notInstalled(why = why)) }; return true
+        }
+        here?.let { ThemeScene.use(ctx, it); return true }
         if (name != DEFAULT && t == null) return false
         Settings.theme.value = t?.name
         Settings.themeColours.value = t

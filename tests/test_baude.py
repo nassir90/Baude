@@ -4190,7 +4190,8 @@ def test_archived_open_chat_listed_greyed(app):
         groups = {k: [(i["id"], d, bool(i.get("archived_open"))) for i, d, _l in rows]
                   for k, _label, _f, rows in win.sidebar.groups()}
         here = [g for k, g in groups.items() if k != "archived"]
-        assert here and here[0] == [("agent", 0, True), ("sub", 1, True), ("subsub", 2, True)], groups
+        assert here and here[0] == [("fresh", 0, False), ("agent", 0, True), ("sub", 1, True), ("subsub", 2, True)], \
+            groups
         assert [i for i, *_ in groups["archived"]] == ["other"], groups
         row = win.sidebar.session_row({**win.sidebar.sessions[2], "archived_open": True}, depth=2)
         assert row.tree_anchor.has_css_class("dim-label")

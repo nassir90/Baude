@@ -146,10 +146,11 @@ abstract class RestartMockups(private val theme: String) {
             listOf(n) + n.children.flatMap { all(it) }
         val act = androidx.compose.ui.semantics.SemanticsActions.OnClick
         fun hits() = views.drop(views.indexOf(activity.window.decorView)).flatMap(::roots).flatMap { r ->
-            all(r.semanticsOwner.rootSemanticsNode).filter { n ->
+            all(r.semanticsOwner.rootSemanticsNode).mapNotNull { n ->
                 val c = n.config
-                c.contains(act) && (c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == label } ||
-                    c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }.contains(label))
+                if (c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.none { it.text == label } &&
+                    !c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }.contains(label)) null
+                else generateSequence(n) { it.parent }.firstOrNull { it.config.contains(act) }
             }
         }
         repeat(20) { if (hits().isEmpty()) settle() }

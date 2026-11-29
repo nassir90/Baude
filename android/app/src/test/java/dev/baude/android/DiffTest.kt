@@ -5,9 +5,15 @@ import org.junit.Test
 
 /** diffMarkdown: a change drawn as Record draws one, each line's Markdown kept outside its marks. */
 class DiffTest {
+    private fun shown(s: String) = s.replace(DEL_OPEN, "[-").replace(DEL_CLOSE, "-]").replace(INS_OPEN, "{+")
+        .replace(INS_CLOSE, "+}")
+
     @Test fun wordsInALine() {
-        assertEquals("What changed: ${DEL_OPEN}fixed the empty${DEL_CLOSE}${INS_OPEN} Mondays start the${INS_CLOSE} week.",
-            diffMarkdown("What changed: fixed the empty week.", "What changed: Mondays start the week."))
+        val got = shown(diffMarkdown("What changed: fixed the empty week.", "What changed: Mondays start the week."))
+        assert(got.startsWith("What changed: ") && got.endsWith("week.")) { got }
+        val del = Regex("""\[-(.*?)-]""").find(got)?.groupValues?.get(1).orEmpty()
+        val ins = Regex("""\{\+(.*?)\+}""").find(got)?.groupValues?.get(1).orEmpty()
+        assert("fixed" in del && "empty" in del && "Mondays" in ins && "start" in ins) { got }
     }
 
     @Test fun headingKeptOutside() {

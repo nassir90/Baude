@@ -1,5 +1,5 @@
 {
-  "description": "The ☰ menu at the right end of the Baude main window's header bar, in sections with a rule between them as Record's: the chat's (Open in Record…, Copy Transcript for an Issue, Read-only session), the view's (Full-width text), the views over the window (Kubernetes, Docker, Databases, Terminal, Browser), the usage of the subscription the chat runs under, the app's (Settings…, Changelog, Mesh, Send Feedback…, Ongoing Feedback, Restart Baude, Restart Daemon, Quit Baude). Items beside a check mark are toggles.",
+  "description": "The ☰ menu at the right end of the Baude main window's header bar, in sections with a rule between them as Record's: the chat's (Open in Record, Copy Transcript for an Issue, Read-only session), the view's (Full-width text), the views over the window (Kubernetes, Docker, Databases, Terminal, Browser), the usage of the subscription the chat runs under, the app's (Settings…, Changelog, Mesh, Send Feedback…, Ongoing Feedback, Restart Baude, Restart Daemon, Quit Baude). Items beside a check mark are toggles.",
   "apps": [
     "baude"
   ],
@@ -42,10 +42,10 @@
   },
   "parts": [
     {
-      "name": "Open in Record…",
-      "shows": "Row \"Open in Record…\".",
+      "name": "Open in Record",
+      "shows": "Row \"Open in Record\".",
       "text": [
-        "Open in Record…"
+        "Open in Record"
       ],
       "phone": {
         "does": "nothing",

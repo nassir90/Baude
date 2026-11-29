@@ -12151,8 +12151,16 @@ def test_open_in_record(app):
     started, real = [], subprocess.Popen
     fake = subprocess.Popen = lambda argv, **kw: started.append((argv, kw))
     menu = next(b.get_menu_model() for b in find(win, Gtk.MenuButton) if b.get_icon_name() == "open-menu-symbolic")
-    labels = lambda menu=menu: [menu.get_item_attribute_value(i, "label", None).get_string()  # noqa: E731
-                                for i in range(menu.get_n_items())]
+    def labels(menu=menu):  # (every item's, its sections' too: a section has no label of its own)
+        out = []
+        for i in range(menu.get_n_items()):
+            label = menu.get_item_attribute_value(i, "label", None)
+            if label is not None:
+                out.append(label.get_string())
+            for link in ("section", "submenu"):
+                if (inner := menu.get_item_link(i, link)) is not None:
+                    out += labels(inner)
+        return out
     try:
         record = os.path.join(os.path.dirname(os.path.realpath(baude.__file__)), "record.py")
         assert os.path.exists(record), "Record is part of Baude"
@@ -12166,7 +12174,7 @@ def test_open_in_record(app):
         win.lookup_action("record").activate(None)
         assert started[-1][0] == [sys.executable, record]
 
-        assert "Open in Record…" in labels()
+        assert "Open in Record" in labels()
     finally:
         subprocess.Popen = real
         close(win2)

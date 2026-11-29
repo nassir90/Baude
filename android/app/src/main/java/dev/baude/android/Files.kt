@@ -280,8 +280,8 @@ private fun TreeRow(chat: Chat, st: FilesState, n: TreeNode, through: Set<Int>, 
                     st.line.value = null
                 }
             }) { menu = true }
-            .heightIn(min = 24.dp)
-            .padding(start = 6.dp + 18.dp * n.depth, end = 6.dp, top = 1.dp, bottom = 1.dp),
+            .heightIn(min = Gap.row)  // (the desktop's file tree's rows, a chat's in the list)
+            .padding(start = 6.dp + Tokens.Rows.indent * n.depth, end = 6.dp, top = Tokens.Rows.pad, bottom = Tokens.Rows.pad),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.width(20.dp).alpha(if (n.ignored) 0.55f else 1f), contentAlignment = Alignment.Center) {
                 Icon(if (!n.dir) Adwaita.TextXGeneric else if (opened) Adwaita.FolderOpen else Adwaita.Folder, null,

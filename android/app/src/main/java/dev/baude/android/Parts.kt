@@ -280,11 +280,11 @@ fun Modifier.treeLines(depth: Int, through: Set<Int>, color: Color, start: Dp = 
         val w = 1.dp.toPx()
         val mid = (1.dp.toPx() + size.height) / 2 // (the title's middle: under the 1dp gap above the row)
         for (k in 0 until depth) {
-            val x = ((if (k == 0) root else start + 18.dp * k) + lineX).toPx()
+            val x = ((if (k == 0) root else start + Tokens.Rows.indent * k) + lineX).toPx()
             if (k in through) drawRect(color, Offset(x, 0f), Size(w, size.height))
             else if (k == depth - 1) {
                 drawRect(color, Offset(x, 0f), Size(w, mid + w))
-                drawRect(color, Offset(x + w, mid), Size((start + 18.dp * depth - 4.dp).toPx() - x - w, w))
+                drawRect(color, Offset(x + w, mid), Size((start + Tokens.Rows.indent * depth - 4.dp).toPx() - x - w, w))
             }
         }
     }

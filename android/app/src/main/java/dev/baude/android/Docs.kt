@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -209,7 +211,8 @@ private fun DocTree(d: DocsState, pick: (String) -> Unit) {
         for (p in d.pages) Text(p.substringAfterLast(':'), style = if (p in d.files) Type.body
             else Type.body.copy(fontStyle = androidx.compose.ui.text.font.FontStyle.Italic),
             color = if (p == shown) c.accentBg else if (p in d.files) c.fg else c.dim,
-            modifier = Modifier.fillMaxWidth().clickable { pick(p) }
-                .padding(start = (14 + 16 * p.count { it == ':' }).dp, end = 14.dp, top = 10.dp, bottom = 10.dp))
+            modifier = Modifier.fillMaxWidth().padding(top = Tokens.Rows.space).heightIn(min = Gap.row).clickable { pick(p) }
+                .padding(start = Gap.rowStart + Tokens.Rows.start + Tokens.Rows.indent * p.count { it == ':' },
+                    end = Gap.rowStart).wrapContentHeight(Alignment.CenterVertically))  // (the desktop's docs tree's rows)
     }
 }

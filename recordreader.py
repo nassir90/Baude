@@ -206,12 +206,10 @@ class PagesList(Gtk.Box):
         self.head = markdownview.group_header("Pages", win.store.pages_folded, lambda: self.set_folded(not self.folded),
                                          plus=("list-add-symbolic", "New page (+Name in a page makes one under it)",
                                                self.new_page))
-        self.head.set_margin_start(12)
-        self.head.set_margin_end(8)
-        self.head.set_margin_top(6)
         self.append(self.head)
         self.index = pickers.TreeList(selection_mode=Gtk.SelectionMode.SINGLE)
         self.index.add_css_class("navigation-sidebar")
+        pickers.headed(self.head, self.index)  # (as a header in Baude's sessions list)
         self.index.connect("row-activated", lambda _l, row: self.open_row(row))
         self.revealer = Gtk.Revealer(child=Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                                               child=self.index),
@@ -296,7 +294,7 @@ class PagesList(Gtk.Box):
         rows = {}
         for name in order:
             depth = name.count(":")
-            box = Gtk.Box(spacing=6, margin_start=6 + depth * pickers.TreeList.INDENT, margin_end=4)
+            box = pickers.row_line(depth)
             lb = pickers.FadeLabel(label=self.shown_name(name), xalign=0, hexpand=True)  # (too long: it fades where it's cut)
             if name in grey:
                 lb.add_css_class("dim-label")

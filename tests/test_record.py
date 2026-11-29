@@ -1126,7 +1126,7 @@ def test_ongoing_feedback_tab(app):
         assert win.tabs.pages[("fixes",)].get_title().endswith("(1)")
         assert page.stack.get_visible_child_name() == "main"
         assert isinstance(page.refresh_btn, imageviews.RefreshButton)  # (it turns as it reads: test_refresh_turns, Baude's)
-        page.send_btn.emit("clicked")  # (+: Send Feedback…, in Record's window)
+        page.send_btn.emit("clicked")  # (+: Send Feedback, in Record's window)
         pump(0.1)
         assert isinstance(win.get_visible_dialog(), feedback.FeedbackDialog)
         win.get_visible_dialog().force_close()
@@ -2347,7 +2347,7 @@ def test_saves_links_and_blank_notebooks(app):
 
 def test_baude_niceties(app):
     """As Baude's: Ctrl+B the notebooks, Ctrl/⌘ + − 0 the zoom, ⌘, Settings (sizes, Show in Applications, feedback),
-    Send Feedback… saved with Record's context, ⌘K over the notebook's names (opened where they are), a reply drawn
+    Send Feedback saved with Record's context, ⌘K over the notebook's names (opened where they are), a reply drawn
     as Baude draws one (its code, its names linked with their logos), and an @name's @ its logo."""
     win = app.win
     select(win, "a")

@@ -87,7 +87,8 @@ class MainActivity : ComponentActivity() {
                         go(if (now.size == 3) listOf("feedback", now[1], now[2]) else listOf("feedback"))
                     }, chat = now.drop(1), page = if (now[0] == "subscriptions") 1 else 0)
                     "changelog" -> ChangelogScreen(null, ::back)
-                    "mesh" -> MeshScreen(::back)
+                    "mesh" -> MeshScreen(::back, open = { h, s -> go(listOf("chat", h, s)) },
+                        tool = { page, h -> go(listOf(page, h)) })
                     "databases" -> DatabaseScreen(now[1], ::back)
                     "kubernetes" -> KubeScreen(now[1], ::back)
                     "docker" -> DockerScreen(now[1], ::back)

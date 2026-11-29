@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +40,11 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -167,7 +173,7 @@ fun SideQuestionsPage(chat: Chat) {
         Box(Modifier.padding(start = 10.dp, end = 10.dp, top = 10.dp)) {
             AskBox("Ask a side question", enabled = takes(hostId, "ephemeral") && Mesh.session(hostId, chat.sid) != null) { askSide(chat, it) }
         }
-        if (chat.btw.isNotEmpty()) BoxedList(chat.btw.toList(), "") { sq ->
+        if (chat.btw.isNotEmpty()) BoxedList(chat.btw.toList(), "", outlined = true) { sq ->
             ActionRow(sq.question, sq.thread.getOrNull(1)?.text?.lines()?.firstOrNull(), onClick = { shown = sq },
                 prefix = if (sq.status.value != "done") ({ AgentStatus(if (sq.status.value == "error") "failed" else sq.status.value) }) else null,
                 suffix = { androidx.compose.material3.Icon(Adwaita.GoNext, null, tint = c.dim, modifier = Modifier.size(16.dp.icon)) })
@@ -179,9 +185,22 @@ fun SideQuestionsPage(chat: Chat) {
  * tall wrapped close round its button (a follow-up's, the composer's); else the new question's, with room round it. */
 @Composable
 internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = false, sendLabel: String = "Ask",
-                    send: (String) -> Unit) {
+                    draft: MutableState<String>? = null, sendable: Boolean = true, send: (String) -> Unit) {
     val c = LocalBaude.current
-    var text by remember { mutableStateOf("") }
+    val own = remember { mutableStateOf("") }
+    val kept = draft ?: own // (draft: kept by whoever shows it, past this box, BaudeInternal#406)
+    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(kept.value,
+        androidx.compose.ui.text.TextRange(kept.value.length))) }
+    LaunchedEffect(field.text) { kept.value = field.text }
+    val composer = remember { ComposerState() }
+    val text = field.text
+    val caretLine = text.take(field.selection.end).count { it == '\n' }
+    val quoteIndent = with(androidx.compose.ui.platform.LocalDensity.current) { Tokens.Markdown.quotePad.toSp() }
+    val look = remember(text, caretLine, c, quoteIndent) {
+        ComposerLook(caretLine, { false }, null, c.fg, Tokens.Color.reference, Tokens.Color.referenceTint,
+            Type.body.fontSize * Tokens.Markdown.h1.toFloat(), Type.body.fontSize * Tokens.Markdown.h2.toFloat(),
+            androidx.compose.ui.text.SpanStyle(fontFamily = CodeFont.family, fontSize = Tokens.Font.mono), quoteIndent)
+    }
     val line = with(androidx.compose.ui.platform.LocalDensity.current) { Tokens.Font.bodyLine.toDp() }
     val inset = if (compact) Gap.composerInset else 6.dp
     val side = if (compact) Gap.composerButton else Gap.barButton
@@ -191,13 +210,29 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
         .border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(inset), verticalAlignment = Alignment.Bottom) {
         Box(Modifier.weight(1f).padding(horizontal = 6.dp, vertical = pad)) {
             if (text.isEmpty()) Text(hint, style = Type.body, color = c.dim)
-            BasicTextField(text, { text = it }, enabled = enabled, textStyle = Type.body.copy(color = c.fg),
-                cursorBrush = SolidColor(c.accentBg), modifier = Modifier.fillMaxWidth().heightIn(max = 140.dp))
+            BasicTextField(field, { field = composerEdit(field, it, composer) }, enabled = enabled,
+                textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
+                visualTransformation = look, modifier = Modifier.fillMaxWidth().heightIn(max = 140.dp)
+                    .onPreviewKeyEvent { e ->
+                        if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        composerKey(e, field, composer)?.let { field = it; return@onPreviewKeyEvent true }
+                        if (e.key == androidx.compose.ui.input.key.Key.Enter &&
+                            (e.isCtrlPressed || e.isMetaPressed)) {
+                            if (enabled && field.text.isNotBlank()) {
+                                send(toMarkdown(field.text).trim())
+                                field = androidx.compose.ui.text.input.TextFieldValue()
+                            }
+                            true
+                        } else false
+                    })
         }
-        val ready = enabled && text.isNotBlank()
+        val ready = enabled && sendable && text.isNotBlank()
         Box(Modifier.padding(bottom = lift)) {
             IconButton(Adwaita.Return, sendLabel, enabled = ready, tip = sendLabel.takeIf { it != "Ask" }, tint = if (ready) c.accentFg else c.fg,
-                background = if (ready) c.accentBg else null, side = side) { send(text.trim()); text = "" }
+                background = if (ready) c.accentBg else null, side = side) {
+                send(toMarkdown(text).trim())
+                field = androidx.compose.ui.text.input.TextFieldValue()
+            }
         }
     }
 }

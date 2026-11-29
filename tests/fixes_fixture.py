@@ -34,7 +34,7 @@ def state(viewer="ADMIN", private=False):
     out = {"viewer": viewer, "prs": [pr, merged], "issues": [
         issue(12, "The input box is hard to find when the chat is empty",
               "In an empty chat, the input box barely stands out from the window around it.\n\n"
-              "Could it have a stronger outline?\n\n_Sent from Baude's Send Feedback…_", 7200, comments=[
+              "Could it have a stronger outline?\n\n_Sent from Baude's Send Feedback_", 7200, comments=[
                   fix_comment(age=1500, state="working", round=1, machine="workshop"),
                   fix_comment("The input box now has a 2px outline in the accent colour (`.composer-box` in "
                               "`widgets.py`), in both themes.", age=600, state="ready", round=1, machine="workshop",
@@ -45,7 +45,7 @@ def state(viewer="ADMIN", private=False):
                   fix_comment(age=240, state="working", round=1, machine="mac-studio")]),
         issue(10, "Zoom is jittery: passes through two sizes on resize",
               "Pressing ⌘+ on a long chat, the text jumps to one size and then settles on another.\n\n"
-              "## Context\n\n- folder: ~/projects/Baude\n\n_Sent from Baude's Send Feedback…_", 90000),
+              "## Context\n\n- folder: ~/projects/Baude\n\n_Sent from Baude's Send Feedback_", 90000),
         issue(9, "Show which model answered each message", "A small label beside each reply would do.", 172800),
         issue(8, "Highlight a hovered git reference in the Git pane", "As the editor does.", 400000, "CLOSED", "COMPLETED"),
         issue(7, "Replace the sidebar with a floating palette", "It would save room.", 600000, "CLOSED", "NOT_PLANNED",

@@ -686,6 +686,8 @@ class WindowView:
         # Adw.Clamp can't be switched off, so "off" is just a limit wider than any screen
         self.clamp.set_maximum_size(100_000 if on else tokens.px("gap.chat-max"))
         self.clamp.set_tightening_threshold(100_000 if on else tokens.px("gap.chat-tighten"))
+        import inboxview
+        inboxview.full_width(on)  # (the Inbox's pages too: BaudeInternal#409)
 
     def on_fullwidth_toggled(self, action, value):
         action.set_state(value)

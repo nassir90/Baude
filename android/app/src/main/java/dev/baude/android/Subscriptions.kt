@@ -588,7 +588,7 @@ private fun AccountMenu(a: Msg.Account?, off: Boolean, auto: Boolean, resume: Bo
         IconButton(Adwaita.ViewMore, Wording.Subscriptions.moreTip) { open = true }
         Popover(open, { open = false }, ticks = Ticks.START) {
             if (a != null) {
-                MenuChoice(Wording.Common.renameEllipsis, false) { open = false; pick("rename") }
+                MenuChoice(Wording.Common.rename, false) { open = false; pick("rename") }
                 MenuChoice(if (a.kind == "token") Wording.Subscriptions.replaceToken else Wording.Subscriptions.signInAgain, false) {
                     open = false
                     pick("again")
@@ -602,7 +602,7 @@ private fun AccountMenu(a: Msg.Account?, off: Boolean, auto: Boolean, resume: Bo
             }
             if (a != null) {
                 MenuDivider()
-                MenuChoice(Wording.Common.removeEllipsis, false) { open = false; pick("remove") }
+                MenuChoice(Wording.Common.remove, false) { open = false; pick("remove") }
             }
         }
     }

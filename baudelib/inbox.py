@@ -222,6 +222,9 @@ class Inbox:
                 continue  # collect it; a chat's, its model may yet read, or be told)
             if a.get("status") == "waiting" and (not is_chats(a) or chat is None or chat.meta.get("archived")):
                 a["status"] = "stopped"  # (its run ended as the host stopped; its chat's gone meanwhile)
+            if a.get("status") == "answered" and a.get("_tell") and chat is not None and chat.meta.get("archived"):
+                a.pop("_tell")
+                a["status"] = "stopped"  # (written back to, its chat archived before it was told: chat_gone's)
             if (a.get("proposal") or {}).get("status") == "answering":
                 a["proposal"] = None
             a["sent_to"] = a["sent_to_name"] = None
@@ -495,13 +498,16 @@ class Inbox:
             self.cv.notify_all()  # (its waits end)
 
     def chat_gone(self, sid):
-        """A chat archived or deleted: its asks still waiting, stopped; those it's done with, let go of."""
+        """A chat archived or deleted: its asks still waiting, stopped; one answered it's not been told of yet (what the
+        person wrote back, Pending) stopped too, what they wrote kept in its thread (BaudeInternal#406); those it's
+        done with, let go of."""
         changed, dropped = [], []
         with self.lock:
             for a in list(self.asks.values()):
                 if a["session"] != sid or not is_chats(a):
                     continue
-                if a["status"] == "waiting":
+                if a["status"] == "waiting" or a["status"] == "answered" and a.get("_tell"):
+                    a.pop("_tell", None)
                     a.update(status="stopped", proposal=None, sent_to=None, sent_to_name=None)
                     changed.append(a)
                 elif a["status"] in ("answered", "withdrawn"):
@@ -526,7 +532,10 @@ class Inbox:
                 s = srv.sessions.get(a["session"])
                 if s is not None and not s.deleting and not s.meta.get("archived") and s.busy:
                     continue
-                if s is None or s.deleting or s.meta.get("archived"):
+                if s is not None and not s.deleting and s.meta.get("archived"):
+                    self.chat_gone(s.id)  # (archived meanwhile: stopped, what was written kept)
+                    continue
+                if s is None or s.deleting:
                     with self.lock:
                         sent = bool(a.pop("_tell", None)) or sent  # (nobody to tell)
                     continue

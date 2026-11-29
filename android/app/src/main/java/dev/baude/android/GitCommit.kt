@@ -187,8 +187,7 @@ fun CommitCard(state: GitState, hostId: String, sid: String, cwd: String, sha: S
                 }, style = Type.body, color = c.fg)
                 if (files.isNotEmpty()) {
                     val biggest = maxOf(1, files.maxOf { (if (it.isNull(1)) 0 else it.optInt(1)) + (if (it.isNull(2)) 0 else it.optInt(2)) })
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.card)
-                        .border(1.dp, c.rule, RoundedCornerShape(12.dp))) {
+                    Column(Modifier.fillMaxWidth().adwCard(c)) {
                         files.forEachIndexed { i, f ->
                             if (i > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
                             val a = if (f.isNull(1)) null else f.optInt(1)

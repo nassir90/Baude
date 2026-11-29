@@ -685,13 +685,13 @@ class HostSubscriptions(Gtk.Box):
                          ("resume", wording.say("subscriptions.auto_resume"),
                           lambda page, _a: page.switch("auto_resume", provider, key, key not in page.resumes))]
         # (Antigravity's too: its quota notice stops a turn as Claude's and Codex's limits do, BaudeInternal#346)
-        sections = [[("rename", wording.say("common.rename_ellipsis"), rename),
+        sections = [[("rename", wording.say("common.rename"), rename),
                      ("again", wording.say("subscriptions.replace_token") if account["kind"] == "token" else
                       wording.say("subscriptions.sign_in_again"), sign_in_again)] if account else [],
                     [("disable", wording.say("subscriptions.enable" if off else "subscriptions.disable"),
                       lambda page, _a: page.switch("disable", provider, key, not off)),
                      *limit_actions],
-                    [("remove", wording.say("common.remove_ellipsis"), remove)] if account else []]
+                    [("remove", wording.say("common.remove"), remove)] if account else []]
         for items in sections:
             if not items:
                 continue

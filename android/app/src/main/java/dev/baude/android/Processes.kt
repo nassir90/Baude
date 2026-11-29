@@ -236,7 +236,7 @@ fun ProcessesPage(chat: Chat, here: Boolean) {
     }
     rows.forEach { t -> OutputReader(chat, t, state, state.open[t.optString("task_id")] == true, here) }
     Scrolled {
-        BoxedList(rows, Wording.SidePanel.noProcesses) { t ->
+        BoxedList(rows, Wording.SidePanel.noProcesses, outlined = true) { t ->
             val id = t.optString("task_id")
             val opened = state.open[id] == true
             val running = t.optString("status") == "running"

@@ -4740,10 +4740,10 @@ class Ops(Area):
                                            "cli_id": cli_id}, host, SignalNamesReply)
 
     def start(self, *, prompt=None, cwd=None, model=None, effort=None, account=None, mode=None, group=None,
-              title=None, attach=None, answers=None, spawned_by=None, task_run=None, system=None, add_dirs=None,
-              allowed_tools=None, disallowed_tools=None, fork_from=None, ask_timeout=None, ask_default=None,
-              draft=None, ephemeral=None, adopt=None, env=None, start_key=None, app_tools=None, grace=None,
-              as_meta=None, as_=None, bot=None, host=None):
+              title=None, attach=None, answers=None, spawned_by=None, bot_of=None, task_run=None, system=None,
+              add_dirs=None, allowed_tools=None, disallowed_tools=None, fork_from=None, ask_timeout=None,
+              ask_default=None, draft=None, ephemeral=None, adopt=None, env=None, start_key=None, app_tools=None,
+              grace=None, as_meta=None, as_=None, bot=None, host=None):
         """start (Start): A new session. Its prompt is sent once it's begun.
 
             prompt (string): The first message.
@@ -4761,6 +4761,8 @@ class Ops(Area):
             attach (boolean): This connection's attached live to it first.
             answers (boolean): As attach's.
             spawned_by (string): The id of the chat here whose mesh tools start it.
+            bot_of (object): The Bot the chat that starts it is of, on any host (BAUDE_BOT_OF): the new chat is
+                of it too, with the Bot's tools (BaudeInternal#339).
             task_run (object): A task's run going here that starts it, as the run's environment names it
                 (BAUDE_TASK_RUN, BAUDE_TASK_TOKEN): nested under its Bot (spawned_by), kept in the run's chats,
                 judged as the member that ran it, and its first turn's end told its Bot. Refused if no run's
@@ -4794,7 +4796,7 @@ class Ops(Area):
         return self._call("start", {"prompt": prompt, "cwd": cwd, "model": model, "effort": effort,
                                     "account": account, "mode": mode, "group": group, "title": title,
                                     "attach": attach, "answers": answers, "spawned_by": spawned_by,
-                                    "task_run": task_run, "system": system, "add_dirs": add_dirs,
+                                    "bot_of": bot_of, "task_run": task_run, "system": system, "add_dirs": add_dirs,
                                     "allowed_tools": allowed_tools, "disallowed_tools": disallowed_tools,
                                     "fork_from": fork_from, "ask_timeout": ask_timeout, "ask_default": ask_default,
                                     "draft": draft, "ephemeral": ephemeral, "adopt": adopt, "env": env,

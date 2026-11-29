@@ -544,13 +544,21 @@ internal fun AskCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
                 StatusDot("", true)
             }
         }
-        AskView(host, a, inList = true, under = c.inside)
+        AskView(host, a, inList = true, under = c.inside, titled = true)
     } }
 }
 
 /** What an ask's called: its title, else its body's first line (its heading's marks off). */
 fun askTitle(v: Msg.InboxVersion): String = v.title?.ifBlank { null }
     ?: v.body.orEmpty().lineSequence().map { it.trim().trimStart('#', ' ') }.firstOrNull { it.isNotEmpty() }.orEmpty()
+
+/** Its body as shown under its title (a card's): its first heading left out where it says the title again
+ * (inbox.under_title). */
+fun underTitle(v: Msg.InboxVersion): String {
+    val body = v.body.orEmpty()
+    val m = Regex("^\\s*#{1,6}[ \t]+(.+?)[ \t#]*(?:\n|$)\\s*").find(body) ?: return body
+    return if (m.groupValues[1].trim() == askTitle(v).trim()) body.substring(m.range.last + 1) else body
+}
 
 /** A line of text on one line, fading out into under where it's cut. */
 @Composable
@@ -819,7 +827,7 @@ private val CUT_AT = 160.dp
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color, gone: Boolean = false, answered: () -> Unit = {},
-                    actions: Boolean = true, sender: Boolean = true,
+                    actions: Boolean = true, sender: Boolean = true, titled: Boolean = false,
                     textEnd: ((String, androidx.compose.ui.layout.LayoutCoordinates) -> Unit)? = null) {
     val c = LocalBaude.current
     val id = a.id.orEmpty()
@@ -832,7 +840,8 @@ private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color
     val pictures = remember(k, at, v) { VersionPictures(host, id, at + 1, v) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (sender) FromRow(host, a, all, at) // (none in the chat that asked: #397)
-        val body = if (stopped) strikeFirstHeading(v.body.orEmpty()) else v.body.orEmpty()
+        val shown = if (titled) underTitle(v) else v.body.orEmpty() // (under a card's title: not said twice)
+        val body = if (stopped && shown == v.body.orEmpty()) strikeFirstHeading(shown) else shown
         fun ends(key: String) = textEnd?.let { told -> Modifier.onGloballyPositioned { told(key, it) } }
             ?: Modifier // (where its text ends, and its pictures: AskInChat's to cut only for those, #396)
         CompositionLocalProvider(LocalMarkdownPictures provides pictures) {
@@ -887,16 +896,32 @@ internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, an
             for ((i, b) in plain) AskButton(b, enabled = live, suggested = live && suggested == i) { press(i) }
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(Wording.CodeApart.dismiss, style = Type.bold, color = c.fg, modifier = Modifier // (unanswered,
-                        .alpha(if (live) 1f else 0.4f).clip(RoundedCornerShape(6.dp))       // out of the top: its
-                        .clickable(enabled = live) {                                          // asker told it may
-                            Mesh.ask(host, JSONObject().put("op", "inbox_dismiss").put("ask", id)) { r ->  // raise it again)
-                                refused(r)?.let(::toast) ?: answered()
-                            }
-                        }.padding(horizontal = 8.dp, vertical = 8.dp))
+                    DismissButton(host, id, live, answered)
                     RouteTo(host, a, enabled = live)
                 }
             }
+        }
+    }
+}
+
+/** Dismiss (unanswered, out of the top: its asker told it may raise it again) and its ▾: Dismiss Without Telling (its
+ * asker never told), as the desktop's split button. */
+@Composable
+private fun DismissButton(host: String, id: String, live: Boolean, answered: () -> Unit) {
+    val c = LocalBaude.current
+    var open by remember { mutableStateOf(false) }
+    fun dismiss(quiet: Boolean) = Mesh.ask(host, JSONObject().put("op", "inbox_dismiss").put("ask", id)
+        .apply { if (quiet) put("quiet", true) }) { r -> refused(r)?.let(::toast) ?: answered() }
+    Box {
+        Row(Modifier.alpha(if (live) 1f else 0.4f), verticalAlignment = Alignment.CenterVertically) {
+            Text(Wording.CodeApart.dismiss, style = Type.bold, color = c.fg, modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                .clickable(enabled = live) { dismiss(false) }.padding(start = 8.dp, end = 4.dp, top = 8.dp, bottom = 8.dp))
+            Box(Modifier.clip(RoundedCornerShape(6.dp)).clickable(enabled = live) { open = true }.padding(4.dp)) {
+                Icon(Adwaita.PanDown, Wording.Inbox.dismissQuietly, tint = c.fg, modifier = Modifier.size(16.dp.icon))
+            }
+        }
+        Popover(open, { open = false }) {
+            MenuChoice(Wording.Inbox.dismissQuietly, false) { open = false; dismiss(true) }
         }
     }
 }
@@ -1185,7 +1210,7 @@ fun AskInChat(id: String) {
         Box((if (open || !cuts) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds())
             .onGloballyPositioned { box = it }) {
             Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true)) {
-                AskView(h, a, inList = false, under = c.inside, sender = false) { key, at ->
+                AskView(h, a, inList = false, under = c.inside, sender = false, titled = true) { key, at ->
                     box?.takeIf { it.isAttached && at.isAttached }?.let { ends[key] = it.localPositionOf(at, Offset.Zero).y + at.size.height }
                 }
             }

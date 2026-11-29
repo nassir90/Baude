@@ -117,6 +117,13 @@ def title_of(version):
     return ""
 
 
+def under_title(version):
+    """Its body as shown under its title (a card's): its first heading left out where it says the title again."""
+    body = version.get("body", "")
+    m = re.match(r"\s*#{1,6}[ \t]+(.+?)[ \t#]*(?:\n|$)\s*", body)
+    return body[m.end():] if m and m.group(1).strip() == title_of(version).strip() else body
+
+
 def is_chats(ask):
     """Is it a chat's own ask (its model's, raised with the chat's tools), not a task's run's?"""
     return not ask.get("run")
@@ -136,6 +143,16 @@ def dismissed(ask):
     """Answered or withdrawn lately: the Inbox lists it under Dismissed (revised, it's back at its top)."""
     return ask.get("status") in ("answered", "withdrawn") and time.time() - (ask.get("_done") or
                                                                            (ask.get("answer") or {}).get("at") or 0) < DISMISSED_S
+
+
+def quiet(ask):
+    """Dismissed without its asker told: to it, still waiting (it never hears of it)."""
+    return bool((ask.get("answer") or {}).get("quiet"))
+
+
+def asker_sees(ask):
+    """An ask's status and answer as its asker's told them (a quiet dismissal: waiting, unanswered)."""
+    return ("waiting", None) if quiet(ask) else (ask["status"], ask.get("answer"))
 
 
 def _x(text):
@@ -385,10 +402,11 @@ class Inbox:
             tasks._waiting(st, msg["run"], held, True)
         try:
             with self.lock:
-                while ask["status"] == "waiting" and not held.get("stop") and \
+                while asker_sees(ask)[0] == "waiting" and not held.get("stop") and \
                         (end is None or time.monotonic() < end):
                     self.cv.wait(0.5 if end is None else max(0.0, min(0.5, end - time.monotonic())))
-                return {"ask": ask["id"], "status": ask["status"], "answer": ask.get("answer")}
+                status, answer = asker_sees(ask)
+                return {"ask": ask["id"], "status": status, "answer": answer}
         finally:
             if waits:
                 tasks._waiting(st, msg["run"], held, False)
@@ -449,11 +467,12 @@ class Inbox:
             began = self.turns.get(sid, 0)
             self.waiters[ask["id"]] = self.waiters.get(ask["id"], 0) + 1
             try:
-                while ask["status"] == "waiting" and time.monotonic() < end and self._live(conn, sid, began):
+                while asker_sees(ask)[0] == "waiting" and time.monotonic() < end and self._live(conn, sid, began):
                     self.cv.wait(max(0.0, min(0.5, end - time.monotonic())))
                 if self._live(conn, sid, began):  # (its call's still there to be answered: told, if it's answered)
                     told = bool(ask.pop("_tell", None))
-                out = {"ask": ask["id"], "status": ask["status"], "answer": ask.get("answer"),
+                status, answer = asker_sees(ask)
+                out = {"ask": ask["id"], "status": status, "answer": answer,
                        "version": len(ask["versions"])}
             finally:
                 self.waiters[ask["id"]] -= 1
@@ -704,17 +723,21 @@ class Inbox:
 
     def dismiss(self, conn, msg):
         """An ask the person's dismissed, unanswered: out of the Inbox's top (Dismissed), its asker told so, and that
-        it may raise it again if it's important (answer_said's <dismissed>); a task's script given that (button -2)."""
+        it may raise it again if it's important (answer_said's <dismissed>); a task's script given that (button -2).
+        quiet: its asker never told (to it, it's still waiting: asker_sees)."""
         ask, _s = self._find(conn, msg)
-        now = time.time()
+        now, hush = time.time(), bool(msg.get("quiet"))
         with self.lock:
             if ask["status"] != "waiting":
                 raise ValueError(wording.say("inbox.not_waiting"))
-            ask["answer"] = {"button": -2, "label": "", "values": {}, "dismissed": True, "by": None, "at": now}
-            ask.update(status="answered", proposal=None, sent_to=None, sent_to_name=None, _done=now, _tell=True)
+            ask["answer"] = {"button": -2, "label": "", "values": {}, "dismissed": True, "by": None, "at": now,
+                             **({"quiet": True} if hush else {})}
+            ask.update(status="answered", proposal=None, sent_to=None, sent_to_name=None, _done=now, _tell=not hush)
+            if hush:
+                ask.pop("_tell", None)
         st = self.server.tasks.stores.get(ask["session"])
         if st is not None and ask.get("run") in st.runs:
-            st.log(ask["run"], "answer", "dismissed")
+            st.log(ask["run"], "answer", "dismissed quietly" if hush else "dismissed")
         self.save()
         self.tell(ask)
         self.server.woken.set()

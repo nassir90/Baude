@@ -246,6 +246,19 @@ def main():
     idle(alpha, sid)
     print("  dismissed: its chat told, and that it may raise it again", flush=True)
 
+    got = tool(head, alpha, sid, "ask_user", {"body": "Rename the folder?", "buttons": ["Yes", "No"]})
+    hushed = got["ask"]
+    mark = len(log())
+    assert head.ask({"op": "inbox_dismiss", "ask": hushed, "quiet": True})["op"] == "inbox_done"
+    assert alpha.inbox.asks[hushed]["answer"]["quiet"], "dismissed quietly"
+    assert any(a["id"] == hushed and a["status"] == "answered" for a in asks(head)), "out of the top: Dismissed"
+    got = tool(head, alpha, sid, "read_ask", {"ask": hushed})
+    assert got["status"] == "waiting" and not got.get("answer"), f"to its asker, still waiting: {got}"
+    mark = len(log())
+    time.sleep(1.5)
+    assert not told(mark, hushed), "its chat never told"
+    print("  dismissed quietly: its chat not told, the ask still waiting to it", flush=True)
+
     got = tool(head, alpha, sid, "ask_user", {"body": "Send the report now?", "buttons": ["Send", "Not yet"]})
     gone = got["ask"]
     got = tool(head, alpha, sid, "withdraw_ask", {"ask": gone})

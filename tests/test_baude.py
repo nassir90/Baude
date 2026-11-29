@@ -3155,6 +3155,13 @@ def test_antigravity_usage_has_no_latest_context():
     assert "Context" not in said and "tokens" not in said, said
     assert "Neon" in said and "5h" in said and "0.5000" in said, said
     assert [m.text for m in walk(box) if isinstance(m, chatparts.ContextMeter)] == ["40%"]
+    grid = Gtk.Grid()  # (a Claude model's own limits under its name, extra usage under its own; one alone: the whole width)
+    subscriptionparts.limit_lines(grid, [("seven_day", "Seven day", 35.0, None), ("seven_day_opus", "Seven day opus", 70.0, None),
+                                         ("seven_day_overage", "Seven day overage", 15.0, None)])
+    said = labels_text(grid)
+    assert "Opus" in said and "Extra usage" in said and "opus" not in said, said
+    cells = [c for c in walk(grid) if isinstance(c, chatparts.ContextMeter)]
+    assert all(grid.query_child(c.get_parent())[2] == 2 for c in cells), "each alone on its line: both columns"
 def test_side_panel_empty_pills_alike(app):
     """The side panel's empty lists (a Bot's Tasks among them) are as wide as each other: their pills alike
     (BaudeInternal#355)."""

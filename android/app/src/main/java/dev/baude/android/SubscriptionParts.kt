@@ -72,7 +72,7 @@ fun resetsIn(resets: Double?): String? {
     return Wording.Subscriptions.resetsIn(time = span)
 }
 
-/** A limit's column in a two-column row (subscriptionparts.slot): 5h's the first, Week's the second; null for another. */
+/** A limit's order in its group (subscriptionparts.slot): 5h's first, Week's second; null for another (after them). */
 fun slot(key: String) = if ("five_hour" in key || "5_hour" in key) 0 else if ("seven_day" in key || "7_day" in key) 1 else null
 
 /** A limit's place among its subscription's (subscriptionparts.family): its order and heading (null: none); the whole
@@ -133,23 +133,10 @@ fun LimitLines(usage: HostAccounts.Usage?, last: List<HostAccounts.Limit>?, modi
         if (limits != null) for ((head, mine) in limits.groupBy { family(it.key) }.entries
                 .sortedWith(compareBy({ it.key.first }, { it.key.second.orEmpty() }))) {
             val said = head.second
-            // (each limit's place, line * columns + column: 5h and Week in their own columns, the rest after)
-            val taken = HashSet<Int>()
-            val places = mine.map { l ->
-                val want = if (columns == 2) slot(l.key) else null
-                generateSequence(0) { it + 1 }.first { it !in taken && (want == null || it % columns == want) }.also { taken.add(it) }
-            }
-            val beside = said != null && columns == 2 && places.size == 1 && places[0] % 2 == 1 // (a lone Week: its heading beside it)
-            if (said != null && !beside) Text(said, style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = c.fg)
-            for (line in 0..places.max() / columns) Row(horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.Bottom) {
-                for (col in 0 until columns) {
-                    val i = places.indexOf(line * columns + col)
-                    if (i >= 0) LimitCell(mine[i], Modifier.weight(1f))
-                    else Box(Modifier.weight(1f)) {
-                        if (beside && col == 0) Text(said!!, style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = c.fg)
-                    }
-                }
+            if (said != null) Text(said, style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = c.fg)
+            // (5h, Week, the rest; one alone on its line as wide as the row)
+            for (line in mine.sortedBy { slot(it.key) ?: 2 }.chunked(columns)) Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                for (l in line) LimitCell(l, Modifier.weight(1f))
             }
         }
         if (cost != null) Text(cost, style = Type.caption, color = c.dim)

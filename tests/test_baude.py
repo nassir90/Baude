@@ -3392,6 +3392,14 @@ def test_subscriptions_host_filter(app):
         assert [(s.providers, s.host) for s in page.sections][:2] == [(("claude",), "local"), (("claude",), "Lab")]
         page.every.set_active(True)
         assert page.hosts_btn.get_label() == "All hosts"
+        assert all(c.get_sensitive() for c in page.checks.values()), "All hosts locks none of them (#383)"
+        page.checks["lab"].set_active(False)
+        assert page.picked() == ["local"] and not page.every.get_active(), "unticked from all: the rest picked"
+        page.checks["lab"].set_active(True)
+        assert page.picked() == "all", "every one ticked: All hosts"
+        page.every.set_active(False)
+        assert page.picked() == [] and page.sections == [], "all, unticked: none"
+        page.every.set_active(True)
         again = subscriptionpage.Page(win)
         assert again.picked() == "all" and again.view() == "provider", "kept"
     finally:
@@ -3491,6 +3499,29 @@ def test_inbox_redraws_as_its_host_comes_back(app):
         finally:
             r.state = state
     finally:
+        close(win)
+
+
+def test_subscriptions_kept_and_empty_providers_hidden(app):
+    """A host's subscriptions as last read are drawn at once in a section made again (a view switched), not started
+    empty (BaudeInternal#380); a provider the host has none of isn't drawn, nor what it'd need (#381)."""
+    import subscriptionpage
+    win = app.window()
+    where = {"via": "ssh", "dest": "kept-lab"}
+    subscriptionpage._KEPT[subscriptionpage._kept_key(where)] = {
+        "accounts": [{"id": "acc1", "provider": "codex", "name": "Work", "kind": "home"}], "claude_cli": False,
+        "antigravity_cli": False, "missing": {"antigravity": {"dep": "antigravity", "name": "Antigravity"}}}
+    old = subscriptionpage.HostSubscriptions.ask
+    subscriptionpage.HostSubscriptions.ask = lambda self, msg, then=None: None  # (the host not answering yet)
+    try:
+        section = subscriptionpage.HostSubscriptions(win, where, "Lab")
+        assert [a["id"] for a in section.accounts] == ["acc1"], "drawn from what was last read"
+        shown = {p: cards.get_parent().get_visible() for p, cards in section.lists.items()}
+        assert shown == {"claude": False, "codex": True, "antigravity": False}, shown
+        assert "isn't installed" not in labels_text(section), "no Dependencies row"
+    finally:
+        subscriptionpage.HostSubscriptions.ask = old
+        subscriptionpage._KEPT.pop(subscriptionpage._kept_key(where), None)
         close(win)
 
 

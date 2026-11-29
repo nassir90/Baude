@@ -218,10 +218,11 @@ class Page(Adw.PreferencesPage):
         return next((k for k, w, n in hosts_here(self.win) if w == where or n == name), "local")
 
     def picked(self):
-        """The hosts picked, by key ("all": every one there is)."""
+        """The hosts picked, by key ("all": every one there is; [] none), the host picked beside New session till
+        any are picked."""
         from widgets import load_settings
         got = load_settings().get("subscription_hosts")
-        return got if got == "all" or isinstance(got, list) and got else [self.default_key()]
+        return got if got == "all" or isinstance(got, list) else [self.default_key()]
 
     def pick(self, keys):
         from widgets import save_settings
@@ -235,7 +236,7 @@ class Page(Adw.PreferencesPage):
                       margin_start=6, margin_end=6)
         self.every = Gtk.CheckButton(label=wording.say("subscriptions.all_hosts"))
         self.every.connect("toggled", lambda b: not self.syncing and self.pick(
-            "all" if b.get_active() else [self.default_key()]))
+            "all" if b.get_active() else []))  # (all, or, unticked, none: BaudeInternal#383)
         box.append(self.every)
         self.checks, self.syncing = {}, False
         for key, _where, name in hosts_here(self.win):
@@ -247,10 +248,12 @@ class Page(Adw.PreferencesPage):
         self.sync_checks()
 
     def toggled(self, key, on):
+        """A host ticked or unticked: from All hosts, the others stay picked (All hosts unticked); every one ticked,
+        All hosts again."""
         picked = self.picked()
         now = set(self.checks) if picked == "all" else set(picked)
         now = (now | {key}) if on else (now - {key})
-        self.pick(sorted(now) or [self.default_key()])
+        self.pick("all" if now >= set(self.checks) else sorted(now))
 
     def sync_checks(self):
         """The menu's checks, and the button's label, as what's picked is."""
@@ -258,19 +261,18 @@ class Page(Adw.PreferencesPage):
         try:
             self.every.set_active(picked == "all")
             for key, check in self.checks.items():
-                check.set_active(picked == "all" or key in picked)
-                check.set_sensitive(picked != "all")
+                check.set_active(picked == "all" or key in picked)  # (never locked: one unticked from all, the rest)
         finally:
             self.syncing = False
         names = {k: n for k, _w, n in hosts_here(self.win)}
         self.hosts_btn.set_label(wording.say("subscriptions.all_hosts") if picked == "all" else
-                                 ", ".join(names.get(k, k) for k in picked))
+                                 ", ".join(names.get(k, k) for k in picked) or wording.say("subscriptions.no_hosts"))
 
     def show_sections(self):
         """Under the filter, by host (a section each, named when there's more than one) or by provider (a section
         each, every host's cards named with it)."""
         hosts, picked = hosts_here(self.win), self.picked()
-        shown = hosts if picked == "all" else [h for h in hosts if h[0] in picked] or hosts[:1]
+        shown = hosts if picked == "all" else [h for h in hosts if h[0] in picked]
         for section in self.sections:
             section.stop_timer()
         while (child := self.body.get_first_child()) is not None:
@@ -288,6 +290,17 @@ class Page(Adw.PreferencesPage):
             section = HostSubscriptions(self.win, where, name, named=len(shown) > 1)
             self.sections.append(section)
             self.body.append(section)
+
+
+_KEPT = {}  # (each host's subscriptions as last read here, by where: a section made again (a view switched, a host
+# picked) draws them at once and reads them again after, never starting empty: BaudeInternal#380)
+KEPT_FIELDS = ("accounts", "claude_cli", "antigravity_cli", "missing", "disabled", "auto", "resumes", "codex_usage",
+               "usage", "last", "tracked", "as_of", "ag_pending")
+
+
+def _kept_key(where):
+    import json as _json
+    return _json.dumps(where, sort_keys=True, default=str)
 
 
 class HostSubscriptions(Gtk.Box):
@@ -314,8 +327,9 @@ class HostSubscriptions(Gtk.Box):
         self.tracked = {}
         self.as_of = {}  # (a subscription's usage as its chats' turns last said it: when, by usage key)
         self.shown, self.timer, self.window_watch = None, None, None
+        self.adding = None
         if adding:  # (one Add for every kind, the kind picked next: BaudeInternal#328)
-            rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+            rows = self.adding = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
             add = Adw.ButtonRow(title=wording.say("subscriptions.add_subscription"), end_icon_name="list-add-symbolic")
             add.connect("activated", lambda _row: self.pick_kind())
             rows.append(add)
@@ -338,6 +352,8 @@ class HostSubscriptions(Gtk.Box):
             box.update_property([Gtk.AccessibleProperty.LABEL], [said])
             self.append(box)
             self.lists[provider] = cards
+        for field, value in (_KEPT.get(_kept_key(self.where)) or {}).items():  # (what's known of it already, #380)
+            setattr(self, field, value)
         self.fill()
         self.ask({"what": "list"})
         self.listed_at = time.monotonic()
@@ -379,6 +395,7 @@ class HostSubscriptions(Gtk.Box):
         self.resumes = set(reply.get("auto_resume") or ())
         if self.drawn() != self.shown:
             self.fill()
+        self.keep()
         if self.ag_pending:
             self.watch_pending()
         else:
@@ -386,6 +403,11 @@ class HostSubscriptions(Gtk.Box):
         if self.get_mapped():
             self.read_usage([p for p in self.usage_ids() if p not in self.usage])
         self._sync_windows(reply)
+
+    def keep(self):
+        """What's known of the host, kept for the next section made of it (_KEPT)."""
+        import copy as _copy
+        _KEPT[_kept_key(self.where)] = {f: _copy.copy(getattr(self, f)) for f in KEPT_FIELDS}
 
     def _sync_windows(self, reply):
         """Sync open Baude windows showing this host's chats so their provider dropdown reflects the latest accounts
@@ -454,11 +476,11 @@ class HostSubscriptions(Gtk.Box):
                 cards.append(self.card(provider, None))
             for account in mine:
                 cards.append(self.card(provider, account))
-            if (dep := self.missing.get(provider)) is not None:  # (its program isn't on the host: how to get it)
-                from depsview import row
-                rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
-                rows.append(row(dep, deps.title(dep, title_of(provider))))
-                cards.append(rows)
+            # (a provider the host has none of: not drawn at all, nor what it'd need; Dependencies says that, and Add
+            # Subscription… greys what can't be added: BaudeInternal#381)
+            cards.get_parent().set_visible(cards.get_first_child() is not None)
+        self.set_visible(error is not None or self.adding is not None or
+                         any(c.get_first_child() is not None for c in self.lists.values()))
 
     def pick_kind(self):
         """Add Subscription…: which kind, each by its logo and name (one whose program isn't on the host greyed, said
@@ -638,6 +660,7 @@ class HostSubscriptions(Gtk.Box):
             def done(reply, profile=profile):
                 self.reading.discard(profile)
                 self.usage[profile], self.as_of[profile] = _read(reply)
+                self.keep()
                 self.fill_bars(profile)
             self.ask({"what": "usage", "provider": "antigravity", "id": ""} if profile == ANTIGRAVITY_CLI else
                      {"what": "usage", "provider": "codex", "id": ""} if profile == CODEX_CLI else

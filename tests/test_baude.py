@@ -3464,6 +3464,47 @@ def test_access_host_groups(app):
         close(win)
 
 
+def test_access_by_host(app):
+    """Settings → Access picks the New session host by default; with two picked, each host has its own named
+    capability and Host Groups sections, and changes go to that host."""
+    import accessview
+    import hostfilter
+    import widgets
+    from baudelib import access as accesslib
+    hosts = [("local", {"via": "local"}, "local"), ("lab", {"via": "ssh", "dest": "lab"}, "lab")]
+    rules = {r: {"who": "everybody"} for r in accesslib.RULES}
+    asked, old = [], (accessview.ask, hostfilter.hosts_here)
+
+    def answer(where, msg, done):
+        asked.append((where, msg))
+        if msg["op"] == "access":
+            done({"op": "access", "state": {"host": where["via"], "rules": rules, "members": [],
+                                            "groups": {}, "editable": True}})
+
+    accessview.ask, hostfilter.hosts_here = answer, lambda _w: hosts
+    widgets.save_settings(access_hosts=None)
+    win = app.window()
+    try:
+        page = accessview.Page(win)
+        assert [s.host for s in page.sections] == ["local"] and not page.sections[0].head.get_visible()
+        page.hosts.checks["lab"].set_active(True)
+        assert [s.host for s in page.sections] == ["local", "lab"]
+        assert all(s.head.get_visible() and s.rows and s.groups_group.get_parent() is not None for s in page.sections)
+        assert ({"via": "ssh", "dest": "lab"}, {"op": "access"}) in asked, asked
+        field = next(iter(next(iter(page.sections[1].rows.values())).buttons.values()))
+        field.add("*everybody")
+        assert asked[-1][0] == hosts[1][1] and asked[-1][1]["op"] == "access_set", asked[-1]
+        dlg = page.sections[1].edit_group(None)
+        dlg.emit("response", "save")
+        assert asked[-1][0] == hosts[1][1] and "groups" in asked[-1][1], asked[-1]
+        dlg.close()
+        assert page.rows is page.sections[0].rows and page.group_rows is page.sections[0].group_rows
+    finally:
+        accessview.ask, hostfilter.hosts_here = old
+        widgets.save_settings(access_hosts=None)
+        close(win)
+
+
 def test_restart_puts_the_inbox_back(app):
     """A restart puts back the Inbox as it was (BaudeInternal#372): its page if it was shown, the asks open in its
     tabs, the one shown."""

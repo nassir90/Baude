@@ -4,17 +4,32 @@ import android.Manifest
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 
 /** The app: the home screen (Baude's sidebar: your chats and Bots on every host), a chat with its pages, your hosts,
  * Send Feedback. */
 class MainActivity : ComponentActivity() {
     private val screen = mutableStateOf<List<String>>(listOf("contacts"))
+    private val feedbackCapturePending = mutableStateOf(false)
+    private var feedbackReturn = listOf("contacts")
+    private var feedbackRoute = listOf("feedback")
 
     /** The screens laid over a chat, opened with its host and session: back goes to the chat. */
     private val OVER = setOf("feedback", "settings", "subscriptions", "changelog", "mesh", "fixes", "databases", "kubernetes", "docker", "terminal")
@@ -47,6 +62,7 @@ class MainActivity : ComponentActivity() {
                 SideEffect { Telemetry.screen = now } // (the screen shown, for Telemetry: a chat's, its host and session)
                 // (Hosts too: back to the home screen; something shared, not sent: back to the app it's from)
                 BackHandler(now[0] != "contacts" || Shares.pending.value != null) { back() }
+                Box(Modifier.fillMaxSize()) {
                 when (now[0]) {
                     "chat" -> androidx.compose.runtime.key(now[1], now[2]) { // (another chat: its own pages, from Chat)
                         ChatShell(now[1], now[2], ::back, open = { h, s -> go(listOf("chat", h, s)) },
@@ -55,7 +71,7 @@ class MainActivity : ComponentActivity() {
                             tool = { s, h -> go(listOf(s, h, now[1], now[2])) }) // (another host's, over the chat)
                     }
                     "phone" -> PhoneScreen(::back, open = { go(listOf("chat", "phone", it)) })
-                    "feedback" -> FeedbackScreen(feedbackContext(now), ::back)
+                    "feedback" -> FeedbackScreen(feedbackContext(now), ::back, ::startFeedbackCapture)
                     "settings", "subscriptions" -> SettingsScreen(::back, feedback = {
                         go(if (now.size == 3) listOf("feedback", now[1], now[2]) else listOf("feedback"))
                     }, chat = now.drop(1), page = if (now[0] == "subscriptions") 1 else 0)
@@ -74,6 +90,14 @@ class MainActivity : ComponentActivity() {
                         changelog = { go(listOf("changelog")) }, fixes = { go(listOf("fixes")) },
                         tool = { screen, host -> go(listOf(screen, host)) }, subscriptions = { go(listOf("subscriptions")) },
                         inbox = { go(listOf("inbox")) }, note = { if (Shares.pending.value != null) ShareBanner(::back) })
+                }
+                if (feedbackCapturePending.value) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .background(LocalBaude.current.frame).navigationBarsPadding().padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Button(Wording.Common.cancel) { feedbackCapturePending.value = false; screen.value = feedbackRoute }
+                    Box(Modifier.weight(1f))
+                    Button(Wording.Feedback.capture, suggested = true) { takeFeedbackCapture() }
+                }
                 }
                 HostKeyAsk()
             }
@@ -103,6 +127,10 @@ class MainActivity : ComponentActivity() {
 
     private fun go(to: List<String>) {
         val now = screen.value
+        if (to[0] == "feedback" && now[0] != "feedback") {
+            feedbackReturn = now
+            feedbackRoute = to
+        }
         if ((now[0] == "chat" || now[0] in OVER && now.size >= 3) && to[0] != "chat" && to[0] !in OVER) Mesh.close()
         screen.value = if (to[0] == "contacts") listOf("contacts") else to
         if (to[0] !in OVER) Shares.returns = false // (a screen over it, and back: still the shared one)
@@ -112,6 +140,25 @@ class MainActivity : ComponentActivity() {
             Shares.put(this, Mesh.openChat(to[1], to[2]), shared)
             Shares.returns = true
         }
+    }
+
+    private fun startFeedbackCapture() {
+        feedbackCapturePending.value = true
+        screen.value = feedbackReturn
+    }
+
+    private fun takeFeedbackCapture() {
+        feedbackCapturePending.value = false
+        window.decorView.postDelayed({
+            val view = window.decorView
+            if (view.width > 0 && view.height > 0) {
+                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                view.draw(Canvas(bitmap))
+                FeedbackDraft.add(bitmap)
+                bitmap.recycle()
+            }
+            screen.value = feedbackRoute
+        }, 120)
     }
 
     private fun back() {

@@ -4214,16 +4214,18 @@ class Ops(Area):
         """
         return self._call("emission_watch_say", {"line": line}, host, Obj)
 
-    def feedback(self, *, note=None, text=None, context=None, check=None, host=None):
+    def feedback(self, *, note=None, text=None, context=None, captures=None, check=None, host=None):
         """feedback (Feedback): Feedback a head with no gh of its own wrote (a phone's), filed as an issue by this
         host's gh where Send Feedback files it, once for each note.
 
             note (string): The note's id.
             text (string): What it says.
             context (array of string): Context, under it.
+            captures (array of object): Screen captures kept with the note on the host, not uploaded to GitHub.
             check (boolean): Only where it would go: feedback_target.
         """
-        return self._call("feedback", {"note": note, "text": text, "context": context, "check": check}, host, Obj)
+        return self._call("feedback", {"note": note, "text": text, "context": context, "captures": captures,
+                                       "check": check}, host, Obj)
 
     def files(self, *, method=None, path=None, headers=None, host=None):
         """files (Files): One of this machine's models' files, or where they are (modelfiles.serve), read-only.

@@ -1,6 +1,8 @@
 package dev.baude.android
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.util.Base64
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -18,17 +20,20 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +52,38 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.io.ByteArrayOutputStream
+
+/** The note kept while its composer steps aside to capture another screen. */
+object FeedbackDraft {
+    var text by mutableStateOf("")
+    var id = "android-" + UUID.randomUUID().toString().replace("-", "").take(16)
+    val captures = androidx.compose.runtime.mutableStateListOf<JSONObject>()
+
+    fun add(image: Bitmap) {
+        var scaled = image
+        while (true) {
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.PNG, 100, out)
+            if (out.size() <= WireConstants.IMAGE_BYTES_MAX) {
+                captures.add(JSONObject().put("png", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
+                    .put("width", scaled.width).put("height", scaled.height).put("regions", JSONArray()))
+                break
+            }
+            val next = Bitmap.createScaledBitmap(scaled, (scaled.width * 0.8).toInt().coerceAtLeast(1),
+                (scaled.height * 0.8).toInt().coerceAtLeast(1), true)
+            if (scaled !== image) scaled.recycle()
+            scaled = next
+        }
+        if (scaled !== image) scaled.recycle()
+    }
+
+    fun clear() {
+        text = ""
+        captures.clear()
+        id = "android-" + UUID.randomUUID().toString().replace("-", "").take(16)
+    }
+}
 
 /** Feedback written here and not filed yet, kept on this phone (filesDir/feedback/<id>.json) and tried again till
  * it's filed, as Baude's keep_filing tries its notes: every minute, and as a host comes back. A note's tried through
@@ -59,9 +96,9 @@ object Outbox {
 
     private fun dir() = java.io.File(Mesh.app.filesDir, "feedback").apply { mkdirs() }
 
-    fun keep(id: String, text: String, context: List<String>, host: String) {
+    fun keep(id: String, text: String, context: List<String>, host: String, captures: List<JSONObject> = emptyList()) {
         val o = JSONObject().put("id", id).put("text", text).put("context", JSONArray(context)).put("host", host)
-            .put("tried", System.currentTimeMillis())
+            .put("captures", JSONArray(captures)).put("tried", System.currentTimeMillis())
         val f = java.io.File(dir(), "$id.json")
         o.put("kept", try { JSONObject(f.readText()).optLong("kept", System.currentTimeMillis()) } catch (_: Exception) { System.currentTimeMillis() })
         f.writeText(o.toString())
@@ -69,7 +106,8 @@ object Outbox {
 
     /** Each note kept and not filed yet: its id, its text, and when it was kept (ms). */
     fun listed(): List<JSONObject> = notes().filter { !it.has("filed") }.map { o ->
-        JSONObject().put("id", o.optString("id")).put("text", o.optString("text")).put("kept", o.optLong("kept", o.optLong("tried")))
+        JSONObject().put("id", o.optString("id")).put("text", o.optString("text"))
+            .put("captures", o.optJSONArray("captures") ?: JSONArray()).put("kept", o.optLong("kept", o.optLong("tried")))
     }
 
     private fun notes(): List<JSONObject> = (dir().listFiles() ?: emptyArray()).filter { it.name.endsWith(".json") }
@@ -83,7 +121,8 @@ object Outbox {
         if (!going.add(id)) return then(Msg.Error(error = "it's being sent already").json())
         o.put("host", host).put("tried", System.currentTimeMillis())
         f.writeText(o.toString())
-        Mesh.ask(host, Msg.Feedback(note = id, text = o.optString("text"), context = o.optJSONArray("context").strings())
+        Mesh.ask(host, Msg.Feedback(note = id, text = o.optString("text"), context = o.optJSONArray("context").strings(),
+            captures = o.optJSONArray("captures")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) } })
             .json()) { r ->
             going.remove(id)
             if (r.optString("op") == Op.FEEDBACK_FILED) f.delete() // (filed: nothing more kept of it here)
@@ -117,10 +156,10 @@ object Outbox {
  * repository the host's checkout has, if its gh sees it). Its id stays the same while it's tried again, so the host
  * files it once. */
 @Composable
-fun FeedbackScreen(context: List<String>, back: () -> Unit) {
+fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit = {}) {
     val c = LocalBaude.current
     val ctx = LocalContext.current
-    var text by rememberSaveable { mutableStateOf("") }
+    var text by remember { mutableStateOf(FeedbackDraft.text) }
     var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     val composer = remember { ComposerState() }
     var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
@@ -131,7 +170,7 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit) {
             Type.body.fontSize * Tokens.Markdown.h1.toFloat(), Type.body.fontSize * Tokens.Markdown.h2.toFloat(),
             SpanStyle(fontFamily = CodeFont.family, fontSize = Tokens.Font.mono), quoteIndent)
     }
-    val id = rememberSaveable { "android-" + UUID.randomUUID().toString().replace("-", "").take(16) }
+    val id = FeedbackDraft.id
     Mesh.tick.value
     val up = Mesh.reached("feedback").filter { (h, _) -> Mesh.hosts.any { it.id == h } } // (a host of yours that files it)
     val host = up.firstOrNull()?.first
@@ -144,12 +183,13 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit) {
         }
     }
     val full = context + listOf("phone: Baude for Android ${version(ctx)} on Android ${Build.VERSION.RELEASE} (${Build.MODEL})")
-    val ready = text.isNotBlank()
+    val ready = text.isNotBlank() || FeedbackDraft.captures.isNotEmpty()
     fun save() {
         val app = Mesh.app
         val h = host
         val repo = target
-        Outbox.keep(id, toMarkdown(text), full, h ?: "")
+        Outbox.keep(id, toMarkdown(text), full, h ?: "", FeedbackDraft.captures.toList())
+        FeedbackDraft.clear()
         back()
         Toast.makeText(app, if (h != null) Wording.Feedback.savedFiling else Wording.Feedback.saved, Toast.LENGTH_LONG).show()
         if (h != null) Outbox.send(id, h) { r ->
@@ -163,13 +203,24 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     Column(Modifier.fillMaxSize().background(c.frame).imePadding()) {
-        Bar(Wording.Feedback.title, start = { Button(Wording.Common.cancel) { back() } },
+        Bar(Wording.Feedback.title, start = { Button(Wording.Common.cancel) { FeedbackDraft.clear(); back() } },
             end = { Button(Wording.Common.save, suggested = true, enabled = ready) { save() } })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp)) {
+            if (FeedbackDraft.captures.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FeedbackDraft.captures.forEachIndexed { n, cap ->
+                    val png = remember(cap) { Base64.decode(cap.getString("png"), Base64.DEFAULT) }
+                    val bitmap = remember(png) { android.graphics.BitmapFactory.decodeByteArray(png, 0, png.size) }
+                    Column {
+                        Image(bitmap.asImageBitmap(), Wording.Feedback.markCapture, Modifier.size(112.dp, 160.dp))
+                        Button(Wording.Feedback.removeCapture) { FeedbackDraft.captures.removeAt(n) }
+                    }
+                }
+            }
             // what should change: a card as the composer is (Baude's Feedback window's one text box)
             Box(Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 280.dp).clip(RoundedCornerShape(Gap.composerRadius))
                 .background(c.inside).border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(12.dp)) {
-                BasicTextField(field, { v -> field = composerEdit(field, v, composer); text = field.text },
+                BasicTextField(field, { v -> field = composerEdit(field, v, composer); text = field.text; FeedbackDraft.text = text },
                     textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
                     visualTransformation = look, onTextLayout = { layout = it },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 116.dp)
@@ -177,6 +228,11 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit) {
                             c.fg.copy(alpha = c.fg.alpha * Tokens.Markdown.quoteRuleOpacity.toFloat()), 0.dp) }
                         .focusRequester(focus)
                         .onPreviewKeyEvent { e -> composerKey(e, field, composer)?.let { field = it; text = it.text; true } ?: false })
+            }
+            Spacer(Modifier.height(12.dp))
+            Button(Wording.Feedback.addCapture, enabled = FeedbackDraft.captures.size < 4) {
+                FeedbackDraft.text = text
+                capture()
             }
         }
     }

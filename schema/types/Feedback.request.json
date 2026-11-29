@@ -26,6 +26,30 @@
       },
       "description": "Context, under it."
     },
+    "captures": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "properties": {
+          "png": {"type": "string", "contentEncoding": "base64", "description": "The screen capture as PNG bytes, base64."},
+          "width": {"type": "integer", "minimum": 1},
+          "height": {"type": "integer", "minimum": 1},
+          "regions": {
+            "type": "array",
+            "items": {
+              "type": "array", "prefixItems": [
+                {"type": "integer"}, {"type": "integer"}, {"type": "integer"}, {"type": "integer"}
+              ], "minItems": 4, "maxItems": 4
+            },
+            "description": "Marked rectangles in image pixels (x, y, width, height)."
+          }
+        },
+        "required": ["png", "width", "height"],
+        "additionalProperties": false
+      },
+      "description": "Screen captures kept with the note on the host, not uploaded to GitHub."
+    },
     "check": {
       "type": "boolean",
       "description": "Only where it would go: feedback_target."

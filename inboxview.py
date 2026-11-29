@@ -11,6 +11,7 @@ import datetime
 import os
 import re
 import time
+import uuid
 import weakref
 
 import gi
@@ -31,6 +32,7 @@ from baudelib.tasks import number_of  # noqa: E402
 from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
 from widgets import Spinner, discard, ensure_icons, load_settings, save_settings, toast  # noqa: E402
 
+HEAD_INSET = 18  # (px a heading's in from the cards' edge: where their text, and Pending's rows', start)
 CUT = 160  # (px of an ask's body shown in the Inbox's list before Show more)
 FADE = 48  # (px the cut fades over)
 PICTURE_BUTTON = 240  # (a picture button, at least, wide: as many to a row as fit, PICTURE_ROW at most)
@@ -69,6 +71,7 @@ button.picture-press {{ padding: 8px 12px; font-weight: bold; }}
 .ask-proposal {{ padding: 8px 12px; border-radius: 10px; background-color: alpha(@accent_bg_color, 0.1); }}
 .ask-thread-item {{ padding: 10px 0 4px 0; border-top: 1px solid alpha(currentColor, 0.12); }}  /* (a version:
    plain, a rule over it, not a pill) */
+splitbutton.ask-dismiss > separator {{ opacity: 0; min-width: 0; }}
 .ask-comment {{ padding: 10px 14px; border-radius: 14px; background-color: alpha(@accent_bg_color, 0.14); }}
 button.ask-suggested {{ outline: 2px solid alpha(@accent_color, 0.8); outline-offset: 1px; }}
 """)
@@ -761,7 +764,7 @@ class AskView(Gtk.Box):
                          lambda r: r.get("op") != "error" and self.concluded is not None and self.concluded())
         quietly = Gio.Menu()
         quietly.append(wording.say("inbox.dismiss_quietly"), "ask.dismiss-quietly")
-        dismiss = Adw.SplitButton(label=wording.say("code_apart.dismiss"), menu_model=quietly, css_classes=["flat"],
+        dismiss = Adw.SplitButton(label=wording.say("code_apart.dismiss"), menu_model=quietly, css_classes=["flat", "ask-dismiss"],
                                   valign=Gtk.Align.START, tooltip_text=wording.say("inbox.dismiss_tip"))
         dismiss.connect("clicked", lambda *_: dismissed(False))
         hush = Gio.SimpleAction.new("dismiss-quietly", None)  # (its asker never told: #dismiss-quietly)
@@ -919,8 +922,8 @@ class AskCard(Gtk.Box):
         self.append(head)
         self.view = AskView(win, ask, cut=True)
         self.append(self.view)
-        self.summary = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"], visible=False)  # (answered: what
-        self.append(self.summary)                                                             # was done, not the ask)
+        self.summary = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False)  # (answered: what was said,
+        self.append(self.summary)                                                   # not the ask: done_summary)
         touch = Gtk.GestureClick(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         touch.connect("pressed", lambda *_: setattr(win, "inbox_selected", (self.ask["server"].key, self.ask["id"])))
         self.add_controller(touch)
@@ -938,17 +941,43 @@ class AskCard(Gtk.Box):
         self.at.set_label(when(ask["at"]))
         self.at.set_visible(not gone)
         done = ask.get("status") in ("answered", "withdrawn")
-        a = ask.get("answer") or {}
-        self.summary.set_label(wording.say("inbox.withdrawn") if ask.get("status") == "withdrawn" else
-                               wording.say("inbox.you_dismissed") if a.get("dismissed") else
-                               wording.say("inbox.you_wrote", text=a["text"]) if a.get("text") else
-                               wording.say("inbox.you_pressed", button=a.get("label") or ""))
+        if done:
+            self.done_summary(ask)
         self.summary.set_visible(done)
         self.view.set_visible(not done)
         self.dot.set_visible(False)  # (in the Inbox, every ask's there for you: no dot saying so, #379)
         (self.add_css_class if gone else self.remove_css_class)("ask-gone-card")
         self.title_label.set_opacity(0.55 if gone else 1.0)
         self.view.update(ask)
+
+
+    def done_summary(self, ask):
+        """An answered ask's last word, not the ask: what was said (written, or the button pressed) as a bubble, Queued
+        with Send now while its asker's yet to take it; else Dismissed (without telling), or Withdrawn."""
+        box = self.summary
+        while (child := box.get_first_child()) is not None:
+            box.remove(child)
+        a = ask.get("answer") or {}
+        queued = next((c for c in reversed(ask.get("comments") or []) if c.get("pending")), None)
+        said = (queued or {}).get("text") or a.get("text") or (a.get("label") if (a.get("button") or 0) >= 0 else None)
+        if ask.get("status") == "withdrawn" or not said:
+            box.append(Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"], label=wording.say(
+                "inbox.withdrawn" if ask.get("status") == "withdrawn" else
+                "inbox.dismissed_quietly" if a.get("quiet") else "inbox.dismissed")))
+            return
+        bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["ask-comment"],
+                         halign=Gtk.Align.END)
+        bubble.append(Gtk.Label(label=said, wrap=True, xalign=0, max_width_chars=65))
+        if queued is not None:
+            row = Gtk.Box(spacing=8)
+            row.append(Gtk.Label(label=wording.say("inbox.comment_pending"), css_classes=["dim-label", "caption"]))
+            send = Gtk.Button(label=wording.say("inbox.send_comment_now"), css_classes=["flat"],
+                              sensitive=ask["server"].state == "alive")
+            send.connect("clicked", lambda _b: self.view.request(
+                {"op": "inbox_send_now", "ask": ask["id"], "comment": queued["id"]}))
+            row.append(send)
+            bubble.append(row)
+        box.append(bubble)
 
 
 class InboxPage(Gtk.ScrolledWindow):
@@ -964,15 +993,16 @@ class InboxPage(Gtk.ScrolledWindow):
                            margin_start=28, margin_end=28)
         self.asks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (what waits on you: no heading)
         self.col.append(self.asks_box)
-        self.pending_label = Gtk.Label(label=wording.say("inbox.comment_pending"), xalign=0,
-                                       css_classes=["heading"], visible=False)
+        self.pending_label = Gtk.Box(css_classes=["session-sidebar"], visible=False)  # (Queued: headed as the rest)
+        self.pending_label.append(Gtk.Label(label=wording.say("inbox.comment_pending"), xalign=0,
+                                            css_classes=["sidebar-folder"], margin_start=HEAD_INSET))
         self.col.append(self.pending_label)
         self.pending_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (answered, not yet taken)
         self.col.append(self.pending_box)
         self.dismissed_open = bool(load_settings().get("inbox_dismissed_open"))  # (folded till opened, and kept)
         self.dismissed_label = markdownview.group_header(wording.say("inbox.dismissed"), not self.dismissed_open,
                                                          self.toggle_dismissed)
-        self.dismissed_label.set_margin_start(tokens.px("gap.header-start"))
+        self.dismissed_label.set_margin_start(HEAD_INSET)
         self.dismissed_label.set_visible(False)
         self.dismissed_label.add_css_class("session-sidebar")  # (the sidebar's header look: its small faint name)
         self.col.append(self.dismissed_label)
@@ -1055,7 +1085,7 @@ class InboxPage(Gtk.ScrolledWindow):
                 seen.add(key)
                 if key not in self.day_heads:
                     self.day_heads[key] = Gtk.Label(label=label, xalign=0, css_classes=["sidebar-folder"],
-                                                    margin_start=tokens.px("gap.header-start"))
+                                                    margin_start=HEAD_INSET)
                 self.day_heads[key].set_label(label)
                 want.append(self.day_heads[key])
             want.append(card)
@@ -1112,8 +1142,7 @@ class InboxPage(Gtk.ScrolledWindow):
                     tag = Gtk.Label(label=wording.say("asks.allow_tool", tool=title), valign=Gtk.Align.CENTER,
                                     ellipsize=Pango.EllipsizeMode.END, max_width_chars=30)
                     tag.add_css_class("row-tag")
-                    row.get_child().insert_child_after(tag, row.get_child().get_first_child()) \
-                        if row.get_child().get_first_child() is not None else row.get_child().append(tag)
+                    before_dot(row, tag)
                     if first.get("tool") != "AskUserQuestion" and (remote := s.get("server")) is not None and remote.state == "alive":
                         for allow, label in ((True, wording.say("common.allow")), (False, wording.say("common.deny"))):
                             button = Gtk.Button(label=label, valign=Gtk.Align.CENTER, css_classes=["flat"])
@@ -1126,12 +1155,24 @@ class InboxPage(Gtk.ScrolledWindow):
                         tag = Gtk.Label(label=wording.say("cut_short.line"), valign=Gtk.Align.CENTER,
                                         ellipsize=Pango.EllipsizeMode.END, max_width_chars=30)
                         tag.add_css_class("row-tag")
-                        row.get_child().append(tag)
+                        before_dot(row, tag)
+                        if (remote := s.get("server")) is not None and remote.state == "alive":  # (Continue, as Allow is)
+                            go = Gtk.Button(label=wording.say("common.continue"), valign=Gtk.Align.CENTER,
+                                            css_classes=["flat"])
+                            go.connect("clicked", lambda _b, session=s, host=remote: self.continue_cut(host, session))
+                            row.get_child().append(go)
                     row.dot.set_state("waiting")
                 else:
                     row.dot.set_state("working")
                 row.info = info
                 self.others.append(row)
+
+    def continue_cut(self, remote, session):
+        """Continue a chat a restart cut short, as its own Continue does (cut_short.message sent it)."""
+        from toolcards import CUT_CONTINUE
+        remote.request({"op": "input", "session": session["id"], "msg": {
+            "type": "user", "uuid": str(uuid.uuid4()), "message": {"role": "user", "content": CUT_CONTINUE}}},
+            lambda reply: toast(self, reply.get("error") or "") if reply.get("op") == "error" else None)
 
     def answer_permission(self, remote, session, request, allow):
         """Answer a listed permission on its host, then let its next listing remove the row's controls."""
@@ -1142,7 +1183,17 @@ class InboxPage(Gtk.ScrolledWindow):
             {"behavior": "deny", "message": "The user denied this tool use."}
         remote.request({"op": "input", "session": session["id"], "msg": {"type": "control_response",
                        "response": {"subtype": "success", "request_id": rid, "response": response}}},
-                       lambda reply: toast(wording.say("inbox.not_waiting")) if reply.get("op") == "error" else None)
+                       lambda reply: toast(self, wording.say("inbox.not_waiting")) if reply.get("op") == "error" else None)
+
+
+def before_dot(row, w):
+    """w put in a listed chat's row just before its dot (after its name), as the phone's has its tag."""
+    dot = getattr(row, "dot", None)
+    box = row.get_child()
+    if dot is not None and dot.get_parent() is box:
+        box.insert_child_after(w, dot.get_prev_sibling())
+    else:
+        box.append(w)
 
 
 def nested(chats):

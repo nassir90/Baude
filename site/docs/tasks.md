@@ -58,7 +58,7 @@ def check(inputs):
 
 ## Asking a person: the Inbox
 
-`inbox()` raises an ask of a person in the Inbox of every app that may manage the task's Bot (Baude's, the phone's), drawn as a message is: Markdown, its pictures between paragraphs or alone in a table's cells, its form as setting rows, and the buttons the script gives, sized to their labels. Pressing one answers it, with the form's values; the ask leaves every Inbox at once. The person may have a model answer it for them to confirm, send it to a Bot, or write to the task's Bot, which may answer it or put a new version of it. The host keeps it across restarts; one whose run ended unanswered stays, struck through, till it's removed.
+`inbox()` raises an ask of a person in the Inbox of every app that may manage the task's Bot (Baude's, the phone's), drawn as a message is: Markdown, its pictures between paragraphs or alone in a table's cells, its form as setting rows, and the buttons the script gives, sized to their labels. Pressing one answers it, with the form's values; the ask leaves every Inbox at once. The person may have a model answer it for them to confirm, send it to a Bot, or write to the task's Bot, which may answer it or put a new version of it. The host keeps it across restarts; one whose run ended unanswered stays, struck through, till it's removed. A form is for input the decision itself needs (a value to give, checks to tick), never a free-text note, advice or "how": the buttons are the decision, and anything more the person writes in the Inbox's own reply box, which reaches the task's Bot.
 
 ```python
 import baudetask as task
@@ -73,11 +73,10 @@ Staging has run **2.5** since 08:10 with no errors.
 
 ![home](home.png)",
         ["Approve", {"label": "Deny", "style": "red"}],
-        pictures=["shots/home.png"], form=[{"name": "note", "type": "text", "label": "Note for the release"}],
-        title="Deploy site: 2.5 to production?")
+        pictures=["shots/home.png"], title="Deploy site: 2.5 to production?")
     got = asked.wait()                 # {button, label, values, by}: days, if it must (the run waits for input)
     if got["label"] == "Approve":
-        task.say("deploying:", got["values"]["note"])
+        task.say("deploying 2.5")
 ```
 
 `asked.poll()` answers at once (None if nobody's answered yet), `asked.wait(timeout=60)` gives up after a minute (None), `asked.revise(body=..., buttons=...)` puts a new version (what's left out stays), `asked.withdraw()` takes it back. A withdrawn ask, or one whose run is stopped, raises `baudetask.Unanswered` from `wait` and `poll`. Button styles: `primary`, `secondary` (the default), or one of the accent palette's colours `blue`, `teal`, `green`, `yellow`, `orange`, `red`, `pink`, `purple`, `slate`; `{"label": ..., "picture": "a.png"}` draws the picture over its label.

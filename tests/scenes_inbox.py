@@ -65,7 +65,6 @@ Three directions for Kestrel Coffee's new sign and cups. Pick one and I'll make 
         versions=["### #128 Add an orders chart to the dashboard\n\nReplaces the Recent orders list on Overview with "
                   "a bar chart of orders per day.\n\n![overview, after](dash-before.png)\n"],
         buttons=[("Merge", "green"), ("Ask Bot to fix", None), ("Close", "red")],
-        form=[{"name": "note", "type": "text", "label": "Note for the Bot"}],
         pictures=["dash-after.png", "dash-before.png"],
         body="""### #128 Add an orders chart to the dashboard
 

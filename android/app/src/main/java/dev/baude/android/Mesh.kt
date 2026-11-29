@@ -1809,6 +1809,7 @@ object Mesh {
      * been seen anywhere; else none. */
     fun dot(s: Msg.Session): String = when {
         s.state == "working" || s.state == "waiting" -> s.state.orEmpty()
+        s.cut != null -> "waiting" // (cut short by a restart: it waits on you to carry it on, BaudeInternal#392)
         unseen(s) -> "done"
         else -> s.state.orEmpty()
     }

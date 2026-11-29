@@ -369,16 +369,16 @@ private fun ShelfBar(skin: Skin, pages: List<Page>, current: Int, modifier: Modi
             pages.forEachIndexed { i, p ->
                 val on = i == current
                 val lift by androidx.compose.animation.core.animateDpAsState(if (on) 7.dp else 0.dp)
-                Column(Modifier.width(80.dp).clip(RoundedCornerShape(8.dp)).clickable { pick(i) },
+                Column(Modifier.width(70.dp).clip(RoundedCornerShape(8.dp)).clickable { pick(i) },
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     // the present (a picture of it, rendered in 3D), the page's icon on a label on its front, a soft
                     // shadow where it stands
                     Box(Modifier.offset(y = 7.dp - lift), contentAlignment = Alignment.BottomCenter) {
-                        Box(Modifier.width(if (on) 70.dp else 64.dp).height(10.dp).offset(y = 3.dp)
+                        Box(Modifier.width(if (on) 58.dp else 53.dp).height(9.dp).offset(y = 3.dp)
                             .background(androidx.compose.ui.graphics.Brush.radialGradient(
                                 listOf(androidx.compose.ui.graphics.Color(0x77000000), androidx.compose.ui.graphics.Color.Transparent)),
                                 androidx.compose.foundation.shape.CircleShape))
-                        Present(skin, i, Modifier.width(if (on) 74.dp else 68.dp), icon = p.icon, ink = ink)
+                        Present(skin, i, Modifier.width(if (on) 61.dp else 56.dp), icon = p.icon, ink = ink)
                     }
                     // its name on a tag hanging on the board's front
                     Row(Modifier.padding(top = 4.dp).graphicsLayer { rotationZ = if (i % 2 == 0) -3f else 3f }

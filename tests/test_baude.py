@@ -4022,7 +4022,7 @@ def test_agents_ask_shown_in_its_chat(app):
         pump(0.3)
         view = card.ask_view
         assert isinstance(view, inboxview.AskInChat) and isinstance(view.card, inboxview.AskCard)
-        assert inboxview.title_of(inboxview.latest(ask)) in text_of(view)
+        assert inboxview.title_of(inboxview.latest(ask)) in labels_text(view)
         ask["server"].inbox.pop(ask["id"])
         view.changed()
         assert view.card is None and view.done.get_visible()

@@ -4082,7 +4082,8 @@ def test_agents_ask_shown_in_its_chat(app):
         view = card.ask_view
         assert isinstance(view, inboxview.AskInChat) and isinstance(view.card, inboxview.AskCard)
         assert inboxview.title_of(inboxview.latest(ask)) in labels_text(view)
-        assert view.card.clip.get_height() <= inboxview.CUT + 1, "cut as the Inbox's list cuts, pictures and all"
+        assert not view.card.clip.cut and view.card.view.tasting() and find(view.card.view.body_box, inboxview.Previews), \
+            "its pictures a taste by its own Show more, as the Inbox's list has them, not the whole of it cut"
         assert not view.card.view.from_line.get_visible(), "who it's from not said in the chat that asked (#397)"
         short = {**ask, "id": "short-ask", "versions": [{**ask["versions"][-1], "body": "Short.", "pictures": [],
                                                          "buttons": [{"label": "Go"}],
@@ -4523,6 +4524,48 @@ def test_kept_drafts_never_written_out_twice(app):
     finally:
         win.DRAFTS.pop("k415", None)
         win.remote = None
+        close(win)
+
+
+def test_inbox_cut_ask_previews_its_pictures(app):
+    """A cut ask with pictures: its text without them, then one row of a few previews (three, four if portrait, "+n"
+    on the last for the rest) ending in Show more; its picture buttons plain buttons; Show more, all of it as it was,
+    Show less back. One with none: as it was."""
+    import scenes_inbox
+    import inboxview
+    win = scenes_inbox.base(app, keys=("logo", "digest", "screens"))
+    try:
+        page = win.open_inbox()
+        pump(0.5)
+        views = {aid: c.view for (_k, aid), c in page.cards.items()}
+
+        def row(view):
+            return next((w for w in find(view.body_box, inboxview.Previews)), None)
+
+        def shown(view):
+            return [k for k in row(view).kids if isinstance(k, Gtk.Overlay)]
+        digest, screens, logo = views["scenedigest"], views["scenescreens"], views["scenelogo"]
+        assert len(shown(digest)) == 3 and "+1" in labels_text(row(digest)), "three landscape, +1 for the fourth"
+        assert len(shown(screens)) == 4 and "+1" in labels_text(row(screens)), "four portrait, +1 for the fifth"
+        assert not list(find(digest.md, inboxview.WidePicture)), "no picture in its text"
+        assert labels_text(row(logo)).strip().endswith("Show more")
+        assert not logo.pictures_row.get_visible() and all(b.get_visible() for b in logo.twins.values())
+        logo.set_opened(True)
+        pump(0.2)
+        assert row(logo) is None and logo.pictures_row.get_visible() and not any(b.get_visible() for b in logo.twins.values())
+        assert "Show less" in labels_text(logo.body_box)
+        logo.set_opened(False)
+        pump(0.2)
+        assert row(logo) is not None and not logo.pictures_row.get_visible()
+        assert inboxview.previewed({"body": "no pictures", "pictures": [], "buttons": [{"label": "OK"}]}) == []
+        assert [labels_text(b) for b in logo.twins.values()][0].startswith("1"), "numbered as its preview"
+        card = next(c for (_k, aid), c in page.cards.items() if aid == "scenedigest")
+        card.update({**card.ask, "status": "answered", "answer": {"button": -2, "label": "", "values": {}, "dismissed": True}})
+        first = card.summary.get_first_child()
+        assert isinstance(first, inboxview.Previews) and "Dismissed" in labels_text(card.summary), \
+            "dismissed: a taste of its pictures, over what was done"
+        assert "Show more" not in labels_text(first) and "+1" in labels_text(first), "+1, no Show more"
+    finally:
         close(win)
 
 

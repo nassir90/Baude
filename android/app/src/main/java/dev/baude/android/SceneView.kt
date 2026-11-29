@@ -20,11 +20,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInteropFilter
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
@@ -196,7 +197,6 @@ object SceneView {
 
     /** The stage: the open ground where the scene takes touches (a present dragged on its string, one tapped open,
      * the tree shaken). Its place is told to the page, which frames the tree in it. */
-    @OptIn(ExperimentalComposeUiApi::class)
     @Composable
     fun Stage(modifier: Modifier) {
         val ctx = LocalContext.current
@@ -212,14 +212,30 @@ object SceneView {
                 val bottom = top + coords.size.height / density
                 if (stage != top to bottom) { stage = top to bottom; push() }
             }
-            .pointerInteropFilter { ev ->
-                val w = web ?: return@pointerInteropFilter false
-                val loc = IntArray(2).also { w.getLocationInWindow(it) }
-                val copy = MotionEvent.obtain(ev)
-                copy.offsetLocation(at.x - loc[0], at.y - loc[1])
-                w.dispatchTouchEvent(copy)
-                copy.recycle()
-                true
+            // (the stage's touches are the scene's: passed to its page as a touchscreen's, and taken from the list
+            // the stage scrolls in)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downAt = android.os.SystemClock.uptimeMillis()
+                    fun send(action: Int, p: androidx.compose.ui.geometry.Offset) {
+                        val w = web ?: return
+                        val loc = IntArray(2).also { w.getLocationInWindow(it) }
+                        val ev = MotionEvent.obtain(downAt, android.os.SystemClock.uptimeMillis(), action,
+                            p.x + at.x - loc[0], p.y + at.y - loc[1], 0)
+                        ev.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+                        w.dispatchTouchEvent(ev)
+                        ev.recycle()
+                    }
+                    send(MotionEvent.ACTION_DOWN, down.position)
+                    down.consume()
+                    while (true) {
+                        val e = awaitPointerEvent()
+                        val c = e.changes.firstOrNull { it.id == down.id } ?: e.changes.first()
+                        if (c.pressed) { send(MotionEvent.ACTION_MOVE, c.position); e.changes.forEach { it.consume() } }
+                        else { send(MotionEvent.ACTION_UP, c.position); e.changes.forEach { it.consume() }; break }
+                    }
+                }
             })
     }
 }

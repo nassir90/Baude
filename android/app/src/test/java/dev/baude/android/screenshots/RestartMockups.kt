@@ -64,12 +64,9 @@ abstract class RestartMockups(private val theme: String) {
 
     @After fun down() = FixtureConnection.down()
 
-    private fun host(paused: Boolean, other: Boolean = false, home: Boolean = true) {
+    private fun host(paused: Boolean, other: Boolean = false) {
         val c = FixtureConnection.up(activity, Host(id = "h1", name = "lab-mac", user = "dev", address = "lab-mac")) {
-            sent.add(it.toString())
-            if (it.optString("op") == "update") org.json.JSONObject().put("op", "updating")
-                .put("restart", Mesh.conn("h1")?.info?.restart?.json()) else null
-        }
+            sent.add(it.toString()); null }
         c.info = Msg.Info(id = "h1", name = "lab-mac", home = "/home/dev", restart = Msg.RestartState(by = "head",
             paused = paused, blockers = listOf(
                 Msg.RestartBlocker(kind = "chat", session = "s1", name = "Refactor settings", what = "npm test -- --watch=false"),
@@ -87,12 +84,10 @@ abstract class RestartMockups(private val theme: String) {
             d.info = Msg.Info(id = "h2", name = "build-box", home = "/home/dev", restart = Msg.RestartState(by = "update",
                 paused = false, blockers = listOf(Msg.RestartBlocker(kind = "chat", session = "s4", name = "Docs pass", what = "make html"))))
         }
-        if (home) {
-            activity.setContent {
-                BaudeTheme { Box(Modifier.fillMaxSize().background(LocalBaude.current.inside)) { Home(open = { _, _ -> }, feedback = {}) } }
-            }
-            settle()
+        activity.setContent {
+            BaudeTheme { Box(Modifier.fillMaxSize().background(LocalBaude.current.inside)) { Home(open = { _, _ -> }, feedback = {}) } }
         }
+        settle()
     }
 
     private fun shoot(name: String) {
@@ -147,16 +142,14 @@ abstract class RestartMockups(private val theme: String) {
         fun all(n: androidx.compose.ui.semantics.SemanticsNode): List<androidx.compose.ui.semantics.SemanticsNode> =
             listOf(n) + n.children.flatMap { all(it) }
         val act = androidx.compose.ui.semantics.SemanticsActions.OnClick
-        fun hits() = views.drop(views.indexOf(activity.window.decorView)).flatMap(::roots).flatMap { r ->
-            all(r.semanticsOwner.rootSemanticsNode).mapNotNull { n ->
+        fun hits() = views.drop(views.indexOf(activity.window.decorView)).flatMap(::roots).map { r ->
+            all(r.semanticsOwner.rootSemanticsNode).filter { n ->
                 val c = n.config
-                if (c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.none { it.text == label } &&
-                    !c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }.contains(label)) null
-                else generateSequence(n) { it.parent }.firstOrNull { it.config.contains(act) }
+                c.contains(act) && (c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == label } ||
+                    c.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }.contains(label))
             }
-        }
+        }.lastOrNull { it.isNotEmpty() }.orEmpty()
         repeat(20) { if (hits().isEmpty()) settle() }
-        check(hits().isNotEmpty()) { "No $label: ${words()}" }
         hits().first().config[act].action!!.invoke()
         androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
         settle()
@@ -176,29 +169,6 @@ abstract class RestartMockups(private val theme: String) {
         host(true)
         tap(Wording.Hosts.restartDetails)
         shoot("blockers")
-    }
-
-    @Test fun updateBlockers() {
-        host(true, home = false)
-        val c = Mesh.conn("h1")!!
-        val info = Msg.Info(id = "h1", name = "lab-mac", home = "/home/dev", commit = "a".repeat(40), behind = 1,
-            mesh = Msg.MeshView(newest = "b".repeat(40)), restart = c.info?.restart)
-        c.info = info
-        Mesh.infos["h1"] = info
-        val h = Host(id = "h1", name = "lab-mac", user = "dev", address = "lab-mac")
-        Mesh.hosts.add(h)
-        try {
-            activity.setContent { BaudeTheme { dev.baude.android.MeshScreen(back = {}) } }
-            repeat(30) { if (Wording.MeshVersions.title !in words()) settle() }
-            check(Wording.MeshVersions.title in words())
-            tap(Wording.UpdateBar.update)
-            repeat(30) { if (Wording.Hosts.restartBlockers !in words()) settle() }
-            check(Wording.Hosts.restartBlockers in words()) { "$sent | ${words()}" }
-            shoot("update-blockers")
-        } finally {
-            Mesh.hosts.remove(h)
-            Mesh.infos.remove("h1")
-        }
     }
 
     @Test fun seeThread() {

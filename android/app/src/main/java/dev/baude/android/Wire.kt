@@ -21,6 +21,9 @@ const val START_MS = 14_000L  // (connect may start the host process: up to 20 s
 const val OPEN_MS = WireConstants.OPEN_S * 1000L // (a member's tunnel has this long to open)
 const val CHECK_MS = PING_MS + 2_000L // (after the phone's slept: this long for a link to be heard from, or it's taken for gone)
 const val LEEWAY_MS = 30_000L // (a host not reached this long, the app on screen: said plainly; till then, only that it's reconnecting)
+const val HOLD_MS = 10_000L   // (a request made while its link's being made: held this long for it, then not connected)
+const val PROBE_MS = 1_500L   // (the app brought back: a link that's up has this long to answer, or it's made again)
+const val STUCK_MS = 2_000L   // (a try that's heard nothing this long is cut short by a kick, and made again at once)
 /** msg as it goes, as wire.py's Channel.send has it: its nulls left out where its fields can't be null
  * (WireCheck.unnulled). One the wire's schema hasn't (an op, a field: WireCheck.problem) is said in the log and not
  * sent (null); a host's answer (answer true) goes as its request's INVALID refusal instead, if it has a req. */
@@ -132,6 +135,33 @@ class ExecPipe(private val ch: ChannelExec) : Pipe {
     override fun disconnect() = ch.disconnect()
 }
 
+/** ssh's socket, made here so a connect still waiting on the network can be cut short (close: JSch's own disconnect
+ * does nothing till it's connected); each byte it brings, heard. */
+class Sockets(private val heard: () -> Unit) : com.jcraft.jsch.SocketFactory {
+    @Volatile private var socket: java.net.Socket? = null
+    @Volatile private var closed = false
+
+    override fun createSocket(host: String, port: Int): java.net.Socket {
+        val s = java.net.Socket()
+        socket = s
+        if (closed) s.close()
+        s.connect(java.net.InetSocketAddress(host, port), 15_000)
+        return s
+    }
+
+    override fun getInputStream(s: java.net.Socket): java.io.InputStream = object : java.io.FilterInputStream(s.getInputStream()) {
+        override fun read(): Int = super.read().also { heard() }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { heard() }
+    }
+
+    override fun getOutputStream(s: java.net.Socket): OutputStream = s.getOutputStream()
+
+    fun close() {
+        closed = true
+        try { socket?.close() } catch (_: Exception) {}
+    }
+}
+
 /** What ssh runs on a host for its host process: the command Baude installs on every machine, then connect. */
 const val CONNECT = "${WireConstants.HOST_COMMAND} connect"
 
@@ -159,6 +189,7 @@ open class Connection(
     @Volatile var via: Connection? = null // (a member's: the host it's reached through, this time)
     @Volatile var listed = true // (a member's: whether a host that's up lists it)
     @Volatile private var stopped = false
+    @Volatile private var running = false // (started: its loop's making it)
     @Volatile private var out: OutputStream? = null
     @Volatile private var session: Session? = null
     @Volatile private var end: () -> Unit = {} // (this connection let go of: its ssh, or a member's channel on another's)
@@ -167,12 +198,16 @@ open class Connection(
     companion object {
         const val NOT_CONNECTED = "not connected"  // (a request's error: never written)
         const val WENT = "the connection went"     // (a request's error: written, and maybe had)
+        private val timer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "conn-timer").apply { isDaemon = true } // (held requests' and probes' time up)
+        }
     }
     private val nextReq = AtomicInteger(100)
     @Volatile private var writes: LinkedBlockingQueue<ByteArray>? = null // (sent on a thread of its own: Android
     // allows no network from its main thread)
 
     open fun start() {
+        running = true
         thread(name = "conn-$id", isDaemon = true) { loop() }
     }
 
@@ -180,6 +215,7 @@ open class Connection(
         stopped = true
         wake.offer(Unit)
         end()
+        failHeld()
     }
 
     /** (SystemClock.elapsedRealtime) Since when it's been without its host: since it first went (tries that fail
@@ -198,7 +234,7 @@ open class Connection(
     // (what LinkLog's told of it: when it last came up and went, the tries since, and what this try saw end it)
     @Volatile private var upAt = 0L
     @Volatile private var downAt = SystemClock.elapsedRealtime()
-    private var tries = 0
+    @Volatile private var tries = 0
     @Volatile private var seen = LinkReasons.Seen()
     private val logged get() = subscribes && place !is Place.Phone // (a watch's link is its connection's, told by it)
 
@@ -223,15 +259,17 @@ open class Connection(
         var wait = 1_000L
         while (!stopped) {
             wake.clear() // (a wake from before this try: not one for after it)
-            var reached = false
             tries++
             seen = LinkReasons.Seen()
+            reached = false
+            cut = false
+            probing = false
+            tryAt = SystemClock.elapsedRealtime()
             try {
-                reached = run()
-                if (!stopped) set("down", said.ifBlank { if (reached) "the host went" else "the link closed before the host answered" })
-                ended(reached, why)
+                run()
+                if (!stopped && !cut) set("down", said.ifBlank { if (reached) "the host went" else "the link closed before the host answered" })
+                if (!cut) ended(reached, why)
             } catch (e: Exception) {
-                reached = state == "up"
                 seen = seen.copy(noRoute = e is NoRoute, error = when { // (silent: the socket closed for it, not its error)
                     e is NoRoute -> null
                     seen.error != null || seen.silent -> seen.error
@@ -247,10 +285,13 @@ open class Connection(
                     set("key", Wording.PhoneKeys.notTrustedYet)
                     seen = seen.copy(key = true)
                     ended(reached, why)
+                    failHeld()
                     return // (made again once you've said: Mesh.trust)
                 }
-                set("down", if (e is NoRoute) e.message else plain(e))
-                ended(reached, why)
+                if (!cut) { // (one a kick cut short isn't a failure of its own: the next try's at once, its row counting it)
+                    set("down", if (e is NoRoute) e.message else plain(e))
+                    ended(reached, why)
+                }
             } finally {
                 out = null
                 end()
@@ -258,36 +299,91 @@ open class Connection(
                 session = null
                 failAll()
             }
+            if (cut && !stopped) { // (cut short by a kick: made again at once)
+                wait = 1_000L
+                continue
+            }
+            val now = SystemClock.elapsedRealtime()
             if (place is Place.Member) { // (as Baude's: tried again soon while a host lists it, else once one does)
+                retryAt = if (listed) now + RELAY_RETRY_MS else Long.MAX_VALUE
+                if (retryAt - now > holdMs) failHeld()
                 if (listed) wake.poll(RELAY_RETRY_MS, TimeUnit.MILLISECONDS) else wake.take()
                 continue
             }
             if (reached) wait = 1_000L // (it was up: tried again at once, then more slowly each time it fails)
-            wait = if (wake.poll(wait, TimeUnit.MILLISECONDS) != null) 1_000L // (the network's back: now)
+            val pause = kotlin.random.Random.nextLong(wait + 1) // (full jitter: phones that went together don't all
+            retryAt = now + pause                                // come back at once)
+            if (pause > holdMs) failHeld()
+            wait = if (wake.poll(pause, TimeUnit.MILLISECONDS) != null) 1_000L // (the network's back: now)
             else (wait * 2).coerceAtMost(30_000L)
         }
     }
 
     @Volatile private var lastRepo: TrustedKeys? = null
     @Volatile private var heardAt = 0L // (SystemClock.elapsedRealtime of the last byte heard)
+    @Volatile private var byteAt = 0L // (of the last byte heard, as it was: not moved on for a sleep, as heardAt is)
+    @Volatile private var tryAt = 0L // (as this try began)
+    @Volatile private var reached = false // (this try got as far as the host process's hello)
+    @Volatile private var cut = false // (this try cut short by a kick: the next at once)
+    @Volatile private var retryAt = 0L // (down: when the next try begins; Long.MAX_VALUE, not till it's kicked)
+    @Volatile private var probing = false // (up: asked whether it's there still, the app brought back)
+    private val held = java.util.concurrent.ConcurrentLinkedQueue<Held>() // (requests waiting for it to be up)
     private val wake = LinkedBlockingQueue<Unit>() // (kick: the wait between tries cut short)
     @Volatile private var said = "" // (what ssh, or the host's command, last said on stderr: why it went)
     @Volatile private var signError: String? = null // (why this phone's key couldn't sign, this try)
+    protected open val holdMs get() = HOLD_MS
 
-    /** Tried again now, not after the wait (the network's back, or a member's listed again). */
+    /** Tried again now, not after the wait (the network's back, or a member's listed again); a try that's heard
+     * nothing for STUCK_MS (begun while the network was going, say: its connect would wait out its 15 s) cut short and
+     * made again at once, on the same thread. */
     fun kick() {
-        if (state == "down") wake.offer(Unit)
+        when (state) {
+            "down" -> wake.offer(Unit)
+            "connecting" -> if (SystemClock.elapsedRealtime() - maxOf(tryAt, byteAt) > STUCK_MS) {
+                cut = true
+                if (state == "connecting") end() else cut = false // (up meanwhile: left be)
+            }
+        }
     }
 
-    /** The app brought back (fresh), or the network given back after Doze: down, tried again now; up, given CHECK_MS
-     * to be heard from (its silence while the phone slept isn't held against it, and a socket the OS closed meanwhile
-     * is found out in seconds, not SILENT_MS). The app brought back: the time it's been away counted from now. */
+    /** The app brought back (fresh), or the network given back after Doze: down, tried again now; up, asked whether
+     * it's there (probe): requests made meanwhile held till it answers, and made again at once if it doesn't. The app
+     * brought back: the time it's been away counted from now. */
     fun resume(fresh: Boolean) {
         val now = SystemClock.elapsedRealtime()
-        if (state == "up") heardAt = maxOf(heardAt, now - SILENT_MS + CHECK_MS)
-        else if (fresh) awaySince = now
+        if (state == "up") {
+            heardAt = maxOf(heardAt, now - SILENT_MS + CHECK_MS) // (its silence while the phone slept: not held against it)
+            probe()
+        } else if (fresh) awaySince = now
         kick()
     }
+
+    /** (up) Is it there still: a hello asked again (the host process answers one at once; a ping it doesn't), and
+     * let go of if no answer comes in PROBE_MS. One not heard from for SILENT_MS is let go of at once: its host has
+     * taken this end for gone as long. */
+    private fun probe() {
+        if (place is Place.Phone || probing || out == null) return
+        if (SystemClock.elapsedRealtime() - byteAt > SILENT_MS) return silent()
+        probing = true
+        val n = tries
+        ask(hello()) { reply ->
+            if (tries == n && reply.optString("op") == Op.HELLO) {
+                probing = false
+                flush()
+            }
+        }
+        timer.schedule({ if (probing && tries == n && state == "up") silent() }, PROBE_MS, TimeUnit.MILLISECONDS)
+    }
+
+    /** (up) Taken for gone, not heard from: down at once (nothing more sent on it), and let go of. */
+    private fun silent() {
+        said = "the host stopped answering"
+        seen = seen.copy(silent = true)
+        if (state == "up") going()
+        end()
+    }
+
+    private fun hello() = Msg.Hello(client = "baude-android", commit = BuildConfig.COMMIT.ifEmpty { null }).json()
 
     private class NoRoute(why: String) : Exception(why)
 
@@ -316,8 +412,10 @@ open class Connection(
             s.setConfig("PubkeyAcceptedAlgorithms", "ecdsa-sha2-nistp256")
             s.setServerAliveInterval(15_000)
             s.setServerAliveCountMax(3)
+            val socket = Sockets { byteAt = SystemClock.elapsedRealtime() }
+            s.setSocketFactory(socket)
             session = s
-            end = { s.disconnect() }
+            end = { socket.close(); s.disconnect() } // (closed: a connect still waiting on the network too)
             s.connect(15_000)
             ExecPipe((s.openChannel("exec") as ChannelExec).apply { setCommand(CONNECT) })
         }
@@ -335,17 +433,16 @@ open class Connection(
         }
     }
 
-    /** One connection, till it ends: whether it got as far as the host process's hello. */
-    private fun run(): Boolean {
+    /** One connection, till it ends (reached: whether it got as far as the host process's hello). */
+    private fun run() {
         set("connecting")
         said = ""
         val ch = open()
         val opened = end
         end = { opened(); ch.disconnect() }
         val input = object : java.io.FilterInputStream(ch.input) { // (every byte heard: a long line coming
-            override fun read(): Int = super.read().also { heardAt = SystemClock.elapsedRealtime() } // slowly isn't
-            override fun read(b: ByteArray, off: Int, len: Int): Int =                                // silence)
-                super.read(b, off, len).also { heardAt = SystemClock.elapsedRealtime() }
+            override fun read(): Int = super.read().also { heard() }                    // slowly isn't silence)
+            override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { heard() }
         }
         val stream = ch.output
         val errors = ch.errors
@@ -374,9 +471,8 @@ open class Connection(
         }
         writes = queue
         out = stream
-        var reached = false
         val hello = {
-            request(Msg.Hello(client = "baude-android", commit = BuildConfig.COMMIT.ifEmpty { null }).json()) { reply ->
+            ask(hello()) { reply ->
                 val server = Msg.HelloReply.from(reply).server
                 when {
                     reply.optString("op") != Op.HELLO -> {
@@ -388,17 +484,19 @@ open class Connection(
                         info = server
                         said = "" // (what it said starting: not why it goes later)
                         reached = true
+                        cut = false // (a kick too late to cut it short)
                         cameUp()
                         set("up")
                         if (subscribes) // (archived ones too: the home screen lists them, folded)
                             send(Msg.Subscribe(archived = true).json())
+                        flush() // (what was asked while it was being made)
                     }
                 }
             }
         }
         val member = (place as? Place.Member)?.member
         if (member == null) hello()
-        else request(Msg.Relay(to = member).json()) { reply -> // (wire.through)
+        else ask(Msg.Relay(to = member).json()) { reply -> // (wire.through)
             if (reply.optString("op") == Op.RELAYED) hello()
             else {
                 said = Msg.Error.from(reply).said ?: "${via?.host?.label ?: "its host"} couldn't reach it"
@@ -423,10 +521,8 @@ open class Connection(
                         send(Msg.Ping().json())
                         pinged = now
                     }
-                    if (now - heardAt > SILENT_MS) { // (nothing from it: gone, whatever
-                        said = "the host stopped answering"                   // the socket says)
-                        seen = seen.copy(silent = true)
-                        end()
+                    if (now - heardAt > SILENT_MS) { // (nothing from it: gone, whatever the socket says)
+                        silent()
                         break
                     }
                 }
@@ -456,7 +552,8 @@ open class Connection(
             if (seen.error == null && !seen.silent) seen = seen.copy(error = e)
             if (place is Place.Direct) throw e
         } finally {
-            pinger.interrupt()
+            if (!stopped && state == "up") going() // (down before it's let go of: what's asked meanwhile held, not
+            pinger.interrupt()                     // refused as not connected)
             writes = null
             queue.put(ByteArray(0))
             writer.join(1_000)
@@ -467,7 +564,18 @@ open class Connection(
             if (place is Place.Direct && (ch.exit == 127 || "No such file or directory" in said || "not found" in said))
                 said = Wording.Hosts.noCommands(host = host?.label ?: id)
         }
-        return reached
+    }
+
+    private fun heard() {
+        heardAt = SystemClock.elapsedRealtime()
+        byteAt = heardAt
+    }
+
+    /** (it's going) Down at once, said once it's let go of (loop): its next try's at once. */
+    private fun going() {
+        retryAt = SystemClock.elapsedRealtime()
+        if (awaySince == 0L) awaySince = retryAt
+        state = "down"
     }
 
     /** A line to the host process, sent in turn on its own thread (false if there's no connection; one the schema
@@ -480,18 +588,56 @@ open class Connection(
     }
 
     /** A request, its reply to then (on this connection's thread), or an error reply if it can't be sent or the
-     * connection goes first (one the schema hasn't: its INVALID refusal, here, not sent). One whose error is the
-     * user's noted with where it was made (PhoneErrors.watching). */
+     * connection goes first (one the schema hasn't: its INVALID refusal, here, not sent). One made while it's being
+     * made (or made again at once, or asked whether it's there still) held till it's up, HOLD_MS at most, and sent
+     * once, then: not connected after that. One whose error is the user's noted with where it was made
+     * (PhoneErrors.watching). */
     open fun request(msg: JSONObject, then: (JSONObject) -> Unit) {
         val noted = PhoneErrors.watching(msg, then)
+        ownRefusal(msg.put("req", nextReq.getAndIncrement()))?.let { return noted(it) }
+        val h = Held(msg, noted, System.nanoTime() + holdMs * 1_000_000)
+        if (holds()) hold(h) else ask(msg, h, noted)
+    }
+
+    /** A request sent now: its reply to then; not connected if there's no connection (held, if h's is one that's held,
+     * and it's being made again). */
+    private fun ask(msg: JSONObject, h: Held? = null, then: (JSONObject) -> Unit) {
         val req = nextReq.getAndIncrement()
-        ownRefusal(msg.put("req", req))?.let { return noted(it) }
-        calls[req] = noted
-        if (!send(msg)) {
-            calls.remove(req)
-            noted(Msg.Error(error = NOT_CONNECTED).json())
+        calls[req] = then
+        if (send(msg.put("req", req))) return
+        calls.remove(req)
+        if (h != null && holds()) hold(h) else then(notConnected())
+    }
+
+    private class Held(val msg: JSONObject, val then: (JSONObject) -> Unit, val until: Long) // (System.nanoTime)
+
+    /** Is a request made now held, not sent: it's being made, made again at once, or asked whether it's there? */
+    private fun holds(): Boolean = running && !stopped && place !is Place.Phone && when (state) {
+        "connecting" -> true
+        "up" -> probing
+        "down" -> retryAt - SystemClock.elapsedRealtime() <= holdMs
+        else -> false
+    }
+
+    private fun hold(h: Held) {
+        held.add(h)
+        timer.schedule({ if (held.remove(h)) h.then(notConnected()) }, h.until - System.nanoTime(), TimeUnit.NANOSECONDS)
+    }
+
+    /** (up) What was held sent, in turn. */
+    private fun flush() {
+        while (!holds()) {
+            val h = held.poll() ?: return
+            ask(h.msg, h, h.then)
         }
     }
+
+    /** What's held refused: it won't be up in time. */
+    private fun failHeld() {
+        while (true) held.poll()?.then?.invoke(notConnected()) ?: return
+    }
+
+    private fun notConnected() = Msg.Error(error = NOT_CONNECTED, detail = why?.takeIf { state != "up" }).json()
 
     private fun failAll() {
         val waiting = calls.values.toList()

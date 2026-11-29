@@ -226,11 +226,20 @@ object Mesh {
         channel()
         hosts.forEach { connect(it) }
         start(PhoneHost.connection(app, ::heard) { conn -> main.post { changed(conn) } }) // (this phone's own agents)
-        try { // (the network back: each host that's down tried again at once)
+        try { // (the network back: each host that's down tried again at once, and each that's up asked if it's there)
             app.getSystemService(android.net.ConnectivityManager::class.java).registerDefaultNetworkCallback(
                 object : android.net.ConnectivityManager.NetworkCallback() {
+                    private var validated: android.net.Network? = null
                     override fun onAvailable(network: android.net.Network) {
                         main.post { conns.values.forEach { it.resume(fresh = false) } }
+                    }
+                    override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                        if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) || network == validated) return
+                        validated = network // (it reaches the internet now: a try begun as it came, before it could, made
+                        main.post { conns.values.forEach { it.kick() }; PhoneLink.resume() } // again; once each network)
+                    }
+                    override fun onLost(network: android.net.Network) {
+                        if (network == validated) validated = null
                     }
                     override fun onBlockedStatusChanged(network: android.net.Network, blocked: Boolean) { // (Doze over,
                         if (!blocked) main.post { conns.values.forEach { it.resume(fresh = false) }; PhoneLink.resume() } // or Data Saver)
@@ -498,6 +507,9 @@ object Mesh {
         }
         if (c.place is Place.Direct) {
             meshed()
+            if (c.state == "up") conns.values.forEach { // (members waiting on a host to be reached through: tried
+                if (it.place is Place.Member && (it.state == "down" || it.via?.state != "up")) it.kick() // now it's
+            }                                                                    // routed, not RELAY_RETRY_MS on)
             PhoneLink.look()
         }
         if (c.place !is Place.Phone) PhoneHost.changed() // (the models the mesh serves the phone's agents: heads told)

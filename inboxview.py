@@ -1301,7 +1301,7 @@ class AskInChat(Gtk.Box):
     def cut_card(card):
         """The whole ask cut CUT px down, its pictures, form and buttons too (in the Inbox only its body is: a chat
         keeps its own text in view), Show more under it, as the Inbox's list has it; not cut where all it'd hide is its
-        form and buttons (BaudeInternal#396). Who it's from not said: it's in the chat that asked (#397)."""
+        form and buttons (BaudeInternal#396; its pictures are worth it). Who it's from not said: it's in the chat that asked (#397)."""
         view = card.view
         view.no_sender = True
         view.draw()
@@ -1314,7 +1314,7 @@ class AskInChat(Gtk.Box):
             clip.queue_draw()
         def text_end(width):
             end = 0
-            for w in (view.top, view.body_box, view.comments_box):
+            for w in (view.top, view.body_box, view.comments_box, view.pictures_row):  # (its pictures too: what it's about)
                 if w.get_visible():
                     end += w.measure(Gtk.Orientation.VERTICAL, width)[1] + (view.get_spacing() if end else 0)
             return end

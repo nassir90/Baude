@@ -81,7 +81,8 @@ class Backdrop(Gtk.GLArea):
         self.scene = scenerender.Scene(pkg, on_tap=self._tapped)
         self.tick_id, self.last, self.handlers, self.timer = None, None, [], None
         self.drawn_at, self.checked = 0.0, 0.0
-        self.slow, self.took = False, []  # (frames too slow to move: _render's, timed with what GL blocks on)
+        self.slow, self.took = False, []
+        self.hovered = None  # (the present the pointer's on: it hopped as the pointer came)  # (frames too slow to move: _render's, timed with what GL blocks on)
         self.failed = False
         self.connect("realize", self._realize)
         self.connect("unrealize", self._unrealize)
@@ -295,8 +296,13 @@ class Backdrop(Gtk.GLArea):
 
     def _hover(self, _c, x, y):
         host = self.win.scene_hooks["host"]
-        on = self.scene.present_at(x, y) is not None and self._empty_at(x, y)
+        key = self.scene.present_at(x, y)
+        on = key is not None and self._empty_at(x, y)
         host.set_cursor(Gdk.Cursor.new_from_name("pointer") if on else None)
+        # (a present the pointer comes to hops, once each time it comes: the scene answers it)
+        if on and key != self.hovered and self.scene.held is None and self.scene.hop(key):
+            self._kick()
+        self.hovered = key if on else None
 
     def _press(self, gesture, x, y):
         if self.scene.present_at(x, y) is None or not self._empty_at(x, y) or not self.scene.press(x, y):

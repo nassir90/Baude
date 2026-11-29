@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "theme_file's answer: the part asked for, and the whole package's size and SHA-256.",
+  "properties": {
+    "op": {
+      "const": "theme_file",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "name": {
+      "type": "string",
+      "description": "The theme's name."
+    },
+    "offset": {
+      "type": "integer",
+      "description": "Where the part starts, in bytes."
+    },
+    "size": {
+      "type": "integer",
+      "description": "The whole package's size, in bytes."
+    },
+    "sha256": {
+      "type": "string",
+      "description": "The whole package's SHA-256, in hex."
+    },
+    "data": {
+      "type": "string",
+      "contentEncoding": "base64",
+      "description": "The part's bytes, in base64; empty past the end."
+    }
+  },
+  "required": [
+    "op",
+    "name",
+    "offset",
+    "size",
+    "sha256",
+    "data"
+  ],
+  "additionalProperties": false
+}

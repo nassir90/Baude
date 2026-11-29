@@ -1,5 +1,6 @@
 package dev.baude.android
 
+import androidx.compose.foundation.layout.PaddingValues
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
@@ -397,9 +398,10 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     val asks = Inbox.all()
     val pending = chatsWhere { !it.asks.isNullOrEmpty() }
     val running = chatsWhere { it.state == "working" && it.asks.isNullOrEmpty() }
+    val glass = skinSurface("glass")?.takeIf { SceneView.showing() != null } // (over the theme's scene: its glass's ink)
     AskPictures {
-    CompositionLocalProvider(LocalOpenChat provides open) {
-    Box(Modifier.fillMaxSize().background(c.frame)) {
+    CompositionLocalProvider(LocalOpenChat provides open, LocalBaude provides (glass?.let { c.copy(fg = it.ink, frame = Color.Transparent) } ?: c)) {
+    Box(Modifier.fillMaxSize().background(sceneGround(c.frame))) {
         Column(Modifier.fillMaxSize()) {
             Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
             if (asks.isEmpty() && pending.isEmpty() && running.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
@@ -423,7 +425,8 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
                             val first = item.s.asks?.firstOrNull()
                             val tool = McpNames.normalizeCall(first?.tool.orEmpty(), first?.input).first
-                            Box(Modifier.padding(horizontal = Gap.inside)) {
+                            Skinned("ask", Modifier.padding(horizontal = Gap.inside, vertical = if (skinSurface("ask") != null) 4.dp else 0.dp),
+                                pad = if (skinSurface("ask") != null) PaddingValues(horizontal = 10.dp, vertical = 6.dp) else null) {
                                 ChatRow(item, Wording.Asks.allowTool(tool = toolTitle(tool).ifBlank { Wording.Asks.aTool })) {
                                     open(item.hostId, item.id)
                                 }
@@ -433,7 +436,10 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     if (running.isNotEmpty()) {
                         item(key = "h:running") { GroupHead(Wording.Signal.running) }
                         items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
-                            Box(Modifier.padding(horizontal = Gap.inside)) { ChatRow(item, null) { open(item.hostId, item.id) } }
+                            Skinned("section", Modifier.padding(horizontal = Gap.inside, vertical = if (skinSurface("section") != null) 4.dp else 0.dp),
+                                pad = if (skinSurface("section") != null) PaddingValues(horizontal = 6.dp, vertical = 4.dp) else null) {
+                                ChatRow(item, null) { open(item.hostId, item.id) }
+                            }
                         }
                     }
                 }
@@ -467,6 +473,19 @@ internal fun AskCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
     val c = LocalBaude.current
     val stopped = a.status == "stopped"
     val v = a.versions?.lastOrNull() ?: return
+    if (skinSurface("inbox") != null) { // (under a skin: a postcard, its stamp in the corner, its title in the serif)
+        Skinned("inbox", Modifier.padding(horizontal = Gap.inside, vertical = 6.dp).fillMaxWidth(),
+            pad = PaddingValues(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp)) {
+            val k = LocalBaude.current
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FadedLine(askTitle(v), skinTitle(Type.bold).copy(textDecoration = if (stopped) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),
+                    if (stopped) k.dim else k.fg, k.inside, Modifier.fillMaxWidth().clickable(onClick = open))
+                if (!stopped) Text(askWhen(a.at?.toDouble()), style = Type.caption, color = k.dim, maxLines = 1)
+                AskView(host, a, inList = true, under = k.inside)
+            }
+        }
+        return
+    }
     Box(Modifier.padding(horizontal = Gap.inside, vertical = 5.dp)) { Panel {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FadedLine(askTitle(v), Type.bold.copy(textDecoration = if (stopped) androidx.compose.ui.text.style.TextDecoration.LineThrough else null),

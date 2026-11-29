@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A theme as its host has it (its themes folder's <name>/: theme.css and tokens.json), worked out by the host for every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its colours.",
+  "description": "A theme as its host has it (its themes folder's <name>/: theme.css, tokens.json and package.baudetheme), worked out by the host for every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its colours.",
   "properties": {
     "name": {
       "type": "string",
@@ -36,6 +36,10 @@
     "error": {
       "type": "string",
       "description": "Why its files can't be used, in place of the rest."
+    },
+    "package": {
+      "$ref": "ThemePackage.json",
+      "description": "Its package (package.baudetheme: a scene, its models, textures and code, a skin and fonts), for the phone to fetch with theme_file; left out if it has none."
     }
   },
   "required": [

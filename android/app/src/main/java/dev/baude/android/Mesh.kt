@@ -377,6 +377,7 @@ object Mesh {
      * host's name, or a member's (the one it's given here, if it's been renamed). */
     fun label(id: String): String {
         if (id == "phone") return Wording.Senders.local
+        if (id == DemoChats.HOST && DemoChats.on) return "laptop" // (stand-in chats' host: DemoChats)
         (hosts.firstOrNull { it.id == id } ?: conns[id]?.host)?.let { h ->
             return h.name.ifBlank { null } ?: infos[id]?.name?.ifBlank { null }
                 ?: conns[id]?.info?.name?.ifBlank { null } ?: h.address

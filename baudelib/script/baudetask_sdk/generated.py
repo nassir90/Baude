@@ -1832,8 +1832,9 @@ class TerminalInfo(Obj):
 
 
 class Theme(Obj):
-    """A theme as its host has it (its themes folder's <name>/: theme.css and tokens.json), worked out by the host for
-    every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its colours.
+    """A theme as its host has it (its themes folder's <name>/: theme.css, tokens.json and package.baudetheme), worked
+    out by the host for every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its
+    colours.
 
         name (string): Its name: its folder's.
         css (string): Its theme.css (GTK CSS, the desktop apps': drawn over all of theirs), empty if it has
@@ -1845,7 +1846,10 @@ class Theme(Obj):
             Baude's own in dark, by its token's path: #rrggbb, or #rrggbbaa where it's see-through. A colour
             made of another (baude.rule of libadwaita.borders) is here when that one's set.
         error (string): Why its files can't be used, in place of the rest.
+        package (ThemePackage): Its package (package.baudetheme: a scene, its models, textures and code, a skin
+            and fonts), for the phone to fetch with theme_file; left out if it has none.
     """
+    _refs = {"package": "ThemePackage"}
 
 
 class ThemeFiles(Obj):
@@ -1856,6 +1860,16 @@ class ThemeFiles(Obj):
             its sources written in it) whose sets go over Baude's tokens, then its theme modifier's light or
             dark context over Baude's light or dark; colours of the libadwaita and baude groups only. null with
             none.
+    """
+
+
+class ThemePackage(Obj):
+    """A theme's package as its host keeps it (<name>/package.baudetheme: a zip of manifest.json, tokens.json,
+    colours.json, skin/, fonts/ and scene/, the scene a web page the phone runs behind its own views).
+
+        size (integer): Its size, in bytes.
+        sha256 (string): Its SHA-256, in hex: the phone fetches it again only when this changes.
+        version (string): Its manifest's version, if it gives one.
     """
 
 
@@ -2963,6 +2977,17 @@ class TerminalsReply(Obj):
     _refs = {"terminals": "TerminalInfo"}
 
 
+class ThemeFileReply(Obj):
+    """theme_file's answer: the part asked for, and the whole package's size and SHA-256.
+
+        name (string): The theme's name.
+        offset (integer): Where the part starts, in bytes.
+        size (integer): The whole package's size, in bytes.
+        sha256 (string): The whole package's SHA-256, in hex.
+        data (string): The part's bytes, in base64; empty past the end.
+    """
+
+
 class ThemeRemoved(Obj):
     """theme_remove's answer: what it had.
 
@@ -3062,38 +3087,39 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc, "TelemetryProfile": TelemetryProfile,
          "TelemetryProfiling": TelemetryProfiling, "TelemetrySample": TelemetrySample,
          "TelemetryState": TelemetryState, "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo,
-         "Theme": Theme, "ThemeFiles": ThemeFiles, "ToolNames": ToolNames, "TurnEnd": TurnEnd, "Update": Update,
-         "UsageLimit": UsageLimit, "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay,
-         "WatchState": WatchState, "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply,
-         "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply, "Activated": Activated,
-         "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived, "Attached": Attached,
-         "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply, "BotPictureReply": BotPictureReply,
-         "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened, "Busy": Busy, "CatalogueReply": CatalogueReply,
-         "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet, "DatabasesReply": DatabasesReply,
-         "Deactivated": Deactivated, "Decided": Decided, "DecidersReply": DecidersReply, "Deleted": Deleted,
-         "DepsReply": DepsReply, "Dir": Dir, "DockerEnd": DockerEnd, "DockerReply": DockerReply,
-         "DockerText": DockerText, "DraftSaved": DraftSaved, "EditReply": EditReply, "EditsReply": EditsReply,
-         "EmissionFrame": EmissionFrame, "EmissionReply": EmissionReply, "EmissionServing": EmissionServing,
-         "EmissionWatchEnd": EmissionWatchEnd, "EmissionWatching": EmissionWatching, "Error": Error,
-         "FeedbackFiled": FeedbackFiled, "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply,
-         "GitReply": GitReply, "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered,
-         "InboxDone": InboxDone, "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised,
-         "InboxReply": InboxReply, "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead,
-         "Joined": Joined, "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply,
-         "KubeRows": KubeRows, "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd,
-         "LoginSaid": LoginSaid, "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply,
-         "NotesReply": NotesReply, "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed,
-         "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
-         "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply,
-         "SignalNamesReply": SignalNamesReply, "Started": Started, "Stopped": Stopped,
-         "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer, "TaskAnswered": TaskAnswered,
-         "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply, "TaskReported": TaskReported,
-         "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted, "TasksReply": TasksReply,
-         "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
+         "Theme": Theme, "ThemeFiles": ThemeFiles, "ThemePackage": ThemePackage, "ToolNames": ToolNames,
+         "TurnEnd": TurnEnd, "Update": Update, "UsageLimit": UsageLimit, "UsageReading": UsageReading,
+         "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState, "Where": Where,
+         "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
+         "AccountsReply": AccountsReply, "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed,
+         "Archived": Archived, "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
+         "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened,
+         "Busy": Busy, "CatalogueReply": CatalogueReply, "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet,
+         "DatabasesReply": DatabasesReply, "Deactivated": Deactivated, "Decided": Decided,
+         "DecidersReply": DecidersReply, "Deleted": Deleted, "DepsReply": DepsReply, "Dir": Dir,
+         "DockerEnd": DockerEnd, "DockerReply": DockerReply, "DockerText": DockerText, "DraftSaved": DraftSaved,
+         "EditReply": EditReply, "EditsReply": EditsReply, "EmissionFrame": EmissionFrame,
+         "EmissionReply": EmissionReply, "EmissionServing": EmissionServing, "EmissionWatchEnd": EmissionWatchEnd,
+         "EmissionWatching": EmissionWatching, "Error": Error, "FeedbackFiled": FeedbackFiled,
+         "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply, "GitReply": GitReply,
+         "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered, "InboxDone": InboxDone,
+         "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised, "InboxReply": InboxReply,
+         "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead, "Joined": Joined,
+         "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply, "KubeRows": KubeRows,
+         "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd, "LoginSaid": LoginSaid,
+         "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "NotesReply": NotesReply,
+         "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed, "Relaying": Relaying,
+         "Renamed": Renamed, "RestartPending": RestartPending, "ResumeCancelled": ResumeCancelled,
+         "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply, "SignalNamesReply": SignalNamesReply,
+         "Started": Started, "Stopped": Stopped, "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer,
+         "TaskAnswered": TaskAnswered, "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply,
+         "TaskReported": TaskReported, "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted,
+         "TasksReply": TasksReply, "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
-         "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeRemoved": ThemeRemoved,
-         "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply, "TranscriptReply": TranscriptReply,
-         "Unarchived": Unarchived, "Unlinked": Unlinked, "Updating": Updating, "WaitsOnReply": WaitsOnReply}
+         "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeFileReply": ThemeFileReply,
+         "ThemeRemoved": ThemeRemoved, "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply,
+         "TranscriptReply": TranscriptReply, "Unarchived": Unarchived, "Unlinked": Unlinked, "Updating": Updating,
+         "WaitsOnReply": WaitsOnReply}
 Obj._types.update(TYPES)
 
 
@@ -5044,6 +5070,16 @@ class Ops(Area):
     def terminals(self, *, host=None):
         """terminals (Terminals): The terminals running on this host, to attach to."""
         return self._call("terminals", {}, host, TerminalsReply)
+
+    def theme_file(self, *, name=None, offset=None, length=None, host=None):
+        """theme_file (ThemeFile): A part of a theme's package (its package.baudetheme), for the phone to fetch and
+        install it (Settings → Theme).
+
+            name (string): The theme's name.
+            offset (integer): Where the part starts, in bytes; 0 or left out: at the start.
+            length (integer): How many bytes, at most (1 MB); left out: 512 KB.
+        """
+        return self._call("theme_file", {"name": name, "offset": offset, "length": length}, host, ThemeFileReply)
 
     def theme_remove(self, *, name=None, host=None):
         """theme_remove (ThemeRemove): A theme taken away (the undo of one made).

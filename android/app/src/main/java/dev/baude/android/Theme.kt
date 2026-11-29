@@ -149,6 +149,7 @@ object Type {
 fun BaudeTheme(content: @Composable () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     Settings.load(ctx)
+    androidx.compose.runtime.LaunchedEffect(Unit) { if (ThemePackages.installed.value.isEmpty()) ThemePackages.load(ctx) }
     val dark = when (Settings.appearance.value) {
         "light" -> false
         "dark" -> true
@@ -170,7 +171,9 @@ fun BaudeTheme(content: @Composable () -> Unit) {
             density.fontScale * Settings.textScale.value)) {
         MaterialTheme(colorScheme = scheme, typography = Typography(bodyLarge = Type.body, bodyMedium = Type.body)) {
             // (turned on its side: kept clear of the phone's buttons and a camera cut-out at either edge, on every screen)
-            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().background(c.frame)
+            val scene = SceneView.showing()
+            if (scene != null) androidx.compose.runtime.key(scene.name, scene.sha256) { SceneView.Background(scene) }
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize().background(sceneGround(c.frame))
                 .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.systemBars
                     .union(androidx.compose.foundation.layout.WindowInsets.displayCutout)
                     .only(androidx.compose.foundation.layout.WindowInsetsSides.Horizontal))) { content() }

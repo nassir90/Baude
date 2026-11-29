@@ -6,12 +6,21 @@ tokens.json is a resolver document as schema/tokens/baude.resolver.json is (W3C 
 written in it: its sets go over Baude's own, then its theme modifier's light or dark context over Baude's light or
 dark. A theme sets colours only, and only libadwaita's and baude's (the groups every app draws in): the phone's
 measures are made as it's built. What it comes to is worked out here, for every app alike: each colour that isn't
-Baude's own, light and dark, as #rrggbb or #rrggbbaa (a colour another is made of, set, makes that one too). No GTK."""
+Baude's own, light and dark, as #rrggbb or #rrggbbaa (a colour another is made of, set, makes that one too). No GTK.
+
+A theme may keep a package too, <name>/package.baudetheme: a zip of manifest.json (its name, version, credits, what
+its skin and scene are), tokens.json and theme.css (read from it where the folder has none of its own), colours.json
+(its colours worked out, for a phone with no host), skin/ and fonts/ (pictures and type for the phone's own views)
+and scene/ (a web page, its scripts, models and textures, that the phone runs behind its views). The themes op says it
+has one (its size and SHA-256), and theme_file gives it in parts for the phone to install. install_package() puts a
+.baudetheme file here (python3 -m baudelib.themes install FILE)."""
 import copy
 import json
 import os
 import re
 import shutil
+import hashlib
+import zipfile
 
 from baudelib import tokens
 
@@ -20,6 +29,9 @@ CONTEXTS = ("light", "dark")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _-]{0,39}")
 CSS_FILE, TOKENS_FILE = "theme.css", "tokens.json"
 SIZE_MAX = 256 * 1024  # (a theme's file, at most)
+PACKAGE_FILE = "package.baudetheme"
+PACKAGE_MAX = 64 * 1024 * 1024  # (a package, at most)
+PART_MAX, PART_DEFAULT = 1024 * 1024, 512 * 1024  # (theme_file's parts)
 ALPHA = re.compile(r"alpha\(\{([\w.-]+)\}, ([\d.]+)\)")  # (a colour made of another: dev.baude.gtk's)
 
 
@@ -40,7 +52,7 @@ def names():
     except OSError:
         return []
     return sorted((n for n in listed if NAME.fullmatch(n) and any(
-        os.path.isfile(os.path.join(folder(), n, f)) for f in (CSS_FILE, TOKENS_FILE))), key=str.lower)
+        os.path.isfile(os.path.join(folder(), n, f)) for f in (CSS_FILE, TOKENS_FILE, PACKAGE_FILE))), key=str.lower)
 
 
 def files(name):
@@ -54,7 +66,9 @@ def files(name):
             with open(os.path.join(where, f), encoding="utf-8") as fh:
                 text = fh.read(SIZE_MAX + 1)
         except FileNotFoundError:
-            continue
+            text = _from_package(name, f)
+            if text is None:
+                continue
         if len(text) > SIZE_MAX:
             raise ValueError(f"{name}'s {f} is over {SIZE_MAX // 1024} KB.")
         if key == "css":
@@ -65,6 +79,102 @@ def files(name):
             except ValueError as e:
                 raise ValueError(f"{name}'s {f} isn't JSON: {e}") from None
     return out
+
+
+def _from_package(name, f):
+    """f's text in name's package, if it has one with f in it."""
+    path = package_path(name)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with zipfile.ZipFile(path) as z:
+            with z.open(f) as fh:
+                return fh.read(SIZE_MAX + 1).decode("utf-8")
+    except (KeyError, OSError, zipfile.BadZipFile, UnicodeDecodeError):
+        return None
+
+
+def package_path(name):
+    return os.path.join(folder(), check_name(name), PACKAGE_FILE)
+
+
+_shas = {}  # (path: (mtime, size, sha256), so a package is hashed once while it's unchanged)
+
+
+def package(name):
+    """name's package as the wire has it (ThemePackage.json): its size, SHA-256 and version; None with none."""
+    path = package_path(name)
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    kept = _shas.get(path)
+    if not kept or kept[:2] != (st.st_mtime_ns, st.st_size):
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        kept = _shas[path] = (st.st_mtime_ns, st.st_size, h.hexdigest())
+    out = {"size": st.st_size, "sha256": kept[2]}
+    try:
+        with zipfile.ZipFile(path) as z:
+            version = json.loads(z.read("manifest.json")).get("version")
+        if isinstance(version, str) and version:
+            out["version"] = version
+    except (KeyError, OSError, ValueError, zipfile.BadZipFile):
+        pass
+    return out
+
+
+def package_part(name, offset=0, length=None):
+    """A part of name's package (theme_file): {name, offset, size, sha256, data (base64)}. ValueError if it has none."""
+    import base64
+    info = package(name)
+    if info is None:
+        raise ValueError(f"{name} has no package.")
+    offset = max(0, int(offset or 0))
+    length = min(PART_MAX, max(1, int(length or PART_DEFAULT)))
+    with open(package_path(name), "rb") as fh:
+        fh.seek(offset)
+        data = fh.read(length)
+    return {"name": name, "offset": offset, "size": info["size"], "sha256": info["sha256"],
+            "data": base64.b64encode(data).decode("ascii")}
+
+
+def read_manifest(path):
+    """A .baudetheme's manifest.json, checked: ValueError, saying what's wrong, if it isn't a theme package."""
+    if os.path.getsize(path) > PACKAGE_MAX:
+        raise ValueError(f"A theme package is at most {PACKAGE_MAX // (1024 * 1024)} MB.")
+    try:
+        with zipfile.ZipFile(path) as z:
+            for info in z.infolist():
+                parts = info.filename.replace("\\", "/").split("/")
+                if info.filename.startswith("/") or ".." in parts:
+                    raise ValueError(f"{info.filename}: a package's files stay inside it.")
+            manifest = json.loads(z.read("manifest.json"))
+    except KeyError:
+        raise ValueError("A theme package has a manifest.json at its top.") from None
+    except zipfile.BadZipFile:
+        raise ValueError("A theme package is a zip file.") from None
+    if not isinstance(manifest, dict):
+        raise ValueError("manifest.json is an object.")
+    check_name(manifest.get("name"))
+    return manifest
+
+
+def install_package(path):
+    """A .baudetheme put here, as the theme its manifest names (its folder's package.baudetheme, replacing one there):
+    its name. Its tokens are checked as a theme's are."""
+    manifest = read_manifest(path)
+    name = manifest["name"]
+    with zipfile.ZipFile(path) as z:
+        if "tokens.json" in z.namelist():
+            colours(json.loads(z.read("tokens.json")))
+    where = os.path.join(folder(), name)
+    os.makedirs(where, exist_ok=True)
+    shutil.copyfile(path, os.path.join(where, PACKAGE_FILE + ".new"))
+    os.replace(os.path.join(where, PACKAGE_FILE + ".new"), os.path.join(where, PACKAGE_FILE))
+    return name
 
 
 def _sources(doc, context):
@@ -192,7 +302,10 @@ def theme(name):
         f = files(name)
         if f is None:
             return {"name": name, "error": f"There's no theme {name}."}
-        return {"name": name, "css": f["css"] or "", **colours(f["tokens"])}
+        out = {"name": name, "css": f["css"] or "", **colours(f["tokens"])}
+        if (pkg := package(name)) is not None:
+            out["package"] = pkg
+        return out
     except (OSError, ValueError) as e:
         return {"name": name, "error": str(e)}
 
@@ -234,3 +347,14 @@ def remove(name):
     if before is not None:
         shutil.rmtree(os.path.join(folder(), name))
     return before
+
+
+if __name__ == "__main__":  # (python3 -m baudelib.themes install FILE: a .baudetheme kept here)
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "install":
+        try:
+            print(f"Installed {install_package(sys.argv[2])} in {folder()}.")
+        except (OSError, ValueError) as e:
+            sys.exit(str(e))
+    else:
+        sys.exit("python3 -m baudelib.themes install FILE.baudetheme")

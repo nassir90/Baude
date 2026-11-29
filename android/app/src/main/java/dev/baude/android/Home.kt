@@ -51,6 +51,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -197,11 +201,11 @@ fun off(id: String): Boolean = id in Mesh.deactivated
 
 /** The host's gone: it has no connection that's up or being made (and isn't switched off), and hasn't for a while
  * (Mesh.reach: one only away a moment is listed as it was). */
-fun dead(id: String): Boolean = !off(id) && Mesh.conn(id)?.state.let { it != "up" && it != "connecting" } && Mesh.reach(id) == "gone"
+fun dead(id: String): Boolean = id != DemoChats.HOST && !off(id) && Mesh.conn(id)?.state.let { it != "up" && it != "connecting" } && Mesh.reach(id) == "gone"
 
 /** What's said over a host's chats while it isn't reached (Baude's host_state), or null while it is. */
 fun hostState(id: String?): String? {
-    if (id == null) return null
+    if (id == null || id == DemoChats.HOST && DemoChats.on) return null
     val host = Mesh.label(id)
     if (off(id)) return Wording.Hosts.deactivated(host = host)
     val conn = Mesh.conn(id)
@@ -409,16 +413,33 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 why = Msg.Error.from(r).said.orEmpty().ifBlank { Wording.BotBrowser.hostSaidNo }))
         }
     }
-    Box(Modifier.fillMaxSize().background(c.frame)) {
+    val scene = SceneView.showing()
+    // (the theme's scene behind Home: its chats as presents under the tree, the newest and the Bots first)
+    if (scene != null) SideEffect {
+        SceneView.chats = sections("").filter { it.key != "archived" }.flatMap { it.rows }.filter { it.depth == 0 }
+            .sortedByDescending { if (it.bot != null) Double.MAX_VALUE else it.s.updated?.toDouble() ?: 0.0 }.take(10).map { item ->
+                org.json.JSONObject().put("host", item.hostId).put("id", item.id)
+                    .put("name", item.bot?.let { Contact(item.hostId, item.s).name } ?: chatName(item.s) ?: Wording.Common.untitled)
+                    .put("state", if (!item.s.asks.isNullOrEmpty() || Mesh.dot(item.s) == "waiting") "asking" else Mesh.dot(item.s))
+                    .put("bot", item.bot != null)
+            }
+    }
+    // (over the scene: the glass's ink, light on the night, as the skin gives it)
+    val glass = skinSurface("glass")
+    CompositionLocalProvider(LocalBaude provides if (scene != null && glass != null) c.copy(fg = glass.ink, frame = Color.Transparent) else c) {
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().background(sceneGround(c.frame))) {
+    val screenH = maxHeight
     Column(Modifier.fillMaxSize()) {
         Bar("Baude", left = true, end = {
             IconButton(Adwaita.Phone, Wording.ThisPhone.title, onClick = phone) // (its own agents: PhoneScreen)
             HomeMenu(settings, changelog, mesh, feedback, fixes, tool, subscriptions)
         })
         note()
-        if (Mesh.hosts.isEmpty()) GreyBanner("Add a host to see its sessions.", onClick = { adding = true })
+        if (scene != null) SceneView.Stage(Modifier.fillMaxWidth().height((screenH * SceneView.stageShare(scene) - Gap.bar).coerceAtLeast(120.dp)))
+        if (Mesh.hosts.isEmpty() && !DemoChats.on) GreyBanner("Add a host to see its sessions.", onClick = { adding = true })
         // the top: New session and the host it's on, Open folder…, the Inbox, then the search and ⋮ (Baude's sidebar's top box)
-        Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Skinned("glass", Modifier.padding(horizontal = if (scene != null) 8.dp else 0.dp)) {
+        Column(Modifier.padding(start = 8.dp, end = 8.dp, top = if (scene != null) 4.dp else 8.dp, bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 SidebarAction(Adwaita.DocumentNew, Wording.Sidebar.newSession, Modifier.weight(1f)) { newSession() }
                 HostPick()
@@ -435,6 +456,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 ViewMenu(snack)
             }
         }
+        }
         val said = hostState(picked())
         val away = picked()?.let { !off(it) && Mesh.reach(it) == "away" } == true && said != null
         AnimatedVisibility(said != null, enter = expandVertically()) { if (away) Away() else HostBanner(said.orEmpty()) }
@@ -446,11 +468,16 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
             .padding(horizontal = Gap.inside)) {
             for (sec in all) {
                 val folded = query.isBlank() && sec.key in HomePrefs.collapsed
+                // (under a skin: each folder a card of its section's surface, its header the card's top; each Bot a
+                // card of its own, its picture the stamp)
                 if (sec.key != "bots") item(key = "h:" + sec.key) {
+                    Skinned("section", Modifier.padding(top = if (skinSurface("section") != null) 10.dp else 0.dp),
+                        bottom = folded || sec.rows.isEmpty(), pad = PaddingValues(start = 4.dp, end = 4.dp, bottom = 2.dp)) {
                     Header(sec, folded, plus = sec.hostId?.takeIf { Mesh.conn(it)?.state == "up" }?.let { h ->
                         { newSession(h, sec.folder) } }) {
                         if (sec.key in HomePrefs.collapsed) HomePrefs.collapsed.remove(sec.key) else HomePrefs.collapsed.add(sec.key)
                         HomePrefs.save()
+                    }
                     }
                 }
                 if (folded) continue
@@ -462,7 +489,17 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 itemsIndexed(rows, key = { _, it -> sec.key + "/" + it.hostId + "/" + it.id }) { i, item ->
                     val kids = rows.getOrNull(i + 1)?.let { it.depth > item.depth } == true
                     CompositionLocalProvider(LocalOpenChat provides open) {
-                        if (isBot(item)) BotRow(item, kids) { open(item.hostId, item.id) }
+                        if (isBot(item) && skinSurface("bot") != null) Skinned("bot", Modifier.padding(vertical = 5.dp),
+                            pad = PaddingValues(start = 6.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), stamp = {
+                                val contact = Contact(item.hostId, item.s)
+                                Avatar(contact.name, Mesh.pictures[contact.pictureKey], size = 32.dp)
+                            }) { BotRow(item, false) { open(item.hostId, item.id) } }
+                        else if (sec.key != "bots" && skinSurface("section") != null) Skinned("section", top = false,
+                            bottom = i == rows.lastIndex, pad = PaddingValues(start = 4.dp, end = 4.dp, bottom = if (i == rows.lastIndex) 6.dp else 0.dp)) {
+                            if (isBot(item)) BotRow(item, kids) { open(item.hostId, item.id) }
+                            else SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
+                        }
+                        else if (isBot(item)) BotRow(item, kids) { open(item.hostId, item.id) }
                         else SessionRow(item, through[i], underBot[i]) { open(item.hostId, item.id) }
                     }
                 }
@@ -474,6 +511,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     val restarts = Mesh.known().mapNotNull { (id, _, up) -> Mesh.conn(id)?.info?.restart?.takeIf { up }?.let { id to it } }
     RestartSnackbar(restarts, Modifier.align(Alignment.BottomCenter).navigationBarsPadding(), open, tool)
     SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+    }
     }
     choosing?.let { h -> OpenFolder(h, done = { choosing = null }) { choosing = null; newSession(h, it) } }
     if (adding) AddHost(done = { adding = false })
@@ -806,7 +844,7 @@ private fun Header(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle: (
     Row(Modifier.fillMaxWidth().padding(top = 6.dp, start = 4.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = toggle),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text(sec.label, style = Type.folder.copy(fontSize = 14.sp), color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(sec.label, style = skinTitle(Type.folder.copy(fontSize = 14.sp)), color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.alpha(0.6f).weight(1f, fill = false))
             Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
                 Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
@@ -880,10 +918,12 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, onClick: () 
             .heightIn(min = Gap.homeBotRow).clip(RoundedCornerShape(6.dp))
             .pressed({ pressed = it }, onClick) { menu = true }
             .padding(horizontal = BOT_START, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Avatar(contact.name, Mesh.pictures[contact.pictureKey])
-            Spacer(Modifier.width(Gap.avatarGap))
+            if (LocalSkinSurface.current?.stamp != "avatar") { // (on a postcard, its picture's the stamp)
+                Avatar(contact.name, Mesh.pictures[contact.pictureKey])
+                Spacer(Modifier.width(Gap.avatarGap))
+            }
             val mark = metaMark(item.hostId, item.id)
-            Text(markedName(contact.name, mark?.how, mark != null), style = Type.bold, color = c.fg, maxLines = 1,
+            Text(markedName(contact.name, mark?.how, mark != null), style = skinTitle(Type.bold), color = c.fg, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             HeldTag(item.s)
             tag?.let { RowTag(it) }

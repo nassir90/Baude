@@ -1,0 +1,37 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>html,body{margin:0;height:100%;overflow:hidden;background:#1d2240}canvas{position:fixed;inset:0;width:100%;height:100%}</style>
+</head><body><canvas id="c"></canvas><script>
+// Snowglobe: Baude's sample theme scene. A dusk sky and snow drifting down, drawn with a 2D canvas: no libraries.
+// A tap on the stage gusts the snow. It follows the bridge every scene does: window.baude.update(state) in,
+// BaudeScene.ready/stats/haptic/openChat out.
+const canvas = document.getElementById('c'), g = canvas.getContext('2d')
+const state = { paused: false, still: false, chats: [] }
+const flakes = Array.from({ length: 160 }, () => ({ x: Math.random(), y: Math.random(), r: 0.6 + Math.random() * 2.2, s: 0.02 + Math.random() * 0.05 }))
+let raf = 0, last = 0, gust = 0, frames = 0, since = performance.now()
+function draw(now) {
+  raf = 0
+  if (state.paused) return
+  const dt = last ? Math.min((now - last) / 1000, 0.05) : 0
+  last = now
+  const w = canvas.width = innerWidth * devicePixelRatio, h = canvas.height = innerHeight * devicePixelRatio
+  const sky = g.createLinearGradient(0, 0, 0, h)
+  sky.addColorStop(0, '#1d2240'); sky.addColorStop(0.6, '#4a3f6b'); sky.addColorStop(1, '#c98a7a')
+  g.fillStyle = sky; g.fillRect(0, 0, w, h)
+  g.fillStyle = 'rgba(255,255,255,0.85)'
+  for (const f of flakes) {
+    if (!state.still) { f.y += f.s * dt * (1 + gust * 4); f.x += Math.sin(now / 1500 + f.r) * 0.0004 + gust * 0.004 * dt * 60 }
+    if (f.y > 1) { f.y = 0; f.x = Math.random() } if (f.x > 1) f.x -= 1
+    g.beginPath(); g.arc(f.x * w, f.y * h, f.r * devicePixelRatio, 0, 7); g.fill()
+  }
+  gust = Math.max(0, gust - dt)
+  frames++
+  if (now - since > 2000) { window.BaudeScene?.stats(JSON.stringify({ fps: Math.round(frames * 1000 / (now - since)) })); frames = 0; since = now }
+  if (!state.still) raf = requestAnimationFrame(draw)
+}
+const kick = () => { if (!raf && !state.paused) { last = 0; raf = requestAnimationFrame(draw) } }
+canvas.addEventListener('pointerdown', () => { gust = 1; window.BaudeScene?.haptic('tick'); kick() })
+window.baude = { update(next) { Object.assign(state, next); if (state.paused && raf) { cancelAnimationFrame(raf); raf = 0 } kick() } }
+kick()
+window.BaudeScene?.ready()
+</script></body></html>

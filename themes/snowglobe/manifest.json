@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "name": "Snowglobe",
+  "version": "1.0",
+  "description": "A small sample theme package: snow drifting over a dusk sky behind Home and the Inbox, frosted glass over it, kraft cards for folders.",
+  "credits": ["Baude's own (MIT)"],
+  "tokens": "tokens.json",
+  "colours": "colours.json",
+  "scene": {"entry": "scene/index.html", "screens": ["home", "inbox"], "stage": 0.3, "ground": "#1d2240"},
+  "skin": {
+    "surfaces": {
+      "glass": {"fill": "#10142ab3", "ink": "#eef1ff", "radius": 12, "border": "#ffffff26"},
+      "section": {"fill": "#d9c2a0", "ink": "#3a2614", "radius": 6, "shadow": 6, "twine": {"colour": "#f3e4c8", "across": 30, "down": 0.82}},
+      "bot": {"fill": "#f4efe6", "ink": "#2a2238", "radius": 6, "shadow": 6, "rule": 64, "stamp": "avatar"},
+      "inbox": {"fill": "#f4efe6", "ink": "#2a2238", "radius": 6, "shadow": 6, "rule": 64, "stamp": "star", "stamp_fill": "#3a4a9a"},
+      "tool": {"fill": "#fbfaf7", "ink": "#2a2238", "radius": 10, "border": "#d9d3e6"}
+    }
+  }
+}

@@ -88,7 +88,8 @@ fun ToolCard(call: Call, ask: Ask?, answer: @Composable (Ask) -> Unit, view: ((C
              background: ((Call) -> Unit)? = null) {
     call.askId?.let { id -> Mesh.tick.value; if (inInbox(id)) return AskInChat(id) } // (the ask it made in its place,
     // while it's in the Inbox: drawn as a call is)
-    val outer = LocalBaude.current
+    val skin = skinSurface("tool") // (a theme's card for it: its paper, its ink)
+    val outer = LocalBaude.current.let { if (skin != null) skin.colours(it) else it }
     val state = call.state
     val bad = state == "error" || state == "interrupted"
     val c = if (bad) outer.copy(fg = outer.destructive) else outer
@@ -103,7 +104,8 @@ fun ToolCard(call: Call, ask: Ask?, answer: @Composable (Ask) -> Unit, view: ((C
     val inputOpen = (call.inputOpen || asking && call.base != "AskUserQuestion") && inputShown
     val movable = background != null && call.base in BACKGROUNDABLE && state == "running" && !asking && !call.moving
     CompositionLocalProvider(LocalBaude provides c) {
-        Column(Modifier.fillMaxWidth().border(1.dp, if (asking) c.warning else if (bad) c.destructive else c.rule,
+        Column(Modifier.fillMaxWidth().then(if (skin != null) Modifier.skinSurface(skin) else Modifier)
+            .border(1.dp, if (asking) c.warning else if (bad) c.destructive else skin?.border ?: c.rule,
             RoundedCornerShape(Gap.cardRadius)).padding(horizontal = Gap.cardH, vertical = Gap.cardV)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(call.answer?.let { Wording.ToolCalls.answeredTask(task = it.optString("task")) } ?: toolTitle(call.name), Modifier.weight(1f), style = Type.body.copy(fontWeight = Tokens.Font.bold),

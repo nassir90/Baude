@@ -1,0 +1,20 @@
+{
+  "description": "Theme packages on the phone (a .baudetheme: a scene, its skin and colours): installing one from a file or fetching one from a host, in Settings → Theme.",
+  "messages": {
+    "install_from_file": "Install from File",
+    "installed": "Installed {$name}",
+    "not_installed": "Couldn't install the theme: {$why}",
+    "fetching": "Fetching {$name}… {$percent}%",
+    "remove": "Remove {$name}",
+    "on_phone": "On this phone",
+    "cant_read": "the file can't be read",
+    "too_big": "it's over 64 MB",
+    "not_zip": "it isn't a theme package",
+    "no_manifest": "it has no manifest.json",
+    "bad_name": "its name isn't 1 to 40 letters, digits, spaces, - or _",
+    "outside": "{$file} would be outside it",
+    "scene": "Scene",
+    "scene_subtitle": "Behind Home and the Inbox",
+    "credits": "Credits"
+  }
+}

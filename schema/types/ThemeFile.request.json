@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A part of a theme's package (its package.baudetheme), for the phone to fetch and install it (Settings → Theme).",
+  "properties": {
+    "op": {
+      "const": "theme_file",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "name": {
+      "type": "string",
+      "description": "The theme's name."
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Where the part starts, in bytes; 0 or left out: at the start."
+    },
+    "length": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 1048576,
+      "description": "How many bytes, at most (1 MB); left out: 512 KB."
+    }
+  },
+  "required": [
+    "op",
+    "name"
+  ],
+  "additionalProperties": false
+}

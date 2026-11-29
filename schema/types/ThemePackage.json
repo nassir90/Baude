@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A theme's package as its host keeps it (<name>/package.baudetheme: a zip of manifest.json, tokens.json, colours.json, skin/, fonts/ and scene/, the scene a web page the phone runs behind its own views).",
+  "properties": {
+    "size": {
+      "type": "integer",
+      "description": "Its size, in bytes."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Its SHA-256, in hex: the phone fetches it again only when this changes."
+    },
+    "version": {
+      "type": "string",
+      "description": "Its manifest's version, if it gives one."
+    }
+  },
+  "required": [
+    "size",
+    "sha256"
+  ],
+  "additionalProperties": false
+}

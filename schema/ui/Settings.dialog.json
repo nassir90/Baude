@@ -178,7 +178,7 @@
         },
         {
           "name": "Theme",
-          "shows": "A row titled \"Theme\" with a drop-down: \"Default\" (Baude's own look) first, then the themes this machine's host keeps (its themes request), by name. Before the host answers it lists Default and the theme picked. A theme is a folder on its host, themes/<name>/ in its data folder, of theme.css (GTK CSS, drawn over all of the desktop apps' own, at USER priority) and tokens.json (colours over schema/tokens', light and dark: a resolver document as baude.resolver.json is, setting libadwaita's and baude's colours only); the host works out each colour it makes (Theme.json), and every app draws those. A theme's accent is drawn only while Accent Colour is System; an accent picked there is drawn over it everywhere (the window, the logo, the phone). Each time a theme is drawn it's tried on a probe first (a label and a button in a window no one sees, drawn by hand: their text's colour and size, and how it stands out from what's under it); if the text can't be seen, has no size or can't be told from its background, Default is drawn for this run and a toast in each window says so: \"Couldn't use the theme <name>: <why>. Showing Default.\" Started with BAUDE_NO_THEME=1 (or an app's --no-theme), an app draws Default whatever is picked, till a theme is picked again.",
+          "shows": "A row titled \"Theme\" with a drop-down: \"Default\" (Baude's own look) first, then the themes this machine's host keeps (its themes request), by name. Before the host answers it lists Default and the theme picked. A theme is a folder on its host, themes/<name>/ in its data folder, of theme.css (GTK CSS, drawn over all of the desktop apps' own, at USER priority) and tokens.json (colours over schema/tokens', light and dark: a resolver document as baude.resolver.json is, setting libadwaita's and baude's colours only); the host works out each colour it makes (Theme.json), and every app draws those. A theme's accent is drawn only while Accent Colour is System; an accent picked there is drawn over it everywhere (the window, the logo, the phone). Each time a theme is drawn it's tried on a probe first (a label and a button in a window no one sees, drawn by hand: their text's colour and size, and how it stands out from what's under it); if the text can't be seen, has no size or can't be told from its background, Default is drawn for this run and a toast in each window says so: \"Couldn't use the theme <name>: <why>. Showing Default.\" Started with BAUDE_NO_THEME=1 (or an app's --no-theme), an app draws Default whatever is picked, till a theme is picked again. A theme may be a package too (package.baudetheme in its folder, or a .baudetheme installed on the phone from a file: Install from File under the row, or one opened or shared to Baude): a zip of manifest.json, tokens.json, colours.json, skin/, fonts/ and scene/. The phone lists the packages installed on it after its host's themes; picking a host's theme with a package fetches it (theme_file, in parts, again only when its SHA-256 changes) and draws it whole: its colours, its skin on the cards and the bottom bar (a role's surface: its fill, grain, ink, twine, stamp and serif; the bar a shelf of the skin's presents) and its scene (a web page, the package's own code, models and textures, run in a transparent WebView) behind Home and the Inbox. Remove {name} under it takes away one installed from a file.",
           "copy": [
             "shared_settings.theme",
             "meta_settings.effort_default",
@@ -229,6 +229,16 @@
               "source": [
                 {
                   "issue": "BaudeInternal#218"
+                }
+              ]
+            },
+            {
+              "said": "I want a theme package with custom objects and stuff I can just download and load into Baude. I need parity with the Christmas theme. maybe the tree as the background usually, Christmas cards for cards, Christmas boxes for the bottom bar etc. The goal is parity, beauty and fun, not the artificial bureaucratic restrictions made by the model that I never asked for.",
+              "rule": "Every app takes theme packages that bring whole scenes: models, textures, shaders and code, run as they are, with no limit to primitive shapes, no code-trust step and no approval ceremony. A package's skin may redraw any surface (cards, the bottom bar) and its scene sits behind the app's own views where it says",
+              "decided": "2026-11-29",
+              "source": [
+                {
+                  "relayed": "Baude Recovery's brief to the WebGL theme session, quoting the owner (2026-11-29)"
                 }
               ]
             }

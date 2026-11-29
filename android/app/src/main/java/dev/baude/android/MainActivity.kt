@@ -64,9 +64,13 @@ class MainActivity : ComponentActivity() {
         Shares.restore(this, savedInstanceState, screen.value) // (made again after the app went: what was shared)
         Inbox.openAsk = { h, id -> go(listOf("ask", h, id)) } // (an ask shown in a chat: AskInChat)
         Inbox.openChat = { h, s -> go(listOf("chat", h, s)) } // (an ask's From line: its chat)
+        SceneView.open = { h, s -> go(listOf("chat", h, s)) } // (a present under the theme's tree: its chat)
+        ThemePackages.load(this)
+        DemoChats.load(this) // (stand-in chats, on a debuggable build given them: screenshots)
         setContent {
             BaudeTheme {
                 val now = screen.value
+                SideEffect { SceneView.screen.value = now[0] } // (the theme's scene: behind Home and the Inbox)
                 SideEffect { Telemetry.screen = now } // (the screen shown, for Telemetry: a chat's, its host and session)
                 // (Hosts too: back to the home screen; something shared, not sent: back to the app it's from)
                 BackHandler(now[0] != "contacts" || Shares.pending.value != null || feedbackCapturePending.value) {
@@ -125,6 +129,11 @@ class MainActivity : ComponentActivity() {
      * Baude, the home screen to choose the chat. */
     private fun opened(intent: Intent?) {
         Update.opened(this, intent)
+        themeFile(intent)?.let { uri -> // (a .baudetheme opened or shared: installed and drawn)
+            setIntent(Intent(this, MainActivity::class.java))
+            ThemePackages.installFrom(this, uri)
+            return
+        }
         intent?.let(Shares::from)?.let { (shared, to) ->
             setIntent(Intent(this, MainActivity::class.java)) // (made again, as it's turned: not shared again)
             Shares.pending.value = shared
@@ -134,6 +143,22 @@ class MainActivity : ComponentActivity() {
         val host = intent?.getStringExtra("host") ?: return
         val session = intent.getStringExtra("session") ?: return
         go(listOf("chat", host, session))
+    }
+
+    /** A theme package an intent opens or shares (a .baudetheme, by its name or its type), if it's one. */
+    private fun themeFile(intent: Intent?): android.net.Uri? {
+        val uri = when (intent?.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                else @Suppress("DEPRECATION") intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            else -> null
+        } ?: return null
+        val name = runCatching {
+            contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+        return uri.takeIf { name.endsWith(".baudetheme", ignoreCase = true) || intent?.type == "application/x-baude-theme" }
     }
 
     private fun go(to: List<String>) {

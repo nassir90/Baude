@@ -304,6 +304,7 @@ private const val GRIP = 16f          // (the rule's width to a finger)
  * shown raised), a row that scrolls when it's wider than the phone. */
 @Composable
 fun BottomBar(pages: List<Page>, current: Int, modifier: Modifier = Modifier, pick: (Int) -> Unit) {
+    activeSkin()?.bar?.let { ShelfBar(it, pages, current, modifier, pick); return } // (a theme's: its shelf of presents)
     val c = LocalBaude.current
     val scroll = rememberScrollState()
     LaunchedEffect(current, scroll.maxValue) { // (the page shown in view, where they don't all fit)

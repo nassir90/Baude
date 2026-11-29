@@ -241,6 +241,7 @@ private fun GeneralPage(feedback: () -> Unit, chat: List<String>) {
             { CodeFontRow(chat) },
             { AccentRow() },
             { ThemeRow() },
+            { ThemeInstallRow() },
             {
                 val looks = linkedMapOf("system" to Wording.PhoneSettings.followSystem, "light" to Wording.PhoneSettings.light,
                     "dark" to Wording.PhoneSettings.dark)
@@ -318,10 +319,28 @@ fun ThemeRow(fallback: String? = null, extra: (@Composable () -> Unit)? = null) 
     val hostId = Themes.host()
     LaunchedEffect(hostId) { Themes.ask(ctx, hostId) }
     val listed = Themes.listed.value
-    val names = Themes.names() + listOfNotNull(Settings.theme.value?.takeIf { n -> listed.none { it.name == n } })
+    val names = Themes.names() + listOfNotNull(Settings.theme.value?.takeIf { n -> n !in Themes.names() })
+    val busy = ThemePackages.busy.value
     Choice(Wording.SharedSettings.theme, names, Settings.theme.value ?: Themes.DEFAULT,
-        { if (it == Themes.DEFAULT) Wording.MetaSettings.effortDefault else it }, subtitle = fallback, extra = extra) { name ->
+        { if (it == Themes.DEFAULT) Wording.MetaSettings.effortDefault else it },
+        subtitle = busy?.let { (n, f) -> Wording.Themes.fetching(name = n, percent = (f * 100).toInt().toString()) } ?: fallback,
+        extra = extra) { name ->
         Themes.pick(ctx, name)
+    }
+}
+
+/** Settings' Install from File row: a theme package (.baudetheme) picked from the phone's files, installed and drawn;
+ * then, for one installed from a file and drawn now, Remove. */
+@Composable
+fun ThemeInstallRow() {
+    val ctx = LocalContext.current
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) ThemePackages.installFrom(ctx, uri) }
+    androidx.compose.foundation.layout.Column {
+        ButtonRow(Wording.Themes.installFromFile) { pick.launch(arrayOf("application/octet-stream", "application/zip", "application/x-baude-theme")) }
+        ThemePackages.active()?.takeIf { it.origin == "file" && Themes.listed.value.none { t -> t.name == it.name } }?.let { p ->
+            ButtonRow(Wording.Themes.remove(name = p.name)) { ThemePackages.remove(ctx, p.name) }
+        }
     }
 }
 
@@ -339,18 +358,31 @@ object Themes {
         Mesh.ask(h, Msg.Themes().json()) { r ->
             if (r.optString("op") != Op.ERROR) listed.value = Msg.ThemesReply.from(r).themes.orEmpty().filter { it.error == null }
             val now = listed.value.firstOrNull { it.name == Settings.theme.value }
-            if (now != null && now.json().toString() != Settings.themeColours.value?.json()?.toString()) {
+            // (the theme drawn has a package there that's changed: fetched again)
+            if (now?.`package` != null && ThemePackages.named(now.name)?.sha256 != now.`package`?.sha256)
+                ThemePackages.fetch(ctx, h, now) { p -> if (p != null) ThemePackages.pick(ctx, p.name) }
+            else if (now != null && now.`package` == null && now.json().toString() != Settings.themeColours.value?.json()?.toString()) {
                 Settings.themeColours.value = now
                 Settings.save(ctx)
             }
         }
     }
 
-    fun names(): List<String> = listOf(DEFAULT) + listed.value.mapNotNull { it.name }
+    /** Default, the host's themes, then the packages installed on this phone that it doesn't list. */
+    fun names(): List<String> = (listOf(DEFAULT) + listed.value.mapNotNull { it.name } +
+        ThemePackages.installed.value.map { it.name }).distinct()
 
-    /** name drawn and kept (DEFAULT: Baude's own look), with its colours as they're listed; false if it isn't. */
+    /** name drawn and kept (DEFAULT: Baude's own look), with its colours as they're listed; false if it isn't. A
+     * host's theme with a package: the package fetched (if this phone hasn't that one) and drawn, scene and all; one
+     * only on this phone: drawn from what's installed. */
     fun pick(ctx: Context, name: String): Boolean {
         val t = listed.value.firstOrNull { it.name == name }
+        if (t?.`package` != null) {
+            val h = host() ?: return false
+            ThemePackages.fetch(ctx, h, t) { p -> if (p != null) ThemePackages.pick(ctx, p.name) }
+            return true
+        }
+        if (t == null && ThemePackages.named(name) != null) { ThemePackages.pick(ctx, name); return true }
         if (name != DEFAULT && t == null) return false
         Settings.theme.value = t?.name
         Settings.themeColours.value = t

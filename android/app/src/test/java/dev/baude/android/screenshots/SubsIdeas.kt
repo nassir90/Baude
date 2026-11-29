@@ -38,6 +38,12 @@ import dev.baude.android.Settings
 import dev.baude.android.SwitchRow
 import dev.baude.android.Type
 import dev.baude.android.modelLogo
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import kotlin.math.floor
 import androidx.compose.material3.Icon
 import androidx.compose.foundation.layout.size
 import org.junit.Before
@@ -209,16 +215,35 @@ private val AG = mapOf(
 private val WEEK = mapOf("Work" to "2 days", "Home" to "9 h", "Team A" to "3 days", "Team B" to "1 day", "Spare" to "5 days",
     "Night" to "6 h", "Personal" to "4 days", "Pro" to "3 days")
 
+/** The context bar (ContextMeter) as a limit's: as wide as it's given, its percentage at its left, over the fill in the
+ * window's colour and after it in the text's; amber past 60%, red past 85%. */
+@Composable
+private fun UsageMeter(pct: Int) {
+    val c = LocalBaude.current
+    val value = (pct / 100f).coerceIn(0f, 1f)
+    val fill = when { value > 0.85f -> c.error; value > 0.6f -> c.warning; else -> c.accentBg }
+    val small = Type.caption.copy(fontSize = Type.caption.fontSize * 0.8f, fontFeatureSettings = "tnum")
+    Box(Modifier.fillMaxWidth().height(16.dp).clip(RoundedCornerShape(4.dp)).background(c.fg.copy(alpha = 0.10f))
+        .drawBehind { drawRect(fill, Offset.Zero, Size(floor(size.width * value), size.height)) },
+        contentAlignment = Alignment.CenterStart) {
+        for (onFill in listOf(true, false)) Text("$pct%", style = small, color = if (onFill) c.window else c.fg, maxLines = 1,
+            modifier = Modifier.fillMaxWidth().drawWithContent {
+                val edge = floor(size.width * value)
+                if (onFill) clipRect(right = edge) { this@drawWithContent.drawContent() }
+                else clipRect(left = edge) { this@drawWithContent.drawContent() }
+            }.padding(horizontal = 4.dp))
+    }
+}
+
 @Composable
 private fun LimitBar(name: String, pct: Int, resets: String, modifier: Modifier = Modifier) {
     val c = LocalBaude.current
     Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row {
-            Text(name, style = Type.caption, color = c.fg)
-            Text(" · $resets", style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            Text("$pct%", style = Type.caption, color = c.dim)
+            Text(name, style = Type.caption, color = c.fg, modifier = Modifier.weight(1f), maxLines = 1)
+            Text("resets in $resets", style = Type.caption, color = c.dim, maxLines = 1)
         }
-        Track(pct / 100f)
+        UsageMeter(pct)
     }
 }
 

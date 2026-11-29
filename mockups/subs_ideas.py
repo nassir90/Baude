@@ -151,16 +151,56 @@ def logo(p):
         (a, c) for a, _b, c in S.PROVIDERS)[p]))
 
 
+import chatparts  # noqa: E402
+from gi.repository import Graphene, Pango  # noqa: E402
+
+
+class UsageMeter(chatparts.ContextMeter):
+    """The context bar as a limit's: its percentage at its left (on the fill, mostly), as wide as it's given."""
+
+    def width_of(self, least, natural):
+        return least, natural
+
+    def do_snapshot(self, snapshot):
+        Gtk.LevelBar.do_snapshot(self, snapshot)
+        width, height = self.get_width(), self.get_height()
+        layout = self.create_pango_layout(self.text)
+        attrs = Pango.AttrList()
+        attrs.insert(Pango.attr_scale_new(0.8))
+        attrs.insert(Pango.attr_font_features_new("tnum"))
+        layout.set_attributes(attrs)
+        text_w, text_h = (v / Pango.SCALE for v in layout.get_size())
+        origin = Graphene.Point().init(5, (height - text_h) / 2)
+        fill = int(width * self.get_value())
+        found, bg = self.get_style_context().lookup_color("window_bg_color")
+        for start, end, on_fill in ((0, fill, True), (fill, width, False)):
+            if end <= start:
+                continue
+            snapshot.push_clip(Graphene.Rect().init(start, 0, end - start, height))
+            snapshot.save()
+            snapshot.translate(origin)
+            snapshot.append_layout(layout, bg if on_fill and found else self.get_color())
+            snapshot.restore()
+            snapshot.pop()
+
+
 def limit_bar(name, pct, reset, width=230):
-    """A limit as a ledger row's: its name and when it resets, its percentage at the end, a bar under them."""
+    """A limit as a ledger row's: its name, when it resets at the right; the context bar under them, its percentage
+    in it at the left (amber past 60%, red past 85%, as the context's)."""
     box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER, width_request=width,
                   hexpand=False)
     line = Gtk.Box(spacing=6)
-    line.append(label(name, "caption"))
-    line.append(label(f"· resets in {ago(reset)}", "caption", "dim-label", hexpand=True))
-    line.append(label(f"{pct}%", "caption", "dim-label", "numeric"))
+    line.append(label(name, "caption", hexpand=True))
+    line.append(label(f"resets in {ago(reset)}", "caption", "dim-label"))
     box.append(line)
-    box.append(Gtk.ProgressBar(fraction=pct / 100))
+    bar = UsageMeter(min_value=0, max_value=1, value=min(1, pct / 100), hexpand=True)
+    for n in ("low", "high", "full"):
+        bar.remove_offset_value(n)
+    bar.add_offset_value("ctx-low", 0.6)
+    bar.add_offset_value("ctx-mid", 0.85)
+    bar.add_offset_value("ctx-high", 1.0)
+    bar.set_text(f"{pct}%")
+    box.append(bar)
     return box
 
 

@@ -560,6 +560,34 @@ class Out:
         return {"where": self.where, "id": self.id, "name": self.name, **({} if self.active else {"active": False})}
 
 
+UNRESOLVED = ("could not resolve hostname", "nodename nor servname", "name or service not known",
+              "temporary failure in name resolution", "no address associated")  # (ssh's words for a name nobody has)
+_SSH_SAID = re.compile(r"^(?:ssh: )?(?:connect to host \S+ port \d+: )?")
+
+
+def unresolved(error):
+    """Is it ssh saying a name didn't resolve (a guess at a name, mostly: <name>.local)?"""
+    return any(w in (error or "").lower() for w in UNRESOLVED)
+
+
+def telling(failed):
+    """Of a pass's failures (failed: [(where, error, reached)], in the order tried; reached: a host process answered,
+    and turned it down), the error that says most of why there's no link: a host's own word; else a name that
+    resolved and answered (refused, keys, timed out); else that none resolved. Said with the name it was."""
+    if not failed:
+        return None
+    if all(unresolved(e) and not reached for _w, e, reached in failed):
+        return wording.say("host_status.none_resolved", names=", ".join(wire.said_where(w) for w, _e, _r in failed))
+    where, error, reached = next((f for f in failed if f[2]), None) or \
+        next(f for f in failed if not unresolved(f[1]))
+    if reached:
+        return error
+    said = wire.said_where(where)
+    if "port 22: connection refused" in error.lower():
+        return wording.say("host_status.remote_login_off", where=said)
+    return wording.say("host_status.failed_at", where=said, why=_SSH_SAID.sub("", error.strip()))
+
+
 class Found(Out):
     """A link straight to a member this host learned of through another (Mesh.reroute), or linked to straight before
     (Mesh.remembered), made from what this machine has already: ssh to each name it's known by here (Mesh.wheres),
@@ -585,24 +613,30 @@ class Found(Out):
             self.state, self.again = "connecting", False
             with self.mesh.lock:
                 self.wheres = self.mesh.wheres(self.expect) or self.wheres
+            failed = []  # (this pass's: [(where, error, reached)], the most telling kept: telling)
             for where in self.wheres:
                 try:
                     ch, info = wire.reach(where, timeout=10)
                 except OSError as e:
                     self.error, self.state = str(e), "dropped"
+                    failed.append((where, str(e), False))
                     continue
                 if self.stopped or not self.mesh.wants(self.expect, self):
-                    self.error = None  # (no longer wanted: nothing went wrong)
+                    self.error, failed = None, []  # (no longer wanted: nothing went wrong)
                     ch.close()
                     break
                 self.where, since, made = where, time.monotonic(), self.made
                 self.take(ch, info)
                 if self.made > made:  # (it was linked, and dropped)
-                    said = None
+                    said, failed = None, []
                     tries = 0 if time.monotonic() - since > 60 else tries
                     break
+                if self.error:
+                    failed.append((where, self.error, True))
                 if (self.error or "").startswith(REFUSED):  # (it's there, and won't: no other name tried)
                     break
+            if failed:  # (the last name's error was most often a guess's: <name>.local didn't resolve)
+                self.error = telling(failed)
             self.mesh.changed()
             if self.stopped:
                 break

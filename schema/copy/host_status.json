@@ -22,6 +22,9 @@
     "not_in_mesh": "{$host} isn't in the mesh now",
     "none_started": "no host process here, and none could be started (see {$log})",
     "another_key": "{$host} has another key than the one it was first linked with: unlink it to link it again",
-    "unsigned": "not signed by the member it says it's from"
+    "unsigned": "not signed by the member it says it's from",
+    "failed_at": "{$where}: {$why}",
+    "none_resolved": "none of its names resolved ({$names})",
+    "remote_login_off": "{$where}: ssh was refused (on a Mac, Remote Login is off: System Settings → General → Sharing)"
   }
 }

@@ -27,6 +27,7 @@ TOOLED = ("claude", "pi", "codex")  # (the programs given the host's MCP servers
 
 
 ANSWERER_BACK_S = 120  # (s one who answers a chat's asks, gone, is waited for still: ask_timer)
+BOT_CHILD_ARCHIVE_S = 600  # (a finished chat a Bot started: time to talk to it again before it's archived)
 
 
 class ServerSessions:
@@ -502,6 +503,7 @@ class ServerSessions:
             at_turn = s.busy
             proc = self.ensure_proc(s)
             proc.send(self.bot_told(s, msg))
+            self.bot_child_spoken_to(s)
             if at_turn and s.kept():  # (taken into the turn it's sent at, or after it: kept as it is, took_queued)
                 s.queued.append((msg.get("message") or {}, msg.get("uuid"), conn))
             elif at_turn:  # (claude's own to take into the turn, or after it: an account picked waits for it)
@@ -803,6 +805,7 @@ class ServerSessions:
                 self.tell_said(s, message, said, by)
             if kind == "result":
                 followed, s.sent_at_turn = bool(told) or s.sent_at_turn, False
+                self.bot_child_finished(s, followed)
                 if s.account_after_turn and proc is s.proc:  # (another account picked at the turn: moved onto it,
                     self.account_after(s, FOLLOW_UP_WAIT if followed else 0)  # follow-ups sent at it answered first)
                 hostqueue.turn_over(self, s, proc)  # (what was queued at it, sent now: its host leads the queue)
@@ -1394,6 +1397,8 @@ class ServerSessions:
                     # counted by the clock it waits on)
                 if (soon := self.resume_due()) is not None:
                     waits.append(min(soon, 60))
+                if (soon := self.bot_child_archive_due()) is not None:
+                    waits.append(min(soon, 60))
                 if not running and self.exit_s:
                     waits.append(quiet + self.exit_s - time.monotonic())
                 elif running:
@@ -1405,7 +1410,8 @@ class ServerSessions:
                     now_running = any(s.proc is not None for s in self.sessions.values())
                 if not now_running and self.exit_s and time.monotonic() - quiet >= self.exit_s and not self.conns \
                         and not self.mesh.links and not self.mesh.outs and self.tasks.due() is None \
-                        and self.autofix_due() is None and self.resume_due() is None:  # (linked,
+                        and self.autofix_due() is None and self.resume_due() is None and \
+                        self.bot_child_archive_due() is None:  # (linked,
                     # or making links: the mesh's members may want it; a task to run or a branch to watch: it's to be here)
                     self.log(f"nothing running and nobody here for {self.exit_s / 3600:g} h: going")
                     threading.Thread(target=self.shutdown, daemon=True, name="exit").start()
@@ -1441,6 +1447,40 @@ class ServerSessions:
             self.log(f"resuming: {type(e).__name__}: {e}")
             return 60
 
+    def bot_child_archive_due(self):
+        """Seconds until a finished Bot child is due for archive, or None if none is on the clock."""
+        with self.lock:
+            due = [s.meta["bot_child_archive_at"] for s in self.sessions.values()
+                   if not s.meta.get("archived") and isinstance(s.meta.get("bot_child_archive_at"), (int, float))]
+        return max(0, min(due) - time.time()) if due else None
+
+    def bot_child_spoken_to(self, s):
+        """A message to a finished Bot child takes it off the archive clock for good."""
+        if s.meta.pop("bot_child_archive_at", None) is not None:
+            s.meta["bot_child_reused"] = True
+
+    def bot_child_finished(self, s, followed):
+        """A Bot child's first finished turn starts its archive clock, unless another message follows it."""
+        if s.meta.get("spawned_by") and s.meta.get("bot_of") and not followed and \
+                not s.meta.get("bot_child_reused") and not s.meta.get("archived") and \
+                not s.meta.get("resume_at"):
+            s.meta["bot_child_archive_at"] = time.time() + BOT_CHILD_ARCHIVE_S
+            self.save(s)
+            self.changed()
+
+    def archive_bot_children(self):
+        """(lock held) Finished Bot children whose ten minutes passed, unless they've begun another turn."""
+        for s in self.sessions.values():
+            if not s.meta.get("archived") and (due := s.meta.get("bot_child_archive_at")) is not None and \
+                    due <= time.time() and not s.busy:
+                s.meta["archived"] = True
+                s.meta.pop("bot_child_archive_at", None)
+                if s.proc is not None:
+                    s.proc.stopping = True
+                    s.proc.kill()
+                self.save(s)
+                self.dirty = True
+
     def stoppable(self, s):
         """(lock held) Would an idle look stop a session's claude, once it's idle long enough (_look)? Not one at a
         turn, asking, watched live, stopping already, or whose program forgets what it's said (apple-claude, and an
@@ -1475,6 +1515,7 @@ class ServerSessions:
                 with self.lock:
                     self.notes_seen, self.dirty = seen, True
         with self.lock:
+            self.archive_bot_children()
             for s in list(self.sessions.values()):
                 grew = self.rescan(s)
                 self.dirty |= grew

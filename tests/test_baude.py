@@ -3598,6 +3598,20 @@ def test_sign_in_again_starts_at_once(app):
         close(win)
 
 
+def test_finished_bot_child_sidebar_dim(app):
+    """A finished Bot child is dimmed while its archive clock runs, then looks normal when spoken to."""
+    win = app.window()
+    try:
+        info = {"id": "child", "title": "Helper", "cwd": win.cwd, "bot_child_archive_at": time.time() + 600}
+        row = win.sidebar.session_row(info, depth=1)
+        assert row.tree_anchor.has_css_class("dim-label")
+        info["bot_child_archive_at"] = None
+        row = win.sidebar.session_row(info, depth=1)
+        assert not row.tree_anchor.has_css_class("dim-label")
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

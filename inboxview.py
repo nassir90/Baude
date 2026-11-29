@@ -67,6 +67,8 @@ def css():
 button.picture-press {{ padding: 8px 12px; font-weight: bold; }}
 .ask-gone {{ opacity: 0.55; }}
 .ask-proposal {{ padding: 8px 12px; border-radius: 10px; background-color: alpha(@accent_bg_color, 0.1); }}
+.diff-in {{ background-color: alpha(@success_color, 0.18); padding: 1px 6px; border-radius: 4px; }}
+.diff-out {{ background-color: alpha(@error_color, 0.15); padding: 1px 6px; border-radius: 4px; }}
 .ask-thread-item {{ padding: 10px 14px; border-radius: 10px; background-color: alpha(currentColor, 0.05); }}
 .ask-comment {{ padding: 10px 14px; border-radius: 14px; background-color: alpha(@accent_bg_color, 0.14); }}
 button.ask-suggested {{ outline: 2px solid alpha(@accent_color, 0.8); outline-offset: 1px; }}
@@ -171,8 +173,6 @@ def picture(ask, n, name, then):
     r.request({"op": "inbox_picture", "ask": ask["id"], "version": n, "name": name}, got)
 
 
-THREAD_ORDER = os.environ.get("BAUDE_ASK_THREAD", "above")  # (an ask's earlier versions: above it, as an email
-# thread's, or below)
 TALLEST, TALLEST_LEAST = 0.55, 280  # (a picture between paragraphs: its window's height this much at most)
 
 
@@ -1086,13 +1086,12 @@ class AskPage(Gtk.Box):
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.banner = Adw.Banner(title=wording.say("inbox.gone"), revealed=False)
         col.append(self.banner)
-        self.thread = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_start=28, margin_end=28,
-                              margin_top=12)  # (its earlier versions, as an email's thread: THREAD_ORDER)
-        if THREAD_ORDER == "above":
-            col.append(self.thread)
         col.append(self.view)
-        if THREAD_ORDER != "above":
-            col.append(self.thread)
+        self.history = Gtk.Expander(label=wording.say("inbox.thread_history"), margin_start=28, margin_end=28,
+                                    margin_bottom=18, css_classes=["ask-history"])  # (at its foot, folded: its earlier
+        self.thread = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=10)  # versions and what
+        self.history.set_child(self.thread)                                                    # you wrote between)
+        col.append(self.history)
         self.draw_thread(ask)
         self.scroll = Gtk.ScrolledWindow(child=col, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.append(self.scroll)
@@ -1135,36 +1134,51 @@ class AskPage(Gtk.Box):
         self.view.request({"op": "inbox_say", "ask": self.aid, "text": text}, done)
 
     def draw_thread(self, ask):
-        """Its earlier versions, each folded to a line (Version n · when · its title) that opens to it, oldest first
-        above the latest (THREAD_ORDER above), or newest first under it."""
+        """Its thread, oldest first: each earlier version (its changes from the one before, or the whole of it) and
+        what you wrote back between them, as bubbles; Show Thread History, folded, at its foot (none with no earlier
+        version or reply)."""
         while (child := self.thread.get_first_child()) is not None:
             self.thread.remove(child)
             discard(child)
-        older = list(range(1, len(ask["versions"])))
-        if THREAD_ORDER != "above":
-            older.reverse()
-        folded = older[1:-1] if len(older) > 3 and not getattr(self, "thread_open", False) else []  # (a long
-        # thread's middle folded to one line, as a mail's is: its first and its last before this one shown)
-        for n in older:
-            if n in folded:
-                if n == folded[0]:
-                    more = Gtk.Button(label=wording.say("inbox.more_versions", n=str(len(folded))),
-                                      css_classes=["flat", "ask-thread-more"], halign=Gtk.Align.START)
-                    more.connect("clicked", lambda *_: (setattr(self, "thread_open", True), self.draw_thread(
-                        find_ask(self.key, self.aid) or ask)))
-                    self.thread.append(more)
-                continue
-            v = ask["versions"][n - 1]
-            exp = Gtk.Expander(css_classes=["ask-thread-item"])
-            head = Gtk.Box(spacing=8)
-            head.append(Gtk.Label(label=wording.say("inbox.version_n", n=str(n)), css_classes=["dim-label"]))
-            head.append(Gtk.Label(label=title_of(v), xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
-                                  css_classes=["heading"]))
-            head.append(Gtk.Label(label=when(v["at"]), css_classes=["dim-label", "caption"]))
-            exp.set_label_widget(head)
-            exp.set_child(AskMarkdown(ask, n))
-            self.thread.append(exp)
-        self.thread.set_visible(bool(older))
+        versions = ask["versions"]
+        items = [(v["at"], "version", n) for n, v in enumerate(versions[:-1], 1)] + \
+            [(c.get("at") or 0, "comment", c) for c in ask.get("comments") or []]
+        for _at, kind, it in sorted(items, key=lambda x: x[0]):
+            if kind == "comment":
+                bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, halign=Gtk.Align.END,
+                                 css_classes=["ask-comment"])
+                bubble.append(Gtk.Label(label=it.get("text") or "", wrap=True, xalign=0, selectable=True,
+                                        max_width_chars=70))
+                bubble.append(Gtk.Label(label=when(it.get("at") or 0), xalign=1, css_classes=["dim-label", "caption"]))
+                self.thread.append(bubble)
+            else:
+                self.thread.append(self.version_item(ask, it))
+        self.history.set_visible(self.thread.get_first_child() is not None)
+
+    def version_item(self, ask, n):
+        """An earlier version in its thread: Version n · when, and Changes | Whole: what it changed from the one
+        before (the first: whole), or the whole of it."""
+        v = ask["versions"][n - 1]
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["ask-thread-item"])
+        head = Gtk.Box(spacing=8)
+        head.append(Gtk.Label(label=wording.say("inbox.version_n", n=str(n)), css_classes=["heading"]))
+        head.append(Gtk.Label(label=when(v["at"]), css_classes=["dim-label", "caption"], hexpand=True, xalign=0))
+        stack = Gtk.Stack()
+        stack.add_named(AskMarkdown(ask, n), "whole")
+        if n > 1:
+            stack.add_named(diff_view(ask["versions"][n - 2]["body"], v["body"]), "changes")
+            toggles = Gtk.Box(css_classes=["linked"])
+            changes = Gtk.ToggleButton(label=wording.say("meta.tool_changes"), active=True)
+            whole = Gtk.ToggleButton(label=wording.say("inbox.whole"), group=changes)
+            changes.connect("toggled", lambda b: b.get_active() and stack.set_visible_child_name("changes"))
+            whole.connect("toggled", lambda b: b.get_active() and stack.set_visible_child_name("whole"))
+            toggles.append(changes)
+            toggles.append(whole)
+            head.append(toggles)
+            stack.set_visible_child_name("changes")
+        box.append(head)
+        box.append(stack)
+        return box
 
     def refresh(self):
         ask = find_ask(self.key, self.aid)
@@ -1245,6 +1259,33 @@ def run_log(ask, limit=60):
     lines = [f"Run {run.get('id')}: {run.get('status')}, started {time.strftime('%H:%M', time.localtime(run.get('started') or 0))}"]
     lines += [f"{x.get('kind')}: {x.get('text')}" for x in (got.get("log") or [])[-limit:]]
     return "\n".join(lines)
+
+
+def diff_view(old, new):
+    """What changed from old to new, a line each: taken out red and struck, put in green, the rest dim (a long run
+    of unchanged lines cut to its edges)."""
+    import difflib
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, css_classes=["ask-diff"])
+    lines = list(difflib.ndiff(old.splitlines(), new.splitlines()))
+    same = 0
+    for i, line in enumerate(lines):
+        mark, text = line[:1], line[2:]
+        if mark == "?":
+            continue
+        if mark == " ":
+            near = any(x[:1] in "+-" for x in lines[max(0, i - 2):i + 3])
+            if not near:
+                same += 1
+                continue
+        if same:
+            box.append(Gtk.Label(label="…", xalign=0, css_classes=["dim-label"]))
+            same = 0
+        css = {"+": ["diff-in"], "-": ["diff-out"]}.get(mark, ["dim-label"])
+        label = Gtk.Label(xalign=0, wrap=True, selectable=True, css_classes=css)
+        esc = GLib.markup_escape_text(text or " ")
+        label.set_markup(f"<s>{esc}</s>" if mark == "-" else esc)
+        box.append(label)
+    return box
 
 
 class AskInChat(Gtk.Box):

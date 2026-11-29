@@ -592,7 +592,8 @@ class HostSubscriptions(Gtk.Box):
             read = self.last[profile]
         if profile == ANTIGRAVITY_CLI or any(a["id"] == profile and a["provider"] == "antigravity"
                                                   for a in self.accounts):
-            read = read if read is not None else self.tracked.get(profile)
+            tracked = self.tracked.get(profile)
+            read = read if read is not None else (tracked if _has_cost(tracked) else None)
         usage_lines(bars, read, as_of=None if stale else self.as_of.get(profile))
 
     def account_menu(self, provider, key, account):
@@ -716,6 +717,10 @@ class HostSubscriptions(Gtk.Box):
                      {"what": "usage", "id": profile}, done)
 
 
+def _has_cost(tracked):
+    return isinstance(tracked, dict) and isinstance(tracked.get("cost_usd"), (int, float))
+
+
 def _read(reply):
     """A usage answer as a card draws it: (its limits, else what to say instead; when its chats' turns last said
     them, where that's what they are, else None)."""
@@ -724,8 +729,9 @@ def _read(reply):
     if "tracked" in reply:
         limits = _limits(reply["usage"]) if reply.get("usage") else []
         tracked = reply.get("tracked")
-        return ({"limits": limits, "tracked": tracked} if limits or tracked else
-                wording.say("subscriptions.after_turn")), None
+        if limits or _has_cost(tracked):
+            return {"limits": limits, "tracked": tracked}, reply.get("as_of")
+        return wording.say("subscriptions.usage_unavailable"), None
     if reply.get("usage"):
         return _limits(reply["usage"]), reply.get("as_of")
     return wording.say("subscriptions.no_limits" if reply.get("api_key") else "subscriptions.after_turn"
@@ -743,7 +749,8 @@ def usage_lines(box, read, narrow=None, as_of=None):
     while (child := box.get_first_child()) is not None:
         box.remove(child)
     if isinstance(read, dict):
-        for key, name, percent, resets in read.get("limits") or []:
+        limits = read.get("limits") or []
+        for key, name, percent, resets in limits:
             _bar(box, limit_label(key, name, resets), wording.say("subscriptions.usage_percent", percent=f"{percent:g}"),
                  percent / 100, narrow)
         tracked = read.get("tracked") if "tracked" in read else read
@@ -752,6 +759,11 @@ def usage_lines(box, read, narrow=None, as_of=None):
             box.append(Gtk.Label(label=wording.say("subscriptions.antigravity_cost",
                                                     cost=f"{tracked['cost_usd']:.4f}"), xalign=0, wrap=True,
                                  css_classes=["dim-label"]))
+        if limits and as_of is not None:
+            from widgets import say_time
+            before, _, after = wording.say("subscriptions.last_update", ago="\0").partition("\0")
+            box.append(say_time(Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"],
+                                          **({"max_width_chars": narrow} if narrow else {})), as_of, before, after))
         return
     if not isinstance(read, list):
         box.append(Gtk.Label(label=read or wording.say("subscriptions.checking"), xalign=0, wrap=True,
@@ -951,8 +963,8 @@ class MenuUsage(Gtk.Button):
         last = (reply.get("last_usage") or {}).get(key)
         if provider == "antigravity":
             tracked = (reply.get("antigravity_usage") or {}).get(key)
-            last = {"limits": _limits(last["usage"]) if last and last.get("usage") else [],
-                    "tracked": tracked} if last or tracked else None
+            limits = _limits(last["usage"]) if last and last.get("usage") else []
+            last = {"limits": limits, "tracked": tracked} if limits or _has_cost(tracked) else None
         if was != profile:  # (the placeholder's, or another's reading: the host's last of this one, greyed, till it's read)
             self.show_read(last if provider == "antigravity" else
                            _limits(last["usage"]) if last and last.get("usage") else None, None, stale=True)

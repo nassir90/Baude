@@ -555,9 +555,11 @@ def claude_launch(env, profile):
 
 
 USAGE_CACHE_S = 25  # (how long a read of a subscription's usage is kept: clients asking every 30 s share one)
+USAGE_MISS_S = 5  # (shorter retry backoff when a read returned no limits, without wiping last_usage)
 CODEX_CLI = "codex"  # (the usage key of Codex's CLI's own sign-in; Claude's is "", an account's its id)
 ANTIGRAVITY_CLI = "antigravity"
 _usage_read = {}  # (usage key → (when, limits, when in seconds since 1970))
+_usage_miss = {}  # (usage key → when a read last returned None)
 _usage_locks = {}  # (usage key → the lock one read of it runs under)
 _usage_guard = threading.Lock()
 _usage_one_at_a_time = {"claude": threading.Lock(), "codex": threading.Lock(), "antigravity": threading.Lock()}
@@ -605,15 +607,23 @@ def plan_usage(profile, exe=None, provider="claude"):
     with _usage_guard:
         lock = _usage_locks.setdefault(key, threading.Lock())
     with lock:
+        now = time.monotonic()
         kept = _usage_read.get(key)
-        if kept and time.monotonic() - kept[0] < USAGE_CACHE_S:
+        if kept and kept[1] and now - kept[0] < USAGE_CACHE_S:
             return kept[1]
+        missed = _usage_miss.get(key)
+        if missed is not None and now - missed < USAGE_MISS_S:
+            return None
         with _usage_one_at_a_time[provider]:
             limits = _codex_usage(profile) if provider == "codex" else \
                 _antigravity_limits(profile) if provider == "antigravity" else _plan_usage(profile, exe)
         with _usage_guard:
             if _usage_locks.get(key) is lock:  # (not an account removed while this read ran)
-                _usage_read[key] = (time.monotonic(), limits, time.time())
+                if limits:
+                    _usage_read[key] = (time.monotonic(), limits, time.time())
+                    _usage_miss.pop(key, None)
+                else:
+                    _usage_miss[key] = time.monotonic()
         return limits
 
 
@@ -629,10 +639,12 @@ def _drop_usage(profile, gone=False):
     if lock is None:
         with _usage_guard:
             _usage_read.pop(profile, None)
+            _usage_miss.pop(profile, None)
         return
     with lock:
         with _usage_guard:
             _usage_read.pop(profile, None)
+            _usage_miss.pop(profile, None)
             if gone:
                 _usage_locks.pop(profile, None)
 
@@ -693,6 +705,59 @@ def note_limits(folder, key, info):
     return spent
 
 
+def note_quota(folder, key, limits):
+    """Persist a subscription's latest quota snapshot ([(name, percent, resets)]) in SEEN_FILE so transient read
+    failures can still show the last known limits with an ``as_of`` timestamp."""
+    import json
+    if not folder or not limits:
+        return
+    found = {}
+    for name, percent, resets in limits:
+        if isinstance(name, str) and isinstance(percent, (int, float)) and not isinstance(percent, bool):
+            found[name] = {"percent": round(float(percent), 1),
+                           **({"resets": float(resets)} if isinstance(resets, (int, float)) and
+                              not isinstance(resets, bool) else {})}
+    if not found:
+        return
+    path = os.path.join(folder, SEEN_FILE)
+    with _seen_guard:
+        try:
+            with open(path, encoding="utf-8") as f:
+                kept = json.load(f)
+        except (OSError, ValueError):
+            kept = {}
+        if not isinstance(kept, dict):
+            kept = {}
+        now = time.time()
+        kept[key] = {name: {**window, "seen": now} for name, window in found.items()}
+        os.makedirs(folder, exist_ok=True)
+        part = f"{path}.{os.getpid()}.part"
+        with open(part, "w", encoding="utf-8") as f:
+            json.dump(kept, f)
+        os.replace(part, path)
+
+
+def forget_seen_limits(folder, key):
+    """Drop persisted last-seen limits for ``key`` (e.g. after re-signing in as another account)."""
+    import json
+    if not folder:
+        return
+    path = os.path.join(folder, SEEN_FILE)
+    with _seen_guard:
+        try:
+            with open(path, encoding="utf-8") as f:
+                kept = json.load(f)
+        except (OSError, ValueError):
+            return
+        if not isinstance(kept, dict) or key not in kept:
+            return
+        kept.pop(key, None)
+        part = f"{path}.{os.getpid()}.part"
+        with open(part, "w", encoding="utf-8") as f:
+            json.dump(kept, f)
+        os.replace(part, path)
+
+
 def seen_limits(folder, key):
     """A subscription's limits as its chats' turns last said them (note_limits), [(key, percent, resets)] in
     _plan_usage's shape, and when the latest of them was seen (seconds since 1970); None where none were. A window
@@ -706,7 +771,7 @@ def seen_limits(folder, key):
     if not isinstance(mine, dict) or not mine:
         return None
     now, limits = time.time(), []
-    order = ("five_hour", "seven_day")
+    order = ("five_hour", "seven_day", "gemini_5_hour", "gemini_7_day", "claude_gpt_5_hour", "claude_gpt_7_day")
     for name in sorted(mine, key=lambda n: (order.index(n) if n in order else len(order), n)):
         window = mine[name]
         resets = window.get("resets")

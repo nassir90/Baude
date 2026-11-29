@@ -49,6 +49,30 @@ class ThemePackageTest {
         assertEquals(null, ThemeScene.active.value)
     }
 
+    @Test fun installedAgainIsTakenUp() {
+        ThemeScene.io = { it() }
+        Settings.load(ctx)
+        val first = ThemePackage.install(ctx, lanterns()).getOrThrow()
+        ThemeScene.use(ctx, first)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        // (the same package with something added: another sha256, over the one drawn)
+        val changed = ByteArrayOutputStream().also { out ->
+            ZipOutputStream(out).use { z ->
+                java.util.zip.ZipInputStream(lanterns()).use { zin ->
+                    while (true) { val e = zin.nextEntry ?: break; z.putNextEntry(ZipEntry(e.name)); zin.copyTo(z) }
+                }
+                z.putNextEntry(ZipEntry("notes.txt")); z.write("again".toByteArray())
+            }
+        }.toByteArray()
+        val second = ThemePackage.install(ctx, changed.inputStream()).getOrThrow()
+        assertTrue(first.sha256 != second.sha256) // (each keeps the sha256 it was read with)
+        ThemeScene.use(ctx, second)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(second.sha256, ThemeScene.active.value?.sha256)
+        ThemeScene.remove(ctx, "Lanterns")
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    }
+
     @Test fun nothingReadWithNoThemePicked() {
         var reads = 0
         ThemeScene.io = { reads++; it() }

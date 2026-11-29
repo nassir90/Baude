@@ -258,7 +258,7 @@ fun SceneBackdrop() {
     Mesh.tick.value
     val items = ThemeScene.items()
     LaunchedEffect(items) { view.items(items) }
-    AndroidView({ view }, Modifier.fillMaxSize())
+    androidx.compose.runtime.key(view) { AndroidView({ view }, Modifier.fillMaxSize()) } // (a new view, a new AndroidView: its factory runs once)
     // (while it loads, a few seconds the first time: the scene's loading colours (scene.json's "loading", top to
     // bottom; else the theme's ground), fading out once it's drawn)
     val veil by androidx.compose.animation.core.animateFloatAsState(if (ThemeScene.drawn.value) 0f else 1f,

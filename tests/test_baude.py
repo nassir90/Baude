@@ -4184,7 +4184,7 @@ def test_archived_open_chat_listed_greyed(app):
                     "prompts": 1, "path": "", **kw}
         win.sidebar.sessions = [info("agent", "Plan the release", 50), info("sub", "Check the links", 40,
                                 spawned_by="agent"), info("subsub", "Fix the broken link", 30, spawned_by="sub"),
-                                info("other", "Old notes", 20)]
+                                info("other", "Old notes", 20), info("fresh", "New notes", 10)]
         widgets.save_settings(archived=["agent", "sub", "subsub", "other"])
         win.session_id = "subsub"
         groups = {k: [(i["id"], d, bool(i.get("archived_open"))) for i, d, _l in rows]
@@ -4194,7 +4194,7 @@ def test_archived_open_chat_listed_greyed(app):
         assert [i for i, *_ in groups["archived"]] == ["other"], groups
         row = win.sidebar.session_row({**win.sidebar.sessions[2], "archived_open": True}, depth=2)
         assert row.tree_anchor.has_css_class("dim-label")
-        win.session_id = "other"  # (another opened: the open one's own place, Archived)
+        win.session_id = "fresh"  # (another opened: the open one's own place, Archived)
         groups = {k: [i["id"] for i, _d, _l in rows] for k, _label, _f, rows in win.sidebar.groups()}
         assert sorted(groups["archived"]) == ["agent", "other", "sub", "subsub"], groups
     finally:

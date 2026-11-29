@@ -189,6 +189,9 @@ def main():
     comment = next(a for a in asks(head) if a["id"] == aid)["comments"][-1]
     assert comment["text"] == "Can the line one have dots?" and not comment["pending"], comment
     wait(lambda: told(mark, "Can the line one have dots?"), "the person's words in the chat")
+    line = told(mark, "Can the line one have dots?")
+    assert ASK["title"] in line and "I drew the week's orders two ways" not in line, \
+        "its own ask named, not said again whole: it's in its conversation"
     idle(alpha, sid)
     print("  written in the box: sent the asking chat", flush=True)
 

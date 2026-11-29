@@ -633,12 +633,15 @@ class Inbox:
         text = msg.get("text") if isinstance(msg.get("text"), str) else ""
         if not text.strip():
             raise ValueError("nothing to send")
-        if is_chats(ask):
-            told = "\n\n".join((text[:TEXT_MAX], wording.say("inbox.person_wrote_chat", ask=ask["id"]), said(ask),
+        n = ask["versions"][-1].get("n")
+        title = title_of(ask["versions"][-1])
+        if is_chats(ask):  # (its own: it wrote it, it's in its conversation; named, never said again)
+            told = "\n\n".join((wording.say("inbox.person_wrote_chat", ask=ask["id"], title=title), text[:TEXT_MAX],
                                 wording.say("inbox.chat_may")))
-        else:
-            told = "\n\n".join((text[:TEXT_MAX], wording.say("inbox.person_wrote", task=ask["task_name"],
-                                                                ask=ask["id"]), said(ask), wording.say("inbox.bot_may")))
+        else:  # (a task's: its Bot told it whole once a version, after that named)
+            whole = ask.get("_said_version") != n
+            told = "\n\n".join((wording.say("inbox.person_wrote", task=ask["task_name"], ask=ask["id"], title=title),
+                                text[:TEXT_MAX], *((said(ask),) if whole else ()), wording.say("inbox.bot_may")))
         srv = self.server
         with srv.lock:
             s = srv.sessions.get(ask["session"])
@@ -652,6 +655,8 @@ class Inbox:
                                      "message": {"role": "user", "content": told}})
         with self.lock:  # (written back to: theirs answered, till a newer version's put: BaudeInternal#362)
             ask["replied"] = ask["versions"][-1].get("n")
+            if not is_chats(ask):
+                ask["_said_version"] = n  # (its Bot's been told it whole: named from now on)
             ask.setdefault("comments", []).append({"id": cid, "text": text[:TEXT_MAX], "at": time.time(),
                                                     "pending": pending})
         self.save()

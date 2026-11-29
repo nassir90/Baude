@@ -4761,8 +4761,8 @@ def test_bot_docs_review_bar(app):
     """Tap decides the shown proposal. A completed hold decides what is left on the page."""
     import botmemory
     from gi.repository import GLib
-    seen = "First line.\nKeep this in between.\nLast line.\n"
-    text = "Edited first line.\nKeep this in between.\nEdited last line.\n"
+    seen = "First line.\nKeep this in between.\nMiddle line.\nKeep this too.\nLast line.\n"
+    text = "Edited first line.\nKeep this in between.\nEdited middle line.\nKeep this too.\nEdited last line.\n"
 
     class Host:
         state = "alive"
@@ -4780,13 +4780,13 @@ def test_bot_docs_review_bar(app):
         win.panel.stack.add_named(page, "review-test")
         win.panel.stack.set_visible_child(page)
         page.show({"id": "11111111-1111-4111-8111-111111111111", "remote": Host(), "bot": True})
-        assert page.review.box.get_visible() and page.review.n == 2
+        assert page.review.box.get_visible() and page.review.n == 3
         assert page.tree.get_row_at_index(0).get_tooltip_text() == "Page edited"
         assert all(not e["controls"].get_visible() for e in page.editor.proposals)
-        page.review.arrows[1].emit("clicked")
+        page.review.arrows[0].emit("clicked")
         page.review.actions[0].button.emit("clicked")
-        assert page.editor.kept() == "First line.\nKeep this in between.\nEdited last line.\n"
-        assert page.review.n == 1 and page.selected_change == 0
+        assert page.editor.kept() == "First line.\nKeep this in between.\nMiddle line.\nKeep this too.\nEdited last line.\n"
+        assert page.review.n == 2 and page.selected_change == 0
         action = page.review.actions[1]
         action.start = GLib.get_monotonic_time() - 2_000_000
         action._tick()

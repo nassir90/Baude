@@ -239,7 +239,6 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
     }
     val memoryMark = if (m.base == null) d.marks[MEMORY_PAGE] else if (m.seen != m.text) "edited" else null
     Column(Modifier.fillMaxSize()) {
-        if (d.pages.isNotEmpty()) DocsBar(d, tree, { tree = !tree }) { p -> d.open(p, say); tree = false }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
                 tree -> DocTree(d, memoryMark) { p -> d.open(p, say); tree = false }
@@ -255,6 +254,7 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
                 }
             }
         }
+        if (d.pages.isNotEmpty()) DocsBar(d, tree, { tree = !tree }) { p -> d.open(p, say); tree = false }
     }
 }
 

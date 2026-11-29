@@ -10,12 +10,14 @@ import base64
 import datetime
 import re
 import time
+import weakref
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
 
 import composerview  # noqa: E402
 import imageviews  # noqa: E402
@@ -274,6 +276,51 @@ def sized(meta, edge, alt):
     return SizedPicture(round(w * scale), round(h * scale), alt)
 
 
+def media(meta, picture_widget):
+    """An ask's picture or silent, looping video in the space its picture would take."""
+    if meta.get("mime") != "video/mp4":
+        return picture_widget
+    width, height = (240, 135) if isinstance(picture_widget, PicturePart) else \
+                    (0, 225) if isinstance(picture_widget, WidePicture) else \
+                    (picture_widget.size[0], round(picture_widget.size[0] * 9 / 16))
+    video = Gtk.Video(autoplay=True, loop=True, hexpand=picture_widget.get_hexpand(),
+                      width_request=width, height_request=height, css_classes=["ask-picture"])
+    video.set_overflow(Gtk.Overflow.HIDDEN)
+    return video
+
+
+def show_media(widget, data, meta, alt):
+    """Play an MP4 without sound, advance a GIF's frames, or show a still picture."""
+    if meta.get("mime") == "video/mp4":
+        stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
+        media_file = Gtk.MediaFile.new_for_input_stream(stream)
+        media_file.set_muted(True)
+        widget.set_media_stream(media_file)
+        return
+    if meta.get("mime") == "image/gif":
+        loader = GdkPixbuf.PixbufLoader.new_with_type("gif")
+        loader.write(data)
+        loader.close()
+        animation = loader.get_animation()
+        frames = animation.get_iter(None)
+        widget.set_paintable(Gdk.Texture.new_for_pixbuf(frames.get_pixbuf()))
+        if not animation.is_static_image():
+            target = weakref.ref(widget)
+
+            def advance():
+                pic = target()
+                if pic is None:
+                    return False
+                frames.advance(None)
+                pic.set_paintable(Gdk.Texture.new_for_pixbuf(frames.get_pixbuf()))
+                GLib.timeout_add(max(20, frames.get_delay_time()), advance)
+                return False
+            GLib.timeout_add(max(20, frames.get_delay_time()), advance)
+        return
+    widget.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(data)))
+    imageviews.make_image_interactive(widget, data, name=alt)
+
+
 class AskMarkdown(markdownview.MarkdownView):
     """An ask's body: Markdown as a message's, a picture on a line of its own as wide as the text, one alone in a
     table's cell shown there, never a file path; each fetched from the ask's host by its name."""
@@ -299,11 +346,10 @@ class AskMarkdown(markdownview.MarkdownView):
         meta = self.listed.get(src)
         if meta is None:
             return markdownview.sel_label(GLib.markup_escape_text(alt or ""))
-        pic = WidePicture(meta.get("width"), meta.get("height"), alt or src)
+        pic = media(meta, WidePicture(meta.get("width"), meta.get("height"), alt or src))
 
         def show(data):
-            pic.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(data)))
-            imageviews.make_image_interactive(pic, data, name=alt or src)
+            show_media(pic, data, meta, alt or src)
         self._load(src, alt, show)
         return pic
 
@@ -320,13 +366,12 @@ class AskMarkdown(markdownview.MarkdownView):
                     continue
                 meta = self.listed[m.group(2)]
                 holder = Gtk.Box(css_classes=["md-cell"], valign=Gtk.Align.FILL)
-                pic = sized(meta, 210, m.group(1))
+                pic = media(meta, sized(meta, 210, m.group(1)))
                 pic.set_halign(Gtk.Align.START)
                 holder.append(pic)
 
-                def show(data, pic=pic, alt=m.group(1)):
-                    pic.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(data)))
-                    imageviews.make_image_interactive(pic, data, name=alt)
+                def show(data, pic=pic, alt=m.group(1), meta=meta):
+                    show_media(pic, data, meta, alt)
                 self._load(m.group(2), m.group(1), show)
                 old = grid.get_child_at(c, r)
                 if old is not None:
@@ -683,17 +728,16 @@ class AskView(Gtk.Box):
         """A picture button: its picture, which a click opens large, over a button with its label, which presses it.
         (the whole, and that button)"""
         meta = next((p for p in self.ask["versions"][n - 1]["pictures"] if p["name"] == b["picture"]), {})
-        pic = PicturePart(meta.get("width") or 4, meta.get("height") or 3, b["label"])
+        pic = media(meta, PicturePart(meta.get("width") or 4, meta.get("height") or 3, b["label"]))
         frame = Gtk.Overlay(child=pic, overflow=Gtk.Overflow.HIDDEN, css_classes=["ask-picture-frame"])
 
         def got(data):
             if data is None:
                 return
             try:
-                pic.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(data)))
+                show_media(pic, data, meta, b["label"])
             except GLib.Error:
                 return
-            imageviews.make_image_interactive(pic, data, name=b["label"])
         picture(self.ask, n, b["picture"], got)
         label = Gtk.Label(label=b["label"], wrap=True, justify=Gtk.Justification.CENTER,
                           wrap_mode=Pango.WrapMode.WORD_CHAR)
@@ -991,15 +1035,23 @@ class AskPage(Gtk.Box):
         self.view = AskView(win, ask)
         self.view.concluded = self.conclude  # (answered with a button: its tab closed, BaudeInternal#363)
         self.view.set_margin_top(18)
-        self.view.set_margin_bottom(18)
         self.view.set_margin_start(28)
         self.view.set_margin_end(28)
+        self.actions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_start=28, margin_end=28,
+                               margin_top=12, margin_bottom=12)
+        for row in (self.view.form_box, self.view.pictures_row, self.view.buttons_row):
+            self.view.remove(row)
+            self.actions.append(row)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.banner = Adw.Banner(title=wording.say("inbox.gone"), revealed=False)
         col.append(self.banner)
         col.append(self.view)
         self.scroll = Gtk.ScrolledWindow(child=col, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.append(self.scroll)
+        self.action_scroll = Gtk.ScrolledWindow(child=self.actions, max_content_height=360,
+                                                propagate_natural_height=True,
+                                                hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.append(self.action_scroll)
         bot = asker(ask) if not ask.get("run") else ask.get("bot") or "Bot"  # (the asking chat, or task's Bot)
         self.writing = composerview.Composer(send_tip=wording.say("inbox.send_to", bot=bot))
         self.writing.set_margin_start(20)

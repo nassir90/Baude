@@ -4065,6 +4065,42 @@ def test_every_chat_has_a_browser_page(app):
         close(win)
 
 
+def test_inbox_dismissed_folded_under_days(app):
+    """The Inbox's Dismissed (BaudeInternal#399): folded till it's opened (kept), and inside, a heading for each day the
+    asks came as the sidebar's days are (Today, Yesterday, Oct 20), newest first."""
+    import scenes_inbox
+    win = scenes_inbox.base(app)
+    try:
+        page = win.open_inbox()
+        pump(0.3)
+        assert not page.dismissed_label.get_visible(), "nothing dismissed: no section"
+        host = next(iter(page.cards.values())).ask["server"]
+        now = time.time()
+        for (key, a), ago in zip(list(host.inbox.items())[:3], (60, 86400 + 60, 3 * 86400 + 60)):
+            host.inbox[key] = {**a, "status": "answered", "at": now - ago,
+                               "answer": {"button": -2, "label": "", "values": {}, "dismissed": True, "at": now}}
+        page.refresh()
+        pump(0.2)
+        assert page.dismissed_label.get_visible() and not page.dismissed_box.get_visible(), "folded by default"
+        page.dismissed_label.arrow.emit("clicked")
+        assert page.dismissed_box.get_visible() and baude.load_settings()["inbox_dismissed_open"] is True
+        kids, heads = [], []
+        child = page.dismissed_box.get_first_child()
+        while child is not None:
+            kids.append(child)
+            if isinstance(child, Gtk.Label):
+                heads.append(child.get_label())
+            child = child.get_next_sibling()
+        assert len(kids) == 6 and isinstance(kids[0], Gtk.Label) and isinstance(kids[1], baude.inboxview.AskCard), heads
+        assert heads[:2] == ["Today", "Yesterday"] and heads[2] not in ("Today", "Yesterday"), heads
+        assert baude.inboxview.InboxPage(win).dismissed_open, "kept: opened again as it was"
+        page.dismissed_label.arrow.emit("clicked")
+        assert not page.dismissed_box.get_visible() and baude.load_settings()["inbox_dismissed_open"] is False
+    finally:
+        baude.save_settings(inbox_dismissed_open=False)
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

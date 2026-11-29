@@ -422,6 +422,8 @@ fun nested(chats: List<Item>): List<Item> {
 @Composable
 fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, String) -> Unit) {
     val c = LocalBaude.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) { HomePrefs.load(ctx) }
     Mesh.tick.value
     val asks = Inbox.all()
     val pending = chatsWhere { !it.asks.isNullOrEmpty() }
@@ -450,9 +452,17 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         }
                     }
                     if (gone.isNotEmpty()) {
-                        item(key = "h:dismissed") { GroupHead(Wording.Inbox.dismissed) }
-                        items(gone, key = { "d:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
-                            DoneCard(h, a) { ask(h, a.id.orEmpty()) }
+                        item(key = "h:dismissed") {
+                            GroupHead(Wording.Inbox.dismissed, folded = !HomePrefs.inboxOpen.value) {
+                                HomePrefs.inboxOpen.value = !HomePrefs.inboxOpen.value
+                                HomePrefs.save()
+                            }
+                        }
+                        if (HomePrefs.inboxOpen.value) for ((n, day) in gone.groupBy { daysAgo(it.second.at?.toDouble() ?: 0.0) }.toSortedMap()) {
+                            item(key = "h:day:$n") { GroupHead(dayLabel(n), small = true) } // (a heading for each day, as the sidebar's)
+                            items(day, key = { "d:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
+                                DoneCard(h, a) { ask(h, a.id.orEmpty()) }
+                            }
                         }
                     }
                     if (pending.isNotEmpty()) {
@@ -488,12 +498,21 @@ private fun ChatRow(item: Item, tag: String?, onClick: () -> Unit) {
     if (item.bot != null && !dead(item.hostId)) BotRow(item, false, tag, onClick) else SessionRow(item, emptySet(), false, tag, onClick)
 }
 
-/** A group's heading (Pending requests, Running), as home's sections' are. */
+/** A group's heading (Pending requests, Running), as home's sections' are; folded: Dismissed's, with the arrow home's
+ * sections have, tapped to fold it (toggle); small: a day's under it. */
 @Composable
-private fun GroupHead(text: String) {
+private fun GroupHead(text: String, folded: Boolean? = null, small: Boolean = false, toggle: () -> Unit = {}) {
     val c = LocalBaude.current
-    Text(text, style = Type.folder.copy(fontSize = Type.body.fontSize * 0.93f), color = c.fg, maxLines = 1,
-        modifier = Modifier.alpha(0.6f).padding(start = Gap.inside + 4.dp, end = Gap.inside, top = 14.dp, bottom = 4.dp))
+    Row(Modifier.fillMaxWidth().padding(top = if (small) 6.dp else 14.dp, bottom = 4.dp)
+        .then(if (folded != null) Modifier.clickable(onClick = toggle) else Modifier),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(text, style = Type.folder.copy(fontSize = Type.body.fontSize * 0.93f), color = c.fg, maxLines = 1,
+            modifier = Modifier.alpha(0.6f).padding(start = Gap.inside + 4.dp + (if (small) 8.dp else 0.dp)))
+        if (folded != null) Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
+            Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
+                if (folded) Wording.Common.expand else Wording.Common.collapse, tint = c.fg, modifier = Modifier.size(16.dp.icon))
+        }
+    }
 }
 
 /** An ask in the Inbox: an inset card on the frame (Panel) as wide as the screen with the chat's gutters, its head

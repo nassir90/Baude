@@ -1213,6 +1213,37 @@ abstract class Screens(private val theme: String) {
         screen("inbox-2-list")
     }
 
+    // (BaudeInternal#399: Dismissed folded till it's opened, then a heading for each day)
+    private fun dismissedFixture() {
+        inboxFixture()
+        val now = System.currentTimeMillis() / 1000.0
+        val gone = dev.baude.android.Inbox.asks.getValue("h1").take(3).zip(listOf(5_000.0, 100_000.0, 260_000.0)).mapIndexed { i, (a, ago) ->
+            Msg.InboxAsk.from(a.json().put("id", "gone$i").put("status", "answered").put("at", now - ago)
+                .put("answer", org.json.JSONObject().put("button", if (i == 0) -2 else 0).put("label", "Approve").put("values", org.json.JSONObject())
+                    .put("dismissed", i == 0).put("at", now - ago + 60)))
+        }
+        dev.baude.android.Inbox.asks["h1"] = dev.baude.android.Inbox.asks.getValue("h1").take(1) + gone
+    }
+
+    @Test @Config(qualifiers = "+h1300dp") fun inboxDismissedFolded() {
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+        dismissedFixture()
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-6-dismissed-folded")
+    }
+
+    @Test @Config(qualifiers = "+h1300dp") fun inboxDismissedOpen() {
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+        dismissedFixture()
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        tap(dev.baude.android.Wording.Inbox.dismissed)
+        laidOut()
+        screen("inbox-7-dismissed")
+        dev.baude.android.HomePrefs.inboxOpen.value = false
+    }
+
     @Test @Config(qualifiers = "+h1300dp") fun inboxAsk() {
         inboxFixture()
         show { dev.baude.android.AskScreen("h1", "deploy", {}) }

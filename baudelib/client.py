@@ -18,7 +18,7 @@ import threading
 import time
 import urllib.parse
 
-from baudelib import claude, errorbook, mesh, selfupdate, toolnames, wire, wording
+from baudelib import claude, counters, errorbook, mesh, selfupdate, toolnames, wire, wording
 
 FORGET_S = 7 * 86400
 RETRY_S = (1, 2, 5, 10, 30)  # a dead host is tried again after these, then every last one
@@ -38,12 +38,36 @@ def _subagent_file(name):
         and os.path.basename(name) == name and "\\" not in name
 
 
+HERE_S = 10  # (this machine's name, as is_here has it: looked at again after this long, a network's DHCP may rename it)
+_HERE = {"at": None, "name": None, "home": None, "real": None, "homes": {}}  # (is_here's: this machine's name, $HOME
+# and its real path, and whether each host's home is it; it's asked of every session the sidebar lists, 170 a second)
+
+
+def _here_name(now):
+    """This machine's name as is_here compares it (lower, without its domain), looked at every HERE_S at most."""
+    if _HERE["at"] is None or now - _HERE["at"] > HERE_S:
+        _HERE["at"], _HERE["name"] = now, socket.gethostname().split(".")[0].lower()
+    return _HERE["name"]
+
+
+def _same_home(home):
+    """Is home (a host's home folder, as it says it) this user's? Each one's real path found once."""
+    if _HERE["home"] != (mine := os.environ.get("HOME")):  # (another HOME: what was found, found again)
+        _HERE["home"], _HERE["real"], _HERE["homes"] = mine, os.path.realpath(os.path.expanduser("~")), {}
+    got = _HERE["homes"].get(home)
+    if got is None:
+        if len(_HERE["homes"]) > 64:
+            _HERE["homes"].clear()
+        got = _HERE["homes"][home] = os.path.realpath(home) == _HERE["real"]
+    return got
+
+
 def is_here(info):
     """Is a server on this machine, as this user (its folders are this one's)?"""
-    if not info or (info.get("host") or "").split(".")[0].lower() != socket.gethostname().split(".")[0].lower():
+    if not info or (info.get("host") or "").split(".")[0].lower() != _here_name(time.monotonic()):
         return False
     home = info.get("home")
-    return not isinstance(home, str) or os.path.realpath(home) == os.path.realpath(os.path.expanduser("~"))
+    return not isinstance(home, str) or _same_home(home)
 
 
 APART_S = 3 * selfupdate.CHECK_S  # (how long a head and its host process run different code before it's said: an
@@ -1019,8 +1043,18 @@ class Network:
             if time.time() - self.saved_at > 5:  # (a host says something changed every time a transcript grows)
                 self.save_later()
             for fn in list(self.listeners):
-                fn()
+                self.tell_one(fn)
         self.dispatch(tell)
+
+    @staticmethod
+    def tell_one(fn):
+        """A listener told, counted as a callback of its own (by its name: counters.callable_name), so telemetry says
+        which of them a change's time went to, not only tell's."""
+        began = time.perf_counter()
+        try:
+            fn()
+        finally:
+            counters.COUNTERS.add("callback", f"network.{counters.callable_name(fn)}", time.perf_counter() - began)
 
     def save_later(self):
         """save, in the background (not on dispatch's thread: servers.json's big), one at once: while one's under
@@ -1074,8 +1108,9 @@ class Network:
             os.makedirs(self.home, exist_ok=True)
             # (another process's or thread's write at once: not into the same file)
             tmp = f"{target}.{os.getpid()}.{threading.get_ident()}.tmp"
+            text = json.dumps(data)  # (C's encoder: json.dump writes it in Python, a hundred thousand writes a save)
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f)
+                f.write(text)
             os.replace(tmp, target)
         except OSError:
             pass

@@ -97,15 +97,13 @@ def held(counts, sizes, before):
     return out
 
 
-def sites(snap, before):
-    """The SITES allocation sites that hold most (TelemetrySite each), each with its change since before (a
-    tracemalloc snapshot; None: the first)."""
-    stats = snap.statistics("lineno")[:SITES]
-    was = {}
-    if before is not None:
-        was = {s.traceback[0]: s for s in before.statistics("lineno")}
+def sites(stats, before):
+    """The SITES allocation sites that hold most (TelemetrySite each), each with its change since before (stats: a
+    tracemalloc snapshot's statistics by line, the most first; before, the last snapshot's, {frame: stat}, kept so it's
+    not worked out again: None, the first)."""
+    was = before or {}
     out = []
-    for s in stats:
+    for s in stats[:SITES]:
         f = s.traceback[0]
         b = was.get(f)
         out.append({"where": f"{f.filename}:{f.lineno}"[-NAME_MAX:], "bytes": s.size, "count": s.count,
@@ -119,7 +117,7 @@ class Snapper:
 
     def __init__(self, app):
         self.app, self.lock = app, threading.Lock()
-        self.before, self.traced = None, None  # ({type: (count, bytes)} of the last; its tracemalloc snapshot)
+        self.before, self.traced = None, None  # ({type: (count, bytes)} of the last; its sites by line, {frame: stat})
         self.busy = False
 
     def take(self, now=None):
@@ -137,8 +135,10 @@ class Snapper:
             if tracemalloc.is_tracing():
                 snap = tracemalloc.take_snapshot().filter_traces(
                     [tracemalloc.Filter(False, tracemalloc.__file__), tracemalloc.Filter(False, __file__)])
-                row["sites"] = sites(snap, self.traced)
-                self.traced = snap
+                stats = snap.statistics("lineno")
+                row["sites"] = sites(stats, self.traced)
+                self.traced = {st.traceback[0]: st for st in stats}
+                del snap, stats
             else:
                 self.traced = None
             row["took"] = round(time.perf_counter() - began, 4)

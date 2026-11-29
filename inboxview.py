@@ -1132,8 +1132,8 @@ class InboxPage(Gtk.ScrolledWindow):
             if not group or sidebar is None:
                 continue
             box = markdownview.group_header(heading, name in folded, lambda name=name: self.fold(name))
-            box.set_margin_top(tokens.px("gap.header-top"))
-            box.set_margin_start(tokens.px("gap.header-start"))
+            box.set_margin_top(tokens.px("rows.header-top"))
+            box.set_margin_start(tokens.px("rows.header-start"))
             self.others.append(Gtk.ListBoxRow(child=box, activatable=False, selectable=False))
             if name in folded:  # (BaudeInternal#410)
                 continue

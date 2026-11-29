@@ -248,13 +248,16 @@ button.sort-on { background: alpha(currentColor, 0.15); }
 levelbar block.filled { background-color: @accent_bg_color; }
 levelbar block.ctx-mid, levelbar block.ctx-high { background-color: @accent_bg_color; }
 levelbar.context-meter trough, levelbar.context-meter block { min-height: 16px; border-radius: 6px; }
-.session-row { padding: {gap.sidebar-row-v} {gap.sidebar-row-h}; }
-/* a compact list: rows 28px apart instead of libadwaita's 38 */
-.session-sidebar list.navigation-sidebar > row { min-height: 26px; padding-top: 1px; padding-bottom: 1px;
-  margin-top: 1px; margin-bottom: 0; }
+/* every compact list on the left, and the Files page's tree: one row's height, padding and sides (rows.*), instead of
+   libadwaita's 38 (pickers.row_line's lines in them) */
+.session-sidebar list.navigation-sidebar > row, listview.file-tree > row {
+  min-height: {rows.row}; padding: {rows.pad} {rows.pad-h}; margin: {rows.space} {rows.margin} 0; }
 .session-sidebar list.navigation-sidebar > row:first-child > box.sidebar-header { margin-top: 0; }
-/* a Bot: twice a chat's height, its picture and its name (baude's SessionSidebar.bot_row) */
-.session-sidebar list.navigation-sidebar > row.bot-row { min-height: {gap.bot-row}; }
+/* a list under a header of its own outside it (Record's, pickers.headed): no padding of its own over its first row or
+   under its last, as the sessions list has none between a header's row and the rows under it */
+.session-sidebar list.navigation-sidebar.headed { padding-top: 0; padding-bottom: 0; }
+/* a Bot: twice a chat's height, its picture and its name (baude's SessionSidebar.bot_row, Record's Bots) */
+.session-sidebar list.navigation-sidebar > row.bot-row { min-height: {rows.bot}; }
 .session-sidebar .bot-name { font-weight: {font.semibold}; }
 .session-sidebar .sidebar-action { min-height: 28px; padding-top: 0; padding-bottom: 0; font-weight: normal; }
 dropdown.choice > button, menubutton.choice > button { font-weight: normal; }
@@ -269,10 +272,10 @@ dropdown.choice popover listview > row, menubutton.choice popover modelbutton, .
 .one-provider { opacity: 0.55; }
 banner label.heading { font-weight: normal; }
 .session-sidebar .sidebar-folder { font-size: {font.small}em; font-weight: {font.bold}; opacity: 0.6; }
-/* the Files page's tree: on the frame, as compact as the sessions list (a list view is a .view, which a GTK theme fills
-   with its views' white, edge to edge of the panel and the window) */
+/* the Files page's tree: on the frame, its rows the sessions list's (above; a list view is a .view, which a GTK theme
+   fills with its views' white, edge to edge of the panel and the window); a level in as far as a nested chat's */
 listview.file-tree { background: none; }
-listview.file-tree > row { min-height: 24px; padding-top: 1px; padding-bottom: 1px; margin-top: 1px; margin-bottom: 0; }
+listview.file-tree treeexpander indent { -gtk-icon-size: {rows.indent}; }
 .session-sidebar .sidebar-folder.current { opacity: 1; color: @accent_color; }
 .session-sidebar .fork-title { opacity: 0.85; }
 .session-sidebar .fork-title.dim-label { opacity: 0.55; }

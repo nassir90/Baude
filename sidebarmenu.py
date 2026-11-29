@@ -284,7 +284,7 @@ class SidebarMenu:
         listed as the host answers, as rotate is."""
         self.rotate(info, demote=True)
 
-    def rotate(self, info, demote=False):
+    def rotate(self, info, demote=False, anyway=False):
         """Rotate: a Bot's conversation archived on its host as a past thread ("<Bot> / <its title>"), and the Bot
         carried on in a new, empty one: listed so as the host answers; a window with the Bot open shows the new one
         (on_network: its listed rotated)."""
@@ -293,6 +293,8 @@ class SidebarMenu:
         r = info["remote"]
 
         def done(reply):
+            if reply.get("code") == "background_running":  # (listed as running something: rotate anyway, letting
+                return self.rotate_anyway(info, demote, reply.get("detail") or "")  # it go, as its agent goes)
             if reply.get("op") != "rotated":
                 toast(self, wording.say("trash.host_refused", host=remote_name(r), op="rotate",
                                         why=baudelib.wire.said(reply)))
@@ -303,7 +305,19 @@ class SidebarMenu:
                         r.forget_mirror(listed["id"])
                     r.sessions[listed["id"]] = listed
             r.network.changed()
-        r.request({"op": "rotate", "session": info["id"], **({"demote": True} if demote else {})}, done)
+        r.request({"op": "rotate", "session": info["id"], **({"demote": True} if demote else {}),
+                   **({"anyway": True} if anyway else {})}, done)
+
+    def rotate_anyway(self, info, demote, what):
+        """A rotate the host refused as the Bot's listed running something in the background: what it says, and
+        Rotate Anyway, which lets that go (a task can end without its agent saying so, and stay listed)."""
+        dlg = Adw.AlertDialog(heading=wording.say("sidebar.rotate_anyway_heading"),
+                              body=wording.say("sidebar.rotate_anyway_body", what=what))
+        dlg.add_response("cancel", wording.say("common.cancel"))
+        dlg.add_response("go", wording.say("sidebar.rotate_anyway"))
+        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.connect("response", lambda _d, resp: resp == "go" and self.rotate(info, demote, anyway=True))
+        dlg.present(self.win)
 
     def bot_set(self, info, reply):
         """A host answered Make Bot…, Bot Settings…, a Bot's Rename… or Turn Back into a Chat: listed as it answered

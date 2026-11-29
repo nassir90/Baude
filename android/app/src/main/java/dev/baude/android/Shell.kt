@@ -59,7 +59,7 @@ import kotlinx.coroutines.launch
 /** One of the bottom bar's pages (Baude's side panel's, the chat's own first). */
 data class Page(val key: String, val title: String, val icon: ImageVector)
 
-/** The pages a chat has, in Baude's side panel's order: a Bot's memory, browser and tasks only while it's a Bot;
+/** The pages a chat has, in Baude's side panel's order: a Bot's memory and tasks only while it's a Bot;
  * each only where its host takes what it asks of it (takes). */
 fun pages(bot: Boolean, hostId: String): List<Page> {
     fun has(op: String) = takes(hostId, op)
@@ -67,7 +67,8 @@ fun pages(bot: Boolean, hostId: String): List<Page> {
         Page("chat", Wording.Chats.chat, Adwaita.Claude),
         Page("meta", "Meta", Adwaita.Meta),
         if (bot && has("memory")) Page("memory", Wording.BotMemory.title, Adwaita.DocumentEdit) else null,
-        if (bot && has("emission_watch")) Page("browser", Wording.BotBrowser.title, Adwaita.WebBrowser) else null,
+        if (has("emission_watch")) Page("browser", Wording.BotBrowser.title, Adwaita.WebBrowser) else null, // (every
+        // chat's: the profile its tools drive, a Bot's own, BaudeInternal#338)
         if (bot && has("tasks")) Page("tasks", Wording.Tasks.title, Adwaita.Alarm) else null,
         Page("agents", Wording.SidePanel.subagents, Adwaita.SystemUsers),
         Page("processes", Wording.SidePanel.processes, Adwaita.UtilitiesTerminal),
@@ -192,7 +193,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
                 Box(Modifier.weight(1f)) { MetaPage(at, here) }
             }
             "memory" -> MemoryPage(at, sid, here)
-            "browser" -> BrowserPage(at, sid, bot?.name.orEmpty(), here)
+            "browser" -> BrowserPage(at, sid, bot?.name.orEmpty(), here, browserOf(at, sid, bot?.name))
             "tasks" -> TasksPage(at, sid, here)
             "agents" -> SubagentsPage(chat)
             "processes" -> ProcessesPage(chat, here)
@@ -347,3 +348,10 @@ fun StatusPage(icon: ImageVector, title: String, description: String? = null) {
             textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
     }
 }
+
+
+/** The browser a chat has (browserpane.whose_for): a Bot's own; else the profile its host says its tools drive (its
+ * listing's browser); else the chats' shared one. */
+fun browserOf(hostId: String, sid: String, botName: String?): Msg.BotRef =
+    if (botName != null) Msg.BotRef(id = sid, name = botName)
+    else Mesh.session(hostId, sid)?.browser?.takeIf { !it.id.isNullOrBlank() } ?: Msg.BotRef(id = "chats", name = "Chats")

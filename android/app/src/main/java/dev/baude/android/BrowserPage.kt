@@ -163,11 +163,11 @@ private class Calls(val hostId: String, val bot: Msg.BotRef, val failed: (String
  * from here (a tap clicks, a drag scrolls, the keyboard types into the page), with back, forward, reload, the address,
  * a new tab, its tabs and what its pages ask; Read-only keeps it from being driven. */
 @Composable
-fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean) {
+fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profile: Msg.BotRef? = null) {
     val c = LocalBaude.current
     val ctx = LocalContext.current
     val density = LocalDensity.current
-    val bot = remember(sid, name) { Msg.BotRef(id = sid, name = name) }
+    val bot = remember(sid, name, profile?.id) { profile ?: Msg.BotRef(id = sid, name = name) } // (whose: browserOf)
     val watch = remember(hostId, sid) { Watch(hostId, bot) }
     var said by remember { mutableStateOf<String?>(null) }
     val calls = remember(hostId, sid) { Calls(hostId, bot) { said = it } }

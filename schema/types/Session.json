@@ -147,10 +147,8 @@
       "description": "The session it was forked from."
     },
     "browser": {
-      "type": ["object", "null"],
-      "description": "The browser profile its browser tools drive ({id, name}: a Bot's own, a named one, its Bot's, or the chats' shared one): what a head's Browser page watches for it.",
-      "properties": {"id": {"type": "string"}, "name": {"type": "string"}},
-      "required": ["id", "name"]
+      "anyOf": [{"$ref": "BotRef.json"}, {"type": "null"}],
+      "description": "The browser profile its browser tools drive (a Bot's own, a named one, its Bot's, or the chats' shared one): what a head's Browser page watches for it."
     },
     "spawned_by": {
       "type": ["string", "null"],

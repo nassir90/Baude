@@ -119,6 +119,12 @@ def callable_name(fn):
     """A function's name as a count has it: module.Class.method (a lambda's, with its line), of what fn stands for
     (resolved's: what a wrapper such as sessionlist.on_main's lambda runs, not the wrapper)."""
     fn = resolved(fn)
+    if getattr(fn, "__code__", None) is None and getattr(getattr(fn, "__func__", None), "__code__", None) is None:
+        if (owner := getattr(fn, "__self__", None)) is not None and not isinstance(owner, type(sys)) and \
+                getattr(fn, "__name__", None):  # (a bound method of GTK's or C's: its object's class and its name)
+            return f"{type(owner).__module__}.{type(owner).__qualname__}.{fn.__name__}"
+        if not hasattr(fn, "__qualname__") and callable(fn):  # (an object called: its class's __call__)
+            return f"{type(fn).__module__}.{type(fn).__qualname__}.__call__"
     fn = getattr(fn, "__func__", fn)
     mod = getattr(fn, "__module__", None) or "?"
     name = getattr(fn, "__qualname__", None) or type(fn).__qualname__
@@ -180,6 +186,8 @@ def _called(fn, code):
             return None
         got = getattr(got, attr)
     if isinstance(got, functools.partial) or getattr(getattr(got, "__func__", got), "__code__", None) is not None:
+        return got
+    if callable(got) and not isinstance(got, type):  # (GTK's or C's own: on_main(widget.queue_draw), named by it)
         return got
     return None
 

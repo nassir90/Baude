@@ -7,7 +7,9 @@ row: PictureGrid, AskView.picture_button) and Route to…, a model's answer to c
 (baudelib.client.Remote.inbox, as inbox_changed tells it); what's done is asked of the ask's host (baudelib/inbox.py).
 """
 import base64
+import collections
 import datetime
+import hashlib
 import os
 import re
 import time
@@ -50,6 +52,11 @@ _ANY_IMAGE = re.compile(r"!\[([^\]]*)\]\(([^)\s]+)\)")
 _PICTURES = {}  # ((host key, ask id, version, name): its bytes, as fetched) — the last PICTURES_KEPT
 _FETCHING = {}  # (the same key: what waits on it)
 PICTURES_KEPT = 64
+STILL_EDGE = 1100  # (a still's longest side, in logical pixels, as it's decoded: none's drawn larger in an ask; the
+# large view decodes its own, whole)
+_STILLS = collections.OrderedDict()  # ((its bytes' digest, its decoded edge in pixels): Gdk.Texture) — every picture
+# that shows the same still shares one, the least lately used let go of past STILLS_BYTES
+STILLS_BYTES = 192 * 2**20
 
 
 def css():
@@ -380,8 +387,29 @@ def show_media(widget, data, meta, alt):
                 return False
             GLib.timeout_add(max(20, frames.get_delay_time()), advance)
         return
-    widget.set_paintable(Gdk.Texture.new_from_bytes(GLib.Bytes.new(data)))
+    widget.set_paintable(still_texture(data, widgets.screen_scale(widget if widget.get_realized() else None)))
     imageviews.make_image_interactive(widget, data, name=alt)
+
+
+def still_texture(data, scale):
+    """A still picture's texture, its longest side STILL_EDGE logical pixels at most at this scale, decoded once for
+    all that show it (_STILLS): each card, preview, picture button and chat that showed an ask's picture decoded it
+    whole again, and a tall phone screenshot whole is 44 MB, so a window held hundreds of MB of the same pictures."""
+    edge = round(STILL_EDGE * scale)
+    key = (hashlib.blake2b(data, digest_size=16).digest(), edge)
+    tex = _STILLS.get(key)
+    if tex is not None:
+        _STILLS.move_to_end(key)
+        return tex
+    dims = widgets.image_dims(data)
+    tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data)) if dims and max(dims) <= edge else \
+        widgets.scaled_texture(data, STILL_EDGE, scale)
+    _STILLS[key] = tex
+    held = sum(t.get_width() * t.get_height() * 4 for t in _STILLS.values())
+    while held > STILLS_BYTES and len(_STILLS) > 1:
+        _k, gone = _STILLS.popitem(last=False)
+        held -= gone.get_width() * gone.get_height() * 4
+    return tex
 
 
 class AskMarkdown(markdownview.MarkdownView):

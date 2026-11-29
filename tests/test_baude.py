@@ -3905,24 +3905,26 @@ def test_bot_docs_breadcrumb_and_tree(app):
         page.show({"id": "11111111-1111-4111-8111-111111111111", "remote": Host(), "bot": True})
         pump(0.3)
         assert page.bar.get_visible() and page.editor.kept() == "remember", page.editor.kept()
-        crumbs = [c.get_label() for c in iter_children(page.crumbs)]
-        assert crumbs == ["docs", "›", "memory.md"], crumbs
-        assert [r.path for r in walk(page.tree) if hasattr(r, "path")] == \
+        crumbs = page.crumb_labels()
+        assert crumbs == ["docs", "/", "memory.md"], crumbs
+        rows = page.tree_selection.get_model()
+        assert [rows.get_row(i).get_item().path for i in range(rows.get_n_items())] == \
             ["guides", "guides/deep", "guides/deep/x.md", "guides/style.md", "memory.md"]
+        assert not any(isinstance(w, Gtk.Image) and w.get_icon_name() == "pan-down-symbolic" for w in walk(page.crumbs))
         page.tree_btn.set_active(True)
         assert page.tree_scroll.get_visible()
         page.pick("guides/style.md")
         pump(0.3)
         assert page.editor.kept() == "# Style" and page.doc == "guides/style.md"
-        labels = [c.get_label() for c in iter_children(page.crumbs)]
-        assert labels == ["docs", "›", "guides", "›", "style.md"], labels
+        labels = page.crumb_labels()
+        assert labels == ["docs", "/", "guides", "/", "style.md"], labels
         page.notebook["pages"][botmemory.PAGE] = "# Style\nmore"
         page.editor.reload(pending=True)
         page.doc_base = "# Style"
         page.flush()
         assert docs["guides/style.md"] == "# Style\nmore", docs
         page.pick("guides/deep", directory=True)
-        assert [c.get_label() for c in iter_children(page.crumbs)] == ["docs", "›", "guides", "›", "deep"]
+        assert page.crumb_labels() == ["docs", "/", "guides", "/", "deep"]
         page.pick("memory.md")
         pump(0.3)
         assert page.doc is None and page.editor.kept() == "remember"

@@ -16,7 +16,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 import widgets  # noqa: E402
 from baudelib import wire, wording  # noqa: E402
@@ -208,9 +208,14 @@ class BotMemory(Gtk.Box):
         self.bar.append(self.tree_btn)
         self.append(self.bar)
         body = Gtk.Box(vexpand=True)
-        self.tree = Gtk.ListBox(css_classes=["navigation-sidebar"])
-        self.tree.connect("row-activated", lambda _l, row: self.pick(row.path, row.directory))
-        self.tree_scroll = Gtk.ScrolledWindow(child=self.tree, width_request=200, visible=False,
+        import pickers
+        factory = Gtk.SignalListItemFactory()  # (as the Files page's tree is: codeview.FileTree)
+        factory.connect("setup", self._tree_setup)
+        factory.connect("bind", self._tree_bind)
+        self.tree = pickers.TreeListView(line_x=8, factory=factory, single_click_activate=True,
+                                         css_classes=["navigation-sidebar", "file-tree"])
+        self.tree.connect("activate", self._tree_activate)
+        self.tree_scroll = Gtk.ScrolledWindow(child=self.tree, width_request=220, visible=False,
                                               hscrollbar_policy=Gtk.PolicyType.NEVER)
         body.append(self.tree_scroll)
         self.main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
@@ -502,7 +507,7 @@ class BotMemory(Gtk.Box):
                       key=lambda e: (not e["directory"], e["path"].lower()))
 
     def draw_crumbs(self):
-        """docs › a folder › … › the doc: each folder's a menu of what's in it; a folder picked, its menu opened."""
+        """docs / a folder / … / the doc: each folder's a menu of what's in it; a folder picked, its menu opened."""
         while (child := self.crumbs.get_first_child()) is not None:
             self.crumbs.remove(child)
         folder = self.at_dir if self.at_dir is not None else self.shown_path().rpartition("/")[0]
@@ -511,26 +516,35 @@ class BotMemory(Gtk.Box):
         for i in range(len(parts) + 1):
             here = "/".join(parts[:i])
             if i:
-                self.crumbs.append(Gtk.Label(label="›", css_classes=["dim-label"]))
-            last = Gtk.MenuButton(label=parts[i - 1] if i else wording.say("bot_memory.docs"),
-                                  css_classes=["flat"], popover=self.level_menu(here))
-            last.folder = here
+                self.crumbs.append(Gtk.Label(label="/", css_classes=["dim-label"]))
+            last = Gtk.MenuButton(child=Gtk.Label(label=parts[i - 1] if i else wording.say("bot_memory.docs")),
+                                  css_classes=["flat"], popover=self.level_menu(here))  # (a child of its own: no
+            last.folder = here                                                          # arrow beside it)
             self.crumbs.append(last)
         if self.at_dir is None:
-            self.crumbs.append(Gtk.Label(label="›", css_classes=["dim-label"]))
+            self.crumbs.append(Gtk.Label(label="/", css_classes=["dim-label"]))
             self.crumbs.append(Gtk.Label(label=self.shown_path().rpartition("/")[2], margin_start=6, margin_end=6,
                                          css_classes=["heading"]))
         return last
 
+    def crumb_labels(self):
+        """What the breadcrumb says, in order (its tests')."""
+        out, child = [], self.crumbs.get_first_child()
+        while child is not None:
+            out.append(child.get_label() if isinstance(child, Gtk.Label) else child.get_child().get_label())
+            child = child.get_next_sibling()
+        return out
+
     def level_menu(self, folder):
         """A folder's menu: what's in it, a folder opened in the breadcrumb, a doc shown."""
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        pop = Gtk.Popover(child=box)
+        pop = Gtk.Popover(child=box, css_classes=["menu"])
         for e in self.children(folder):
             name = e["path"].rpartition("/")[2]
             b = Gtk.Button(css_classes=["flat"])
             row = Gtk.Box(spacing=8)
-            row.append(Gtk.Image.new_from_icon_name("folder-symbolic" if e["directory"] else "text-x-generic-symbolic"))
+            row.append(Gtk.Image.new_from_icon_name("folder-symbolic") if e["directory"] else
+                       Gtk.Image.new_from_gicon(self._file_icon(name)))
             row.append(Gtk.Label(label=name, xalign=0))
             b.set_child(row)
             b.connect("clicked", lambda _b, e=e: (pop.popdown(), self.pick(e["path"], e["directory"])))
@@ -540,26 +554,64 @@ class BotMemory(Gtk.Box):
                                  margin_top=6, margin_bottom=6, margin_start=8, margin_end=8))
         return pop
 
-    def draw_tree(self):
-        """Every doc and folder, indented by depth; the one shown picked."""
-        while (child := self.tree.get_first_child()) is not None:
-            self.tree.remove(child)
+    @staticmethod
+    def _file_icon(name):
+        import codeview
+        return codeview.file_icon(name)
 
-        def add(folder, depth):
-            for e in self.children(folder):
-                row = Gtk.ListBoxRow()
-                line = Gtk.Box(spacing=6, margin_start=6 + 14 * depth)
-                line.append(Gtk.Image.new_from_icon_name("folder-symbolic" if e["directory"] else
-                                                         "text-x-generic-symbolic"))
-                line.append(Gtk.Label(label=e["path"].rpartition("/")[2], xalign=0, ellipsize=3))
-                row.set_child(line)
-                row.path, row.directory = e["path"], e["directory"]
-                self.tree.append(row)
-                if e["path"] == self.shown_path():
-                    self.tree.select_row(row)
-                if e["directory"]:
-                    add(e["path"], depth + 1)
-        add("", 0)
+    def _nodes(self, folder):
+        import codeview
+        store = Gio.ListStore(item_type=codeview.FileNode)
+        for e in self.children(folder):
+            store.append(codeview.FileNode(e["path"], e["directory"]))
+        return store
+
+    def draw_tree(self):
+        """Every doc and folder as the Files page's tree has them: folders open, joined lines down to what's in
+        them; the one shown picked."""
+        model = Gtk.TreeListModel.new(self._nodes(""), False, True,
+                                      lambda n: self._nodes(n.path) if n.is_dir else None)
+        self.tree_selection = Gtk.SingleSelection(model=model, autoselect=False, can_unselect=True)
+        self.tree.set_model(self.tree_selection)
+        for i in range(model.get_n_items()):
+            if model.get_row(i).get_item().path == self.shown_path():
+                self.tree_selection.set_selected(i)
+                break
+
+    def _tree_setup(self, _factory, item):
+        exp = Gtk.TreeExpander(indent_for_icon=False, hide_expander=True)  # (a folder's open or closed icon says it)
+        box = Gtk.Box(spacing=6)
+        exp.tree_anchor = Gtk.Image(width_request=16)
+        box.append(exp.tree_anchor)
+        box.append(Gtk.Label(xalign=0, ellipsize=3, hexpand=True))
+        exp.set_child(box)
+        item.set_child(exp)
+
+    def _tree_bind(self, _factory, item):
+        row, exp = item.get_item(), item.get_child()
+        node = row.get_item()
+        exp.set_list_row(row)
+        icon, label = exp.get_child().get_first_child(), exp.get_child().get_last_child()
+        name = node.path.rpartition("/")[2]
+        if getattr(exp, "opened", None) is not None:
+            exp.opened[0].disconnect(exp.opened[1])
+            exp.opened = None
+        if node.is_dir:
+            def folder(*_a, row=row, icon=icon):
+                icon.set_from_icon_name("folder-open-symbolic" if row.get_expanded() else "folder-symbolic")
+            folder()
+            exp.opened = (row, row.connect("notify::expanded", folder))
+        else:
+            icon.set_from_gicon(self._file_icon(name))
+        label.set_label(name)
+
+    def _tree_activate(self, _view, pos):
+        row = self.tree_selection.get_model().get_row(pos)
+        node = row.get_item()
+        if node.is_dir:
+            row.set_expanded(not row.get_expanded())
+        else:
+            self.pick(node.path)
 
     def pick(self, path, directory=False):
         """A doc shown (its memory, or another, read whole from its host), or a folder opened in the breadcrumb."""

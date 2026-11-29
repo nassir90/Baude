@@ -346,7 +346,12 @@ class Server(ServerRunning, ServerSessions):
         if (agent := models.proxied(model)) is not None:  # (another member's, run there: while it's in the mesh)
             return any(m.get("id") == agent[0] for m in self.mesh.view()["members"])
         if models.model_program(model) in ("claude", "codex", "antigravity"):
-            return not models.launch(model, None, None)["missing"]
+            if models.launch(model, None, None)["missing"]:
+                return False
+            if models.model_program(model) == "antigravity" and model != "antigravity/default":  # (agy here isn't
+                listed = [m["value"] for m in self.antigravity_models()]  # every Antigravity model: one it lists)
+                return not listed or model in listed
+            return True
         if isinstance(model, str) and model.startswith(models.SERVED):
             return providers.pi_installed()
         return any(m["value"] == model for m in models.runnable_models())

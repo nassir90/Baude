@@ -96,6 +96,7 @@
     "five_hour": "5h",
     "week": "Week",
     "neon": "Neon",
+    "extra_usage": "Extra usage",
     "resets_in": "resets in {$time}"
   }
 }

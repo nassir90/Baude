@@ -47,6 +47,28 @@ def usage_meter(fraction, text):
 
 
 FAMILIES = (("gemini_", "subscriptions.neon"), ("claude_gpt_", "report.claude"))  # (Antigravity's limits: its models' kinds)
+WINDOWS = ("five_hour", "seven_day")  # (Claude's whole subscription's windows: a model's are these with its name after)
+
+
+def family(key):
+    """A limit's place among its subscription's (order, heading: None, or what to say over it): the whole
+    subscription's first, unheaded; a Claude model's own (seven_day_opus) under its name (Opus); Antigravity's kinds of
+    model (FAMILIES); extra usage, billed, last."""
+    if "overage" in key:
+        return (9, wording.say("subscriptions.extra_usage"))
+    for i, (prefix, said) in enumerate(FAMILIES):
+        if key.startswith(prefix):
+            return (5 + i, wording.say(said))
+    for window in WINDOWS:
+        if key.startswith(window + "_"):
+            return (2, key[len(window) + 1:].replace("_", " ").title())
+    return (0, None)
+
+
+def slot(key):
+    """A limit's column in a two-column row: 5h's the first, Week's the second (a lone Week there, in line with every
+    row's); None for another, which takes the next free one."""
+    return 0 if ("five_hour" in key or "5_hour" in key) else 1 if ("seven_day" in key or "7_day" in key) else None
 
 
 def resets_in(resets):
@@ -67,10 +89,10 @@ def resets_in(resets):
 
 
 def short_name(key, name):
-    """A limit's name in a ledger row: 5h, Week (whoever's windows they are), else its own."""
-    if key.endswith(("five_hour", "5_hour")):
+    """A limit's name in a ledger row: 5h, Week (whoever's windows they are: its heading says whose), else its own."""
+    if slot(key) == 0:
         return wording.say("subscriptions.five_hour")
-    if key.endswith(("seven_day", "7_day")):
+    if slot(key) == 1:
         return wording.say("subscriptions.week")
     return name
 
@@ -80,7 +102,8 @@ def limit_lines(grid, read, as_of=None, columns=2, narrow=None):
     or what to say instead) drawn into grid (a Subscriptions row's, two to a line; ☰'s usage row's, one: columns):
     its limits, each its short name, when it
     resets at the right (its full time as the tip), the context bar under them with its percentage (Antigravity's
-    under a heading for each kind of model: FAMILIES); its reported cost dim; Last update <how long ago> dim where
+    under a heading for each kind of model; a Claude model's own under its name; extra usage last, under its own:
+    family), 5h and Week each in their own column (slot); its reported cost dim; Last update <how long ago> dim where
     they're as its chats' turns last said them (as_of). narrow (☰'s: its width in characters): a name cut with … where it
     doesn't fit, what's said instead wrapped within it. The limits drawn, back."""
     while (child := grid.get_first_child()) is not None:
@@ -94,16 +117,26 @@ def limit_lines(grid, read, as_of=None, columns=2, narrow=None):
                               css_classes=["dim-label"], **({"wrap": True, "max_width_chars": narrow} if narrow else
                                                             {"ellipsize": Pango.EllipsizeMode.END})), 0, 0, columns, 1)
         return []
-    families = [(None, [lim for lim in read if not lim[0].startswith(tuple(f for f, _s in FAMILIES))])] + \
-        [(said, [lim for lim in read if lim[0].startswith(prefix)]) for prefix, said in FAMILIES]
+    groups = {}
+    for lim in read:
+        groups.setdefault(family(lim[0]), []).append(lim)
     y = 0
-    for said, limits in families:
-        if not limits:
-            continue
-        if said is not None:
-            grid.attach(Gtk.Label(label=wording.say(said), xalign=0, css_classes=["caption-heading"]), 0, y, columns, 1)
+    for (_order, said), limits in sorted(groups.items(), key=lambda g: (g[0][0], g[0][1] or "")):
+        places, taken = [], set()  # (each limit's (line, column): 5h and Week in their own columns, the rest after)
+        for key, *_rest in limits:
+            want = slot(key) if columns == 2 else None
+            at = next(i for i in range(len(limits) * columns + columns)
+                      if i not in taken and (want is None or i % columns == want))
+            taken.add(at)
+            places.append(at)
+        beside = said is not None and columns == 2 and all(at % 2 == 1 for at in places) and len(places) == 1
+        if said is not None and not beside:  # (over its bars; a lone Week's beside it, in the 5h column it leaves)
+            grid.attach(Gtk.Label(label=said, xalign=0, css_classes=["caption-heading"]), 0, y, columns, 1)
             y += 1
-        for i, (key, name, percent, resets) in enumerate(limits):
+        elif beside:
+            grid.attach(Gtk.Label(label=said, xalign=0, valign=Gtk.Align.END, css_classes=["caption-heading"]), 0, y, 1, 1)
+            places = [1]
+        for (key, name, percent, resets), at in zip(limits, places):
             cell = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
             line = Gtk.Box(spacing=6)
             line.append(Gtk.Label(label=short_name(key, name), xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
@@ -114,8 +147,11 @@ def limit_lines(grid, read, as_of=None, columns=2, narrow=None):
                                       tooltip_text=limit_label(key, name, resets)))
             cell.append(line)
             cell.append(usage_meter(percent / 100, wording.say("subscriptions.usage_percent", percent=f"{percent:g}")))
-            grid.attach(cell, i % columns, y + i // columns, 1, 1)
-        y += (len(limits) + columns - 1) // columns
+            grid.attach(cell, at % columns, y + at // columns, 1, 1)
+        for free in range(columns if columns > 1 else 0):  # (a column a line leaves empty kept: a lone bar half wide)
+            if not any(at % columns == free for at in places) and not (beside and free == 0):
+                grid.attach(Gtk.Box(), free, y, 1, 1)
+        y += max(places) // columns + 1
     notes = []
     if isinstance(tracked, dict) and isinstance(tracked.get("cost_usd"), (int, float)):
         notes.append(Gtk.Label(label=wording.say("subscriptions.antigravity_cost", cost=f"{tracked['cost_usd']:.4f}"),

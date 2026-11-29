@@ -166,6 +166,15 @@ abstract class Screens(private val theme: String) {
         screen("05k-subscriptions-codex-usage")
     }
 
+    // (Settings → Subscriptions with Work's model limits under Opus and Sonnet, Home weekly only (its Week in the Week
+    // column), Personal exhausted with extra usage under its own heading)
+    @Test fun subscriptionsLimits() {
+        accountsFixture(edges = true)
+        show { SettingsScreen({}, {}, page = 1) }
+        laidOut()
+        screen("05z-subscriptions-limits")
+    }
+
     // (Settings → Subscriptions opened while each card's usage read is still out: what workshop last read of each, greyed)
     @Test fun subscriptionsLastRead() {
         accountsFixture(reading = true)
@@ -976,7 +985,7 @@ abstract class Screens(private val theme: String) {
 
     /** workshop's accounts; reading: each usage read left unanswered, the host's last reading of each in every answer. */
     private fun accountsFixture(reading: Boolean = false, listing: Boolean = true, disabled: Boolean = false,
-                                resume: Boolean = false) {
+                                resume: Boolean = false, edges: Boolean = false) {
         FixtureConnection.up(activity, Mesh.hosts.first()) { m ->
             if (m.optString("op") != "accounts" || (reading && m.optString("what") == "usage") ||
                 (!listing && m.optString("what") == "list")) null
@@ -987,7 +996,16 @@ abstract class Screens(private val theme: String) {
                 .apply {
                     if (disabled) put("disabled", org.json.JSONArray(listOf("w1"))).put("auto_disable", org.json.JSONArray(listOf("h2")))
                     if (resume) put("auto_resume", org.json.JSONArray(listOf("h2")))
+                    fun limit(key: String, percent: Int, h: Int) = org.json.JSONObject().put("name", key.replace('_', ' '))
+                        .put("key", key).put("percent", percent).put("resets", System.currentTimeMillis() / 1000 + h * 3600 + 720)
                     fun limits(id: String): org.json.JSONArray {
+                        if (edges) when (id) { // (a Claude model's own limits, a weekly-only plan, extra usage)
+                            "w1" -> return org.json.JSONArray(listOf(limit("five_hour", 40, 2), limit("seven_day", 55, 50),
+                                limit("seven_day_opus", 70, 50), limit("seven_day_sonnet", 20, 50)))
+                            "h2" -> return org.json.JSONArray(listOf(limit("seven_day", 35, 80)))
+                            "p1" -> return org.json.JSONArray(listOf(limit("five_hour", 100, 1), limit("seven_day", 80, 30),
+                                limit("seven_day_overage", 15, 30)))
+                        }
                         val (five, seven) = mapOf("w1" to (25 to 40), "h2" to (72 to 18), "codex" to (37 to 61),
                             "p1" to (8 to 3))[id] ?: (5 to 12)
                         return org.json.JSONArray(listOf(

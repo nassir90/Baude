@@ -72,10 +72,24 @@ fun resetsIn(resets: Double?): String? {
     return Wording.Subscriptions.resetsIn(time = span)
 }
 
-/** A limit's name in a row: 5h, Week (whoever's windows they are), else its own. */
-fun shortName(l: HostAccounts.Limit) = when {
-    l.key.endsWith("five_hour") || l.key.endsWith("5_hour") -> Wording.Subscriptions.fiveHour
-    l.key.endsWith("seven_day") || l.key.endsWith("7_day") -> Wording.Subscriptions.week
+/** A limit's column in a two-column row (subscriptionparts.slot): 5h's the first, Week's the second; null for another. */
+fun slot(key: String) = if ("five_hour" in key || "5_hour" in key) 0 else if ("seven_day" in key || "7_day" in key) 1 else null
+
+/** A limit's place among its subscription's (subscriptionparts.family): its order and heading (null: none); the whole
+ * subscription's first, unheaded; a Claude model's own (seven_day_opus) under its name (Opus); Antigravity's kinds of
+ * model (FAMILIES); extra usage, billed, last. */
+fun family(key: String): Pair<Int, String?> {
+    if ("overage" in key) return 9 to Wording.Subscriptions.extraUsage
+    FAMILIES.forEachIndexed { i, (prefix, said) -> if (key.startsWith(prefix)) return 5 + i to said }
+    for (window in listOf("five_hour", "seven_day")) if (key.startsWith(window + "_"))
+        return 2 to key.removePrefix(window + "_").split('_').joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+    return 0 to null
+}
+
+/** A limit's name in a row: 5h, Week (whoever's windows they are: its heading says whose), else its own. */
+fun shortName(l: HostAccounts.Limit) = when (slot(l.key)) {
+    0 -> Wording.Subscriptions.fiveHour
+    1 -> Wording.Subscriptions.week
     else -> l.name
 }
 
@@ -116,16 +130,25 @@ fun LimitLines(usage: HostAccounts.Usage?, last: List<HostAccounts.Limit>?, modi
         // (Antigravity's latest context isn't shown: it says nothing of the subscription, BaudeInternal#343)
         val cost = tracked?.cost?.let { Wording.Subscriptions.antigravityCost(cost = "%.4f".format(java.util.Locale.ROOT, it)) }
         if (limits == null && cost == null) Text(usage?.said ?: Wording.Subscriptions.checking, style = Type.body, color = c.dim)
-        if (limits != null) {
-            val prefixes = FAMILIES.map { it.first }
-            val families = listOf<Pair<String?, List<HostAccounts.Limit>>>(null to limits.filter { l -> prefixes.none { l.key.startsWith(it) } }) +
-                FAMILIES.map { (prefix, said) -> said to limits.filter { it.key.startsWith(prefix) } }
-            for ((said, mine) in families) {
-                if (mine.isEmpty()) continue
-                if (said != null) Text(said, style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = c.fg)
-                for (line in mine.chunked(columns)) Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    for (l in line) LimitCell(l, Modifier.weight(1f))
-                    repeat(columns - line.size) { Box(Modifier.weight(1f)) }
+        if (limits != null) for ((head, mine) in limits.groupBy { family(it.key) }.entries
+                .sortedWith(compareBy({ it.key.first }, { it.key.second.orEmpty() }))) {
+            val said = head.second
+            // (each limit's place, line * columns + column: 5h and Week in their own columns, the rest after)
+            val taken = HashSet<Int>()
+            val places = mine.map { l ->
+                val want = if (columns == 2) slot(l.key) else null
+                generateSequence(0) { it + 1 }.first { it !in taken && (want == null || it % columns == want) }.also { taken.add(it) }
+            }
+            val beside = said != null && columns == 2 && places.size == 1 && places[0] % 2 == 1 // (a lone Week: its heading beside it)
+            if (said != null && !beside) Text(said, style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = c.fg)
+            for (line in 0..places.max() / columns) Row(horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.Bottom) {
+                for (col in 0 until columns) {
+                    val i = places.indexOf(line * columns + col)
+                    if (i >= 0) LimitCell(mine[i], Modifier.weight(1f))
+                    else Box(Modifier.weight(1f)) {
+                        if (beside && col == 0) Text(said!!, style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = c.fg)
+                    }
                 }
             }
         }

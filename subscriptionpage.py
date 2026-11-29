@@ -1195,11 +1195,19 @@ class _ClaudeLogin(Gtk.Box):
         self.cancel.connect("clicked", lambda *_: self.cancelled())
         self.again = Gtk.Button(label=wording.say("common.try_again"), visible=False, css_classes=["suggested-action"])
         self.again.connect("clicked", again)
-        buttons = Gtk.Box(spacing=6, halign=Gtk.Align.START)
-        buttons.append(self.again)
-        buttons.append(self.cancel)
-        for w in (self.title, self.body, self.row, self.note, buttons):
+        self.buttons = Gtk.Box(spacing=6, halign=Gtk.Align.START)
+        self.buttons.append(self.again)
+        self.buttons.append(self.cancel)
+        for w in (self.title, self.body, self.row, self.note, self.buttons):
             self.append(w)
+        self.row.connect("notify::visible", lambda *_: self.place_cancel())
+
+    def place_cancel(self):
+        """Cancel beside Continue while there's a code to paste, else on its own line (BaudeInternal#390)."""
+        home = self.row if self.row.get_visible() else self.buttons
+        if self.cancel.get_parent() is not home:
+            self.cancel.get_parent().remove(self.cancel)
+            home.append(self.cancel)
 
     def say(self, title, body="", dim=False, markup=False):
         self.title.set_markup(f"<b>{html.escape(title)}</b>")
@@ -1728,6 +1736,7 @@ def sign_in_again(page, account):
         submit.connect("clicked", start)
         dialog.connect("response", lambda *_: login.stop())
         dialog.present(page)
+        start()  # (nothing to fill in: signing in at once, not a Sign In to press first, BaudeInternal#389)
         return dialog
     if account["provider"] == "antigravity":
         dialog, form, status, submit, say = _form(page, wording.say("subscriptions.sign_in_heading",
@@ -1741,6 +1750,7 @@ def sign_in_again(page, account):
         submit.connect("clicked", start)
         dialog.connect("response", lambda *_: card.stop())
         dialog.present(page)
+        start()  # (#389)
         return dialog
     dialog, form, status, submit, say = _form(page, wording.say("subscriptions.sign_in_heading", name=account["name"]),
                                               wording.say("sign_in.sign_in"))
@@ -1759,6 +1769,7 @@ def sign_in_again(page, account):
     submit.connect("clicked", lambda *_: card.start({"what": "sign_in", "id": account["id"]}, account["name"]))
     dialog.connect("response", lambda *_: card.stop())
     dialog.present(page)
+    card.start({"what": "sign_in", "id": account["id"]}, account["name"])  # (#389)
     return dialog
 
 

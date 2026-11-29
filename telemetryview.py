@@ -281,6 +281,8 @@ class Recorder:
         here = self.network.here_alive()
         if here is None:
             return done(False)
+        if msg.get("errors") and not here.info.get("traces"):  # (a host before traces: an error's would be refused)
+            msg["errors"] = [{k: v for k, v in e.items() if k not in ("trace", "senders")} for e in msg["errors"]]
         if wait:
             return done(here.call(msg, timeout=1).get("op") == "telemetry_kept")
         here.request(msg, lambda r: done(r.get("op") == "telemetry_kept"))

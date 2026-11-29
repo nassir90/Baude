@@ -753,6 +753,8 @@ class Info(Obj):
         name (string): Its name.
         group (string): Its default group.
         version (integer): The wire version it speaks.
+        traces (boolean): true: it takes a request's trace (Trace), and keeps who sent the requests it answers
+            with an error; one that doesn't say would refuse a request with one.
         models (array of object): Every model it can run: {value, displayName}, a Codex model's as its catalogue
             has it.
         host (string): Its machine's host name.
@@ -1654,10 +1656,14 @@ class TelemetryError(Obj):
         wire_op (string or None): The wire op it happened answering (a wire error's, an exception in a host's
             op).
         code (string or integer or None): A wire error's code (Error's), an agent's exit code.
+        trace (Trace or None): The trace of the request it happened answering (a wire error's, an exception in a
+            host's op; an app's own, of the request it sent), the last time.
+        senders (array of TelemetrySender): Who sent the requests it was answered to (a host's wire error's, an
+            exception in its op's), the last 5 distinct ones (by app, host and commit), the latest first.
         crumbs (array of TelemetryCrumb): The user's last actions before it (at most 8), the earliest first, the
             last time.
     """
-    _refs = {"crumbs": "TelemetryCrumb"}
+    _refs = {"trace": "Trace", "senders": "TelemetrySender", "crumbs": "TelemetryCrumb"}
 
 
 class TelemetryEvent(Obj):
@@ -1758,6 +1764,8 @@ class TelemetryLink(Obj):
         frozen_seconds (number or None): A frozen's: how long the process was stopped.
         commit (string or None): The commit the app that saw it runs (its first 12 characters), as it started.
         wire (integer or None): The wire's version the app that saw it speaks.
+        trace (string or None): A down's or failed's: the trace id (Trace's) of the last request sent on it, to
+            find what that request did on its host (its errors' rows).
     """
 
 
@@ -1865,6 +1873,21 @@ class TelemetrySample(Obj):
     _refs = {"procs": "TelemetryProc"}
 
 
+class TelemetrySender(Obj):
+    """One of the processes whose requests an error was answered to (TelemetryError's senders): as its trace's from
+    said, or, for one that sent none, as its connection's hello said (its client and commit; host: the member a
+    tunnel came from, or this host for a head on its machine).
+
+        app (string): What it is (Trace's from's app, else its hello's client; "?" if neither said).
+        host (string or None): The id of the host it's on.
+        pid (integer or None): Its process's id, the last time.
+        commit (string or None): The commit its code is.
+        trace (string or None): The trace id of its last request answered so (null: it sent none).
+        count (integer): Times its requests were answered so.
+        last (number): When the last was, in seconds since the epoch.
+    """
+
+
 class TelemetryState(Obj):
     """A host's telemetry: on or off, line profiling on or off, and what each process on its machine profiles.
 
@@ -1937,6 +1960,33 @@ class ToolNames(Obj):
             letter, digit, _ or - made _): mesh: Mesh, claude_ai_Slack: Slack.
         tools (object): A tool's title, by its whole name, where its server gives one
             (mcp__emission__javascript_tool: Run JavaScript).
+    """
+
+
+class Trace(Obj):
+    """Who a request is from, so it can be followed across the mesh, as W3C's traceparent has it: one id for the whole
+    of what a person or a process set going, a span for each request in it, and the span of the request it was made
+    handling (a host passing it on, or doing something for it on another). Sent only to a host whose hello says it
+    takes it (Info's traces); open, so a field a later one adds isn't refused.
+
+        id (string): The trace's id: 16 bytes, 32 lowercase hex digits, the same on every request made for it.
+        span (string): This request's own: 8 bytes, 16 lowercase hex digits.
+        parent (string or None): The span of the request this one was made handling (null: the first of its
+            trace).
+        from (TraceFrom): The process that sent it.
+    """
+    _refs = {"from": "TraceFrom"}
+
+
+class TraceFrom(Obj):
+    """A process that sent a request (Trace's from), or a few of those that sent one an error's kept for
+    (TelemetryError's senders). Open, as Trace is.
+
+        app (string): What it is, as its hello's client says (baude, record, baude-android, tool, task), or
+            host: a host process.
+        host (string or None): The id of the host it's on (a host process's own), if it knows it.
+        pid (integer or None): Its process's id (null: one that didn't say, the phone's app).
+        commit (string or None): The commit its code is (its first 12 characters).
     """
 
 
@@ -3137,35 +3187,36 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetryFront": TelemetryFront, "TelemetryLine": TelemetryLine, "TelemetryLink": TelemetryLink,
          "TelemetryModel": TelemetryModel, "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc,
          "TelemetryProfile": TelemetryProfile, "TelemetryProfiling": TelemetryProfiling,
-         "TelemetrySample": TelemetrySample, "TelemetryState": TelemetryState, "TelemetryUsage": TelemetryUsage,
-         "TerminalInfo": TerminalInfo, "Theme": Theme, "ThemeFiles": ThemeFiles, "ToolNames": ToolNames,
-         "TurnEnd": TurnEnd, "Update": Update, "UsageLimit": UsageLimit, "UsageReading": UsageReading,
-         "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState, "Where": Where,
-         "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
-         "AccountsReply": AccountsReply, "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed,
-         "Archived": Archived, "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
-         "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened,
-         "Busy": Busy, "CatalogueReply": CatalogueReply, "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet,
-         "DatabasesReply": DatabasesReply, "Deactivated": Deactivated, "Decided": Decided,
-         "DecidersReply": DecidersReply, "Deleted": Deleted, "DepsReply": DepsReply, "Dir": Dir,
-         "DockerEnd": DockerEnd, "DockerReply": DockerReply, "DockerText": DockerText, "DraftSaved": DraftSaved,
-         "EditReply": EditReply, "EditsReply": EditsReply, "EmissionFrame": EmissionFrame,
-         "EmissionReply": EmissionReply, "EmissionServing": EmissionServing, "EmissionWatchEnd": EmissionWatchEnd,
-         "EmissionWatching": EmissionWatching, "Error": Error, "FeedbackFiled": FeedbackFiled,
-         "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply, "GitReply": GitReply,
-         "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered, "InboxDone": InboxDone,
-         "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised, "InboxReply": InboxReply,
-         "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead, "Joined": Joined,
-         "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply, "KubeRows": KubeRows,
-         "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd, "LoginSaid": LoginSaid,
-         "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "NotesReply": NotesReply,
-         "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed, "Relaying": Relaying,
-         "Renamed": Renamed, "RestartPending": RestartPending, "ResumeCancelled": ResumeCancelled,
-         "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply, "SignalNamesReply": SignalNamesReply,
-         "Started": Started, "Stopped": Stopped, "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer,
-         "TaskAnswered": TaskAnswered, "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply,
-         "TaskReported": TaskReported, "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted,
-         "TasksReply": TasksReply, "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
+         "TelemetrySample": TelemetrySample, "TelemetrySender": TelemetrySender, "TelemetryState": TelemetryState,
+         "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo, "Theme": Theme, "ThemeFiles": ThemeFiles,
+         "ToolNames": ToolNames, "Trace": Trace, "TraceFrom": TraceFrom, "TurnEnd": TurnEnd, "Update": Update,
+         "UsageLimit": UsageLimit, "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay,
+         "WatchState": WatchState, "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply,
+         "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply, "Activated": Activated,
+         "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived, "Attached": Attached,
+         "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply, "BotPictureReply": BotPictureReply,
+         "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened, "Busy": Busy, "CatalogueReply": CatalogueReply,
+         "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet, "DatabasesReply": DatabasesReply,
+         "Deactivated": Deactivated, "Decided": Decided, "DecidersReply": DecidersReply, "Deleted": Deleted,
+         "DepsReply": DepsReply, "Dir": Dir, "DockerEnd": DockerEnd, "DockerReply": DockerReply,
+         "DockerText": DockerText, "DraftSaved": DraftSaved, "EditReply": EditReply, "EditsReply": EditsReply,
+         "EmissionFrame": EmissionFrame, "EmissionReply": EmissionReply, "EmissionServing": EmissionServing,
+         "EmissionWatchEnd": EmissionWatchEnd, "EmissionWatching": EmissionWatching, "Error": Error,
+         "FeedbackFiled": FeedbackFiled, "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply,
+         "GitReply": GitReply, "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered,
+         "InboxDone": InboxDone, "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised,
+         "InboxReply": InboxReply, "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead,
+         "Joined": Joined, "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply,
+         "KubeRows": KubeRows, "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd,
+         "LoginSaid": LoginSaid, "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply,
+         "NotesReply": NotesReply, "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed,
+         "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
+         "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply,
+         "SignalNamesReply": SignalNamesReply, "Started": Started, "Stopped": Stopped,
+         "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer, "TaskAnswered": TaskAnswered,
+         "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply, "TaskReported": TaskReported,
+         "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted, "TasksReply": TasksReply,
+         "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
          "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeRemoved": ThemeRemoved,
          "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply, "TranscriptReply": TranscriptReply,

@@ -131,6 +131,24 @@
       ],
       "description": "A wire error's code (Error's), an agent's exit code."
     },
+    "trace": {
+      "anyOf": [
+        {
+          "$ref": "Trace.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The trace of the request it happened answering (a wire error's, an exception in a host's op; an app's own, of the request it sent), the last time."
+    },
+    "senders": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetrySender.json"
+      },
+      "description": "Who sent the requests it was answered to (a host's wire error's, an exception in its op's), the last 5 distinct ones (by app, host and commit), the latest first."
+    },
     "crumbs": {
       "type": "array",
       "items": {

@@ -11,6 +11,10 @@
       "type": ["integer", "null"],
       "description": "The request's number, the client's pick: its answers carry it back."
     },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
     "do": {
       "enum": ["free", "now", "pause"],
       "description": "free: restart once no chat's running a command and no task's running (and this head's pause let go of); now: restart at once, what's running stopped and turns cut short; pause: no restart while this head holds it (till it says free, or its connection goes)."

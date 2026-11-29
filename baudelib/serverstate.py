@@ -202,25 +202,37 @@ class Conn:
         self.acting = None  # (the chat here whose own tools it is, as its hello said)
         self.task = None  # (a task's script's: {run, bot: {id, name}}, its run's Bot's from its hello on)
         self.archived = False  # (subscribed to archived sessions too)
-        self.asked = {}  # (the ops of its latest requests, by their req: what an error answered was answering)
+        self.asked = {}  # (the ops of its latest requests and who sent them, by their req: what an error answered was
+        # answering, and for whom)
+        self.hello = {}  # (what its hello said it is: {app, commit}, for a request with no trace of its own)
         self.writer = threading.Thread(target=self._write, daemon=True, name="client-out")
         self.writer.start()
 
-    errored = None  # (told of each error answered on it, with the op it answered: the host's telemetry)
+    errored = None  # (told of each error answered on it, with the op it answered and its trace: the host's telemetry)
+    host_id = None  # (its host's id: a head's on its machine, for untraced)
 
     def send(self, msg):
         if self.errored is not None and msg.get("op") == "error":
             try:
-                self.errored(msg, self.asked.get(msg.get("req")))
+                self.errored(msg, *self.asked.get(msg.get("req"), (None, self.untraced())))
             except Exception:  # noqa: BLE001 (answered all the same)
                 pass
         self.out.put(msg)
 
     def asking(self, msg):
-        """A request come: its op kept by its req, the latest 64."""
-        self.asked[msg.get("req")] = msg.get("op")
+        """A request come: its op and trace kept by its req, the latest 64."""
+        if msg.get("op") == "hello":
+            self.hello = {"app": msg.get("client"), "commit": msg.get("commit"), "here": msg.get("here") is True}
+        trace = msg.get("trace")
+        self.asked[msg.get("req")] = (msg.get("op"), trace if isinstance(trace, dict) else self.untraced())
         if len(self.asked) > 64:
             self.asked.pop(next(iter(self.asked)))
+
+    def untraced(self):
+        """A request without a trace's sender, as the connection says it: its hello's client and commit, and the member
+        a tunnel came from (or this host, for a head on its machine)."""
+        return {"from": {"app": self.hello.get("app") or "?", "pid": None, "commit": self.hello.get("commit"),
+                         "host": self.origin or (self.host_id if self.hello.get("here") else None)}}
 
     def _write(self):
         while (msg := self.out.get()) is not None:

@@ -433,7 +433,9 @@ def alone(app_name):
             ch, _ = wire.reach({"via": "local"}, timeout=5)
             try:
                 ch.sock.settimeout(5)
-                ch.send({"op": "telemetry", "req": 1, "app": app_name, "pid": os.getpid(), "errors": errors,
+                told = errors if ch.traces else [{k: v for k, v in e.items() if k not in ("trace", "senders")}
+                                                 for e in errors]  # (a host before traces would refuse them)
+                ch.send({"op": "telemetry", "req": 1, "app": app_name, "pid": os.getpid(), "errors": told,
                          "commit": (STATE["commit"] or "")[:12] or None, "wire": wire.VERSION})
                 if next((m for m in ch if m.get("req") == 1), {}).get("op") != "telemetry_kept":
                     errorbook.BOOK.give_back(errors)

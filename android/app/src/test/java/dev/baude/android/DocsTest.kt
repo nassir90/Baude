@@ -3,24 +3,25 @@ package dev.baude.android
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** A Bot's docs' tree and breadcrumb (BaudeInternal#356). */
+/** A Bot's docs as Record's pages (BaudeInternal#356). */
 class DocsTest {
-    private val entries = listOf(DocEntry("memory.md", false), DocEntry("guides", true),
-        DocEntry("guides/style.md", false), DocEntry("guides/deep", true), DocEntry("guides/deep/x.md", false))
+    private val entries = listOf(DocEntry("memory.md", false), DocEntry("Guides", true), DocEntry("Guides.md", false),
+        DocEntry("Guides/Style.md", false), DocEntry("Notes", true), DocEntry("Notes/Deep", true),
+        DocEntry("Notes/Deep/X.md", false), DocEntry("picture.png", false))
 
-    @Test fun childrenFoldersFirst() {
-        assertEquals(listOf("guides", "memory.md"), docChildren(entries, "").map { it.path })
-        assertEquals(listOf("guides/deep", "guides/style.md"), docChildren(entries, "guides").map { it.path })
+    @Test fun pagesAsRecords() {
+        val (pages, files) = docPages(entries)
+        assertEquals(listOf("Guides", "Guides:Style", "memory", "Notes", "Notes:Deep", "Notes:Deep:X"), pages)
+        assertEquals(setOf("memory", "Guides", "Guides:Style", "Notes:Deep:X"), files)
     }
 
-    @Test fun treeInOrderWithDepth() {
-        assertEquals(listOf("guides" to 0, "guides/deep" to 1, "guides/deep/x.md" to 2, "guides/style.md" to 1,
-            "memory.md" to 0), docTree(entries).map { (e, d) -> e.path to d })
+    @Test fun under() {
+        val (pages, _) = docPages(entries)
+        assertEquals(listOf("Guides", "memory", "Notes"), pagesUnder(pages, ""))
+        assertEquals(listOf("Notes:Deep"), pagesUnder(pages, "Notes"))
     }
 
-    @Test fun levelsDownToADocOrFolder() {
-        assertEquals(listOf(""), docLevels("memory.md", false))
-        assertEquals(listOf("", "guides", "guides/deep"), docLevels("guides/deep/x.md", false))
-        assertEquals(listOf("", "guides", "guides/deep"), docLevels("guides/deep", true))
+    @Test fun paths() {
+        assertEquals("Notes/Deep/X.md", pagePath("Notes:Deep:X"))
     }
 }

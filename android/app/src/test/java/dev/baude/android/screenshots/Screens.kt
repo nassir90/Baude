@@ -275,6 +275,24 @@ abstract class Screens(private val theme: String) {
         withMenus("05za-bot-memory-formatted")
     }
 
+    // (a Bot's subchat's Memory page: its Bot's memory, BaudeInternal#400)
+    @Test fun botSubchatMemory() {
+        val md = "# Owner\n\nAda works on **Garden**.\n\n## In progress\n\n- Fix the `agy` tool names\n"
+        val bot = "22222222-2222-4222-8222-222222222222"
+        val m = dev.baude.android.MemoryState.of("h1", bot)
+        m.base = md
+        m.text = md
+        m.seen = md
+        val now = System.currentTimeMillis() / 1000.0
+        Mesh.sessions["h1"] = listOf(Msg.Session(id = bot, title = "Helper", state = "idle", updated = now, said = now,
+            created = now - 600, bot = Msg.BotListing(name = "Helper")),
+            Msg.Session(id = "c", title = "Look into the flaky test", state = "idle", updated = now, said = now,
+                created = now - 60, spawnedBy = bot, botOf = Msg.BotOf(id = bot, name = "Helper", host = "h1")))
+        show { ChatShell("h1", "c", back = {}, open = { _, _ -> }, feedback = {}, first = "memory") }
+        laidOut()
+        screen("05zb-bot-subchat-memory")
+    }
+
     // (an Antigravity chat's header, its permission-mode picker open: agy's modes and Bypass permissions, on Auto)
     @Test fun antigravityModes() {
         antigravityFixture()

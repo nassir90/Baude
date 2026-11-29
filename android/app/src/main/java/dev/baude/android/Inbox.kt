@@ -803,7 +803,8 @@ private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color
             Box(Modifier.alpha(if (stopped) 0.55f else 1f)) { Cut(inList, under) { MarkdownView(body, under = under) } }
         }
         if (gone) Text(Wording.Inbox.gone, style = Type.body, color = c.dim)
-        for (cm in a.comments.orEmpty()) Comment(host, id, cm) // (what you wrote in its box, as bubbles: #639)
+        val since = all.last().at?.toDouble() ?: 0.0 // (what you wrote to this version: the rest's in its thread)
+        for (cm in a.comments.orEmpty().filter { it.optDouble("at", 0.0) >= since }) Comment(host, id, cm)
         if (actions) AskActions(host, a, gone, answered)
     }
 }

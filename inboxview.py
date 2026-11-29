@@ -624,7 +624,8 @@ class AskView(Gtk.Box):
         box = self.comments_box
         while (child := box.get_first_child()) is not None:
             box.remove(child)
-        for comment in self.ask.get("comments") or []:
+        since = self.ask["versions"][-1].get("at") or 0  # (what you wrote to this version: the rest's in its thread)
+        for comment in [c for c in self.ask.get("comments") or [] if (c.get("at") or 0) >= since]:
             bubble = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, css_classes=["ask-comment"],
                              halign=Gtk.Align.END)
             bubble.append(Gtk.Label(label=comment["text"], wrap=True, xalign=0, selectable=True,
@@ -1163,7 +1164,7 @@ class AskPage(Gtk.Box):
         head = Gtk.Box(spacing=8)
         head.append(Gtk.Label(label=wording.say("inbox.version_n", n=str(n)), css_classes=["heading"]))
         head.append(Gtk.Label(label=when(v["at"]), css_classes=["dim-label", "caption"], hexpand=True, xalign=0))
-        stack = Gtk.Stack()
+        stack = Gtk.Stack(vhomogeneous=False, hhomogeneous=False)
         stack.add_named(AskMarkdown(ask, n), "whole")
         if n > 1:
             stack.add_named(diff_view(ask["versions"][n - 2]["body"], v["body"]), "changes")

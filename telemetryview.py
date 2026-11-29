@@ -817,11 +817,12 @@ class Page(Adw.PreferencesPage):
 
     def read(self, msg, done):
         import depsview
-        depsview.ask(self.where, done, {"op": "telemetry_read", **msg})
+        depsview.ask(self.where, widgets.unless_gone(self, done), {"op": "telemetry_read", **msg})
 
     def set(self, msg):
         import depsview
-        depsview.ask(self.where, lambda r: r.get("state") and self.took_state(r), {"op": "telemetry_set", **msg})
+        depsview.ask(self.where, widgets.unless_gone(self, lambda r: r.get("state") and self.took_state(r)),
+                     {"op": "telemetry_set", **msg})
 
     def ask(self):
         now = time.time()
@@ -981,7 +982,7 @@ class Page(Adw.PreferencesPage):
             if self.deps_for != (self.where.get("host"), False):  # (asked again only as line_profiler comes or goes)
                 self.deps_for = (self.where.get("host"), False)
                 import depsview
-                depsview.ask(self.where, self.took_deps)
+                depsview.ask(self.where, widgets.unless_gone(self, self.took_deps))
             return
         self.deps_for, self.missing_shown = (self.where.get("host"), True), None
         if self.profiling_rows is None:

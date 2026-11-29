@@ -918,7 +918,8 @@ def sync_rows():
     """Every Provider, Intelligence, Effort and Run commands row up as it is now (after the row picked in has had its say)."""
     def sync():
         for row in [*MODEL_ROWS, *EFFORT_ROWS, *COMMAND_ROWS]:
-            row.sync()
+            if not widgets.gone(row):  # (not one in a Settings closed, and disposed, but not yet freed)
+                row.sync()
         return False
     GLib.idle_add(sync)
 

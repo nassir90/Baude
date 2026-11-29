@@ -31,7 +31,8 @@ class Group(Adw.PreferencesGroup):
 
     def ask(self, msg):
         import depsview
-        depsview.ask(self.where, self.took, msg)
+        import widgets
+        depsview.ask(self.where, widgets.unless_gone(self, self.took), msg)
 
     def took(self, reply):
         if reply.get("op") != "deciders" and self.loaded:  # (a change refused: why, the list kept)

@@ -23,6 +23,7 @@ import time
 from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
 from baudelib import deps, icons, tokens, wire, wording
+from widgets import gone
 from subscriptionparts import clock_24h, limit_label, limit_lines  # noqa: F401  (limit_label: the page's, as ever)
 
 PROVIDERS = (("claude", "report.claude", "claude"), ("codex", "programs.codex", "openai"),
@@ -381,6 +382,8 @@ class Page(Adw.PreferencesPage):
         """The rows laid out again (groups) where that's changed: each group's heading over its boxed list; a row's host
         tag shown where its heading isn't its host's (more than one host shown; never this machine's)."""
         self.arranging = None
+        if gone(self):  # (its Settings closed meanwhile)
+            return False
         groups = self.groups()
         laid = [(h, [id(r) for r in rows]) for h, rows in groups]
         if laid == self.laid:
@@ -519,6 +522,8 @@ class HostSubscriptions(Gtk.Box):
     def ask(self, msg, then=None):
         """msg to the host; the page filled again from what it answers, then(reply) after, and its error said."""
         def answered(reply):
+            if gone(self):  # (its Settings closed meanwhile: nothing of it to fill)
+                return False
             if "accounts" in reply:
                 self.took(reply)
             elif msg.get("what") == "list":

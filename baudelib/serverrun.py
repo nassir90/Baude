@@ -500,7 +500,11 @@ class ServerRunning:
             return reply("feedback_target", repo=repo)
         text, note = msg.get("text"), msg.get("note")
         context = [c for c in msg.get("context") or [] if isinstance(c, str)] if isinstance(msg.get("context"), list) else []
-        if not isinstance(text, str) or not text.strip() or not wire.is_id(note or ""):
+        try:
+            captures = self._feedback_captures(msg.get("captures") or [])
+        except ValueError as e:
+            return reply("error", error=str(e))
+        if not isinstance(text, str) or not (text.strip() or captures) or not wire.is_id(note or ""):
             return reply("error", error="feedback needs its text and its note's id")
         first = next((t for line in text.splitlines() if (t := line.strip().lstrip("#").strip())), "Feedback")
         title = first if len(first) <= 90 else first[:89].rstrip() + "…"
@@ -520,7 +524,7 @@ class ServerRunning:
         if not mine:
             return reply("error", error=wording.say("host_errors.feedback_filing"))
         try:
-            self._file_feedback(fixes, note, text, context, title, mark, token, repo, reply)
+            self._file_feedback(fixes, note, text, context, captures, title, mark, token, repo, reply)
         finally:
             self._unclaim(note, claim)
 
@@ -529,10 +533,56 @@ class ServerRunning:
             self.feedback_claims.pop(note, None)
         claim.set()
 
-    def _file_feedback(self, fixes, note, text, context, title, mark, token, repo, reply):
+    @staticmethod
+    def _feedback_captures(captures):
+        """Validated PNGs and marked rectangles from a phone's note."""
+        if not isinstance(captures, list) or len(captures) > 4:
+            raise ValueError("feedback has too many captures")
+        out = []
+        for cap in captures:
+            if not isinstance(cap, dict) or not isinstance(cap.get("png"), str):
+                raise ValueError("feedback capture needs a PNG")
+            if len(cap["png"]) > ((wire.CONSTANTS["IMAGE_BYTES_MAX"] + 2) // 3) * 4:
+                raise ValueError("feedback capture exceeds the image limit")
+            try:
+                png = base64.b64decode(cap["png"], validate=True)
+            except (ValueError, base64.binascii.Error):
+                raise ValueError("feedback capture isn't base64") from None
+            if len(png) > wire.CONSTANTS["IMAGE_BYTES_MAX"] or not png.startswith(b"\x89PNG\r\n\x1a\n"):
+                raise ValueError("feedback capture isn't a PNG within the image limit")
+            width, height = cap.get("width"), cap.get("height")
+            if not all(isinstance(v, int) and not isinstance(v, bool) and 0 < v <= 10000 for v in (width, height)):
+                raise ValueError("feedback capture has no size")
+            regions = cap.get("regions") or []
+            if not isinstance(regions, list) or len(regions) > 20 or any(
+                not isinstance(r, list) or len(r) != 4 or
+                any(not isinstance(v, int) or isinstance(v, bool) for v in r) or
+                r[0] < 0 or r[1] < 0 or r[2] <= 0 or r[3] <= 0 or r[0] + r[2] > width or r[1] + r[3] > height
+                for r in regions
+            ):
+                raise ValueError("feedback capture has invalid regions")
+            out.append((png, width, height, regions))
+        return out
+
+    def _file_feedback(self, fixes, note, text, context, captures, title, mark, token, repo, reply):
         """(the note claimed) Filed, unless an issue of its own is there already (found by its id)."""
-        body = text.strip()[:60000] + ("\n\n## Context\n" + "\n".join(f"- {c[:300]}" for c in context[:20]) if context
-                                        else "") + "\n\n" + mark + "\n"
+        folder = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
+                              "baude", "feedback", f"android-{note}")
+        os.makedirs(folder, exist_ok=True)
+        lines = [f"# Feedback {time.strftime('%Y-%m-%d %H:%M')}", "", text.strip(), ""]
+        if context:
+            lines += ["## Context", "", *(f"- {c[:300]}" for c in context[:20]), ""]
+        for n, (png, width, height, regions) in enumerate(captures, 1):
+            with open(os.path.join(folder, f"capture-{n}.png"), "wb") as f:
+                f.write(png)
+            lines += [f"## Capture {n}", "", f"![capture {n}](capture-{n}.png)", ""]
+        _write_text(os.path.join(folder, "feedback.md"), "\n".join(lines))
+        _write_json(os.path.join(folder, "captures.json"), [
+            {"image": f"capture-{n}.png", "size": [width, height], "regions": regions, "text": []}
+            for n, (_, width, height, regions) in enumerate(captures, 1)])
+        body = (text.strip() or "(no text)")[:60000] + ("\n\n## Context\n" + "\n".join(f"- {c[:300]}" for c in context[:20]) if context
+                                        else "") + "".join(f"\n\n## Capture {n}\n\n_(Capture {n}: kept with the note in Baude, not uploaded.)_"
+                                                           for n in range(1, len(captures) + 1)) + "\n\n" + mark + "\n"
         ok, out = fixes.gh("issue", "list", "--repo", repo, "--state", "all", "--limit", "5", "--search",
                            f'"baude-note-{note}" in:body', "--json", "number,url,body", feature="fixes.send_feedback")
         if not ok:
@@ -552,6 +602,7 @@ class ServerRunning:
         with self.feedback_lock:
             self.feedback_filed[note] = {"url": made["url"], "number": made.get("number")}
             _write_json(os.path.join(self.state_dir, "feedback-filed.json"), self.feedback_filed)
+        _write_json(os.path.join(folder, "issue.json"), {"url": made["url"], "number": made.get("number"), "repo": repo})
         self.log(f"feedback {note} filed on {repo}: {made['url']}")
         reply("feedback_filed", url=made["url"], number=made.get("number"), repo=repo)
 

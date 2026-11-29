@@ -2,8 +2,7 @@
   "description": "Send Feedback: a small dialog (560 px wide, title \"Feedback\") for writing a note, an issue or a suggestion, optionally with screen captures of the app window; with the Capture bar at the bottom of the window while a capture is pending, and the Mark regions dialog over a capture. Baude's and Record's. Saved notes are listed in Ongoing Feedback and, when GitHub is signed in, filed as an issue.",
   "apps": [
     "baude",
-    "record",
-    "phone"
+    "record"
   ],
   "opens": [
     "☰ → Send Feedback…",

@@ -33,7 +33,6 @@ from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E
 from widgets import Spinner, discard, ensure_icons, load_settings, save_settings, toast  # noqa: E402
 
 HEAD_INSET = 18  # (px a heading's in from the cards' edge: where their text, and Pending's rows', start)
-DISCLOSED = 4  # (px a foldable heading's own inset, past its margin)
 CUT = 160  # (px of an ask's body shown in the Inbox's list before Show more)
 FADE = 48  # (px the cut fades over)
 PICTURE_BUTTON = 240  # (a picture button, at least, wide: as many to a row as fit, PICTURE_ROW at most)
@@ -1003,7 +1002,7 @@ class InboxPage(Gtk.ScrolledWindow):
         self.dismissed_open = bool(load_settings().get("inbox_dismissed_open"))  # (folded till opened, and kept)
         self.dismissed_label = markdownview.group_header(wording.say("inbox.dismissed"), not self.dismissed_open,
                                                          self.toggle_dismissed)
-        self.dismissed_label.set_margin_start(HEAD_INSET - DISCLOSED)
+        self.dismissed_label.set_margin_start(HEAD_INSET)
         self.dismissed_label.set_visible(False)
         self.dismissed_label.add_css_class("session-sidebar")  # (the sidebar's header look: its small faint name)
         self.col.append(self.dismissed_label)

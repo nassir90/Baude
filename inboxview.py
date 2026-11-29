@@ -1013,7 +1013,7 @@ class InboxPage(Gtk.ScrolledWindow):
         self.empty = Gtk.Label(label=wording.say("inbox.nothing"), css_classes=["dim-label"], vexpand=True,
                                valign=Gtk.Align.CENTER, margin_top=80)
         self.col.append(self.empty)
-        self.set_child(self.col)
+        self.set_child(clamped(self.col))
         self.others_key = None
         self.refresh()
 
@@ -1117,14 +1117,17 @@ class InboxPage(Gtk.ScrolledWindow):
             self.others.remove(row)
             discard(row)
         sidebar = getattr(self.win, "sidebar", None)
-        for heading, group in ((wording.say("inbox.pending_requests"), pending), (wording.say("signal.running"),
-                                                                                    running)):
+        folded = set(load_settings().get("inbox_folded") or ())  # (Pending, Running: folded as the person left them)
+        for name, heading, group in (("pending", wording.say("inbox.pending_requests"), pending),
+                                     ("running", wording.say("signal.running"), running)):
             if not group or sidebar is None:
                 continue
-            box = markdownview.group_header(heading, False, lambda: None)
+            box = markdownview.group_header(heading, name in folded, lambda name=name: self.fold(name))
             box.set_margin_top(tokens.px("gap.header-top"))
             box.set_margin_start(tokens.px("gap.header-start"))
             self.others.append(Gtk.ListBoxRow(child=box, activatable=False, selectable=False))
+            if name in folded:  # (BaudeInternal#410)
+                continue
             placed = {}
             for s, depth, last in nested(group):  # (each under the chat that started it, its tree's line to it: #361)
                 info = remote_info(s)
@@ -1162,6 +1165,14 @@ class InboxPage(Gtk.ScrolledWindow):
                 row.info = info
                 self.others.append(row)
 
+    def fold(self, name):
+        """Pending's or Running's arrow: that section folded, or opened, and kept so."""
+        folded = set(load_settings().get("inbox_folded") or ())
+        folded ^= {name}
+        save_settings(inbox_folded=sorted(folded))
+        self.others_key = None
+        GLib.idle_add(lambda: (self.fill_others(), False)[1])  # (not from inside its own header's click)
+
     def continue_cut(self, remote, session):
         """Continue a chat a restart cut short, as its own Continue does (cut_short.message sent it)."""
         from toolcards import CUT_CONTINUE
@@ -1189,6 +1200,32 @@ def before_dot(row, w):
         box.insert_child_after(w, dot.get_prev_sibling())
     else:
         box.append(w)
+
+
+def clamped(child):
+    """child in a column as wide as the chat's (gap.chat-max), or the whole pane with ☰ → Full-width text on
+    (BaudeInternal#409)."""
+    clamp = Adw.Clamp(child=child, css_classes=["inbox-clamp"])
+    full_width(bool(load_settings().get("full_width")), (clamp,))
+    return clamp
+
+
+def full_width(on, clamps=None):
+    """The Inbox's pages across the whole pane, or the chat's column (windowview.apply_full_width's): every open
+    window's, if none are given."""
+    if clamps is None:
+        clamps, todo = [], list(Gtk.Window.list_toplevels())
+        while todo:
+            w = todo.pop()
+            if isinstance(w, Adw.Clamp) and w.has_css_class("inbox-clamp"):
+                clamps.append(w)
+            child = w.get_first_child()
+            while child is not None:
+                todo.append(child)
+                child = child.get_next_sibling()
+    for clamp in clamps:
+        clamp.set_maximum_size(100_000 if on else tokens.px("gap.chat-max"))
+        clamp.set_tightening_threshold(100_000 if on else tokens.px("gap.chat-tighten"))
 
 
 def nested(chats):
@@ -1236,7 +1273,7 @@ class AskPage(Gtk.Box):
         self.history.set_child(self.thread)                                                    # you wrote between)
         col.append(self.history)
         self.draw_thread(ask)
-        self.scroll = Gtk.ScrolledWindow(child=col, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.scroll = Gtk.ScrolledWindow(child=clamped(col), vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.append(self.scroll)
         bot = asker(ask) if not ask.get("run") else ask.get("bot") or "Bot"  # (the asking chat, or task's Bot)
         self.writing = composerview.Composer(send_tip=wording.say("inbox.send_to", bot=bot))

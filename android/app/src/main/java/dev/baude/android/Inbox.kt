@@ -468,9 +468,14 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                             }
                         }
                     }
+                    fun folds(name: String) = "inbox:$name" in HomePrefs.collapsed // (Pending, Running: folded as
+                    fun fold(name: String) {                                          //  left, #410)
+                        if (!HomePrefs.collapsed.remove("inbox:$name")) HomePrefs.collapsed.add("inbox:$name")
+                        HomePrefs.save()
+                    }
                     if (pending.isNotEmpty()) {
-                        item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests) }
-                        items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
+                        item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests, folded = folds("pending")) { fold("pending") } }
+                        if (!folds("pending")) items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
                             val first = item.s.asks?.firstOrNull()
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)) { // (its text where the cards' is)
                                 ChatRow(item, first?.let { Wording.Asks.allowTool(tool =
@@ -496,8 +501,8 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         }
                     }
                     if (running.isNotEmpty()) {
-                        item(key = "h:running") { GroupHead(Wording.Signal.running) }
-                        items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
+                        item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
+                        if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
                             Box(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)) { ChatRow(item, null) { open(item.hostId, item.id) } }
                         }
                     }

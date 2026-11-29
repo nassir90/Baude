@@ -383,7 +383,7 @@
           "copy": [
             "kube.logs",
             "kube.shell",
-            "common.delete_ellipsis"
+            "common.delete"
           ],
           "actions": [
             {

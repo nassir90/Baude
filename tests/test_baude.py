@@ -3250,7 +3250,7 @@ def test_dependencies_by_host(app):
 
 
 def test_add_subscription_picks_its_kind(app):
-    """Settings → Subscriptions has one Add Subscription… in its top bar (BaudeInternal#384), which asks which host
+    """Settings → Subscriptions has one Add Subscription in its top bar (BaudeInternal#384), which asks which host
     and which kind (a program the host lacks greyed), then goes on to that kind's own Add on that host (#328)."""
     import subscriptionpage
     win = app.window()
@@ -3275,7 +3275,7 @@ def test_add_subscription_picks_its_kind(app):
         pump(0.2)
         assert picked == ["lab"], picked
         assert not any(isinstance(r, baude.Adw.ButtonRow) for s in outer.sections for r in walk(s))
-        assert outer.add_btn.get_label() == "Add Subscription…"
+        assert outer.add_btn.get_label() == "Add Subscription"
     finally:
         subscriptionpage.add_claude, subscriptionpage.hosts_here = old, old_hosts
         close(win)
@@ -3629,28 +3629,28 @@ def test_subscriptions_kept_and_empty_providers_hidden(app):
 
 
 def test_bot_menu_in_groups(app):
-    """A Bot's ⋮ (BaudeInternal#385, #386): New session, Bot Settings…, Edit (Rename…, Change Photo…), Turn Back into a
-    Chat; Demote, Rotate; Move to Group, Access…; Archive, Move to Trash; no Rename at the top."""
+    """A Bot's ⋮ (BaudeInternal#385, #386): New session, Bot Settings, Edit (Rename, Change Photo), Turn Back into a
+    Chat; Demote, Rotate; Move to Group, Access; Archive, Move to Trash; no Rename at the top."""
     win = app.window()
     try:
-        has = {"new_session": "New session", "make_bot": "Bot Settings…", "unbot": "Turn Back into a Chat",
-               "rename": "Rename…", "rotate": "Rotate", "demote": "Demote", "access": "Access…",
+        has = {"new_session": "New session", "make_bot": "Bot Settings", "unbot": "Turn Back into a Chat",
+               "rename": "Rename", "rotate": "Rotate", "demote": "Demote", "access": "Access",
                "archive": "Archive", "trash": "Move to Trash"}
         menu = win.sidebar.bot_menu({"id": "b1", "bot": {"name": "Ada"}}, GLib.Variant.new_string("b1"), has)
 
         def labels(m):
             return [m.get_item_attribute_value(i, "label", None).get_string() for i in range(m.get_n_items())]
         sections = [labels(menu.get_item_link(i, "section")) for i in range(menu.get_n_items())]
-        assert sections == [["New session", "Bot Settings…", "Edit", "Turn Back into a Chat"], ["Demote", "Rotate"],
-                            ["Move to Group", "Access…"], ["Archive", "Move to Trash"]], sections
+        assert sections == [["New session", "Bot Settings", "Edit", "Turn Back into a Chat"], ["Demote", "Rotate"],
+                            ["Move to Group", "Access"], ["Archive", "Move to Trash"]], sections
         edit = menu.get_item_link(0, "section").get_item_link(2, "submenu")
-        assert labels(edit) == ["Rename…", "Change Photo…"], labels(edit)
+        assert labels(edit) == ["Rename", "Change Photo"], labels(edit)
     finally:
         close(win)
 
 
 def test_sign_in_again_starts_at_once(app):
-    """Sign In Again… signs in at once, with no Sign In to press first (BaudeInternal#389); while there's a code to
+    """Sign In Again signs in at once, with no Sign In to press first (BaudeInternal#389); while there's a code to
     paste, Cancel sits beside Continue (#390)."""
     import subscriptionpage
     win = app.window()
@@ -4193,6 +4193,33 @@ def test_inbox_reply_composer_and_bubbles(app):
         assert isinstance(bubble.get_first_child(), markdownview.MarkdownView)
         assert bubble.has_css_class("ask-comment")
     finally:
+        close(win)
+
+
+def test_inbox_folds_and_follows_full_width(app):
+    """The Inbox's Running and Pending fold, kept so (BaudeInternal#410); its pages are as wide as the chat's column,
+    or the whole pane with Full-width text on (#409)."""
+    import inboxview
+    import scenes_inbox
+    import widgets
+    win = scenes_inbox.base(app, keys=())
+    try:
+        widgets.save_settings(inbox_folded=[], full_width=False)
+        page = win.open_inbox()
+        pump(0.5)
+        clamp = page.get_child().get_child() if isinstance(page.get_child(), Gtk.Viewport) else page.get_child()
+        assert isinstance(clamp, Adw.Clamp) and clamp.get_maximum_size() < 100_000
+        inboxview.full_width(True)
+        assert clamp.get_maximum_size() == 100_000
+        inboxview.full_width(False)
+        page.fold("running")
+        pump(0.3)
+        assert "running" in widgets.load_settings().get("inbox_folded")
+        page.fold("running")
+        pump(0.3)
+        assert "running" not in widgets.load_settings().get("inbox_folded")
+    finally:
+        widgets.save_settings(inbox_folded=None, full_width=None)
         close(win)
 
 

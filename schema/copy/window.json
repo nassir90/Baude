@@ -2,7 +2,6 @@
   "description": "What Baude's and Record's windows show alike: the ☰ menu (with its Read-only session item), the Settings dialog, the title's tooltip, the Feedback tab, and asking to restart for an update.",
   "messages": {
     "settings_title": "Settings",
-    "settings": "Settings…",
     "size": "Size",
     "show_in": "Show in {$where}",
     "ongoing_feedback": "Ongoing Feedback",

@@ -425,7 +425,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 SidebarAction(Adwaita.DocumentNew, Wording.Sidebar.newSession, Modifier.weight(1f)) { newSession() }
                 HostPick()
             }
-            SidebarAction(Adwaita.FolderOpen, Wording.Sidebar.openFolder, Modifier.fillMaxWidth()) {
+            SidebarAction(Adwaita.FolderOpen, Wording.Feedback.openFolder, Modifier.fillMaxWidth()) {
                 val h = picked()
                 val said = hostState(h)
                 if (said != null) toast(said) else choosing = h

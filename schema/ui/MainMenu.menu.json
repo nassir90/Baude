@@ -422,7 +422,7 @@
       "name": "Settings…",
       "shows": "First row. Label \"Settings…\", its key (Ctrl+, ; ⌘, on a Mac) shown at the right.",
       "copy": [
-        "window.settings"
+        "window.settings_title"
       ],
       "actions": [
         {

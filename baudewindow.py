@@ -473,6 +473,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         # the Inbox: a page of its own in the main area, in place of the chat's tabs while it's shown (open_inbox),
         # with tabs of its own: the Inbox's list pinned first (✉), each ask opened in a tab after it (BaudeInternal#326)
         self.inbox_tabs = panels.MainTabs(reopen=self.reopen_tab)
+        self.inbox_tabs.add_css_class("inbox-tabs")  # (for a theme's CSS: the Inbox's pane, apart from the chat's)
         self.inbox_tabs.prepend(self.inbox_tabs.bar)
         widgets.inside(self.inbox_tabs, under_bar=True)
         self.main_stack = Gtk.Stack(hexpand=True, vexpand=True)

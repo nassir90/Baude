@@ -3387,6 +3387,9 @@ def test_mesh_update_restart_dialog(app):
 
     class Host:
         host = "build-box"
+        mine = False
+        state = "alive"
+        deactivated = False
         info = {"id": "host", "restart": state}
         sessions = {"bot": {"id": "bot", "bot": {"name": "Helper"}},
                     "child": {"id": "child", "bot_of": {"id": "bot"}}}

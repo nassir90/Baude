@@ -384,18 +384,18 @@ def blocker_bot(remote, blocker):
     """The Bot of a blocking chat, or of its subchat, as the sidebar draws it."""
     if not blocker.get("session"):
         return None
-    import sessionlist
     s = (getattr(remote, "sessions", None) or {}).get(blocker["session"])
     if s is None:
         return None
     if s.get("bot"):
-        return sessionlist.remote_info({**s, "server": remote})
+        return {"id": s["id"], "bot": s["bot"], "remote": remote}
     of = s.get("bot_of") or {}
     host = of.get("host")
+    import sessionlist
     r = remote if not host or remote.info.get("id") == host else \
         next((r for r in sessionlist.network().remotes() if r.info.get("id") == host), None)
     bot = (getattr(r, "sessions", None) or {}).get(of.get("id")) if r is not None else None
-    return sessionlist.remote_info({**bot, "server": r}) if bot and bot.get("bot") else None
+    return {"id": bot["id"], "bot": bot["bot"], "remote": r} if bot and bot.get("bot") else None
 
 
 # ---- ☰ → Mesh: each machine in the mesh and each host known here, the code its daemon and the apps on it run

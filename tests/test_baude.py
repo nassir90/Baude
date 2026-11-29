@@ -3465,6 +3465,35 @@ def test_inbox_running_nested():
     assert [(c["id"], depth, last) for c, depth, last in got] == \
         [("a", 0, False), ("b", 1, True), ("c", 2, True), ("d", 0, False), ("e", 0, True)], got
 
+def test_inbox_redraws_as_its_host_comes_back(app):
+    """The Inbox as an ask's host drops and comes back (BaudeInternal#376): its picture asked for again, its rows
+    drawn again, as they were while it was gone."""
+    import scenes_inbox
+    win = scenes_inbox.base(app)
+    try:
+        page = win.open_inbox()
+        pump(0.3)
+        key, card = next(iter(page.cards.items()))
+        r = card.ask["server"]
+        state = r.state
+        face = card.view.face.get_first_child()
+        try:
+            r.state = "dead"
+            page.refresh()
+            pump(0.1)
+            assert card.view.face_alive is False
+            r.state = "alive"
+            page.refresh()
+            pump(0.1)
+            assert card.view.face_alive is True
+            if face is not None:
+                assert card.view.face.get_first_child() is not face, "its picture asked for again"
+        finally:
+            r.state = state
+    finally:
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

@@ -189,6 +189,7 @@ open class Connection(
     @Volatile var via: Connection? = null // (a member's: the host it's reached through, this time)
     @Volatile var listed = true // (a member's: whether a host that's up lists it)
     @Volatile private var stopped = false
+    @Volatile private var running = false // (started: its loop's making it)
     @Volatile private var out: OutputStream? = null
     @Volatile private var session: Session? = null
     @Volatile private var end: () -> Unit = {} // (this connection let go of: its ssh, or a member's channel on another's)
@@ -206,6 +207,7 @@ open class Connection(
     // allows no network from its main thread)
 
     open fun start() {
+        running = true
         thread(name = "conn-$id", isDaemon = true) { loop() }
     }
 
@@ -373,9 +375,11 @@ open class Connection(
         timer.schedule({ if (probing && tries == n && state == "up") silent() }, PROBE_MS, TimeUnit.MILLISECONDS)
     }
 
+    /** (up) Taken for gone, not heard from: down at once (nothing more sent on it), and let go of. */
     private fun silent() {
         said = "the host stopped answering"
         seen = seen.copy(silent = true)
+        if (state == "up") going()
         end()
     }
 
@@ -517,10 +521,8 @@ open class Connection(
                         send(Msg.Ping().json())
                         pinged = now
                     }
-                    if (now - heardAt > SILENT_MS) { // (nothing from it: gone, whatever
-                        said = "the host stopped answering"                   // the socket says)
-                        seen = seen.copy(silent = true)
-                        end()
+                    if (now - heardAt > SILENT_MS) { // (nothing from it: gone, whatever the socket says)
+                        silent()
                         break
                     }
                 }
@@ -610,7 +612,7 @@ open class Connection(
     private class Held(val msg: JSONObject, val then: (JSONObject) -> Unit, val until: Long) // (System.nanoTime)
 
     /** Is a request made now held, not sent: it's being made, made again at once, or asked whether it's there? */
-    private fun holds(): Boolean = !stopped && place !is Place.Phone && when (state) {
+    private fun holds(): Boolean = running && !stopped && place !is Place.Phone && when (state) {
         "connecting" -> true
         "up" -> probing
         "down" -> retryAt - SystemClock.elapsedRealtime() <= holdMs

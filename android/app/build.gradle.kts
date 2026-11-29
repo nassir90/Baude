@@ -1396,6 +1396,8 @@ abstract class WireSchema : DefaultTask() {
             (p["anyOf"] as? List<*>)?.any { map(it)["type"] == "null" } == true
         out.append("    /** The ops a host takes. */\n")
         out.append("    val TAKEN = setOf(${requests.map { op(defs[it]!!) }.distinct().joinToString { "\"$it\"" }})\n")
+        out.append("    /** The requests that may carry a trace (Trace): sent with one to a host whose hello says it takes it. */\n")
+        out.append("    val TRACED = setOf(${requests.filter { "trace" in props(defs[it]!!) }.map { op(defs[it]!!) }.distinct().joinToString { "\"$it\"" }})\n")
         out.append("    private val LINES = mapOf( // (an op's messages: each one's name, and its kind)\n")
         for (o in messages.map { op(defs[it]!!) }.distinct())
             out.append("        \"$o\" to listOf(${messages.filter { op(defs[it]!!) == o }.joinToString {

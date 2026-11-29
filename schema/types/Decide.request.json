@@ -14,6 +14,10 @@
       ],
       "description": "The request's number, the client's pick: its answers carry it back."
     },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
     "decider": {
       "type": [
         "string",

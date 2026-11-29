@@ -54,7 +54,7 @@ _KINDS = {"tokens_input": "input", "tokens_cache_write": "cache_write", "tokens_
 ERROR_APPS = tuple(wire.DEFS["TelemetryError"]["properties"]["app"]["enum"])
 _ERROR_TEXT = ("file", "function", "commit", "first_commit", "screen", "part", "wire_op")
 _ERROR_LATEST = ("message", "file", "line", "function", "stack", "commit", "wire", "screen", "part", "wire_op", "code",
-                 "crumbs")  # (an error's, as it was the last time)
+                 "crumbs", "trace")  # (an error's, as it was the last time)
 CRUMB_ACTIONS = tuple(wire.DEFS["TelemetryCrumb"]["properties"]["action"]["enum"])
 CRUMBS_MAX = 8
 COUNT_KINDS = counters.KINDS
@@ -64,7 +64,7 @@ LINK_PLACES = ("direct", "lan", "relay", "mesh")
 LINK_REASONS = ("let_go", "silent", "eof", "server_closed", "socket", "timeout", "refused", "dns", "auth", "key", "no_route",
                 "hello_refused")  # (TelemetryLink's reason, as its description lists them)
 LINK_CAUSES = ("network_lost", "network_changed", "frozen", "idle", "background", "screen_off")
-_LINK_TEXT = ("host", "name", "error", "said", "network", "network_before")
+_LINK_TEXT = ("host", "name", "error", "said", "network", "network_before", "trace")
 _LINK_SECONDS = ("up_seconds", "down_seconds", "frozen_seconds")
 COUNTS_MAX = 2000  # (one row's)
 
@@ -230,6 +230,52 @@ def crumb_of(c):
             **{k: _text(c.get(k)) for k in ("screen", "part", "widget")}}
 
 
+SENDERS_KEPT = 5  # (an error's distinct senders kept: the latest)
+
+
+def from_of(f):
+    """A told trace's from as it's kept (TraceFrom's fields)."""
+    f = f if isinstance(f, dict) else {}
+    pid = f.get("pid") if isinstance(f.get("pid"), int) and not isinstance(f.get("pid"), bool) else None
+    return {"app": _text(f.get("app")) or "?", "host": _text(f.get("host")), "pid": pid,
+            "commit": _text(f.get("commit"), 12)}
+
+
+def trace_of(t):
+    """A told trace as it's kept (Trace's, its ids W3C's), or None."""
+    if not wire.is_trace(t):
+        return None
+    return {"id": t["id"], "span": t["span"], "parent": t["parent"] if wire.is_trace_id(t.get("parent"), True) else None,
+            "from": from_of(t.get("from"))}
+
+
+def _sender_key(s):
+    return (s.get("app"), s.get("host"), s.get("commit"))
+
+
+def senders_of(rows):
+    """Told senders as they're kept (TelemetrySender's), the latest SENDERS_KEPT distinct ones, the latest first."""
+    told = [{**from_of(s), "trace": s["trace"] if wire.is_trace_id(s.get("trace")) else None,
+             "count": s["count"], "last": round(float(s["last"]), 3)}
+            for s in (rows if isinstance(rows, list) else ())[:50] if isinstance(s, dict) and
+            isinstance(s.get("count"), int) and not isinstance(s["count"], bool) and s["count"] > 0 and _num(s.get("last"))]
+    return merge_senders([], told)
+
+
+def merge_senders(old, new):
+    """Two lists of senders as one: each sender's counts added, its latest pid and trace, the latest SENDERS_KEPT."""
+    out = {}
+    for s in [*reversed(new), *old]:  # (the newest first, as they tie)
+        got = out.get(_sender_key(s))
+        if got is None:
+            out[_sender_key(s)] = dict(s)
+            continue
+        if s["last"] > got["last"]:
+            got.update(pid=s["pid"], trace=s["trace"], last=s["last"])
+        got["count"] += s["count"]
+    return sorted(out.values(), key=lambda s: -s["last"])[:SENDERS_KEPT]
+
+
 def error_of(e, app, ver=None):
     """A told error as it's kept (what isn't as the wire has it left out), or None. ver: its telling's version,
     for one that doesn't say its own."""
@@ -246,7 +292,12 @@ def error_of(e, app, ver=None):
            "wire": e["wire"] if isinstance(e.get("wire"), int) and not isinstance(e["wire"], bool) else None,
            "code": e["code"] if isinstance(e.get("code"), (str, int)) and not isinstance(e["code"], bool) else None,
            "stack": [x[:TEXT_MAX] for x in e.get("stack") or [] if isinstance(x, str)][-errorbook.STACK_MAX:],
-           "crumbs": [c for c in (crumb_of(x) for x in (e.get("crumbs") or [])[-CRUMBS_MAX:]) if c]}
+           "crumbs": [c for c in (crumb_of(x) for x in (e.get("crumbs") or [])[-CRUMBS_MAX:]) if c],
+           "trace": trace_of(e.get("trace")), "senders": senders_of(e.get("senders"))}
+    if not out["senders"] and app == "host" and isinstance(e.get("trace"), dict) and "from" in e["trace"]:  # (a
+        # host's: who sent what it answered, by its trace, or its connection's hello for one with none)
+        out["senders"] = [{**from_of(e["trace"]["from"]), "trace": (out["trace"] or {}).get("id"),
+                           "count": out["count"], "last": out["last"]}]
     if ver and out["commit"] is None and out["wire"] is None:
         out.update(ver)
     out["first_commit"] = out["first_commit"] or out["commit"]
@@ -658,6 +709,8 @@ class Telemetry:
                     continue
                 if r["last"] >= got["last"]:
                     got.update({k: r[k] for k in _ERROR_LATEST})
+                if r["senders"]:
+                    got["senders"] = merge_senders(got.get("senders") or [], r["senders"])
                 got.update(count=got["count"] + r["count"], first=min(got["first"], r["first"]),
                            last=max(got["last"], r["last"]))
             self._cap_errors()

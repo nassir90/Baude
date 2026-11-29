@@ -90,6 +90,7 @@ object PhoneHost {
             ctx = c.applicationContext
             val prefs = ctx.getSharedPreferences("phone", Context.MODE_PRIVATE)
             id = prefs.getString("id", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("id", it).apply() }
+            Traces.host = id // (what this app's traces say it's on)
             name = prefs.getString("name", null)?.ifBlank { null } ?: deviceName()
             root = File(ctx.filesDir, "phone")
             PhoneErrors.install(ctx.filesDir)
@@ -1151,7 +1152,7 @@ object PhoneHost {
     // ---- what heads are told
 
     fun info(): JSONObject = JSONObject().put("id", id).put("name", name).put("group", name)
-        .put("ops", JSONArray(OPS))
+        .put("ops", JSONArray(OPS)).put("traces", true) // (a request's trace taken: the schema has it)
         .put("models", JSONArray(Inference.found().map { JSONObject().put("value", it.value).put("displayName", it.display) }))
         .put("host", name).put("home", if (::root.isInitialized) File(root, "agents").path else "")
         .put("pid", android.os.Process.myPid()).put("groups", JSONArray().put(name)).put("init", JSONObject.NULL)

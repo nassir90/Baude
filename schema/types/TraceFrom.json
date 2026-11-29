@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A process that sent a request (Trace's from), or a few of those that sent one an error's kept for (TelemetryError's senders). Open, as Trace is.",
+  "properties": {
+    "app": {
+      "type": "string",
+      "description": "What it is, as its hello's client says (baude, record, baude-android, tool, task), or host: a host process."
+    },
+    "host": {
+      "type": ["string", "null"],
+      "description": "The id of the host it's on (a host process's own), if it knows it."
+    },
+    "pid": {
+      "type": ["integer", "null"],
+      "description": "Its process's id (null: one that didn't say, the phone's app)."
+    },
+    "commit": {
+      "type": ["string", "null"],
+      "description": "The commit its code is (its first 12 characters)."
+    }
+  },
+  "required": ["app"]
+}

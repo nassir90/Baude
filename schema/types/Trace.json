@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Who a request is from, so it can be followed across the mesh, as W3C's traceparent has it: one id for the whole of what a person or a process set going, a span for each request in it, and the span of the request it was made handling (a host passing it on, or doing something for it on another). Sent only to a host whose hello says it takes it (Info's traces); open, so a field a later one adds isn't refused.",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "The trace's id: 16 bytes, 32 lowercase hex digits, the same on every request made for it."
+    },
+    "span": {
+      "type": "string",
+      "description": "This request's own: 8 bytes, 16 lowercase hex digits."
+    },
+    "parent": {
+      "type": ["string", "null"],
+      "description": "The span of the request this one was made handling (null: the first of its trace)."
+    },
+    "from": {
+      "$ref": "TraceFrom.json",
+      "description": "The process that sent it."
+    }
+  },
+  "required": ["id", "span"]
+}

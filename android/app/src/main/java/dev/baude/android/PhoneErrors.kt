@@ -101,23 +101,23 @@ object PhoneErrors {
     /** An error noted as it happened: its fingerprint its kind, type and key (else its message's shape); site, a
      * request's (taken as it was asked): where it was made, as its stack, and at the end of its fingerprint. */
     fun note(kind: String, type: String, message: String?, key: String? = null, op: String? = null, code: Any? = null,
-             site: Throwable? = null) {
+             site: Throwable? = null, trace: JSONObject? = null) {
         val err = JSONObject().put("kind", kind).put("type", type).put("message", plain(message).ifEmpty { type })
-            .apply { op?.let { put("wire_op", it) }; code?.let { put("code", it) } }
+            .apply { op?.let { put("wire_op", it) }; code?.let { put("code", it) }; trace?.let { put("trace", JSONObject(it.toString())) } }
         val fp = "$kind:$type:${key ?: shape(message)}"
         add(if (site != null) framed(err, callerOf(site), fp) else err.put("fingerprint", fp).put("stack", JSONArray()))
     }
 
     /** then, for a request whose error is the user's (FAILS: a message not sent, a draft not saved): its error noted, with
-     * where it was made (a Throwable taken now: the request's caller's frames). Others: then, as it is. The request's
-     * trace context (fix/wire-trace's, once it's merged: its trace and span ids) goes on the error row here too. */
+     * where it was made (a Throwable taken now: the request's caller's frames) and the trace it went with (Traces: put on
+     * msg as it's sent, if its host takes one). Others: then, as it is. */
     fun watching(msg: JSONObject, then: (JSONObject) -> Unit): (JSONObject) -> Unit {
         val op = msg.optString("op")
         val kind = FAILS[op] ?: return then
         val site = Throwable("asked here")
         return { r ->
             if (r.optString("op") == Op.ERROR) note(kind, op, r.optString("error"), r.optString("code").ifEmpty { null }, op,
-                r.opt("code")?.takeIf { it != JSONObject.NULL }, site)
+                r.opt("code")?.takeIf { it != JSONObject.NULL }, site, msg.optJSONObject("trace"))
             then(r)
         }
     }

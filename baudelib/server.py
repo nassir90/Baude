@@ -123,6 +123,7 @@ class Server(ServerRunning, ServerSessions):
         # the commit its own code is, as it started (None: not a git checkout); what its updater has ready, waiting for
         # commands to end (set_update); and the commit it's shutting down to start again on (shutdown's restart)
         self.commit = selfupdate.git(selfupdate.HERE, "rev-parse", "HEAD", timeout=5) or None
+        wire.TRACE_FROM.update(app="host", host=self.me["id"], commit=self.commit)  # (what its own requests' traces say)
         self.update, self.restarting = None, None
         # (a restart kept till nothing blocks it: {owners: what asked for it, head or update, to}; the heads holding it
         # while they show what it waits for)
@@ -358,6 +359,7 @@ class Server(ServerRunning, ServerSessions):
 
     def _info(self):
         return {"id": self.me["id"], "name": self.me["name"], "group": self.me["group"], "version": wire.VERSION,
+                "traces": True,  # (it takes a request's trace: heads send one)
                 "models": [m if models.model_program(m["value"]) in ("codex", "antigravity") else
                            {"value": m["value"], "displayName": m.get("displayName") or m["value"]}
                            for m in self.models()],

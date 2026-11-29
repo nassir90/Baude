@@ -1,5 +1,6 @@
 package dev.baude.android.screenshots
 
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
@@ -659,11 +660,19 @@ abstract class Screens(private val theme: String) {
     // opened to what grew most over the last 10 minutes, then its totals; Trace Memory off)
     @Test fun telemetryMemory() {
         telemetryFixture(memory = true)
-        show { SettingsScreen({}, {}, page = 3) }
+        val shift = androidx.compose.runtime.mutableStateOf(0f) // (the page moved up to its Memory)
+        show {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
+                .wrapContentHeight(androidx.compose.ui.Alignment.Top, unbounded = true).requiredHeight(5000.dp)
+                .graphicsLayer { translationY = -shift.value }) {
+                dev.baude.android.TelemetryPage()
+            }
+        }
         laidOut()
         tap(dev.baude.android.Wording.MeshVersions.baude)
         laidOut()
-        scrollUnder(dev.baude.android.Wording.Telemetry.traceMemory, topOf(dev.baude.android.Wording.Telemetry.traceMemory) - 260f)
+        shift.value = topOf(dev.baude.android.Wording.Telemetry.traceMemory) - 260f
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
         laidOut()
         screen("40j-telemetry-memory")
     }

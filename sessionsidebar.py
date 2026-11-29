@@ -2,6 +2,7 @@
 sessions listed, their groups and rows.
 """
 import os
+import sys
 import threading
 import time
 
@@ -168,6 +169,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         find_row.append(self.view_btn)
         top.append(find_row)
         self.append(top)
+        self.top_box = top  # (on glass under a theme's skin: themeskin.dress_sidebar)
         # (the host picked isn't there, or is deactivated: said over its chats, as they were last seen: show_host_state)
         self.host_note = chatparts.HostState()  # (its titles: show_host_state's markup)
         self.append(self.host_note)
@@ -225,6 +227,27 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         self.refresh()
 
     _action = staticmethod(sidebar_action)  # (widgets': Record's New page is one too)
+
+    def scene_items(self):
+        """The chats listed at the top level (Bots, then the rest, as they're listed): [(id, name)], for a theme's
+        scene's presents."""
+        out, i = [], 0
+        while (row := self.list.get_row_at_index(i)) is not None:
+            i += 1
+            info = getattr(row, "info", None)
+            if info is not None and info.get("id") and not getattr(row, "depth", 0) and not info.get("ghost"):
+                out.append((info["id"], (info.get("bot") or {}).get("name") or chat_name(info)
+                            or wording.say("common.untitled")))
+        return out
+
+    def open_scene_item(self, key):
+        """A present clicked in a theme's scene: its chat opened, as its row would be."""
+        i = 0
+        while (row := self.list.get_row_at_index(i)) is not None:
+            i += 1
+            if (getattr(row, "info", None) or {}).get("id") == key:
+                self.on_activate(self.list, row)
+                return
 
     # ---- data
     def closed(self):
@@ -917,6 +940,10 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             self.win.panel.bot_changed(self.find_info(self.win.session_id) if self.win.session_id else None)
         if current is not None:
             self.list.select_row(current)
+        if (skin := sys.modules.get("themeskin")) is not None and skin.active():  # (a theme's cards and titles)
+            skin.dress_sidebar(self)
+        if (scene := sys.modules.get("themescene")) is not None:  # (its scene's presents: the chats listed)
+            scene.refresh_items(self.win)
         if self.win.chat_archived() != self.win.archived:  # (the open chat archived or unarchived: read-only or not)
             self.win.apply_read_only()
         self.watch_rows()

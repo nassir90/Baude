@@ -4,6 +4,7 @@ import html
 import json
 import os
 import shutil
+import sys
 import weakref
 import time
 
@@ -66,6 +67,9 @@ class SidePanel(Gtk.Box):
                                     margin_top=6, margin_bottom=6, halign=Gtk.Align.CENTER)
         self.append(switcher)  # (no rule under it: the frame has none: theming.CSS)
         self.append(self.stack)
+        self.switcher = switcher  # (a theme's skin draws it as a shelf of presents: themeskin.dress_shelf)
+        if (skin := sys.modules.get("themeskin")) is not None and skin.active():
+            skin.dress_shelf(switcher)
 
         # Meta, Baude's helper: first, its spanner
         self.meta = BaudeMeta(win)

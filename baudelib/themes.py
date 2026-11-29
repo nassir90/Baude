@@ -14,10 +14,10 @@ sessions sidebar itself is .baude-sidebar (.session-sidebar is its rows' look, w
 
 A theme may keep a package too, <name>/package.baudetheme: a zip of manifest.json (its name, version, credits, what
 its skin and scene are), tokens.json and theme.css (read from it where the folder has none of its own), colours.json
-(its colours worked out, for a phone with no host), skin.json, skin/ and fonts/ (the look of the phone's own views)
-and its scene (scene.json with glTF models, textures and GLSL, drawn behind the phone's views; android/README-themes.md
-has the format). The themes op says it has one (its size and SHA-256), and theme_file gives it in parts for the phone
-to install. install_package() puts a .baudetheme file here (python3 -m baudelib.themes install FILE)."""
+(its colours worked out, for a phone with no host), skin.json, skin/ and fonts/ (the look of the apps' own views)
+and its scene (scene.json with glTF models, textures and GLSL, drawn behind the phone's views and the desktop apps'
+windows; android/README-themes.md has the format). The themes op says it has one (its size and SHA-256), and theme_file gives it in parts for the phone,
+or another machine's desktop apps, to install. install_package() puts a .baudetheme file here (python3 -m baudelib.themes install FILE)."""
 import copy
 import json
 import os

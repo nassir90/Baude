@@ -1,0 +1,423 @@
+"""themeskin — a theme package's skin (skin.json, android/README-themes.md) drawn by the desktop apps, as the phone
+draws its surfaces, mapped onto the desktop's:
+  - the sidebar's chats as cards by what's in them (skin.json's cards): a Bot on a greeting card, a chat with sub-chats
+    on a postcard (its sub-chats down the one card), three or more on a ruled letter, a chat on its own on a short
+    card (note, tag, kraft, ticket, airmail, evergreen: picked by its id, so it keeps it); folder names as titles in
+    the skin's font, white over the scene; the sidebar's top (New session, Open folder, the Inbox, the search) on
+    glass;
+  - the Inbox's asks as postcards;
+  - the side panel's pages as presents on a wooden shelf (skin.json's shelf), each page's icon on a folded paper
+    label on its present's front;
+  - with a scene behind the window (themescene): the frame and sidebar see-through, the window's bar's words white
+    over it, the inside on glass, or left clear over the stage while the chat's empty, its composer on glass.
+One CssProvider at USER priority over themelook's (its colours), and a few pictures drawn once into the package's
+cache folder (stamps, labels). None of it's made while no package with a skin is drawn."""
+import math
+import os
+import zlib
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gdk, Gtk  # noqa: E402
+
+PRIORITY = Gtk.STYLE_PROVIDER_PRIORITY_USER + 10
+LEAF = ["note", "tag", "kraft", "ticket", "airmail", "evergreen"]
+_state = {"provider": None, "pkg": None, "skin": None}
+
+
+def rgba(value, fallback):
+    """A skin's colour: #rrggbb, or #aarrggbb as the phone's (Android's) are: as CSS's rgba(), else fallback."""
+    if isinstance(value, str) and value.startswith("#"):
+        h = value[1:]
+        try:
+            if len(h) == 8:
+                a, r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4, 6))
+                return f"rgba({r},{g},{b},{a / 255:.3f})"
+            if len(h) == 6:
+                r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+                return f"rgb({r},{g},{b})"
+        except ValueError:
+            pass
+    return fallback
+
+
+def _rgb_tuple(value, fallback):
+    css = rgba(value, None)
+    if css is None:
+        return fallback
+    nums = [float(x) for x in css[css.index("(") + 1:-1].split(",")]
+    return tuple(n / 255 for n in nums[:3]) + ((nums[3],) if len(nums) == 4 else (1.0,))
+
+
+def active():
+    return _state["skin"] is not None
+
+
+def skin():
+    return _state["skin"]
+
+
+def apply(pkg):
+    """pkg's skin drawn in every window here (None, or one without a skin: Baude's own surfaces again)."""
+    display = Gdk.Display.get_default()
+    if display is None:
+        return
+    sk = (pkg.skin if pkg is not None else None) or None
+    _state["pkg"], _state["skin"] = (pkg, sk) if sk is not None or (pkg is not None and pkg.scene) else (None, None)
+    if _state["pkg"] is None:
+        if _state["provider"] is not None:
+            Gtk.StyleContext.remove_provider_for_display(display, _state["provider"])
+            _state["provider"] = None
+    else:
+        if _state["provider"] is None:
+            _state["provider"] = Gtk.CssProvider()
+            Gtk.StyleContext.add_provider_for_display(display, _state["provider"], PRIORITY)
+        _state["provider"].load_from_string(css(pkg))
+    for win in Gtk.Window.list_toplevels():
+        if (sb := getattr(win, "sidebar", None)) is not None and hasattr(sb, "list"):
+            dress_sidebar(sb)
+        if (panel := getattr(win, "panel", None)) is not None and hasattr(panel, "switcher"):
+            dress_shelf(panel.switcher)
+
+
+# ---- the sidebar
+
+def card_for(sk, key, kids, bot):
+    """The card a chat's drawn on (skin.json's cards): by whether it's a Bot and how many sub-chats it has."""
+    cards = sk.get("cards") or {}
+    if bot:
+        return cards.get("bot", "greeting")
+    if kids >= 3:
+        return cards.get("big", "letter")
+    if kids > 0:
+        return cards.get("group", "postcard")
+    leaf = cards.get("leaf") or LEAF
+    return leaf[zlib.crc32((key or "").encode()) % len(leaf)]
+
+
+CARD_CLASSES = ["skin-card", "card-top", "card-bottom", "skin-folder"] + [f"card-{k}" for k in
+                                                                          LEAF + ["greeting", "postcard", "letter"]]
+
+
+def dress_sidebar(sb):
+    """sb's rows (SessionSidebar's, just filled) drawn as the skin's cards and titles, or as Baude's own again.
+    Each top-level chat and the sub-chats under it are one card, in pieces (a row each)."""
+    sk = _state["skin"]
+    top = getattr(sb, "top_box", None)
+    if top is not None:
+        (top.add_css_class if sk is not None else top.remove_css_class)("skin-glass")
+    rows, i = [], 0
+    while (row := sb.list.get_row_at_index(i)) is not None:
+        rows.append(row)
+        i += 1
+    for row in rows:
+        for c in CARD_CLASSES:
+            row.remove_css_class(c)
+    if sk is None:
+        return
+    groups = []
+    for row in rows:
+        if getattr(row, "info", None) is None:
+            if getattr(row, "folder", None) is not None or hasattr(row, "key"):
+                row.add_css_class("skin-folder")
+            groups.append(None)
+            continue
+        if getattr(row, "depth", 0) and groups and groups[-1] is not None:
+            groups[-1].append(row)
+        else:
+            groups.append([row])
+    for g in groups:
+        if not g:
+            continue
+        head = g[0]
+        info = head.info or {}
+        kind = card_for(sk, info.get("id") or "", len(g) - 1, bool(info.get("bot")) and not info.get("dead"))
+        for n, row in enumerate(g):
+            row.add_css_class("skin-card")
+            row.add_css_class(f"card-{kind}")
+            if n == 0:
+                row.add_css_class("card-top")
+            if n == len(g) - 1:
+                row.add_css_class("card-bottom")
+
+
+# ---- the side panel's pages: a shelf of presents
+
+def dress_shelf(switcher):
+    sk = _state["skin"]
+    (switcher.add_css_class if sk is not None and (sk.get("shelf") or {}).get("presents") else
+     switcher.remove_css_class)("skin-shelf")
+
+
+# ---- pictures, drawn once into the package's cache folder
+
+def _pictures(pkg):
+    """{name: path}: the small pictures the CSS puts on cards (2× their size in px), drawn if they aren't yet."""
+    import cairo
+    sk = pkg.skin or {}
+    where = os.path.join(pkg.dir, ".desktop")
+    os.makedirs(where, exist_ok=True)
+    pc = sk.get("postcard") or {}
+    out = {}
+
+    def make(name, w, h, draw):
+        path = os.path.join(where, name + ".png")
+        if not os.path.exists(path):
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w * 2, h * 2)
+            cr = cairo.Context(surf)
+            cr.scale(2, 2)
+            draw(cr)
+            surf.write_to_png(path + ".new")
+            os.replace(path + ".new", path)
+        out[name] = path
+
+    stamp, ink = _rgb_tuple(pc.get("stamp"), (0.78, 0.15, 0.11, 1)), _rgb_tuple(pc.get("stampInk"), (1, 0.91, 0.69, 1))
+    paper = _rgb_tuple(pc.get("paper"), (0.96, 0.93, 0.86, 1))
+    postmark = _rgb_tuple(pc.get("postmark"), (0.16, 0.16, 0.63, 0.4))
+
+    def star(cr, cx, cy, r):
+        for i in range(10):
+            a = -math.pi / 2 + i * math.pi / 5
+            rr = r if i % 2 == 0 else r * 0.42
+            (cr.move_to if i == 0 else cr.line_to)(cx + math.cos(a) * rr, cy + math.sin(a) * rr)
+        cr.close_path()
+        cr.fill()
+
+    def draw_stamp(cr, postmarked):
+        x, y, sw, sh = 6, 4, 22, 26
+        cr.set_source_rgba(1, 1, 1, 0.92)
+        cr.rectangle(x - 3, y - 3, sw + 6, sh + 6)
+        cr.fill()
+        cr.set_source_rgba(*stamp)
+        cr.rectangle(x, y, sw, sh)
+        cr.fill()
+        cr.set_source_rgba(*paper)
+        step, hole = 4.5, 1.5
+        t = x - 3 + step / 2
+        while t < x + sw + 3:
+            for yy in (y - 3, y + sh + 3):
+                cr.arc(t, yy, hole, 0, 2 * math.pi)
+                cr.fill()
+            t += step
+        t = y - 3 + step / 2
+        while t < y + sh + 3:
+            for xx in (x - 3, x + sw + 3):
+                cr.arc(xx, t, hole, 0, 2 * math.pi)
+                cr.fill()
+            t += step
+        cr.set_source_rgba(*ink)
+        star(cr, x + sw / 2, y + sh / 2, sw * 0.26)
+        if postmarked:
+            cx, cy, r = x - 1, y + sh * 0.72, 10
+            cr.set_source_rgba(*postmark)
+            cr.set_line_width(1.4)
+            cr.arc(cx, cy, r, 0, 2 * math.pi)
+            cr.stroke()
+            cr.set_line_width(0.9)
+            cr.arc(cx, cy, r * 0.72, 0, 2 * math.pi)
+            cr.stroke()
+    make("stamp", 34, 34, lambda cr: draw_stamp(cr, False))
+    make("stamp-postmarked", 34, 34, lambda cr: draw_stamp(cr, True))
+
+    twine = _rgb_tuple((sk.get("kraft") or {}).get("twine"), (0.89, 0.79, 0.6, 1))
+
+    def draw_hole(cr):
+        cr.set_source_rgba(0, 0, 0, 0.4)
+        cr.arc(12.5, 13, 4, 0, 2 * math.pi)
+        cr.fill()
+        cr.set_source_rgba(*twine)
+        cr.set_line_width(1.6)
+        cr.arc(12, 12, 4.5, 0, 2 * math.pi)
+        cr.stroke()
+        cr.move_to(8, 12)
+        cr.line_to(0, 6)
+        cr.stroke()
+    make("tag-hole", 20, 24, draw_hole)
+
+    divider = _rgb_tuple(pc.get("divider"), (0.24, 0.12, 0.35, 0.28))
+
+    def draw_perf(cr):
+        cr.set_source_rgba(*divider)
+        cr.rectangle(0, 0, 1.2, 3)
+        cr.fill()
+    make("perforation", 2, 6, draw_perf)
+
+    def draw_stub(cr):
+        cr.set_source_rgba(*stamp)
+        cr.arc(5, 5, 3.5, 0, 2 * math.pi)
+        cr.fill()
+    make("stub", 10, 10, draw_stub)
+    return out
+
+
+def _url(path):
+    return 'url("file://' + path.replace('"', '\\"') + '")'
+
+
+def css(pkg):
+    sk = pkg.skin or {}
+    pics = _pictures(pkg)
+
+    def paper(key, fill, ink):
+        p = sk.get(key) or {}
+        return (rgba(p.get("paper"), fill), rgba(p.get("ink"), ink), rgba(p.get("dim"), None),
+                pkg.file(p.get("texture")), float(p.get("radius", 4)))
+    pc_paper, pc_ink, pc_dim, pc_tex, pc_r = paper("postcard", "#f6eedb", "#2a1d14")
+    kr_paper, kr_ink, kr_dim, kr_tex, kr_r = paper("kraft", "#c4a074", "#3a2614")
+    ev_paper, ev_ink, ev_dim, ev_tex, ev_r = paper("evergreen", "#1e4634", "#f6eedb")
+    gr_paper, gr_ink, gr_dim, gr_tex, gr_r = paper("greeting", "#8e1520", "#fbefd5")
+    gold = rgba(sk.get("gold"), "rgb(255,211,107)")
+    glass = sk.get("glass") or {}
+    g_fill, g_edge = rgba(glass.get("fill"), "rgba(9,20,48,0.58)"), rgba(glass.get("edge"), "rgba(255,255,255,0.14)")
+    g_r = float(glass.get("radius", 14))
+    header = sk.get("header") or {}
+    h_ink, h_shadow = rgba(header.get("ink"), "white"), rgba(header.get("shadow"), "rgba(0,0,0,0.45)")
+    divider = rgba((sk.get("postcard") or {}).get("divider"), "rgba(60,30,90,0.28)")
+    title = pkg.font("title")
+    title_font = f'font-family: "{title}"; font-weight: normal;' if title else "font-weight: bold;"
+    tex = lambda path, alpha: f"{_url(path)}" if path else "none"  # noqa: E731
+    R = ".session-sidebar list.navigation-sidebar > row"  # (a row of the sidebar's list)
+    parts = []
+    add = parts.append
+
+    # (the cards: a piece a row; a card's rows meet with no gap, its first and last rounded)
+    add(f"""
+.session-sidebar list.navigation-sidebar {{ background: none; }}
+{R}.skin-card {{
+  margin: 0 8px; padding: 5px 10px; border-radius: 0; min-height: 26px;
+  background-color: {pc_paper}; color: {pc_ink}; box-shadow: none; }}
+{R}.skin-card.card-top {{ margin-top: 8px; border-top-left-radius: 4px;
+  border-top-right-radius: 4px; padding-top: 7px; }}
+{R}.skin-card.card-bottom {{ border-bottom-left-radius: 4px;
+  border-bottom-right-radius: 4px; padding-bottom: 7px; box-shadow: 0 3px 5px -1px rgba(0,0,0,0.45); }}
+{R}.skin-card label {{ color: inherit; }}
+{R}.skin-card .dim-label {{ opacity: 0.6; }}
+{R}.skin-card:hover {{ filter: brightness(1.04); }}
+{R}.skin-card:selected {{
+  box-shadow: inset 0 0 0 2px {gold}, 0 3px 6px rgba(0,0,0,0.5); }}
+{R}.skin-card .bot-name {{ {title_font} font-size: 1.25em; }}
+""")
+    for kind, fill, ink, texture, alpha in (
+            ("postcard", pc_paper, pc_ink, pc_tex, 0.55), ("note", pc_paper, pc_ink, pc_tex, 0.55),
+            ("ticket", pc_paper, pc_ink, pc_tex, 0.55), ("airmail", pc_paper, pc_ink, pc_tex, 0.55),
+            ("letter", pc_paper, pc_ink, pc_tex, 0.55), ("kraft", kr_paper, kr_ink, kr_tex, 0.9),
+            ("tag", kr_paper, kr_ink, kr_tex, 0.9), ("evergreen", ev_paper, ev_ink, ev_tex, 0.25),
+            ("greeting", gr_paper, gr_ink, gr_tex, 0.25)):
+        add(f"{R}.card-{kind} {{ background-color: {fill}; color: {ink}; "
+            f"background-image: {tex(texture, alpha)}; background-repeat: repeat; }}")
+    # postcard: a rule down near its right edge, the stamp at its top right, the postmark over its edge
+    add(f"""
+{R}.card-postcard {{ padding-right: 44px;
+  background-image: {_url(pics['perforation'])}, {tex(pc_tex, 1)};
+  background-position: calc(100% - 40px) 0, 0 0; background-repeat: repeat-y, repeat; background-size: 1px 6px, auto; }}
+{R}.card-postcard.card-top {{
+  background-image: {_url(pics['stamp-postmarked'])}, {_url(pics['perforation'])}, {tex(pc_tex, 1)};
+  background-position: calc(100% - 4px) 2px, calc(100% - 40px) 0, 0 0; background-repeat: no-repeat, repeat-y, repeat;
+  background-size: 34px 34px, 1px 6px, auto; min-height: 30px; }}
+{R}.card-note {{ border-left: 4px solid {gold}; padding-left: 8px; }}
+{R}.card-ticket {{ padding-right: 40px;
+  background-image: {_url(pics['stub'])}, {_url(pics['perforation'])}, {tex(pc_tex, 1)};
+  background-position: calc(100% - 12px) center, calc(100% - 34px) 0, 0 0;
+  background-repeat: no-repeat, repeat-y, repeat;
+  background-size: 10px 10px, 1px 6px, auto; }}
+{R}.card-airmail {{ border: 4px solid transparent;
+  border-image: repeating-linear-gradient(-45deg, #c8261d 0, #c8261d 6px, transparent 6px, transparent 12px,
+    #2b4c9a 12px, #2b4c9a 18px, transparent 18px, transparent 24px) 4; padding: 3px 7px; }}
+{R}.card-tag {{ padding-left: 24px;
+  background-image: {_url(pics['tag-hole'])}, {tex(kr_tex, 1)}; background-position: 0 center, 0 0;
+  background-repeat: no-repeat, repeat; background-size: 20px 24px, auto; }}
+{R}.card-letter {{ padding-left: 24px;
+  background-image: linear-gradient(rgba(200,38,29,0.47), rgba(200,38,29,0.47)),
+    repeating-linear-gradient(to bottom, transparent 0, transparent 18px, rgba(43,76,154,0.2) 18px,
+    rgba(43,76,154,0.2) 19px), {tex(pc_tex, 1)};
+  background-position: 16px 0, 0 4px, 0 0; background-size: 1px 100%, 100% 19px, auto;
+  background-repeat: repeat-y, repeat, repeat; }}
+{R}.card-evergreen, {R}.card-greeting {{
+  background-image: linear-gradient({gold}, {gold}), linear-gradient({gold}, {gold}), none;
+  background-position: 4px 0, calc(100% - 4px) 0, 0 0; background-size: 1px 100%, 1px 100%, auto;
+  background-repeat: no-repeat; }}
+{R}.card-evergreen.card-top, {R}.card-greeting.card-top {{
+  background-image: linear-gradient({gold}, {gold}), linear-gradient({gold}, {gold}), linear-gradient({gold}, {gold});
+  background-position: 4px 4px, calc(100% - 4px) 4px, 4px 4px;
+  background-size: 1px 100%, 1px 100%, calc(100% - 8px) 1px; }}
+{R}.card-evergreen.card-bottom, {R}.card-greeting.card-bottom {{
+  background-image: linear-gradient({gold}, {gold}), linear-gradient({gold}, {gold}), linear-gradient({gold}, {gold});
+  background-position: 4px calc(100% - 4px), calc(100% - 4px) calc(100% - 4px), 4px calc(100% - 4px);
+  background-size: 1px 100%, 1px 100%, calc(100% - 8px) 1px; }}
+{R}.card-evergreen.card-top.card-bottom, {R}.card-greeting.card-top.card-bottom {{
+  background-image: linear-gradient({gold}, {gold}), linear-gradient({gold}, {gold}), linear-gradient({gold}, {gold}),
+    linear-gradient({gold}, {gold});
+  background-position: 4px 4px, calc(100% - 4px) 4px, 4px 4px, 4px calc(100% - 4px);
+  background-size: 1px calc(100% - 8px), 1px calc(100% - 8px), calc(100% - 8px) 1px, calc(100% - 8px) 1px; }}
+""")
+    # folder names: titles in the skin's font, white, a shadow
+    add(f"""
+{R}.skin-folder {{ background: none; box-shadow: none; margin-top: 10px; }}
+.session-sidebar row.skin-folder .sidebar-folder, window.scene-on .session-sidebar .sidebar-folder {{ {title_font}
+  font-size: {1.45 if title else 1.2}em; opacity: 1; color: {h_ink}; text-shadow: 0 2px 8px {h_shadow}; }}
+.session-sidebar row.skin-folder .sidebar-folder.current {{ color: {gold}; }}
+.session-sidebar row.skin-folder button {{ color: {h_ink}; -gtk-icon-shadow: 0 1px 4px {h_shadow}; }}
+.session-sidebar .skin-glass {{ background-color: {g_fill}; border: 1px solid {g_edge}; border-radius: {g_r}px;
+  padding: 6px; color: white; }}
+.session-sidebar .skin-glass entry {{ background-color: rgba(255,255,255,0.1); }}
+.session-sidebar .skin-glass entry text {{ background: none; }}
+""")
+    # the Inbox's asks: postcards
+    add(f"""
+.ask-card.card {{ background-color: {pc_paper}; color: {pc_ink}; border-radius: {pc_r}px;
+  background-image: {_url(pics['stamp-postmarked'])}, {_url(pics['perforation'])}, {tex(pc_tex, 1)};
+  background-position: calc(100% - 8px) 6px, calc(100% - 50px) 0, 0 0; background-repeat: no-repeat, repeat-y, repeat;
+  background-size: 34px 34px, 1px 6px, auto; padding-right: 58px;
+  box-shadow: 0 4px 10px rgba(0,0,0,0.45); border: none; }}
+.ask-card.card label, .ask-card.card .heading {{ color: {pc_ink}; }}
+.ask-card.card .heading {{ {title_font} font-size: 1.3em; }}
+.ask-card.card .dim-label {{ color: {pc_dim or pc_ink}; opacity: 0.8; }}
+.ask-card.card button:not(.suggested-action) {{ color: {pc_ink}; background-color: rgba(60,30,20,0.08); }}
+.ask-card.card button.suggested-action {{ background-color: #b81a22; color: #fff8ec; }}
+""")
+    # the side panel's pages: presents on a shelf
+    shelf = sk.get("shelf") or {}
+    presents = [pkg.file(p) for p in shelf.get("presents") or []]
+    presents = [p for p in presents if p]
+    wood = pkg.file(shelf.get("wood"))
+    if presents:
+        add(f"""
+viewswitcher.skin-shelf {{ background-image: linear-gradient(to bottom, transparent calc(100% - 14px),
+    {rgba(shelf.get('snow'), '#f2f6ff')} calc(100% - 14px), {rgba(shelf.get('snow'), '#f2f6ff')} calc(100% - 11px),
+    transparent calc(100% - 11px)), {tex(wood, 1)};
+  background-position: 0 0, 0 100%; background-size: 100% 100%, auto 11px; background-repeat: no-repeat, repeat-x;
+  padding-bottom: 10px; }}
+viewswitcher.skin-shelf > button {{ background-color: transparent; background-repeat: no-repeat;
+  background-position: center bottom; background-size: contain; min-height: 46px; min-width: 44px;
+  padding: 14px 4px 2px;
+  box-shadow: none; color: #3a1d14; }}
+viewswitcher.skin-shelf > button label {{ color: white; text-shadow: 0 1px 3px rgba(0,0,0,0.9); font-size: 0.8em; }}
+viewswitcher.skin-shelf > button image {{ background-color: #fffefa; border-radius: 2px; padding: 2px; color: #a3141c;
+  box-shadow: 1px 1px 2px rgba(0,0,0,0.35); }}
+viewswitcher.skin-shelf > button:checked {{ margin-top: -4px; }}
+""")
+        for i in range(12):
+            add(f"viewswitcher.skin-shelf > button:nth-child({len(presents)}n+{i + 1}) "
+                f"{{ background-image: {_url(presents[i % len(presents)])}; }}")
+    # the scene behind the window: the frame see-through, the inside on glass (clear over the stage)
+    if pkg.scene:
+        add(f"""
+window.scene-on, window.scene-on .baude-frame, window.scene-on .baude-frame headerbar,
+window.scene-on paned.main-split, window.scene-on paned.main-split > separator,
+window.scene-on .session-sidebar, window.scene-on .side-panel {{ background: none; background-color: transparent; }}
+window.scene-on .baude-frame headerbar label, window.scene-on .baude-frame headerbar button {{ color: {h_ink};
+  text-shadow: 0 1px 6px {h_shadow}; }}
+window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, 0.84); border-color: {g_edge}; }}
+window.scene-on .side-panel {{ background-color: alpha(@window_bg_color, 0.78); }}
+window.scene-on.scene-home .baude-inside, window.scene-on.scene-inbox .baude-inside {{ background-color: transparent;
+  border-color: transparent; }}
+window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box {{ background: none;
+  box-shadow: none; }}
+window.scene-on.scene-inbox .baude-inside tabbar .box {{ background-color: {g_fill}; }}
+window.scene-on.scene-home .composer-box {{ background-color: {g_fill}; box-shadow: 0 0 0 1px {g_edge}; }}
+window.scene-on.scene-home .composer-head, window.scene-on.scene-home .composer-box textview,
+window.scene-on.scene-home .composer-box text {{ background-color: transparent; }}
+window.scene-on.scene-home .status-bar {{ text-shadow: 0 1px 4px {h_shadow}; }}
+""")
+    return "\n".join(parts)

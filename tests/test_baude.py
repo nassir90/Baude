@@ -381,6 +381,55 @@ def test_closed_window_lets_go(app):
         close(keep)
 
 
+def test_theme_package_scene(app):
+    """A theme package with a scene (the sample, Lanterns) picked: its scene drawn behind the window through each
+    shot (the new chat's stage, a finished turn, the Inbox), a present pressed and pulled about and let go, the
+    window's chats changing under it; then Default picked, and nothing of it left (no GLArea, none of its GL)."""
+    import themelook
+    from baudelib import themes
+    lanterns = os.path.join(os.path.dirname(HERE), "android", "app", "src", "test", "resources", "themes",
+                            "Lanterns.baudetheme")
+    themelook.pick(themes.install_package(lanterns))
+    folder = os.path.join(TMP, "scene-chats")
+    os.makedirs(folder, exist_ok=True)
+    for i in range(4):
+        write_session(folder, f"5ce0e0e{i}-0000-4000-8000-00000000000{i}", title=f"Scene chat {i}")
+    win = app.window(argparse.Namespace(cwd=folder, model=None, resume=None))
+    try:
+        wait_for(lambda: getattr(win, "scene_backdrop", None) is not None, "the scene")
+        b = win.scene_backdrop
+        wait_for(lambda: b.scene.ready, "the scene loaded")
+        b.queue_render()
+        wait_for(lambda: b.scene.drawn_frames > 0 and b.scene.hits, "a frame with its presents")
+        l, t, r, bot, _slot = b.scene.hits[0]
+
+        class Gesture:
+            def set_state(self, state):
+                self.state = state
+        g = Gesture()
+        b._press(g, (l + r) / 2, (t + bot) / 2)
+        for k in range(20):
+            b._drag(g, k * 3, -k * 4)
+            b.queue_render()
+            pump(1 / 60)
+        b._release(False)
+        type_and_send(win, "list the files")
+        wait_for(lambda: button(win, "Allow"), "permission")
+        button(win, "Allow").emit("clicked")
+        wait_for(lambda: not win.busy, "turn end")
+        win.open_inbox()
+        pump(1.0)
+        win.show_chat()
+        pump(0.5)
+        themelook.pick(None)
+        pump(0.5)
+        assert getattr(win, "scene_backdrop", None) is None and not find(win, Gtk.GLArea), "the scene's taken away"
+        assert not b.scene.objects.made, "every GL object it made deleted"
+    finally:
+        themelook.pick(None)
+        close(win)
+
+
 def test_turn_allow(app):
     win = app.window()
     try:

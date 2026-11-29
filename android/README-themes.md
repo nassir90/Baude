@@ -13,7 +13,7 @@ the tests install it.
   (it lands in `$XDG_DATA_HOME/baude/themes/<name>/package.baudetheme`). The host's `themes` listing then gives
   the theme a `package` (`{size, sha256, version}`); picking it in Settings → Theme fetches it with `theme_file`
   (a MiB a piece, base64), checks its sha256 and installs it. A newer one on the host is fetched again when the
-  themes are next listed. The desktop apps take the package's `tokens.json` colours as they take any theme's.
+  themes are next listed. The desktop apps draw the whole package too (below).
 
 ## Versions, Baude compatibility and updates
 
@@ -196,3 +196,34 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   before its context goes (`Gl.release`).
 - With no package picked nothing of this runs: no view, no GL, no wrappers round the rows, and the installed
   packages aren't read until Settings → Theme lists them.
+
+## On the desktop
+
+Baude and Record draw the same package: its colours (`tokens.json`, as any host theme's), its skin and its scene.
+Settings → Theme lists this machine's host's themes, then those with a package that the mesh's other hosts keep
+(Name on Host), made for this Baude: picking one of those fetches it with `theme_file`, checks its SHA-256 and keeps
+it on this machine. A package made for another Baude (its manifest's `baude`) has its colours drawn and nothing more.
+The package is unpacked once into `$XDG_CACHE_HOME/baude/theme-packages/<sha256>/` (`themepackage.py`).
+
+- **The scene** (`scenerender.py`, with `scenegl.py`, `sceneglb.py`, `sceneshaders.py`, `scenephysics.py`) is
+  the phone's renderer ported to Python and desktop OpenGL 3.3 core, called through libepoxy (GTK's own GL
+  loader) by ctypes in a `Gtk.GLArea`: the same scene.json, glTF reading, shaders, hooks, slots, bloom and tone
+  mapping, so a package looks the same in both. The engine's and the hooks' GLSL ES 3.00 is given to the desktop
+  as GLSL 3.30 core (its `#version` line, no precision statements), so hooks are written once.
+- **Behind the window** (`themescene.py`): the GLArea goes under everything in the window's top overlay, and the
+  frame, the sidebar and the bar go see-through over it. The shot follows the window: `home` while the chat's
+  empty (the inside left clear: the scene is its stage), `chat` once it has messages (the inside on glass),
+  `inbox` while the Inbox is open. A shot is framed in the chat's area (a lens shift), not behind the sidebar.
+  Record takes `home` while no notebook's open, `chat` otherwise.
+- **Presents**: the slot's chats are the sidebar's top-level chats (Bots first, as listed). A click on one, where
+  nothing of the window's own is and the scene's clear (the stage, the Inbox), opens its chat; a drag pulls it on
+  its string.
+- **Running**: it draws only while its window is shown, in front and not minimised (paused otherwise, its last
+  frame kept); 30 frames a second at rest, 60 while a present's held or falling; with animations off
+  (`gtk-enable-animations`) a still frame, drawn again only when something changes.
+- **The skin** (`themeskin.py`): the sidebar's chats as `cards` (a top-level chat and its sub-chats one card, in a
+  row each), folder names in the `title` font, the sidebar's top on `glass`, the Inbox's asks as postcards, the
+  side panel's pages as the `shelf`'s presents. One CSS provider over the theme's colours; the few small pictures it
+  needs (stamps, labels) are drawn into the package's cache folder.
+- **Off**: with no package picked, or one without a scene, none of it's loaded: no GLArea, no GL, no ticks, none of
+  these modules imported. Picking another theme deletes every GL object the scene made.

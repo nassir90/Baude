@@ -1,5 +1,5 @@
 {
- "description": "Theme packages on the phone (a .baudetheme: colours, a skin and a 3D scene): installing one from a file or from a host, and the scene's numbers.",
+ "description": "Theme packages (a .baudetheme: colours, a skin and a 3D scene): installing one from a file or from a host, and the scene's numbers.",
  "messages": {
   "install": "Install from File",
   "installed": "Installed {$name}",
@@ -7,6 +7,7 @@
   "damaged": "it came damaged",
   "remove": "Remove {$name}",
   "scene_failed": "The theme's scene couldn't be drawn: {$why}",
-  "other_baude": "it's made for another version of Baude (this one's wire version is {$have}; it wants {$wants}): update Baude, or get a version of it made for this one"
+  "other_baude": "it's made for another version of Baude (this one's wire version is {$have}; it wants {$wants}): update Baude, or get a version of it made for this one",
+  "on_host": "{$name} on {$host}"
  }
 }

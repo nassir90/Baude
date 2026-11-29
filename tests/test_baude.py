@@ -3917,7 +3917,10 @@ def test_bot_docs_breadcrumb_and_tree(app):
         assert grey == ["Notes", "Notes:Deep"], grey
         assert not any(isinstance(w, Gtk.Image) and w.get_icon_name() == "pan-down-symbolic" for w in walk(page.crumbs))
         page.tree_btn.set_active(True)
-        assert page.tree_scroll.get_visible()
+        assert page.tree_scroll.get_visible() and page.tree_scroll.has_css_class("session-sidebar")
+        pump(0.2)
+        heights = {r.get_height() for r in iter_children(page.tree)}
+        assert max(heights) <= 30, heights  # (Record's compact rows, not libadwaita's tall ones)
         page.pick("Guides:Style")
         pump(0.3)
         assert page.editor.kept() == "# Style" and page.doc == "Guides:Style"

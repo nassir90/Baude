@@ -4010,35 +4010,23 @@ def test_agents_ask_shown_in_its_chat(app):
     """An ask an agent makes (ask_user) shows in its chat as the Inbox shows it: its card under the call's, live; once
     it's answered (out of the Inbox), Answered in its place."""
     import inboxview
+    import scenes_inbox
     import toolcards
-    win = app.window()
-    asks = [{"id": "a1", "session": win.session_id, "at": time.time(), "status": "waiting", "versions": [
-        {"n": 1, "title": "Approve the plan", "body": "Go ahead?", "buttons": ["Yes", "No"], "pictures": []}],
-        "server": type("R", (), {"key": "here", "state": "alive", "sessions": {}, "info": {}})()}]
-
-    class Net:
-        listeners = []
-
-        def listen(self, fn):
-            self.listeners.append(fn)
-
-        def asks(self):
-            return list(asks)
-    old = inboxview.network
-    inboxview.network = lambda: Net()
+    win = scenes_inbox.base(app)
     try:
+        ask = next(iter(inboxview.network().asks()))
         card = toolcards.ToolCard("mcp__chat__ask_user", "t1")
         win.transcript.append(card)
-        card.set_result([{"type": "text", "text": json.dumps({"ask": "a1", "version": 1, "status": "waiting"})}], False)
+        card.set_result([{"type": "text", "text": json.dumps({"ask": ask["id"], "version": 1, "status": "waiting"})}],
+                        False)
         pump(0.3)
         view = card.ask_view
-        assert isinstance(view, inboxview.AskInChat) and view.card is not None
-        assert "Approve the plan" in text_of(view)
-        asks.clear()
+        assert isinstance(view, inboxview.AskInChat) and isinstance(view.card, inboxview.AskCard)
+        assert inboxview.title_of(inboxview.latest(ask)) in text_of(view)
+        ask["server"].inbox.pop(ask["id"])
         view.changed()
         assert view.card is None and view.done.get_visible()
     finally:
-        inboxview.network = old
         close(win)
 
 

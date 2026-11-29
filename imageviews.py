@@ -571,6 +571,8 @@ def image_cache_path(data):
 
 
 def _image_ext(data):
+    if data[4:8] == b"ftyp":
+        return ".mp4"
     for magic, ext in ((b"\x89PNG", ".png"), (b"\xff\xd8", ".jpg"), (b"GIF8", ".gif"), (b"RIFF", ".webp")):
         if data.startswith(magic):
             return ext
@@ -763,8 +765,8 @@ def shaded_picture(picture):
     return frame
 
 
-def make_image_interactive(widget, data, path=None, name=None, url=None):
-    acts = widget.image_actions = ImageActions(widget, data, path, name, url)
+def make_image_interactive(widget, data, path=None, name=None, url=None, acts=None):
+    acts = widget.image_actions = acts or ImageActions(widget, data, path, name, url)
     group = Gio.SimpleActionGroup()
     for action, fn in (("view", acts.view), ("copy", acts.copy), ("open", acts.open),
                        ("folder", acts.open_folder), ("browser", acts.open_in_browser)):

@@ -1456,6 +1456,58 @@ abstract class Screens(private val theme: String) {
         dev.baude.android.Viewer.state.value = null
     }
 
+    /** The tour ask (its body's picture, then a portrait video; picture buttons of both) opened: the video framed at its
+     * own shape, no bars beside it. */
+    @Test @Config(qualifiers = "+h1600dp") fun inboxAskVideo() {
+        inboxFixture(only = "tour")
+        show { dev.baude.android.AskScreen("h1", "tour", {}) }
+        laidOut()
+        screen("inbox-17-video")
+    }
+
+    /** The tour ask's body picture tapped, then a swipe on: the large view on its video, playing in place. */
+    @Test fun inboxAskVideoViewer() {
+        inboxFixture(only = "tour")
+        dev.baude.android.Viewer.flyMs = 0
+        show { dev.baude.android.AskScreen("h1", "tour", {}) }
+        laidOut()
+        val shot = windows().flatMap(::composeRoots).flatMap { semanticsUnder(it.semanticsOwner.rootSemanticsNode) }.firstOrNull { n ->
+            n.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Role) && n.config[androidx.compose.ui.semantics.SemanticsProperties.Role] == androidx.compose.ui.semantics.Role.Image &&
+                n.config.contains(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        } ?: error("no picture to tap")
+        shot.config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action!!.invoke()
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        settle()
+        laidOut()
+        val st = dev.baude.android.Viewer.state.value ?: error("no large view")
+        org.junit.Assert.assertEquals("the ask's picture and video, once each", listOf(false, true), st.items.map { it.video })
+        swipe(0.8f, 0.2f)()
+        laidOut()
+        org.junit.Assert.assertEquals(1, st.index)
+        screen("inbox-18-video-viewer")
+        dev.baude.android.Viewer.state.value = null
+    }
+
+    /** A frame for the fixture's clip, as MediaMetadataRetriever gives it (Robolectric's, fed): the coffee app's Menu. */
+    private fun posterFor(clip: ByteArray) {
+        val path = dev.baude.android.askVideoFile(activity.cacheDir, clip).path
+        val b = android.graphics.Bitmap.createBitmap(360, 740, android.graphics.Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(b)
+        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        cv.drawColor(0xFFFFFAF2.toInt())
+        for (i in 0 until 6) {
+            val y = 150f + i * 112 - 60
+            p.color = 0xFFFFFFFF.toInt(); cv.drawRoundRect(20f, y, 340f, y + 96, 16f, 16f, p)
+            p.color = 0xFF2B3A55.toInt(); cv.drawRoundRect(36f, y + 16, 100f, y + 80, 12f, 12f, p)
+            p.color = 0xFFE3DCCF.toInt(); cv.drawRoundRect(116f, y + 24, 286f, y + 36, 6f, 6f, p); cv.drawRoundRect(116f, y + 50, 236f, y + 62, 6f, 6f, p)
+        }
+        p.color = 0xFF2B3A55.toInt(); cv.drawRect(0f, 0f, 360f, 120f, p)
+        p.color = 0xFFFFFFFF.toInt(); p.textSize = 30f; p.isFakeBoldText = true; cv.drawText("Menu", 24f, 76f, p)
+        p.color = 0x8CD9472B.toInt(); cv.drawCircle(270f, 420f, 26f, p)
+        p.color = 0xFF2B3A55.toInt(); cv.drawRoundRect(40f, 656f, 320f, 708f, 26f, 26f, p)
+        org.robolectric.shadows.ShadowMediaMetadataRetriever.addFrame(org.robolectric.shadows.util.DataSource.toDataSource(path), 0, b)
+    }
+
     private fun composeRoots(v: android.view.View): List<androidx.compose.ui.node.RootForTest> = when (v) {
         is androidx.compose.ui.node.RootForTest -> listOf(v)
         is android.view.ViewGroup -> (0 until v.childCount).flatMap { composeRoots(v.getChildAt(it)) }
@@ -1591,9 +1643,11 @@ abstract class Screens(private val theme: String) {
             "logo-a.png" to (720 to 720), "logo-b.png" to (720 to 720), "logo-c.png" to (720 to 720),
             "meter-work.png" to (600 to 80), "meter-home.png" to (600 to 80), "meter-team.png" to (600 to 80),
             "use-work.png" to (600 to 168), "use-home.png" to (600 to 168), "use-team.png" to (600 to 168),
-            "timings.png" to (2400 to 660)) + (1..5).associate { "app-$it.png" to (720 to 1480) }
+            "timings.png" to (2400 to 660), "app-tour.mp4" to (720 to 1480)) + (1..5).associate { "app-$it.png" to (720 to 1480) }
+        fun mime(name: String) = if (name.endsWith(".mp4")) "video/mp4" else "image/png"
         fun bytes(name: String): ByteArray {
             java.io.File(dir, name).takeIf { it.exists() }?.let { return it.readBytes() }
+            if (name.endsWith(".mp4")) return dev.baude.android.fakeMp4(sizes.getValue(name).first, sizes.getValue(name).second)
             val (w, h) = sizes.getValue(name)
             val b = android.graphics.Bitmap.createBitmap(w / 4, h / 4, android.graphics.Bitmap.Config.ARGB_8888)
             b.eraseColor(0xFF8FA8C0.toInt())
@@ -1604,7 +1658,7 @@ abstract class Screens(private val theme: String) {
         FixtureConnection.up(activity, workshop) { msg ->
             if (msg.optString("op") != dev.baude.android.Op.INBOX_PICTURE) null
             else org.json.JSONObject().put("op", dev.baude.android.Op.INBOX_PICTURE_DATA).put("req", msg.opt("req"))
-                .put("mime", "image/png").put("data", java.util.Base64.getEncoder().encodeToString(bytes(msg.optString("name"))))
+                .put("mime", mime(msg.optString("name"))).put("data", java.util.Base64.getEncoder().encodeToString(bytes(msg.optString("name"))))
         }
         fun bot(id: String, name: String, state: String, ago: Double) = Msg.Session(id = id, title = name, cwd = "/home/dev/$id",
             updated = now - ago, said = now - ago, created = now - 90_000, state = state, model = "opus", effort = "high",
@@ -1618,8 +1672,11 @@ abstract class Screens(private val theme: String) {
                 updated = now - 20, said = now - 20, created = now - 9_000, state = "idle", model = "opus", effort = "high",
                 mode = "default")) else emptyList())
         Mesh.pictures["h1/j/null"] = Pictures.portrait(0xFFFFFFFF.toInt(), 0xFFC68B59.toInt(), 0xFF8DE6B1.toInt(), 0xFF5A3A22.toInt())
-        fun pic(name: String) = Msg.InboxPicture(name = name, mime = "image/png", size = 1000,
-            width = sizes.getValue(name).first, height = sizes.getValue(name).second)
+        posterFor(bytes("app-tour.mp4"))
+        // (a clip listed without its size, as a host from before mp4_size lists one: its bytes say it)
+        fun pic(name: String) = if (name.endsWith(".mp4")) Msg.InboxPicture(name = name, mime = mime(name), size = 1000)
+            else Msg.InboxPicture(name = name, mime = mime(name), size = 1000,
+                width = sizes.getValue(name).first, height = sizes.getValue(name).second)
         fun field(name: String, type: String, label: String, default: Any? = null) =
             Msg.TaskField(name = name, label = label, type = type, default = default)
         fun button(label: String, style: String? = null, picture: String? = null) = Msg.InboxButton(label = label, style = style, picture = picture)
@@ -1729,9 +1786,20 @@ Five screens for the Kestrel Coffee app's store listing, at the phone's size.
 
 Upload them to replace the listing's screenshots, or have me redo them.
 """, listOf(button("Upload these", "primary"), button("Redo them")), (1..5).map { "app-$it.png" })
+        val tour = ask("tour", "Fern", "Store listing", "Kestrel app: walkthrough video for the listing?", 900.0, """### Walkthrough for the store listing
+
+The Menu screen, and a short recording of it scrolling, at the phone's size.
+
+![Menu](app-1.png)
+
+![Menu, scrolling](app-tour.mp4)
+
+Which one leads the listing?
+""", listOf(button("Lead with the video", picture = "app-tour.mp4"), button("Lead with the screenshot", picture = "app-1.png"),
+            button("Redo both")), listOf("app-1.png", "app-tour.mp4"))
         dev.baude.android.Inbox.clear()
         if (only != null) {
-            dev.baude.android.Inbox.asks["h1"] = listOf(deploy, review, logo, digest, screens).filter { it.id == only }
+            dev.baude.android.Inbox.asks["h1"] = listOf(deploy, review, logo, digest, screens, tour).filter { it.id == only }
             return
         }
         dev.baude.android.Inbox.asks["h1"] = listOf(deploy, review, logo, digest, Msg.InboxAsk.from(limit.json().apply { remove("proposal") })) +

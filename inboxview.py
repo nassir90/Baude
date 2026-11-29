@@ -25,6 +25,7 @@ import composerview  # noqa: E402
 import imageviews  # noqa: E402
 import markdownview  # noqa: E402
 import pickers  # noqa: E402
+import videos  # noqa: E402
 from baudelib import providers as providerslib  # noqa: E402
 from baudelib import tokens, toolnames, wording  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
@@ -343,26 +344,21 @@ def sized(meta, edge, alt):
     return SizedPicture(round(w * scale), round(h * scale), alt)
 
 
-def media(meta, picture_widget):
-    """An ask's picture or silent, looping video in the space its picture would take."""
-    if meta.get("mime") != "video/mp4":
-        return picture_widget
-    width, height = (240, 135) if isinstance(picture_widget, PicturePart) else \
-                    (0, 225) if isinstance(picture_widget, WidePicture) else \
-                    (picture_widget.size[0], round(picture_widget.size[0] * 9 / 16))
-    video = Gtk.Video(autoplay=True, loop=True, hexpand=picture_widget.get_hexpand(),
-                      width_request=width, height_request=height, css_classes=["ask-picture"])
-    video.set_overflow(Gtk.Overflow.HIDDEN)
-    return video
+def media(meta, picture_widget, name=None):
+    """An ask's picture or silent, looping video in the space its picture would take (a video whose host didn't say its
+    size: 16:9 till its bytes do, videos.show); name, the picture's in its ask, the large view stepping through each
+    once (Lightbox.open)."""
+    picture_widget.media_key = name
+    if meta.get("mime") == "video/mp4" and not (meta.get("width") and meta.get("height")) and \
+            hasattr(picture_widget, "shape"):
+        picture_widget.shape = (16, 9)
+    return picture_widget
 
 
 def show_media(widget, data, meta, alt):
     """Play an MP4 without sound, advance a GIF's frames, or show a still picture."""
     if meta.get("mime") == "video/mp4":
-        stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
-        media_file = Gtk.MediaFile.new_for_input_stream(stream)
-        media_file.set_muted(True)
-        widget.set_media_stream(media_file)
+        videos.show(widget, data, alt)
         return
     if meta.get("mime") == "image/gif":
         loader = GdkPixbuf.PixbufLoader.new_with_type("gif")
@@ -413,7 +409,7 @@ class AskMarkdown(markdownview.MarkdownView):
         meta = self.listed.get(src)
         if meta is None:
             return markdownview.sel_label(GLib.markup_escape_text(alt or ""))
-        pic = media(meta, WidePicture(meta.get("width"), meta.get("height"), alt or src))
+        pic = media(meta, WidePicture(meta.get("width"), meta.get("height"), alt or src), src)
 
         def show(data):
             show_media(pic, data, meta, alt or src)
@@ -433,7 +429,7 @@ class AskMarkdown(markdownview.MarkdownView):
                     continue
                 meta = self.listed[m.group(2)]
                 holder = Gtk.Box(css_classes=["md-cell"], valign=Gtk.Align.FILL)
-                pic = media(meta, sized(meta, 210, m.group(1)))
+                pic = media(meta, sized(meta, 210, m.group(1)), m.group(2))
                 pic.set_halign(Gtk.Align.START)
                 holder.append(pic)
 
@@ -530,8 +526,7 @@ class Previews(Gtk.Widget):
         for i, (name, alt, meta) in enumerate(shown):
             w, h = meta.get("width") or 4, meta.get("height") or 3
             width = round(PREVIEW_TALL * min(most, max(least, w / h)))
-            pic = Gtk.Video(autoplay=True, loop=True) if meta.get("mime") == "video/mp4" else \
-                Gtk.Picture(can_shrink=True, content_fit=Gtk.ContentFit.COVER, alternative_text=alt)
+            pic = media(meta, Gtk.Picture(can_shrink=True, content_fit=Gtk.ContentFit.COVER, alternative_text=alt), name)
             frame = Gtk.Overlay(child=pic, overflow=Gtk.Overflow.HIDDEN, css_classes=["ask-preview"])
             if name in (numbers or {}):
                 badge = number_badge(numbers[name])
@@ -941,7 +936,7 @@ class AskView(Gtk.Box):
         """A picture button: its picture, which a click opens large, over a button with its label, which presses it.
         (the whole, and that button)"""
         meta = next((p for p in self.ask["versions"][n - 1]["pictures"] if p["name"] == b["picture"]), {})
-        pic = media(meta, PicturePart(meta.get("width") or 4, meta.get("height") or 3, b["label"]))
+        pic = media(meta, PicturePart(meta.get("width") or 4, meta.get("height") or 3, b["label"]), b["picture"])
         frame = Gtk.Overlay(child=pic, overflow=Gtk.Overflow.HIDDEN, css_classes=["ask-picture-frame"])
 
         def got(data):

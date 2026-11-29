@@ -3655,12 +3655,15 @@ def test_inbox_ask_buttons_scroll_with_it(app):
 
 
 def test_inbox_ask_media(app):
-    """MP4 is silent and looping; a GIF is decoded as frames (BaudeInternal#368)."""
+    """MP4 is silent and looping, played in the picture's own place; a GIF is decoded as frames (BaudeInternal#368)."""
     import inboxview
-    video = inboxview.media({"mime": "video/mp4"}, inboxview.WidePicture(16, 9, "clip"))
-    assert isinstance(video, Gtk.Video) and video.get_autoplay() and video.get_loop()
+    import videos
+    video = inboxview.media({"mime": "video/mp4"}, inboxview.WidePicture(None, None, "clip"), "clip.mp4")
+    assert isinstance(video, inboxview.WidePicture) and video.shape == (16, 9), "16:9 till its bytes say"
     inboxview.show_media(video, b"\x00\x00\x00\x18ftypisom\x00\x00\x00\x00isom", {"mime": "video/mp4"}, "clip")
-    assert video.get_media_stream().get_muted()
+    assert isinstance(video.image_actions, videos.VideoActions) and video.get_paintable() is video.video.paintable
+    if videos.native():
+        assert video.video.paintable.get_muted() and video.video.paintable.get_loop()
     gif = (b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff"
            b"!\xf9\x04\x00\x0a\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00"
            b"!\xf9\x04\x00\x0a\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02L\x01\x00;")
@@ -4685,6 +4688,51 @@ def test_list_rows_one_mechanism(app):
     finally:
         if side.get_parent() is not None:
             win.sidebar.remove(side)
+        close(win)
+
+
+def test_inbox_ask_video_plays_and_steps(app):
+    """An ask's video (BaudeInternal#640, #674): played on a Mac too (GTK there has no media module: ffmpeg's frames),
+    a portrait one at its own shape; clicked, the large view steps through the ask's pictures and videos together, the
+    video playing there; a picture button's video one of them, once."""
+    import inboxview
+    import scenes_inbox
+    import scenes_panels
+    import videos
+    if not videos.native() and videos.FFMPEG is None:
+        print("SKIP: no media module and no ffmpeg")
+        return
+    win = scenes_inbox.base(app, ("tour",))
+    try:
+        win.open_inbox()
+        page = win.open_ask(scenes_panels.NET["lab"][1].key, "scenetour")
+        wait_for(lambda: len([w for w in walk(page.view) if getattr(w, "video", None) is not None]) == 2,
+                 "the body's and the picture button's video", 20)
+        clip = next(w for w in walk(page.view) if isinstance(w, inboxview.WidePicture) and getattr(w, "video", None))
+        assert clip.video.size == (360, 740) and clip.shape == (360, 740), "a portrait clip at its own shape"
+        assert clip.get_paintable().get_intrinsic_height() > clip.get_paintable().get_intrinsic_width()
+        if not videos.native():
+            wait_for(lambda: clip.video.paintable.frame is not None, "its first frame", 10)
+            first = clip.video.paintable.frame
+            wait_for(lambda: clip.video.paintable.frame is not first, "it plays on", 10)
+        still = next(w for w in walk(page.view) if isinstance(w, inboxview.WidePicture) and not getattr(w, "video", None))
+        still.image_actions.view()
+        pump(0.4)
+        box = win.lightbox
+        keys = [getattr(w, "media_key", None) for w in box.items]
+        assert keys == ["app-1.png", "app-tour.mp4"], keys
+        assert box.playing is None and box.picture.get_paintable() is not clip.video.paintable
+        box.step(1)
+        pump(0.4)
+        assert box.picture.get_paintable() is clip.video.paintable and box.playing is clip.video, "the video, in place"
+        assert "360×740" in box.info.get_text(), box.info.get_text()
+        box.step(1)
+        pump(0.2)
+        assert box.index == 0 and box.playing is None, "round to the picture again"
+        box.close()
+        pump(0.6)
+        assert box.playing is None
+    finally:
         close(win)
 
 

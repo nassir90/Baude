@@ -2,6 +2,8 @@
 data only."""
 import math
 import os
+import shutil
+import subprocess
 
 import cairo
 
@@ -356,19 +358,50 @@ def timings(path):
 
 
 # ---------------------------------------------------------------- 7. a coffee app's phone screens, portrait
-def app_screen(path, title, accent, rows):
-    W, H = 360, 740
-    s, c = canvas(W, H, "#fffaf2")
-    box(c, 0, 0, W, 120, accent)
-    text(c, 24, 76, title, 30, "#ffffff", True)
+def draw_app_screen(c, W, H, title, accent, rows, scrolled=0):
+    c.set_source_rgb(*rgb("#fffaf2"))
+    c.paint()
     for i in range(rows):
-        y = 150 + i * 112
+        y = 150 + i * 112 - scrolled
         box(c, 20, y, W - 40, 96, "#ffffff", 16)
         box(c, 36, y + 16, 64, 64, accent, 12)
         lines(c, 116, y + 24, [170, 120], "#e3dccf", 12, 26)
+    box(c, 0, 0, W, 120, accent)
+    text(c, 24, 76, title, 30, "#ffffff", True)
     box(c, 40, H - 84, W - 80, 52, "#2b3a55", 26)
     text(c, W / 2, H - 50, "Order", 20, "#ffffff", True, anchor="center")
+
+
+def app_screen(path, title, accent, rows):
+    W, H = 360, 740
+    s, c = canvas(W, H, "#fffaf2")
+    draw_app_screen(c, W, H, title, accent, rows)
     s.write_to_png(path)
+
+
+def app_clip(path, seconds=3, fps=12):
+    """A portrait screen recording of the coffee app's Menu (scrolled down and back, a tap going round on it), an
+    MP4 as a phone records one; not written where there's no ffmpeg."""
+    ffmpeg = shutil.which("ffmpeg") or next((p for p in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg")
+                                             if os.access(p, os.X_OK)), None)
+    if ffmpeg is None:
+        return
+    W, H = 360, 740
+    enc = subprocess.Popen([ffmpeg, "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}",
+                            "-r", str(fps), "-i", "-", "-pix_fmt", "yuv420p", "-movflags", "+faststart", path],
+                           stdin=subprocess.PIPE)
+    n = seconds * fps
+    for i in range(n):
+        t = i / n
+        s = cairo.ImageSurface(cairo.FORMAT_ARGB32, W, H)
+        c = cairo.Context(s)
+        draw_app_screen(c, W, H, "Menu", "#2b3a55", 7, 180 * math.sin(math.pi * t))
+        c.arc(W / 2 + 90 * math.cos(2 * math.pi * t), 420 + 90 * math.sin(2 * math.pi * t), 26, 0, 2 * math.pi)
+        fill(c, "#d9472b", 0.55)
+        s.flush()
+        enc.stdin.write(bytes(s.get_data()))
+    enc.stdin.close()
+    enc.wait()
 
 
 def make(OUT):  # noqa: N803
@@ -393,4 +426,5 @@ def make(OUT):  # noqa: N803
                                               ("Rewards", "#1f9d63", 4), ("Shops", "#6b3f24", 5),
                                               ("Account", "#8a6d3b", 2)), 1):
         app_screen(f"{OUT}/app-{i}.png", title, accent, rows)
+    app_clip(f"{OUT}/app-tour.mp4")
     return OUT

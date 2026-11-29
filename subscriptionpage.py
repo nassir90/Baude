@@ -179,17 +179,20 @@ class Page(Adw.PreferencesPage):
             button.connect("clicked", lambda _b, key=key: self.set_sort(key))
             sorts.append(button)
         self.hosts_btn = Gtk.MenuButton(valign=Gtk.Align.CENTER, tooltip_text=wording.say("subscriptions.hosts"))
-        bar = Gtk.Box(spacing=8)  # (no card round it: Group By and Sort By at the left, the hosts' menu at the right, #375)
-        for said, choice in (("subscriptions.group_by", views), ("subscriptions.sort_by", sorts)):
-            bar.append(Gtk.Label(label=wording.say(said), css_classes=["dim-label"], valign=Gtk.Align.CENTER,
-                                 margin_start=0 if choice is views else 10))
-            bar.append(choice)
-        bar.append(Gtk.Box(hexpand=True))
+        bar = Adw.WrapBox(child_spacing=18, line_spacing=8)  # (no card round it: Group By, Sort By, then Add and the
+        for said, choice in (("subscriptions.group_by", views), ("subscriptions.sort_by", sorts)):  # hosts' menu, #375;
+            part = Gtk.Box(spacing=8)                     # wrapping onto another line where the window's narrow: never
+            part.append(Gtk.Label(label=wording.say(said), css_classes=["dim-label"],  # past its edge)
+                                  valign=Gtk.Align.CENTER))
+            part.append(choice)
+            bar.append(part)
         self.add_btn = Gtk.Button(label=wording.say("subscriptions.add_subscription"), valign=Gtk.Align.CENTER,
                                   css_classes=["suggested-action"])  # (one Add for every host and kind: #384)
         self.add_btn.connect("clicked", lambda _b: self.pick_kind())
-        bar.append(self.add_btn)
-        bar.append(self.hosts_btn)
+        ends = Gtk.Box(spacing=8)
+        ends.append(self.add_btn)
+        ends.append(self.hosts_btn)
+        bar.append(ends)
         top.add(bar)
         self.add(top)
         self.body_group = Adw.PreferencesGroup()

@@ -4059,6 +4059,8 @@ def test_inbox_shows_every_waiting_chat(app):
     with server.lock:
         pending = server.sessions[scenes_inbox.P.NET["ids"]["Write the release notes for 2.4"]]
         cut = server.sessions[scenes_inbox.P.NET["ids"]["List the files in the build folder"]]
+        old_asks = dict(cut.asks)
+        cut.asks.clear()
         pending.asks["perm-inbox-test"] = {"request": {"subtype": "can_use_tool", "tool_name": "Bash",
                                                           "input": {"description": "Merge PR into main", "command": "git merge"}}}
         cut.meta["cut"] = time.time()
@@ -4076,6 +4078,7 @@ def test_inbox_shows_every_waiting_chat(app):
         with server.lock:
             pending.asks.pop("perm-inbox-test", None)
             cut.meta.pop("cut", None)
+            cut.asks.update(old_asks)
             server.changed()
         close(win)
 

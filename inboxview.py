@@ -1207,21 +1207,28 @@ def before_dot(row, w):
         box.append(w)
 
 
-_CLAMPS = weakref.WeakSet()  # (every Inbox page's clamp: ☰ → Full-width text sets them all, BaudeInternal#409)
-
-
 def clamped(child):
-    """child in a column as wide as the chat's (gap.chat-max), or the whole pane with ☰ → Full-width text on."""
-    clamp = Adw.Clamp(child=child)
-    clamp.inbox = True  # (its wrapper kept with it while it lives: else the WeakSet loses it at once)
-    _CLAMPS.add(clamp)
+    """child in a column as wide as the chat's (gap.chat-max), or the whole pane with ☰ → Full-width text on
+    (BaudeInternal#409)."""
+    clamp = Adw.Clamp(child=child, css_classes=["inbox-clamp"])
     full_width(bool(load_settings().get("full_width")), (clamp,))
     return clamp
 
 
 def full_width(on, clamps=None):
-    """The Inbox's pages across the whole pane, or the chat's column (windowview.apply_full_width's)."""
-    for clamp in list(clamps or _CLAMPS):
+    """The Inbox's pages across the whole pane, or the chat's column (windowview.apply_full_width's): every open
+    window's, if none are given."""
+    if clamps is None:
+        clamps, todo = [], list(Gtk.Window.list_toplevels())
+        while todo:
+            w = todo.pop()
+            if isinstance(w, Adw.Clamp) and w.has_css_class("inbox-clamp"):
+                clamps.append(w)
+            child = w.get_first_child()
+            while child is not None:
+                todo.append(child)
+                child = child.get_next_sibling()
+    for clamp in clamps:
         clamp.set_maximum_size(100_000 if on else tokens.px("gap.chat-max"))
         clamp.set_tightening_threshold(100_000 if on else tokens.px("gap.chat-tighten"))
 

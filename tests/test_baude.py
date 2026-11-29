@@ -3455,6 +3455,16 @@ def test_restart_puts_the_inbox_back(app):
         close(win)
 
 
+
+def test_inbox_running_nested():
+    """The Inbox's Running and Pending requests (BaudeInternal#361): each chat under the one that started it, as the
+    sidebar's tree has them; one whose starter isn't listed at the top."""
+    import inboxview
+    got = inboxview.nested([{"id": "a"}, {"id": "b", "spawned_by": "a"}, {"id": "c", "spawned_by": "b"}, {"id": "d"},
+                            {"id": "e", "spawned_by": "gone"}])
+    assert [(c["id"], depth, last) for c, depth, last in got] == \
+        [("a", 0, False), ("b", 1, True), ("c", 2, True), ("d", 0, False), ("e", 0, True)], got
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

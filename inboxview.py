@@ -833,7 +833,7 @@ class InboxPage(Gtk.ScrolledWindow):
                            margin_start=28, margin_end=28)
         self.asks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         self.col.append(self.asks_box)
-        self.others = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["navigation-sidebar"])
+        self.others = pickers.TreeList(selection_mode=Gtk.SelectionMode.NONE, css_classes=["navigation-sidebar"])
         self.others.connect("row-activated", lambda _l, row: getattr(row, "info", None) and self.open_chat(row.info))
         others = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["session-sidebar"])
         others.append(self.others)
@@ -898,9 +898,12 @@ class InboxPage(Gtk.ScrolledWindow):
             box.set_margin_top(tokens.px("gap.header-top"))
             box.set_margin_start(tokens.px("gap.header-start"))
             self.others.append(Gtk.ListBoxRow(child=box, activatable=False, selectable=False))
-            for s in group:
+            placed = {}
+            for s, depth, last in nested(group):  # (each under the chat that started it, its tree's line to it: #361)
                 info = remote_info(s)
-                row = sidebar.session_row(info)
+                row = sidebar.session_row(info, depth, last)
+                row.tree_parent = placed.get(s.get("spawned_by")) if depth else None
+                placed[s["id"]] = row
                 if group is pending:
                     first = s["asks"][0]
                     tool = toolnames.normalize_call(first.get("tool") or "", first.get("input"))[0]
@@ -915,6 +918,24 @@ class InboxPage(Gtk.ScrolledWindow):
                     row.dot.set_state("working")
                 row.info = info
                 self.others.append(row)
+
+
+def nested(chats):
+    """[(chat, depth, is_last_sibling)]: each chat under the one that started it (spawned_by) when that one's listed
+    too, as the sidebar's forks are under theirs; the rest at the top, in the order given."""
+    ids = {c["id"] for c in chats}
+    kids = {}
+    for c in chats:
+        kids.setdefault(c.get("spawned_by") if c.get("spawned_by") in ids else None, []).append(c)
+    out = []
+
+    def walk(parent, depth):
+        under = kids.get(parent, [])
+        for i, c in enumerate(under):
+            out.append((c, depth, i == len(under) - 1))
+            walk(c["id"], depth + 1)
+    walk(None, 0)
+    return out
 
 
 class AskPage(Gtk.Box):

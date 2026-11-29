@@ -39,7 +39,7 @@ def limit_label(key, name, resets):
 
 def usage_meter(fraction, text):
     """A limit as the context bar: used fraction of it, text (its percentage) at its start (on the fill most of the
-    time), amber past 60%, red past 85%, as wide as it's given."""
+    time), the accent however full, as wide as it's given."""
     bar = meter_levels(ContextMeter(start=True, min_value=0, max_value=1, value=max(0.0, min(1.0, fraction)),
                                     hexpand=True, valign=Gtk.Align.CENTER))
     bar.set_text(text)

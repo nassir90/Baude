@@ -1067,7 +1067,8 @@ class RemoteProc(claude.ClaudeProc):
     deleted there; "lost", the connection gone with none of those said (its host process went, or the link fell
     silent)."""
 
-    def __init__(self, on_msg, on_exit, where, session_id, live=True, env=None, always_allow=None):
+    def __init__(self, on_msg, on_exit, where, session_id, live=True, env=None, always_allow=None,
+                 defer_start=False):
         self.on_msg, self.on_exit = on_msg, on_exit
         self.req_ids = itertools.count(1)
         self.session, self.live, self.code, self.killed = session_id, live, None, False
@@ -1093,7 +1094,13 @@ class RemoteProc(claude.ClaudeProc):
         self.writes = reply.get("writes") is not False  # (false: its host lets this head only read it)
         self.draft = reply.get("draft")  # (what's written in its box, as its host keeps it: ChatDraft, or None)
         self.queue = reply.get("queue")  # (what's queued at its turns, as its host keeps it: ChatQueue, or None)
-        threading.Thread(target=self._read_remote, daemon=True, name=f"remote-proc-{session_id}").start()
+        self.init_rid = None
+        if not defer_start:
+            self.start()
+
+    def start(self):
+        """Read the attached chat and ask it for its models and commands."""
+        threading.Thread(target=self._read_remote, daemon=True, name=f"remote-proc-{self.session}").start()
         self.init_rid = self.control({"subtype": "initialize", "hooks": None}) if self.writes else None
 
     def _read_remote(self):

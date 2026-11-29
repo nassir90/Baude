@@ -467,7 +467,7 @@ class WindowProc:
         """Has this machine's host taken up the viewed chat (it's one of its sessions, not one it only lists)?"""
         return bool(self.session_id) and (r := local_host()) is not None and self.session_id in r.sessions
 
-    def start_proc(self):
+    def start_proc(self, remote_async=False):
         if getattr(self, "agent_draft", None) is not None:
             self.proc = None
             target = self.agent_draft.get("host")
@@ -476,7 +476,7 @@ class WindowProc:
             self.update_status()
             return
         if self.remote is not None:
-            return self.start_remote_proc()
+            return self.start_remote_proc(async_=remote_async)
         if not self.runs_here() and self.session_id is None and not self.resume_pending:
             return self.start_draft()  # (a new chat: in the host process from the start)
         if not self.runs_here():  # (one on this machine already: nothing runs till its first message: take_up)
@@ -514,21 +514,54 @@ class WindowProc:
             self.proc = None
         self.update_status()
 
-    def start_remote_proc(self):
+    def start_remote_proc(self, async_=False, prepared=None):
         """A network session's claude, on its server (RemoteProc): while it's only viewed, what it asks and its models
         and commands (its transcript, fetched as it grows, is the rest: sync_remote); once you write in it, all it
         says, as it says it. Nothing if its server's gone."""
         r = self.remote
+        if not async_ and prepared is None:
+            self.remote_attaching = None
         self.proc, self.remote_tried = None, time.monotonic()
+        if async_ and r.state == "alive":
+            sid, token = self.session_id, object()
+            self.remote_attaching = token
+            live = not self.resume_pending
+            env = claudelib.claude_env() if r.mine else None
+            allowed = sorted(self.allowed_in(sid) - self.host_allowed.get(sid, set()))
+
+            def work():
+                try:
+                    result = (RemoteProc(self.on_msg, self.on_exit, r.where, sid, live=live,
+                                         env=env, always_allow=allowed, defer_start=True), None)
+                except OSError as e:
+                    result = (None, e)
+
+                def done():
+                    proc, error = result
+                    if self.remote is not r or self.session_id != sid or self.remote_attaching is not token or \
+                            getattr(self, "let_go_done", False):
+                        if proc is not None:
+                            proc.kill()
+                        return
+                    self.remote_attaching = None
+                    self.start_remote_proc(prepared=result)
+                on_main(done)
+            threading.Thread(target=work, daemon=True).start()
+            return
         if self.drop_session != self.session_id:  # (another chat's drop: not this one's to end, or say)
             self.drop_running = self.drop_session = None
         if r.state == "alive":
             try:
-                self.proc = RemoteProc(self.on_msg, self.on_exit, r.where, self.session_id,
-                                       live=not self.resume_pending,  # (this machine's: as Baude's own claude would
-                                       env=claudelib.claude_env() if r.mine else None,  # have had it)
-                                       always_allow=sorted(self.allowed_in(self.session_id) -
-                                                           self.host_allowed.get(self.session_id, set())))
+                if prepared is not None:
+                    self.proc, error = prepared
+                    if error is not None:
+                        raise error
+                else:
+                    self.proc = RemoteProc(self.on_msg, self.on_exit, r.where, self.session_id,
+                                           live=not self.resume_pending,  # (this machine's: as Baude's own claude would
+                                           env=claudelib.claude_env() if r.mine else None,  # have had it)
+                                           always_allow=sorted(self.allowed_in(self.session_id) -
+                                                               self.host_allowed.get(self.session_id, set())))
             except OSError as e:
                 refused = isinstance(e, baudelib.client.Refused)
                 if refused:  # (its host there, but the session not to be had)
@@ -565,6 +598,8 @@ class WindowProc:
                 self.h_login({"login": self.proc.login, "attached": True})
         self.update_status()
         self.update_banner()
+        if prepared is not None and self.proc is not None:
+            self.proc.start()  # its replies now reach the chat that owns it
 
     def session_missing(self, r):
         """A chat's host answered but has no such session (its state lost, a draft it dropped, ended there). Nothing
@@ -720,7 +755,8 @@ class WindowProc:
         self.sidebar.fill()
         return True
 
-    def restart_proc(self, resume=True):
+    def restart_proc(self, resume=True, remote_async=False):
+        self.remote_attaching = None  # an older chat's attach cannot take over this one
         if self.proc:
             p, self.proc = self.proc, None
             p.on_exit = lambda *_: None
@@ -746,7 +782,7 @@ class WindowProc:
         self.waiting_cards.clear()
         self.turn_finished = False
         self.set_busy(False)
-        self.start_proc()
+        self.start_proc(remote_async=remote_async)
 
     # ---- a Claude Desktop chat left mid-turn (another opened, or a new one started): Baude's own claude, here, which
     # goes on with the turn, not killed (every other chat's is the host process's, which goes on there whoever's

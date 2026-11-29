@@ -1228,6 +1228,7 @@ abstract class Screens(private val theme: String) {
         show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
         laidOut()
         screen("inbox-waiting")
+    }
 
     // (BaudeInternal#399: Dismissed folded till it's opened, then a heading for each day)
     private fun dismissedFixture() {

@@ -96,7 +96,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         self.monitors, self.turn_cache, self.expiry = {}, {}, None  # see watch_rows
         self.clock, self.day, self.midnight = time.time, None, None  # see track_days
         top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, margin_start=8, margin_end=8,
-                      margin_top=8, margin_bottom=4)
+                      margin_top=8, margin_bottom=4, css_classes=["sidebar-top"])  # (for a theme's CSS: one island)
         self.new_btn = self._action("document-new-symbolic", wording.say("sidebar.new_session"), "Ctrl+N",
                                     self.new_chat)
         self.new_btn.set_hexpand(True)
@@ -980,7 +980,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             tip.append(f"Group {group}")
         if tree := info.get("worktree"):
             tip.append(f"Worktree {os.path.basename(tree)} of {pretty_path(info.get('folder') or '')}")
-        row = Gtk.ListBoxRow(child=box, tooltip_text="\n".join(t for t in tip if t))
+        row = Gtk.ListBoxRow(child=box, tooltip_text="\n".join(t for t in tip if t), css_classes=["chat-row"])
         row.add_css_class("bot-row")
         row.info, row.dot, row.depth, row.tree_anchor = info, dot, 0, avatar
         if (mark := getattr(self, "marks", {}).get(info["id"])) is not None:  # (Meta's change: metalook.mark_row)
@@ -1046,7 +1046,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             tip.append(info["source"])
         if info.get("copies"):
             tip.append(f"{info['copies']} earlier cop{'y' if info['copies'] == 1 else 'ies'} of this conversation hidden")
-        row = Gtk.ListBoxRow(child=box, tooltip_text="\n".join(t for t in tip if t))
+        row = Gtk.ListBoxRow(child=box, tooltip_text="\n".join(t for t in tip if t),
+                             css_classes=["chat-row"] + (["sub-row"] if depth else []))  # (for a theme's CSS: a chat, not a heading)
         row.info, row.dot, row.depth, row.tree_anchor = info, dot, depth, title
         if (mark := getattr(self, "marks", {}).get(info["id"])) is not None:  # (Meta's change: metalook.mark_row)
             metalook.mark_row(row, ("chat", info["id"]), mark, self.win.panel.meta, title)

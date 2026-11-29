@@ -3580,7 +3580,7 @@ def test_sign_in_again_starts_at_once(app):
     import subscriptionpage
     win = app.window()
     sent, old = [], subscriptionpage.Ask
-    subscriptionpage.Ask = lambda where, msg, answered, **kw: sent.append(msg) or type("A", (), {"stop": lambda self: None})()
+    subscriptionpage.Ask = lambda where, msg, answered, *a, **kw: sent.append(msg) or type("A", (), {"stop": lambda self: None})()
     try:
         outer = subscriptionpage.Page(win)
         section = outer.sections[0]

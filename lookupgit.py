@@ -42,10 +42,11 @@ def git_wait(wait):
     _GIT_WAITS.wait = wait
 
 
-def _git(cwd, *args, ok=(0,), raw=False, timeout=20):
+def _git(cwd, *args, ok=(0,), raw=False, timeout=20, legacy_option=None):
     """git's output (text, or bytes if raw), or None if it failed or git isn't there. It's started by posix_spawn, not
     forked: in cwd by -C, and no fds closed (Python's own are close-on-exec), as Python needs for that. A fork holds
-    Python's lock 8 ms or more in a process Baude's size, and the window waited for each git a thread started."""
+    Python's lock 8 ms or more in a process Baude's size, and the window waited for each git a thread started.
+    legacy_option: retry without this option if Git rejects it as an unrecognized argument."""
     if cwd is not None and not os.path.isdir(cwd):
         return None  # (as cwd= had it: no such folder)
     if (wait := getattr(_GIT_WAITS, "wait", None)) is not None:
@@ -56,6 +57,9 @@ def _git(cwd, *args, ok=(0,), raw=False, timeout=20):
     except (OSError, subprocess.TimeoutExpired):
         return None
     if p.returncode not in ok:
+        if legacy_option is not None and p.returncode == 128 and p.stderr.splitlines()[:1] == [
+                b"fatal: unrecognized argument: " + legacy_option.encode()]:
+            return _git(cwd, *(arg for arg in args if arg != legacy_option), ok=ok, raw=raw, timeout=timeout)
         return None
     return p.stdout if raw else p.stdout.decode("utf-8", "replace")
 

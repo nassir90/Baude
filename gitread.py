@@ -107,9 +107,9 @@ def git_log(top, revs, limit=GIT_LOG_LIMIT, skip=0, first_parent=False):
     the commits made on the branches themselves (a merged branch's own commits left out: its merge stands for them)."""
     args = ["log", "--date-order", f"--max-count={limit}", f"--skip={skip}", f"--format={_GIT_FMT}", "--shortstat"] + \
         (["--first-parent"] if first_parent else [])
-    out = _git(top, *args, "--diff-merges=first-parent", *revs, "--", timeout=60)
-    if out is None:  # (a git older than 2.31 doesn't know --diff-merges: merges show no change then)
-        out = _git(top, *args, *revs, "--", timeout=60) or ""
+    merge_diff = "--diff-merges=first-parent"
+    # Git before 2.31 rejects this option. Use its plain log in that case, which omits the merge stats.
+    out = _git(top, *args, merge_diff, *revs, "--", timeout=60, legacy_option=merge_diff) or ""
     commits = []
     # (a body may hold anything: a record starts with its hash)
     for rec in re.split(r"\x1e(?=[0-9a-f]{40,64}\x1f)", out)[1:]:

@@ -4829,6 +4829,31 @@ def test_update_brings_the_daemon_along():
     assert other.asked == [{"op": "update"}] and restarts == [False] and done == [1, 1, 1, 1]
 
 
+def test_sidebar_bot_picture_after_row_disposal(app):
+    import sessionsidebar
+    from widgets import discard, gone
+
+    callbacks, applied = [], []
+    fetch = sessionsidebar.bot_picture
+    win = app.window()
+    sessionsidebar.bot_picture = lambda info, done: callbacks.append(done)
+    try:
+        info = {"id": "bot", "bot": {"name": "Build Bot"}}
+        stale = win.sidebar.bot_row(info)
+        current = win.sidebar.bot_row(info)
+        stale.tree_anchor.set_custom_image = lambda tex: applied.append(("stale", tex))
+        current.tree_anchor.set_custom_image = lambda tex: applied.append(("current", tex))
+        discard(stale)
+        wait_for(lambda: gone(stale), "the old row is disposed")
+        image = object()
+        for done in callbacks:
+            done(image)
+        assert applied == [("current", image)]
+    finally:
+        sessionsidebar.bot_picture = fetch
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

@@ -33,6 +33,9 @@ import weakref
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+# (run as a script, this module's the scenes' test_baude too: a test that imports one (scenes_inbox, say) mustn't load a
+# second copy of it, whose own temporary folders, set as it loads, would leave every window after it unable to start)
+sys.modules.setdefault("test_baude", sys.modules[__name__])
 
 TMP = os.path.realpath(tempfile.mkdtemp(prefix="baude-test-"))  # (macOS: /var is a link to /private/var)
 REAL_XDG_DATA = os.environ.get("XDG_DATA_HOME")  # (the real trash lives under it)

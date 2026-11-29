@@ -289,16 +289,38 @@ object PhoneLink {
     }
 
     /** (main thread: a host's connection changed) A link to each of your hosts that's up and isn't reached through
-     * one already: one at a time, so the first one's records say what it reaches before another's made. */
+     * one already. Those whose meshes (as their hellos list them) are apart, at once; one whose mesh may be one being
+     * joined, once that one's records say what it reaches. */
     fun look() {
-        // (one joining: what it reaches known first)
-        if (pending.isNotEmpty() || links.values.any { it.peer == null || !it.told }) return
-        val reached = reachable()
+        val reached = reachable().toMutableSet()
+        for (c in pending.mapNotNull { Mesh.conn(it) } + links.values.filter { it.peer == null || !it.told }.map { it.conn })
+            reached += meshOf(c) ?: return // (one joining, its mesh not said: what it reaches known first)
         val now = SystemClock.elapsedRealtime()
-        val conn = Mesh.hosts.firstNotNullOfOrNull { h -> // (one that refused, or failed, lately: past it, to the next)
-            Mesh.conn(h.id)?.takeIf { it.state == "up" && !links.containsKey(it.id) && it.info?.id !in reached &&
-                (nextTry[it.id] ?: 0L) <= now }
-        } ?: return
+        for (h in Mesh.hosts) { // (one that refused, or failed, lately: past it, to the next)
+            val conn = Mesh.conn(h.id)?.takeIf { it.state == "up" && !links.containsKey(it.id) && it.id !in pending &&
+                it.info?.id !in reached && (nextTry[it.id] ?: 0L) <= now } ?: continue
+            val mesh = meshOf(conn)
+            if (mesh == null) { // (its mesh not said: on its own)
+                if (pending.isEmpty() && links.values.all { it.peer != null && it.told }) link(conn)
+                return
+            }
+            if (mesh.any { it in reached }) continue // (one mesh with one being joined: what it reaches known first)
+            reached += mesh
+            link(conn)
+        }
+    }
+
+    /** The members a host's mesh has, itself too, as its hello said them (null: it didn't say); not this phone, which
+     * joins meshes that are otherwise apart. */
+    private fun meshOf(c: Connection): Set<String>? {
+        val info = c.info ?: return null
+        val mesh = info.mesh ?: return null
+        return (mesh.members.orEmpty().mapNotNull { it.id } + listOfNotNull(info.id)).toSet() - PhoneHost.id
+    }
+
+    /** A link made over conn's ssh, on a thread of its own. */
+    private fun link(conn: Connection) {
+        val now = SystemClock.elapsedRealtime()
         pending.add(conn.id)
         downAt.putIfAbsent(conn.id, now)
         shown()

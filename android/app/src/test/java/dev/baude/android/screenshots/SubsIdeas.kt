@@ -59,7 +59,7 @@ import org.robolectric.annotation.GraphicsMode
  * type). A render rig, not tests: app/build/screenshots/dark/subs-<n>.png. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = "w411dp-h1500dp-night-xxhdpi")
+@Config(sdk = [35], qualifiers = "w411dp-h1800dp-night-xxhdpi")
 class SubsIdeas {
     private lateinit var activity: ComponentActivity
 
@@ -262,7 +262,7 @@ private fun LedgerRow(s: Sub) {
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             IconButton(Adwaita.ViewMore, "More") {}
         }
-        for (pair in limits.chunked(2)) Row(Modifier.padding(end = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        for (pair in limits.chunked(if (s.p == "antigravity") 1 else 2)) Row(Modifier.padding(end = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             for ((n, pct, r) in pair) LimitBar(n, pct, r, Modifier.weight(1f))
         }
     }

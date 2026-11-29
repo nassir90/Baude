@@ -3,6 +3,14 @@
   "messages": {
     "unreadable": "{$path} on {$host}: {$why}",
     "not_text": "not text to read here",
-    "on_host": "on {$host}"
+    "on_host": "on {$host}",
+    "download": "Download",
+    "save_as": "Save {$name}",
+    "downloading": "Downloading {$name}…",
+    "downloading_progress": "Downloading {$name} ({$done} / {$total})…",
+    "saved": "Saved {$name}",
+    "saved_to_downloads": "Saved to Downloads",
+    "download_failed": "Couldn't download {$name}: {$why}",
+    "share": "Share"
   }
 }

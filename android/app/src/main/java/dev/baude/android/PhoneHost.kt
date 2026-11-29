@@ -1295,18 +1295,45 @@ object PhoneHost {
         return blocks
     }
 
-    /** A file in one of its agents' folders, as a host's read_file serves one in a session's folder:
-     * {path, size, data (base64), error?}. */
+    /** A file in one of its agents' folders, or linked in a session's transcript, as a host's read_file serves one:
+     * {path, size, offset, truncated, data (base64), error?}. */
     private fun readFile(msg: JSONObject): Array<Pair<String, Any?>> {
         val r = Msg.ReadFile.from(msg)
         val path = r.path.orEmpty()
         val f = File(path).takeIf { path.startsWith("/") }?.canonicalFile ?: return arrayOf("path" to path, "error" to Wording.HostErrors.notAbsolute)
-        val inside = synchronized(lock) { sessions.values.any { f.path.startsWith(it.folder.canonicalPath + File.separator) } }
+        val sid = r.session
+        val inside = synchronized(lock) {
+            sessions.values.any { f.path.startsWith(it.folder.canonicalPath + File.separator) } ||
+                (sid != null && sessions[sid]?.let { s -> transcriptLinked(s, path, f) } == true)
+        }
         if (!inside) return arrayOf("path" to path, "error" to Wording.HostErrors.notInSessionFolder)
         if (!f.isFile) return arrayOf("path" to path, "error" to "No such file")
+        val size = f.length()
+        val offset = (r.offset?.toLong() ?: 0L).coerceAtLeast(0L)
         val limit = (r.limit?.toInt() ?: FILE_LIMIT).coerceIn(1, FILE_LIMIT)
-        val data = f.inputStream().use { it.readUpTo(limit + 1) }
-        return arrayOf("path" to path, "size" to f.length(), "data" to Base64.getEncoder().encodeToString(data))
+        val data = java.io.RandomAccessFile(f, "r").use { raf ->
+            val pos = offset.coerceAtMost(size)
+            raf.seek(pos)
+            val want = minOf(limit.toLong(), size - pos).toInt().coerceAtLeast(0)
+            val buf = ByteArray(want)
+            var got = 0
+            while (got < want) {
+                val n = raf.read(buf, got, want - got)
+                if (n <= 0) break
+                got += n
+            }
+            if (got == want) buf else buf.copyOf(got)
+        }
+        return arrayOf("path" to path, "size" to size, "offset" to offset, "truncated" to (offset + data.size < size),
+            "data" to Base64.getEncoder().encodeToString(data))
+    }
+
+    private fun transcriptLinked(s: PhoneSession, rawPath: String, target: File): Boolean {
+        val tf = transcript(s).takeIf { it.isFile } ?: return false
+        val norm = File(rawPath).toPath().normalize().toString()
+        val canon = target.path
+        val text = try { tf.readText() } catch (_: Exception) { return false }
+        return norm in text || canon in text
     }
 
     /** A folder in one of its agents' folders, as a host's list_dir has it: {path, entries: [{name, dir, size?,

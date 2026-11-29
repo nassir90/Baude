@@ -3,6 +3,7 @@ said to it and what it says, who its messages are from, renaming it, watching fo
 transcript, its subagents', its files and its folder's catalogue.
 """
 import base64
+import errno
 import json
 import os
 import re
@@ -1709,21 +1710,37 @@ class ServerSessions:
         return {"offset": offset, "next": offset + len(whole), "size": size,
                 "data": base64.b64encode(whole).decode("ascii")}  # (as it is, byte for byte: the mirror's size is where it's up to)
 
-    def read_file(self, path, limit=None):
-        """A file in one of its sessions' folders (what a session's links name), not anywhere: there's no sign-in."""
+    def session_linked(self, sid, path):
+        """Is path (absolute, ~ expanded) linked or named in session sid's transcript?"""
+        if not isinstance(sid, str) or not sid:
+            return False
+        with self.lock:
+            s = self.sessions.get(sid)
+        if s is not None:
+            return s.has_linked_file(path)
+        return False
+
+    def read_file(self, path, limit=None, offset=0, session=None):
+        """A file in one of its sessions' folders, or linked/named in session's transcript (read in chunks via offset)."""
         path = os.path.expanduser(path or "")
         if not os.path.isabs(path):
             return {"path": path, "error": wording.say("host_errors.not_absolute")}
-        if not self.in_sessions(os.path.realpath(path)):
+        real = os.path.realpath(path)
+        if not self.in_sessions(real) and not (session and self.session_linked(session, path)):
             return {"path": path, "error": wording.say("host_errors.not_in_session_folder")}
+        if os.path.isdir(real):
+            return {"path": path, "error": os.strerror(errno.EISDIR)}
         try:
-            with open(path, "rb") as f:
-                data = f.read(min(int(limit or FILE_LIMIT), FILE_LIMIT) + 1)
-            size = os.path.getsize(path)
-        except OSError as e:
-            return {"path": path, "error": e.strerror or str(e)}
-        return {"path": path, "size": size, "truncated": len(data) > FILE_LIMIT,
-                "data": base64.b64encode(data[:FILE_LIMIT]).decode("ascii")}
+            pos = max(0, int(offset or 0))
+            n = max(1, min(int(limit or FILE_LIMIT), FILE_LIMIT))
+            with open(real, "rb") as f:
+                size = os.fstat(f.fileno()).st_size
+                f.seek(min(pos, size))
+                data = f.read(n)
+        except (OSError, ValueError, TypeError) as e:
+            return {"path": path, "error": getattr(e, "strerror", None) or str(e)}
+        return {"path": path, "size": size, "offset": pos, "truncated": (pos + len(data)) < size,
+                "data": base64.b64encode(data).decode("ascii")}
 
     def task_output(self, sid, path, limit=None):
         """The last part of a background task's output file: one its session's transcript names, not any file."""

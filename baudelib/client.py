@@ -399,6 +399,72 @@ class Remote:
             return {"op": "error", "error": "the server didn't answer"}
         return got[0]
 
+    def read_file_all(self, path, *, session=None, first=None, size=None, limit=4 << 20, chunk=512 << 10, timeout=60):
+        """Read a remote file's bytes up to limit via chunked read_file calls (off the main loop).
+        Returns (bytes, None) or (None, error)."""
+        buf = bytearray(first or b"")
+        pos = len(buf)
+        while pos < limit and (size is None or pos < size):
+            ask = {"op": "read_file", "path": path, "offset": pos, "limit": min(chunk, limit - pos)}
+            if session:
+                ask["session"] = session
+            r = self.call(ask, timeout=timeout)
+            if r.get("op") != "file" or r.get("error"):
+                return None, wire.said(r) or wording.say("file_view.not_text")
+            part = base64.b64decode(r.get("data") or "")
+            if size is None and isinstance(r.get("size"), int):
+                size = r["size"]
+            buf.extend(part)
+            pos += len(part)
+            if not r.get("truncated") or not part:
+                break
+        return bytes(buf), None
+
+    def download_file(self, path, dest, *, session=None, first=None, size=None, progress=None, cancelled=None,
+                      chunk=512 << 10, timeout=60):
+        """Stream a remote file of any size to dest via chunked read_file calls (written to dest.part, then moved).
+        Off the main loop. progress(done, total) called as chunks arrive. Returns (True, None) or (False, error)."""
+        part_path = dest + ".part"
+        try:
+            parent = os.path.dirname(dest)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            pos = 0
+            with open(part_path, "wb") as out:
+                if first:
+                    out.write(first)
+                    pos = len(first)
+                    if progress is not None:
+                        progress(pos, size)
+                while size is None or pos < size:
+                    if cancelled is not None and cancelled():
+                        raise ValueError("cancelled")
+                    ask = {"op": "read_file", "path": path, "offset": pos, "limit": chunk}
+                    if session:
+                        ask["session"] = session
+                    r = self.call(ask, timeout=timeout)
+                    if r.get("op") != "file" or r.get("error"):
+                        raise ValueError(wire.said(r) or wording.say("file_view.not_text"))
+                    data = base64.b64decode(r.get("data") or "")
+                    if isinstance(r.get("size"), int):
+                        size = r["size"]
+                    if data:
+                        out.write(data)
+                        pos += len(data)
+                        if progress is not None:
+                            progress(pos, size)
+                    if not r.get("truncated") or not data or (size is not None and pos >= size):
+                        break
+            os.replace(part_path, dest)
+            return True, None
+        except (OSError, ValueError) as e:
+            try:
+                if os.path.exists(part_path):
+                    os.unlink(part_path)
+            except OSError:
+                pass
+            return False, getattr(e, "strerror", None) or str(e)
+
     def mirror(self, session_id):
         """Where a session's transcript is read here: on this machine (local), its own file, as the host lists it (none
         before it's there: no copy of what's here is ever made); else its copy here, fetched as it grows (sync)."""

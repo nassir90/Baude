@@ -706,8 +706,11 @@ class ServerRunning:
         if (op in ("start", "task_output", "autofix", "git", "signal_names") or op == "accounts" and
                 msg.get("what") == "use") and (cap := self.manage_refused(conn, msg)):  # (a chat named: forked,
             return conn.send(self.access.refused(req, cap))  # adopted, read, its Auto-fix, moved to another subscription)
-        if op in ("read_file", "git", "signal_names", "catalogue") and conn.member is not None and \
-                not self.managed_folder(conn, msg.get("path") if op == "read_file" else msg.get("cwd")):
+        if op == "read_file" and conn.member is not None and not self.managed_folder(conn, msg.get("path")) and \
+                not self.managed_linked(conn, msg.get("session"), msg.get("path")):
+            return conn.send(self.access.refused(req, "manage_read"))  # (a member's: in a managed folder or linked in a managed chat)
+        if op in ("git", "signal_names", "catalogue") and conn.member is not None and \
+                not self.managed_folder(conn, msg.get("cwd")):
             return conn.send(self.access.refused(req, "manage_read"))  # (a member's: in the folder of a chat it reads)
         if op == "start":
             with self.lock:
@@ -779,7 +782,8 @@ class ServerRunning:
         if op == "start":
             return self.start(msg, conn, req)
         if op == "read_file":
-            return reply("file", **self.read_file(msg.get("path"), msg.get("limit")))
+            return reply("file", **self.read_file(msg.get("path"), msg.get("limit"), msg.get("offset"),
+                                                  msg.get("session")))
         if op == "task_output":
             return reply("file", **self.task_output(msg.get("session"), msg.get("path"), msg.get("limit")))
         if op == "notes" or op in notes.EDIT_OPS:  # (Record's notebooks here, for another machine's Record: listed, or
@@ -1288,6 +1292,16 @@ class ServerRunning:
             by = s.meta.get("started_by") if s is not None else None
         return (by["id"], by.get("verified") is not False) if isinstance(by, dict) and wire.is_id(by.get("id") or "") \
             else None
+
+    def managed_linked(self, conn, sid, path):
+        """Is path (absolute) linked in a chat sid here that conn may manage?"""
+        if not isinstance(sid, str) or not sid or not isinstance(path, str) or not os.path.isabs(os.path.expanduser(path)):
+            return False
+        with self.lock:
+            s = self.sessions.get(sid)
+        if s is None or not self.access.allowed(conn, "manage_read", s):
+            return False
+        return s.has_linked_file(os.path.expanduser(path))
 
     def managed_folder(self, conn, path):
         """Is path (absolute) in the folder of a chat here conn may manage?"""

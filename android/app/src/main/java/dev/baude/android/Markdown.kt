@@ -169,8 +169,8 @@ fun markdownBlocks(md: String): List<Block> {
 
 private const val W = "\\p{L}\\p{N}_"
 private val CODE_SPAN = Regex("`([^`\\n]+)`")
-private val MD_LINK = Regex("""\[([^\]]+)]\(([^)\s]+)\)""")
-private val BARE_URL = Regex("(?<![$W/])(https?://[^\\s<>()\\[\\]`*\\u0000]+[^\\s<>()\\[\\]`*.,;:!?'\"\\u0000])")
+private val MD_LINK = Regex("""\[([^\]]+)]\((?:<([^>\n]+)>|([^)\s]+))\)""")
+private val BARE_URL = Regex("(?<![$W/])((?:https?|file)://[^\\s<>()\\[\\]`*\\u0000]+[^\\s<>()\\[\\]`*.,;:!?'\"\\u0000])")
 private val BOLD_ITALIC = Regex("\\*\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*\\*", RegexOption.DOT_MATCHES_ALL)
 private val BOLD = Regex("\\*\\*(?=\\S)(.+?)(?<=\\S)\\*\\*", RegexOption.DOT_MATCHES_ALL)
 private val STAR_ITALIC = Regex("(?<![$W*])\\*(?![\\s*])(.+?)(?<![\\s*])\\*(?![$W*])")
@@ -271,7 +271,8 @@ internal fun inlineMarkup(text: String, place: ChatPlace?, pills: Boolean = fals
     }
     if ("](" in p) p = MD_LINK.replace(p) { m ->
         val inner = KEPT.replace(emphasis(esc(m.groupValues[1]))) { bare[it.groupValues[1].toInt()] }
-        keep(linkMarkup(place, m.groupValues[2], m.groupValues[1], inner, pills))
+        val target = m.groupValues[2].ifEmpty { m.groupValues[3] }
+        keep(linkMarkup(place, target, m.groupValues[1], inner, pills))
     }
     if ("://" in p) p = BARE_URL.replace(p) { keep(linkMarkup(place, it.groupValues[1], null, null, pills)) }
     if (pills && place != null && '#' in p) p = BARE_PR.replace(p) { m ->
@@ -391,7 +392,7 @@ internal fun rememberInline(text: String, pills: Boolean = false): AnnotatedStri
         val key = listOf(text, place, known, signal, c.accent, pills)
         inlineCache.get(key) ?: annotate(text.split("\n").joinToString("\n") { inlineMarkup(it, place, pills) }, c.accent,
             { url -> try { uri.openUri(url) } catch (_: Exception) {} },
-            { path, line, dir -> place?.let { FileLinks.open(Wanted(it.hostId, path, line, dir)) } },
+            { path, line, dir -> place?.let { FileLinks.open(Wanted(it.hostId, path, line, dir, it.sid)) } },
             { name -> SignalLinks.tap(name) }, c.added.copy(alpha = 0.28f), c.removed.copy(alpha = 0.24f))
             .also { inlineCache.put(key, it) }
     }

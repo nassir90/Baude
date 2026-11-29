@@ -279,8 +279,13 @@ abstract class Parity(private val theme: String, private val scene: String) {
             "read_file" -> {
                 val path = msg.optString("path")
                 val f = local(path)?.takeIf { it.isFile } ?: return reply("op" to "file", "path" to path, "error" to "No such file or directory")
-                return reply("op" to "file", "path" to path, "size" to f.length(), "truncated" to false,
-                    "data" to java.util.Base64.getEncoder().encodeToString(f.readBytes()))
+                val all = f.readBytes()
+                val offset = msg.optInt("offset", 0).coerceIn(0, all.size)
+                val limit = msg.optInt("limit", all.size).coerceAtLeast(1)
+                val slice = all.copyOfRange(offset, minOf(all.size, offset + limit))
+                return reply("op" to "file", "path" to path, "size" to all.size, "offset" to offset,
+                    "truncated" to (offset + slice.size < all.size),
+                    "data" to java.util.Base64.getEncoder().encodeToString(slice))
             }
             "subagents" -> {
                 val have = msg.optJSONObject("have")

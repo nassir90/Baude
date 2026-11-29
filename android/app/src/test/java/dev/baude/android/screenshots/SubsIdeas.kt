@@ -37,6 +37,9 @@ import dev.baude.android.Mesh
 import dev.baude.android.Settings
 import dev.baude.android.SwitchRow
 import dev.baude.android.Type
+import dev.baude.android.modelLogo
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.size
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -92,7 +95,7 @@ private val SUBS = listOf(
     Sub("claude", "Team A", "lab", 100, 64, "1 h 12 min"), Sub("claude", "Team B", "lab", 45, 88, "2 h"),
     Sub("claude", "Spare", "studio", 3, 9, "4 h"), Sub("claude", "Night", "studio", 0, 22, "5 h"),
     Sub("codex", "Personal", "workshop", 30, 40, "4 h"), Sub("codex", "Pro", "lab", 100, 100, "3 h"),
-    Sub("antigravity", "Studio", "studio", 20, 35, "5 h"), Sub("antigravity", "CLI default", "lab", 55, 60, "2 h"))
+    Sub("antigravity", "Ultra", "studio", 20, 35, "5 h"), Sub("antigravity", "CLI default", "lab", 55, 60, "2 h"))
 private fun named(vararg n: String) = n.map { w -> SUBS.first { it.name == w } }
 
 @Composable
@@ -199,18 +202,56 @@ private fun Segments(vararg names: String) {
     }
 }
 
+/** Antigravity's four limits (its Gemini models' and the Claude models it runs): name, percent, resets in. */
+private val AG = mapOf(
+    "Ultra" to listOf(Triple("Neon 5h", 20, "5 h"), Triple("Neon Week", 35, "6 days"), Triple("Claude 5h", 64, "2 h"), Triple("Claude Week", 41, "6 days")),
+    "CLI default" to listOf(Triple("Neon 5h", 55, "2 h"), Triple("Neon Week", 60, "2 days"), Triple("Claude 5h", 100, "50 min"), Triple("Claude Week", 73, "2 days")))
+private val WEEK = mapOf("Work" to "2 days", "Home" to "9 h", "Team A" to "3 days", "Team B" to "1 day", "Spare" to "5 days",
+    "Night" to "6 h", "Personal" to "4 days", "Pro" to "3 days")
+
+@Composable
+private fun LimitBar(name: String, pct: Int, resets: String, modifier: Modifier = Modifier) {
+    val c = LocalBaude.current
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row {
+            Text(name, style = Type.caption, color = c.fg)
+            Text(" · $resets", style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text("$pct%", style = Type.caption, color = c.dim)
+        }
+        Track(pct / 100f)
+    }
+}
+
+/** A ledger row: the provider's logo, the name (its host in brackets where it isn't this machine's), ⋮; its limits
+ * two to a line, each with when it resets. */
+@Composable
+private fun LedgerRow(s: Sub) {
+    val c = LocalBaude.current
+    val limits = AG[s.name] ?: listOf(Triple("5h", s.five, s.resets), Triple("Week", s.week, WEEK.getValue(s.name)))
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 2.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            modelLogo(when (s.p) { "claude" -> "claude"; "codex" -> "gpt"; else -> "gemini" }, TITLE.getValue(s.p))?.let {
+                Icon(it, null, tint = c.fg, modifier = Modifier.size(16.dp))
+            }
+            Text(if (s.host == "workshop") s.name else "${s.name} (${s.host})", style = Type.body, color = c.fg,
+                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            IconButton(Adwaita.ViewMore, "More") {}
+        }
+        for (pair in limits.chunked(2)) Row(Modifier.padding(end = 14.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            for ((n, pct, r) in pair) LimitBar(n, pct, r, Modifier.weight(1f))
+        }
+    }
+}
+
 @Composable
 private fun Ledger() {
     Caption("A · Ledger", "One compact list for every host, sorted by what's left.")
     TopRow("By Host", "By Provider")
-    Stats("10" to "subscriptions", "6" to "ready", "2" to "low", "2" to "resting")
+    Stats("10" to "subscriptions", "7" to "with room", "3" to "exhausted")
     Segments("Most Left", "Resets Soonest", "Host", "Name")
-    Heading("Ready")
-    BoxedList(named("Spare", "Night", "Home", "Studio", "Personal"), "") { SubRow(it) }
-    Heading("Running Low")
-    BoxedList(named("Work", "Team B"), "") { SubRow(it) }
-    Heading("Resting Till Reset")
-    BoxedList(named("Team A", "Pro"), "") { SubRow(it) }
+    BoxedList(named("Spare", "Night", "Home", "Ultra", "Personal", "Team B", "Work"), "") { LedgerRow(it) }
+    Heading("Exhausted")
+    BoxedList(named("Team A", "Pro", "CLI default"), "") { LedgerRow(it) }
 }
 
 @Composable

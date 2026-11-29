@@ -26,7 +26,7 @@ SUBS = [
     ("claude", "Night", "studio", 0, 22, 5 * H, 6 * H),
     ("codex", "Personal", "workshop", 30, 40, 4 * H, 4 * 24 * H),
     ("codex", "Pro", "lab", 100, 100, 3 * H, 3 * 24 * H),
-    ("antigravity", "Studio", "studio", 20, 35, 5 * H, 6 * 24 * H),
+    ("antigravity", "Ultra", "studio", 20, 35, 5 * H, 6 * 24 * H),
     ("antigravity", "CLI default", "lab", 55, 60, 2 * H, 2 * 24 * H),
 ]
 TITLE = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
@@ -140,15 +140,54 @@ def caption(page, title, line):
     page.add(g)
 
 
+LOCAL = "workshop"  # (this machine's host: its subscriptions' names said bare, the others' with their host)
+# (Antigravity's four limits: its Gemini models' and the Claude models it runs, each a five-hour and a week)
+AG = {"Ultra": [("Neon 5h", 20, 5 * H), ("Neon Week", 35, 6 * 24 * H), ("Claude 5h", 64, 2 * H), ("Claude Week", 41, 6 * 24 * H)],
+      "CLI default": [("Neon 5h", 55, 2 * H), ("Neon Week", 60, 2 * 24 * H), ("Claude 5h", 100, 50 * M), ("Claude Week", 73, 2 * 24 * H)]}
+
+
+def logo(p):
+    return Gtk.Image.new_from_file(os.path.join(S.icons.folder("models"), "baude-model-%s-symbolic.svg" % dict(
+        (a, c) for a, _b, c in S.PROVIDERS)[p]))
+
+
+def limit_bar(name, pct, reset, width=230):
+    """A limit as a ledger row's: its name and when it resets, its percentage at the end, a bar under them."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, valign=Gtk.Align.CENTER, width_request=width,
+                  hexpand=False)
+    line = Gtk.Box(spacing=6)
+    line.append(label(name, "caption"))
+    line.append(label(f"· resets in {ago(reset)}", "caption", "dim-label", hexpand=True))
+    line.append(label(f"{pct}%", "caption", "dim-label", "numeric"))
+    box.append(line)
+    box.append(Gtk.ProgressBar(fraction=pct / 100))
+    return box
+
+
+def ledger_row(p, name, host, five, week, r5, rw):
+    row = Adw.ActionRow(title=name if host == LOCAL else f"{name} ({host})")
+    row.add_prefix(logo(p))
+    limits = AG.get(name) or [("5h", five, r5), ("Week", week, rw)]
+    bars = Gtk.Grid(column_spacing=20, row_spacing=10, margin_top=10, margin_bottom=10, valign=Gtk.Align.CENTER)
+    for i, (n, pct, r) in enumerate(limits):
+        bars.attach(limit_bar(n, pct, r), i % 2, i // 2, 1, 1)
+    row.add_suffix(bars)
+    row.add_suffix(more())
+    return row
+
+
+def exhausted(s):
+    return s[3] >= 100 or s[4] >= 100 or any(pct >= 100 for _n, pct, _r in AG.get(s[1], ()))
+
+
 def ledger(page):
     caption(page, "A · Ledger",
-            "Every host's subscriptions as one compact list, a row each, sorted by what's left; a strip of totals. "
-            "Ten fit on a screen.")
+            "Every host's subscriptions as one compact list, a row each, sorted by what's left; exhausted ones apart.")
     g = Adw.PreferencesGroup()
     top_bar(g)
     page.add(g)
     g = Adw.PreferencesGroup()
-    g.add(strip(("10", "subscriptions"), ("6", "ready"), ("2", "running low"), ("2", "resting · next back in 1 h 12 min")))
+    g.add(strip(("10", "subscriptions"), ("7", "with room left"), ("3", "exhausted · next back in 50 min")))
     page.add(g)
     g = Adw.PreferencesGroup()
     bar = Gtk.Box(spacing=8)
@@ -156,13 +195,12 @@ def ledger(page):
     bar.append(linked("Most Left", "Resets Soonest", "Host", "Name"))
     g.add(bar)
     page.add(g)
-    ready = sorted([s for s in SUBS if s[3] < 85 and s[4] < 85], key=lambda s: s[3] + s[4])
-    low = [s for s in SUBS if (s[3] >= 85 or s[4] >= 85) and s[3] < 100 and s[4] < 100]
-    rest = [s for s in SUBS if s[3] >= 100 or s[4] >= 100]
-    for title, subs in (("Ready", ready), ("Running Low", low), ("Resting Till Reset", rest)):
-        g = Adw.PreferencesGroup(title=title)
-        g.add(boxed([compact_row(*s) for s in subs]))
-        page.add(g)
+    g = Adw.PreferencesGroup()
+    g.add(boxed([ledger_row(*s) for s in sorted([s for s in SUBS if not exhausted(s)], key=lambda s: s[3] + s[4])]))
+    page.add(g)
+    g = Adw.PreferencesGroup(title="Exhausted")
+    g.add(boxed([ledger_row(*s) for s in SUBS if exhausted(s)]))
+    page.add(g)
 
 
 def pools(page):

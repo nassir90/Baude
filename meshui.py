@@ -516,6 +516,9 @@ def mesh_dialog(net):
             return
         r, state = pending.pop(0)
         showing[0] = True
+        see = getattr(parent, "see_blocker", None)
+        restarts = getattr(parent, "restart_toasts", None) or \
+            getattr(getattr(parent, "sidebar", None), "restart_toasts", None)
 
         def finished():
             showing[0] = False
@@ -523,6 +526,8 @@ def mesh_dialog(net):
 
         restart_dialog(r, parent, lambda now: ask_restart(r, now, lambda text:
                        toasts.add_toast(Adw.Toast(title=GLib.markup_escape_text(text), timeout=6))),
+                       see=(lambda b: see(r, b)) if see is not None else None,
+                       held=(lambda: restarts.hold(r.key)) if restarts is not None else None,
                        initial=state, finished=finished)
 
     def update(m):

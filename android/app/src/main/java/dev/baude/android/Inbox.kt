@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -89,6 +90,7 @@ object Inbox {
     val failed = mutableStateMapOf<String, Boolean>() // (pictures that couldn't be fetched)
     val versions = mutableStateMapOf<String, Int>() // ("host/ask": the version ⋯ → History shows, by index; none: the last)
     var shown: Pair<String, String>? = null // (the ask open, or last opened: host, ask id)
+    var openAsk: ((String, String) -> Unit)? = null // (an ask's own screen opened: MainActivity's)
 
     fun key(host: String, id: String?) = "$host/${id.orEmpty()}"
 
@@ -365,7 +367,7 @@ private fun GroupHead(text: String) {
  * (title, when, the waiting dot; a stopped one's title struck through), then the ask as it's opened, its body cut a
  * few lines down. */
 @Composable
-private fun AskCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
+internal fun AskCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
     val c = LocalBaude.current
     val stopped = a.status == "stopped"
     val v = a.versions?.lastOrNull() ?: return
@@ -829,4 +831,32 @@ private fun ProposalDismiss(onClick: () -> Unit) {
     Text(Wording.CodeApart.dismiss, style = Type.bold, color = c.fg, modifier = Modifier.padding(top = 2.dp)
         .clip(RoundedCornerShape(6.dp)).background(c.fg.copy(alpha = 0.10f)).clickable(onClick = onClick)
         .padding(horizontal = 12.dp, vertical = 6.dp))
+}
+
+
+/** Is an ask in the Inbox now (waiting or stopped: AskInChat's to show in its call's place)? */
+fun inInbox(id: String) = Inbox.all().any { it.second.id == id }
+
+/** An ask a chat's agent made (inboxview.AskInChat), in its call's place while it's in the Inbox: as the Inbox's list
+ * shows it, drawn as a tool call is (no fill, the rule's border: Meta's settings as Settings' turned inside out), the
+ * whole of it cut a few lines down with Show more. */
+@Composable
+fun AskInChat(id: String) {
+    val c = LocalBaude.current
+    Mesh.tick.value
+    val (h, a) = Inbox.all().firstOrNull { it.second.id == id } ?: return
+    val v = a.versions?.lastOrNull() ?: return
+    var open by remember(id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().border(1.dp, c.rule, RoundedCornerShape(Gap.cardRadius))
+        .padding(horizontal = Gap.cardH, vertical = Gap.cardV)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FadedLine(askTitle(v), Type.bold, c.fg, c.inside, Modifier.weight(1f).clickable { Inbox.openAsk?.invoke(h, id) })
+            Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
+        }
+        Box(if (open) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds()) {
+            Box(Modifier.wrapContentHeight(Alignment.Top, unbounded = true)) { AskView(h, a, inList = true, under = c.inside) }
+        }
+        Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.body, color = c.accentBg,
+            modifier = Modifier.clickable { open = !open }.padding(vertical = 8.dp))
+    }
 }

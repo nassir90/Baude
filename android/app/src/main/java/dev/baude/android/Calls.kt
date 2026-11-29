@@ -26,6 +26,8 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     var outputOpen by mutableStateOf(false)
     /** An answer_task call's, once it's taken (toolcards.answer_result): {task, run, values or text}. */
     var answer by mutableStateOf<JSONObject?>(null)
+    /** An ask_user or revise_ask call's ask (toolcards.ask_made): shown in the chat as the Inbox shows it. */
+    var askId by mutableStateOf<String?>(null)
     /** Asked to move to the background (moveToBackground): its Background hidden meanwhile. */
     var moving by mutableStateOf(false)
     private var report: String? = null
@@ -43,6 +45,8 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
             }
         } else if (name == ANSWER_TASK && !isError && answerResult(text)?.also { answer = it } != null) {
             // (it went through: the card says what was answered, no Output to open)
+        } else if (name in ASKS_PERSON && !isError && askMade(text)?.also { askId = it } != null) {
+            // (the ask as the Inbox shows it, in the chat: AskInChat)
         } else if (text.isNotEmpty() && !isError && base == "WebSearch" && !text.trimStart().let { it.startsWith("{") || it.startsWith("[") }) {
             outputs.add(Out(cut(text), markdown = true))
         } else if (text.isNotEmpty() && !saidNothing(base, text, isError)) {
@@ -113,6 +117,16 @@ fun saidNothing(base: String, text: String, isError: Boolean): Boolean {
     return base in setOf("Edit", "MultiEdit", "Write") && FILE_WRITTEN.matches(t) || base == "Skill" && SKILL_LAUNCHED.matches(t) ||
         base == "Codex file changes" && t == "completed" // (its status: its diffs are its Input, BaudeInternal#321)
 }
+
+/** An ask of the person (toolcards.ASKS_PERSON): shown in the chat as the Inbox shows it. */
+val ASKS_PERSON = setOf("mcp__chat__ask_user", "mcp__chat__revise_ask")
+
+/** The ask an ask_user or revise_ask call made or put anew (toolcards.ask_made), or null. */
+fun askMade(text: String): String? = try {
+    var got = JSONObject(text)
+    got.optJSONArray("content")?.let { c -> got = JSONObject((0 until c.length()).joinToString("") { c.optJSONObject(it)?.optString("text").orEmpty() }) }
+    got.optString("ask").ifBlank { null }
+} catch (_: Exception) { null }
 
 /** A Bot's answer to its task's ask (toolcards.ANSWER_TASK): drawn as "Answered <task>". */
 const val ANSWER_TASK = "mcp__mesh__answer_task"

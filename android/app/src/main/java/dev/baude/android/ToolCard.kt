@@ -86,6 +86,8 @@ private val slide = tween<androidx.compose.ui.unit.IntSize>(120)
 @Composable
 fun ToolCard(call: Call, ask: Ask?, answer: @Composable (Ask) -> Unit, view: ((Call) -> Unit)?,
              background: ((Call) -> Unit)? = null) {
+    call.askId?.let { id -> Mesh.tick.value; if (inInbox(id)) return AskInChat(id) } // (the ask it made in its place,
+    // while it's in the Inbox: drawn as a call is)
     val outer = LocalBaude.current
     val state = call.state
     val bad = state == "error" || state == "interrupted"
@@ -142,6 +144,8 @@ fun ToolCard(call: Call, ask: Ask?, answer: @Composable (Ask) -> Unit, view: ((C
                 }
             }
             if (call.images.isNotEmpty()) Media(call.id, call.images.toList())
+            if (call.askId != null) Text(Wording.Inbox.answeredInChat, style = Type.body, color = c.dim,
+                modifier = Modifier.padding(top = 6.dp)) // (out of the Inbox: answered)
             if (ask != null) Box(Modifier.padding(top = 8.dp)) { answer(ask) }
         }
     }

@@ -527,8 +527,13 @@ class AskView(Gtk.Box):
         info = bot_info(ask)
         key = (len(ask["versions"]), self.shown_n, ask.get("status"))
         child = self.face.get_first_child()
+        alive = ask["server"].state == "alive"
+        if child is not None and alive and getattr(self, "face_alive", True) is False:  # (its host back: its picture
+            self.face.remove(child)  # asked for again, one asked for while it was gone never having come: #376)
+            child = None
         if child is None and (ask.get("run") or ask.get("bot")):  # (a Bot's picture; a chat that isn't one, none)
             self.face.append(avatar(info, ask.get("bot")))
+        self.face_alive = alive
         self.face.set_visible(self.face.get_first_child() is not None)
         self.from_line.set_markup(f'<a href="asker">{GLib.markup_escape_text(from_line(ask))}</a>'
                                   if ask.get("session") else GLib.markup_escape_text(from_line(ask)))
@@ -869,8 +874,8 @@ class InboxPage(Gtk.ScrolledWindow):
                 card = self.cards[key] = AskCard(self.win, a, self.open_ask)
                 self.asks_box.insert_child_after(card, prev)
             else:
-                if card.ask != a:
-                    card.update(a)
+                if card.ask != a or getattr(card.view, "face_alive", None) != (a["server"].state == "alive"):
+                    card.update(a)  # (its host gone or back: drawn again too, #376)
                 if card.get_prev_sibling() is not prev:
                     self.asks_box.reorder_child_after(card, prev)
             prev = card
@@ -881,8 +886,10 @@ class InboxPage(Gtk.ScrolledWindow):
         listed = [s for s in network().sessions() if not s.get("archived") and not s.get("draft")]
         pending = [s for s in listed if s.get("asks")]
         running = [s for s in listed if s.get("state") == "working" and not s.get("asks")]
-        key = tuple((s["id"], s.get("state"), tuple(a.get("tool") or "" for a in s["asks"])) for s in pending) + \
-            ("|",) + tuple(s["id"] for s in running)
+        def up(s):  # (its host there now or not: rows drawn while it was gone drawn again as it's back, #376)
+            return getattr(s.get("server") or s.get("remote"), "state", None)
+        key = tuple((s["id"], s.get("state"), up(s), tuple(a.get("tool") or "" for a in s["asks"])) for s in pending) + \
+            ("|",) + tuple((s["id"], up(s)) for s in running)
         if key == self.others_key:
             return
         self.others_key = key

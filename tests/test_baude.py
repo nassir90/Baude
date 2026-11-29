@@ -3366,27 +3366,32 @@ def test_apps_restart_onto_a_mesh_update(app):
 
 
 def test_subscriptions_host_filter(app):
-    """Settings → Subscriptions' Hosts filter (BaudeInternal#318): this machine's alone by default, unnamed; All hosts,
-    or two picked, a section each, named after its host; the pick kept."""
+    """Settings → Subscriptions (BaudeInternal#318, #371): the host picked beside New session's by default; All hosts,
+    or two picked, a section each, named; By Provider, a section per provider per host, its heading named with its
+    host; ticking a host leaves the menu as it is (made once); the pick and the view kept."""
     import subscriptionpage
     import widgets
     win = app.window()
     hosts = [("local", {"via": "local"}, "Here"), ("lab", {"via": "ssh", "dest": "lab"}, "Lab")]
     old = subscriptionpage.hosts_here
     subscriptionpage.hosts_here = lambda _w: hosts
-    widgets.save_settings(subscription_hosts=None)
+    widgets.save_settings(subscription_hosts=None, subscription_view=None)
     try:
         page = subscriptionpage.Page(win)
-        assert [s.host for s in page.sections] == ["Here"] and page.sections[0].get_title() == ""
-        page.pick("all")
-        assert [s.host for s in page.sections] == ["Here", "Lab"] and page.sections[1].get_title() == "Lab"
+        assert [s.host for s in page.sections] == ["Here"] and not page.sections[0].named
+        popover = page.hosts_btn.get_popover()
+        page.checks["lab"].set_active(True)
+        assert page.hosts_btn.get_popover() is popover, "the menu made once: left open as it's ticked"
+        assert [s.host for s in page.sections] == ["Here", "Lab"] and page.sections[1].named
+        page.by_provider.set_active(True)
+        assert [(s.providers, s.host) for s in page.sections][:2] == [(("claude",), "Here"), (("claude",), "Lab")]
+        page.every.set_active(True)
         assert page.hosts_btn.get_label() == "All hosts"
-        page.pick(["lab"])
-        assert [s.host for s in page.sections] == ["Lab"]
-        assert subscriptionpage.Page(win).picked() == ["lab"], "kept"
+        again = subscriptionpage.Page(win)
+        assert again.picked() == "all" and again.view() == "provider", "kept"
     finally:
         subscriptionpage.hosts_here = old
-        widgets.save_settings(subscription_hosts=None)
+        widgets.save_settings(subscription_hosts=None, subscription_view=None)
         close(win)
 
 

@@ -8,7 +8,10 @@
       "description": "What it is."
     },
     "req": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "description": "The request's number, the client's pick: its answers carry it back."
     },
     "session": {
@@ -24,9 +27,12 @@
           "type": "null"
         }
       ],
-      "description": "Its past thread, as it's listed now: archived; null if it was only moved onto another model, nothing said yet."
+      "description": "Its past thread, as it's listed now: archived (a demote's: a chat of its own under the Bot); null if it was only moved onto another model, nothing said yet."
     }
   },
-  "required": ["op", "session"],
+  "required": [
+    "op",
+    "session"
+  ],
   "additionalProperties": false
 }

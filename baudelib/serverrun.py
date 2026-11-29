@@ -1117,8 +1117,8 @@ class ServerRunning:
                 return reply("bot_set", session=self.set_bot(s, msg.get("bot")))
             if op == "rotate":  # (a Bot's conversation archived as a past thread of its own; the Bot goes on afresh,
                 try:              # on model if it's given)
-                    thread = self.rotate(s) if msg.get("model") is None else \
-                        self.rotate_to(s, msg["model"], msg.get("effort"))
+                    thread = self.demote(s) if msg.get("demote") else self.rotate(s) if msg.get("model") is None \
+                        else self.rotate_to(s, msg["model"], msg.get("effort"))
                 except (OSError, ValueError) as e:
                     return reply("error", error=str(e), plain=True)
                 return reply("rotated", session=s.listing(), thread=thread.listing() if thread is not None else None)
@@ -1475,6 +1475,22 @@ class ServerRunning:
         s.reverting.clear()
         self.rescan(s)
         self.log(f"rotated {s.id}: its conversation archived as {thread.id}")
+        self.changed()
+        return thread
+
+    def demote(self, s):
+        """(under the lock) A Bot's conversation made a chat of its own, nested under the Bot (BaudeInternal#373): as
+        rotate, but its past thread isn't archived nor read-only, it's a chat as any other, under the Bot
+        (spawned_by), named as it was, to carry on in on whatever model (one out of quota, say, gone on in on another);
+        the Bot carries on afresh. Refused as rotate is. The chat: the new session."""
+        thread = self.rotate(s)
+        for key in ("archived", "thread_of", "seen"):
+            thread.meta.pop(key, None)
+        listed = thread.meta.get("title") or ""
+        prefix = f"{(s.meta.get('bot') or {}).get('name') or ''} / "
+        thread.meta.update(spawned_by=s.id, title=listed[len(prefix):] if listed.startswith(prefix) else listed)
+        self.save(thread)
+        self.log(f"demoted {s.id}: its conversation a chat of its own, {thread.id}")
         self.changed()
         return thread
 

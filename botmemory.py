@@ -231,6 +231,7 @@ class BotMemory(Gtk.Box):
         self.tree.connect("row-activated", lambda _l, row: self.pick(row.page))  # (Record's list of pages: PagesList)
         self.tree_scroll = Gtk.ScrolledWindow(child=self.tree, width_request=200, visible=False,
                                               hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.tree_scroll.add_css_class("session-sidebar")  # (Baude's and Record's compact rows: recordwindow's books)
         body.append(self.tree_scroll)
         self.main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
         widgets.inside(self.main, start=False)  # (the dark inside a subagent's chat and a Record page are read in; the

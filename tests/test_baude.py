@@ -4526,6 +4526,59 @@ def test_kept_drafts_never_written_out_twice(app):
         close(win)
 
 
+def test_list_rows_one_mechanism(app):
+    """Every compact list on the left has one row (pickers.row_line in a .session-sidebar navigation list, schema/
+    tokens' rows): Baude's chats and Bots, a Bot's docs, Record's pages, notebooks and Bots. A nested row is rows.indent
+    further in; a Bot's as tall as two chats'; a header outside its list (Record's: pickers.headed) where one in a row
+    of the list is (Baude's header_row), its rows as far under it."""
+    import markdownview
+    import pickers
+    from baudelib import tokens
+    win = app.window()
+    side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["session-sidebar"], width_request=250)
+    try:
+        def line(text, depth=0, bot=False):
+            box = pickers.row_line(depth, bot=bot)
+            box.append(Gtk.Label(label=text, xalign=0, hexpand=True))
+            row = Gtk.ListBoxRow(child=box)
+            if bot:
+                row.add_css_class("bot-row")
+            return row
+        inside = pickers.TreeList(css_classes=["navigation-sidebar"])  # (Baude's: the header a row of the list)
+        inside.append(win.sidebar.header_row("rows-k", "Today", None, False))
+        for row in (line("chat"), line("fork", 1), line("Bot", bot=True)):
+            inside.append(row)
+        head = markdownview.group_header("Pages", False, lambda: None)  # (Record's: the header over its list)
+        outside = pickers.TreeList(css_classes=["navigation-sidebar"])
+        pickers.headed(head, outside)
+        outside.append(line("page"))
+        for w in (inside, head, outside):
+            side.append(w)
+        win.sidebar.append(side)
+        pump(0.3)
+
+        def at(w, to=side):
+            ok, b = w.compute_bounds(to)
+            assert ok, w
+            return b.get_x(), b.get_y(), b.get_width(), b.get_height()
+
+        rows = [inside.get_row_at_index(i) for i in range(4)] + [outside.get_row_at_index(0)]
+        tall = tokens.px("rows.row") + 2 * tokens.px("rows.pad")
+        assert [at(r)[3] for r in rows[1:]] == [tall, tall, tokens.px("rows.bot") + 2 * tokens.px("rows.pad"), tall], \
+            [at(r)[3] for r in rows]
+        name = lambda r: next(w for w in walk(r) if isinstance(w, Gtk.Label))  # noqa: E731
+        assert at(name(rows[2]))[0] - at(name(rows[1]))[0] == tokens.px("rows.indent")
+        assert at(name(rows[1]))[0] == at(name(rows[4]))[0], "a page's name where a chat's is"
+        in_head = rows[0].get_child()
+        assert at(in_head.name)[0] == at(head.name)[0], (at(in_head.name), at(head.name))
+        assert at(rows[1])[1] - (at(in_head)[1] + at(in_head)[3]) == at(rows[4])[1] - (at(head)[1] + at(head)[3]), \
+            "the rows as far under either"
+    finally:
+        if side.get_parent() is not None:
+            win.sidebar.remove(side)
+        close(win)
+
+
 def text_of(rows, title):
     return next(labels_text(r[3]) for r in rows if r[1]["title"] == title)
 

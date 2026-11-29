@@ -595,7 +595,7 @@ class BotMemory(Gtk.Box):
         rows = {}
         for name in self.pages:
             depth = name.count(":")
-            box = Gtk.Box(spacing=6, margin_start=6 + depth * pickers.TreeList.INDENT, margin_end=4)
+            box = pickers.row_line(depth)
             lb = pickers.FadeLabel(label=name.rpartition(":")[2], xalign=0, hexpand=True)
             if name not in self.files:
                 lb.add_css_class("dim-label")

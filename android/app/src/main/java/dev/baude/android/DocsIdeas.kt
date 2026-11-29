@@ -21,7 +21,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
 /** PROTOTYPE (fix/docs-changes-ideas, mockups only): ways a Bot's docs changes could be seen without approving them.
- * 'A' Meta's changes bar, 'B' a per-Bot setting, 'C' a feed of changes, 'D' marks on the changed pages; null: as now. */
+ * 'A' Meta's changes bar, 'B' a per-Bot setting, 'C' a feed of changes, 'D' marks on the changed pages; 'E' the owner's
+ * take on A: the bar at the bottom, as the daemon restart's snackbar, its buttons in the accent; null: as now. */
 var docsIdea: Char? = null
 
 /** The page with the Bot's changes kept, nothing to accept: each change drawn as Record draws one, with the idea's
@@ -58,6 +59,7 @@ fun DocsIdeaMemory(a: List<String>, pending: List<Hunk>) {
                 Button("Undo this change") {}
             }
         }
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().inside(c).verticalScroll(rememberScrollState())
             .padding(horizontal = Gap.chatH, vertical = Gap.chatV), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (docsIdea == 'B') { Prose(applied(a, pending).joinToString("\n")); return@Column }
@@ -68,6 +70,32 @@ fun DocsIdeaMemory(a: List<String>, pending: List<Hunk>) {
                 at = h.to
             }
             if (at < a.size) Prose(a.subList(at, a.size).joinToString("\n"))
+        }
+        if (docsIdea == 'E') ChangesSnackbar(Modifier.align(Alignment.BottomCenter))
+        }
+    }
+}
+
+/** 'E': the Bot's changes as the daemon restart's snackbar says a restart (Home's RestartSnack): how many, ↑ ↓ through
+ * them, and accent buttons: Accept + Next and Reject + Next the one shown, Accept All and Reject All every one. */
+@Composable
+private fun ChangesSnackbar(modifier: Modifier) {
+    val c = LocalBaude.current
+    androidx.compose.material3.Surface(modifier.padding(12.dp).fillMaxWidth(), shape = androidx.compose.material3.SnackbarDefaults.shape,
+        color = androidx.compose.material3.SnackbarDefaults.color, contentColor = androidx.compose.material3.SnackbarDefaults.contentColor,
+        shadowElevation = 6.dp) {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("3 changes since you last looked · 1 of 3", style = Type.body, modifier = Modifier.weight(1f),
+                    color = androidx.compose.material3.SnackbarDefaults.contentColor)
+                IconButton(Adwaita.GoUp, "Previous change", tint = androidx.compose.material3.SnackbarDefaults.contentColor) {}
+                IconButton(Adwaita.GoDown, "Next change", tint = androidx.compose.material3.SnackbarDefaults.contentColor) {}
+            }
+            for (pair in listOf("Accept + Next" to "Accept All", "Reject + Next" to "Reject All"))
+                Row(Modifier.padding(end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(pair.first, suggested = true, modifier = Modifier.weight(1f)) {}
+                    Button(pair.second, suggested = true, modifier = Modifier.weight(1f)) {}
+                }
         }
     }
 }

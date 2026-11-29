@@ -1428,7 +1428,7 @@ abstract class Screens(private val theme: String) {
     }
 
     // (PROTOTYPE, fix/docs-changes-ideas: four ways a Bot's docs changes could be seen without approving them)
-    private fun docsIdea(which: Char, name: String) {
+    private fun docsIdea(which: Char, name: String, split: Boolean = false) {
         val seen = "# Owner\n\nSolo dev, wants action. Keep updates short.\n\n## Standing rules\n\n- Deploy from main only.\n" +
             "- Never ask for a go-ahead.\n- Renders: desktop and phone.\n\n## In progress\n\n- Telemetry follow-up.\n- Phone fast reconnect.\n"
         val text = "# Owner\n\nSolo dev, wants action. Keep updates short, one line each.\n\n## Standing rules\n\n" +
@@ -1447,6 +1447,13 @@ abstract class Screens(private val theme: String) {
             created = now - 600, bot = Msg.BotListing(name = "Helper")))
         dev.baude.android.docsIdea = which
         try {
+            if (split) {
+                fill(Mesh.openChat("h1", bot))
+                show { ChatShell("h1", bot, back = {}, open = { _, _ -> }, feedback = {}, first = "memory") }
+                tap(dev.baude.android.Wording.SidePanel.toggleTip)
+                activity.window.decorView.captureRoboImage("build/screenshots/$theme/$name.png")
+                return
+            }
             show { ChatShell("h1", bot, back = {}, open = { _, _ -> }, feedback = {}, first = "memory") }
             laidOut()
             screen(name)
@@ -1459,6 +1466,8 @@ abstract class Screens(private val theme: String) {
     @Test fun docsIdeaB() = docsIdea('B', "docs-idea-b")
     @Test fun docsIdeaC() = docsIdea('C', "docs-idea-c")
     @Test fun docsIdeaD() = docsIdea('D', "docs-idea-d")
+    @Test fun docsIdeaE() = docsIdea('E', "docs-idea-e")
+    @Test @Config(qualifiers = "+land") fun docsIdeaESplit() = docsIdea('E', "docs-idea-e-split", split = true)
 
     @Test @Config(qualifiers = "+h1300dp") fun inboxAskPictureButtons() {
         inboxFixture()

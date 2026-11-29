@@ -114,6 +114,45 @@ before_editor(page, bar)
 png(win, "a-changes-bar")
 T.close(win)
 
+# A2 (the owner's take on A): the bar at the bottom, floating over the page as the daemon restart's toast does, its
+# buttons in the accent: Accept + Next and Reject + Next the one shown, Accept All and Reject All every one
+TOAST_CSS = Gtk.CssProvider()
+TOAST_CSS.load_from_string(
+    ".docs-toast { background: rgba(0,0,6,0.80); color: white; border-radius: 12px; padding: 6px 8px 8px 14px;"
+    " box-shadow: 0 2px 8px 2px rgba(0,0,6,0.25); }"
+    ".docs-toast button.docs-act { min-height: 26px; padding: 0 10px; background: @accent_bg_color;"
+    " color: @accent_fg_color; border-radius: 6px; font-weight: bold; }")
+Gtk.StyleContext.add_provider_for_display(__import__("gi.repository.Gdk", fromlist=["Gdk"]).Display.get_default(),
+                                          TOAST_CSS, 800)
+
+
+def changes_toast(page):
+    ed = page.editor
+    page.main.remove(ed)
+    over = Gtk.Overlay(child=ed, vexpand=True)
+    page.main.append(over)
+    toast = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, css_classes=["docs-toast"],
+                    halign=Gtk.Align.CENTER, valign=Gtk.Align.END, margin_bottom=14, margin_start=12, margin_end=12)
+    top = Gtk.Box(spacing=2)
+    lb = Gtk.Label(label="3 changes since you last looked · 1 of 3", xalign=0, hexpand=True)
+    top.append(lb)
+    for icon, tip in (("go-up-symbolic", "Previous change"), ("go-down-symbolic", "Next change")):
+        top.append(btn(icon=icon, tip=tip))
+    toast.append(top)
+    grid = Gtk.Grid(column_spacing=6, row_spacing=6, column_homogeneous=True)
+    for i, text in enumerate(("Accept + Next", "Accept All", "Reject + Next", "Reject All")):
+        b = Gtk.Button(label=text, css_classes=["docs-act"])
+        grid.attach(b, i % 2, i // 2, 1, 1)
+    toast.append(grid)
+    over.add_overlay(toast)
+
+
+win, page = page_in_window()
+review_only(page)
+changes_toast(page)
+png(win, "a2-changes-toast")
+T.close(win)
+
 CLEAN = True
 # B: a per-Bot setting on the bar: its changes kept as it writes them, or waiting for you (as today)
 win, page = page_in_window()

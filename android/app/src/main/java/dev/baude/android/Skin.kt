@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.text.TextStyle
@@ -39,6 +40,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.currentStateAsState
 import dev.baude.android.scene.ThemePackage
 import org.json.JSONArray
 import org.json.JSONObject
@@ -54,7 +56,9 @@ import kotlin.math.sin
  *  - foil: red foil card, a gold rule inset;
  *  - glass: the night seen through dark glass;
  *  - shelf: (the bottom bar) a wooden shelf with snow on it, a present for each page and a tag with its name;
- *  - header: titles in the theme's font, white, with a shadow to stand out of the scene. */
+ *  - header: titles in the theme's font, white, with a shadow to stand out of the scene;
+ *  - blob: liquid glass, see-through, its outline wobbling slowly, a gloss over its top and a bright rim;
+ *  - orbs: (the bottom bar) a glossy orb for each page, its icon in it, the page shown bigger and bobbing. */
 class Skin(val pkg: ThemePackage, private val o: JSONObject) {
     val title: FontFamily? = font("title")
     val ink = color(o.optString("ink"), Color(0xFFF6F1E6))
@@ -67,6 +71,7 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
     val kraft = paper("kraft", Color(0xFFC4A074), Color(0xFF3A2614))
     val evergreen = paper("evergreen", Color(0xFF1E4634), Color(0xFFF6EEDB))
     val greeting = paper("greeting", Color(0xFF8E1520), Color(0xFFFBEFD5))
+    val blobPaper by lazy { paper("blob", Color(0xB8FFFFFF), Color(0xFF0B2A57)) }
     val foil = o.optJSONObject("foil") ?: JSONObject()
     val glass = o.optJSONObject("glass") ?: JSONObject()
     val shelf = o.optJSONObject("shelf") ?: JSONObject()
@@ -74,6 +79,15 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
     val presents: List<ImageBitmap> = (shelf.optJSONArray("presents") ?: JSONArray()).let { a -> (0 until a.length()).mapNotNull { image(a.getString(it)) } }
     val header = o.optJSONObject("header") ?: JSONObject()
     val cards = o.optJSONObject("cards") ?: JSONObject()
+    val blob = o.optJSONObject("blob") ?: JSONObject()
+    val orbs = o.optJSONObject("orbs") ?: JSONObject()
+    val orbPictures: List<ImageBitmap> = (orbs.optJSONArray("pictures") ?: JSONArray()).let { a -> (0 until a.length()).mapNotNull { image(a.getString(it)) } }
+    /** The accent of what's drawn on its cards (links, a switch on): the skin's, else Christmas's red. */
+    val accent = color(o.optString("accent"), Color(0xFFA3141C))
+    /** How much bigger titles are drawn in its title font than the app's (fonts.titleScale; 1.18 if none). */
+    val titleScale = o.optJSONObject("fonts")?.optDouble("titleScale", 1.18)?.toFloat() ?: 1.18f
+    /** Whether something of it moves (a blob's wobble, an orb's bob): then SkinClock runs while it's shown. */
+    val animated = blob.optDouble("wobble", 0.0) > 0 || orbs.optDouble("bob", 0.0) > 0
     val leafCards: List<String> = cards.optJSONArray("leaf")?.let { a -> (0 until a.length()).map { a.getString(it) } }
         ?.takeIf { it.isNotEmpty() } ?: listOf("note", "tag", "kraft", "ticket", "airmail", "evergreen")
 
@@ -112,7 +126,7 @@ val LocalOverScene = androidx.compose.runtime.compositionLocalOf { false }
 /** A title in the skin's font (Instrument Serif in Christmas's), else as it was. */
 fun TextStyle.skinned(skin: Skin?, scale: Float = 1.18f): TextStyle =
     if (skin?.title == null) this else copy(fontFamily = skin.title, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal,
-        fontSize = fontSize * scale, letterSpacing = 0.sp)
+        fontSize = fontSize * scale * skin.titleScale / 1.18f, letterSpacing = 0.sp)
 
 /** Words drawn over the scene (the header's, a folder's name): white, with a shadow. */
 fun TextStyle.overScene(skin: Skin?): TextStyle = if (skin == null) this else copy(
@@ -125,7 +139,7 @@ fun TextStyle.overScene(skin: Skin?): TextStyle = if (skin == null) this else co
 fun OnPaper(ink: Color, paper: Color = Color.Transparent, content: @Composable () -> Unit) {
     val c = LocalBaude.current
     CompositionLocalProvider(LocalBaude provides c.copy(fg = ink, rule = ink.copy(alpha = 0.18f), card = ink.copy(alpha = 0.06f),
-        raised = ink.copy(alpha = 0.07f), accent = Color(0xFFA3141C), inside = paper, frame = paper, window = paper,
+        raised = ink.copy(alpha = 0.07f), accent = LocalSkin.current?.accent ?: Color(0xFFA3141C), inside = paper, frame = paper, window = paper,
         dark = false), content = content)
 }
 
@@ -220,7 +234,8 @@ fun Skin.cardFor(id: String, kids: Int, bot: Boolean): String = when {
 
 /** One piece of a card (the rows of one card are pieces sharing its edges): top rounds its top corners and carries
  * the stamp (a postcard's) or the hole (a tag's); bottom rounds its bottom and casts its shadow. */
-fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean): Modifier {
+fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean, seed: Int = 0): Modifier {
+    if (kind == "blob") return this.coversScene().liquid(skin, top = top, bottom = bottom, seed = seed)
     val p = skin.paperOf(kind)
     val brush = tiled(p.texture)
     val cream = kind == "postcard" || kind == "note" || kind == "ticket" || kind == "airmail" || kind == "letter"
@@ -306,6 +321,7 @@ fun Skin.paperOf(kind: String): Skin.Paper = when (kind) {
     "kraft", "tag" -> kraft
     "evergreen" -> evergreen
     "greeting" -> greeting
+    "blob" -> blobPaper
     else -> postcard
 }
 
@@ -432,5 +448,163 @@ fun Present(skin: Skin, i: Int, modifier: Modifier = Modifier, icon: androidx.co
             }
             layer(1.25f) { translate(at, at) { with(painter) { draw(Size(iw, iw), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(ink)) } } }
         }
+    }
+}
+
+
+// ---------------------------------------------------------------------------------------------- liquid glass --
+
+/** The skin's clock (seconds), for what of it moves: a blob's wobble, an orb's bob. It ticks at 30 fps only while a
+ * screen over the scene is shown, the app's in front, the skin has something that moves and the phone allows motion
+ * (no Battery Saver, animations on); otherwise it stands still, and nothing's drawn again for it. Read in a draw
+ * lambda (or graphicsLayer), so a tick redraws, never recomposes. */
+object SkinClock {
+    val t = androidx.compose.runtime.mutableFloatStateOf(0f)
+}
+
+/** SkinClock's ticking, put once where the skin's provided. */
+@Composable
+fun SkinTicker(skin: Skin?) {
+    if (skin == null || !skin.animated) return
+    val shown = ThemeScene.shot.value != null
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val resumed = owner.lifecycle.currentStateAsState().value.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    if (!shown || !resumed) return
+    androidx.compose.runtime.LaunchedEffect(skin) {
+        val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        var last = 0L
+        var stillChecked = 0L
+        var still = false
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { now ->
+                if (now - stillChecked > 1_000_000_000L) { // (Battery Saver or animations off: still)
+                    stillChecked = now
+                    still = pm.isPowerSaveMode || android.provider.Settings.Global.getFloat(ctx.contentResolver,
+                        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+                }
+                if (!still && now - last >= 33_000_000L) { if (last != 0L) SkinClock.t.floatValue += ((now - last) / 1e9f).coerceAtMost(0.1f); last = now }
+                if (still) last = 0L
+            }
+            if (still) kotlinx.coroutines.delay(500)
+        }
+    }
+}
+
+/** A rounded rect (radius r) whose outline wobbles by up to amp along its normal, slowly with time t: liquid. Only the
+ * edges it has wobble: a piece without its top (or bottom) has a straight cut there, its sides straight past its corners
+ * so pieces stacked into one card meet. */
+internal fun liquidPath(w: Float, h: Float, r0: Float, amp: Float, t: Float, seed: Int, top: Boolean, bottom: Boolean): Path {
+    val path = Path()
+    val r = minOf(r0, w / 2, h / 2)
+    val ph = (Math.floorMod(seed, 997)) / 997f * 6.2831f
+    fun wob(u: Float) = amp * (0.6f * sin(u * 6.2831f * 3 + t * 0.9f + ph) + 0.4f * sin(u * 6.2831f * 5 - t * 0.63f + ph * 2.1f))
+    val pts = ArrayList<Offset>(96)
+    fun add(x: Float, y: Float, nx: Float, ny: Float, u: Float, k: Float) { val o = wob(u) * k; pts += Offset(x + nx * o, y + ny * o) }
+    val n = 14 // (points along each edge and each corner)
+    // top edge, left to right, then the top right corner
+    if (top) {
+        for (i in 0..n) { val f = i / n.toFloat(); add(r + (w - 2 * r) * f, 0f, 0f, -1f, f * 0.25f, 1f) }
+        for (i in 1..n) { val a = (i / n.toFloat()) * (PI.toFloat() / 2); add(w - r + r * sin(a), r - r * cos(a), sin(a), -cos(a), 0.25f + i / n.toFloat() * 0.05f, 1f) }
+    } else { pts += Offset(0f, 0f); pts += Offset(w, 0f) }
+    // right side
+    if (bottom) {
+        add(w, h - r, 1f, 0f, 0.5f, 0f)
+        for (i in 1..n) { val a = (i / n.toFloat()) * (PI.toFloat() / 2); add(w - r + r * cos(a), h - r + r * sin(a), cos(a), sin(a), 0.5f + i / n.toFloat() * 0.05f, 1f) }
+        for (i in 1..n) { val f = i / n.toFloat(); add(w - r - (w - 2 * r) * f, h, 0f, 1f, 0.55f + f * 0.25f, 1f) }
+        for (i in 1..n) { val a = (i / n.toFloat()) * (PI.toFloat() / 2); add(r - r * sin(a), h - r + r * cos(a), -sin(a), cos(a), 0.8f + i / n.toFloat() * 0.05f, 1f) }
+    } else { pts += Offset(w, h); pts += Offset(0f, h) }
+    if (top) for (i in 0 until n) { val a = (i / n.toFloat()) * (PI.toFloat() / 2); add(r - r * cos(a), r - r * sin(a), -cos(a), -sin(a), 0.95f + i / n.toFloat() * 0.05f, 1f) }
+    path.moveTo(pts[0].x, pts[0].y)
+    for (i in 1 until pts.size) path.lineTo(pts[i].x, pts[i].y)
+    path.close()
+    return path
+}
+
+/** Liquid glass behind what's in it (skin.json's `blob`): see-through `fill` (top to bottom), its tint one of `tints`
+ * picked by seed (else none), a soft `shadow` under it, a gloss over its top (`gloss`), a bright `rim` (strong at the
+ * top) and a spark of light at its top left, its outline wobbling by `wobble` dp (with SkinClock). top/bottom: which
+ * ends of a card this piece has. */
+fun Modifier.liquid(skin: Skin, radius: Dp? = null, top: Boolean = true, bottom: Boolean = true, seed: Int = 0,
+                    fillKey: String = "fill"): Modifier {
+    val b = skin.blob
+    val fills = b.optJSONArray(fillKey)?.let { a -> (0 until a.length()).map { Skin.color(a.optString(it), Color(0xB8FFFFFF)) } }
+        ?.takeIf { it.isNotEmpty() } ?: listOf(Color(0xC8FFFFFF), Color(0xA0E6F6FF))
+    val tints = b.optJSONArray("tints")?.let { a -> (0 until a.length()).map { Skin.color(a.optString(it), Color.Transparent) } }.orEmpty()
+    val tint = tints.takeIf { it.isNotEmpty() }?.let { it[Math.floorMod(seed, it.size)] }
+    val shadow = skin.c(b, "shadow", Color(0x33104A8C))
+    val rim = skin.c(b, "rim", Color(0xE6FFFFFF))
+    val gloss = skin.c(b, "gloss", Color(0x8CFFFFFF))
+    val wobble = b.optDouble("wobble", 0.0).toFloat()
+    val rad = radius ?: b.optDouble("radius", 20.0).dp
+    return this.drawBehind {
+        val t = if (wobble > 0f) SkinClock.t.floatValue else 0f
+        val r = rad.toPx()
+        val amp = wobble.dp.toPx()
+        val body = liquidPath(size.width, size.height, r, amp, t, seed, top, bottom)
+        if (bottom) {
+            translate(0f, 4.dp.toPx()) { drawPath(body, shadow.copy(alpha = shadow.alpha * 0.5f)) }
+            translate(0f, 2.dp.toPx()) { drawPath(body, shadow) }
+        }
+        drawPath(body, Brush.verticalGradient(fills))
+        if (tint != null) drawPath(body, Brush.verticalGradient(listOf(tint.copy(alpha = tint.alpha * 0.5f), tint)))
+        clipPath(body) {
+            if (top) { // (the gloss: a bright band over its top, fading down)
+                val gh = minOf(size.height * 0.5f, 30.dp.toPx())
+                drawRoundRect(Brush.verticalGradient(listOf(gloss, gloss.copy(alpha = 0f)), 0f, gh),
+                    Offset(3.dp.toPx(), 2.dp.toPx()), Size(size.width - 6.dp.toPx(), gh), CornerRadius(maxOf(r - 3.dp.toPx(), 0f)))
+                drawOval(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.85f), Color.Transparent),
+                    Offset(r + 26.dp.toPx(), 5.dp.toPx()), 34.dp.toPx()), Offset(r * 0.5f, 1.dp.toPx()), Size(64.dp.toPx(), 9.dp.toPx()))
+            }
+            if (bottom) // (light gathered at its bottom edge, as in a drop of water)
+                drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.White.copy(alpha = 0.28f)), size.height - 14.dp.toPx(), size.height),
+                    Offset(0f, size.height - 14.dp.toPx()), Size(size.width, 14.dp.toPx()))
+        }
+        drawPath(body, Brush.verticalGradient(listOf(rim, rim.copy(alpha = rim.alpha * 0.35f))), style = Stroke(1.dp.toPx()))
+    }
+}
+
+/** A panel over the scene for a surface (skin.json's surfaces[role]): liquid glass if it's "blob", else the dark glass. */
+fun Modifier.panel(skin: Skin, role: String, radius: Dp? = null, seed: Int = 0): Modifier =
+    if (skin.look(role) == "blob") this.coversScene().liquid(skin, radius, seed = seed) else this.glass(skin, radius)
+
+// ------------------------------------------------------------------------------------------------------ orbs --
+
+/** A glossy orb (skin.json's `orbs`): a body lit from inside low down (`colors`, rim to middle; `idle` for a page not
+ * shown), a soft shadow under it, the icon in it (white, `icon`), a gloss over its top half and a rim. A picture of
+ * the skin's (`pictures`, by i) stands in for the body if it has one. */
+@Composable
+fun Orb(skin: Skin, i: Int, on: Boolean, icon: androidx.compose.ui.graphics.vector.ImageVector?, modifier: Modifier = Modifier) {
+    val o = skin.orbs
+    fun list(key: String, fallback: List<Color>) = o.optJSONArray(key)?.let { a -> (0 until a.length()).map { Skin.color(a.optString(it), Color.Gray) } }
+        ?.takeIf { it.size >= 2 } ?: fallback
+    val body = if (on) list("colors", listOf(Color(0xFF0B4FC4), Color(0xFF2E9BF0), Color(0xFF8FE6FF)))
+        else list("idle", listOf(Color(0xFF3E83C9), Color(0xFF7DBDEB), Color(0xFFD2F0FF)))
+    val iconInk = skin.c(o, "icon", Color.White)
+    val glow = skin.c(o, "shadow", Color(0x55003C8C))
+    val pic = skin.orbPictures.takeIf { it.isNotEmpty() }?.let { it[Math.floorMod(i, it.size)] }
+    val painter = icon?.let { androidx.compose.ui.graphics.vector.rememberVectorPainter(it) }
+    androidx.compose.foundation.Canvas(modifier) {
+        val d = size.minDimension
+        val c = Offset(size.width / 2, size.height / 2)
+        val r = d / 2 * 0.9f
+        drawOval(Brush.radialGradient(listOf(glow, Color.Transparent), Offset(c.x, c.y + r * 0.98f), r), Offset(c.x - r, c.y + r * 0.7f), Size(2 * r, r * 0.55f))
+        if (pic != null) drawImage(pic, dstOffset = androidx.compose.ui.unit.IntOffset((c.x - r).toInt(), (c.y - r).toInt()),
+            dstSize = androidx.compose.ui.unit.IntSize((2 * r).toInt(), (2 * r).toInt()))
+        else {
+            drawCircle(Brush.radialGradient(body.reversed(), Offset(c.x, c.y + r * 0.45f), r * 1.5f), r, c)
+            drawCircle(Brush.radialGradient(listOf(body.last().copy(alpha = 0.9f), Color.Transparent), Offset(c.x, c.y + r * 0.8f), r * 0.7f), r, c)
+        }
+        if (painter != null) {
+            val s = r * 1.0f
+            translate(c.x - s / 2, c.y - s / 2 + r * 0.04f) {
+                translate(0f, r * 0.05f) { with(painter) { draw(Size(s, s), alpha = 0.35f, colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(body.first())) } }
+                with(painter) { draw(Size(s, s), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(iconInk)) }
+            }
+        }
+        // (the gloss over its top half, and its rim)
+        drawOval(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.9f), Color.White.copy(alpha = 0.08f)), c.y - r * 0.94f, c.y - r * 0.05f),
+            Offset(c.x - r * 0.66f, c.y - r * 0.94f), Size(r * 1.32f, r * 0.86f))
+        drawCircle(Color.White.copy(alpha = 0.55f), r, c, style = Stroke(1.dp.toPx()))
     }
 }

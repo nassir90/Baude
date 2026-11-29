@@ -11,7 +11,9 @@ package dev.baude.android.scene
  *
  * with `#define VERTEX_HOOK` / `#define SURFACE_HOOK` saying which it has. Both see the uniforms uTime (seconds),
  * uParams (the material's four numbers), uCamPos, uCamRight, uCamUp, uView, uViewProj, uViewport (px) and uLight
- * (towards the moon), uProj. VERTEX_STAGE or FRAGMENT_STAGE is defined, for a hook to keep each function to its own
+ * (towards the moon), uProj; the vertex stage uModel too (the node's matrix: uModel[3].xyz is where it is). A surface hook
+ * may call sceneColor(f.screen + offset): the opaque scene behind it, for refraction (copied once a frame, only when a
+ * hook names it). VERTEX_STAGE or FRAGMENT_STAGE is defined, for a hook to keep each function to its own
  * stage (a vertex hook in #ifdef VERTEX_STAGE); SHADOW_PASS too while the shadow map's drawn. Everything's lit in linear HDR; bloom catches what's over the threshold. */
 internal object Shaders {
     const val COMMON = """
@@ -92,8 +94,9 @@ uniform sampler2D uBaseTex;
 uniform vec4 uBase;
 uniform float uCutoff;
 out vec4 outColor;
+vec3 sceneColor(vec2 at) { return vec3(0.0); }
 struct Surface { vec3 albedo; float alpha; float metallic; float roughness; vec3 normal; vec3 emissive; float occlusion; };
-struct Frag { vec3 position; vec3 normal; vec2 uv; vec4 color; vec4 custom; vec3 view; };
+struct Frag { vec3 position; vec3 normal; vec2 uv; vec4 color; vec4 custom; vec3 view; vec2 screen; };
 #define SHADOW_PASS
 #define FRAGMENT_STAGE
 ${hook.orEmpty()}
@@ -103,7 +106,7 @@ void main() {
     Surface s; s.albedo = vec3(1.0); s.alpha = a; s.metallic = 0.0; s.roughness = 1.0; s.normal = normalize(vNormal);
     s.emissive = vec3(0.0); s.occlusion = 1.0;
     Frag f; f.position = vWorld; f.normal = normalize(vNormal); f.uv = vUv; f.color = vColor; f.custom = vCustom;
-    f.view = normalize(uCamPos - vWorld);
+    f.view = normalize(uCamPos - vWorld); f.screen = gl_FragCoord.xy / uViewport;
     surfaceHook(s, f);
     a = s.alpha;
 #endif
@@ -149,9 +152,13 @@ uniform float uFogOn;
 uniform vec4 uPointPos[${maxOf(lights, 1)}];
 uniform vec4 uPointColor[${maxOf(lights, 1)}];
 uniform int uPointCount;
+uniform sampler2D uSceneColor;
 out vec4 outColor;
+/** What's drawn behind (the opaque scene, before anything see-through), at a place on the screen (0 to 1), linear HDR:
+ * for refraction. Only filled while a hook of the package uses it. */
+vec3 sceneColor(vec2 at) { return texture(uSceneColor, clamp(at, vec2(0.001), vec2(0.999))).rgb; }
 struct Surface { vec3 albedo; float alpha; float metallic; float roughness; vec3 normal; vec3 emissive; float occlusion; };
-struct Frag { vec3 position; vec3 normal; vec2 uv; vec4 color; vec4 custom; vec3 view; };
+struct Frag { vec3 position; vec3 normal; vec2 uv; vec4 color; vec4 custom; vec3 view; vec2 screen; };
 #define FRAGMENT_STAGE
 ${hook.orEmpty()}
 
@@ -226,6 +233,7 @@ void main() {
     Frag f;
     f.position = vWorld; f.normal = n; f.uv = vUv; f.color = vColor; f.custom = vCustom;
     f.view = normalize(uCamPos - vWorld);
+    f.screen = gl_FragCoord.xy / uViewport;
 #ifdef SURFACE_HOOK
     surfaceHook(s, f);
 #endif
@@ -265,7 +273,8 @@ void main() {
 }
 """
 
-    /** The string a present's pulled on: a ribbon facing the camera, gold when slack, red as it's stretched. */
+    /** The string a present's pulled on: a ribbon facing the camera, its slot's calm colour when slack (gold if none), its
+     * taut one as it's stretched (red). */
     const val STRING_VS = """#version 300 es
 layout(location = 0) in vec4 aPos;
 uniform mat4 uViewProj;
@@ -277,10 +286,11 @@ void main() { vSide = aPos.w; gl_Position = uViewProj * vec4(aPos.xyz, 1.0); }
 precision highp float;
 in float vSide;
 uniform float uTaut;
+uniform vec3 uCalm;
+uniform vec3 uTautColor;
 out vec4 outColor;
 void main() {
-    vec3 calm = vec3(0.95, 0.82, 0.45), taut = vec3(0.75, 0.12, 0.1);
-    vec3 c = mix(calm, taut, smoothstep(0.4, 1.0, uTaut)) * 1.6;
+    vec3 c = mix(uCalm, uTautColor, smoothstep(0.4, 1.0, uTaut)) * 1.6;
     float a = 1.0 - smoothstep(0.6, 1.0, abs(vSide));
     outColor = vec4(c * a, a);
 }

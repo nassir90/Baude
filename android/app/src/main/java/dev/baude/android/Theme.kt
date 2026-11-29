@@ -170,6 +170,7 @@ fun BaudeTheme(content: @Composable () -> Unit) {
         androidx.compose.ui.unit.Density(density.density * Settings.BASE_SCALE * Settings.globalScale.value,
             density.fontScale * Settings.textScale.value)) {
         MaterialTheme(colorScheme = scheme, typography = Typography(bodyLarge = Type.body, bodyMedium = Type.body)) {
+            SkinTicker(ThemeScene.skin.value) // (a skin that moves: its clock, while it's shown)
             // (turned on its side: kept clear of the phone's buttons and a camera cut-out at either edge, on every screen)
             // (a theme's scene behind: nothing drawn over it here, each screen its own ground)
             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()

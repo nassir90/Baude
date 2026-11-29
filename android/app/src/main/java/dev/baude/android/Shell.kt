@@ -327,6 +327,7 @@ fun BottomBar(pages: List<Page>, current: Int, modifier: Modifier = Modifier, pi
     val c = LocalBaude.current
     val skin = LocalSkin.current?.takeIf { it.look("bottomBar") == "shelf" && it.presents.isNotEmpty() }
     if (skin != null) { ShelfBar(skin, pages, current, modifier, pick); return }
+    LocalSkin.current?.takeIf { it.look("bottomBar") == "orbs" }?.let { OrbBar(it, pages, current, modifier, pick); return }
     val scroll = rememberScrollState()
     LaunchedEffect(current, scroll.maxValue) { // (the page shown in view, where they don't all fit)
         if (pages.size > 1) scroll.animateScrollTo(scroll.maxValue * current / (pages.size - 1))
@@ -387,6 +388,39 @@ private fun ShelfBar(skin: Skin, pages: List<Page>, current: Int, modifier: Modi
                         Text(p.title, style = Type.caption.skinned(skin, 1.0f).copy(fontSize = 12.sp, lineHeight = 13.sp),
                             color = if (on) ink else ink.copy(alpha = 0.75f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
+                }
+            }
+        }
+    }
+}
+
+/** The bottom bar as glossy orbs (Skin.orbs): an orb for each page with its icon in it, its name under it, on a strip
+ * of liquid glass over the scene; the page shown bigger, brighter and bobbing gently (SkinClock). */
+@Composable
+private fun OrbBar(skin: Skin, pages: List<Page>, current: Int, modifier: Modifier, pick: (Int) -> Unit) {
+    val c = LocalBaude.current
+    val scroll = rememberScrollState()
+    LaunchedEffect(current, scroll.maxValue) {
+        if (pages.size > 1) scroll.animateScrollTo(scroll.maxValue * current / (pages.size - 1))
+    }
+    val ink = Skin.color(skin.orbs.optString("ink"), c.fg)
+    val bob = skin.orbs.optDouble("bob", 0.0).toFloat()
+    val over = ThemeScene.shot.value != null // (the scene behind it: see-through, on glass; else on the frame)
+    Box(modifier.fillMaxWidth().background(if (over) androidx.compose.ui.graphics.Color.Transparent else c.frame).navigationBarsPadding()) {
+        Box(Modifier.matchParentSize().padding(horizontal = 6.dp, vertical = 3.dp)
+            .then(if (over) Modifier.liquid(skin, 26.dp, seed = 11, fillKey = "bar") else Modifier))
+        Row(Modifier.horizontalScroll(scroll).padding(horizontal = 10.dp, vertical = 6.dp).coversScene(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+            pages.forEachIndexed { i, p ->
+                val on = i == current
+                val size by androidx.compose.animation.core.animateDpAsState(if (on) 44.dp else 36.dp)
+                Column(Modifier.width(72.dp).clip(RoundedCornerShape(12.dp)).clickable { pick(i) },
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    Orb(skin, i, on, p.icon, Modifier.size(size).graphicsLayer {
+                        translationY = if (on && bob > 0f) kotlin.math.sin(SkinClock.t.floatValue * 2.1f) * bob * density else 0f
+                    })
+                    Text(p.title, style = Type.caption.skinned(skin, 1.0f).copy(fontWeight = if (on) androidx.compose.ui.text.font.FontWeight.SemiBold
+                        else androidx.compose.ui.text.font.FontWeight.Normal), color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }

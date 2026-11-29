@@ -442,7 +442,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
         if (Mesh.hosts.isEmpty()) GreyBanner("Add a host to see its sessions.", onClick = { adding = true })
         // the top: New session and the host it's on, Open folder…, the Inbox, then the search and ⋮ (Baude's sidebar's top box)
         Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)
-            .then(if (skin != null) Modifier.glass(skin).padding(6.dp) else Modifier), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            .then(if (skin != null) Modifier.panel(skin, "search").padding(6.dp) else Modifier), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 SidebarAction(Adwaita.DocumentNew, Wording.Sidebar.newSession, Modifier.weight(1f)) { newSession() }
                 HostPick()
@@ -509,8 +509,8 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                             val stamp = kind == "postcard"
                             val stub = kind == "ticket"
                             Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(top = if (first) (if (group) 10.dp else 6.dp) else 0.dp)
-                                .cardPiece(skin, kind, first, last)
-                                .padding(start = if (kind == "tag") 22.dp else if (kind == "letter") 14.dp else 6.dp, end = if (stamp) 42.dp else if (stub) 38.dp else 4.dp,
+                                .cardPiece(skin, kind, first, last, head.id.hashCode())
+                                .padding(start = if (kind == "tag") 22.dp else if (kind == "letter") 14.dp else if (kind == "blob") 10.dp else 6.dp, end = if (stamp) 42.dp else if (stub) 38.dp else 4.dp,
                                     top = if (first) (if (group) 8.dp else 1.dp) else 0.dp,
                                     bottom = if (last) (if (group) 8.dp else 1.dp) else 0.dp)) {
                                 OnPaper(paper.ink, paper.paper) {

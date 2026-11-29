@@ -2999,7 +2999,9 @@ Which one leads the listing?
         repeat(3) { frame() }
         drag(from = 0.5f, to = 0.55f)
         repeat(6) { drag(from = 0.7f, to = 0.15f) }
-        chat.streaming.value = (1..12).joinToString("\n\n") { "Streamed paragraph $it of the reply, which keeps on growing below." }
+        chat.stream.parts.add(dev.baude.android.StreamPart("text").apply {
+            text = (1..12).joinToString("\n\n") { "Streamed paragraph $it of the reply, which keeps on growing below." }
+        })
         repeat(60) { frame() }
         activity.window.decorView.captureRoboImage("build/screenshots/$theme/46-chat-follow-after-interrupt.png")
     }

@@ -34,6 +34,13 @@
       },
       "description": "What happened since it last told (each at its own time)."
     },
+    "links": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetryLink.json"
+      },
+      "description": "Its links' drops, failed tries and comebacks, and what its device did, since it last told (each at its own time)."
+    },
     "profile": {
       "anyOf": [
         {

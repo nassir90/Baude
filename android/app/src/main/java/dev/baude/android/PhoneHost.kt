@@ -94,6 +94,8 @@ object PhoneHost {
             root = File(ctx.filesDir, "phone")
             PhoneErrors.install(ctx.filesDir)
             PhoneErrors.wake = { Telemetry.errorsSoon() }
+            LinkLog.wake = { Telemetry.errorsSoon() }
+            LinkLog.install(ctx)
             TelemetryStore.start(root, id)
             PhoneAccess.start(root)
             for (d in listOf("sessions", "transcripts", "agents", "pictures", "trash", "senders")) File(root, d).mkdirs()
@@ -202,9 +204,10 @@ object PhoneHost {
         }
 
         override fun request(msg: JSONObject, then: (JSONObject) -> Unit) {
+            val noted = PhoneErrors.watching(msg, then)
             val req = next.getAndIncrement()
-            ownRefusal(msg.put("req", req))?.let { return then(it) }
-            waiting[req] = then
+            ownRefusal(msg.put("req", req))?.let { return noted(it) }
+            waiting[req] = noted
             send(msg)
         }
     }

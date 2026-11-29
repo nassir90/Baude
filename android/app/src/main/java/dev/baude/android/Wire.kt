@@ -195,23 +195,62 @@ open class Connection(
         changed(this)
     }
 
+    // (what LinkLog's told of it: when it last came up and went, the tries since, and what this try saw end it)
+    @Volatile private var upAt = 0L
+    @Volatile private var downAt = SystemClock.elapsedRealtime()
+    private var tries = 0
+    @Volatile private var seen = LinkReasons.Seen()
+    private val logged get() = subscribes && place !is Place.Phone // (a watch's link is its connection's, told by it)
+
+    private fun named(): String? = try { host?.label ?: Mesh.label(id) } catch (_: Throwable) { null }
+
+    private fun cameUp() {
+        val now = SystemClock.elapsedRealtime()
+        if (logged) LinkLog.up(id, named(), LinkReasons.place(place), now - downAt, tries)
+        upAt = now
+        tries = 0
+    }
+
+    /** (this try over) LinkLog told how: down if it was up (reached), else a try that failed. */
+    private fun ended(reached: Boolean, why: String?) {
+        val now = SystemClock.elapsedRealtime()
+        if (logged) LinkLog.ended(reached, id, named(), LinkReasons.place(place), seen.copy(stopped = stopped), why,
+            if (reached) now - upAt else 0L, now - downAt, tries)
+        if (reached) downAt = now
+    }
+
     private fun loop() {
         var wait = 1_000L
         while (!stopped) {
             wake.clear() // (a wake from before this try: not one for after it)
             var reached = false
+            tries++
+            seen = LinkReasons.Seen()
             try {
                 reached = run()
                 if (!stopped) set("down", said.ifBlank { if (reached) "the host went" else "the link closed before the host answered" })
+                ended(reached, why)
             } catch (e: Exception) {
-                if (stopped) break
+                reached = state == "up"
+                seen = seen.copy(noRoute = e is NoRoute, error = when { // (silent: the socket closed for it, not its error)
+                    e is NoRoute -> null
+                    seen.error != null || seen.silent -> seen.error
+                    else -> e
+                })
+                if (stopped) {
+                    ended(reached, null)
+                    break
+                }
                 val repo = lastRepo
                 if (repo?.shown != null && !repo.shown!!.changed) { // (a changed key is refused as ssh's BatchMode does: down, in JSch's words)
                     shown = repo.shown
                     set("key", Wording.PhoneKeys.notTrustedYet)
+                    seen = seen.copy(key = true)
+                    ended(reached, why)
                     return // (made again once you've said: Mesh.trust)
                 }
                 set("down", if (e is NoRoute) e.message else plain(e))
+                ended(reached, why)
             } finally {
                 out = null
                 end()
@@ -328,7 +367,8 @@ open class Connection(
                     stream.write(line)
                     if (queue.isEmpty()) stream.flush()
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (seen.error == null) seen = seen.copy(error = e)
                 end() // (can't write: the reader ends, and it's made again)
             }
         }
@@ -341,12 +381,14 @@ open class Connection(
                 when {
                     reply.optString("op") != Op.HELLO -> {
                         said = Msg.Error.from(reply).said ?: Wording.BotBrowser.hostSaidNo
+                        seen = seen.copy(helloRefused = true)
                         end()
                     }
                     else -> {
                         info = server
                         said = "" // (what it said starting: not why it goes later)
                         reached = true
+                        cameUp()
                         set("up")
                         if (subscribes) // (archived ones too: the home screen lists them, folded)
                             send(Msg.Subscribe(archived = true).json())
@@ -360,6 +402,7 @@ open class Connection(
             if (reply.optString("op") == Op.RELAYED) hello()
             else {
                 said = Msg.Error.from(reply).said ?: "${via?.host?.label ?: "its host"} couldn't reach it"
+                seen = seen.copy(noRoute = true)
                 end()
             }
         }
@@ -372,13 +415,17 @@ open class Connection(
                     val before = SystemClock.elapsedRealtime()
                     Thread.sleep(1_000)
                     val now = SystemClock.elapsedRealtime()
-                    if (now - before > 4_000) heardAt = maxOf(heardAt, now - SILENT_MS + CHECK_MS) // (the phone slept:
-                    if (now - pinged >= PING_MS) {                                                  // a moment to hear)
+                    if (now - before > 4_000) { // (the phone slept, or the app was frozen: a moment to hear)
+                        heardAt = maxOf(heardAt, now - SILENT_MS + CHECK_MS)
+                        LinkLog.froze(now - before - 1_000)
+                    }
+                    if (now - pinged >= PING_MS) {
                         send(Msg.Ping().json())
                         pinged = now
                     }
                     if (now - heardAt > SILENT_MS) { // (nothing from it: gone, whatever
                         said = "the host stopped answering"                   // the socket says)
+                        seen = seen.copy(silent = true)
                         end()
                         break
                     }
@@ -389,7 +436,11 @@ open class Connection(
         try {
             BufferedReader(InputStreamReader(input, Charsets.UTF_8), 1 shl 16).use { r ->
                 while (!stopped) {
-                    val line = r.readLine() ?: break
+                    val line = r.readLine()
+                    if (line == null) {
+                        seen = seen.copy(eof = true)
+                        break
+                    }
                     val msg = try {
                         JSONObject(line)
                     } catch (_: Exception) {
@@ -402,6 +453,7 @@ open class Connection(
                 }
             }
         } catch (e: java.io.IOException) { // (a member's channel let go of: closed under the reader)
+            if (seen.error == null && !seen.silent) seen = seen.copy(error = e)
             if (place is Place.Direct) throw e
         } finally {
             pinger.interrupt()
@@ -410,6 +462,7 @@ open class Connection(
             writer.join(1_000)
             for (i in 0 until 10) if (!ch.closed) Thread.sleep(50) // (its exit status comes after its end: a moment)
             stderr.join(500)
+            seen = seen.copy(said = said, exit = ch.exit)
             if (said.isBlank() && ch.exit > 0) said = "the host's command ended (status ${ch.exit})"
             if (place is Place.Direct && (ch.exit == 127 || "No such file or directory" in said || "not found" in said))
                 said = Wording.Hosts.noCommands(host = host?.label ?: id)
@@ -427,14 +480,16 @@ open class Connection(
     }
 
     /** A request, its reply to then (on this connection's thread), or an error reply if it can't be sent or the
-     * connection goes first (one the schema hasn't: its INVALID refusal, here, not sent). */
+     * connection goes first (one the schema hasn't: its INVALID refusal, here, not sent). One whose error is the
+     * user's noted with where it was made (PhoneErrors.watching). */
     open fun request(msg: JSONObject, then: (JSONObject) -> Unit) {
+        val noted = PhoneErrors.watching(msg, then)
         val req = nextReq.getAndIncrement()
-        ownRefusal(msg.put("req", req))?.let { return then(it) }
-        calls[req] = then
+        ownRefusal(msg.put("req", req))?.let { return noted(it) }
+        calls[req] = noted
         if (!send(msg)) {
             calls.remove(req)
-            then(Msg.Error(error = NOT_CONNECTED).json())
+            noted(Msg.Error(error = NOT_CONNECTED).json())
         }
     }
 

@@ -29,7 +29,7 @@ LOGO_PX = 16  # (as big as a model's logo)
 PROFILED = ("host", "baude", "record")
 WEEKS = 53  # (the tokens' grid: a year, a column a week)
 LINES_SHOWN = 10
-GROUPS = ("error", "tokens", "models", "machine", "processes", "used", "slowest", "errors", "profiling", "lines")  # (the page's, in
+GROUPS = ("error", "tokens", "models", "machine", "processes", "used", "slowest", "errors", "links", "profiling", "lines")  # (the page's, in
 # this order)
 ERRORS_SHOWN = 20  # (the latest to happen)
 COUNTS_SHOWN = 10  # (Most Used's and Slowest's rows)
@@ -37,6 +37,8 @@ COUNTS_DAYS = 7
 USED_KINDS = ("part", "menu", "screen")  # (what the user used: Most Used)
 TIMED_KINDS = ("part", "menu", "op", "callback")  # (what's run for them: Slowest, by its time each)
 ERRORS_DAYS = 7
+LINKS_DAYS, LINKS_SHOWN = 3, 20  # (Connections: its apps' links' latest drops, failed tries and comebacks)
+LINK_SHOWN = ("down", "failed", "up")  # (what the device did is in the rows, by their cause, not a row of its own)
 REFRESH_S = 5  # (the machine's rows asked for again while the page is shown)
 PROCS_HISTORY_S = 600  # (how far back each process's CPU and memory are drawn; the page first reads this far back,
 # farther than the 2 minutes processes may be apart with nobody at the machine)
@@ -686,6 +688,37 @@ def error_lines(e):
     return out
 
 
+def link_said(r):
+    """A link row (TelemetryLink) as Connections says it: (title, subtitle): what happened to which host, and how it
+    went (its place, how long it was up, the tries, what the device was doing, the error as it was)."""
+    name, kind = r.get("name") or r.get("host") or "–", r.get("kind")
+    if kind == "up":
+        title = wording.say("telemetry.link_up", name=name, down=said_span(r.get("down_seconds") or 0))
+    else:
+        title = wording.say("telemetry.link_down" if kind == "down" else "telemetry.link_failed", name=name,
+                            reason=r.get("reason") or "–")
+    bits = [r.get("place"),
+            wording.say("telemetry.link_was_up", span=said_span(r["up_seconds"])) if kind == "down" and
+            r.get("up_seconds") is not None else None,
+            wording.say("telemetry.link_tries", count=r["attempts"]) if kind != "down" and r.get("attempts") else None,
+            r.get("cause"), (r.get("error") or "")[:80] or None]
+    return title, " · ".join(b for b in bits if b)
+
+
+def link_rows(rows):
+    """Connections' rows: the latest LINKS_SHOWN drops, failed tries and comebacks, the latest first."""
+    return [r for r in reversed(rows) if r.get("kind") in LINK_SHOWN][:LINKS_SHOWN]
+
+
+def link_row(r):
+    title, sub = link_said(r)
+    out = Adw.ActionRow(title=GLib.markup_escape_text(title), subtitle=GLib.markup_escape_text(sub), subtitle_lines=2)
+    out.add_prefix(logo(r.get("app")))
+    out.add_suffix(Gtk.Label(label=widgets.time_ago(r.get("at") or 0), css_classes=["dim-label", "numeric"]))
+    out.set_tooltip_text(r.get("error") or None)
+    return out
+
+
 def row(title, *values, sensitive=True, mono=False, bold=False, visible=True, fit=False):
     """A row: its title, its values after it (dim); fit: each value cut short with … where the row hasn't room."""
     esc = GLib.markup_escape_text(title)
@@ -706,8 +739,8 @@ def row(title, *values, sensitive=True, mono=False, bold=False, visible=True, fi
 class Page(Adw.PreferencesPage):
     """Settings → Telemetry: the host picked beside New session (as Dependencies has it), Collect Telemetry, then what
     that host keeps: its tokens by day over a year with the most used model and effort and each model's, its machine
-    now, its processes now (a table: each with its app's logo, its CPU and memory over the last minutes and now), and
-    line profiling (switched on or off; what
+    now, its processes now (a table: each with its app's logo, its CPU and memory over the last minutes and now), its apps' links' latest drops,
+    failed tries and comebacks (Connections), and line profiling (switched on or off; what
     each process profiles is Baude's own pick, lineprofile.DEFAULTS, or what telemetry_set named for it) with every
     process's top lines."""
 
@@ -735,7 +768,7 @@ class Page(Adw.PreferencesPage):
             self.add(self.made[key])
         self.state, self.taking, self.groups, self.profiling_rows = None, False, {}, None
         self.deps_for, self.missing_shown, self.lines_shown, self.sampled, self.ticks = (), None, None, None, 0
-        self.errors_shown = self.counts_shown = None
+        self.errors_shown = self.counts_shown = self.links_shown = None
         self.error_rows = {}  # (the Errors group's rows, by app and fingerprint)
         self.procs, self.proc_history, self.proc_sort, self.procs_at = [], {}, "cpu", None  # (history: pid -> [(at, cpu, rss)])
         self.grid = TokenGrid()
@@ -752,6 +785,7 @@ class Page(Adw.PreferencesPage):
             if self.ticks % (PROFILE_S // REFRESH_S) == 0:
                 self.read_errors()
                 self.read_counts()
+                self.read_links()
                 if self.state.get("line_profiling"):
                     self.read({"from": now - 3600, "what": ["profiles"], "limit": 500}, self.took_profiles)
         return True
@@ -774,6 +808,22 @@ class Page(Adw.PreferencesPage):
                 self.group(key, wording.say(title), [count_row(c, slow=is_slow) for c in these])
             else:
                 self.drop(key)
+        return False
+
+    def read_links(self):
+        self.read({"from": time.time() - LINKS_DAYS * 86400, "what": ["links"], "limit": 2000}, self.took_links)
+
+    def took_links(self, reply):
+        if reply.get("error"):  # (a host that keeps none: an older one)
+            return False
+        rows = link_rows(reply.get("links") or [])
+        if self.links_shown == repr(rows):
+            return False
+        self.links_shown = repr(rows)
+        if rows:
+            self.group("links", wording.say("telemetry.links"), [link_row(r) for r in rows])
+        else:
+            self.drop("links")
         return False
 
     def read_errors(self):
@@ -831,6 +881,7 @@ class Page(Adw.PreferencesPage):
         self.read({"from": now - 3600, "what": ["profiles"], "limit": 500}, self.took_profiles)
         self.read_errors()
         self.read_counts()
+        self.read_links()
 
     def group(self, key, title, rows=()):
         """The group key shown, titled, with rows (in place of those it had)."""

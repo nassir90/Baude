@@ -7,7 +7,7 @@ mesh, and switched by telemetry_set (Settings → Telemetry, any head). Line pro
 what each process profiles is picked from what its counts show took the user's time (baudelib.aim, again every
 aim.ROTATE_S) unless telemetry_set names others for it (python3 -m
 baudelib.telemetry profile, from any member of the mesh). Kept in the host's state folder only,
-telemetry/<events|metrics|profiles>/YYYY-MM-DD.jsonl (the day of each line's time, this machine's),
+telemetry/<events|metrics|profiles|counters|links>/YYYY-MM-DD.jsonl (the day of each line's time, this machine's),
 telemetry/errors.json (each error once, by its process and fingerprint), and
 telemetry/state.json (on, line profiling on, and what's named in place of a process's defaults). Nothing here sends it
 anywhere else.
@@ -33,7 +33,7 @@ AWAY_IDLE_S = 300  # (no input for this long: nobody's at it)
 MINUTE_AFTER_DAYS, HOUR_AFTER_DAYS = 1, 7  # (samples older than this rolled up to a row a minute, then a row an hour;
 # counts, already a row a minute, to a row an hour)
 PROFILE_S = 30  # (how often what's profiled is saved)
-KEEP_DAYS = {"events": 400, "metrics": 90, "profiles": 30, "errors": 90, "counters": 90}  # (events back a year: the tokens' grid;
+KEEP_DAYS = {"events": 400, "metrics": 90, "profiles": 30, "errors": 90, "counters": 90, "links": 90}  # (events back a year: the tokens' grid;
 # an error since it last happened)
 ERRORS_FLUSH_S = 1  # (errors written this long after one comes, those meanwhile with it)
 ERRORS_KEPT = 1000  # (errors kept: the latest by when they last happened)
@@ -58,6 +58,14 @@ _ERROR_LATEST = ("message", "file", "line", "function", "stack", "commit", "wire
 CRUMB_ACTIONS = tuple(wire.DEFS["TelemetryCrumb"]["properties"]["action"]["enum"])
 CRUMBS_MAX = 8
 COUNT_KINDS = counters.KINDS
+LINK_APPS = tuple(wire.DEFS["TelemetryLink"]["properties"]["app"]["enum"])
+LINK_KINDS = tuple(wire.DEFS["TelemetryLink"]["properties"]["kind"]["enum"])
+LINK_PLACES = ("direct", "lan", "relay", "mesh")
+LINK_REASONS = ("let_go", "silent", "eof", "server_closed", "socket", "timeout", "refused", "dns", "auth", "key", "no_route",
+                "hello_refused")  # (TelemetryLink's reason, as its description lists them)
+LINK_CAUSES = ("network_lost", "network_changed", "frozen", "idle", "background", "screen_off")
+_LINK_TEXT = ("host", "name", "error", "said", "network", "network_before")
+_LINK_SECONDS = ("up_seconds", "down_seconds", "frozen_seconds")
 COUNTS_MAX = 2000  # (one row's)
 
 
@@ -109,6 +117,28 @@ def event_of(e, app, ver=None):
     for k in _EVENT_INT:
         if isinstance(e.get(k), int) and not isinstance(e[k], bool) and e[k] >= 0:
             out[k] = e[k]
+    return out
+
+
+def link_of(x, app, ver=None):
+    """A told link row (a drop, a failed try, a comeback, or what the device did) as it's kept, or None."""
+    if not isinstance(x, dict) or x.get("kind") not in LINK_KINDS or not _num(x.get("at")):
+        return None
+    out = {"at": round(float(x["at"]), 3), "app": app if app in LINK_APPS else "phone", "kind": x["kind"], **(ver or {})}
+    for k in _LINK_TEXT:
+        if (v := _text(x.get(k))) is not None:
+            out[k] = v
+    for k, known in (("place", LINK_PLACES), ("reason", LINK_REASONS), ("cause", LINK_CAUSES)):
+        if x.get(k) in known:
+            out[k] = x[k]
+    for k in _LINK_SECONDS:
+        if _num(x.get(k)) and x[k] >= 0:
+            out[k] = round(float(x[k]), 3)
+    if isinstance(x.get("attempts"), int) and not isinstance(x["attempts"], bool) and x["attempts"] >= 0:
+        out["attempts"] = x["attempts"]
+    for k in ("screen", "front", "idle"):
+        if isinstance(x.get(k), bool):
+            out[k] = x[k]
     return out
 
 
@@ -558,6 +588,9 @@ class Telemetry:
             self.keep_errors(msg["errors"], app, ver)
         if app not in PROFILED and app not in ("phone",):  # (Emission's: its errors only)
             return
+        links = [r for r in (link_of(x, app, ver) for x in (msg.get("links") or [])[:EVENTS_MAX]) if r]
+        if links:
+            self._write("links", links)
         events = [e for e in (event_of(x, app, ver) for x in (msg.get("events") or [])[:EVENTS_MAX]) if e]
         if events:
             self._write("events", events)
@@ -861,7 +894,7 @@ class Telemetry:
         what = [w for w in msg.get("what") or [] if w in WHAT]
         self.has_lp = deps.present("line_profiler")
         out, cut = {"host": host_id, "state": self.state()}, []
-        for kind in ("events", "metrics", "profiles", "counters"):
+        for kind in ("events", "links", "metrics", "profiles", "counters"):
             if kind in what:
                 rows = self.rows(kind, start, end, 0)
                 if len(rows) > limit:  # (the latest kept, and said: never cut short silently)
@@ -1171,7 +1204,7 @@ def ask_every(ask, timeout=20, host=None):
 def gather(start, end=None, what=("events", "metrics", "profiles", "usage", "errors"), timeout=20):
     """Every host's telemetry in the mesh (ask_every's), pulled by telemetry_read from here and put together:
     {"hosts": {id: reply or {"error"}}, "events": [...], "metrics": [...], "profiles": [...], "usage": ...,
-    "errors": [...]}, each row with its host's id, the earliest first (errors the latest first); usage added up over
+    "errors": [...], "links": [...]}, each row with its host's id, the earliest first (errors the latest first); usage added up over
     every host's events, each turn once."""
     hosts = ask_every({"op": "telemetry_read", "from": start, "to": end, "what": [w for w in what if w != "usage"]
                        + (["events"] if "usage" in what and "events" not in what else [])}, timeout)
@@ -1182,6 +1215,9 @@ def gather(start, end=None, what=("events", "metrics", "profiles", "usage", "err
     if "errors" in what:
         out["errors"] = sorted(({**r, "from_host": hid} for hid, rep in hosts.items() for r in rep.get("errors") or []),
                                key=lambda r: -r["last"])
+    if "links" in what:
+        out["links"] = sorted(({**r, "from_host": hid} for hid, rep in hosts.items() for r in rep.get("links") or []),
+                              key=lambda r: r["at"])
     if "counters" in what:
         out["counters"] = sorted(({**r, "from_host": hid} for hid, rep in hosts.items()
                                   for r in rep.get("counters") or []), key=lambda r: r["at"])
@@ -1198,7 +1234,9 @@ def gather(start, end=None, what=("events", "metrics", "profiles", "usage", "err
 def main(argv):
     """python3 -m baudelib.telemetry [hours]: every host's last hours, as JSON. python3 -m baudelib.telemetry errors
     [hours]: every host's errors in its last hours (default a week), the latest first. python3 -m baudelib.telemetry
-    counted [hours]: every host's counts added up over its last hours (default a day), the most times first. python3 -m baudelib.telemetry profile
+    counted [hours]: every host's counts added up over its last hours (default a day), the most times first. python3 -m
+    baudelib.telemetry links [hours]: every host's apps' links' drops, failed tries and comebacks, and what their devices
+    did, over its last hours (default 3 days), the earliest first. python3 -m baudelib.telemetry profile
     [--host ID] [--on | --off] [APP [NAME ...] | APP --default]: line profiling switched, or what APP's process
     profiles named (NAME: a function or module's dotted name; none: nothing) or its defaults again, on every host in
     the mesh (or ID's only); each host's telemetry state after it, as JSON."""
@@ -1206,6 +1244,9 @@ def main(argv):
     if argv[:1] == ["counted"]:
         hours = float(argv[1]) if len(argv) > 1 else 24
         return json.dump(gather(time.time() - hours * 3600, what=("counted",))["counted"], sys.stdout, indent=1)
+    if argv[:1] == ["links"]:
+        hours = float(argv[1]) if len(argv) > 1 else 72
+        return json.dump(gather(time.time() - hours * 3600, what=("links",))["links"], sys.stdout, indent=1)
     if argv[:1] == ["errors"]:
         hours = float(argv[1]) if len(argv) > 1 else 24 * 7
         return json.dump(gather(time.time() - hours * 3600, what=("errors",))["errors"], sys.stdout, indent=1)

@@ -566,7 +566,7 @@ BOT_MEMORY_TOLD = 32 << 10  # (bytes of a Bot's memory put in what its agent's t
 
 
 def bot_dir(state_dir, meta):
-    """A Bot's own folder on its host (meta: its session's): its memory (memory.md), what the user's accepted of it
+    """A Bot's own folder on its host (meta: its session's): its docs and memory (docs/memory.md), what the user's accepted of it
     (memory.seen.md: what the Bot's changes are shown against, on the Memory page), its picture and its tasks. Named
     after the Bot (bot_folder, kept as it's named: Server.name_bot_folder), else by its session's id."""
     return os.path.join(state_dir, "bots", meta.get("bot_folder") or wire.safe_name(meta["id"]))
@@ -594,7 +594,7 @@ def bot_system(name, memory_path, memory):
             "work, what's in progress), and take out what's no longer true. Keep it short and current; the user can "
             "read and edit it too.\n"
             "Changes of yours the user rejects disappear from the file: don't put them back unless they ask you to "
-            "(memory.seen.md beside it is their copy of what they've accepted: leave it as it is).\n\n"
+            "(memory.seen.md in the Bot folder is their copy of what they've accepted: leave it as it is).\n\n"
             + ("Your memory as this run starts:\n<memory>\n" + told + "\n</memory>" + rest if told
                else "Your memory is empty so far."))
 

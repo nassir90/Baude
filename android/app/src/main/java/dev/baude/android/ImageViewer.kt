@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -58,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -98,10 +100,10 @@ import java.util.Base64
 import kotlin.coroutines.resume
 
 /** A picture the large view can show: its bytes (at once, or made when it's asked for), where it is on its host (a
- * file there), the web address it came from, and its name. */
+ * file there), the web address it came from, and its name; video, an ask's MP4, played in its place. */
 class ViewItem(
     val key: String, val data: ByteArray?, val hostId: String?, val path: String?, val name: String?, val url: String?,
-    val load: (suspend () -> ByteArray?)? = null,
+    val load: (suspend () -> ByteArray?)? = null, val video: Boolean = false,
 ) {
     suspend fun bytes(): ByteArray? = data ?: load?.invoke()
 }
@@ -231,6 +233,7 @@ object ImageFiles {
         b.size > 2 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() -> ".jpg"
         b.size > 4 && String(b, 0, 4, Charsets.ISO_8859_1) == "GIF8" -> ".gif"
         b.size > 4 && String(b, 0, 4, Charsets.ISO_8859_1) == "RIFF" -> ".webp"
+        b.size > 8 && String(b, 4, 4, Charsets.ISO_8859_1) == "ftyp" -> ".mp4"
         else -> ".png"
     }
 
@@ -240,7 +243,7 @@ object ImageFiles {
         val dir = java.io.File(ctx.cacheDir, "images").also { it.mkdirs() }
         val f = java.io.File(dir, hash + e)
         if (!f.exists()) f.writeBytes(bytes)
-        val mime = when (e) { ".jpg" -> "image/jpeg"; ".gif" -> "image/gif"; ".webp" -> "image/webp"; else -> "image/png" }
+        val mime = when (e) { ".jpg" -> "image/jpeg"; ".gif" -> "image/gif"; ".webp" -> "image/webp"; ".mp4" -> "video/mp4"; else -> "image/png" }
         return androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.images", f) to mime
     }
 
@@ -267,9 +270,13 @@ object ImageFiles {
 
 // ----------------------------------------------------------------------------------------------------- the view --
 
-private class Loaded(val bitmap: Bitmap, val w: Int, val h: Int, val bytes: ByteArray)
+/** What the large view shows of an item: its picture decoded (no bitmap: a video, played as it's shown), its size. */
+private class Loaded(val bitmap: Bitmap?, val w: Int, val h: Int, val bytes: ByteArray) {
+    val video: Boolean get() = bitmap == null
+}
 
-private fun decodeBig(bytes: ByteArray): Loaded? {
+private fun decodeBig(bytes: ByteArray, video: Boolean = false): Loaded? {
+    if (video) return (mp4Size(bytes) ?: (1280 to 720)).let { (w, h) -> Loaded(null, w, h, bytes) }
     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
     if (o.outWidth <= 0) return null
@@ -306,15 +313,15 @@ private suspend fun hostFile(hostId: String, path: String): ByteArray? = suspend
 private fun loadedOf(item: ViewItem, got: (Loaded) -> Unit): Loaded? {
     val loaded by produceState<Loaded?>(null, item.key) {
         value = null
-        val first = withContext(Dispatchers.Default) { item.bytes()?.let { decodeBig(it) } }
+        val first = withContext(Dispatchers.Default) { item.bytes()?.let { decodeBig(it, item.video) } }
         value = first
         first?.let(got)
         val path = item.path
         val host = item.hostId
-        if (first != null && path != null && host != null && takes(host, "read_file")) { // (the file's own, if it's bigger and the same)
+        if (first?.bitmap != null && path != null && host != null && takes(host, "read_file")) { // (the file's own, if it's bigger and the same)
             val file = hostFile(host, path)
             val big = withContext(Dispatchers.Default) { file?.let { decodeBig(it) } }
-            if (big != null && big.w > first.w && Math.abs(big.w.toDouble() / big.h - first.w.toDouble() / first.h) < 0.02 &&
+            if (big?.bitmap != null && big.w > first.w && Math.abs(big.w.toDouble() / big.h - first.w.toDouble() / first.h) < 0.02 &&
                 withContext(Dispatchers.Default) { samePicture(first.bitmap, big.bitmap) }) {
                 value = big
                 got(big)
@@ -523,7 +530,11 @@ private fun ViewerStage(st: ViewerState) {
                 DisposableEffect(pic.key) { onDispose { loads.remove(pic.key) } }
                 val here = i == st.index
                 val at = if (here) shown else placed(im, fitOf(im), 1f, Offset.Zero)
-                if (im != null && at != null) Canvas(Modifier.fillMaxSize()) {
+                if (im != null && at != null && im.video) Box(Modifier.fillMaxSize().padding(top = bar).clipToBounds()) {
+                    // (a video played where its picture would be drawn: in place, zoomed and flown as one is)
+                    AskVideo(im.bytes, pic.name ?: Wording.Inbox.picture, Modifier.offset { IntOffset(at.left.toInt(), (at.top - barPx).toInt()) }
+                        .size(with(density) { at.width.toDp() }, with(density) { at.height.toDp() }))
+                } else if (im?.bitmap != null && at != null) Canvas(Modifier.fillMaxSize()) {
                     clipRect(0f, barPx, size.width, size.height) {
                         drawImage(im.bitmap.asImageBitmap(), srcOffset = IntOffset.Zero,
                             srcSize = IntSize(im.bitmap.width, im.bitmap.height),

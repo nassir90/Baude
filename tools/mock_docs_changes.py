@@ -197,16 +197,17 @@ def changes_dock(page, holding=False):
 
 
 def mark_tree(page):
-    """The docs list beside the page: each page the Bot's changed since you decided, its name bold and how many."""
+    """The docs list beside the page, as Record's Pages marks what Meta changed (metalook.mark_row): each page the
+    Bot's changed since you decided, its name highlighted, edited purple, added green."""
+    import metalook
     page.tree_btn.set_active(True)
-    marked = {"memory": 3, "Guides:Style": 1, "Deploys": 1}
+    marked = {"memory": "edited", "Guides:Style": "edited", "Deploys": "added"}
     for i in range(50):
         r = page.tree.get_row_at_index(i)
         if r is None:
             break
-        if n := marked.get(r.page):
-            r.tree_anchor.add_css_class("heading")
-            r.get_child().append(Gtk.Label(label=str(n), css_classes=["caption", "success"], valign=Gtk.Align.CENTER))
+        if how := marked.get(r.page):
+            metalook.paint_label(r.tree_anchor, how)
 
 
 for holding, tree in ((False, False), (True, False), (False, True)):

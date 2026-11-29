@@ -1535,7 +1535,9 @@ abstract class Screens(private val theme: String) {
         laidOut()
         screen("05zb-bot-memory-tree")
         tap(dev.baude.android.Wording.BotMemory.allDocs)
+        laidOut()
         tap(dev.baude.android.Wording.BotMemory.nextChange)
+        laidOut()
         tap(dev.baude.android.Wording.BotMemory.accept)
         org.junit.Assert.assertEquals(1, m.pending.size)
     }

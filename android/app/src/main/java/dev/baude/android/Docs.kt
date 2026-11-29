@@ -306,7 +306,7 @@ private fun DocTree(d: DocsState, memoryMark: String?, pick: (String) -> Unit) {
             val change = kind?.let(::docChange)
             val choose = { pick(page) }
             val clickable = if (change == null) Modifier.clickable(onClick = choose) else Modifier.tip(change, choose)
-            val stem = if (depths.getOrNull(i + 1) == depth + 1) Modifier.treeStem(left + 5.dp, rule) { size.height / 2 }
+            val stem = if (depths.getOrNull(i + 1) == depth + 1) Modifier.treeStem(left + 5.dp, rule) { size.height / 2 + 6.dp.toPx() }
                 else Modifier
             Box(Modifier.fillMaxWidth().treeLines(depth, lines[i], rule, start = start).then(stem)
                 .padding(top = Tokens.Rows.space).padding(horizontal = 6.dp).heightIn(min = Gap.row)

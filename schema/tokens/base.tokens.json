@@ -412,6 +412,7 @@
     "lit-alpha": {"$type": "number", "$description": "A mark's highlight while its change's box is under the pointer (LIT_ALPHA).", "$value": 0.6},
     "added-text-alpha": {"$type": "number", "$description": "The background of added text.", "$value": 0.22},
     "removed-text-alpha": {"$type": "number", "$description": "The background of removed text.", "$value": 0.16},
+    "current-alpha": {"$type": "number", "$description": "The highlight behind the change targeted by the review bar.", "$value": 0.10},
     "dock-alpha": {"$type": "number", "$description": "The foreground tint behind the flush review bar.", "$value": 0.14},
     "hold-ms": {"$type": "number", "$description": "Milliseconds to hold a review button to decide the page.", "$value": 900},
     "changes-bar-alpha": {"$type": "number", "$description": "The changes bar's background, of the accent (.changes-bar).", "$value": 0.12},

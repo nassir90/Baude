@@ -3,6 +3,7 @@ package dev.baude.android
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -287,7 +288,10 @@ fun ReviewText(page: Any, seen: String, text: String, enabled: Boolean, status: 
             var at = 0
             for ((k, h) in pending.withIndex()) {
                 segment(at, h.from)
-                Box(Modifier.fillMaxWidth().onGloballyPositioned { positions[k] = it.positionInParent().y.toInt() }) {
+                val marked = if (k == selected && status == null)
+                    Modifier.background(c.accentBg.copy(alpha = Tokens.light.diff.currentAlpha.toFloat())) else Modifier
+                Box(Modifier.fillMaxWidth().onGloballyPositioned { positions[k] = it.positionInParent().y.toInt() }
+                    .then(marked)) {
                     MarkdownView(diffMarkdown(a.subList(h.from, h.to).joinToString("\n"), h.lines.joinToString("\n")), under = c.inside)
                 }
                 at = h.to

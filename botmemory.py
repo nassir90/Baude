@@ -463,7 +463,9 @@ class BotMemory(Gtk.Box):
         if structural == "moved" and (source := self.doc_base.get("from")):
             status = wording.say("bot_memory.doc_moved_from", path=source)
         self.review.update(n, self.selected_change, status, self.editor.get_sensitive())
-        if scroll and n and self.editor.proposals:
+        current = self.editor.proposals[self.selected_change]["p"] if self.editor.proposals and not structural else None
+        self.editor.select_proposal(current)
+        if scroll and self.editor.proposals:
             self.editor.show_proposal(self.editor.proposals[self.selected_change]["p"], scroll=True)
 
     def step_change(self, delta):
@@ -622,6 +624,7 @@ class BotMemory(Gtk.Box):
     def show_pages(self, on):
         """The list of pages beside the page, or not (☰)."""
         self.tree_scroll.set_visible(on)
+        self.review.compact(on)
         self.main.set_margin_start(widgets.INSIDE_GAP if on else 0)
 
     def shown_page(self):

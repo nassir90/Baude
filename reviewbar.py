@@ -103,12 +103,18 @@ class DocsBar:
             _css.load_from_string(CSS)
             Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), _css,
                                                       Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        self.box, self.label = bar("docs-review")
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, visible=False, css_classes=["docs-review"])
+        self.top, self.label = bar("docs-review-top")
+        self.top.set_visible(True)
+        self.box.append(self.top)
+        self.action_row = Gtk.Box(spacing=4)
+        self.top.append(self.action_row)
         self.n, self.index, self.status = 0, 0, None
         self.arrows = [
-            button(self.box, lambda: step(-1), icon="go-up-symbolic", tip=wording.say("bot_memory.previous_change")),
-            button(self.box, lambda: step(1), icon="go-down-symbolic", tip=wording.say("bot_memory.next_change")),
+            button(self.top, lambda: step(-1), icon="go-up-symbolic", tip=wording.say("bot_memory.previous_change")),
+            button(self.top, lambda: step(1), icon="go-down-symbolic", tip=wording.say("bot_memory.next_change")),
         ]
+        self.top.reorder_child_after(self.action_row, self.arrows[-1])
         self.actions = []
         for accept in (True, False):
             name = "accept" if accept else "reject"
@@ -116,7 +122,14 @@ class DocsBar:
                                 lambda all_, accept=accept: decide(accept, all_),
                                 lambda at, name=name: self._holding(name, at))
             self.actions.append(action)
-            self.box.append(action)
+            self.action_row.append(action)
+
+    def compact(self, on):
+        parent = self.action_row.get_parent()
+        target = self.box if on else self.top
+        if parent != target:
+            parent.remove(self.action_row)
+            target.append(self.action_row)
 
     def _holding(self, name, at):
         self.label.set_label(wording.say(f"bot_memory.{name}_holding", n=self.n) if at else self._text())
@@ -129,6 +142,7 @@ class DocsBar:
         self.box.set_visible(n > 0)
         self.box.set_sensitive(enabled)
         self.label.set_label(self._text())
+        self.label.set_tooltip_text(self._text())
         for arrow in self.arrows:
             arrow.set_sensitive(n > 1)
         for action in self.actions:

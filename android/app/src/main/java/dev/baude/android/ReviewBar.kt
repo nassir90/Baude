@@ -1,5 +1,7 @@
 package dev.baude.android
 
+import android.os.SystemClock
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -20,7 +22,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +36,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
@@ -42,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** A change count or status alongside the actions for it. */
@@ -77,8 +80,11 @@ fun DocsReviewBar(n: Int, index: Int, status: String?, enabled: Boolean, target:
         }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             ReviewBarRow(text, Modifier.fillMaxWidth(), c.fg.copy(alpha = c.fg.alpha * 0.75f)) {
-                IconButton(Adwaita.GoUp, Wording.BotMemory.previousChange, enabled && n > 1) { step(-1) }
-                IconButton(Adwaita.GoDown, Wording.BotMemory.nextChange, enabled && n > 1) { step(1) }
+                val canStep = enabled && n > 1
+                IconButton(Adwaita.GoUp, Wording.BotMemory.previousChange, canStep,
+                    tip = Wording.BotMemory.previousChange.takeIf { canStep }) { step(-1) }
+                IconButton(Adwaita.GoDown, Wording.BotMemory.nextChange, canStep,
+                    tip = Wording.BotMemory.nextChange.takeIf { canStep }) { step(1) }
                 if (!narrow) actions()
             }
             if (narrow) actions()
@@ -101,11 +107,10 @@ private fun HoldDecision(accept: Boolean, enabled: Boolean, target: Any?, holdin
             coroutineScope {
                 var completed = false
                 val timer = launch {
-                    val start = withFrameNanos { it }
+                    val start = SystemClock.uptimeMillis()
                     while (fill < 1f) {
-                        fill = withFrameNanos {
-                            ((it - start) / (Tokens.light.diff.holdMs * 1_000_000)).toFloat().coerceIn(0f, 1f)
-                        }
+                        delay(16)
+                        fill = ((SystemClock.uptimeMillis() - start).toFloat() / Tokens.light.diff.holdMs).coerceIn(0f, 1f)
                         if (fill > 0.14f) onHold(true)
                     }
                     completed = true
@@ -127,6 +132,7 @@ private fun HoldDecision(accept: Boolean, enabled: Boolean, target: Any?, holdin
         } else false
     }.focusable().semantics(mergeDescendants = true) {
         role = Role.Button
+        contentDescription = text
         onClick(tap) { action(false); true }
         customActions = listOf(CustomAccessibilityAction(all) { action(true); true })
     }

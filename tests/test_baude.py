@@ -4018,7 +4018,9 @@ def test_agents_ask_shown_in_its_chat(app):
         assert view.card.clip.get_height() <= inboxview.CUT + 1, "cut as the Inbox's list cuts, pictures and all"
         assert not view.card.view.from_line.get_visible(), "who it's from not said in the chat that asked (#397)"
         short = {**ask, "id": "short-ask", "versions": [{**ask["versions"][-1], "body": "Short.", "pictures": [],
-                                                         "buttons": [{"label": f"Option {i}"} for i in range(8)]}]}
+                                                         "buttons": [{"label": "Go"}],
+                                                         "form": [{"name": f"f{i}", "type": "text", "label": f"Field {i}"}
+                                                                  for i in range(5)]}]}
         ask["server"].inbox["short-ask"] = short
         other = toolcards.ToolCard("mcp__chat__ask_user", "t2")
         win.transcript.append(other)
@@ -4026,7 +4028,7 @@ def test_agents_ask_shown_in_its_chat(app):
                                                                 "status": "waiting"})}], False)
         pump(0.3)
         clip = other.ask_view.card.clip
-        assert not clip.cut and clip.get_height() > inboxview.CUT, "its text all shown: not cut for its buttons (#396)"
+        assert not clip.cut and clip.get_height() > inboxview.CUT, "its text all shown: not cut for its form and buttons (#396)"
         ask["server"].inbox.pop("short-ask")
         assert not card.line.get_visible() and card.has_css_class("ask-call"), "the ask in the call's place"
         ask["server"].inbox.pop(ask["id"])

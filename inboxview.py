@@ -1040,7 +1040,7 @@ class AskCard(Gtk.Box):
     def __init__(self, win, ask, opened):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["card", "ask-card"])
         from sessionsidebar import StatusDot
-        self.win, self.ask = win, ask
+        self.win, self.ask, self.opened = win, ask, opened
         head = Gtk.Box(spacing=8)
         self.title_label = pickers.FadeLabel(xalign=0, css_classes=["heading"], hexpand=True)
         self.title_label.set_cursor_from_name("pointer")
@@ -1087,10 +1087,21 @@ class AskCard(Gtk.Box):
 
     def done_summary(self, ask):
         """An answered ask's last word, not the ask: what was said (written, or the button pressed) as a bubble, Queued
-        with Send now while its asker's yet to take it; else Dismissed (without telling), or Withdrawn."""
+        with Send now while its asker's yet to take it; else Dismissed (without telling), or Withdrawn. Then a taste
+        of its pictures, Show more opening it (as its title does)."""
         box = self.summary
+        box.set_spacing(10)
         while (child := box.get_first_child()) is not None:
             box.remove(child)
+        self.said(ask)
+        shown = previewed(latest(ask))
+        if shown:
+            more = Gtk.Button(label=wording.say("git.show_more"), css_classes=["flat"])
+            more.connect("clicked", lambda *_: self.opened(self.ask))
+            box.append(Previews(ask, len(ask["versions"]), shown, more))
+
+    def said(self, ask):
+        box = self.summary
         a = ask.get("answer") or {}
         queued = next((c for c in reversed(ask.get("comments") or []) if c.get("pending")), None)
         said = (queued or {}).get("text") or a.get("text") or (a.get("label") if (a.get("button") or 0) >= 0 else None)

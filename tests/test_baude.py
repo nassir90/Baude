@@ -4558,6 +4558,14 @@ def test_inbox_cut_ask_previews_its_pictures(app):
         pump(0.2)
         assert row(logo) is not None and not logo.pictures_row.get_visible()
         assert inboxview.previewed({"body": "no pictures", "pictures": [], "buttons": [{"label": "OK"}]}) == []
+        card = next(c for (_k, aid), c in page.cards.items() if aid == "scenedigest")
+        opened = []
+        card.opened = opened.append
+        card.update({**card.ask, "status": "answered", "answer": {"button": -2, "label": "", "values": {}, "dismissed": True}})
+        dismissed = find(card.summary, inboxview.Previews)
+        assert len(dismissed) == 1 and "Dismissed" in labels_text(card.summary), "dismissed: a taste of its pictures too"
+        dismissed[0].kids[-1].emit("clicked")
+        assert opened and opened[0]["id"] == "scenedigest", "its Show more opens it"
     finally:
         close(win)
 

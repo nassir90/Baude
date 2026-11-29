@@ -1346,7 +1346,7 @@ private fun Comment(host: String, id: String, cm: JSONObject, time: Boolean = fa
 
 
 /** An answered ask under Pending or Dismissed: its title and when, and what was done with it (You pressed …, You
- * wrote …, Withdrawn), not the ask; opened, the ask. */
+ * wrote …, Withdrawn), not the ask, then a taste of its pictures (Previews); opened, the ask. */
 @Composable
 private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
     val c = LocalBaude.current
@@ -1370,6 +1370,8 @@ private fun DoneCard(host: String, a: Msg.InboxAsk, open: () -> Unit) {
         }
         if (note != null) Text(note, style = Type.body, color = c.dim, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         else Comment(host, a.id.orEmpty(), queued ?: JSONObject().put("text", said).put("pending", false))
+        val previews = remember(v) { previewed(v) } // (a taste of its pictures, Show more opening it)
+        if (previews.isNotEmpty()) Box(Modifier.padding(top = 8.dp)) { Previews(host, a.id.orEmpty(), a.versions.orEmpty().size, previews, open) }
     }
 }
 

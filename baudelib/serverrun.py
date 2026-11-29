@@ -1479,7 +1479,7 @@ class ServerRunning:
     THREAD_KEYS = ("path", "cli_id", "title", "prompt", "said", "written", "cut", "context_usage", "codex_started",
                    "fork_from", "adopted", "desktop", "ended", "seen")
 
-    def rotate(self, s):
+    def rotate(self, s, emit=True):
         """(under the lock) A Bot's conversation archived as a past thread (a session of its own, read-only, named
         "<Bot> / <its title>"), and the Bot carried on in a new, empty one with a new agent: its id, name, picture,
         memory, tasks, browser, rules and place all as they were. Refused (ValueError) while it's at a turn, asking,
@@ -1546,8 +1546,9 @@ class ServerRunning:
         s.rewinds.clear()
         s.reverting.clear()
         self.rescan(s)
-        self.log(f"rotated {s.id}: its conversation archived as {thread.id}")
-        self.changed()
+        if emit:
+            self.log(f"rotated {s.id}: its conversation archived as {thread.id}")
+            self.changed()
         return thread
 
     def demote(self, s):
@@ -1555,8 +1556,9 @@ class ServerRunning:
         rotate, but its past thread isn't archived nor read-only, it's a chat as any other, under the Bot
         (spawned_by), named as it was, to carry on in on whatever model (one out of quota, say, gone on in on another);
         the Bot carries on afresh. Refused as rotate is. The chat: the new session."""
-        thread = self.rotate(s)
-        for key in ("archived", "thread_of", "seen"):
+        thread = self.rotate(s, emit=False)
+        for key in ("archived", "thread_of", "seen", "fork_from", "desktop", "bot_of",
+                    "bot_child_archive_at", "bot_child_reused"):
             thread.meta.pop(key, None)
         listed = thread.meta.get("title") or ""
         prefix = f"{(s.meta.get('bot') or {}).get('name') or ''} / "

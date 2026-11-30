@@ -528,5 +528,75 @@ class AntigravitySteerTests(unittest.TestCase):
         self.assertEqual([r["subtype"] for r in results], ["error_during_execution", "success"])
 
 
+MCP_FAKE = '''#!/usr/bin/env python3
+import json, os, sys
+def send(obj):
+    print(json.dumps({"jsonrpc": "2.0", **obj}), flush=True)
+prompt_id = None
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, rid = msg.get("method"), msg.get("id")
+    if method == "initialize":
+        send({"id": rid, "result": {"protocolVersion": 1, "agentCapabilities":
+              {"loadSession": True, "sessionCapabilities": {"resume": {}}}}})
+    elif method in ("session/new", "session/resume"):
+        with open(os.environ["FAKE_MCP_LOG"], "a") as f:
+            f.write(json.dumps({"method": method, "mcpServers": msg["params"].get("mcpServers")}) + "\\n")
+        send({"id": rid, "result": {"sessionId": "ag-mcp", "modes": {"currentModeId": "default", "availableModes":
+              [{"id": "default"}]}, "configOptions": []}})
+    elif method == "session/prompt":
+        prompt_id = rid
+        send({"id": 700, "method": "session/request_permission", "params":
+              {"sessionId": "ag-mcp", "toolCall": {"toolCallId": "c-bot", "title": "mcp__mesh__bot_docs",
+               "rawInput": {"action": "read", "path": "Home.md"}}, "options":
+               [{"optionId": "yes", "kind": "allow_once", "name": "Allow"},
+                {"optionId": "no", "kind": "reject_once", "name": "Deny"}]}})
+    elif rid == 700:
+        assert msg["result"]["outcome"]["optionId"] == "yes"
+        send({"id": prompt_id, "result": {"stopReason": "end_turn"}})
+'''
+
+
+class AntigravityMcpTests(unittest.TestCase):
+    def test_passes_mcp_servers_and_auto_allows_rules(self):
+        with tempfile.TemporaryDirectory() as folder:
+            exe = os.path.join(folder, "agy")
+            log = os.path.join(folder, "mcp.log")
+            with open(exe, "w") as f:
+                f.write(MCP_FAKE)
+            os.chmod(exe, 0o700)
+            asked = []
+            ready, done = threading.Event(), threading.Event()
+
+            def received(_proc, msg):
+                if msg["type"] == "control_request":
+                    asked.append(msg)
+                if msg["type"] == "control_response":
+                    ready.set()
+                if msg["type"] == "result":
+                    done.set()
+
+            servers = {"mesh": {"command": "/usr/bin/python3", "args": ["headless.py", "mesh-tools"],
+                                "env": {"BAUDE_SESSION": "s1"}}}
+            proc = AntigravityProc(received, lambda _c: None, folder, "antigravity/default", exe=exe,
+                                   env={"FAKE_MCP_LOG": log}, servers=servers,
+                                   allowed_tools=("mcp__mesh__bot_docs",))
+            try:
+                self.assertTrue(ready.wait(10))
+                proc.send({"type": "user", "message": {"role": "user", "content": "read docs"}})
+                self.assertTrue(done.wait(10))
+            finally:
+                proc.kill()
+            self.assertEqual(asked, [], "auto-allowed MCP tool did not prompt")
+            with open(log) as f:
+                seen = json.loads(f.readline())
+            self.assertEqual(seen["mcpServers"], [{
+                "name": "mesh",
+                "command": "/usr/bin/python3",
+                "args": ["headless.py", "mesh-tools"],
+                "env": [{"name": "BAUDE_SESSION", "value": "s1"}],
+            }])
+
+
 if __name__ == "__main__":
     unittest.main()

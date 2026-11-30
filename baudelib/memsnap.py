@@ -5,9 +5,10 @@ since the snapshot before, each with its change; and, while memory tracing's on 
 unless switched on: it slows everything), the SITES lines that hold most and their change. The host's process, Baude's
 and Record's each take their own. No GTK.
 
-Cost: the types are counted CHUNK objects at a time and their sizes from every SIZE_EVERY-th (scaled up), so a
-snapshot taken off the main thread (Snapper.soon) holds the GIL for a few milliseconds at a time at most: the main
-loop runs between. Each row says what its snapshot took (took)."""
+The desktop counts and releases its object references a few thousand at a time on the GUI thread, since releasing
+GTK resources from a worker is unsafe. Only the totals, formatting and optional allocation statistics run on a
+worker. The host has no GTK objects and can take its full snapshot off its service threads.
+"""
 import gc
 import os
 import sys
@@ -21,7 +22,8 @@ import memreport
 TOP = 25  # (types kept: the most numerous, and the largest)
 GROWERS = 10  # (and those that changed most since the snapshot before)
 SITES = 25  # (allocation sites kept, while tracing)
-CHUNK = 20_000  # (objects counted with the GIL held at once)
+CHUNK = 20_000  # (host objects counted with the GIL held at once)
+UI_CHUNK = 4_096  # (objects counted and released in one GUI idle callback)
 SIZE_EVERY = 64  # (one object in this many measured for its type's size)
 PAUSE_S = 0.001  # (the GIL let go this long between chunks: a main loop waiting for it takes it)
 NAME_MAX = 120
@@ -68,17 +70,19 @@ def count_types(objs, pause=lambda: None):
     """objs by type: (counts, approximate bytes), CHUNK at a time (pause() between: the GIL let go), each type's size
     from every SIZE_EVERY-th object, scaled up."""
     counts, sizes = Counter(), Counter()
-    size = sys.getsizeof
     for i in range(0, len(objs), CHUNK):
-        part = objs[i:i + CHUNK]
-        counts.update(map(type, part))
-        for o in part[::SIZE_EVERY]:
-            try:
-                sizes[type(o)] += size(o)
-            except Exception:  # noqa: BLE001 (a __sizeof__ that fails: not measured)
-                pass
+        count_chunk(objs[i:i + CHUNK], counts, sizes)
         pause()
-    return counts, Counter({t: n * SIZE_EVERY for t, n in sizes.items()})
+    return counts, sizes
+
+
+def count_chunk(objects, counts, sizes):
+    counts.update(map(type, objects))
+    for obj in objects[::SIZE_EVERY]:
+        try:
+            sizes[type(obj)] += sys.getsizeof(obj) * SIZE_EVERY
+        except Exception:  # noqa: BLE001 (a __sizeof__ that fails: not measured)
+            pass
 
 
 def held(counts, sizes, before):
@@ -129,30 +133,59 @@ class Snapper:
                 counts, sizes = count_types(objs, lambda: time.sleep(PAUSE_S))
             finally:
                 del objs
-            row = {"at": round(time.time() if now is None else now, 3), "app": self.app, "pid": os.getpid(),
-                   "objects": sum(counts.values()), "totals": totals(), "held": held(counts, sizes, self.before)}
-            self.before = {t: (n, sizes.get(t, 0)) for t, n in counts.items()}
-            if tracemalloc.is_tracing():
-                snap = tracemalloc.take_snapshot().filter_traces(
-                    [tracemalloc.Filter(False, tracemalloc.__file__), tracemalloc.Filter(False, __file__)])
-                stats = snap.statistics("lineno")
-                row["sites"] = sites(stats, self.traced)
-                self.traced = {st.traceback[0]: st for st in stats}
-                del snap, stats
-            else:
-                self.traced = None
-            row["took"] = round(time.perf_counter() - began, 4)
-            return row
+            return self._row(counts, sizes, began, now)
 
-    def soon(self, done):
-        """A snapshot taken in a thread of its own, done(row) called there (none if one's being taken)."""
+    def _row(self, counts, sizes, began, now=None):
+        row = {"at": round(time.time() if now is None else now, 3), "app": self.app, "pid": os.getpid(),
+               "objects": sum(counts.values()), "totals": totals(), "held": held(counts, sizes, self.before)}
+        self.before = {t: (n, sizes.get(t, 0)) for t, n in counts.items()}
+        if tracemalloc.is_tracing():
+            snap = tracemalloc.take_snapshot().filter_traces(
+                [tracemalloc.Filter(False, tracemalloc.__file__), tracemalloc.Filter(False, __file__)])
+            stats = snap.statistics("lineno")
+            row["sites"] = sites(stats, self.traced)
+            self.traced = {st.traceback[0]: st for st in stats}
+        else:
+            self.traced = None
+        row["took"] = round(time.perf_counter() - began, 4)
+        return row
+
+    def soon(self, done, idle=None):
+        """Take a snapshot and call done(row) on a worker. On the desktop, idle(fn) schedules a repeating GUI callback
+        so the only references that leave the GUI thread are counts and types. Skip if a snapshot is underway."""
         if self.busy:
             return
         self.busy = True
+        if idle is None:
+            self._finish(self.take, done)
+            return
 
+        def start():
+            began = time.perf_counter()
+            objects = gc.get_objects()
+            counts, sizes = Counter(), Counter()
+
+            def step():
+                part = objects[-UI_CHUNK:]
+                del objects[-UI_CHUNK:]
+                count_chunk(part, counts, sizes)
+                if objects:
+                    return True
+                self._finish(lambda: self._locked_row(counts, sizes, began), done)
+                return False
+
+            idle(step)
+            return False
+        idle(start)
+
+    def _locked_row(self, counts, sizes, began):
+        with self.lock:
+            return self._row(counts, sizes, began)
+
+    def _finish(self, take, done):
         def run():
             try:
-                done(self.take())
+                done(take())
             finally:
                 self.busy = False
         threading.Thread(target=run, daemon=True, name="memsnap").start()

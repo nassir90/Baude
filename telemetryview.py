@@ -4,7 +4,7 @@ that host's telemetry is on (its Info's telemetry, followed as it changes), each
 leaving it and each turn sent (a turn's end is its host's to keep: one source for it), by its host's id and its
 session's id, told at once with its own time; its errors and its counts (uitrack's); and line profiles of what the host says this app profiles
 (lineprofile), every PROFILE_S, while its line profiling is on too; what it holds (memsnap's snapshots, off its main
-loop) every MEMORY_S (AWAY_MEMORY_S with nobody at the machine), told on their own. While it's off nothing is looked at or sent.
+loop where safe) every MEMORY_S (AWAY_MEMORY_S with nobody at the machine), told on their own. While it's off nothing is looked at or sent.
 Nothing is sent anywhere but this machine's host. watch(win, app, network) is the one hook a window needs; look and
 turn_sent are the chat's."""
 import datetime
@@ -96,7 +96,8 @@ class Recorder:
         self.opened = weakref.WeakKeyDictionary()  # (a window: the chats open in it, as last looked)
         self.front = None  # (the chat in front, in which window: (win ref, chat))
         self.profiler, self.profile_timer, self.told_error = lineprofile.Profiler(name), None, None
-        self.picked = []  # (the counts that picked what's profiled now)
+        self.picked, self.profile_functions, self.profile_pending = [], [], False
+        self.profile_work, self.send_work = widgets.WorkerPool(1), widgets.WorkerPool(1)
         self.away_timer = None  # (looking at whether anyone's at the chat in front, while it's on)
         self.count_timer = None  # (what's counted told every counters.FLUSH_S, while it's on)
         self.snapper, self.memory_timer, self.memory_at = memsnap.Snapper(name), None, 0.0  # (what it holds, told
@@ -171,7 +172,7 @@ class Recorder:
         funccount.switch(bool(on and t.get("line_profiling")))  # (counted only to aim line profiling)
         memsnap.trace(bool(on and t.get("trace_memory")))
         self.keeps_memory = "trace_memory" in t  # (a host that keeps snapshots says whether memory's traced)
-        if functions != self.profiler.functions:
+        if functions != self.profile_functions:
             self.profile(functions, mine.get("picked") or [])
 
     def watch(self, win):
@@ -240,14 +241,15 @@ class Recorder:
 
     def tell_memory(self):
         """Every MEMORY_S while it's on (AWAY_MEMORY_S with nobody at the machine): a snapshot of what this process
-        holds, taken off the main loop and told on its own, to a host that keeps them."""
+        holds. GTK objects are counted in short idle slices, with the rest taken off the main loop."""
         if not self.on:
             self.memory_timer = None
             return False
         if not self.keeps_memory or widgets.user_present(FRONT_IDLE_S) is False and time.monotonic() - self.memory_at < AWAY_MEMORY_S - 1:
             return True
         self.memory_at = time.monotonic()
-        self.snapper.soon(lambda r: GLib.idle_add(self.told_memory, r))
+        self.snapper.soon(lambda r: GLib.idle_add(self.told_memory, r),
+                          idle=lambda fn: GLib.idle_add(fn, priority=GLib.PRIORITY_LOW))
         return True
 
     def told_memory(self, r):
@@ -314,28 +316,48 @@ class Recorder:
             msg["errors"] = [{k: v for k, v in e.items() if k not in ("trace", "senders")} for e in msg["errors"]]
         if wait:
             return done(here.call(msg, timeout=1).get("op") == "telemetry_kept")
-        here.request(msg, lambda r: done(r.get("op") == "telemetry_kept"))
+        # Remote.request serializes the message and writes it to the socket before returning.
+        self.send_work.submit(lambda: here.request(msg, lambda r: done(r.get("op") == "telemetry_kept")))
 
     # ---- profiling
     def profile(self, functions, picked=()):
         """Profiling these from now (picked: the counts that picked them, aim's), what was profiled till now told."""
-        last = self.profiler.set(functions)
-        if last:
-            last["picked"] = self.picked
-        self.picked = list(picked)
+        previous_picks, self.picked = self.picked, list(picked)
+        self.profile_functions = list(functions)
         if self.profile_timer is not None:
             GLib.source_remove(self.profile_timer)
             self.profile_timer = None
         if functions:
             self.profile_timer = GLib.timeout_add_seconds(PROFILE_S, self.profiled)
-        self.send({"profile": last} if last else {}, lambda _ok: None)
+
+        def change():
+            last = self.profiler.set(functions)
+            GLib.idle_add(self.profile_ready, last, previous_picks, False)
+        self.profile_work.submit(change)
 
     def profiled(self):
-        if (p := self.profiler.snapshot()) is not None:
-            p["picked"] = self.picked
-        if p is not None or self.profiler.error != self.told_error:
-            self.send({"profile": p} if p else {}, lambda _ok: None)
+        if not self.profile_pending:
+            self.profile_pending = True
+            picked = self.picked
+
+            def take():
+                try:
+                    profile = self.profiler.snapshot()
+                except Exception:
+                    GLib.idle_add(self.profile_ready, None, picked, True)
+                    raise
+                GLib.idle_add(self.profile_ready, profile, picked, True)
+            self.profile_work.submit(take)
         return True
+
+    def profile_ready(self, profile, picked, snapshot):
+        if snapshot:
+            self.profile_pending = False
+        if self.on and (profile is not None or self.profiler.error != self.told_error):
+            if profile is not None:
+                profile["picked"] = picked
+            self.send({"profile": profile} if profile is not None else {}, lambda _ok: None)
+        return False
 
     def quit(self):
         """As the app quits: what's left told (the host waited for a moment at most)."""

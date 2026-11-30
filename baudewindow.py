@@ -499,7 +499,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         # then, and the chat: drop)
         self.drop_timer = self.resume_reason = None  # (resume_reason: (chat, why) the next message resumes it)
         self.retrying, self.banner_kind = None, None  # (show_retry; what the banner says: update_banner)
-        self.missing_session = self.missing_reason = self.retaken = self.attach_said = None  # (a chat its host has
+        self.missing_session = self.missing_reason = self.retaken = self.attach_said = self.host_error = None  # (a chat its host has
         # no session for, why it couldn't be taken up again, and one taken up again for that: session_missing; the
         # kind of attach failure last said: start_remote_proc)
         self.banner_timer, self.banner_dots = None, 0  # (its ellipsis going, while it's waiting something out)

@@ -737,7 +737,7 @@ class WindowDrafts:
             if self.proc is None and self.remote is None and not self.runs_here():
                 took = self.take_up()
                 if took is False:  # (This Mac's host process isn't there yet: started, and sent once it is)
-                    self.note(f"Starting {THIS_MACHINE}'s host process…")
+                    self.set_host_error(f"Starting {THIS_MACHINE}'s host process…", global_=True)
                     self.held_after_revert = None  # (what's in the box is what goes, once it is)
                     self.local_server(lambda _r: self.reverting is rev and not self.revert_asked() and
                                       self.commit_revert())

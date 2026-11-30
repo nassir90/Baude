@@ -570,13 +570,13 @@ class WindowProc:
                     return self.session_missing(r)
                 name = "daemon" if r.mine else remote_name(r)
                 kind = "refused" if refused else "unreachable"
-                # (dropped: said under the chat already. Each kind of failure said once a chat, however often it's
-                # tried again)
-                if self.drop_running is None and self.attach_said != (self.session_id, kind):
-                    self.note(f"{name} wouldn't open this chat: {e}" if refused else wording.say("chat_notes.couldnt_reach", host=name, why=str(e)))
+                said = f"{name} wouldn't open this chat: {e}" if refused else wording.say("chat_notes.couldnt_reach", host=name, why=str(e))
+                # (dropped: said in the banner already. Attach failures go in the top banner, not the chat transcript)
+                if self.drop_running is None:
+                    self.host_error = (self.session_id, said, True)
                     self.attach_said = (self.session_id, kind)
         if self.proc is not None:
-            self.attach_said = self.missing_session = self.missing_reason = self.retaken = None
+            self.attach_said = self.missing_session = self.missing_reason = self.retaken = self.host_error = None
             self.host_allowed[self.session_id] = set(self.proc.listing.get("always_allow") or ())  # (what its host
             self.allowed_in(self.session_id).update(self.host_allowed[self.session_id])  # allows it: another head's
             # too; not sent it again as this attaches again)
@@ -704,7 +704,7 @@ class WindowProc:
                         "effort": effort, "mode": self.mode, "env": claudelib.claude_env(),
                         "group": getattr(self, "draft_group", "")}, timeout=10)
         if reply.get("op") != "started":
-            self.note(f"{THIS_MACHINE}'s host process didn't start a chat: {baudelib.wire.said(reply)}")
+            self.set_host_error(f"{THIS_MACHINE}'s host process didn't start a chat: {baudelib.wire.said(reply)}", global_=True)
             self.update_status()
             return
         self.remote, self.session_id, self.desktop_chat = r, reply["session"]["id"], False
@@ -745,7 +745,7 @@ class WindowProc:
             params["prompt"], params["group"] = "", getattr(self, "draft_group", "")
         reply = r.call(params, timeout=10)  # (on the main loop: this machine's socket, an answer in a moment)
         if reply.get("op") != "started":
-            self.note(f"{THIS_MACHINE}'s host process didn't take this chat up: {baudelib.wire.said(reply)}")
+            self.set_host_error(f"{THIS_MACHINE}'s host process didn't take this chat up: {baudelib.wire.said(reply)}")
             return None
         listed = reply["session"]
         r.sessions[listed["id"]] = listed  # (listed before it next says what it has)
@@ -1539,7 +1539,7 @@ class WindowProc:
             if took is False:  # (This Mac's host process isn't there yet: started, and this sent once it is, from the
                 if not going:  # box it's kept in meanwhile, if it's still this chat's and still what's written)
                     buf.set_text(text)
-                self.note(f"Starting {THIS_MACHINE}'s host process…")
+                self.set_host_error(f"Starting {THIS_MACHINE}'s host process…", global_=True)
                 sid = self.session_id
                 if going:  # (the host process never answering: Continue back once it's given up on)
                     GLib.timeout_add_seconds(22, lambda: self.continue_failed(sid) and False)

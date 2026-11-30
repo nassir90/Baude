@@ -367,7 +367,7 @@ class WindowRemote:
             return
         r = local_host() if key == HERE_HOST else next((r for r in network().remotes() if host_key(r) == key), None)
         if key != HERE_HOST and (r is None or r.state != "alive" or r.deactivated):
-            self.note(wording.say("hosts.looking", host=dict(self.sidebar.new_hosts()).get(key, key)))
+            toast(self.sidebar, wording.say("hosts.looking", host=dict(self.sidebar.new_hosts()).get(key, key)))
             self.sidebar.host_dd.select(agent["host_key"])
             return
         target_cwd = ((r.sessions.get(agent["parent"]) or {}).get("cwd") if r is agent["parent_remote"] else None) or \
@@ -1066,8 +1066,10 @@ class WindowRemote:
                 return True
             wanted, _LOCAL_SERVER["wanted"] = _LOCAL_SERVER["wanted"], None
             if r is None:
-                self.note(f"{THIS_MACHINE}'s host process didn't answer: {pretty_path(baudelib.hosts.log_path())} "
-                          "may say why")
+                self.set_host_error(f"{THIS_MACHINE}'s host process didn't answer: "
+                                    f"{pretty_path(baudelib.hosts.log_path())} may say why", global_=True)
+            else:
+                self.set_host_error(None)
             for fn in wanted:
                 r is not None and fn(r)
             return False
@@ -1112,8 +1114,8 @@ class WindowRemote:
             self.rotating = False
             self.composer_box.gate("rotating", False)
             if reply.get("op") != "rotated":
-                self.note(wording.say("trash.host_refused", host=remote_name(r), op="rotate",
-                                      why=baudelib.wire.said(reply)))
+                self.set_host_error(wording.say("trash.host_refused", host=remote_name(r), op="rotate",
+                                                why=baudelib.wire.said(reply)))
                 return
             for listed in (reply.get("session"), reply.get("thread")):
                 if isinstance(listed, dict) and baudelib.wire.is_id(listed.get("id") or ""):
@@ -1133,7 +1135,8 @@ class WindowRemote:
         that host's picked beside New session: Meta's button:host). carry_from: the chat whose box it opens with, if
         that's still the one open (a new conversation for another kind of model: open_remote)."""
         if reply.get("op") != "started":
-            self.note(wording.say("new_session.host_refused", host=remote_name(r), why=baudelib.wire.said(reply)))
+            self.set_host_error(wording.say("new_session.host_refused", host=remote_name(r),
+                                            why=baudelib.wire.said(reply)), global_=True)
             return
         self.carry_box = (reply["session"]["id"], carry_from) if carry_from else None
         r.sessions[reply["session"]["id"]] = reply["session"]  # (listed before the server next says what it has)
@@ -1286,6 +1289,11 @@ class WindowRemote:
         self.retrying = msg
         self.update_banner()
 
+    def set_host_error(self, text, *, global_=False, gate=False):
+        """Show a daemon or host error in the top chat banner instead of appending a note at the bottom of the chat."""
+        self.host_error = (None if global_ else self.session_id, text, gate) if text else None
+        self.update_banner()
+
     def banner_text(self, kind):
         """What the banner says (update_banner's kind), as markup: one waiting something out with its ellipsis."""
         if kind == "apart":
@@ -1297,6 +1305,8 @@ class WindowRemote:
             # not the network)
             text = wording.say("hosts.down", host=name) if self.remote.state == "dead" else \
                 "Looking for daemon…" if self.remote.mine else wording.say("hosts.looking", host=name)
+        elif kind == "host_err":
+            text = self.host_error[1]
         elif kind == "live":
             text = wording.say("chat_banner.active_elsewhere")
         elif kind == "disabled":
@@ -1358,8 +1368,11 @@ class WindowRemote:
                 cached = accountslib.usage_key(program, account_id) in (said[2] if len(said) > 2 else set())
                 if cached != off:
                     self.refresh_host_accounts(self.remote, force=True)
-        kind = "gone" if gone else "missing" if missing else "live" if live else "drop" if dropped else \
-            "disabled" if off else "retry" if self.retrying is not None else "apart" if apart is not None else None
+        raw_err = getattr(self, "host_error", None)
+        host_err = raw_err if raw_err is not None and raw_err[0] in (self.session_id, None) else None
+        kind = "gone" if gone else "missing" if missing else "host_err" if host_err else "live" if live else \
+            "drop" if dropped else "disabled" if off else "retry" if self.retrying is not None else \
+            "apart" if apart is not None else None
         self.banner_kind = kind
         if kind is not None:
             self.banner.set_title(self.banner_text(kind))
@@ -1372,7 +1385,7 @@ class WindowRemote:
         self.locked = live
         if hasattr(self, "composer_box"):
             self.composer_box.gate("network", dropped)
-            self.composer_box.gate("host", gone or missing)
+            self.composer_box.gate("host", gone or missing or bool(host_err and host_err[2] and self.proc is None))
             self.composer_box.gate("disabled", off)
         self.show_composer()
 

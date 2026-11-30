@@ -28,6 +28,8 @@ CSS = tokens.css("""
 .docs-review { background: alpha(currentColor, {diff.dock-alpha}); padding: 4px 8px 4px 12px; }
 .docs-review button { min-height: 26px; padding: 0 8px; }
 .docs-review button.suggested-action { padding: 0 12px; }
+.docs-review .docs-review-hold { border-radius: 6px; }
+.docs-review .docs-review-hold button { border-radius: 6px; }
 """)
 HOLD_US = int(tokens.number("diff.hold-ms") * 1000)
 _css = None
@@ -37,14 +39,13 @@ class HoldAction(Gtk.Overlay):
     """Tap to decide the current change. Hold until the fill completes to decide the whole page."""
 
     def __init__(self, text, tip, act, holding):
-        super().__init__()
+        super().__init__(valign=Gtk.Align.CENTER, overflow=Gtk.Overflow.HIDDEN, css_classes=["docs-review-hold"])
         self.act, self.holding = act, holding
         self.start, self.timer, self.fill = None, 0, 0.0
-        self.button = Gtk.Button(label=text, tooltip_text=tip, valign=Gtk.Align.CENTER,
-                                 css_classes=["suggested-action"])
+        self.button = Gtk.Button(label=text, tooltip_text=tip, css_classes=["suggested-action"])
         self.button.connect("clicked", lambda *_: act(False))
         self.set_child(self.button)
-        self.progress = Gtk.DrawingArea(can_target=False, overflow=Gtk.Overflow.HIDDEN)
+        self.progress = Gtk.DrawingArea(can_target=False)
         self.progress.set_draw_func(self._draw_fill)
         self.add_overlay(self.progress)
         click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY, propagation_phase=Gtk.PropagationPhase.CAPTURE)
@@ -60,7 +61,7 @@ class HoldAction(Gtk.Overlay):
     def _draw_fill(self, _area, cr, width, height):
         if self.fill:
             cr.set_source_rgba(1, 1, 1, 0.32)
-            cr.rectangle(4, 4, max(0, width - 8) * self.fill, max(0, height - 8))
+            cr.rectangle(0, 0, width * self.fill, height)
             cr.fill()
 
     def _press(self, gesture, _n, _x, _y):
@@ -99,10 +100,12 @@ class DocsBar:
     def __init__(self, step, decide):
         global _css
         if _css is None:
+            import theming
+            display = Gdk.Display.get_default()
             _css = Gtk.CssProvider()
             _css.load_from_string(CSS)
-            Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), _css,
-                                                      Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            Gtk.StyleContext.add_provider_for_display(display, _css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+            theming.rounded_css(display, CSS)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, visible=False, css_classes=["docs-review"])
         self.top, self.label = bar("docs-review-top")
         self.top.set_visible(True)

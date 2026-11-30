@@ -572,18 +572,15 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
     AskPictures {
     CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null)) {
-    // (over a theme's scene: the bar see-through, the list on the skin's frosted pane as a chat's pages are; a present
-    // takes a touch only where the pane's left clear)
-    val frosted = if (skin != null) Modifier.paneGround(skin, c.inside) else Modifier
     Box(Modifier.fillMaxSize().background(if (skin != null) androidx.compose.ui.graphics.Color.Transparent else c.frame)
-        .then(if (skin == null || skin.pane <= 0f) Modifier.sceneTouches() else Modifier)) {
+        .sceneTouches()) {
         Column(Modifier.fillMaxSize()) {
             Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
-            if (asks.isEmpty() && pending.isEmpty() && running.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth().then(frosted),
+            if (asks.isEmpty() && pending.isEmpty() && running.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center) {
                 Text(Wording.Inbox.nothing, style = Type.body, color = c.dim, textAlign = TextAlign.Center)
             } else {
-                LazyColumn(Modifier.weight(1f).fillMaxWidth().then(frosted).navigationBarsPadding(),
+                LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 10.dp)) {
                     val top = asks.filter { Inbox.open(it.second) } // (what waits on you: no heading)
                     val unsent = asks.filter { !Inbox.open(it.second) && Inbox.pending(it.second) } // (answered, not yet
@@ -762,7 +759,7 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
     val a = now ?: last
     DisposableEffect(host, id) { Inbox.shown = host to id; onDispose { } }
     // (over a theme's scene, as a chat is: the bar see-through, the ask on the skin's frosted pane, which paints no
-    // ground of its own; as it was without one)
+    // ground of its own; as it was without one. The Inbox's list itself stays clear on the phone, the scene sharp)
     val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
     val clear = androidx.compose.ui.graphics.Color.Transparent
     val ground = if (skin != null) Modifier.paneGround(skin, c.inside) else Modifier.background(c.inside)

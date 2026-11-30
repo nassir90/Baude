@@ -213,7 +213,8 @@ class PagesList(Gtk.Box):
         self.index.connect("row-activated", lambda _l, row: self.open_row(row))
         self.revealer = Gtk.Revealer(child=Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                                               child=self.index),
-                                     transition_type=Gtk.RevealerTransitionType.NONE,
+                                     transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+                                     transition_duration=0,
                                      reveal_child=not win.store.pages_folded)
         self.append(self.revealer)
         self.set_vexpand(not win.store.pages_folded)

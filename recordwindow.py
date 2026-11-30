@@ -242,8 +242,8 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.notebook_list.add_controller(keys)
         self.books_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=self.notebook_list,
                                                propagate_natural_height=True)
-        self.books_reveal = Gtk.Revealer(child=self.books_scroll, transition_type=Gtk.RevealerTransitionType.NONE,
-                                         reveal_child=not self.store.books_folded)
+        self.books_reveal = Gtk.Revealer(child=self.books_scroll, transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+                                         transition_duration=0, reveal_child=not self.store.books_folded)
         books.append(self.books_reveal)
         # (under them, the host's Bots' docs, a notebook each, by the Bot's picture as Baude's left bar has it: shown
         # while there are some: fill_sidebar)
@@ -258,8 +258,8 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.bot_list.connect("row-selected", self._selected)
         self.bots_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=self.bot_list,
                                               propagate_natural_height=True)
-        self.bots_reveal = Gtk.Revealer(child=self.bots_scroll, transition_type=Gtk.RevealerTransitionType.NONE,
-                                        reveal_child=not self.store.bots_folded, visible=False)
+        self.bots_reveal = Gtk.Revealer(child=self.bots_scroll, transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+                                        transition_duration=0, reveal_child=not self.store.bots_folded, visible=False)
         books.append(self.bots_reveal)
         side.set_content(books)
         # (at the foot, under a rule from the notebooks: Update, while a new version waits: update_waiting; each
@@ -536,7 +536,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         for scroll, reveal, folded in ((self.books_scroll, self.books_reveal, self.store.books_folded),
                                        (self.bots_scroll, self.bots_reveal, self.store.bots_folded)):
             scroll.set_max_content_height(240 if pages else -1)
-            scroll.set_vexpand(not pages)
+            scroll.set_vexpand(not pages and not folded)
             reveal.set_vexpand(not pages and not folded)
 
     @staticmethod

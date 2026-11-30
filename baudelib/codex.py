@@ -3,6 +3,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import threading
@@ -165,10 +166,60 @@ def user_input(content):
     return items
 
 
+def _unwrap_shell(command):
+    """Strip a leading shell wrapper (e.g. '/bin/zsh -lc ...') and return the first non-comment command line."""
+    text = (command or "").strip()
+    if not text:
+        return ""
+    try:
+        parts = shlex.split(text)
+    except ValueError:
+        parts = None
+    if parts and len(parts) == 3 and os.path.basename(parts[0]) in ("sh", "bash", "zsh", "dash", "fish") \
+            and parts[1] in ("-c", "-lc", "-cl"):
+        text = parts[2].strip()
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            return line
+    return text.splitlines()[0].strip() if text else ""
+
+
+def command_summary(item):
+    """One-line summary for a Codex commandExecution item or approval request."""
+    reason = (item.get("reason") or "").strip()
+    if reason:
+        return reason.splitlines()[0].strip()
+    parts = []
+    for act in item.get("commandActions") or ():
+        if not isinstance(act, dict):
+            continue
+        kind = act.get("type")
+        if kind == "read":
+            target = (act.get("path") or act.get("name") or "").strip()
+            line = f"Read {target}" if target else "Read file"
+        elif kind == "listFiles":
+            target = (act.get("path") or "").strip()
+            line = f"List {target}" if target else "List files"
+        elif kind == "search":
+            q, p = (act.get("query") or "").strip(), (act.get("path") or "").strip()
+            line = f"Search {q} in {p}" if q and p else f"Search {q}" if q else f"Search {p}" if p else "Search"
+        else:
+            line = _unwrap_shell(act.get("command") or "")
+        if line and line not in parts:
+            parts.append(line)
+    if parts:
+        return "; ".join(parts)
+    return _unwrap_shell(item.get("command") or "")
+
+
 def tool(item):
     kind = item["type"]
     if kind == "commandExecution":
-        return "Bash", {"command": item.get("command", ""), "cwd": item.get("cwd")}, item.get("aggregatedOutput") or ""
+        inp = {"command": item.get("command", ""), "cwd": item.get("cwd")}
+        if (desc := command_summary(item)):
+            inp["description"] = desc
+        return "Bash", inp, item.get("aggregatedOutput") or ""
     if kind == "fileChange":
         changes = item.get("changes", [])
         return "Codex file changes", {"changes": changes}, item.get("status") or ""
@@ -769,7 +820,7 @@ class CodexProc(AppServer):
         elif method == "item/commandExecution/requestApproval" and params.get("command") \
                 and not params.get("additionalPermissions"):
             name, inp = "Bash", {"command": params["command"], "cwd": params.get("cwd"),
-                                 "description": params.get("reason") or ""}
+                                 "description": command_summary(params)}
         elif method == "item/fileChange/requestApproval" and not params.get("grantRoot") \
                 and params.get("itemId") in self.patches:
             name, inp = "Codex file changes", {"changes": self.patches[params["itemId"]],

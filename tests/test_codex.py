@@ -68,6 +68,27 @@ class CodexItemTests(unittest.TestCase):
         proc.item({"type": "imageView", "id": "v2", "path": "/no/such.png"}, True)
         self.assertTrue(proc.emitted[-1]["message"]["content"][0]["is_error"])
 
+    def test_command_execution_produces_one_line_summary(self):
+        name, inp, _out = codex.tool({"type": "commandExecution",
+                                      "command": "/bin/zsh -lc 'git status --short'", "cwd": "/tmp"})
+        self.assertEqual(name, "Bash")
+        self.assertEqual(inp["description"], "git status --short")
+
+        _n, inp2, _o = codex.tool({"type": "commandExecution",
+                                   "command": "/bin/bash -lc 'rg foo baudelib/'",
+                                   "commandActions": [{"type": "search", "query": "foo", "path": "baudelib/"}]})
+        self.assertEqual(inp2["description"], "Search foo in baudelib/")
+
+        _n, inp3, _o = codex.tool({"type": "commandExecution",
+                                   "command": "/bin/zsh -lc 'cat README.md'",
+                                   "commandActions": [{"type": "read", "path": "README.md"}]})
+        self.assertEqual(inp3["description"], "Read README.md")
+
+        _n, inp4, _o = codex.tool({"type": "commandExecution",
+                                   "command": "/bin/zsh -lc 'echo a\necho b'",
+                                   "reason": "Check environment"})
+        self.assertEqual(inp4["description"], "Check environment")
+
 
 if __name__ == "__main__":
     unittest.main()

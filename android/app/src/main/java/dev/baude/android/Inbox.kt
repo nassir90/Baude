@@ -761,12 +761,19 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
     if (now != null && now !== last) last = now
     val a = now ?: last
     DisposableEffect(host, id) { Inbox.shown = host to id; onDispose { } }
+    // (over a theme's scene, as a chat is: the bar see-through, the ask on the skin's frosted pane, which paints no
+    // ground of its own; as it was without one)
+    val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
+    val clear = androidx.compose.ui.graphics.Color.Transparent
+    val ground = if (skin != null) Modifier.paneGround(skin, c.inside) else Modifier.background(c.inside)
     AskPictures {
-    Box(Modifier.fillMaxSize().background(c.frame)) {
+    CompositionLocalProvider(LocalOverScene provides (skin != null)) {
+    Box(Modifier.fillMaxSize().background(if (skin != null) clear else c.frame)) {
         Column(Modifier.fillMaxSize().imePadding()) {
             Bar(a?.let { Inbox.asker(host, it) }?.ifBlank { null } ?: Wording.Inbox.title,
                 start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
-            Column(Modifier.weight(1f).fillMaxWidth().background(c.inside)) {
+            CompositionLocalProvider(LocalBaude provides if (skin != null) c.copy(frame = clear, inside = clear, window = clear) else c) {
+            Column(Modifier.weight(1f).fillMaxWidth().then(ground)) {
                 if (a == null) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text(Wording.Inbox.gone, style = Type.body, color = c.dim)
                 } else {
@@ -801,8 +808,10 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                     }
                 }
             }
+            }
         }
         ViewerOverlay()
+    }
     }
     }
 }

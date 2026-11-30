@@ -697,7 +697,7 @@ class WindowView:
     # ---- history
     # items drawn when a session opens, and per earlier chunk (loaded as you scroll near the top, or by
     # "Show earlier messages"): only the last screen is in view, and each item costs layout time
-    HISTORY_CHUNK = 60
+    HISTORY_CHUNK = 24  # (keep chat switches short; the history ahead fills a few items per frame)
     PLACES = {}  # session id -> where its chat was left (chat_place): every window's, kept over a restart
     MAX_PLACES = 500
 

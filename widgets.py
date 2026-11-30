@@ -21,6 +21,7 @@ import threading
 import time
 import traceback
 import queue
+from collections import deque
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "vendor"))  # (Pygments: vendor/README.md)
 
@@ -894,7 +895,15 @@ def discard(widget):
     here do (a click that opens its own menu, a card's listeners): a chat switched away from lived on, pictures and
     all. Disposing each widget drops those handlers, and Python frees the rest. Done once the main loop is idle: what
     took it out is often its own click's handler, and GTK goes on through its controllers after that."""
-    GLib.idle_add(_dispose_tree, widget)
+    GLib.idle_add(_dispose_slice, _dispose_parts(widget), priority=GLib.PRIORITY_LOW)
+
+
+def _dispose_slice(parts):
+    end = time.perf_counter() + 0.006
+    while next(parts, False):
+        if time.perf_counter() >= end:
+            return GLib.SOURCE_CONTINUE
+    return GLib.SOURCE_REMOVE
 
 
 def gone(widget):
@@ -923,14 +932,26 @@ def insert_actions(widget, prefix, group):
 def drop_actions(widget):
     """The action groups insert_actions put in widget, and in what's in it, taken out and emptied."""
     for w in walk(widget):
-        for prefix, group in getattr(w, "action_groups", {}).items():
-            w.insert_action_group(prefix, None)
-            for name in group.list_actions():
-                group.remove_action(name)
+        _drop_widget_actions(w)
+
+
+def _drop_widget_actions(widget):
+    for prefix, group in getattr(widget, "action_groups", {}).items():
+        widget.insert_action_group(prefix, None)
+        for name in group.list_actions():
+            group.remove_action(name)
 
 
 def _dispose_tree(widget):
-    drop_actions(widget)
+    for _ in _dispose_parts(widget):
+        pass
+
+
+def _dispose_parts(widget):
+    # Drop all actions and retain the widgets before disposing a parent.
+    for w in walk(widget):
+        _drop_widget_actions(w)
+        yield True
 
     def parts(w):  # (parents first: a container's dispose lets go of its children. Not a scrollbar's insides: none
         if isinstance(w, Adw.ComboRow):  # are ours, and its scrolled window asks them for its adjustment as it goes.
@@ -942,9 +963,15 @@ def _dispose_tree(widget):
             if not isinstance(c, Gtk.Scrollbar):
                 yield from parts(c)
             c = c.get_next_sibling()
-    for w in list(parts(widget)):
+    retained = deque()
+    for w in parts(widget):
+        retained.append(w)
+        yield True
+    while retained:
+        w = retained.popleft()
         if w is not widget and w.get_parent() is not None:
-            continue  # (a part its parent still holds: it goes with it)
+            yield True  # (a part its parent still holds: it goes with it)
+            continue
         if isinstance(w, Gtk.MenuButton):  # (its dispose frees what makes its menu, set_create_popup_func's, each
             w.set_create_popup_func(None)   # time it's run, and it's run again as it's freed: let go of first)
         if isinstance(w, Gtk.Scrollable):  # (its adjustments, which its scrolled window's handlers are on: kept till
@@ -970,7 +997,7 @@ def _dispose_tree(widget):
             w.remove_controller(ctl)
         for c in [c for c in walk(w) if isinstance(c, Gtk.Popover) and c.get_parent() is w]:
             c.unparent()  # (a menu set_parent'ed on it, which only its owner lets go of)
-    return False
+        yield True
 
 
 def set_popover(pop, parent):

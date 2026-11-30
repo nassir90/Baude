@@ -480,8 +480,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.main_stack.add_named(self.tabs, "chat")
         self.main_stack.add_named(self.inbox_tabs, "inbox")
         self.banner = Adw.Banner(revealed=False, use_markup=True)  # (its titles: banner_text's markup)
-        self.banner.connect("button-clicked", lambda *_: self.new_chat_on_host() if self.banner_kind == "missing" else
-                            self.act_host_apart() if self.banner_kind == "apart" else None)
+        self.banner.connect("button-clicked", self._banner_action)
         root.append(self.banner)
         self.chat_find = chatfind.ChatFind(self.transcript, self.scroller, pane=root)  # (⌘F / Ctrl+F: find_in_chat)
         self.chat_find.undrawn, self.chat_find.beyond = self.find_undrawn, self.find_beyond
@@ -1078,6 +1077,15 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.drop_signal()  # (destroyed without being closed: its Signal is let go too)
         super().destroy()
         self.let_go()
+
+    def _banner_action(self, *_args):
+        if self.banner_kind == "missing":
+            self.new_chat_on_host()
+        elif self.banner_kind == "disabled":
+            import subscriptionpage
+            subscriptionpage.open_subscriptions(self)
+        elif self.banner_kind == "apart":
+            self.act_host_apart()
 
     def live_elsewhere(self):
         """Is the viewed session one Claude Desktop runs, and is it writing it now? Desktop runs its chats itself, so a

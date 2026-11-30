@@ -244,7 +244,10 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
             if not getattr(self, "unavailable_watch", None):
                 self.unavailable_watch = GLib.timeout_add_seconds(self.UNAVAILABLE_EVERY, self._unavailable_check)
         elif (off := subscription_off()) is not None:  # (its subscription disabled: said so, till it's enabled)
-            self.exhausted.set(True, off)
+            def open_subs():
+                import subscriptionpage
+                subscriptionpage.open_subscriptions(self.win)
+            self.exhausted.set(True, off, action=(wording.say("subscriptions.title"), open_subs))
             if not getattr(self, "unavailable_watch", None):
                 self.unavailable_watch = GLib.timeout_add_seconds(self.UNAVAILABLE_EVERY, self._unavailable_check)
         elif agent is not None and not agent.closed and not agent.fresh:

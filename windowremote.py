@@ -1365,7 +1365,9 @@ class WindowRemote:
             self.banner.set_title(self.banner_text(kind))
         if kind in ("drop", "retry") and self.banner_timer is None:
             self.banner_timer = GLib.timeout_add(widgets.WorkingDots.STEP_MS, self.tick_banner)
-        self.banner.set_button_label(wording.say("chat_banner.new_chat") if kind == "missing" else apart[2] if kind == "apart" else None)
+        self.banner.set_button_label(wording.say("chat_banner.new_chat") if kind == "missing" else
+                                     wording.say("subscriptions.title") if kind == "disabled" else
+                                     apart[2] if kind == "apart" else None)
         self.banner.set_revealed(kind is not None)
         self.locked = live
         if hasattr(self, "composer_box"):

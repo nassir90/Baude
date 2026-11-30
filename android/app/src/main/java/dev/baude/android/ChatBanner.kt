@@ -28,7 +28,7 @@ import kotlinx.coroutines.delay
  * live_elsewhere), the subscription it runs on disabled on its host, claude retrying the model's API. Nothing, and no
  * room, when nothing is. */
 @Composable
-fun ChatBanner(chat: Chat, open: (String, String) -> Unit) {
+fun ChatBanner(chat: Chat, open: (String, String) -> Unit, subscriptions: () -> Unit = {}) {
     val c = LocalBaude.current
     Mesh.tick.value
     val at = chat.hostId
@@ -58,8 +58,11 @@ fun ChatBanner(chat: Chat, open: (String, String) -> Unit) {
             AnnotatedString(Wording.ChatBanner.missing(name = name))
         }
         Mesh.session(at, chat.sid)?.elsewhere == true -> AnnotatedString(Wording.ChatBanner.activeElsewhere)
-        subscriptionOff(chat) -> AnnotatedString(Wording.Subscriptions.disabledChat(
-            name = Mesh.session(at, chat.sid)?.account?.name ?: Wording.Subscriptions.cliDefault))
+        subscriptionOff(chat) -> {
+            button = Wording.Subscriptions.title to subscriptions
+            AnnotatedString(Wording.Subscriptions.disabledChat(
+                name = Mesh.session(at, chat.sid)?.account?.name ?: Wording.Subscriptions.cliDefault))
+        }
         retry != null -> {
             val status = retry.opt("error_status")?.takeIf { !retry.isNull("error_status") && it.toString().isNotBlank() }
             val what = if (status != null) Wording.ChatBanner.apiStatus(status = status) else Wording.ChatBanner.apiSilent

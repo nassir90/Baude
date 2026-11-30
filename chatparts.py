@@ -633,17 +633,30 @@ class Exhausted:
     already in its column; chat: (kept for its callers)."""
 
     def __init__(self, chat, box):
-        self.box, self.on = box, False
-        self.label = Gtk.Label(label=wording.say("context_usage.exhausted"), xalign=0, margin_start=10, visible=False,
+        self.box, self.on, self._action = box, False, None
+        self.row = Gtk.Box(spacing=8, margin_start=10, margin_end=10, visible=False)
+        self.label = Gtk.Label(label=wording.say("context_usage.exhausted"), xalign=0, hexpand=True,
                                wrap=True, max_width_chars=1)  # (a longer reason wrapped in the column, not widening it)
         self.label.add_css_class("dim-label")
-        box.get_parent().insert_child_after(self.label, box.get_prev_sibling())
+        self.action_btn = Gtk.Button(visible=False, valign=Gtk.Align.CENTER)
+        self.action_btn.add_css_class("flat")
+        self.action_btn.connect("clicked", lambda *_: self._action() if self._action else None)
+        self.row.append(self.label)
+        self.row.append(self.action_btn)
+        box.get_parent().insert_child_after(self.row, box.get_prev_sibling())
 
-    def set(self, on, text=wording.say("context_usage.exhausted")):
-        """On or off; on, what's said (This model is unavailable, Meta's: its model's gone from the mesh)."""
+    def set(self, on, text=wording.say("context_usage.exhausted"), action=None):
+        """On or off; on, what's said (This model is unavailable, Meta's: its model's gone from the mesh), and an
+        optional (label, callback) action button."""
         self.on = on
         self.label.set_text(text)
-        self.label.set_visible(on)
+        self._action = action[1] if (on and action) else None
+        if on and action:
+            self.action_btn.set_label(action[0])
+            self.action_btn.set_visible(True)
+        else:
+            self.action_btn.set_visible(False)
+        self.row.set_visible(on)
         self.box.gate("exhausted", on)
 
 

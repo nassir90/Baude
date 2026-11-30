@@ -11,6 +11,7 @@ import time
 import tracemalloc
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -78,12 +79,36 @@ class Snapshots(unittest.TestCase):
         self.assertEqual(tracemalloc.is_tracing(), was)
 
     def test_soon_off_the_thread(self):
-        import threading
         got = threading.Event()
         rows = []
         memsnap.Snapper("record").soon(lambda r: (rows.append(r), got.set()))
         self.assertTrue(got.wait(10))
         self.assertEqual(rows[0]["app"], "record")
+
+
+    def test_desktop_snapshot_releases_objects_on_the_gui_thread(self):
+        gui_thread = threading.get_ident()
+        idles, released, rows = [], [], []
+        done = threading.Event()
+
+        class MainThreadOnly:
+            def __del__(self):
+                released.append(threading.get_ident())
+
+        def collect():
+            return [MainThreadOnly() for _ in range(memsnap.UI_CHUNK + 1)]
+
+        with patch.object(memsnap.gc, "get_objects", side_effect=collect):
+            memsnap.Snapper("baude").soon(lambda row: (rows.append(row), done.set()), idle=idles.append)
+            self.assertFalse(idles.pop()())
+            step = idles.pop()
+            self.assertTrue(step())
+            self.assertEqual(released, [gui_thread] * memsnap.UI_CHUNK)
+            self.assertFalse(step())
+
+        self.assertTrue(done.wait(2))
+        self.assertEqual(released, [gui_thread] * (memsnap.UI_CHUNK + 1))
+        self.assertEqual(rows[0]["objects"], len(released))
 
 
 def snap(at, count, change, pid=7, app="baude", objects=100):

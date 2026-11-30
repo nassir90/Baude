@@ -4,7 +4,7 @@ that host's telemetry is on (its Info's telemetry, followed as it changes), each
 leaving it and each turn sent (a turn's end is its host's to keep: one source for it), by its host's id and its
 session's id, told at once with its own time; its errors and its counts (uitrack's); and line profiles of what the host says this app profiles
 (lineprofile), every PROFILE_S, while its line profiling is on too; what it holds (memsnap's snapshots, off its main
-loop) every MEMORY_S (AWAY_MEMORY_S with nobody at the machine), told on their own. While it's off nothing is looked at or sent.
+loop where safe) every MEMORY_S (AWAY_MEMORY_S with nobody at the machine), told on their own. While it's off nothing is looked at or sent.
 Nothing is sent anywhere but this machine's host. watch(win, app, network) is the one hook a window needs; look and
 turn_sent are the chat's."""
 import datetime
@@ -241,14 +241,15 @@ class Recorder:
 
     def tell_memory(self):
         """Every MEMORY_S while it's on (AWAY_MEMORY_S with nobody at the machine): a snapshot of what this process
-        holds, taken off the main loop and told on its own, to a host that keeps them."""
+        holds. GTK objects are counted in short idle slices, with the rest taken off the main loop."""
         if not self.on:
             self.memory_timer = None
             return False
         if not self.keeps_memory or widgets.user_present(FRONT_IDLE_S) is False and time.monotonic() - self.memory_at < AWAY_MEMORY_S - 1:
             return True
         self.memory_at = time.monotonic()
-        self.snapper.soon(lambda r: GLib.idle_add(self.told_memory, r))
+        self.snapper.soon(lambda r: GLib.idle_add(self.told_memory, r),
+                          idle=lambda fn: GLib.idle_add(fn, priority=GLib.PRIORITY_LOW))
         return True
 
     def told_memory(self, r):

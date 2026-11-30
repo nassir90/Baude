@@ -202,7 +202,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
         when (key) {
             "chat" -> Column(Modifier.fillMaxSize().watchTouches()) {
                 if (!wide) chatControls(false)
-                ChatBanner(chat, open)
+                ChatBanner(chat, open, subscriptions = { screen("subscriptions") })
                 Box(Modifier.weight(1f)) {
                     ChatPage(chat, name, stop = { interrupt(chat) }, foot = { StatusBar(chat) { show(it) } }, openPage = { show(it) }, open = open)
                     SignalPopovers(chat)

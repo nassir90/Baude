@@ -305,6 +305,22 @@ class Subagents:
                        status=status, **({"summary": call["report"]} if call.get("report") else {}))
 
 
+def mcp_servers(servers):
+    """Convert agent_tools's {name: {command, args, env}} dict into ACP's McpServerStdio list."""
+    out = []
+    for name, entry in (servers or {}).items():
+        if not isinstance(entry, dict) or not entry.get("command"):
+            continue
+        env = entry.get("env") or {}
+        out.append({
+            "name": name,
+            "command": entry["command"],
+            "args": list(entry.get("args") or ()),
+            "env": [{"name": k, "value": str(v)} for k, v in env.items()],
+        })
+    return out
+
+
 class AntigravityProc(ClaudeProc):
     """Translate ACP notifications and RPC responses to Baude's Claude-shaped host events. What agy says with no
     session/prompt going (it wakes its model itself as a background command it ran ends, a turn already over) is a turn
@@ -314,13 +330,15 @@ class AntigravityProc(ClaudeProc):
     OWN_TURN_QUIET_S = 3
 
     def __init__(self, on_msg, on_exit, cwd, model, resume=None, env=None, exe=None, mode="default",
-                 on_models=None, instructions=None, profile="", home=None):
+                 on_models=None, instructions=None, profile="", home=None, servers=None, allowed_tools=()):
         self.on_msg, self.on_exit = on_msg, on_exit
         self.dispatch = lambda fn: fn()
         self.cwd, self.model, self.mode = cwd, model, mode
         self.on_models = on_models
         self.instructions = instructions
         self.profile = profile
+        self.servers = mcp_servers(servers)
+        self.allowed_tools = set(allowed_tools or ())
         self.init_rid = "antigravity-initialize"
         self.req_ids = itertools.count(1)
         self.pending = {}
@@ -429,7 +447,7 @@ class AntigravityProc(ClaudeProc):
         if not supported_version(version):
             return self._failed(f"Antigravity {version} cannot serve Baude; update agy to 1.5.1 or later")
         caps = result.get("agentCapabilities") or {}
-        params = {"cwd": self.cwd, "mcpServers": []}
+        params = {"cwd": self.cwd, "mcpServers": list(self.servers)}
         if self.instructions:
             if (caps.get("sessionCapabilities") or {}).get("systemPrompt") is not None:
                 params["systemPrompt"] = {"mode": "append", "content": [{"type": "text", "text": self.instructions}]}
@@ -692,6 +710,15 @@ class AntigravityProc(ClaudeProc):
                 "tool_use_id": tool_id, "content": output, "is_error": update["status"] == "failed"}]})
             self.tools.pop(tool_id, None)
 
+    def _auto_allowed(self, tool):
+        if not self.allowed_tools:
+            return False
+        title = (tool.get("title") or "").strip()
+        if title in self.allowed_tools:
+            return True
+        name, _inp = normalize_tool(tool)
+        return name in self.allowed_tools
+
     def event(self, message):
         method, params = message.get("method"), message.get("params") or {}
         if method == "session/update":
@@ -723,7 +750,7 @@ class AntigravityProc(ClaudeProc):
             rid = message["id"]
             tool = params.get("toolCall") or {}
             options = params.get("options") or []
-            if self.mode == "bypassPermissions":
+            if self.mode == "bypassPermissions" or self._auto_allowed(tool):
                 choice = next((o for o in options if o.get("kind") == "allow_once"), None) or \
                     next((o for o in options if o.get("kind") == "allow_always"), None)
                 if choice:

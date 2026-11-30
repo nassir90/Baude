@@ -25,7 +25,7 @@ from baudelib.serverstate import (
 CARRY_TRIES = 5  # (copies of a chat's record made, each written to as it was copied, before its account waits again)
 FOLLOW_UP_WAIT = 30  # (s a claude's given to begin the turn a follow-up sent at the last one starts, before an account
 # picked at that turn's taken: begun by then, it's taken after that turn instead)
-TOOLED = ("claude", "pi", "codex")  # (the programs given the host's MCP servers: agent_tools)
+TOOLED = ("claude", "pi", "codex", "antigravity")  # (the programs given the host's MCP servers: agent_tools)
 
 
 ANSWERER_BACK_S = 120  # (s one who answers a chat's asks, gone, is waited for still: ask_timer)
@@ -119,6 +119,12 @@ class ServerSessions:
                    {"started_by": came["by"]} if came and isinstance(came.get("by"), dict) else {}),
                 **({"task_run": {"bot": came["sid"], "task": came["task"], "run": came["run"], "name": came["name"]}}
                    if came else {})}
+        prefetched_memory = None
+        if (params.get("prompt") or "").strip():
+            given_bot = params.get("bot_of")
+            if isinstance(given_bot, dict) and wire.is_id(given_bot.get("id") or "") and \
+                    isinstance(given_bot.get("host"), str) and given_bot["host"] != self.me["id"]:
+                prefetched_memory = self.remote_bot_memory(given_bot)
         with self.lock:
             if self.stopped.is_set():
                 raise OSError("the host process is stopping")
@@ -136,6 +142,8 @@ class ServerSessions:
             if account is not None:  # (one asked for: in place of the one it'd take, for its model's provider)
                 meta["profiles"][models.model_program(model)] = account
             s = Session(self, meta)
+            if prefetched_memory:
+                s.remote_bot_memory = prefetched_memory
             if tools:
                 s.app_tools = agentproxy.AppTools(self, conn, s.id, tools)
             if isinstance(params.get("env"), dict):
@@ -252,20 +260,59 @@ class ServerSessions:
                 conn.send({"op": "claude", "session": s.id, "msg": {"type": "_tasks_ended", "task_ids": ended}})
         return had
 
-    def child_told(self, bot):
+    def remote_bot_memory(self, bot):
+        """(not under the lock) A Bot's Home.md memory fetched over the mesh from the host the Bot lives on, or ''."""
+        host = bot.get("host") if isinstance(bot, dict) else None
+        sid = bot.get("id") if isinstance(bot, dict) else None
+        if not host or not sid or host == self.me["id"] or not hasattr(self, "mesh"):
+            return ""
+        try:
+            ch, _info = self.mesh.channel(host, timeout=5)
+        except OSError:
+            return ""
+        try:
+            ch.sock.settimeout(5)
+            ch.send({"op": "bot_docs", "session": sid, "action": "read", "path": "Home.md", "req": 1})
+            while (got := ch.reply()) is not None:
+                if got.get("req") != 1:
+                    continue
+                return got.get("text") or "" if got.get("op") == "bot_docs" else ""
+        except OSError:
+            return ""
+        finally:
+            ch.close()
+        return ""
+
+    def prefetch_bot_memory(self, sid):
+        """(not under the lock) Fetch a remote Bot's Home.md before starting a child session's agent."""
+        with self.lock:
+            s = self.sessions.get(sid)
+            if s is None or s.meta.get("bot") or (s.proc is not None and not getattr(s.proc, "stopping", False)):
+                return
+            bot = s.bot_of()
+            if bot is None or bot["id"] in self.sessions or not bot.get("host") or bot["host"] == self.me["id"]:
+                return
+        text = self.remote_bot_memory(bot)
+        if text:
+            with self.lock:
+                if self.sessions.get(sid) is s:
+                    s.remote_bot_memory = text
+
+    def child_told(self, bot, memory=None):
         """What a chat a Bot started (bot: bot_of's) is told as it starts: that it's the Bot's, with the Bot's docs,
-        memory, tasks and the Inbox; and the Bot's memory itself, where the Bot's here (#339)."""
+        memory, tasks and the Inbox; and the Bot's memory itself, local or fetched from the Bot's host (#339)."""
         told = (f"You are working as a child of the Bot {bot['name']}. Its docs and memory are yours too: "
                 "use mcp__mesh__bot_docs to list its docs and read Home.md, its memory (paths are relative to docs/) "
                 "and the relevant documents "
                 "before you work. Its tasks are yours too; use the mesh task tools to create and run them. "
                 "You can raise an Inbox ask with your chat tools when the owner must decide.")
-        if (home := self.sessions.get(bot["id"])) is not None and home.meta.get("bot"):
+        if memory is None and (home := self.sessions.get(bot["id"])) is not None and home.meta.get("bot"):
             try:
-                if (kept := (self.bot_memory(home).get("text") or "").strip()):
-                    told += f"\n\nThe Bot's memory as this run starts:\n<memory>\n{kept}\n</memory>"
+                memory = self.bot_memory(home).get("text") or ""
             except (OSError, ValueError):
-                pass
+                memory = ""
+        if (kept := (memory or "").strip()):
+            told += f"\n\nThe Bot's memory as this run starts:\n<memory>\n{kept}\n</memory>"
         return told
 
     def ensure_proc(self, s):
@@ -312,7 +359,7 @@ class ServerSessions:
             mem = self.bot_memory(s)                                              # start)
             told = bot_system(s.meta["bot"]["name"], mem["path"], mem["text"])
         elif (bot := s.bot_of()) is not None and run["program"] in ("claude", "pi", "codex", "apple", "antigravity"):
-            told = self.child_told(bot)
+            told = self.child_told(bot, memory=getattr(s, "remote_bot_memory", None))
         if told is not None and run["program"] in ("claude", "pi"):
             if run["program"] == "claude" and "--append-system-prompt" in extra:  # (one: its own system with it)
                 at = extra.index("--append-system-prompt") + 1
@@ -362,7 +409,7 @@ class ServerSessions:
                 s.meta["cwd"], s.meta["model"], resume=s.meta.get("cli_id"), exe=run["exe"], mode=run["mode"],
                 env={**s.env, **(self.env or {})},
                 on_models=lambda choices: self.antigravity_model_update(choices, profile),
-                instructions=told, profile=profile)
+                instructions=told, profile=profile, servers=servers, allowed_tools=rules)
         elif run["program"] == "codex":
             profile = s.meta.get("profiles", {}).get("codex", "")
             # The server keeps the display history. Codex resumes its own thread using its native ID.

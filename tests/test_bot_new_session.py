@@ -72,10 +72,13 @@ class BotNewSession(unittest.TestCase):
         self.assertEqual(s.bot_of(), want)
         self.assertTrue(s.mesh_tools(), "the mesh's tools: bot_docs, tasks")
         self.assertEqual(s.browser_as(), {"id": self.bot, "name": "Fern"}, "the Bot's browser profile")
-        with host.lock:
-            servers, _rules = host.agent_tools(s, "claude")
-        self.assertIn("BAUDE_BOT_OF", servers["mesh"]["env"])
-        told = host.child_told(s.bot_of())
+        for prog in ("claude", "antigravity"):
+            with host.lock:
+                servers, _rules = host.agent_tools(s, prog)
+            self.assertIn("mesh", servers, f"{prog} gets mesh MCP tools")
+            self.assertIn("chat", servers, f"{prog} gets chat MCP tools")
+            self.assertIn("BAUDE_BOT_OF", servers["mesh"]["env"])
+        told = host.child_told(s.bot_of(), memory=getattr(s, "remote_bot_memory", None))
         self.assertIn("child of the Bot Fern", told)
         self.assertEqual("Fern keeps the release notes." in told, memory_here)
 
@@ -92,6 +95,20 @@ class BotNewSession(unittest.TestCase):
         self.assertEqual(listed["spawned_by"], self.bot, "listed under the Bot")
         self.assert_the_bots(lab, listed, False)
         self.assertIsNone(self.new_session(head).get("bot_of"), "spawned_by alone names no Bot there")
+
+    def test_on_linked_host_fetches_remote_memory(self):
+        """When another host is linked to the Bot's host in the mesh, prefetching loads the Bot's Home.md."""
+        import time
+        lab, head = self.host("Lab")
+        self.assertEqual(head.ask({"op": "link", "where": {"via": "unix", "path": self.studio.socket_path}})["op"], "linking")
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            if any(m["id"] == self.studio.me["id"] for m in lab.mesh.view()["members"]):
+                break
+            time.sleep(0.05)
+        listed = self.new_session(head, bot_of={"id": self.bot, "name": "Fern", "host": self.studio.me["id"]})
+        lab.prefetch_bot_memory(listed["id"])
+        self.assert_the_bots(lab, listed, True)
 
 
 class DesktopSends(unittest.TestCase):

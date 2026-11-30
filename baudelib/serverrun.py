@@ -1069,6 +1069,8 @@ class ServerRunning:
         if op == "input" and self.makes_folder(msg.get("msg") or {}) or op == "held" and msg.get("send"):
             self.restore_folder(conn, msg.get("session"))  # (its worktree removed: made again first, not under the
             # lock, which git would hold up)
+        if op == "input" or (op == "held" and msg.get("send")):
+            self.prefetch_bot_memory(msg.get("session"))
         with self.lock:
             if self.stopped.is_set():  # (it stopped as this waited for the lock: halt's)
                 return reply("error", error="the host process is stopping")

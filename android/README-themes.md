@@ -157,7 +157,7 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   the scene, on no card.
 - `foil`: red foil with a gold rule (`from`, `to`, `rule`, `ruleDark`, `ink`).
 - `glass`: see-through night (`fill`, `edge`, `radius`). `pane`: a full-screen pane's ground over the scene (a
-  chat's pages, the Inbox), on desktop and phone: the scene frosted under it, tinted with the theme's own inside this
+  chat's pages and an opened ask on both; the desktop's Inbox pane too, the phone's Inbox list staying clear): the scene frosted under it, tinted with the theme's own inside this
   opaque (default 0.55; 0 leaves panes clear, the scene sharp behind them and its presents taking clicks in the Inbox).
 - `shelf`: the bottom bar as a wooden shelf (`wood`, `tint`, `snow`) with a present for each page (`presents`:
   pictures, rendered in 3D and cropped to what's drawn). `faces` gives, for each picture, where a label sits on its

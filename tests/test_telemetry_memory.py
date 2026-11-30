@@ -6,9 +6,11 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import tracemalloc
 import unittest
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -146,6 +148,34 @@ class Kept(unittest.TestCase):
             rows = [json.loads(x) for x in f]
         self.assertLess(len(rows), 5)
         self.assertTrue(all(r["span"] == telemetry.MEMORY_SPANS[0] for r in rows))
+
+
+class DesktopRecorder(unittest.TestCase):
+    def test_socket_write_runs_off_the_calling_thread(self):
+        try:
+            from telemetryview import Recorder, widgets
+        except ImportError:
+            self.skipTest("no GTK here")
+
+        caller = threading.get_ident()
+        sent, threads = threading.Event(), []
+
+        class Remote:
+            def request(self, message, done):
+                threads.append(threading.get_ident())
+                done({"op": "telemetry_kept"})
+
+        recorder = Recorder.__new__(Recorder)
+        recorder.name = "baude"
+        recorder.network = SimpleNamespace(here_alive=Remote)
+        recorder.profiler = SimpleNamespace(error=None)
+        recorder.told_error = None
+        recorder.send_work = widgets.WorkerPool(1)
+        acknowledgments = []
+        recorder.send({"memory": snap(1, 10, None)}, lambda ok: (acknowledgments.append(ok), sent.set()))
+        self.assertTrue(sent.wait(2))
+        self.assertEqual(acknowledgments, [True])
+        self.assertNotEqual(threads, [caller])
 
 
 class Shown(unittest.TestCase):

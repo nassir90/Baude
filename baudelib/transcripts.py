@@ -597,7 +597,7 @@ class HistoryIndex:
     time (index_some, from the window's idle time): read whole first, a 177 MB one held the window a second."""
 
     AT_ONCE = 2 << 20  # (up to this much before the newest items is just indexed on opening)
-    DRAWN_AT_ONCE = 8 << 20  # (the newest items drawn on opening are this many bytes of lines at most;
+    DRAWN_AT_ONCE = 2 << 20  # (bound parsing and widget construction for the newest history on a chat switch;
     # the rest are drawn as it's scrolled up)
 
     def __init__(self, path):

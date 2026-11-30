@@ -978,13 +978,15 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         return "home" if self.transcript.get_first_child() is None and self.tabs.current() in (None, self.chat_column) \
             else "chat"
 
-    def scene_glass(self, shot):
+    def scene_glass(self, shot, panes=True):
         """What's on glass over a theme's scene in shot, [(widget, its corners' radius in px)]: the scene's blurred under
-        each. The chat on glass once it has something in it; the box you write in over the stage; the sidebar's top;
-        the side panel, open."""
+        each. The full-screen panes (panes: unless the skin leaves them clear), the chat once it has something in it
+        and the Inbox; the box you write in over the stage; the sidebar's top; the side panel, open."""
         out = [(self.sidebar.top_box, None)]  # (None: the skin's glass's radius, as themeskin draws it)
-        if shot == "chat":
+        if shot == "chat" and panes:
             out.append((self.tabs, 0))
+        elif shot == "inbox" and panes:
+            out.append((self.inbox_tabs, 0))
         elif shot == "home":
             out.append((self.composer_box, tokens.px("radius.composer")))
         if self.panel.get_visible():

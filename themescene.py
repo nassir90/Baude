@@ -215,7 +215,7 @@ class Backdrop(Gtk.GLArea):
                 rect = (b.origin.x, b.origin.y, b.size.width, b.size.height)
         self.scene.stage = rect
         frost = []
-        for widget, radius in (hooks["glass"](shot) if hooks.get("glass") else ()):
+        for widget, radius in (hooks["glass"](shot, not self.pane_clear()) if hooks.get("glass") else ()):
             if widget is not None and widget.get_mapped():
                 ok, b = widget.compute_bounds(self)
                 if ok and b.size.width > 4 and b.size.height > 4:
@@ -285,10 +285,15 @@ class Backdrop(Gtk.GLArea):
 
     # ---- the pointer: a present where nothing of the window's own is, the scene's
 
+    def pane_clear(self):
+        """Whether the skin leaves a full-screen pane clear (glass.pane 0): else it's frosted, the scene behind it."""
+        import themeskin
+        return themeskin.pane_tint(self.pkg.skin) <= 0
+
     def _empty_at(self, x, y):
         """Whether (x, y) is on nothing of the window's own, and on the scene where it's clear (not behind the
         inside's glass)."""
-        if self.scene.shot not in ("home", "inbox"):
+        if self.scene.shot != "home" and not (self.scene.shot == "inbox" and self.pane_clear()):
             return False
         host = self.win.scene_hooks["host"]
         picked = host.pick(x, y, Gtk.PickFlags.DEFAULT)

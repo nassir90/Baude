@@ -74,6 +74,9 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
     val blobPaper by lazy { paper("blob", Color(0xB8FFFFFF), Color(0xFF0B2A57)) }
     val foil = o.optJSONObject("foil") ?: JSONObject()
     val glass = o.optJSONObject("glass") ?: JSONObject()
+    /** A full-screen pane's ground over the scene (a chat's pages, the Inbox): the scene frosted under it, tinted with
+     * the theme's own inside this opaque (glass.pane; 0.55 if none, 0: left clear, the scene sharp behind it). */
+    val pane = glass.optDouble("pane", 0.55).toFloat().coerceIn(0f, 1f)
     val shelf = o.optJSONObject("shelf") ?: JSONObject()
     val wood: ImageBitmap? = image(shelf.optString("wood"))
     val presents: List<ImageBitmap> = (shelf.optJSONArray("presents") ?: JSONArray()).let { a -> (0 until a.length()).mapNotNull { image(a.getString(it)) } }
@@ -354,6 +357,11 @@ fun Modifier.glass(skin: Skin, radius: Dp? = null): Modifier {
         drawRoundRect(edge, cornerRadius = r, style = Stroke(1.dp.toPx()))
     }
 }
+
+/** A full-screen pane's ground over a theme's scene (skin.pane): frosted glass, the scene blurred under it, tinted with
+ * inside (the theme's own); nothing if the skin leaves its panes clear. */
+fun Modifier.paneGround(skin: Skin, inside: Color): Modifier =
+    if (skin.pane <= 0f) this else this.sceneGlass().background(inside.copy(alpha = skin.pane))
 
 /** The bottom bar's shelf: wood (its grain tiled, tinted), a lip of snow along its back, brackets underneath. */
 fun Modifier.shelf(skin: Skin): Modifier {

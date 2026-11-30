@@ -1394,6 +1394,15 @@ abstract class Screens(private val theme: String) {
         dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
     }
 
+    // (an ask opened from the Inbox over the scene: on the skin's frosted pane, its bar see-through, as a chat's pages)
+    @Test @Config(qualifiers = "+h1300dp") fun askOverScene() {
+        inboxFixture()
+        overScene { dev.baude.android.AskScreen("h1", "deploy", {}) }
+        laidOut()
+        screen("ask-over-scene")
+        dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
+    }
+
     @Test @Config(qualifiers = "+h1600dp") fun homeOverScene() {
         fixtures()
         val now = System.currentTimeMillis() / 1000.0

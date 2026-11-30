@@ -309,6 +309,15 @@ def _url(path):
     return 'url("file://' + path.replace('"', '\\"') + '")'
 
 
+def pane_tint(skin):
+    """A full-screen pane's ground over the scene (a chat, the Inbox): the scene frosted under it, tinted with the
+    theme's own inside this opaque (skin.json's glass.pane; 0.55 if none; 0: left clear, the scene sharp behind it)."""
+    try:
+        return min(max(float(((skin or {}).get("glass") or {}).get("pane", 0.55)), 0.0), 1.0)
+    except (TypeError, ValueError):
+        return 0.55
+
+
 def css(pkg):
     sk = pkg.skin or {}
     pics = _pictures(pkg)
@@ -325,6 +334,7 @@ def css(pkg):
     glass = sk.get("glass") or {}
     g_fill, g_edge = rgba(glass.get("fill"), "rgba(9,20,48,0.58)"), rgba(glass.get("edge"), "rgba(255,255,255,0.14)")
     g_r = float(glass.get("radius", 14))
+    pane = pane_tint(sk)
     header = sk.get("header") or {}
     h_ink, h_shadow = rgba(header.get("ink"), "white"), rgba(header.get("shadow"), "rgba(0,0,0,0.45)")
     divider = rgba((sk.get("postcard") or {}).get("divider"), "rgba(60,30,90,0.28)")
@@ -534,8 +544,10 @@ viewswitcher.skin-shelf > button label {{ {title_font} font-size: 1em; color: al
 viewswitcher.skin-shelf > button:nth-child(even) label {{ transform: rotate(3deg); }}
 viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
 """)
-    # the scene behind the window: the frame see-through, the inside on glass (clear over the stage)
+    # the scene behind the window: the frame see-through, the inside on glass (clear over the stage); a full-screen
+    # pane (a chat, the Inbox) on the skin's frosted pane, or clear where glass.pane is 0
     if pkg.scene:
+        inbox_clear = ", window.scene-on.scene-inbox .baude-inside" if pane <= 0 else ""
         add(f"""
 window.scene-on, window.scene-on .baude-frame, window.scene-on .baude-frame headerbar,
 window.scene-on paned.main-split, window.scene-on paned.main-split > separator,
@@ -545,13 +557,11 @@ window.scene-on .baude-frame headerbar, window.scene-on .baude-frame headerbar >
 window.scene-on .baude-frame headerbar > windowhandle > box {{ background: none; box-shadow: none; border: none; }}
 window.scene-on .baude-frame headerbar .title {{ {title_font} font-size: {1.5 if title else 1.1}em; }}
 window.scene-on .baude-inside tabbar tab label {{ {title_font} font-size: {1.25 if title else 1}em; }}
-window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, 0.55); border-color: {g_edge}; }}
+window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, {pane}); border-color: {g_edge}; }}
 window.scene-on .side-panel {{ background-color: alpha(@window_bg_color, 0.55); }}
-window.scene-on.scene-home .baude-inside, window.scene-on.scene-inbox .baude-inside {{ background-color: transparent;
-  border-color: transparent; }}
+window.scene-on.scene-home .baude-inside{inbox_clear} {{ background-color: transparent; border-color: transparent; }}
 window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box {{ background: none;
   box-shadow: none; }}
-window.scene-on.scene-inbox .baude-inside tabbar .box {{ background-color: {g_fill}; }}
 window.scene-on.scene-home .composer-box {{ background-color: {g_fill}; box-shadow: 0 0 0 1px {g_edge}; }}
 window.scene-on.scene-home .composer-head, window.scene-on.scene-home .composer-box textview,
 window.scene-on.scene-home .composer-box text {{ background-color: transparent; }}

@@ -156,7 +156,9 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   its id; default `["note", "tag", "kraft", "ticket", "airmail", "evergreen"]`). Folder names are white titles over
   the scene, on no card.
 - `foil`: red foil with a gold rule (`from`, `to`, `rule`, `ruleDark`, `ink`).
-- `glass`: see-through night (`fill`, `edge`, `radius`).
+- `glass`: see-through night (`fill`, `edge`, `radius`). `pane`: a full-screen pane's ground over the scene (a
+  chat's pages, the Inbox), on desktop and phone: the scene frosted under it, tinted with the theme's own inside this
+  opaque (default 0.55; 0 leaves panes clear, the scene sharp behind them and its presents taking clicks in the Inbox).
 - `shelf`: the bottom bar as a wooden shelf (`wood`, `tint`, `snow`) with a present for each page (`presents`:
   pictures, rendered in 3D and cropped to what's drawn). `faces` gives, for each picture, where a label sits on its
   box's front face: `plate`, its four corners (top left, top right, bottom right, bottom left) as shares of the
@@ -213,7 +215,7 @@ The package is unpacked once into `$XDG_CACHE_HOME/baude/theme-packages/<sha256>
 - **Behind the window** (`themescene.py`): the GLArea goes under everything in the window's top overlay, and the
   frame, the sidebar and the bar go see-through over it. The shot follows the window: `home` while the chat's
   empty (the inside left clear: the scene is its stage), `chat` once it has messages (the inside on glass),
-  `inbox` while the Inbox is open. A shot is framed in the chat's area (a lens shift), not behind the sidebar.
+  `inbox` while the Inbox is open (on glass too: the skin's `glass.pane`). A shot is framed in the chat's area (a lens shift), not behind the sidebar.
   Record takes `home` while no notebook's open, `chat` otherwise.
 - **Its window's classes**: while the scene's drawn behind a window, the window has `scene-on` (taken off when it's
   taken away or can't be drawn; kept while paused), and `scene-home`, `scene-chat` or `scene-inbox` for the shot. A

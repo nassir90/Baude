@@ -235,7 +235,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     // (over a theme's scene: the bar see-through, its title in the skin's font; the pages on frosted glass, the scene
     // blurred under them and tinted with the theme's own inside, drawing no ground of their own)
     val over = LocalSkin.current != null && ThemeScene.active.value?.scene != null
-    val frosted = if (over) Modifier.sceneGlass().background(c.inside.copy(alpha = 0.55f)) else Modifier
+    val frosted = LocalSkin.current?.takeIf { over }?.let { Modifier.paneGround(it, c.inside) } ?: Modifier
     val clear = androidx.compose.ui.graphics.Color.Transparent
     val onGlass = if (over) c.copy(frame = clear, inside = clear, window = clear) else c
     androidx.compose.runtime.CompositionLocalProvider(LocalMenuPane provides pane) {

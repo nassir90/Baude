@@ -1,14 +1,9 @@
 package dev.baude.android
 
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -245,39 +240,29 @@ fun ReviewText(page: Any, seen: String, text: String, enabled: Boolean, status: 
     val a = remember(seen) { seen.split("\n") }
     val pending = remember(a, text) { hunks(a, text.split("\n")) }
     val count = if (status != null) 1 else pending.size
-    var editing by remember(page, status) { mutableStateOf(false) }
+    val editable = enabled && status == null
     var index by remember(page) { mutableIntStateOf(0) }
     val selected = index.coerceIn(0, (count - 1).coerceAtLeast(0))
     val scroll = remember(page) { androidx.compose.foundation.ScrollState(0) }
     val positions = remember(pending) { androidx.compose.runtime.mutableStateMapOf<Int, Int>() }
     val y = positions[selected]
     LaunchedEffect(selected, y, count) {
-        if (!editing && y != null && count > 0) scroll.scrollTo(y.coerceIn(0, scroll.maxValue))
+        if (y != null && count > 0) scroll.scrollTo(y.coerceIn(0, scroll.maxValue))
     }
     Column(Modifier.fillMaxSize().inside(c)) {
-        if (status == null) Row(Modifier.fillMaxWidth().padding(horizontal = Gap.chatH, vertical = 4.dp),
-            horizontalArrangement = Arrangement.End) {
-            Button(if (editing) Wording.Common.done else Wording.BotMemory.edit, suggested = editing, enabled = enabled) {
-                editing = !editing
-            }
-        }
         if (pending.isEmpty()) {
-            val focus = remember { FocusRequester() }
-            if (editing && enabled) {
+            if (editable) {
                 BasicTextField(seen, edit, textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
-                    modifier = Modifier.weight(1f).fillMaxWidth().focusRequester(focus).verticalScroll(scroll)
+                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
                         .padding(horizontal = Gap.chatH, vertical = Gap.chatV))
-                LaunchedEffect(Unit) { focus.requestFocus() }
             } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
-                .then(if (enabled && status == null) Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() }, indication = null) { editing = true } else Modifier)
                 .padding(horizontal = Gap.chatH, vertical = Gap.chatV)) { Prose(text) }
         } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = Gap.chatH, vertical = Gap.chatV),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             @Composable
             fun segment(from: Int, to: Int) {
                 val part = a.subList(from, to).joinToString("\n")
-                if (!editing || !enabled) {
+                if (!editable) {
                     if (from < to) Prose(part)
                 } else BasicTextField(part, { now ->
                     val replacement = if (from == to && now.isEmpty()) emptyList() else now.split("\n")
@@ -299,7 +284,6 @@ fun ReviewText(page: Any, seen: String, text: String, enabled: Boolean, status: 
             segment(at, a.size)
         }
         DocsReviewBar(count, selected, status, enabled, Triple(page, pending, selected), { delta ->
-            editing = false
             index = (selected + delta + count) % count
         }) { accept, all ->
             index = if (selected + 1 == count) 0 else selected

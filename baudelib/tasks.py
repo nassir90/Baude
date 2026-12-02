@@ -1190,6 +1190,21 @@ class Tasks:
         while not wait["done"].wait(0.25):  # (stopped meanwhile: let go of)
             if held.get("stop") or time.monotonic() > end:
                 break
+            if wait.get("queued"):  # (taken out of its Bot's queue, not sent: dropped or held by a head)
+                with srv.lock:
+                    s = srv.sessions.get(sid)
+                    there = s is not None and wait["said"] in {t["id"] for t in hostqueue.kept(s)["turns"]}
+                with self.lock:
+                    gone = wait.get("queued") and not there
+                if gone:
+                    wait["text"], wait["failed"] = wording.say("tasks.not_answered"), True
+                    break
+        if wait.get("queued"):  # (stopped, out of time or let go of while queued: out of its Bot's queue too)
+            with srv.lock:
+                if (s := srv.sessions.get(sid)) is not None:
+                    q = hostqueue.kept(s)
+                    if any(t["id"] == wait["said"] for t in q["turns"]):
+                        hostqueue.put(srv, s, [t for t in q["turns"] if t["id"] != wait["said"]], q.get("upto"))
         with self.lock:
             if wait in self.waiting.get(sid, []):
                 self.waiting[sid].remove(wait)
@@ -1233,9 +1248,15 @@ class Tasks:
         """(server's lock held) s's agent ended with its tasks' asks sent it unanswered: each failed at once (its turn
         will never end), not left for the next turn's end to answer."""
         with self.lock:
+            left = []
             for w in self.waiting.pop(s.id, []):
+                if w.get("queued"):  # (in its queue: sent as the queue is, after the agent's gone: hostqueue.exited)
+                    left.append(w)
+                    continue
                 w["text"], w["failed"] = wording.say("tasks.agent_gone"), True
                 w["done"].set()
+            if left:
+                self.waiting[s.id] = left
 
     def turn_over(self, s, msg):
         """(server's lock held) s's turn ended (its result, msg): the ask it was sent for, answered with what it
@@ -1251,12 +1272,12 @@ class Tasks:
             if left:
                 self.waiting[s.id] = left
 
-    def unqueued(self, sid, said):
-        """(server's lock held) A task's ask its Bot's queue held, sent it now (hostqueue.send): its turn's end is the
-        answer from here."""
+    def unqueued(self, sid, ids):
+        """(server's lock held) Tasks' asks its Bot's queue held (their ids), sent it now (hostqueue.send): its turn's
+        end is their answer from here."""
         with self.lock:
             for w in self.waiting.get(sid, []):
-                if w.get("said") == said:
+                if w.get("said") in ids:
                     w["queued"] = False
 
     # ---- the chats a run starts

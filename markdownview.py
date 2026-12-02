@@ -139,7 +139,7 @@ def resolve_link(url):
     """(absolute path, line) for a [link](target) whose target is a file or folder, relative to the chat's folder
     (a #L12 or :12 after it is the line), else None. A link says it's a path: unlike one in prose, it needs no
     extension or folder (Dockerfile, Makefile)."""
-    if re.match(r"[a-z][a-z0-9+.-]*:", url, re.I) and not url.startswith("file:"):
+    if re.match(r"[a-z][a-z0-9+.-]*:(?!\d+(?::\d+)?$)", url, re.I) and not url.startswith("file:"):
         return None  # (a URL)
     m = re.fullmatch(r"(?:file://(?:localhost)?)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?", url)
     if not m:

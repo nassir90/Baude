@@ -442,7 +442,8 @@ class DiaryFind:
             if m.start() <= off < m.end():
                 if m.group(1).lstrip().startswith("@"):  # ([[@name]]: a reference)
                     return "ref", m.group(1).strip()[1:]
-                return "link", page_target(self.page, m.group(1))
+                here = getattr(self.win, "shown_page", lambda p: p)(self.page)
+                return "link", page_target(here, m.group(1), self.notebook["pages"])
         for m in REF_RE.finditer(text):
             if m.start() <= off < m.end():
                 return "ref", m.group(1) or m.group(2)
@@ -494,11 +495,12 @@ class DiaryFind:
             return
         if hit[0] == "link":
             self.open_page(hit[1])
-        elif hit[0] == "url" and hit[1].startswith(CITE_SCHEME):
-            self.win.open_citation(hit[1])
         elif hit[0] == "url":
-            Gtk.UriLauncher(uri=hit[1]).launch(self.get_root(), None, None)
-        else:
+            if hit[1].startswith(CITE_SCHEME):
+                self.win.open_citation(hit[1])
+            elif not getattr(self.win, "open_link", lambda _uri: False)(hit[1]):
+                Gtk.UriLauncher(uri=hit[1]).launch(self.get_root(), None, None)
+        elif hit[0] == "ref":
             self.win.open_ref(hit[1])
 
     @staticmethod
@@ -624,7 +626,8 @@ class DiaryFind:
                   "summary": next((line.strip().lstrip("#>-*+ ").strip()[:60] for line in pages.get(n, "").split("\n")
                                    if line.strip().lstrip("#>-*+ ").strip()), "nothing in it yet")}
                  for n in found]
-        new = page_target(self.page, "+" + query) if re.fullmatch(r"\w[\w.\-]*(?::\w[\w.\-]*)*", query) else None
+        here = getattr(self.win, "shown_page", lambda p: p)(self.page)
+        new = page_target(here, "+" + query, pages) if re.fullmatch(r"\w[\w.\-]*(?::\w[\w.\-]*)*", query) else None
         if new and new.lower() not in {n.lower() for n in names}:
             items.append({"surface": new, "label": "+" + query, "link": "+" + query, "icon": "page",
                              "what": "New sub-page", "summary": f"of {short_page(self.page)}"})

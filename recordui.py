@@ -1400,6 +1400,10 @@ class EditorHost:
     def read_folders(self):
         return []
 
+    def shown_page(self, page):
+        """The page links in this editor resolve relative to (its own page; BotMemory's current doc page)."""
+        return page
+
     def open_note(self, name, select=True):
         """A page opened (made if there's none yet): its editor, or None."""
         return None
@@ -1409,6 +1413,11 @@ class EditorHost:
 
     def open_citation(self, url):
         pass
+
+    def open_link(self, uri):
+        """A [name](uri) link clicked in a page: True if this window handled it (a doc page, a file path, or a toast);
+        False, it's opened as a web link."""
+        return False
 
     def hover_ref(self, name, at=None):
         pass

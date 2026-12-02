@@ -541,8 +541,8 @@ class ComposerMarkdown:
                 self._tag_line(f"h{min(len(h.group(1)), 3)}", n)
                 self._tag(hide, n, 0, h.end())
             elif line.startswith(">"):
-                self._tag_line("quote", n)
-                self._tag(hide, n, 0, 2 if line.startswith("> ") else 1)
+                self._tag_line("quote", n)  # (its > never shown, the caret's line too: its rule says it's one, as a
+                self._tag("hidden", n, 0, 2 if line.startswith("> ") else 1)  # bullet's glyph does: #416)
             elif m := _ITEM.match(line):
                 depth = min(5, len(m.group(1).expandtabs(4)) // 2)
                 self._tag_line(f"item{depth}", n)

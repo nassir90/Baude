@@ -466,7 +466,8 @@ class ComposerLook(
             } else if (line.startsWith(">")) {
                 styles.add(Triple(SpanStyle(color = fg.copy(alpha = fg.alpha * Tokens.Markdown.quoteOpacity.toFloat())), s, e))
                 quotes.add(if (quotes.isNotEmpty() && quotes.last().last == s - 1) quotes.removeAt(quotes.lastIndex).first..e else s..e)
-                hide(s, s + if (line.startsWith("> ")) 2 else 1)
+                removed.add(intArrayOf(s, s + if (line.startsWith("> ")) 2 else 1)) // (its > never shown, the caret's line
+                // too: its rule says it's one, as a bullet's glyph does)
             } else {
                 val m = ITEM.find(line)
                 if (m != null) {

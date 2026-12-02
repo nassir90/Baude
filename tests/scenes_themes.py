@@ -159,3 +159,21 @@ def _(app):
     T.wait_for(lambda: not win.busy, "turn end")
     T.pump(1.0)
     return win
+
+
+@scene("39q-theme-menus", "A theme's menus: the / list over its box under Midnight, in the theme's own colours, not "
+                          "libadwaita's grey. With the main menu, the model and mode drop-downs and the @ list, the "
+                          "views every theme is checked in (a theme that names no popover colours gets its dialog's)",
+       size=(1000 + SIDEBAR, H))
+def _(app):
+    import themelook
+    save_themes()
+    themelook.pick("Midnight")
+    win = app.window(opts())
+    win.connect("unrealize", lambda *_: themelook.pick(None))
+    win.input.get_buffer().set_text("/")
+    win.input.grab_focus()
+    T.wait_for(lambda: len(win.completer.commands) > 3, "commands")
+    win.completer.refresh()
+    T.pump(0.8)
+    return win

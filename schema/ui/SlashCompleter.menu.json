@@ -33,5 +33,8 @@
       "decisions": [{"said": "/ only activates at the start of a prompt but should work anywhere, like @ (paraphrased)", "rule": "Every app opens the command list for a / wherever a word starts, not only at the prompt's start; not inside a path, a link or code.", "decided": "2026-11-12", "source": [{"issue": "BaudeInternal#16"}]}]
     }
   ],
-  "scenes": ["43-slash-completer", "44-completer-filter", "45-completer-picked"]
+  "scenes": ["43-slash-completer", "44-completer-filter", "45-completer-picked"],
+  "decisions": [
+    {"said": "(BaudeInternal#469, #487, paraphrased) under the Christmas theme, drop-downs, pop-ups and the hamburger menu are still grey; the / command menu needs theming too, and belongs on the list of views every theme is checked in", "rule": "Every app draws its popovers (menus, drop-downs, the / and @ lists) in a theme's colours, as its dialogs with the window's text (themelook.DERIVED; the phone's Popups the same), never libadwaita's grey; scene 39q-theme-menus is the check, with the main menu, the drop-downs and the @ list the views every theme is looked at in.", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#469"}, {"issue": "BaudeInternal#487"}]}
+  ]
 }

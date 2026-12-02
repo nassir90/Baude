@@ -13,7 +13,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
 from baudelib import tokens, wire, wording  # noqa: E402
-from widgets import code_scale, ensure_icons  # noqa: E402
+from widgets import code_scale, ensure_icons, tab_step  # noqa: E402
 from markdownview import BULLET, INDENT_STEP, MarkdownView, SUB_BULLET, _ITEM, bullet_for, fence_spans  # noqa: E402
 
 
@@ -630,10 +630,8 @@ def sends(state):
 def tab_key(markdown, keyval, state):
     """Tab or Shift+Tab in a box (ComposerMarkdown), as on a Record page: list items in or out a level, a code block's
     lines in or out four spaces. True if it did; elsewhere Tab is left to move the focus."""
-    if keyval not in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_KP_Tab) or \
-            state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK | Gdk.ModifierType.ALT_MASK):
-        return False
-    return markdown.indent(-1 if keyval == Gdk.KEY_ISO_Left_Tab or state & Gdk.ModifierType.SHIFT_MASK else 1)
+    step = tab_step(keyval, state)
+    return bool(step and markdown.indent(step))
 
 
 def newline_key(markdown, state):

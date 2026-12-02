@@ -297,7 +297,8 @@ class RuleField(Gtk.Box):
                     y, h = at.get_y(), at.get_height()
                     adj.set_value(min(max(adj.get_value(), y + h - adj.get_page_size()), y))
             return True
-        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Tab) and self.pop.get_visible():
+        from widgets import PickList
+        if keyval in PickList.ACCEPT_KEYS and self.pop.get_visible():
             row = self.list.get_selected_row()
             if row is not None and row.key:
                 self.add(row.key)

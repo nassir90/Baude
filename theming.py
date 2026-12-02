@@ -153,24 +153,10 @@ tabbar tabbox > tabboxchild:focus-visible, tabbar tabbox > tabboxchild:focus-wit
 tabgrid > tabgridchild:focus:focus-visible .card, .navigation-sidebar > row:focus-visible:focus-within,
 entry:focus-within, spinbutton:focus-within, spinbutton.vertical > text:focus-within,
 row.entry.focused, row.spin.focused, editablelabel:focus-within { outline: none; }
-/* keyboard Tab focus inside dialogs (widgets.dialog_tabs): shown only while stepping with Tab, cleared on click */
-dialog button, dialog row, dialog switch, dialog entry, dialog spinbutton, dialog checkbutton > check {
-  transition-property: background-color, color, opacity, border-color, box-shadow;
-}
-dialog .tab-focus, dialog button.tab-focus:focus:focus-visible,
-dialog entry.tab-focus:focus-within, dialog spinbutton.tab-focus:focus-within,
-dialog row.tab-focus:focus:focus-visible, dialog row.entry.tab-focus.focused,
-dialog switch.tab-focus:focus:focus-visible,
-dialog checkbutton.tab-focus:focus:focus-visible > check,
-dialog checkbutton.tab-focus > check {
-  outline: 2px solid @accent_color;
-  outline-offset: 2px;
-}
-dialog checkbutton.tab-focus { outline: none; }
-dialog row.tab-focus, dialog row.tab-focus:focus:focus-visible,
-dialog row.entry.tab-focus.focused { outline-offset: -2px; }
-dialog entry.tab-focus, dialog entry.tab-focus:focus-within,
-dialog spinbutton.tab-focus, dialog spinbutton.tab-focus:focus-within { outline-offset: -1px; }
+/* inside dialogs, keyboard Tab focus stays visible on buttons (a text box's caret already shows focus; a click clears
+   focus-visible in widgets.dialog_tabs) */
+dialog button { transition-property: background-color, color, opacity, border-color, box-shadow; }
+dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-offset: 2px; }
 .user-bubble { background: alpha(@accent_bg_color, 0.15); border-radius: {radius.bubble}; padding: {gap.bubble-v} {gap.bubble-h}; }
 .revert-turn { min-width: 24px; min-height: 24px; padding: 0; color: alpha(@view_fg_color, 0.6); }  /* (beside a
    message of yours, on hover: small, and the grey of the chat's notes, .sysnote's) */

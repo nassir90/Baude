@@ -301,7 +301,7 @@ def restart_dialog(remote, parent, ask, see=None, held=None, initial=None, finis
     nothing = Gtk.Label(label=wording.say("hosts.restart_nothing"), css_classes=["dim-label"], margin_top=12,
                         margin_bottom=12)
     scroll = Gtk.ScrolledWindow(child=box, propagate_natural_height=True, max_content_height=320,
-                                hscrollbar_policy=Gtk.PolicyType.NEVER, width_request=560)
+                                hscrollbar_policy=Gtk.PolicyType.NEVER, width_request=560, focusable=False)
     dlg = Adw.AlertDialog(heading=wording.say("hosts.restart_blockers"), extra_child=scroll,
                           default_response="restart", close_response="close", prefer_wide_layout=True)
     dlg.add_response("force", wording.say("hosts.force_restart"))
@@ -336,7 +336,7 @@ def restart_dialog(remote, parent, ask, see=None, held=None, initial=None, finis
         for b in blockers:
             s = (getattr(remote, "sessions", None) or {}).get(b.get("session")) if b.get("kind") == "chat" else None
             title = (baudelib.client.chat_name(s) if s and s.get("bot") else None) or b.get("name") or b.get("what") or ""
-            row = Adw.ActionRow(title=title, title_lines=1, use_markup=False,
+            row = Adw.ActionRow(title=title, title_lines=1, use_markup=False, focusable=False,
                                 tooltip_text="\n".join(dict.fromkeys(filter(None, (title, b.get("what"))))) or None)
             bot = blocker_bot(remote, b)
             if bot is not None:

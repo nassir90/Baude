@@ -1,5 +1,5 @@
 {
-  "description": "One ask a task raised, or a chat's model raised itself with its chat's tools, opened in a tab of its own (titled with the task's name, or the chat's, an alarm icon): who it's from and ⋯, its Markdown body with pictures, its form, its buttons and Route to…, and a message box at the foot that writes to the asking task's Bot (or the asking chat). Full width.",
+  "description": "One ask a task raised, or a chat's model raised itself with its chat's tools, opened in a tab of its own (titled with its subject, else the task's name or the chat's, an alarm icon): who it's from and ⋯, its Markdown body with pictures, its form, its buttons and Route to…, and a message box at the foot that writes to the asking task's Bot (or the asking chat). Full width.",
   "apps": [
     "baude",
     "phone"
@@ -349,7 +349,7 @@
     },
     {
       "said": "(BaudeInternal#493, #494, paraphrased) an Inbox item needs its subject shown when it's opened, as without it you can't tell what you're looking at; and subjects shouldn't be raw numbers or terms with no plain words",
-      "rule": "Every app's opened ask shows its own title as a heading over its body (said once); a title is a plain-words subject line, a number, id or term only with the words that say what it is (the one rule chats' ask_user and tasks' raise both carry)",
+      "rule": "Every app's opened ask is titled with its subject (its latest version's title; who asked stays on its from line); a title is a plain-words subject line, a number, id or term only with the words that say what it is (the one rule chats' ask_user and tasks' raise both carry)",
       "decided": "2026-12-02",
       "source": [
         {

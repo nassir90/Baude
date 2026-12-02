@@ -730,10 +730,6 @@ fun underTitle(v: Msg.InboxVersion): String {
     return if (m.groupValues[1].trim() == askTitle(v).trim()) body.substring(m.range.last + 1) else body
 }
 
-/** Its body as shown opened (inbox.opened_body): its own title a heading over it, not said twice. */
-fun openedBody(v: Msg.InboxVersion): String = v.title?.trim()?.ifBlank { null }?.let { "## $it\n\n${underTitle(v)}" }
-    ?: v.body.orEmpty()
-
 /** A line of text on one line, fading out into under where it's cut. */
 @Composable
 private fun FadedLine(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, under: Color, modifier: Modifier) {
@@ -771,7 +767,8 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
     CompositionLocalProvider(LocalOverScene provides (skin != null)) {
     Box(Modifier.fillMaxSize().background(if (skin != null) clear else c.frame)) {
         Column(Modifier.fillMaxSize().imePadding()) {
-            Bar(a?.let { Inbox.asker(host, it) }?.ifBlank { null } ?: Wording.Inbox.title,
+            Bar(a?.versions?.lastOrNull()?.let { askTitle(it) }?.ifBlank { null } // (its subject, BaudeInternal#493)
+                ?: a?.let { Inbox.asker(host, it) }?.ifBlank { null } ?: Wording.Inbox.title,
                 start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
             CompositionLocalProvider(LocalBaude provides if (skin != null) c.copy(frame = clear, inside = clear, window = clear) else c) {
             Column(Modifier.weight(1f).fillMaxWidth().then(ground)) {
@@ -1049,7 +1046,7 @@ private fun AskView(host: String, a: Msg.InboxAsk, inList: Boolean, under: Color
     val pictures = remember(k, at, v) { VersionPictures(host, id, at + 1, v) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (sender) FromRow(host, a, all, at) // (none in the chat that asked: #397)
-        val shown = if (titled) underTitle(v) else openedBody(v) // (under a card's title: not said twice; opened: said)
+        val shown = if (titled) underTitle(v) else v.body.orEmpty() // (under a card's title: not said twice)
         val body = if (stopped && shown == v.body.orEmpty()) strikeFirstHeading(shown) else shown
         fun ends(key: String) = textEnd?.let { told -> Modifier.onGloballyPositioned { told(key, it) } }
             ?: Modifier // (where its text ends, and its pictures: AskInChat's to cut only for those, #396)

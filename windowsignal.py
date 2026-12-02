@@ -966,8 +966,8 @@ class WindowSignal:
         return page
 
     def open_ask(self, host_key, aid, select=True):
-        """An ask of the Inbox in a tab of its own (inboxview.AskPage), titled with its task's name; None if its host
-        doesn't have it now."""
+        """An ask of the Inbox in a tab of its own (inboxview.AskPage), titled with its subject (its latest version's
+        title, BaudeInternal#493), else its task's name; None if its host doesn't have it now."""
         self.open_inbox(select=select)  # (an ask's tab is the Inbox page's, after its list)
         if (page := self.inbox_tabs.get(("ask", host_key, aid))) is not None:
             if select:
@@ -978,8 +978,7 @@ class WindowSignal:
             return None
         self.inbox_selected = (host_key, aid)
         return self.inbox_tabs.open(("ask", host_key, aid), lambda: inboxview.AskPage(self, ask),
-                                    inboxview.asker(ask) or wording.say("inbox.title"), icon="alarm-symbolic",
-                                    select=select)
+                                    inboxview.ask_tab_title(ask), icon="alarm-symbolic", select=select)
 
     def selected_ask(self):
         """The ask Meta helps with: the one whose tab is shown, else the one last touched in the Inbox. (ask, its
@@ -1008,6 +1007,8 @@ class WindowSignal:
         for child in self.inbox_tabs.children():
             if isinstance(child, (inboxview.InboxPage, inboxview.AskPage)):
                 child.refresh()
+            if isinstance(child, inboxview.AskPage) and (ask := inboxview.find_ask(child.key, child.aid)) is not None:
+                self.inbox_tabs.retitle(("ask", child.key, child.aid), inboxview.ask_tab_title(ask))  # (revised)
 
     def reopen_tab(self, key, line):
         """What was shown, gone back or forward to (MainTabs.back, forward): the chat, the feedback, or a file's code

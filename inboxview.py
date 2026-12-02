@@ -1223,7 +1223,12 @@ class InboxPage(Gtk.ScrolledWindow):
         self.empty = Gtk.Label(label=wording.say("inbox.nothing"), css_classes=["dim-label"], vexpand=True,
                                valign=Gtk.Align.CENTER, margin_top=80)
         self.col.append(self.empty)
-        self.set_child(clamped(self.col))
+        # (a selection across its cards' lines and paragraphs, as the chat's: chatfind.ChatSelection, its shading in an
+        # overlay over the list, BaudeInternal#496)
+        shaded = Gtk.Overlay(child=clamped(self.col))
+        self.set_child(shaded)
+        import chatfind
+        self.text_selection = chatfind.ChatSelection(self.col, self, shaded)
         self.others_key = None
         self.refresh()
 

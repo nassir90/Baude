@@ -37,6 +37,31 @@ def char_at(label, x, y):
     return len(layout.get_text().encode()[:index].decode("utf-8", "ignore")) + trailing
 
 
+def copied(label, start, end):
+    """label's text from start to end as it's copied: a contracted link in it whole (a pull request's URL drawn as its
+    number, say) as what it goes to (markdownview.link_copied), not what it reads (BaudeInternal#490)."""
+    import markdownview
+    text, out, at = label.get_text(), [], start
+    for a, b, href, contracted in markdownview.links_of(label):
+        if contracted and start <= a and b <= end:
+            out += [text[at:a], markdownview.link_copied(href)]
+            at = b
+    return "".join(out + [text[at:end]]).replace("\u2063", "")  # (a logo's place: LinkLabel)
+
+
+def link_items(label, char):
+    """A right click on a link in label (at char): [(Copy Path, or Copy Link, its function)]: what it goes to,
+    whole (markdownview.link_copied); [] off a link."""
+    import markdownview
+    for a, b, href, _contracted in markdownview.links_of(label):
+        if a <= char < b and href:
+            said = markdownview.link_copied(href)
+            kind = "tabs.copy_link" if re.match(r"[a-z][a-z0-9+.-]*://", said, re.I) else \
+                "code_view.copy_path" if said.startswith(("/", "~")) else "common.copy"  # (a name's: the name)
+            return [(wording.say(kind), lambda: label.get_clipboard().set(said))]
+    return []
+
+
 def line_end_at(label, y):
     """The character past the end of the line of label's text at y (in its coordinates)."""
     _ox, oy = layout_origin(label)
@@ -162,7 +187,7 @@ class ChatSelection:
         with their markers, a table's cells apart by tabs, its rows on their lines, a diff's lines as they were."""
         out, before = [], None
         for label, start, end in self.parts():
-            piece = label.get_text()[start:end].replace("\u2063", "")  # (a logo's place: LinkLabel)
+            piece = copied(label, start, end)
             if before is not None:
                 out.append(self._between(before, label))
             prefix = getattr(label, "list_prefix", None)
@@ -440,6 +465,11 @@ class ChatSelection:
         if self.parts():
             self.copy()
             return True
+        focus = window.get_focus() if window is not None else None
+        if isinstance(focus, Gtk.Label) and focus.is_ancestor(self.root) and \
+                (got := focus.get_selection_bounds())[0] and got[1] != got[2]:  # (GTK's own, in one label: as it's
+            self.root.get_clipboard().set(copied(focus, min(got[1:]), max(got[1:])))  # copied, a link's whole)
+            return True
         return False
 
     def _context_menu(self):
@@ -449,6 +479,7 @@ class ChatSelection:
             return False
         items = self.menu_at(*hit) if self.menu_at is not None else \
             [(wording.say("common.copy"), self.copy)] if hit[0] in self.shown else None
+        items = link_items(*hit) + (items or [])  # (on a link: what it goes to, copied whole: BaudeInternal#486)
         if not items:
             return False
         menu, group = Gio.Menu(), Gio.SimpleActionGroup()

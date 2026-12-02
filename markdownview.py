@@ -266,6 +266,10 @@ def link_markup(url, text=None, markup=None):
     inner = markup if markup is not None else html.escape(text or url, quote=False)
     if "://" not in url and MarkdownView.remote is None and (hit := resolve_path(url) or resolve_link(url)):  # [text](relative/or/abs/path)
         return f'<a href="{html.escape(file_href(*hit))}" title="{html.escape(hit[0])}">{inner}</a>'
+    if "://" not in url and (r := MarkdownView.remote) is not None:  # (a remote chat's: its path there, whole, so
+        import codeview                                              # what's copied of it is: BaudeInternal#486)
+        if (hit := codeview.resolve_remote_uri(url, MarkdownView.base_dir, (r.info or {}).get("home") or "/")):
+            return f'<a href="{html.escape(file_href(*hit))}" title="{html.escape(hit[0])}">{inner}</a>'
     href = html.escape(url)
     if _ARTIFACT_URL.fullmatch(url):
         if text and text != url:
@@ -273,8 +277,45 @@ def link_markup(url, text=None, markup=None):
         else:  # (a title that may come later: what _inline draws with it isn't kept)
             label, _checked_since = html.escape(ARTIFACT_TITLES.get(url, wording.say("references.claude_artifact")),
                                                 quote=False), float("-inf")
+            return f'<a class="{CONTRACTED}" href="{href}" title="{href}">{label} ↗</a>'
         return f'<a href="{href}" title="{href}">{label} ↗</a>'
     return f'<a href="{href}">{inner}</a>'
+
+
+CONTRACTED = "contracted"  # (a link's class: a URL drawn shorter than it is, a pull request's as its number, say)
+_LINK_TAG = re.compile(r"<(/?)a\b([^>]*)>|<[^>]*>|([^<]+)")
+_LINK_ATTR = re.compile(r'(\w+)="([^"]*)"')
+
+
+def links_of(label):
+    """A label's links where its text (get_text) has them: [(start, end, href, contracted)], in characters."""
+    if not label.get_use_markup():
+        return []
+    out, at, open_ = [], 0, None
+    for m in _LINK_TAG.finditer(label.get_label()):
+        if m[3] is not None:
+            at += len(html.unescape(m[3]))
+        elif m[0].startswith("<a") or m[0].startswith("</a"):
+            if m[1]:
+                if open_ is not None:
+                    out.append((open_[0], at, *open_[1:]))
+                open_ = None
+            else:
+                attrs = dict(_LINK_ATTR.findall(m[2]))
+                open_ = (at, html.unescape(attrs.get("href", "")), CONTRACTED in attrs.get("class", "").split())
+    return out
+
+
+def link_copied(uri):
+    """What copying a link gives (Copy Link, and a contracted link copied with its text): a file's path, whole (:line
+    after it), a name's name, the URL of anything else."""
+    if uri.startswith(REF_SCHEME):
+        return urllib.parse.unquote(uri[len(REF_SCHEME):].partition("#")[0])
+    if uri.startswith(GIT_SCHEME):
+        return urllib.parse.unquote(uri[len(GIT_SCHEME):].partition("?")[0])
+    if not re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) and (hit := resolve_link(uri)) is not None:
+        return file_href(*hit)
+    return uri
 
 
 REF_MESSAGE = None  # the hash of the reply being drawn (markdown_blocks): its own decisions apply
@@ -346,7 +387,9 @@ def pr_link_markup(url, markup=None):
     m = _PR_URL.fullmatch(url)
     if not m or not pr_unremembered():
         return None
-    return pr_pill(m[1], int(m[2]), markup or m[2], href=url, any_repo=True)  # (the logo says it's one: no "#")
+    pill = pr_pill(m[1], int(m[2]), markup or m[2], href=url, any_repo=True)  # (the logo says it's one: no "#")
+    return pill and pill.replace("<a ", f'<a class="{CONTRACTED}" ', 1)  # (a link as its number: copied, its URL
+    # is, BaudeInternal#490; a bare #12's pill (pr_pill) copies as 12)
 
 
 def ref_markup(ref, inner, icon=True):

@@ -82,10 +82,27 @@
         },
         {
           "by": "right-click a link",
-          "does": "The label's own menu: Copy Link Address gives the path (with :line) or URL."
+          "does": "A menu of one item for what the link goes to, whole: Copy Link for a URL (a pull request's pill: its URL), Copy Path for a file (its absolute path, :line after it; in a chat on another host, the path there), Copy for a name (the name). With text selected across paragraphs, Copy after it."
+        },
+        {
+          "by": "copy (⌘C / Ctrl+C, or Copy) a selection with a pull request's pill in it",
+          "does": "A pill made from a link (its URL drawn as its number) is copied as its URL; one written as a bare #12 is copied as 12. The rest is copied as it reads."
         }
       ],
       "decisions": [
+        {
+          "said": "File paths that links point to (a PDF that opens on a click, say) should be copyable from a right click, and a pull request link drawn as its number should copy as the link, while a bare number stays a number (paraphrased)",
+          "rule": "In Baude and Record, a link right-clicked in a chat offers its target whole (Copy Link, Copy Path), and a selection copied gives a contracted link's URL",
+          "decided": "2026-12-02",
+          "source": [
+            {
+              "issue": "BaudeInternal#486"
+            },
+            {
+              "issue": "BaudeInternal#490"
+            }
+          ]
+        },
         {
           "said": "PR numbers should be the same size as inline code; they're a bit too big (paraphrased)",
           "rule": "Every app draws a pull request's pill (its number, logo and patch) at inline code's size, never larger than the text round it, though in the prose font",

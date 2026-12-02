@@ -50,27 +50,18 @@ def drawn():
     return _state["shown"]
 
 
-# (what a theme that doesn't name these gets from what it does, first named first: a popover, a menu, a drop-down,
-# the / and @ lists, the header bar, a dialog's text; else libadwaita's own grey, under a theme of another colour)
-DERIVED = {
-    "popover_bg_color": ("dialog_bg_color", "card_bg_color", "view_bg_color", "window_bg_color"),
-    "popover_fg_color": ("view_fg_color", "window_fg_color"),
-    "headerbar_bg_color": ("window_bg_color",),
-    "headerbar_fg_color": ("window_fg_color",),
-    "dialog_fg_color": ("view_fg_color", "window_fg_color"),
-}
+# (colours no theme's tokens set, under any theme drawn as the ones it does: a popover (a menu, a drop-down, the /
+# and @ lists) as its dialogs, its text the window's, as the phone's menus are (Popups: dialog, fg); else
+# libadwaita's own grey, under a theme of another colour. As references: a theme's colour, or the stock one, each)
+DERIVED = (("popover_bg_color", "dialog_bg_color"), ("popover_fg_color", "window_fg_color"),
+           ("dialog_fg_color", "window_fg_color"))
 
 
 def colours_css(theme, dark):
-    """A theme's colours, light or dark, named as GTK's CSS and Baude's name them: a line each; the ones it doesn't name
-    that its others say (DERIVED). Its accent's left out while Accent Colour has one picked."""
+    """A theme's colours, light or dark, named as GTK's CSS and Baude's name them: a line each; then those drawn as
+    them (DERIVED). Its accent's left out while Accent Colour has one picked."""
     lines = []
-    named = dict(theme.get("dark" if dark else "light") or {})
-    for name, sources in DERIVED.items():
-        if f"libadwaita.{name}" not in named:
-            if (src := next((s for s in sources if f"libadwaita.{s}" in named), None)) is not None:
-                named[f"libadwaita.{name}"] = named[f"libadwaita.{src}"]
-    for path, colour in sorted(named.items()):
+    for path, colour in sorted((theme.get("dark" if dark else "light") or {}).items()):
         if path in ACCENT_TOKENS and widgets.accent_picked():
             continue
         group, name = path.split(".", 1)
@@ -83,6 +74,9 @@ def colours_css(theme, dark):
             lines.append(f":root {{ --{VARIABLES.get(name, name.replace('_', '-'))}: {value}; }}")
         else:
             lines.append(f"@define-color baude_{name} {value};")
+    for name, source in DERIVED:
+        var = lambda n: VARIABLES.get(n, n.replace("_", "-"))  # noqa: E731
+        lines += [f"@define-color {name} @{source};", f":root {{ --{var(name)}: var(--{var(source)}); }}"]
     return "".join(line + "\n" for line in lines)
 
 

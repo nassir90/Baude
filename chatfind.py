@@ -74,6 +74,19 @@ def link_items(label, char):
     return []
 
 
+def clipped_away(w, root):
+    """Is w wholly outside what something between it and root clips to (a card cut a few lines down: its labels past
+    the cut, there but not seen)? Not selected nor copied then."""
+    p = w.get_parent()
+    while p is not None and p is not root:
+        if p.get_overflow() == Gtk.Overflow.HIDDEN:
+            ok, b = w.compute_bounds(p)
+            if ok and (b.get_y() >= p.get_height() or b.get_y() + b.get_height() <= 0):
+                return True
+        p = p.get_parent()
+    return False
+
+
 def line_end_at(label, y):
     """The character past the end of the line of label's text at y (in its coordinates)."""
     _ox, oy = layout_origin(label)
@@ -314,7 +327,8 @@ class ChatSelection:
         if size == self.size and self.labels:
             return
         self.size = size
-        self.labels = [w for w in walk(self.root) if isinstance(w, Gtk.Label) and w.get_selectable() and w.get_mapped()]
+        self.labels = [w for w in walk(self.root) if isinstance(w, Gtk.Label) and w.get_selectable() and w.get_mapped()
+                       and not clipped_away(w, self.root)]
         self.lengths, self.tops, self.bottoms = [], [], []
         self.index = {w: i for i, w in enumerate(self.labels)}
         low = -math.inf

@@ -4,7 +4,6 @@ WindowProc, WindowDrafts, WindowSignal and WindowRemote.
 """
 import collections
 import os
-import subprocess
 import sys
 import time
 from macos import full_redraws, window_frame
@@ -696,10 +695,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         """Record (record.py, beside this file) reading this chat, on its Read tab in whichever notebook's open. One
         running already is handed the chat."""
         path = getattr(self, "history_path", None)
-        record = os.path.join(os.path.dirname(os.path.realpath(__file__)), "record.py")
-        subprocess.Popen([sys.executable, record] + (["--chat", path] if path and os.path.exists(path) else []),
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        widgets.open_record(self, ["--chat", path] if path and os.path.exists(path) else [])
 
     def feedback_context(self):
         """What a note sent from here says it came from (feedback.save_feedback)."""

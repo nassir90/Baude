@@ -811,6 +811,52 @@ def globe_icon():
     return "web-browser-symbolic"
 
 
+RECORD_DIED_S = 8  # (s a Record started from here is watched: one gone by then didn't start)
+
+
+def open_record(widget, args=()):
+    """Record opened with args (its command's: --chat path, or --host key --notebook id). One running is handed them
+    and given the front, as Baude's in front now (a Record that's started has the front asked of it from behind, which
+    macOS 14 ignores). Else it's started as its app in the app list is (its command, bins'; else record.py, beside
+    this file, on this Python), what it says kept in record.log beside the host's log; one that's gone within
+    RECORD_DIED_S is said in a toast on widget, with where to read why (BaudeInternal#515)."""
+    from baudelib import bins, detached, hosts, notes
+    request = {}
+    for flag, key in (("--chat", "chat"), ("--host", "host"), ("--notebook", "notebook")):
+        if flag in args and args.index(flag) + 1 < len(args):
+            request[key] = args[args.index(flag) + 1]
+    if request.get("chat"):
+        request["chat"] = os.path.realpath(request["chat"])
+    pid = notes.hand_over(request)
+    if pid is not None:
+        if pid and sys.platform == "darwin":
+            import macos
+            macos.give_front_to(pid)
+        return
+    record = os.path.join(os.path.dirname(os.path.realpath(__file__)), "record.py")
+    command = bins.path("record")  # (as its app in the app list starts it: its Python, this checkout's record.py)
+    try:
+        with open(command) as f:
+            ours = os.access(command, os.X_OK) and bins.checkout(f.read()) == bins.ROOT
+    except OSError:
+        ours = False
+    argv = [command, *args] if ours else [sys.executable, record, *args]
+    log_path = os.path.join(os.path.dirname(hosts.log_path()), "record.log")
+    try:
+        proc = detached.start(argv, log_path, os.path.dirname(record))
+    except OSError as e:
+        return toast(widget, wording.say("window.record_not_started", why=str(e)))
+    started = time.monotonic()
+
+    def look():
+        if proc.poll() is None:
+            return time.monotonic() - started < RECORD_DIED_S
+        if proc.returncode:
+            toast(widget, wording.say("window.record_died", log=pretty_path(log_path)))
+        return False
+    GLib.timeout_add(500, look)
+
+
 def toast(widget, text):
     root = widget.get_root()
     if root is not None and hasattr(root, "toasts"):

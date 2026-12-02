@@ -765,13 +765,9 @@ class BotMemory(Gtk.Box):
 
     def open_in_record(self):
         """Record (record.py, beside this file) opened on the Bot's docs; one running already is handed them."""
-        import os
-        import subprocess
-        import sys
+        import widgets
         self.flush()  # (what's written here: on its host first, so Record lists it)
-        record = os.path.join(os.path.dirname(os.path.realpath(__file__)), "record.py")
-        subprocess.Popen([sys.executable, record, *self.record_args()], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        widgets.open_record(self, self.record_args())
 
     def flush_doc(self, decision=None):
         """Save what's written or decided on this page, against the revision it was read at."""

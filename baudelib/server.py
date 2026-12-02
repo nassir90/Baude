@@ -33,8 +33,10 @@ from baudelib.serverstate import (
     AlreadyRunning, DRAFT_S, EMISSIONS_S, MULTIPLEX_S, EPHEMERAL_S, EXIT_S, IDLE_S, Session, _read_json, _write_json, bot_dir,
     kept_sessions, lock_path, state_home, trash,
 )
-from baudelib.serverrun import ServerRunning
+from baudelib.serverrun import GRACE_S, ServerRunning
 from baudelib.serversessions import ServerSessions
+
+STOPPING_WAIT_S = GRACE_S + 10  # (a host stopping: how long one starting waits for it to let go: its agents' grace, and its own end)
 
 
 class Server(ServerRunning, ServerSessions):
@@ -55,7 +57,8 @@ class Server(ServerRunning, ServerSessions):
         host = socket.gethostname().split(".")[0]
         self.lock_file = os.open(lock_path(self.state_dir), os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         # (a head looking at it, running_pid, holds it for a moment; one stopping, for some seconds: waited for)
-        end = time.monotonic() + (10 if os.path.exists(self.state_dir + "/.stopping") else 0.5)
+        # (one stopping gives its agents GRACE_S to go before it lets go of the lock: waited for that, and a little more)
+        end = time.monotonic() + (STOPPING_WAIT_S if os.path.exists(self.state_dir + "/.stopping") else 0.5)
         while True:
             try:
                 fcntl.flock(self.lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)

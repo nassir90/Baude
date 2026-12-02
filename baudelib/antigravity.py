@@ -822,21 +822,7 @@ class AntigravityProc(ClaudeProc):
         if self.own_turn is not None:
             self.own_turn.cancel()
         self.subagents.stop()
-        if self.p.poll() is None:
-            try:
-                os.killpg(self.p.pid, signal.SIGTERM)
-            except OSError:
-                self.p.terminate()
-            timer = threading.Timer(3, self.kill_hard)
-            timer.daemon = True
-            timer.start()
-
-    def kill_hard(self):
-        if self.p.poll() is None:
-            try:
-                os.killpg(self.p.pid, signal.SIGKILL)
-            except OSError:
-                self.p.kill()
+        super().kill()  # (asked to end, its group with it, and made to: ClaudeProc's)
 
 
 def probe(exe, cwd, profile="", timeout=90, home=None):

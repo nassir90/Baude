@@ -270,24 +270,37 @@ class ClaudeProc:
         self.send({"type": "control_response",
                    "response": {"subtype": "success", "request_id": request_id, "response": response}})
 
-    KILL_WAIT = 3  # s for a claude told to end (SIGTERM) to go, before it's killed outright: one stuck won't
+    KILL_WAIT = 10  # s for a claude told to end (SIGTERM) to go, before it's killed outright, as docker stop and
+    # systemd give a process (BaudeInternal#474): long enough to write what it has; one stuck won't
 
     def kill(self):
+        """Told to end (SIGTERM, terminate), and killed outright (kill_hard) if it's still there KILL_WAIT later."""
         if self.p.poll() is None:
-            self.p.terminate()
+            self.terminate()
             timer = threading.Timer(self.KILL_WAIT, self.kill_hard)
             timer.daemon = True
             timer.start()
         self.close_stdin()
 
-    def kill_hard(self):
-        """One told to end that hasn't (kill): killed outright, with what it runs (a hung command, its MCP servers) if
-        it leads a group of its own, as it's started in one; else it alone."""
+    def _signal(self, sig):
+        """sig to it and what it runs (a command, its MCP servers) if it leads a group of its own, as it's started in
+        one; else to it alone. Nothing if it's gone."""
         if self.p.poll() is not None:
             return
         try:
             if os.getpgid(self.p.pid) == self.p.pid:
-                return os.killpg(self.p.pid, signal.SIGKILL)
+                return os.killpg(self.p.pid, sig)
         except OSError:
             pass
-        self.p.kill()
+        try:
+            self.p.send_signal(sig)
+        except OSError:
+            pass
+
+    def terminate(self):
+        """Asked to end (SIGTERM): what it has written, and it goes."""
+        self._signal(signal.SIGTERM)
+
+    def kill_hard(self):
+        """One told to end that hasn't (kill): killed outright (SIGKILL), with what it runs."""
+        self._signal(signal.SIGKILL)

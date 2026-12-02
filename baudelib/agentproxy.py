@@ -516,6 +516,11 @@ class ProxiedProc(ClaudeProc):
     def close_stdin(self):
         self._send({"op": "close"})
 
+    def terminate(self):  # (it runs on another host: told to go there, whatever's asked: kill)
+        self.kill()
+
+    kill_hard = terminate
+
     def kill(self):
         if self.ended:
             return

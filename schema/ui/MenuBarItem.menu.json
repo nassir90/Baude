@@ -22,8 +22,11 @@
     },
     {
       "name": "Quit",
-      "shows": "\"Quit Baude's Host Process\".",
+      "shows": "\"Quit Baude's Host Process\". Quitting (or a restart, an update's too) gives each agent 10 s to go, as docker stop and systemd do: its stdin closed first, told to end (SIGTERM, its commands with it) 5 s on, killed (SIGKILL) at 10 s, before the host process goes, so none's left running after it.",
       "copy": ["host_menu.quit"]
     }
+  ],
+  "decisions": [
+    {"said": "(BaudeInternal#474, paraphrased) Baude should restart more gracefully, as other open-source daemons do: give processes about 10 seconds to end themselves", "rule": "Every host process stopping (quit, restart, update) gives its agents 10 s: stdin closed, SIGTERM halfway, SIGKILL at the end, waited for before it goes; one starting meanwhile waits for it that long and more.", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#474"}]}
   ]
 }

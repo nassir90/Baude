@@ -105,18 +105,13 @@ fun TabStrip(b: Browser, pick: (String) -> Unit, close: (String) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().background(c.frame)) {
         val n = b.strip.size.coerceAtLeast(1)
         val wide = maxOf(TAB_MIN, (maxWidth - 12.dp - 6.dp * (n - 1)) / n)
-        val scroll = rememberScrollState()
-        val step = with(LocalDensity.current) { (wide + 6.dp).toPx() }
-        val front = b.strip.indexOfFirst { it.id == b.selected.value }
-        LaunchedEffect(front, n) { // (the tab in front scrolled to, as Adw.TabBar scrolls to it)
-            if (front >= 0) scroll.animateScrollTo((front * step).toInt().coerceAtMost(scroll.maxValue))
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 6.dp, vertical = 3.dp),
+        val strip = rememberStrip(b.strip.indexOfFirst { it.id == b.selected.value }) // (the tab in front in view)
+        Row(Modifier.fillMaxWidth().horizontalScroll(strip.scroll).padding(horizontal = 6.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            for (t in b.strip) {
+            b.strip.forEachIndexed { i, t ->
                 val front = t.id == b.selected.value
                 Row(
-                    Modifier.width(wide).height(Gap.barButton).clip(RoundedCornerShape(8.dp))
+                    Modifier.width(wide).then(strip.item(i)).height(Gap.barButton).clip(RoundedCornerShape(8.dp))
                         .then(if (front) Modifier.background(c.fg.copy(alpha = 0.1f)) else Modifier)
                         .clickable { pick(t.id) }.padding(start = 8.dp, end = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,

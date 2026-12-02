@@ -431,5 +431,17 @@
     "53d-live-tail",
     "63-zoomed",
     "01-empty"
+  ],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#433, paraphrased) after pasting into the agent's text box, ⌘Z doesn't undo",
+      "rule": "Every composer that makes markdown live (bullets for '- ') makes them in the same undo step as the typing or paste that called for them, and never again on what an undo or redo puts back: one ⌘Z takes a paste back whole, and redo puts it back whole.",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#433"
+        }
+      ]
+    }
   ]
 }

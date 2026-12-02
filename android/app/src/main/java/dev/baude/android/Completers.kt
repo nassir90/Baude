@@ -250,9 +250,22 @@ object MentionList {
         return REF_STEPS.indexOfFirst { age < it }.let { if (it < 0) REF_STEPS.size else it }
     }
 
+    /** Whether w starts a word of name: at its start or after . / _ - : or a space (no Regex made for each name and
+     * key: the search runs as each key's typed). */
+    private fun atWordStart(name: String, w: String): Boolean {
+        var i = name.indexOf(w)
+        while (i >= 0) {
+            if (i == 0 || name[i - 1] in "./_-:" || name[i - 1].isWhitespace()) return true
+            i = name.indexOf(w, i + 1)
+        }
+        return false
+    }
+
+    private val SPACES = Regex("\\s+")
+
     private fun word(name: String, canon: String, extra: String, w: String): Int? {
         if (name.startsWith(w)) return 0
-        if (Regex("(?:^|[./_\\-\\s:])" + Regex.escape(w)).containsMatchIn(name)) return 1
+        if (atWordStart(name, w)) return 1
         if (w in name) return 2
         if (canon.isNotEmpty() && (canon.startsWith(w) || w in canon)) return 3
         var from = 0
@@ -265,7 +278,7 @@ object MentionList {
      * (lookup.ref_palette_rank). */
     private fun rank(r: Ref, q: String, now: Double): List<Double>? {
         val name = (r.label ?: r.surface).lowercase()
-        val words = q.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val words = q.split(SPACES).filter { it.isNotEmpty() }
         if (words.isEmpty()) {
             val step = recency(r, now)
             return listOf(0.0, 0.0, 0.0, step.toDouble(), if (step < REF_STEPS.size) -item(r)!! else 0.0, name.length.toDouble())

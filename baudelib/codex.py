@@ -508,6 +508,7 @@ class CodexProc(AppServer):
         self.effort = codex_effort(catalog, model, effort)
         self.init_rid = "codex-initialize"
         self.asks, self.streams, self.patches = {}, {}, {}
+        self.held = {}  # (an item's streamed text not sent yet: a line that may be a directive, till it's whole)
         self.tools = set()
         self.inputs = deque()
         self.steers = []  # (messages sent as a turn's being started: given it once it has (steer))
@@ -691,6 +692,7 @@ class CodexProc(AppServer):
             self.starting = True
             self.interrupting = False
             self.streams.clear()
+            self.held.clear()
             self.tools.clear()
             self.patches.clear()
             self.asks.clear()
@@ -755,7 +757,17 @@ class CodexProc(AppServer):
             self.rpc("turn/interrupt", {"threadId": self.thread, "turnId": self.turn},
                      lambda _: None, lambda error: self.emit("_stderr", text=error))
 
-    def delta(self, item_id, text):
+    def delta(self, item_id, text, done=False):
+        """Streamed text of an item's, sent on with its directives said as the finished reply says them (directives):
+        a line that may be one held till it's whole; done: the item's finished, what's held sent."""
+        text = self.held.pop(item_id, "") + text
+        if not done:
+            start = text.rfind("\n") + 1
+            if text[start:].lstrip()[:2] in ("", ":", "::") and text[start:]:
+                text, self.held[item_id] = text[:start], text[start:]
+        text = directives(text)
+        if not text:
+            return
         if item_id not in self.streams:
             index = self.streams[item_id] = next(self.indices)
             self.emit("stream_event", event={"type": "message_start", "message": {"id": item_id}})
@@ -770,8 +782,10 @@ class CodexProc(AppServer):
     def item(self, item, completed):
         kind, item_id = item["type"], item["id"]
         if kind in ("agentMessage", "plan") and completed:
+            if item_id in self.held:
+                self.delta(item_id, "", done=True)
             if kind == "agentMessage":
-                self.last_text = item["text"]
+                self.last_text = directives(item["text"])
             self.assistant(item_id, {"type": "text", "text": directives(item["text"])})
         elif kind == "reasoning" and completed and item.get("summary"):
             self.assistant(item_id, {"type": "thinking", "thinking": "\n".join(item["summary"])})

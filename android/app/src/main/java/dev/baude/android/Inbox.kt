@@ -681,7 +681,7 @@ private fun ChatRow(item: Item, tag: String?, onClick: () -> Unit) {
 /** A group's heading (Pending requests, Running), as home's sections' are; folded: Dismissed's, with the arrow home's
  * sections have, tapped to fold it (toggle); small: a day's under it. */
 @Composable
-private fun GroupHead(text: String, folded: Boolean? = null, small: Boolean = false, toggle: () -> Unit = {}) {
+internal fun GroupHead(text: String, folded: Boolean? = null, small: Boolean = false, toggle: () -> Unit = {}) {
     val c = LocalBaude.current
     val skin = LocalSkin.current?.takeIf { LocalOverScene.current } // (over a theme's scene: the skin's title, white)
     val style = Type.folder.copy(fontSize = Type.body.fontSize * 0.93f).let { if (skin != null) it.skinned(skin, 1.5f).overScene(skin) else it }

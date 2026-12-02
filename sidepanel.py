@@ -30,7 +30,7 @@ from widgets import Spinner  # noqa: E402,F401
 from widgets import (  # noqa: E402,F401
     discard, empty_label, globe_icon, load_settings, pretty_path, save_settings, themed_icon, walk,
 )
-from markdownview import CodeBlock, MarkdownView, sel_label  # noqa: E402,F401
+from markdownview import CodeBlock, MarkdownView, group_header, sel_label  # noqa: E402,F401
 from panels import natural_height  # noqa: E402,F401
 from pickers import TreeList  # noqa: E402,F401
 import botmemory  # noqa: E402  (a Bot's memory, the side panel's Memory page: beside this file)
@@ -50,6 +50,100 @@ from refpopovers import (  # noqa: E402
     kube_running_rows, name_markup, ref_busy, ref_kind_label, ref_known_text, ref_location_buttons, ref_run_names,
     ref_status_text, ref_status_tip,
 )
+
+
+class Finished:
+    """A list's finished rows (live: subagents', processes'): dimmed as they finish, and FINISHED_S on moved under it
+    into a Finished section (make: another such list), folded till it's opened (its caret, as the Inbox's Dismissed);
+    one that runs again back at the top of the live list. group(row, rows): the rows that move with a row, in order
+    (a subagent with those it started: they move once they've all finished). BaudeInternal#500, #501, #502."""
+    FINISHED_S = 300
+
+    def __init__(self, live, make, group=None):
+        self.live, self.group, self.at, self.timer, self.open = live, group, {}, None, False
+        self.done = make()
+        self.done.add_css_class("boxed-list")
+        for prop in ("margin-start", "margin-end"):  # (as wide as the live list, whenever its are set)
+            live.bind_property(prop, self.done, prop, GObject.BindingFlags.SYNC_CREATE)
+        self.done.set_visible(False)
+        self.header = group_header(wording.say("meta.finished"), True, self.toggle)
+        self.header.set_visible(False)
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        for child in (live, self.header, self.done):
+            self.box.append(child)
+
+    @staticmethod
+    def rows(lst):
+        out, i = [], 0
+        while (row := lst.get_row_at_index(i)) is not None:
+            out.append(row)
+            i += 1
+        return out
+
+    def set_finished(self, row, finished):
+        """A row's state: finished (dimmed, on the clock), or running again (back in the live list if it was moved)."""
+        if finished:
+            row.add_css_class("finished-row")
+            self.at.setdefault(row, time.monotonic())
+        else:
+            row.remove_css_class("finished-row")
+            self.at.pop(row, None)
+            while getattr(row, "tree_parent", None) is not None:  # (a started one: with its starter's whole tree)
+                row = row.tree_parent
+            if row.get_parent() is self.done:
+                moving = self.group(row, self.rows(self.done)) if self.group else [row]
+                for r in reversed(moving):
+                    self.done.remove(r)
+                    self.live.prepend(r)
+        self.sweep()
+
+    def sweep(self):
+        """Rows finished FINISHED_S ago (all of a group's) moved into the section; the next look set for the next due."""
+        now, due, moved = time.monotonic(), [], 0
+        rows = self.rows(self.live)
+        for row in rows:
+            if getattr(row, "tree_parent", None) is not None:  # (a started one: it moves with its starter)
+                continue
+            moving = self.group(row, rows) if self.group else [row]
+            if any(r not in self.at for r in moving):
+                continue
+            when = max(self.at[r] for r in moving) + self.FINISHED_S
+            if when > now:
+                due.append(when - now)
+                continue
+            for r in moving:  # (newest first there too: ahead of what was there, in their order)
+                self.live.remove(r)
+                self.done.insert(r, moved)
+                moved += 1
+        self.show()
+        if self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        if due:
+            self.timer = GLib.timeout_add_seconds(int(min(due)) + 1, self._woke)
+
+    def _woke(self):
+        self.timer = None
+        self.sweep()
+        return False
+
+    def show(self):
+        n = len(self.rows(self.done))
+        self.header.set_visible(n > 0)
+        self.done.set_visible(n > 0 and self.open)
+        self.live.set_visible(bool(self.rows(self.live)) or n == 0)  # (its "none yet" only when there's nothing)
+
+    def toggle(self):
+        self.open = not self.open
+        self.header.set_collapsed(not self.open)
+        self.show()
+
+    def clear(self):
+        self.at.clear()
+        if self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        self.show()
 
 
 class SidePanel(Gtk.Box):
@@ -117,7 +211,8 @@ class SidePanel(Gtk.Box):
         self.agent_list.add_css_class("boxed-list")
         self.agent_list.set_placeholder(self._empty(wording.say("side_panel.no_subagents")))
         self.agent_list.connect("row-activated", lambda _l, row: self.open_agent(row.tool_use_id))
-        self.agent_scroll = self._scrolled(self.agent_list)
+        self.agent_done = Finished(self.agent_list, self._agent_list, group=self._agent_tree)
+        self.agent_scroll = self._scrolled(self.agent_done.box)
         # (as wide as a subagent's square, edge to edge with it: opening, its row grows only down, never wider)
         self.agent_list.set_margin_start(0)
         self.agent_list.set_margin_end(widgets.INSIDE_GAP)
@@ -169,7 +264,8 @@ class SidePanel(Gtk.Box):
         self.proc_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.proc_list.add_css_class("boxed-list")
         self.proc_list.set_placeholder(self._empty(wording.say("side_panel.no_processes")))
-        self.proc_scroll = self._scrolled(self.proc_list)
+        self.proc_done = Finished(self.proc_list, lambda: Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE))
+        self.proc_scroll = self._scrolled(self.proc_done.box)
         self.proc_list.set_margin_start(0)  # (edge to edge with a process's square, as the subagents' list is)
         self.proc_list.set_margin_end(widgets.INSIDE_GAP)
         self.proc_stack.add_named(self.proc_scroll, "list")
@@ -456,10 +552,12 @@ class SidePanel(Gtk.Box):
             self.artifact_list.remove(chip)
             discard(chip)
         self.artifact_rows.clear()
-        for lst in (self.agent_list, self.proc_list):
-            while (row := lst.get_row_at_index(0)) is not None:
-                lst.remove(row)
-                discard(row)
+        for done in (self.agent_done, self.proc_done):
+            for lst in (done.live, done.done):
+                while (row := lst.get_row_at_index(0)) is not None:
+                    lst.remove(row)
+                    discard(row)
+            done.clear()
         self.agent_rows.clear()
         if isinstance(shown := self.detail_holder.get_child(), Gtk.Viewport):
             shown.set_child(None)  # (the subagent shown: its transcript goes with the rest)
@@ -514,6 +612,23 @@ class SidePanel(Gtk.Box):
             bits.append(task["activity"])
         return " · ".join(bits)
 
+    def _agent_list(self):
+        """Another list of subagents' rows as agent_list is (Finished's section): opening a row opens its page."""
+        lst = TreeList(line_x=8, selection_mode=Gtk.SelectionMode.NONE)
+        lst.connect("row-activated", lambda _l, row: self.open_agent(row.tool_use_id))
+        return lst
+
+    @staticmethod
+    def _agent_tree(row, rows):
+        """A subagent's row with those it started under it, in their order (rows: its list's): they move together."""
+        def under(r):
+            while r is not None:
+                if r is row:
+                    return True
+                r = getattr(r, "tree_parent", None)
+            return False
+        return [r for r in rows if under(r)]
+
     def update_agent(self, task):
         tid = task.get("tool_use_id") or task["task_id"]
         row = self.agent_rows.get(tid)
@@ -538,14 +653,15 @@ class SidePanel(Gtk.Box):
             if task.get("prompt"):
                 box.append(self.win.user_bubble(task["prompt"], []))
             self.agent_boxes[tid] = box
-            if parent is not None:  # right under its parent (newest first, like the top level)
-                self.agent_list.insert(row, parent.get_index() + 1)
+            if parent is not None:  # right under its parent (newest first, like the top level), in its list
+                (parent.get_parent() or self.agent_list).insert(row, parent.get_index() + 1)
             else:
                 self.agent_list.prepend(row)
         row.set_title(html.escape(task.get("description") or wording.say("side_panel.subagent")))
         row.set_subtitle(html.escape(self.describe(task, marked=True)))
         row.status.set_state({"running": "running", "completed": "done",
                               "interrupted": "interrupted"}.get(task.get("status"), "error"))
+        self.agent_done.set_finished(row, task.get("status") != "running")
         if self.agent_stack.get_visible_child_name() == "detail" and self.current == tid:
             self.set_detail_info(task)
             self.detail_status.set_state(row.status.state)
@@ -571,7 +687,7 @@ class SidePanel(Gtk.Box):
         self.agent_find.refresh()
         if from_row and self.agent_stack.get_visible_child_name() == "list" and row is not None:  # (from its row, seen)
             self.agent_expand.open("detail", row, self.detail_inside, **self.expand_parts(row), within=self.agent_scroll,
-                                   across=self.agent_list)
+                                   across=row.get_parent())
         else:
             self.agent_stack.set_visible_child_name("detail")
         self.show_page("agents")
@@ -605,7 +721,7 @@ class SidePanel(Gtk.Box):
             self.agent_stack.set_visible_child_name("list")
             return
         self.agent_expand.close("list", row, self.detail_inside, **self.expand_parts(row), within=self.agent_scroll,
-                                across=self.agent_list)
+                                across=row.get_parent())
 
     # ---- background processes
     def update_process(self, task):
@@ -636,6 +752,7 @@ class SidePanel(Gtk.Box):
         row.stop.set_visible(running)
         row.status.set_state("running" if running else {"completed": "done", "interrupted": "interrupted"}
                              .get(task.get("status"), "error"))
+        self.proc_done.set_finished(row, not running)
         if row is self.proc_shown:
             self.process_header(row)
         self.refresh_output(row, task)
@@ -671,7 +788,7 @@ class SidePanel(Gtk.Box):
         self.process_header(row)
         if self.proc_stack.get_visible_child_name() == "list" and self.stack.get_visible_child_name() == "processes":
             self.proc_expand.open("detail", row, row.inside, **self.proc_parts(row), within=self.proc_scroll,
-                                  across=self.proc_list)
+                                  across=row.get_parent())
         else:
             self.proc_stack.set_visible_child_name("detail")
         self.proc_holder.append(row.take_inside())  # (after: the row's picture taken with it in it)
@@ -689,9 +806,9 @@ class SidePanel(Gtk.Box):
         there)."""
         self.proc_expand.finish()
         row, self.proc_shown = self.proc_shown, None
-        if row is not None and animate and row.get_parent() is self.proc_list:
+        if row is not None and animate and row.get_parent() in (self.proc_done.live, self.proc_done.done):
             self.proc_expand.close("list", row, row.inside, **self.proc_parts(row), within=self.proc_scroll,
-                                   across=self.proc_list)
+                                   across=row.get_parent())
         else:
             self.proc_stack.set_visible_child_name("list")
         if row is not None:

@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 from baudelib import wire, wording
 from baudelib.serverstate import running_pid, state_home
@@ -31,12 +32,44 @@ def start_here(wait=20.0, follow_checkout=True, auto_update=False):
             pass
         if wire.wait_for_socket(path, 5):
             return True
+        if running_pid() == pid:  # (there, holding the lock, and not answering: wedged. Another started now would
+            return False          # only find it there and go, said in host.log each time: wedged_pid, restart_wedged)
     os.makedirs(state_home(), exist_ok=True)
     with open(os.path.join(state_home(), "host.log"), "ab") as log:
         subprocess.Popen([sys.executable, HEADLESS, "serve", *(["--follow-checkout"] if follow_checkout else []),
                           *(["--auto-update"] if auto_update else [])],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
     return wire.wait_for_socket(path, wait)
+
+
+def wedged_pid():
+    """This machine's host process, if it's running (it holds its lock) but doesn't answer on its socket: its pid,
+    for a head to offer to end it and start another (restart_wedged); else None."""
+    if (pid := running_pid()) is None or wire.wait_for_socket(wire.socket_path(), 0.5):
+        return None
+    return pid
+
+
+def restart_wedged(pid, grace=10.0):
+    """A wedged host process (wedged_pid) ended and another started: told to end (SIGTERM, its process group, its
+    agents with it, as it leads one), killed (SIGKILL) if it's still there grace seconds on, as a host's own stop
+    gives its agents (serverrun.GRACE_S); then start_here's. True once the new one answers."""
+    if running_pid() != pid:  # (gone or replaced meanwhile: the one there now's started, or found)
+        return start_here()
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
+        try:
+            os.killpg(pid, sig)
+        except OSError:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        end = time.monotonic() + wait
+        while running_pid() == pid and time.monotonic() < end:
+            time.sleep(0.1)
+        if running_pid() != pid:
+            break
+    return start_here()
 
 
 def log_path():

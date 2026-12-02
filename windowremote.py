@@ -1083,7 +1083,10 @@ class WindowRemote:
             if r is None and time.monotonic() < end:
                 return True
             wanted, _LOCAL_SERVER["wanted"] = _LOCAL_SERVER["wanted"], None
-            if r is None:
+            if r is None and (pid := baudelib.hosts.wedged_pid()) is not None:  # (there, not answering: ended and
+                self.set_host_error(wording.say("hosts.wedged", host=THIS_MACHINE, pid=pid), global_=True,  # started
+                                    action=(wording.say("hosts.restart_wedged"), lambda: self.restart_wedged(pid)))
+            elif r is None:
                 self.set_host_error(f"{THIS_MACHINE}'s host process didn't answer: "
                                     f"{pretty_path(baudelib.hosts.log_path())} may say why", global_=True)
             else:
@@ -1309,10 +1312,21 @@ class WindowRemote:
         self.retrying = msg
         self.update_banner()
 
-    def set_host_error(self, text, *, global_=False, gate=False):
-        """Show a daemon or host error in the top chat banner instead of appending a note at the bottom of the chat."""
-        self.host_error = (None if global_ else self.session_id, text, gate) if text else None
+    def set_host_error(self, text, *, global_=False, gate=False, action=None):
+        """Show a daemon or host error in the top chat banner instead of appending a note at the bottom of the chat.
+        action: (its button's label, what it does), if there's something to do about it."""
+        self.host_error = (None if global_ else self.session_id, text, gate, action) if text else None
         self.update_banner()
+
+    def restart_wedged(self, pid):
+        """This machine's host process, there but not answering (hosts.wedged_pid): ended and another started, off
+        the main loop; the chat reached again once it's there (local_server)."""
+        self.set_host_error(f"Restarting {THIS_MACHINE}'s host process…", global_=True)
+
+        def run():
+            baudelib.hosts.restart_wedged(pid)
+            GLib.idle_add(lambda: self.local_server(lambda _r: self.set_host_error(None), quiet=True) and False)
+        threading.Thread(target=run, daemon=True, name="restart-host").start()
 
     def banner_text(self, kind):
         """What the banner says (update_banner's kind), as markup: one waiting something out with its ellipsis."""
@@ -1409,7 +1423,8 @@ class WindowRemote:
             self.banner_timer = GLib.timeout_add(widgets.WorkingDots.STEP_MS, self.tick_banner)
         self.banner.set_button_label(wording.say("chat_banner.new_chat") if kind == "missing" else
                                      wording.say("subscriptions.title") if kind == "disabled" else
-                                     apart[2] if kind == "apart" else None)
+                                     apart[2] if kind == "apart" else
+                                     host_err[3][0] if kind == "host_err" and host_err[3] else None)
         self.banner.set_revealed(kind is not None)
         if getattr(self, "exhausted_timer", None) is not None:
             GLib.source_remove(self.exhausted_timer)

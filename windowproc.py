@@ -585,7 +585,7 @@ class WindowProc:
                 said = f"{name} wouldn't open this chat: {e}" if refused else wording.say("chat_notes.couldnt_reach", host=name, why=str(e))
                 # (dropped: said in the banner already. Attach failures go in the top banner, not the chat transcript)
                 if self.drop_running is None:
-                    self.host_error = (self.session_id, said, True)
+                    self.host_error = (self.session_id, said, True, None)
                     self.attach_said = (self.session_id, kind)
         if self.proc is not None:
             self.attach_said = self.missing_session = self.missing_reason = self.retaken = self.host_error = None

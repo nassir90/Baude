@@ -18,6 +18,8 @@
     "restart_agent": "Running {$model} for a chat on {$host}",
     "restart_failed": "Couldn't restart the daemon: {$why}",
     "daemon_restarted": "Daemon restarted",
+    "wedged": "{$host}'s host process (pid {$pid}) is running but not answering",
+    "restart_wedged": "Restart It",
     "now_deactivated": "{$host} deactivated",
     "now_activated": "{$host} activated",
     "looking_for_baude": "Looking for Baude on {$dest}",

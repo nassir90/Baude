@@ -366,5 +366,17 @@
     "55t-network-host-deactivated",
     "55c-network-session-asking",
     "55x2-network-desktop-elsewhere"
+  ],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#518, paraphrased) Baude can leave dead host processes lingering, with \"a host process is running here already\" again and again, and offers no way to kill them",
+      "rule": "Every head that finds this machine's host process running (holding its lock) but not answering says so in the chat banner, \"<machine>'s host process (pid N) is running but not answering\", with Restart It: it's ended (SIGTERM to it and its agents, SIGKILL 10 s on) and another started; no second one's started meanwhile only to find it there and go.",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#518"
+        }
+      ]
+    }
   ]
 }

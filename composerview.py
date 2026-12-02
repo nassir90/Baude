@@ -13,7 +13,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
 from baudelib import tokens, wire, wording  # noqa: E402
-from widgets import code_scale, ensure_icons  # noqa: E402
+from widgets import code_scale, ensure_icons, tab_step  # noqa: E402
 from markdownview import BULLET, INDENT_STEP, MarkdownView, SUB_BULLET, _ITEM, bullet_for, fence_spans  # noqa: E402
 
 
@@ -200,6 +200,64 @@ def word_stop(text, at, forward=True, hidden=lambda _i: False):
         return k  # (just before it: an unseen } before a full stop stays with what it closes)
 
 
+def quote_marker(line):
+    """The length of the "> " a quote line starts with (0: not a quote). Never shown, so the caret's never in it."""
+    return 0 if not line.startswith(">") else 2 if line.startswith("> ") else 1
+
+
+def quote_keys(view):
+    """A text view's quote lines (their "hidden" tag over the marker) as one place: the caret stays after the marker (a
+    step left from there goes to the line before), and Backspace there takes the whole marker off, the line text."""
+    buf = view.get_buffer()
+    state = {"was": None, "busy": False}
+
+    def marker(it):
+        start = it.copy()
+        start.set_line_offset(0)
+        end = start.copy()
+        if not end.ends_line():
+            end.forward_to_line_end()
+        n = quote_marker(buf.get_slice(start, end, True))
+        hidden = buf.get_tag_table().lookup("hidden")
+        return (start, n) if n and hidden is not None and start.has_tag(hidden) else (start, 0)
+
+    def moved(*_):
+        ins = buf.get_iter_at_mark(buf.get_insert())
+        was, state["was"] = state["was"], ins.get_offset()
+        start, n = marker(ins)
+        if state["busy"] or not n or ins.get_line_offset() >= n:
+            return
+        to = start.copy()
+        if was == start.get_offset() + n and start.get_line() > 0:
+            to.backward_char()  # (a step left from the line's start: the line before's end)
+        else:
+            to.forward_chars(n)
+        state["busy"] = True
+        buf.move_mark(buf.get_insert(), to) if buf.get_has_selection() else buf.place_cursor(to)
+        state["busy"] = False
+        state["was"] = to.get_offset()
+
+    def pressed(_c, keyval, _code, mods):
+        if keyval != Gdk.KEY_BackSpace or buf.get_has_selection() or mods & (
+                Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK | Gdk.ModifierType.ALT_MASK):
+            return False
+        ins = buf.get_iter_at_mark(buf.get_insert())
+        start, n = marker(ins)
+        if not n or ins.get_line_offset() != n:
+            return False
+        end = start.copy()
+        end.forward_chars(n)
+        buf.begin_user_action()
+        buf.delete(start, end)
+        buf.end_user_action()
+        return True
+
+    buf.connect("notify::cursor-position", moved)
+    keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    keys.connect("key-pressed", pressed)
+    view.add_controller(keys)
+
+
 def word_steps(view):
     """A text view's word steps by word_stop, its selection going with them with Shift, what its "hidden" tag hides (the
     notes' markup) not counted."""
@@ -356,6 +414,7 @@ class ComposerMarkdown:
         # it stays in an idle callback
         self.buf.connect_after("changed", lambda *_: (self.restyle_tags(), self.queue()))
         self.buf.connect("notify::cursor-position", self.on_cursor)
+        quote_keys(view)
 
     def colours(self):
         """Tag colours follow the view's text colour, so they work in light and dark themes."""
@@ -542,7 +601,7 @@ class ComposerMarkdown:
                 self._tag(hide, n, 0, h.end())
             elif line.startswith(">"):
                 self._tag_line("quote", n)
-                self._tag(hide, n, 0, 2 if line.startswith("> ") else 1)
+                self._tag("hidden", n, 0, quote_marker(line))  # (never shown, the caret's line too: its rule says it's one)
             elif m := _ITEM.match(line):
                 depth = min(5, len(m.group(1).expandtabs(4)) // 2)
                 self._tag_line(f"item{depth}", n)
@@ -630,10 +689,8 @@ def sends(state):
 def tab_key(markdown, keyval, state):
     """Tab or Shift+Tab in a box (ComposerMarkdown), as on a Record page: list items in or out a level, a code block's
     lines in or out four spaces. True if it did; elsewhere Tab is left to move the focus."""
-    if keyval not in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_KP_Tab) or \
-            state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK | Gdk.ModifierType.ALT_MASK):
-        return False
-    return markdown.indent(-1 if keyval == Gdk.KEY_ISO_Left_Tab or state & Gdk.ModifierType.SHIFT_MASK else 1)
+    step = tab_step(keyval, state)
+    return bool(step and markdown.indent(step))
 
 
 def newline_key(markdown, state):

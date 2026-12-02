@@ -153,6 +153,10 @@ tabbar tabbox > tabboxchild:focus-visible, tabbar tabbox > tabboxchild:focus-wit
 tabgrid > tabgridchild:focus:focus-visible .card, .navigation-sidebar > row:focus-visible:focus-within,
 entry:focus-within, spinbutton:focus-within, spinbutton.vertical > text:focus-within,
 row.entry.focused, row.spin.focused, editablelabel:focus-within { outline: none; }
+/* inside dialogs, keyboard Tab focus stays visible on buttons (a text box's caret already shows focus; a click clears
+   focus-visible in widgets.dialog_tabs) */
+dialog button { transition-property: background-color, color, opacity, border-color, box-shadow; }
+dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-offset: 2px; }
 .user-bubble { background: alpha(@accent_bg_color, 0.15); border-radius: {radius.bubble}; padding: {gap.bubble-v} {gap.bubble-h}; }
 .revert-turn { min-width: 24px; min-height: 24px; padding: 0; color: alpha(@view_fg_color, 0.6); }  /* (beside a
    message of yours, on hover: small, and the grey of the chat's notes, .sysnote's) */

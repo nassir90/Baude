@@ -737,8 +737,7 @@ class DiaryFind:
         if keyval in (Gdk.KEY_BackSpace, Gdk.KEY_Delete, Gdk.KEY_KP_Delete) and \
                 self._delete_at_link(keyval == Gdk.KEY_BackSpace):
             return True
-        if keyval in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_KP_Tab) and not self.pop.get_visible() and \
-                self._indent_items(-1 if keyval == Gdk.KEY_ISO_Left_Tab or state & Gdk.ModifierType.SHIFT_MASK else 1):
+        if not self.pop.get_visible() and (step := widgets.tab_step(keyval, state)) and self._indent_items(step):
             return True
         if Gdk.keyval_to_unicode(keyval) and not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK):
             self._out_of_marker()
@@ -765,7 +764,7 @@ class DiaryFind:
                 self.picks.move(steps[keyval])
                 self.pop_moved = True
             return True
-        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Tab) and self.pop_selected() is not None:
+        if keyval in widgets.PickList.ACCEPT_KEYS and self.pop_selected() is not None:
             if self._issue_list() and not self.pop_moved:
                 self.pop_sel.set_selected(0)  # (the number typed: not whatever the pointer's over)
             if self._link_list() and keyval != Gdk.KEY_Tab:

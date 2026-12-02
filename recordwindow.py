@@ -840,7 +840,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
     def ask_export(self, notebooks, name):
         """Settings → Export…: whether the glossary and the chats go too, then where the zip goes. Over Settings, which is
         still there if either's cancelled."""
-        d = Adw.AlertDialog(heading=f"Export {name}")
+        d = Adw.AlertDialog(heading=f"Export {name}", close_response="cancel")
         extras = Gtk.CheckButton(label="Include glossary and chats", tooltip_text=(
             "What's shown of the chats named in its notes, and what's been looked up in their folders"))
         d.set_extra_child(extras)
@@ -1222,7 +1222,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
     def ask_rename_chat(self, reader):
         """Rename… on a chat's tab (right-click): its title, to type in (rename_chat)."""
         chat = reader.chat
-        d = Adw.AlertDialog(heading="Rename chat")
+        d = Adw.AlertDialog(heading="Rename chat", close_response="cancel")
         e = Gtk.Entry(text=chat.get("title") or "", activates_default=True, hexpand=True)
         d.set_extra_child(e)
         d.add_response("cancel", wording.say("common.cancel"))
@@ -1465,7 +1465,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         notebook = self.current
         if notebook is None or name == HOME:
             return
-        d = Adw.AlertDialog(heading=f"Delete {short_page(name)}?")
+        d = Adw.AlertDialog(heading=f"Delete {short_page(name)}?", default_response="cancel", close_response="cancel")
         d.add_response("cancel", wording.say("common.cancel"))
         d.add_response("delete", wording.say("common.delete"))
         d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)

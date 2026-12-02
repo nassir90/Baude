@@ -23,7 +23,7 @@ import time
 from gi.repository import Adw, Gio, GLib, Gtk, Pango
 
 from baudelib import deps, icons, tokens, wire, wording
-from widgets import gone
+from widgets import dialog_tabs, gone
 from subscriptionparts import clock_24h, limit_label, limit_lines  # noqa: F401  (limit_label: the page's, as ever)
 
 PROVIDERS = (("claude", "report.claude", "claude"), ("codex", "programs.codex", "openai"),
@@ -1121,39 +1121,16 @@ def _limits(usage):
     return [(u.get("key", ""), u["name"], u["percent"], u.get("resets")) for u in usage]
 
 
-class _Fields(Gtk.Box):
-    """A dialog's form, its rows stacked: Tab goes through them top to bottom, but last (a row, or None) after all the
-    others (an Add account dialog's tabs: Tab from the account name goes past them to the box picked)."""
-
-    def __init__(self, **kw):
-        super().__init__(**kw)
-        self.last = None
-
-    def do_focus(self, direction):
-        if direction not in (Gtk.DirectionType.TAB_FORWARD, Gtk.DirectionType.TAB_BACKWARD):
-            return Gtk.Box.do_focus(self, direction)
-        rows = list(_children(self))
-        if self.last in rows:
-            rows.remove(self.last)
-            rows.append(self.last)
-        if direction == Gtk.DirectionType.TAB_BACKWARD:
-            rows.reverse()
-        if (at := self.get_focus_child()) in rows:
-            if at.child_focus(direction):
-                return True
-            rows = rows[rows.index(at) + 1:]
-        return any(row.child_focus(direction) for row in rows)
-
-
 def _form(page, heading, submit_label):
     """An AlertDialog over page whose form (returned with its status line and submit button) stays open till what's
     sent is done: Close is its only response."""
     dialog = Adw.AlertDialog(heading=heading, close_response="cancel")
-    form = _Fields(orientation=Gtk.Orientation.VERTICAL, spacing=8, width_request=360)  # (room for the token's hint)
+    form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, width_request=360)  # (room for the token's hint)
     status = Gtk.Label(xalign=0, wrap=True, selectable=True, visible=False)
     submit = Gtk.Button(label=submit_label, css_classes=["suggested-action"])
     dialog.set_extra_child(form)
     dialog.add_response("cancel", wording.say("common.close"))
+    dialog_tabs(dialog)
 
     def say(text):
         status.set_text(text or "")
@@ -1184,7 +1161,7 @@ class _Source:
     something's typed; Folder shows the existing signed-in folder's box (folder_hint), the button use; Login neither,
     the button sign_in."""
 
-    def __init__(self, form, folder_hint, token_hint, submit, sign_in, use, save):
+    def __init__(self, dialog, form, folder_hint, token_hint, submit, sign_in, use, save):
         self.submit, self.sign_in, self.use, self.changed = submit, sign_in, use, None
         self.new = Gtk.ToggleButton(label=wording.say("subscriptions.new_login"), active=True)
         self.keyed = Gtk.ToggleButton(label=wording.say("subscriptions.token_tab"), group=self.new)
@@ -1201,7 +1178,7 @@ class _Source:
             t.connect("toggled", lambda t: t.get_active() and self.picked())
         self.new.connect("toggled", lambda t: t.get_active() and self.picked())
         form.append(self.tabs)
-        form.last = self.tabs
+        dialog_tabs(dialog, tail=(self.tabs,))
         form.append(self.token)
         form.append(self.folder)
         self.picked()
@@ -1261,8 +1238,8 @@ def add_claude(page):
                                                      "folder": source.path()}, (name, *source.inputs()))
         say("")
         login.start({"what": "sign_in", "provider": "claude", "name": label})
-    source = _Source(form, "subscriptions.claude_folder_hint", "subscriptions.token_hint", submit, "sign_in.sign_in",
-                     "subscriptions.use_folder", save)
+    source = _Source(dialog, form, "subscriptions.claude_folder_hint", "subscriptions.token_hint", submit,
+                     "sign_in.sign_in", "subscriptions.use_folder", save)
     login = _ClaudeLogin(page, dialog, submit, (name, *source.inputs()), save)
     source.changed = login.dismiss
     for w in (login, status, submit):
@@ -1271,7 +1248,7 @@ def add_claude(page):
     name.connect("activate", save)
     dialog.connect("response", lambda *_: login.stop())
     dialog.present(page)
-    return dialog
+    name.grab_focus()
     return dialog
 
 
@@ -1419,7 +1396,7 @@ def add_claude_token(page):
     submit.connect("clicked", save)
     token.connect("activate", save)
     dialog.present(page)
-    return dialog
+    name.grab_focus()
     return dialog
 
 
@@ -1447,8 +1424,8 @@ def add_codex(page):
                                                      "home": source.path()}, (name, *source.inputs()))
         say("")
         card.start({"what": "sign_in", "name": label}, label)
-    source = _Source(form, "subscriptions.codex_home_hint", "subscriptions.openai_key_hint", submit, "sign_in.sign_in",
-                     "subscriptions.use_profile", save)
+    source = _Source(dialog, form, "subscriptions.codex_home_hint", "subscriptions.openai_key_hint", submit,
+                     "sign_in.sign_in", "subscriptions.use_profile", save)
     card = CodexLogin(page, submit, (name, *source.inputs()), save)
     source.changed = card.dismiss
     for w in (card, status, submit):
@@ -1457,7 +1434,7 @@ def add_codex(page):
     name.connect("activate", save)
     dialog.connect("response", lambda *_: card.stop())
     dialog.present(page)
-    return dialog
+    name.grab_focus()
     return dialog
 
 
@@ -1474,6 +1451,7 @@ def add_antigravity(page):
     tabs.append(folder_tab)
     folder = Gtk.Entry(placeholder_text=wording.say("subscriptions.antigravity_folder_hint"), visible=False)
     form.append(tabs)
+    dialog_tabs(dialog, tail=(tabs,))
     form.append(folder)
     card = _ClaudeLogin(page, dialog, submit, (name, login_tab, folder_tab, folder), lambda *_: save(),
                         signing_in="subscriptions.antigravity_signing_in")
@@ -1507,7 +1485,7 @@ def add_antigravity(page):
     folder.connect("activate", save)
     dialog.connect("response", lambda *_: card.stop())
     dialog.present(page)
-    return dialog
+    name.grab_focus()
     return dialog
 
 
@@ -1815,6 +1793,7 @@ def rename(page, account):
     submit.connect("clicked", save)
     name.connect("activate", save)
     dialog.present(page)
+    name.grab_focus()
     return dialog
 
 
@@ -1832,6 +1811,7 @@ def sign_in_again(page, account):
         submit.connect("clicked", save)
         token.connect("activate", save)
         dialog.present(page)
+        token.grab_focus()
         return dialog
     if account["provider"] == "claude":
         dialog, form, status, submit, say = _form(page, wording.say("subscriptions.sign_in_heading",
@@ -1883,7 +1863,7 @@ def sign_in_again(page, account):
 
 def remove(page, account):
     dialog = Adw.AlertDialog(heading=wording.say("subscriptions.remove_heading", name=account["name"]),
-                             close_response="cancel")
+                             default_response="cancel", close_response="cancel")
     dialog.add_response("cancel", wording.say("common.cancel"))
     dialog.add_response("remove", wording.say("common.remove"))
     dialog.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)

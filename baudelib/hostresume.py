@@ -126,7 +126,7 @@ def turn_over(server, s, proc, msg):
     if reset is None or key is None:
         return
     off = accounts.auto_off(key)
-    if off is not None and off["until"] is None and accounts.auto_resume(key):
+    if off is not None and off["until"] is None:
         accounts.mark_auto_off(key, after(reset))  # (disabled by itself before its limit's reset was known)
     keep(server, s, reset)
 
@@ -165,8 +165,8 @@ def due(server):
     with server.lock:
         if server.stopped.is_set():
             return None
-        for key, off in accounts.auto_off().items():
-            if off["until"] is None or not accounts.auto_resume(key):
+        for key, off in accounts.auto_off().items():  # (Auto Resume on Reset or not: it's its chats', BaudeInternal#467)
+            if off["until"] is None:
                 continue
             if off["until"] > now:
                 waits.append(off["until"] - now)

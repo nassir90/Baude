@@ -157,6 +157,13 @@ An entry or a part may carry:
   functions are profiled is the developers' call, a default set overridable over the mesh (2026-11-27, paraphrased).
   Source: `[{"issue": "BaudeInternal#205"}, {"session": "b3845b21-55ac-4aab-a769-fb8517403c51", "message":
   "41aef9c4-02f6-4496-ac8a-bb9737df5262"}, {"issue": "BaudeInternal#228"}, {"issue": "BaudeInternal#285"}]`.
+- **What an app says can be copied.** The text of every status page, banner and alert (its heading and body; not its
+  buttons, nor rows of its own) can be selected and copied on every app: an error, a path to a log, what didn't open.
+  The desktop makes every Adw.StatusPage, Adw.Banner and Adw.AlertDialog so as it's made (widgets.copyable); the
+  phone's StatusPage and chat banner are in a SelectionContainer. A label the focus comes to isn't shown all selected.
+  The owner asked that error text and file paths be selectable so agent error logs can be copied, and that other
+  places where text can't be selected for no reason be found (paraphrased). Source: `[{"issue":
+  "BaudeInternal#432"}, {"issue": "BaudeInternal#517"}]`.
 - **Every piece of text starts with a capital letter.** Whatever an app puts on screen starts with a capital: notes and
   messages (a chat's SystemNote, an error, a status line) in sentence case ("Interrupted", "Model → Opus", "Committed on
   main", "Claude couldn't save this chat: the disk is full"), buttons, menu items and links in Title Case ("Show in

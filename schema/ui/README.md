@@ -157,6 +157,12 @@ An entry or a part may carry:
   functions are profiled is the developers' call, a default set overridable over the mesh (2026-11-27, paraphrased).
   Source: `[{"issue": "BaudeInternal#205"}, {"session": "b3845b21-55ac-4aab-a769-fb8517403c51", "message":
   "41aef9c4-02f6-4496-ac8a-bb9737df5262"}, {"issue": "BaudeInternal#228"}, {"issue": "BaudeInternal#285"}]`.
+- **A program is found where its installer put it.** A host finds a program (schema/deps' which) on PATH, else in the
+  folders installers use (baudelib.BIN_FOLDERS, put after PATH as each process starts: ~/.local/bin, Homebrew's,
+  /usr/local/bin, npm's and bun's global ones), so one started by launchd or ssh with a short PATH finds what's
+  installed, and what that runs (an npm launcher's node) too; every program's found so, Codex as Antigravity and
+  Claude. The owner asked that Codex look in ~/.local/bin as Gemini does, not only on PATH (paraphrased). Source:
+  `[{"issue": "BaudeInternal#437"}]`.
 - **What an app says can be copied.** The text of every status page, banner and alert (its heading and body; not its
   buttons, nor rows of its own) can be selected and copied on every app: an error, a path to a log, what didn't open.
   The desktop makes every Adw.StatusPage, Adw.Banner and Adw.AlertDialog so as it's made (widgets.copyable); the

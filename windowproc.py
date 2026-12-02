@@ -1008,6 +1008,11 @@ class WindowProc:
         inbox = getattr(self, "inbox_tabs", None)
         return inbox if inbox is not None and self.main_stack.get_visible_child_name() == "inbox" else self.tabs
 
+    def focus_composer(self):
+        """Put the caret in the chat's message box when the chat is shown and writable (opening a chat or New session)."""
+        if self.composer.get_visible() and (not self.get_mapped() or self.composer.get_mapped()):
+            self.input.grab_focus()
+
     def new_session(self, run_in=None, group=None, carry=False, agent=False):
         """A new chat in this folder; agent: keep the unstarted Bot child draft; run_in: the folder claude runs in, if not this one (a worktree picked with
         Open folder…). A worktree's chat's folder is its repository, so a new one from there starts in that. group:
@@ -1047,7 +1052,7 @@ class WindowProc:
         self.apply_read_only()
         self.sidebar.fill()
         self.panel.git_page.chat_changed()  # (its own Git page, in this folder too)
-        self.input.grab_focus()
+        self.focus_composer()
 
     # ---- read-only sessions (☰ → Read-only session): no text box, for a chat you only watch (tailing one with
     # Signal on, say); the status line, with the context it uses, stays. Remembered per session. An archived chat is
@@ -1232,8 +1237,6 @@ class WindowProc:
         buf = self.input.get_buffer()
         text = ComposerMarkdown.to_markdown(
             buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)).strip()
-        if (text or self.attachments) and self.resume_pending:
-            self.begin_resume()
         if not text and not self.attachments:
             return
         # (sent: still listed in the sidebar once the composer's emptied, before the chat's first saved)
@@ -1358,6 +1361,7 @@ class WindowProc:
         text = "\n\n".join(t.text for t in turns if t.text)
         atts = [a for t in turns for a in t.atts]
         said = turns[0].said if len(turns) == 1 and turns[0].said else str(uuid.uuid4())
+        self.drawn_uuids.add(said)
         self.add(UserTurn(self, self.user_bubble(text, atts), text, said))
         self.stick_bottom, self.restore_scroll = True, None
         sid = self.session_id
@@ -1541,6 +1545,8 @@ class WindowProc:
         self.cut_pending = None  # (written to: no longer a turn cut short; its host forgets its own as it's sent)
         if getattr(self, "agent_draft", None) is not None:
             return self.start_agent_draft(text, again)
+        if self.resume_pending:
+            self.begin_resume()
         going = getattr(self, "cut_continuing", False) and text == CUT_CONTINUE  # (Continue's: not the box's to keep)
         if not going:
             self.cut_continuing = False
@@ -1592,6 +1598,7 @@ class WindowProc:
         self.refresh_attach_strip()
         said = getattr(self, "send_said", None) or str(uuid.uuid4())  # (claude keeps it as the message's: what a
         self.send_said = None  # revert names, revert_to)
+        self.drawn_uuids.add(said)
         sent = self.add(UserTurn(self, self.user_bubble(text, atts), text, said))
         sent.add_css_class("unacked")  # (greyed till its model takes it up: heard_agent, #353)
         self.unacked = [*getattr(self, "unacked", []), sent]

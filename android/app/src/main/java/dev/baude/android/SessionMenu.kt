@@ -86,9 +86,9 @@ object Groups {
 /** How a row's menu opens a chat (host, session): the home list's or the Inbox's own. */
 val LocalOpenChat = compositionLocalOf<(String, String) -> Unit> { { _, _ -> } }
 
-/** A Bot's New session (Baude's new_agent_session): a blank chat nested under Bot s on its host h, in its folder and
+/** A chat's New session (Baude's new_agent_session): a blank chat nested under chat s on its host h, in its folder and
  * group on its model and effort, a draft till it's written in, opened once its host has it. */
-fun newBotSession(h: String, s: Msg.Session, open: (String, String) -> Unit) {
+fun newChildSession(h: String, s: Msg.Session, open: (String, String) -> Unit) {
     hostState(h)?.let { toast(it); return }
     val group = s.group.orEmpty()
     val cwd = s.cwd?.ifBlank { null } ?: HomePrefs.folder(Mesh.app, h) ?: Mesh.conn(h)?.info?.home?.ifBlank { null } ?: "~"
@@ -156,7 +156,7 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
         }
         // (in groups, as the desktop's bot_menu: what it is; its conversation; where it's kept; it gone)
         if (s.bot != null && !gone) {
-            MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newBotSession(h, s, openChat) }
+            MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newChildSession(h, s, openChat) }
             if (canBot) MenuChoice(Wording.BotSettings.settings, false) { dismiss(); botting = true }
             if (canBot) MenuRow(Wording.BotMemory.edit) { page = "edit" } else
                 MenuChoice(Wording.Common.rename, false) { dismiss(); renaming = true }
@@ -173,6 +173,7 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
             }
         } else {
             if (!gone) MenuChoice(Wording.Common.rename, false) { dismiss(); renaming = true }
+            if (!gone) MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newChildSession(h, s, openChat) }
             if (!gone && canBot && top) MenuChoice(Wording.BotSettings.makeBot, false) { dismiss(); botting = true }
         }
         MenuDivider()

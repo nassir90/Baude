@@ -672,8 +672,8 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             self.apply_restart_state(restore)
         if self.proc is None:  # (a network session's is its server's, attached to already: open_remote)
             self.start_proc()
-        self.input.grab_focus()
         self.apply_read_only()  # (a session opened read-only before)
+        self.focus_composer()
 
     # ---- restart, keeping what's on screen
     # ---- feedback (Menu → Send Feedback…)
@@ -937,8 +937,6 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             return
         self.cut_waiting = self.cut_state() or time.time()  # (its line again, if Continue can't be sent after all)
         self.cut_pending = None
-        if self.resume_pending:
-            self.begin_resume()
         self.cut_continuing = True
         self.send_text(CUT_CONTINUE)
         if not self.busy:  # (not sent yet: its host still starting, said as Continuing…; or it couldn't be: Continue back)

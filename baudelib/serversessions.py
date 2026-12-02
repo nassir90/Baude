@@ -30,6 +30,7 @@ TOOLED = ("claude", "pi", "codex", "antigravity")  # (the programs given the hos
 
 ANSWERER_BACK_S = 120  # (s one who answers a chat's asks, gone, is waited for still: ask_timer)
 BOT_CHILD_ARCHIVE_S = 600  # (a finished chat a Bot started: time to talk to it again before it's archived)
+BOT_CHILD_RECHECK_S = 30  # (a finished one at work again: how soon it's looked at again)
 _BACKGROUNDED_RE = re.compile(r"Command (?:running in background|was manually backgrounded by user) with ID: "
                               r"(\S+?)\.?\s+Output is being written to: (\S+)")
 _ASYNC_AGENT_RE = re.compile(r"agentId: (\w+)")
@@ -587,6 +588,7 @@ class ServerSessions:
             s.meta.pop("resume_at", None)  # (and not resumed after a limit: it's going on now)
             if s.meta.pop("draft", None) and not s.meta.get("prompt"):  # (written in: a session of its own from now on,
                 s.meta["prompt"] = _said(msg)                           # listed and kept, titled by what was said)
+                s.meta["bot_child_reused"] = True  # (its user's own, under a Bot: never archived for time, #503)
                 if s.proc is None and not s.meta.get("fork_from") and not s.meta.get("spawned_by") and \
                         not s.meta.get("account_picked"):  # (its account: the default as it's first written in, picked since it was made too; one picked for it kept)
                     s.meta["profiles"] = accounts.defaults()
@@ -1531,7 +1533,8 @@ class ServerSessions:
                 quiet = time.monotonic()
                 self.stopped.wait(0.5)
             else:
-                waits = [s.used + self.idle_s - time.time() for s in running if self.stoppable(s)]
+                with self.lock:
+                    waits = [s.used + self.idle_s - time.time() for s in running if self.stoppable(s)]
                 waits.append(checked + CHECK_SOCKET_S - time.monotonic())
                 if (soon := self.tasks.due()) is not None:
                     waits.append(min(soon, 60))
@@ -1595,7 +1598,11 @@ class ServerSessions:
         with self.lock:
             due = [s.meta["bot_child_archive_at"] for s in self.sessions.values()
                    if not s.meta.get("archived") and isinstance(s.meta.get("bot_child_archive_at"), (int, float))]
-        return max(0, min(due) - time.time()) if due else None
+            held = any(s.meta.get("bot_child_done") and not s.meta.get("archived") and
+                       not s.meta.get("bot_child_reused") and s.meta.get("bot_child_archive_at") is None
+                       for s in self.sessions.values())  # (finished, but at work since: looked at again soon)
+        soon = max(0, min(due) - time.time()) if due else None
+        return min(soon, BOT_CHILD_RECHECK_S) if held and soon is not None else BOT_CHILD_RECHECK_S if held else soon
 
     def bot_child_spoken_to(self, s):
         """A message to a finished Bot child takes it off the archive clock for good."""
@@ -1607,15 +1614,39 @@ class ServerSessions:
         if s.meta.get("spawned_by") and s.meta.get("bot_of") and not followed and \
                 not s.meta.get("bot_child_reused") and not s.meta.get("archived") and \
                 not s.meta.get("resume_at"):
-            s.meta["bot_child_archive_at"] = time.time() + BOT_CHILD_ARCHIVE_S
+            s.meta["bot_child_done"] = True
+            if not self.at_work(s):
+                s.meta["bot_child_archive_at"] = time.time() + BOT_CHILD_ARCHIVE_S
             self.save(s)
             self.changed()
 
+    def at_work(self, s, depth=0):
+        """(lock held) Is a chat doing anything: at a turn, asking, running a command, a background task or a
+        subagent, running a task of its Bot's, or a chat it started that is (BaudeInternal#466, #522)?"""
+        if s.busy or getattr(s, "asks", None) or s.commands() or s.running_tasks() or self.tasks.running_for(s.id):
+            return True
+        return depth < 4 and any(self.at_work(c, depth + 1) for c in self.sessions.values()
+                                 if c.meta.get("spawned_by") == s.id and not c.meta.get("archived"))
+
     def archive_bot_children(self):
-        """(lock held) Finished Bot children whose ten minutes passed, unless they've begun another turn."""
+        """(lock held) Finished Bot children, ten minutes after they were last at work (at_work): their clock is off
+        while they are, so they aren't shown fading meanwhile. One written in by its user, or spoken to, is kept."""
+        now = time.time()
         for s in self.sessions.values():
-            if not s.meta.get("archived") and (due := s.meta.get("bot_child_archive_at")) is not None and \
-                    due <= time.time() and not s.busy:
+            due = s.meta.get("bot_child_archive_at")
+            if s.meta.get("archived") or s.meta.get("bot_child_reused") or \
+                    (due is None and not s.meta.get("bot_child_done")):
+                continue
+            if self.at_work(s):
+                if due is not None:
+                    s.meta.pop("bot_child_archive_at")
+                    self.save(s)
+                    self.dirty = True
+            elif due is None:
+                s.meta["bot_child_archive_at"] = now + BOT_CHILD_ARCHIVE_S
+                self.save(s)
+                self.dirty = True
+            elif due <= now:
                 s.meta["archived"] = True
                 s.meta.pop("bot_child_archive_at", None)
                 if s.proc is not None:
@@ -1625,10 +1656,10 @@ class ServerSessions:
                 self.dirty = True
 
     def stoppable(self, s):
-        """(lock held) Would an idle look stop a session's claude, once it's idle long enough (_look)? Not one at a
-        turn, asking, watched live, stopping already, or whose program forgets what it's said (apple-claude, and an
-        ephemeral session's, kept nowhere)."""
-        return s.proc is not None and not s.busy and not s.asks and not s.live and not s.meta.get("ephemeral") and \
+        """(lock held) Would an idle look stop a session's claude, once it's idle long enough (_look)? Not one at work
+        (at_work: a background shell or subagent of its own would go with it), watched live, stopping already, or
+        whose program forgets what it's said (apple-claude, and an ephemeral session's, kept nowhere)."""
+        return s.proc is not None and not self.at_work(s) and not s.live and not s.meta.get("ephemeral") and \
             not getattr(s.proc, "stopping", False) and models.program(s.meta.get("model"))["resumes"]
 
     def docs_key(self):

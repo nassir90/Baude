@@ -111,8 +111,8 @@
     },
     {
       "name": "Running",
-      "shows": "A group heading with the hosts filter at its right (the hosts whose chats it lists, as Settings' Hosts menus pick them; the desktop), then one row per chat at a turn, drawn as the sidebar's rows with the grey pulsing dot and a tag saying its model and host, and under each Bot whose task is running a row per run (Task “name”, its tree's line), which opens the Bot with its Tasks page. Left out when there are none.",
-      "decisions": [{"said": "(BaudeInternal#519, #530, paraphrased) the Inbox has room to show running chats' model and host, with filters, and should list running tasks as well as agents", "rule": "Every app's Running tags each chat with its model and host and lists a Bot's running task runs under it; the desktop filters it by host", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#519"}, {"issue": "BaudeInternal#530"}]}],
+      "shows": "A group heading with the hosts filter at its right (the hosts whose chats it lists, as Settings' Hosts menus pick them; All hosts till one's picked; still there when it filters every chat out), then one row per chat at a turn, drawn as the sidebar's rows with the grey pulsing dot and a tag saying its model and host, and under each Bot whose task is running a row per run (Task “name”, its tree's line), which opens the Bot with its Tasks page. Left out when there are none.",
+      "decisions": [{"said": "(BaudeInternal#519, #530, paraphrased) the Inbox has room to show running chats' model and host, with filters, and should list running tasks as well as agents", "rule": "Every app's Running tags each chat with its model and host and lists a Bot's running task runs under it, and filters it by host (all of them till others are picked)", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#519"}, {"issue": "BaudeInternal#530"}]}],
       "copy": [
         "signal.running"
       ],

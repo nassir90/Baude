@@ -568,8 +568,11 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     Mesh.tick.value
     val asks = Inbox.all()
     val pending = chatsWhere { Mesh.dot(it) == "waiting" || !it.asks.isNullOrEmpty() }
-    val running = chatsWhere { (it.state == "working" || !it.taskRuns.isNullOrEmpty()) && Mesh.dot(it) != "waiting" &&
+    val atWork = chatsWhere { (it.state == "working" || !it.taskRuns.isNullOrEmpty()) && Mesh.dot(it) != "waiting" &&
         it.asks.isNullOrEmpty() } // (a Bot whose task is running too: its run under it, #530)
+    val runHosts = Mesh.sessions.keys.toList()
+    var runPicks by remember { mutableStateOf(HostPicks.get(ctx, "inbox_running_hosts")) }
+    val running = HostPicks.shown(runPicks, runHosts, null, every = true).toSet().let { on -> atWork.filter { it.hostId in on } }
     val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
     AskPictures {
     CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null)) {
@@ -577,7 +580,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
         .sceneTouches()) {
         Column(Modifier.fillMaxSize()) {
             Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
-            if (asks.isEmpty() && pending.isEmpty() && running.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
+            if (asks.isEmpty() && pending.isEmpty() && atWork.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center) {
                 Text(Wording.Inbox.nothing, style = Type.body, color = c.dim, textAlign = TextAlign.Center)
             } else {
@@ -642,8 +645,11 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                             }
                         }
                     }
-                    if (running.isNotEmpty()) {
+                    if (atWork.isNotEmpty()) { // (filtered to none: its heading and filter still there, #519)
                         item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
+                        if (!folds("running")) item(key = "f:running") {
+                            HostsFilter("inbox_running_hosts", runHosts, null, every = true) { runPicks = it }
+                        }
                         if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
                                 .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) {

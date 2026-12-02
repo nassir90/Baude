@@ -1316,7 +1316,7 @@ class InboxPage(Gtk.ScrolledWindow):
         """Running's host filter (hostfilter's, kept as inbox_running_hosts): made once, as Running's first drawn."""
         if getattr(self, "hosts_filter", None) is None:
             import hostfilter
-            self.hosts_filter = hostfilter.HostsFilter(self.win, "inbox_running_hosts", self.refilter)
+            self.hosts_filter = hostfilter.HostsFilter(self.win, "inbox_running_hosts", self.refilter, every=True)
             self.hosts_filter.add_css_class("flat")
             self.hosts_filter.add_css_class("dim-label")  # (quiet beside the heading, as its own words are)
             self.hosts_filter.add_css_class("caption")
@@ -1329,15 +1329,17 @@ class InboxPage(Gtk.ScrolledWindow):
     def fill_others(self):
         listed = [s for s in network().sessions() if not s.get("archived") and not s.get("draft")]
         pending = [s for s in listed if s.get("state") == "waiting" or s.get("asks") or s.get("cut")]
+        every = self.running_hosts().picked() == "all"
         shown = {key for key, _where, _name in self.running_hosts().shown()}
-        running = [s for s in listed if (s.get("state") == "working" or s.get("task_runs")) and s not in pending
-                   and host_key_of(s) in shown]
+        at_work = [s for s in listed if (s.get("state") == "working" or s.get("task_runs")) and s not in pending]
+        running = [s for s in at_work if every or host_key_of(s) in shown]  # (filtered to none: its heading stays)
         def up(s):  # (its host there now or not: rows drawn while it was gone drawn again as it's back, #376)
             return getattr(s.get("server") or s.get("remote"), "state", None)
         key = tuple((s["id"], s.get("state"), s.get("cut"), up(s),
                      tuple((a.get("request_id"), a.get("tool"), str(a.get("input"))) for a in s.get("asks") or []))
                     for s in pending) + \
-            ("|",) + tuple((s["id"], up(s), s.get("model"), str(s.get("task_runs"))) for s in running)
+            ("|", bool(at_work)) + tuple((s["id"], up(s), s.get("state"), s.get("model"), str(s.get("task_runs")))
+                                         for s in running)
         if key == self.others_key:
             return
         self.others_key = key
@@ -1348,8 +1350,8 @@ class InboxPage(Gtk.ScrolledWindow):
         folded = set(load_settings().get("inbox_folded") or ())  # (Pending, Running: folded as the person left them)
         for name, heading, group in (("pending", wording.say("inbox.pending_requests"), pending),
                                      ("running", wording.say("signal.running"), running)):
-            if not group or sidebar is None:
-                continue
+            if not (group or group is running and at_work) or sidebar is None:  # (Running filtered to none: its heading,
+                continue                                                         # and its filter, still there)
             box = markdownview.group_header(heading, name in folded, lambda name=name: self.fold(name))
             if group is running:  # (which hosts' it lists: #519)
                 if (f := self.running_hosts()).get_parent() is not None:

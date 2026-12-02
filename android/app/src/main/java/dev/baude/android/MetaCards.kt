@@ -123,6 +123,26 @@ fun markColor(how: String): Color = when (how) {
     else -> LocalBaude.current.accentBg
 }
 
+/** What home's search is for, as its rows are drawn (foundIn): "" when it isn't searched. */
+val LocalSearched = androidx.compose.runtime.compositionLocalOf { "" }
+
+/** A row's name with each place home's search is found in it shaded, as a match found is on the desktop
+ * (chatfind.shade_found, the tokens' found colours): BaudeInternal#489. */
+@Composable
+fun foundIn(name: AnnotatedString): AnnotatedString {
+    val q = LocalSearched.current
+    if (q.isEmpty()) return name
+    val shade = if (LocalBaude.current.dark) Tokens.dark.found.match else Tokens.light.found.match // (the desktop's find_tints)
+    return buildAnnotatedString {
+        append(name)
+        var at = name.text.indexOf(q, ignoreCase = true)
+        while (at >= 0) {
+            addStyle(SpanStyle(background = shade), at, at + q.length)
+            at = name.text.indexOf(q, at + q.length, ignoreCase = true)
+        }
+    }
+}
+
 /** A name highlighted as its mark is (paint_label): its colour behind it, struck through if it's gone; plain when
  * it's not live (kept, or undone) or has no mark. */
 @Composable

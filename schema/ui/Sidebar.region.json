@@ -239,6 +239,18 @@
           "by": "type",
           "does": "Filters as it changes. A session stays if the text (case-insensitive) is in its title, its folder's name as the group label shows it, its worktree's folder name, or its Bot's name; for a session on another host also its folder path and its host's name. Searching shows every match in every group at once: collapsed groups open, \"Show N more\" limits are lifted, the open unsaved chat is not added. Clearing restores the grouping."
         }
+      ],
+      "decisions": [
+        {
+          "said": "(BaudeInternal#489, paraphrased) every other search shades what's found in the theme's highlight; the sidebar's chat search should too",
+          "rule": "Every app's chats search shades where what's searched for is in each listed chat's and Bot's name, in the find highlight every other search uses",
+          "decided": "2026-12-02",
+          "source": [
+            {
+              "issue": "BaudeInternal#489"
+            }
+          ]
+        }
       ]
     },
     {

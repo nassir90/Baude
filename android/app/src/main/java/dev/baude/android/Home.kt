@@ -497,7 +497,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                     var at = 0; rows.forEachIndexed { k, r -> if (r.depth == 0) at = k; a[k] = at } }
                 itemsIndexed(rows, key = { _, it -> sec.key + "/" + it.hostId + "/" + it.id }) { i, item ->
                     val kids = rows.getOrNull(i + 1)?.let { it.depth > item.depth } == true
-                    CompositionLocalProvider(LocalOpenChat provides open) {
+                    CompositionLocalProvider(LocalOpenChat provides open, LocalSearched provides query.trim()) {
                         if (skin != null && starts != null) {
                             val first = starts[i] == i
                             val last = rows.getOrNull(i + 1)?.let { starts[i + 1] != starts[i] } ?: true
@@ -940,7 +940,7 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Rows.gap)) {
             val title = chatName(s) ?: Wording.Common.untitled
             val mark = metaMark(item.hostId, item.id)
-            Text(markedName(title, mark?.how, mark != null), style = Type.body, color = if (dead || off ||
+            Text(foundIn(markedName(title, mark?.how, mark != null)), style = Type.body, color = if (dead || off ||
                 s.botChildArchiveAt != null || item.greyed) c.dim else c.fg, // (a finished Bot subagent on its archive
                 // clock: greyed, #382; archived, the chat last open or its agent: #406)
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -979,7 +979,7 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, onClick: () 
             Avatar(contact.name, Mesh.pictures[contact.pictureKey])
             Spacer(Modifier.width(Gap.avatarGap))
             val mark = metaMark(item.hostId, item.id)
-            Text(markedName(contact.name, mark?.how, mark != null), style = Type.bold, color = if (item.greyed) c.dim else c.fg, maxLines = 1,
+            Text(foundIn(markedName(contact.name, mark?.how, mark != null)), style = Type.bold, color = if (item.greyed) c.dim else c.fg, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             HeldTag(item.s)
             tag?.let { RowTag(it) }

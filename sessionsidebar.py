@@ -1066,6 +1066,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         row.info, row.dot, row.depth, row.tree_anchor = info, dot, 0, avatar
         if (mark := getattr(self, "marks", {}).get(info["id"])) is not None:  # (Meta's change: metalook.mark_row)
             metalook.mark_row(row, ("chat", info["id"]), mark, self.win.panel.meta, title)
+        self.shade_found(title)  # (over a Meta mark's colour, if it has one)
         click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
         click.connect("pressed", lambda g, n, x, y: self.show_menu(row, x, y))
         row.add_controller(click)
@@ -1085,6 +1086,12 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
     def held_tip(info):
         n = info.get("held") or 0
         return f"{n} message{'s' if n != 1 else ''} held for it, to send or delete in it" if n else ""
+
+    def shade_found(self, title):
+        """A row's title, while the chats are searched: where what's searched for is in it shaded, as every other
+        search's matches are (chatfind.shade_found, BaudeInternal#489)."""
+        import chatfind
+        chatfind.shade_found(title, self.search.get_text().strip())
 
     def session_row(self, info, depth=0, last=True):
         """Title ··· [dot] — one line; the dot only when something's happening (working, waiting for an answer,
@@ -1132,6 +1139,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         row.info, row.dot, row.depth, row.tree_anchor = info, dot, depth, title
         if (mark := getattr(self, "marks", {}).get(info["id"])) is not None:  # (Meta's change: metalook.mark_row)
             metalook.mark_row(row, ("chat", info["id"]), mark, self.win.panel.meta, title)
+        self.shade_found(title)  # (over a Meta mark's colour, if it has one)
         if not info.get("unsaved") and not info.get("ghost"):
             click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
             click.connect("pressed", lambda g, n, x, y: self.show_menu(row, x, y))

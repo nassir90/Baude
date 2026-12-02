@@ -85,10 +85,8 @@ fun sideQuestions(chat: Chat): (String, JSONObject) -> Unit = l@{ at, msg ->
         Op.CLAUDE -> {
             val m = Msg.Claude.from(msg).msg ?: return@l
             Ask.of(m)?.let { a -> // (no tools that ask: denied, as Baude's side questions deny them)
-                Mesh.ask(at, Msg.Input(session = q.sid, msg = JSONObject()
-                    .put("type", "control_response").put("response", JSONObject().put("subtype", "success")
-                        .put("request_id", a.rid).put("response", JSONObject().put("behavior", "deny")
-                            .put("message", "Side questions can't run tools that need permission.")))).json()) {}
+                Mesh.sendAnswer(at, q.sid, a.rid, JSONObject().put("behavior", "deny")
+                    .put("message", "Side questions can't run tools that need permission."))
             }
             when (m.optString("type")) {
                 "assistant" -> if (m.isNull("parent_tool_use_id")) for (b in m.optJSONObject("message")

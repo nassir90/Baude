@@ -116,5 +116,17 @@
     "02-turn-complete",
     "50d-dot-waiting",
     "55c-network-session-asking"
+  ],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#507, paraphrased) on the phone, Allow made the permission prompt go, but on leaving the chat and coming back the same prompt was there: the permission hadn't been applied",
+      "rule": "Every app's answer to a permission reaches its host: the phone keeps one whose connection went (or wasn't up) before the host had it, and sends it again as that host next lists the ask still waiting, the chat's prompt, the Inbox's and a side question's alike (Mesh.sendAnswer); one the host no longer lists is dropped.",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#507"
+        }
+      ]
+    }
   ]
 }

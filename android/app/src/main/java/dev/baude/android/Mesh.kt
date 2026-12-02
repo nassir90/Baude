@@ -603,6 +603,7 @@ object Mesh {
                     if (c.place is Place.Direct) LinkCache.keepSessions(hosts.mapNotNull { h -> sessions[h.id]?.let { h.id to it } }.toMap())
                     open?.takeIf { was && it.hostId == c.id && !isWorking(it) }?.let { Queue.flush(it) } // (a turn ended: what's queued sent)
                     Queue.sendLeft(c.id, left, now) // (and the queues of chats left at a turn that's ended)
+                    resend(c, now) // (permission answers whose connection went: sent again, if still asked)
                     Shares.look() // (its Bots, in the share sheet)
                     listing.server?.let { // (its mesh as it is now)
                         val restart = c.info?.restart?.json()?.toString()
@@ -750,8 +751,6 @@ object Mesh {
                 "The user chose not to answer. Carry on without their answers, or ask in your reply.")
             else -> JSONObject().put("behavior", "deny").put("message", "The user denied this tool use.")
         }
-        val msg = JSONObject().put("type", "control_response").put("response", JSONObject().put("subtype", "success")
-            .put("request_id", ask.rid).put("response", response))
         if (always) {
             c.request(Msg.AlwaysAllow(session = chat.sid, add = listOf(ask.tool)).json()) { r -> // (refused: not here either)
                 if (r.optString("op") == Op.ERROR) main.post {
@@ -759,11 +758,45 @@ object Mesh {
                 }
             }
         }
-        c.request(Msg.Input(session = chat.sid, msg = msg).json()) { r ->
-            if (r.optString("op") == Op.ERROR) main.post {
-                chat.said.value = "Couldn't answer: " + Msg.Error.from(r).said.orEmpty()
-                if (open === chat && chat.asks.none { it.rid == ask.rid }) chat.asks.add(ask) // (still asked: again)
-            }
+        sendAnswer(chat.hostId, chat.sid, ask.rid, response) { r ->
+            chat.said.value = "Couldn't answer: " + Msg.Error.from(r).said.orEmpty()
+            if (open === chat && chat.asks.none { it.rid == ask.rid }) chat.asks.add(ask) // (still asked: again)
+        }
+    }
+
+    /** A permission's answer sent: claude's control_response for rid, as sid's input. One whose connection went, or
+     * wasn't up, before the host had it is kept (unsent) and sent again as that host next lists the ask still
+     * waiting (resend): a phone's connection goes as it sleeps or changes network, and an answer with it was lost,
+     * the ask back as the chat was opened again (BaudeInternal#507). refused: the host had it and said no. */
+    fun sendAnswer(hostId: String, sid: String, rid: String, response: JSONObject, refused: (JSONObject) -> Unit = {}) {
+        val c = conns[hostId]
+        if (c == null) {
+            main.post { refused(Msg.Error(error = "the server isn't there").json()) }
+            return
+        }
+        val msg = JSONObject().put("type", "control_response").put("response", JSONObject().put("subtype", "success")
+            .put("request_id", rid).put("response", response))
+        val kept = Unsent(c.id, sid, rid, msg)
+        unsent.removeAll { it.hostId == c.id && it.rid == rid }
+        unsent.add(kept)
+        c.request(Msg.Input(session = sid, msg = msg).json()) { r ->
+            val error = if (r.optString("op") == Op.ERROR) Msg.Error.from(r).error else null
+            if (error == Connection.WENT || error == Connection.NOT_CONNECTED) return@request // (kept: sent again)
+            unsent.remove(kept)
+            if (error != null) main.post { refused(r) }
+        }
+    }
+
+    private class Unsent(val hostId: String, val sid: String, val rid: String, val msg: JSONObject)
+    private val unsent = java.util.concurrent.CopyOnWriteArrayList<Unsent>()
+
+    /** Answers kept unsent for a host, as it lists its chats: sent again where it still lists the ask waiting,
+     * dropped where it doesn't (answered after all, or its agent gone). */
+    private fun resend(c: Connection, now: List<Msg.Session>) {
+        for (u in unsent.filter { it.hostId == c.id }) {
+            unsent.remove(u)
+            val waiting = now.firstOrNull { it.id == u.sid }?.asks.orEmpty().any { it.requestId == u.rid }
+            if (waiting) sendAnswer(c.id, u.sid, u.rid, u.msg.getJSONObject("response").getJSONObject("response"))
         }
     }
 
@@ -782,11 +815,7 @@ object Mesh {
         if (session(hostId, sid)?.asks.orEmpty().none { it.requestId == rid }) return
         val response = if (allow) JSONObject().put("behavior", "allow")
             else JSONObject().put("behavior", "deny").put("message", "The user denied this tool use.")
-        val msg = JSONObject().put("type", "control_response").put("response", JSONObject().put("subtype", "success")
-            .put("request_id", rid).put("response", response))
-        this.ask(hostId, Msg.Input(session = sid, msg = msg).json()) { r ->
-            if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
-        }
+        sendAnswer(hostId, sid, rid, response) { r -> toast(Msg.Error.from(r).said.orEmpty()) }
     }
 
     val contacts: List<Contact>

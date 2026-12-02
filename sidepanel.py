@@ -54,9 +54,9 @@ from refpopovers import (  # noqa: E402
 
 class Finished:
     """A list's finished rows (live: subagents', processes'): dimmed as they finish, and FINISHED_S on moved under it
-    into a Finished section (make: another such list), folded till it's opened, with how many it holds; one that runs
-    again back at the top of the live list. group(row, rows): the rows that move with a row, in order (a subagent with
-    those it started: they move once they've all finished). BaudeInternal#500, #501, #502."""
+    into a Finished section (make: another such list), folded till it's opened (its caret, as the Inbox's Dismissed);
+    one that runs again back at the top of the live list. group(row, rows): the rows that move with a row, in order
+    (a subagent with those it started: they move once they've all finished). BaudeInternal#500, #501, #502."""
     FINISHED_S = 300
 
     def __init__(self, live, make, group=None):
@@ -66,7 +66,7 @@ class Finished:
         self.done.set_margin_start(live.get_margin_start())
         self.done.set_margin_end(live.get_margin_end())
         self.done.set_visible(False)
-        self.header = group_header(wording.say("side_panel.finished", n=0), True, self.toggle)
+        self.header = group_header(wording.say("side_panel.finished"), True, self.toggle)
         self.header.set_visible(False)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         for child in (live, self.header, self.done):
@@ -126,7 +126,6 @@ class Finished:
 
     def show(self):
         n = len(self.rows(self.done))
-        self.header.name.set_label(wording.say("side_panel.finished", n=n))
         self.header.set_visible(n > 0)
         self.done.set_visible(n > 0 and self.open)
         self.live.set_visible(bool(self.rows(self.live)) or n == 0)  # (its "none yet" only when there's nothing)

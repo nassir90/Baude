@@ -10,7 +10,7 @@
   "parts": [
     {
       "name": "list",
-      "shows": "A boxed list of process rows, as tall and wide as the Subagents rows, newest at the top; empty shows centred dim text. A row whose run has finished is greyed; five minutes after it finished (a subagent with the ones it started: once they all have) it moves under the list into Finished (N), a folded group header as the sidebar's, opened to show them, newest first; one that runs again goes back to the top of the list.",
+      "shows": "A boxed list of process rows, as tall and wide as the Subagents rows, newest at the top; empty shows centred dim text. A row whose run has finished is greyed; five minutes after it finished (a subagent with the ones it started: once they all have) it moves under the list into Finished, a folded group header with a caret as the Inbox's Dismissed, opened to show them, newest first; one that runs again goes back to the top of the list.",
       "copy": ["side_panel.no_processes", "side_panel.finished"],
       "decisions": [{"said": "(BaudeInternal#502, paraphrased) processes should be split the same way: running ones, and finished ones that grey out and go into a Finished section", "rule": "Every app's Processes page greys a finished row and moves it, five minutes on, into a folded Finished section under the running ones", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#502"}]}],
       "parts": [

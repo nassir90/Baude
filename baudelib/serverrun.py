@@ -24,6 +24,8 @@ from baudelib.serverstate import (
     APPS, BOT_PICTURE_MAX, Conn, FRAME_KEYS, Session, _mtime, _write_json, _write_text, bot_dir, bot_folder_name, clean_bot_of, clean_env,
 )
 
+GRACE_S = 10  # (how long a stopping host gives its agents to go, its whole stop, before it kills them: stop_procs)
+
 
 def catalogued_kube(item):
     """Is a catalogue's item of a cluster's (a Kubernetes object, a context, a workload)?"""
@@ -329,12 +331,27 @@ class ServerRunning:
         for p in procs:
             p.stopping = True
             p.close_stdin()  # (claude, its stdin closed, ends as it would at the end of a pipe)
-        end = time.monotonic() + 5
-        for p in procs:
+        # (asked first, its stdin closed; half the grace on, told to (SIGTERM); at its end, killed (SIGKILL), here
+        # and now, waited for: none's left running once the host's gone)
+        start = time.monotonic()
+        asked, end = start + GRACE_S / 2, start + GRACE_S
+        left = list(procs)
+        for when, act in ((asked, "terminate"), (end, "kill_hard")):
+            for p in list(left):
+                try:
+                    p.p.wait(timeout=max(0.05, when - time.monotonic()))
+                except Exception:  # (one that hasn't gone, in time: told, then made to)
+                    getattr(p, act, p.kill)()
+                    continue
+                left.remove(p)
+                with self.lock:
+                    self.quitting = {**self.quitting, "left": self.quitting["left"] - 1}
+                    self.said_quitting()
+        for p in left:  # (killed: gone in a moment)
             try:
-                p.p.wait(timeout=max(0.1, end - time.monotonic()))
-            except Exception:  # (one that doesn't, in time: made to)
-                p.kill()
+                p.p.wait(timeout=1)
+            except Exception:
+                pass
             with self.lock:
                 self.quitting = {**self.quitting, "left": self.quitting["left"] - 1}
                 self.said_quitting()

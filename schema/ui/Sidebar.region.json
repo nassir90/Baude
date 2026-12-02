@@ -69,6 +69,16 @@
               "issue": "BaudeInternal#202"
             }
           ]
+        },
+        {
+          "said": "(BaudeInternal#536, paraphrased) opening any chat should auto-focus the bottom text field just like clicking New session, with the focus logic consolidated into one shared path",
+          "rule": "On desktop, opening or clicking any writable chat or starting a New session focuses the bottom message box through one shared helper (focus_composer), without stealing focus when the composer is hidden or another main tab is open",
+          "decided": "2026-12-02",
+          "source": [
+            {
+              "issue": "BaudeInternal#536"
+            }
+          ]
         }
       ],
       "shows": "A flat button with a new-document icon and the words \"New session\", filling the row, left of the host picker. Tooltip \"Ctrl+N\".",

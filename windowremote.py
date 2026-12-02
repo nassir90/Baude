@@ -340,24 +340,38 @@ class WindowRemote:
         self.sync_remote(r, info["id"], fetched)
 
     def new_agent_session(self, parent):
-        """A Bot's sidebar → New session: an empty draft whose host and model are chosen in the normal header."""
+        """A chat's sidebar → New session: an empty child draft whose host and model are chosen in the normal header."""
         r = parent.get("remote")
-        if r is None or r.state != "alive" or r.deactivated:
+        if r is not None and (r.state != "alive" or r.deactivated):
             return
-        listed = r.sessions.get(parent["id"]) or {}
-        self.agent_draft = {"parent": parent["id"], "parent_remote": r, "host": r,
-                            "host_key": host_key(r), "host_name": remote_name(r), "cwd": listed.get("cwd"),
-                            "group": listed.get("group"),
-                            "account": (listed.get("account") or {}).get("id") or "",  # (the Bot's own, as its
+        listed = (r.sessions.get(parent["id"]) or {}) if r is not None else {}
+        bot = listed.get("bot") or parent.get("bot")
+        parent_bot_of = listed.get("bot_of") or parent.get("bot_of")
+        if bot and r is not None:
+            bot_of = {"id": parent["id"], "name": bot.get("name") or "Bot",
+                      "host": (r.info or {}).get("id") or r.key}
+        elif isinstance(parent_bot_of, dict) and baudelib.wire.is_id(parent_bot_of.get("id") or ""):
+            bot_of = dict(parent_bot_of)
+        else:
+            bot_of = None
+        target = r if r is not None else local_host()
+        tkey = host_key(r) if r is not None else HERE_HOST
+        tname = remote_name(r) if r is not None else THIS_MACHINE
+        cwd = listed.get("cwd") or parent.get("cwd") or self.run_cwd
+        group = listed.get("group") if r is not None else (chat_group(parent) or None)
+        model = listed.get("model") or parent.get("model") or self.model
+        self.agent_draft = {"parent": parent["id"], "parent_remote": target, "host": target,
+                            "host_key": tkey, "host_name": tname, "cwd": cwd,
+                            "group": group,
+                            "account": (listed.get("account") or {}).get("id") or "",  # (the parent's own, as its
                             # host would give it: shown picked, so another's picked for it is: BaudeInternal#452)
-                            "account_program": model_program(listed.get("model") or self.model),
-                            "bot_of": {"id": parent["id"], "name": (listed.get("bot") or {}).get("name") or "Bot",
-                                       "host": (r.info or {}).get("id") or r.key}}
-        self.model = listed.get("model") or self.model
+                            "account_program": model_program(model),
+                            "bot_of": bot_of}
+        self.model = model
         self.effort = listed.get("effort") or self.effort
         self.draft_group = self.agent_draft["group"] or ""
-        cwd = self.agent_draft["cwd"]
-        here = baudelib.client.is_here(r.info) and cwd and os.path.isdir(cwd)
+        here = (r is None or baudelib.client.is_here(r.info)) and cwd and os.path.isdir(cwd)
+        self.show_chat()
         self.new_session(group=self.draft_group, agent=True, run_in=cwd if here else None)
 
     def new_agent_host_changed(self, key):
@@ -373,7 +387,8 @@ class WindowRemote:
             toast(self.sidebar, wording.say("hosts.looking", host=dict(self.sidebar.new_hosts()).get(key, key)))
             self.sidebar.host_dd.select(agent["host_key"])
             return
-        target_cwd = ((r.sessions.get(agent["parent"]) or {}).get("cwd") if r is agent["parent_remote"] else None) or \
+        target_cwd = ((r.sessions.get(agent["parent"]) or {}).get("cwd")
+                      if r is not None and r is agent["parent_remote"] else None) or \
             (self.run_cwd if key == HERE_HOST else None)
         agent.update(host=r, host_key=key, host_name=dict(self.sidebar.new_hosts()).get(key, key),
                      cwd=target_cwd, account=None)
@@ -401,7 +416,7 @@ class WindowRemote:
                 if self.effort_dd.get_sensitive() else None
             params = {"op": "start", "prompt": "", "draft": True, "cwd": self.agent_folder(), "model": self.model,
                       "effort": effort, "mode": self.mode, "group": agent.get("group"), "spawned_by": agent["parent"],
-                      "bot_of": agent["bot_of"],  # (the Bot's chat, on whichever host it's started: #413)
+                      **({"bot_of": agent["bot_of"]} if agent.get("bot_of") else {}),  # (the Bot's chat, on whichever host it's started: #413)
                       **({"env": claude_env()} if r.mine else {}),
                       **({"account": account} if (account := self.draft_account(agent)) is not None else {})}
 
@@ -414,8 +429,7 @@ class WindowRemote:
                     self.composer_box.gate("agent-starting", False)
                     return self.remote_started(r, reply)
                 self.agent_send_pending = (reply["session"]["id"], text, again)
-                self.remote_started(r, reply)
-                self.carry_box = (reply["session"]["id"], None)  # (the box goes on to it as it opens)
+                self.remote_started(r, reply, carry=True)
 
             r.request(params, started)
 
@@ -439,7 +453,7 @@ class WindowRemote:
         return True
 
 
-    def open_remote(self, info):
+    def open_remote(self, info, focus=True):
         """A session on a server on the network: shown from its transcript's mirror here (Remote.mirror) as a chat
         Baude isn't running is, followed as its server writes it (on_network: sync_remote), and talked to through its
         server (start_remote_proc) as Baude's own claude is. Its folder is this window's only when its server is on
@@ -501,8 +515,8 @@ class WindowRemote:
         self.apply_read_only()
         self.update_status()  # (its host, and its folder there)
         self.sidebar.fill()
-        if (r.sessions.get(info["id"]) or {}).get("draft") and self.composer.get_mapped():
-            self.input.grab_focus()
+        if focus:
+            self.focus_composer()
         pending = getattr(self, "agent_send_pending", None)
         if pending is not None and pending[0] == info["id"]:
             self.agent_send_pending = None
@@ -588,7 +602,7 @@ class WindowRemote:
             self.shown_rotated = listed.get("rotated")                                 # since: its new conversation
             # shown, not for a listing older than the one shown)
             info = remote_info({**listed, "server": self.remote})
-            GLib.idle_add(lambda: self.session_id == info["id"] and self.open_remote(info) and False)
+            GLib.idle_add(lambda: self.session_id == info["id"] and self.open_remote(info, focus=False) and False)
             return
         if listed and (listed.get("title") or getattr(self, "session_title", None)) and \
                 (self.bot_name() or listed.get("title") or self.session_title) != self.title_label.get_text():
@@ -1133,15 +1147,16 @@ class WindowRemote:
                 self.note(wording.say("chat_header.model_note_new", name=self.model_said(model)))
         r.request({"op": "rotate", "session": sid, "model": model, **({"effort": effort} if effort else {})}, done)
 
-    def remote_started(self, r, reply, carry_from=None):
+    def remote_started(self, r, reply, carry_from=None, carry=False):
         """A server started a session asked for here: its group listed, and it opened (another host's isn't listed till
         that host's picked beside New session: Meta's button:host). carry_from: the chat whose box it opens with, if
-        that's still the one open (a new conversation for another kind of model: open_remote)."""
+        that's still the one open (a new conversation for another kind of model: open_remote); carry: keep the box
+        from an unsaved child draft (session_id None)."""
         if reply.get("op") != "started":
             self.set_host_error(wording.say("new_session.host_refused", host=remote_name(r),
                                             why=baudelib.wire.said(reply)), global_=True)
             return
-        self.carry_box = (reply["session"]["id"], carry_from) if carry_from else None
+        self.carry_box = (reply["session"]["id"], carry_from) if (carry_from or carry) else None
         r.sessions[reply["session"]["id"]] = reply["session"]  # (listed before the server next says what it has)
         sb, info = self.sidebar, remote_info({**reply["session"], "server": r})
         groups, group = sb.group_filter(), chat_group(info)  # (and its group, if ⋮ leaves it out)
@@ -1224,6 +1239,7 @@ class WindowRemote:
         self.take_draft()
         self.apply_read_only()
         self.sidebar.fill()
+        self.focus_composer()
 
     def view_session(self, path):
         """Show a saved session read-only and follow it as it grows (it may be running elsewhere)."""
@@ -1444,10 +1460,11 @@ class WindowRemote:
 
     def begin_resume(self, synced=False, attach_async=False):
         """The first message: stop viewing, start `claude --resume` on the session."""
-        if not synced and self.remote is not None and self.remote.state == "alive" and self.view_path:
+        if self.remote is not None and self.remote.state == "alive" and self.view_path:
             # (a network session: what its server's written since it was last fetched, drawn now, not lost to the
             # live chat that takes over: the end of a turn answered while it was watched, say)
-            self.remote.sync(self.session_id, timeout=3, subagents=False)  # (on the main loop: only what's drawn)
+            if not synced:
+                self.remote.sync(self.session_id, timeout=3, subagents=False)  # (on the main loop: only what's drawn)
             self.tail.read()
         self.resume_pending, self.view_path = False, None
         self.tail.stop()

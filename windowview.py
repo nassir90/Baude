@@ -52,6 +52,7 @@ class WindowView:
         self.mesh_cards = []     # the MeshCards among them (their chats' states followed: on_network)
         self.task_lines = {}     # task id -> the line its ending got while its card wasn't drawn (task_note)
         self.streamed_ids = set()  # message ids we already rendered via stream events
+        self.drawn_uuids = set()   # record uuids already drawn into the main transcript (dedup history/tail/live)
 
     def tool_card(self, name, tool_id):
         """A tool call's card, kept by its id: a mesh subagent's or a message to a chat a MeshCard, else a ToolCard."""
@@ -68,6 +69,7 @@ class WindowView:
         self.show_chat()
         if info["id"] == self.session_id:
             self.opening_remote = None
+            self.focus_composer()
             return
         self.open_remote_soon(info)
 
@@ -1334,6 +1336,11 @@ class WindowView:
         spawned = self.remote is not None and (self.remote.sessions.get(self.session_id) or {}).get("spawned_by")
         # (a chat a Bot started on the mesh: the task it was given drawn as any prompt is)
         for kind, content, *rest in items:
+            uid = rest[2] if len(rest) > 2 else None
+            if self.render_target is None and uid and kind in ("assistant", "user", "start_prompt"):
+                if uid in self.drawn_uuids:
+                    continue
+                self.drawn_uuids.add(uid)
             if kind in ("user", "start_prompt"):
                 turn_calls, stop_said = [], False
             elif kind == "assistant":

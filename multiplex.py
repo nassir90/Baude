@@ -19,6 +19,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 from baudelib import applist, icons, multiplexlink, wording  # noqa: E402
 import multiplexterm  # noqa: E402
+import terminalpane  # noqa: E402
 from multiplexterm import Terminal, Terminals  # noqa: E402
 
 APP_ID = "dev.baude.Multiplex"
@@ -70,94 +71,30 @@ def uninstall():
     return applist.uninstall_all()
 
 
-class Window(Adw.ApplicationWindow):
-    """Multiplex's window: its tabs, a terminal each; a program's ending closes its tab, unless a Bot's at it: that stays to be read
-    till it's closed."""
+class Window(terminalpane.TerminalWindow):
+    """Multiplex's window: its tabs, a terminal each (terminalpane's, as Baude's and Record's terminals out in a window
+    of their own); a program's ending closes its tab, unless a Bot's at it (kept_to_read): that stays to be read till
+    it's closed. Its last tab's closing closes it."""
 
     def __init__(self, app):
-        super().__init__(application=app, title="Multiplex", default_width=900, default_height=580)
-        self.tabs = Adw.TabView(hexpand=True, vexpand=True)
-        self.tabs.connect("close-page", self._closing)
-        self.tabs.connect("notify::selected-page", lambda *_: self._focus())
-        bar = Adw.TabBar(view=self.tabs, autohide=True)  # (one tab: no strip, as Emission's window)
-        head = Adw.HeaderBar()
-        add = Gtk.Button(icon_name="tab-new-symbolic", tooltip_text=wording.say("browser.new_tab"))
-        add.connect("clicked", lambda *_: self.open())
-        head.pack_start(add)
-        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)  # (its terminals set into the frame, as Emission's pages)
-        body.append(self.tabs)
-        import widgets
-        widgets.inside(body, under_bar=True)
-        view = Adw.ToolbarView(content=body)
-        view.add_css_class("baude-frame")
-        view.add_top_bar(head)
-        view.add_top_bar(bar)
+        pane = terminalpane.TerminalPane(None, empty=lambda: self.get_application().quit(), make=Terminal,
+                                         window_keys=False)
+        super().__init__(app, pane)
+        view = self.get_content()
+        self.set_content(None)
         self.toasts = Adw.ToastOverlay(child=view)  # (a theme that couldn't be used says so here: themelook's)
         self.set_content(self.toasts)
-        prefix = "<Meta>" if sys.platform == "darwin" else "<Control><Shift>"
-        for name, keys, fn in (("new-tab", [prefix + "t"], lambda: self.open()),
-                               ("close-tab", [prefix + "w"], self.close_tab)):
-            act = Gio.SimpleAction.new(name, None)
-            act.connect("activate", lambda *_a, fn=fn: fn())
-            self.add_action(act)
-            app.set_accels_for_action(f"win.{name}", keys)
         self.connect("close-request", self._close_all)
 
     def open(self, argv=None, cwd=None, title=None, show=True):
         """A new tab running argv (your shell if none) in cwd: its terminal."""
-        term = Terminal(argv, cwd, title, on_exit=self._ended, on_title=self._titled,
-                    on_close=self._finish)
-        Terminals.get().add(term)
-        page = self.tabs.append(term)
-        page.set_title(self.label(term))
-        page.set_tooltip(term.id)
-        self.tabs.set_selected_page(page)
-        term.vte.grab_focus()
+        term = self.pane.add(Terminal(argv, cwd, title))
         if show:
             self.present()
         return term
 
-    def page_of(self, term):
-        for i in range(self.tabs.get_n_pages()):
-            if self.tabs.get_nth_page(i).get_child() is term:
-                return self.tabs.get_nth_page(i)
-        return None
-
-    def label(self, term):
-        return term.title() + (f" ({wording.say('multiplex.ended')})" if term.status is not None else "")
-
-    def _titled(self, term):
-        if (page := self.page_of(term)) is not None:
-            page.set_title(self.label(term))
-
-    def _ended(self, term, _status):
-        if term.closing or term.bot is None:
-            self._finish(term)
-        else:
-            self._titled(term)
-
-    def _finish(self, term):
-        if (page := self.page_of(term)) is not None:
-            self.tabs.close_page(page)
-
-    def _focus(self):
-        if (page := self.tabs.get_selected_page()) is not None:
-            page.get_child().vte.grab_focus()
-
-    def _closing(self, tabs, page):
-        term = page.get_child()
-        term.stop()
-        Terminals.get().remove(term)
-        tabs.close_page_finish(page, True)
-        if tabs.get_n_pages() == 0:
-            self.get_application().quit()
-        return True
-
-    def close_tab(self):
-        if (page := self.tabs.get_selected_page()) is not None:
-            self.tabs.close_page(page)
-
     def _close_all(self, *_):
+        self.pane.changed = self.pane.empty = None
         for term in list(Terminals.get().terminals.values()):
             term.stop()
         Terminals.get().close()

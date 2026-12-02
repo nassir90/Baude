@@ -270,8 +270,7 @@ class ClaudeProc:
         self.send({"type": "control_response",
                    "response": {"subtype": "success", "request_id": request_id, "response": response}})
 
-    KILL_WAIT = 10  # s for a claude told to end (SIGTERM) to go, before it's killed outright, as docker stop and
-    # systemd give a process (BaudeInternal#474): long enough to write what it has; one stuck won't
+    KILL_WAIT = 3  # s for a claude told to end (SIGTERM) to go, before it's killed outright: one stuck won't
 
     def kill(self):
         """Told to end (SIGTERM, terminate), and killed outright (kill_hard) if it's still there KILL_WAIT later."""

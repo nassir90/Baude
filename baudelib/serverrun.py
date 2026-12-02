@@ -24,9 +24,7 @@ from baudelib.serverstate import (
     APPS, BOT_PICTURE_MAX, Conn, FRAME_KEYS, Session, _mtime, _write_json, _write_text, bot_dir, bot_folder_name, clean_bot_of, clean_env,
 )
 
-from baudelib.claude import ClaudeProc  # noqa: E402
-
-GRACE_S = ClaudeProc.KILL_WAIT  # (how long a stopping host gives its agents to go before it kills them: stop_procs)
+GRACE_S = 10  # (how long a stopping host gives its agents to go, its whole stop, before it kills them: stop_procs)
 
 
 def catalogued_kube(item):
@@ -333,9 +331,8 @@ class ServerRunning:
         for p in procs:
             p.stopping = True
             p.close_stdin()  # (claude, its stdin closed, ends as it would at the end of a pipe)
-        # (as docker stop and systemd do, BaudeInternal#474: asked first, its stdin closed; half the grace on, told
-        # to (SIGTERM); at its end, killed (SIGKILL), here and now, not on a timer the host's exit would leave
-        # unfired, with an agent and its commands left running)
+        # (asked first, its stdin closed; half the grace on, told to (SIGTERM); at its end, killed (SIGKILL), here
+        # and now, waited for: none's left running once the host's gone)
         start = time.monotonic()
         asked, end = start + GRACE_S / 2, start + GRACE_S
         left = list(procs)

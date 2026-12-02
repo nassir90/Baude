@@ -116,7 +116,8 @@ def serve(args):
     threading.Thread(target=signals, daemon=True, name="signals").start()
     if item is None:
         server.serve_forever()
-        server.closed.wait(10)  # (serving's stopped: shutdown, on its thread, lets go of the socket before this exits)
+        server.closed.wait()  # (serving's stopped: shutdown, on its thread, lets its agents go and the socket before this
+        # exits: up to its agents' grace, GRACE_S, and a moment)
         if server.restarting:
             restart(server)
         return

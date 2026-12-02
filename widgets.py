@@ -1302,6 +1302,15 @@ def watch_style(widget, signal, update):
     widget.weak_ref(unrealized)
 
 
+def check_row(title, active):
+    """(a setting row for a yes/no field, its check box before its title, the row toggling it; the check box): a form
+    of TaskFields reads as a list of things to tick, an ask's and a task run's alike."""
+    check = Gtk.CheckButton(active=bool(active), valign=Gtk.Align.CENTER)
+    row = Adw.ActionRow(title=title, use_markup=False, activatable_widget=check)
+    row.add_prefix(check)
+    return row, check
+
+
 def themed_icon(name, fallback):
     """name if the current icon theme has it, else fallback (themes differ: Yaru vs Adwaita)."""
     ensure_icons()

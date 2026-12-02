@@ -1337,7 +1337,7 @@ private fun FormRows(v: Msg.InboxVersion, values: SnapshotStateMap<String, Any>,
             val n = f.name.orEmpty()
             val label = f.label?.ifBlank { null } ?: n
             when (f.type) {
-                "bool" -> SwitchRow(label, null, values[n] == true, enabled = enabled, titleLines = Int.MAX_VALUE) { values[n] = it }
+                "bool" -> CheckRow(label, values[n] == true, enabled = enabled, titleLines = Int.MAX_VALUE) { values[n] = it }
                 "choice" -> Choice(label, f.choices.orEmpty(), values[n]?.toString().orEmpty(), { it }, enabled = enabled,
                     titleLines = Int.MAX_VALUE) { values[n] = it }
                 "number" -> {

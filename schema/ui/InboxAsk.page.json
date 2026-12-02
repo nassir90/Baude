@@ -56,7 +56,7 @@
     },
     {
       "name": "Form",
-      "shows": "The ask's fields as setting rows (TaskField's types): text, a field that fills the row's width with its label in it; number, an entry at the row's end; on/off, a switch; choice, a drop-down. The person fills them; Meta may fill them for them to check."
+      "shows": "The ask's fields as setting rows (TaskField's types): text, a field that fills the row's width with its label in it; number, an entry at the row's end; on/off, a check box before its label (the row toggles it); choice, a drop-down. The person fills them; Meta may fill them for them to check."
     },
     {
       "name": "Buttons",
@@ -357,6 +357,16 @@
         },
         {
           "issue": "BaudeInternal#494"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#498, paraphrased) when the agent asks you to confirm a list of things, toggle switches are the wrong control; check boxes are right",
+      "rule": "Every app shows a yes/no field of a TaskField form (an ask's, a task run's inputs) as a check box before its label, not a switch: the form reads as a list of things to tick (widgets.check_row, the phone's CheckRow).",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#498"
         }
       ]
     }

@@ -471,6 +471,19 @@ fun SwitchRow(title: String, subtitle: String?, on: Boolean, enabled: Boolean = 
     }
 }
 
+/** A row ticked on or off by a check before its name (inboxview.field_rows' bool: a list of things to tick, not a
+ * setting switched): the whole row ticks it. */
+@Composable
+fun CheckRow(title: String, on: Boolean, enabled: Boolean = true, titleLines: Int = 1, set: (Boolean) -> Unit) {
+    val c = LocalBaude.current
+    Box(Modifier.alpha(if (enabled) 1f else 0.5f)) {
+        ActionRow(title, null, onClick = if (enabled) ({ set(!on) }) else null, titleLines = titleLines, prefix = {
+            androidx.compose.material3.Checkbox(on, set, enabled = enabled,
+                colors = androidx.compose.material3.CheckboxDefaults.colors(checkedColor = c.accentBg, checkmarkColor = c.accentFg))
+        })
+    }
+}
+
 /** A row whose value is one of a list (Adw.ComboRow): the one picked beside its name, the others in a menu; dot: a
  * colour before each (the accents'). */
 @Composable

@@ -18,7 +18,7 @@ from baudelib.client import chat_name  # noqa: E402
 from baudelib.tasks import LOG_SHOWN, MAX_EVERY, MIN_EVERY, number_of  # noqa: E402
 from markdownview import CodeBlock  # noqa: E402
 from panels import natural_height  # noqa: E402
-from widgets import INSIDE_GAP, Spinner, load_settings, save_settings, themed_icon  # noqa: E402
+from widgets import INSIDE_GAP, Spinner, check_row, load_settings, save_settings, themed_icon  # noqa: E402
 
 PAGE = wording.say("tasks.title")
 DAY_NAMES = tuple(wording.say(f"tasks.{d}") for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"))
@@ -741,13 +741,13 @@ class TasksPage(Gtk.Box):
         return dlg
 
     def field_row(self, f):
-        """(an input's row, as a setting's: a switch, a drop-down or an entry beside a title that wraps, as its label
+        """(an input's row, as a setting's: a check box, a drop-down or an entry beside a title that wraps, as its label
         may be long; its value as it's read (None: a number left empty, nothing to send; INVALID: not a number); whether
         it's fit to run; its entry, if it has one)"""
         title = f.get("label") or f["name"]
         if f["type"] == "bool":
-            row = Adw.SwitchRow(title=title, use_markup=False, active=bool(f.get("default")))
-            return row, row.get_active, lambda: True, None
+            row, check = check_row(title, f.get("default"))
+            return row, check.get_active, lambda: True, None
         if f["type"] == "choice":
             choices = f.get("choices") or [""]
             row = Adw.ComboRow(title=title, use_markup=False, model=Gtk.StringList.new(choices))

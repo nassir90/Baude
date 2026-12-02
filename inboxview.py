@@ -784,6 +784,21 @@ class AskView(Gtk.Box):
                   *self.button_widgets, *self.twins.values()):  # (its pictures still open)
             w.set_sensitive(self.live())
 
+    def _pending_row(self, ask, cid):
+        row = Gtk.Box(spacing=8)
+        row.append(Gtk.Label(label=wording.say("inbox.comment_pending"), css_classes=["dim-label", "caption"]))
+        send = Gtk.Button(label=wording.say("inbox.send_comment_now"), css_classes=["flat"],
+                          sensitive=ask["server"].state == "alive")
+
+        def clicked(btn):
+            btn.set_sensitive(False)
+            self.request({"op": "inbox_send_now", "ask": ask["id"], "comment": cid},
+                         on_error=lambda: btn.set_sensitive(ask["server"].state == "alive"))
+
+        send.connect("clicked", clicked)
+        row.append(send)
+        return row
+
     def draw_comments(self):
         """The person's words beneath the ask, with an action while its model has yet to take them."""
         box = self.comments_box
@@ -793,14 +808,7 @@ class AskView(Gtk.Box):
         for comment in [c for c in self.ask.get("comments") or [] if (c.get("at") or 0) >= since]:
             bubble = markdownview.message_bubble(comment["text"], "ask-comment", spacing=4)
             if comment.get("pending"):
-                row = Gtk.Box(spacing=8)
-                row.append(Gtk.Label(label=wording.say("inbox.comment_pending"), css_classes=["dim-label", "caption"]))
-                send = Gtk.Button(label=wording.say("inbox.send_comment_now"), css_classes=["flat"],
-                                  sensitive=self.ask["server"].state == "alive")
-                send.connect("clicked", lambda _b, cid=comment["id"]: self.request(
-                    {"op": "inbox_send_now", "ask": self.ask["id"], "comment": cid}))
-                row.append(send)
-                bubble.append(row)
+                bubble.append(self._pending_row(self.ask, comment["id"]))
             box.append(bubble)
 
     def menu(self):
@@ -1057,12 +1065,14 @@ class AskView(Gtk.Box):
         return wrong
 
     # ---- done
-    def request(self, msg, done=None):
+    def request(self, msg, done=None, on_error=None):
         r = self.ask["server"]
 
         def got(reply):
             if reply.get("op") == "error":
                 toast(self, reply.get("error") or "")
+                if on_error is not None:
+                    on_error()
             elif done is not None:
                 done(reply)
         r.request(msg, got)
@@ -1164,14 +1174,7 @@ class AskCard(Gtk.Box):
             return
         bubble = markdownview.message_bubble(said, "ask-comment", spacing=4)
         if queued is not None:
-            row = Gtk.Box(spacing=8)
-            row.append(Gtk.Label(label=wording.say("inbox.comment_pending"), css_classes=["dim-label", "caption"]))
-            send = Gtk.Button(label=wording.say("inbox.send_comment_now"), css_classes=["flat"],
-                              sensitive=ask["server"].state == "alive")
-            send.connect("clicked", lambda _b: self.view.request(
-                {"op": "inbox_send_now", "ask": ask["id"], "comment": queued["id"]}))
-            row.append(send)
-            bubble.append(row)
+            bubble.append(self.view._pending_row(ask, queued["id"]))
         box.append(bubble)
 
 

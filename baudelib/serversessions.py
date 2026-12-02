@@ -923,6 +923,7 @@ class ServerSessions:
                 self.bot_child_finished(s, followed)
                 if s.account_after_turn and proc is s.proc:  # (another account picked at the turn: moved onto it,
                     self.account_after(s, FOLLOW_UP_WAIT if followed else 0)  # follow-ups sent at it answered first)
+                self.inbox.deliver_for(s)  # (an Inbox reply waiting on this chat, urgent first, before queued turns)
                 hostqueue.turn_over(self, s, proc)  # (what was queued at it, sent now: its host leads the queue)
 
     def took_queued(self, s):

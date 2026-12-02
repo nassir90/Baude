@@ -1533,15 +1533,23 @@ private fun Comment(host: String, id: String, cm: JSONObject, time: Boolean = fa
             .padding(horizontal = 14.dp, vertical = 10.dp)) {
             MessageBubbleMarkdown(cm.optString("text"), bubble)
             if (time) Text(askWhen(cm.optDouble("at", 0.0)), style = Type.caption, color = c.dim)
-            if (cm.optBoolean("pending")) Row(verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(Wording.Inbox.commentPending, style = Type.caption, color = c.dim)
-                Text(Wording.Inbox.sendCommentNow, style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = c.fg,
-                    modifier = Modifier.clickable {
-                        Mesh.ask(host, JSONObject().put("op", "inbox_send_now").put("ask", id).put("comment", cm.optString("id"))) { r ->
-                            refused(r)?.let(::toast)
-                        }
-                    }.padding(vertical = 4.dp))
+            if (cm.optBoolean("pending")) {
+                var sending by remember(id, cm.optString("id")) { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(Wording.Inbox.commentPending, style = Type.caption, color = c.dim)
+                    Text(Wording.Inbox.sendCommentNow, style = Type.caption.copy(fontWeight = Tokens.Font.bold),
+                        color = if (sending) c.dim else c.fg,
+                        modifier = Modifier.clickable(enabled = !sending) {
+                            sending = true
+                            Mesh.ask(host, JSONObject().put("op", "inbox_send_now").put("ask", id).put("comment", cm.optString("id"))) { r ->
+                                refused(r)?.let {
+                                    sending = false
+                                    toast(it)
+                                }
+                            }
+                        }.padding(vertical = 4.dp))
+                }
             }
         }
     }

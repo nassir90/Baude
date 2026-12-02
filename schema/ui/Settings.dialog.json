@@ -43,7 +43,8 @@
           "issue": "BaudeInternal#229"
         }
       ]
-    }
+    },
+    {"said": "(BaudeInternal#506, paraphrased) long commands, in code blocks especially, should wrap when shown in full: an ellipsized one-line summary is fine, but an expanded command should be seen whole; as an option in Settings", "rule": "Every app's Settings has Wrap long lines (beside Full-width text; Baude's View menu too): on, code in chats (a command, a file read, a reply's code block) wraps at the width it's shown in, clear of its corner, instead of scrolling sideways; a card's one-line summary stays ellipsized. Baude's is the Code page's setting too (code_wrap).", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#506"}]}
   ],
   "parts": [
     {

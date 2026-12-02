@@ -4,7 +4,7 @@
     "baude"
   ],
   "opens": [
-    "A call of mcp__mesh__start_subagent or mcp__mesh__message_chat"
+    "A call of mcp__mesh__start_session (start_subagent in older chats) or mcp__mesh__message_chat"
   ],
   "code": [
     "windowremote.py:MeshCard",
@@ -31,13 +31,13 @@
         },
         {
           "name": "title",
-          "shows": "Bold, ellipsized: for start_subagent the started chat's title as its host lists it, else the title given, else the first 60 characters of the prompt, else \"Subagent\"; for message_chat the chat's Bot's name, else its title, else \"Chat <first 8 of its id>\"."
+          "shows": "Bold, ellipsized: for start_session the started chat's title as its host lists it, else the title given, else the first 60 characters of the prompt, else \"Session\"; for message_chat the chat's Bot's name, else its title, else \"Chat <first 8 of its id>\"."
         },
         {
           "name": "subtitle",
-          "shows": "Caption size, dimmed, ellipsized, parts joined by \" · \": \"Subagent on <host>\" (or \"Subagent\") then the model's display name if known; or \"Messaged on <host>\" (or \"Messaged\"). Then at most one of: \"interrupted\", \"the wait ran out\", \"denied\", \"waiting for an answer\", \"still working\" / \"stopped waiting for it\", \"its claude exited (<code>)\", \"its host went before it answered\".",
+          "shows": "Caption size, dimmed, ellipsized, parts joined by \" · \": \"Session on <host>\" (or \"Session\") then the model's display name if known; or \"Messaged on <host>\" (or \"Messaged\"). Then at most one of: \"interrupted\", \"the wait ran out\", \"denied\", \"waiting for an answer\", \"still working\" / \"stopped waiting for it\", \"its claude exited (<code>)\", \"its host went before it answered\".",
           "text": [
-            "Subagent on",
+            "Session on",
             "Messaged on",
             "interrupted",
             "the wait ran out",
@@ -51,7 +51,7 @@
         },
         {
           "name": "toggles",
-          "shows": "Small toggle buttons as on a tool card: \"Prompt\" (start_subagent) or \"Message\" (message_chat) opens what it was given; \"Output\"/\"Error\" only when the result wasn't the mesh's normal reply.",
+          "shows": "Small toggle buttons as on a tool card: \"Prompt\" (start_session) or \"Message\" (message_chat) opens what it was given; \"Output\"/\"Error\" only when the result wasn't the mesh's normal reply.",
           "text": [
             "Prompt",
             "Message"
@@ -107,5 +107,17 @@
       "shows": "Accent tint flash over the frame."
     }
   ],
-  "scenes": []
+  "scenes": [],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#504, paraphrased) in what agents are told, starting a new chat should be a new session, one that shows in the left bar, not a subagent: that word means the platform's own (Claude Code's subagents panel, Codex's internal agents)",
+      "rule": "What agents are told (the mesh's tools, the task SDK, their docs) calls a chat of its own, listed in the left bar, a session (start_session, task.sessions); subagent means only an agent's native ones. The old names (start_subagent, task.subagents) still draw and run, for chats and scripts from before.",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#504"
+        }
+      ]
+    }
+  ]
 }

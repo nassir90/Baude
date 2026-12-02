@@ -52,7 +52,7 @@ class ChatToolsTests(unittest.TestCase):
         self.assertNotIn(emissiontools.NAME, servers)
 
     def test_subagent_carries_its_bot(self):
-        """A chat started from a Bot's chat's tools (start_subagent) says which Bot it's of, so it's that Bot's
+        """A chat started from a Bot's chat's tools (start_session) says which Bot it's of, so it's that Bot's
         wherever it runs (#339)."""
         os.environ["BAUDE_BOT_OF"] = json.dumps({"id": "bot-1", "name": "Ada", "host": "host-b"})
         try:

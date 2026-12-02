@@ -49,7 +49,7 @@ from _baudetask_vars import Model, vars  # noqa: E402,A004 (beside this file, on
 __all__ = ["inputs", "payload", "vars", "Model", "run", "say", "ask", "fallback", "inbox", "Asked", "Unanswered", "agent",
            "main", "Refused", "decide",
            "deciders", "choice", "noul", "score", "Decision", "DecisionUnavailable",
-           *(SDK := ("emission", "terminal", "kube", "docker", "db", "chats", "subagents", "ops", "hosts", "models",
+           *(SDK := ("emission", "terminal", "kube", "docker", "db", "chats", "sessions", "subagents", "ops", "hosts", "models",
                     "subscriptions"))]
 
 run = os.environ.get("BAUDE_TASK_RUN")
@@ -438,7 +438,7 @@ def main(fn):
 
 
 def __getattr__(name):
-    """The SDK's (baudetask_sdk: emission, terminal, kube, docker, db, chats, subagents, ops, hosts, models,
+    """The SDK's (baudetask_sdk: emission, terminal, kube, docker, db, chats, sessions, ops, hosts, models,
     subscriptions), loaded as it's first used."""
     if name in SDK:
         import baudetask_sdk

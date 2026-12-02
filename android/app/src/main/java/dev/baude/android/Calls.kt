@@ -155,7 +155,7 @@ fun answerResult(text: String): JSONObject? {
 }
 
 /** The mesh's tools that start a subagent on a host or message a chat there, which Baude draws as cards of their own. */
-val MESH_CHAT_TOOLS = setOf("mcp__mesh__start_subagent", "mcp__mesh__message_chat")
+val MESH_CHAT_TOOLS = setOf("mcp__mesh__start_session", "mcp__mesh__start_subagent", "mcp__mesh__message_chat")  // (start_subagent: its name before)
 
 /** A call's input line, as Baude's summarize_tool makes it: Claude's description, or what it touches. */
 fun summary(rawName: String, rawInput: JSONObject?): String {

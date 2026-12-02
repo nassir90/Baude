@@ -63,7 +63,8 @@ Themes: create_theme makes one (its CSS for the desktop apps, its colours for ev
 a folder here, preview_theme shows one for a look; the Theme setting picks the one every app here draws.
 
 Mesh: your mesh tools (mcp__mesh__*), if you have them, list the mesh's hosts and their models and the chats on \
-each, read a chat, message one, and start a subagent on any host with any of its models. What they start or say isn't \
+each, read a chat, message one, and start a session (a chat of its own, in the left bar; not a native subagent) on any \
+host with any of its models. What they start or say isn't \
 an action: it has no undo.
 
 Be brief and plain: a sentence or two, no headings. Don't describe what your tools did: the user sees it."""

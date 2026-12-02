@@ -20,25 +20,26 @@ Each tool is one or two of the wire's requests, below: the notebook's host does 
 
 ### `hosts`
 
-The mesh's hosts (this one first): each one's id, name, whether it's reachable now, and the models it can run (their values are what start_subagent's model takes).
+The mesh's hosts (this one first): each one's id, name, whether it's reachable now, and the models it can run (their values are what start_session's model takes).
 
 ### `subscriptions`
 
-The Claude and Codex subscriptions a host's chats run on (every reachable host's if none's given): each one's id (what start_subagent's account takes; "" for its CLI's own sign-in), provider, name, kind, whether it's the one a new chat on that provider's models takes (default), whether it's disabled (a subagent on it is refused), and the models of that host it runs. A model in no subscription's models runs on none (Ollama's, Apple's, an endpoint's).
+The Claude and Codex subscriptions a host's chats run on (every reachable host's if none's given): each one's id (what start_session's account takes; "" for its CLI's own sign-in), provider, name, kind, whether it's the one a new chat on that provider's models takes (default), whether it's disabled (a session started on it is refused), and the models of that host it runs. A model in no subscription's models runs on none (Ollama's, Apple's, an endpoint's).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `host` | string |  | A host's id or name (hosts) |
 
-### `start_subagent`
+### `start_session`
 
-Start a new chat (a subagent) on a host of the mesh, with one of its models, give it a task and, unless wait is false, wait for its answer. It runs as a chat there (listed in Baude), in cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its id and its host's come back, to message it again (message_chat).
+Start a new session on a host of the mesh: a chat of its own, listed in Baude's left bar as New session's chats are, not one of your own native subagents (Claude Code's Agent tool, Codex's agents), which work inside this chat. Give it one of the host's models and a task and, unless wait is false, wait for its answer. It runs as a chat there, in cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its id and its host's come back, to message it again (message_chat). To run a command or read a file on another machine, ssh does it, sooner and for nothing. A session is for work worth a chat of its own: a feature or line of work given its own session (the person asking for one, say), a cheaper model for a cheap task, another subscription, or a host that stays up longer than this chat's.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `prompt` | string | yes | The task, said in full: it doesn't see this chat |
 | `host` | string |  | A host's id or name (hosts); this one if none |
 | `model` | string |  | A model's value on that host (hosts) |
+| `browser_profile` | string |  | The browser profile its browser tools drive, by name (one of yours for another account, say); none: yours, a Bot's, or the chats' shared one |
 | `account` | string |  | The subscription it runs on, of those that host has for its model's provider (subscriptions: an id or a name; "" for the CLI's own sign-in), in place of the one it'd take (yours, on this host; else that host's default) |
 | `cwd` | string |  | The folder on that host it works in |
 | `title` | string |  | Its title in the list |
@@ -55,13 +56,23 @@ The chats on a host (this one if none's given), newest first: each one's id, tit
 | `host` | string |  | A host's id or name |
 | `bots` | boolean |  | Only Bots |
 
+### `bot_docs`
+
+List your Bot's docs tree, read one document, or write one. Its memory is Home.md within docs/. A Bot's subchat uses the Bot's host even when it runs elsewhere in the mesh.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `action` | `list` \| `read` \| `write` | yes |  |
+| `path` | string |  | A path relative to the Bot's docs/ |
+| `text` | string |  | The document's new text for write |
+
 ### `read_chat`
 
 What a chat on a host said last: its last messages, yours and its.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string | yes | The chat's id (chats, start_subagent) |
+| `session` | string | yes | The chat's id (chats, start_session) |
 | `host` | string |  | Its host's id or name; looked for on every host if none |
 | `last` | integer |  | How many messages (default 6) |
 
@@ -105,7 +116,7 @@ Make one of your tasks, or change one (by its id; a field left out kept as it wa
 | `name` | string |  |  |
 | `runtime` | `python` \| `shell` \| `bot` |  | bot: the script is a prompt you're given as a turn |
 | `script` | string |  |  |
-| `form` | array of object |  | Fields: {name, label?, type: text\|number\|bool\|choice, choices?, default?, required?} |
+| `form` | array of object |  | Fields: {name, label?, type: text\|number\|bool\|choice, choices?, default?, required?}: what running it needs, never a free-text note |
 | `triggers` | array of object |  | {kind: schedule, every (minutes) or at (HH:MM) and days (0 Monday … 6 Sunday)} or {kind: git_push, repo (a folder on the host), branch, poll_s}; each may have fills: {field: payload key}. A git push's payload: repo, branch, before, after, commit, message, author |
 | `variables` | array of object |  | Variables, each bound once for the task (not per run, as the form is): {name, type: model\|decider\|host\|browser_host\|terminal_host\|kube_context\|pod\|container\|database\|text, description?} |
 | `bindings` | object |  | A variable's name: what it's bound to, {value, effort? (a model's), host? (the host serving a model), model? (a decider's), context?, namespace? (a pod's), container? (a database's)}, or just its value as text; given, given whole. A model's value is as hosts lists it; anything else is taken too. One bound to what isn't there is warned of, and the run starts anyway |
@@ -167,6 +178,16 @@ Put a new version of an ask your task raised in a person's Inbox (its message sa
 | `body` | string |  | What it says, in Markdown; ![alt](name) shows one of its pictures |
 | `buttons` | array of object |  | Its buttons, each {label, style?: primary\|secondary\|blue\|teal\|green\|yellow\|orange\|red\|pink\|purple\|slate, picture?: a picture's name} |
 | `form` | array of object |  | Its form's fields, each {name, type: text\|number\|bool\|choice, label?, choices?, default?, required?} |
+
+### `call_op`
+
+Call one of a host's wire operations (schema/types: one no other tool of these covers), with its arguments: never through Bash. Shown as the operation with its arguments as a table. The host judges it as it would any request of yours (its access rules).
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `args` | object |  | Its arguments, by name (op, req and the like are the tool's) |
+| `host` | string |  | A host's id or name (hosts); this one if none |
+| `timeout_s` | integer |  | How long to wait for its answer (default 30) |
 
 ### `list_notebooks`
 
@@ -252,6 +273,7 @@ A host's access rules, and a chat's own if session's given (refused from a membe
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string/null |  | A chat of the host's: its own rule for managing it too. |
 
 #### `access_set` (AccessSet)
@@ -260,16 +282,19 @@ One of a host's access rules set (capability: the rule's name), or a chat's own 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `capability` | any |  | The rule's name (AccessRules'): a chat's, manage_read or manage_write. |
 | `session` | string/null |  | A chat of the host's: its own rule. |
 | `rule` | AccessRule? |  | The rule (null, for a chat: the host's). |
+| `groups` | object |  | The host's groups of hosts, set as a whole (in place of capability and rule). |
 
 #### `accounts` (Accounts)
 
-The host's Claude and Codex subscription accounts (hostaccounts): list them; add one (Claude: name and an existing signed-in config folder, or name and token; Codex: name and an existing signed-in home, or name and token); rename one (id, name); replace a token account's token (id, token); remove one (id); disable a subscription or enable it again (disable: id, "" with provider for the CLI's own sign-in, and on: its chats' agents stopped, nothing sent to them nor started while it is); turn its auto-disable on or off (auto_disable: id or "" with provider, and on: disabled as one of its limits is used up or extra usage is billed, as its chats' turns or a usage read say, or at once if its last reading says so; enabled again only by hand); turn its auto-resume on or off (auto_resume: id or "" with provider, and on: a chat of its a usage limit stopped is sent a message to carry on a minute after the limit resets, unless it's disabled then); use another for a chat (session, id; "" for the CLI's own sign-in: its agent started again under it, resuming the chat, once its turn's over; kept as the one the host's new chats on its provider's models take, defaults); read a subscription's usage (id; "" for the CLI's own sign-in of provider, Claude's where none is said); sign in (sign_in: provider and name for a new account, or id to sign in to one again; Claude's runs claude auth login with the account's own folder, its lines coming as they're written, the page to open among them; Codex's codex login (method: the browser's, by default, or the device code's), its state coming as it goes (login: the page to open, and the device code's code to enter there); then its end; the connection's going stops it); pass a code the sign-in page showed to the sign-in this connection runs (code: no answer of its own); pass the address a browser ended on after a Codex browser sign-in's page to the one this connection runs (callback: url; answered with the page codex's server gave, or error). Each other is answered with accounts.
+The host's Claude and Codex subscription accounts (hostaccounts): list them; add one (Claude: name and an existing signed-in config folder, or name and token; Codex: name and an existing signed-in home, or name and token); rename one (id, name); replace a token account's token (id, token); remove one (id); disable a subscription or enable it again (disable: id, "" with provider for the CLI's own sign-in, and on: its chats' agents stopped, nothing sent to them nor started while it is); turn its auto-disable on or off (auto_disable: id or "" with provider, and on: disabled as one of its limits is used up or extra usage is billed, as its chats' turns or a usage read say, or at once if its last reading says so; enabled again by itself as that limit resets, by hand otherwise); turn its auto-resume on or off (auto_resume: id or "" with provider, and on: a chat of its a usage limit stopped is sent a message to carry on a minute after the limit resets, unless it's disabled then); use another for a chat (session, id; "" for the CLI's own sign-in: its agent started again under it, resuming the chat, once its turn's over; kept as the one the host's new chats on its provider's models take, defaults); read a subscription's usage (id; "" for the CLI's own sign-in of provider, Claude's where none is said); sign in (sign_in: provider and name for a new account, or id to sign in to one again; Claude's runs claude auth login with the account's own folder, its lines coming as they're written, the page to open among them; Codex's codex login (method: the browser's, by default, or the device code's), its state coming as it goes (login: the page to open, and the device code's code to enter there); then its end; the connection's going stops it); pass a code the sign-in page showed to the sign-in this connection runs (code: no answer of its own); pass the address a browser ended on after a Codex browser sign-in's page to the one this connection runs (callback: url; answered with the page codex's server gave, or error). Each other is answered with accounts.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `what` | `list` \| `add` \| `rename` \| `token` \| `remove` \| `disable` \| `auto_disable` \| `auto_resume` \| `use` \| `usage` \| `sign_in` \| `code` \| `callback` | yes | What to do. |
 | `provider` | `claude` \| `codex` \| `antigravity` |  | add, sign_in (a new account): whose. usage, disable, auto_disable and auto_resume with id "": whose CLI's own sign-in (Claude's where left out). |
 | `id` | string |  | rename, token, remove, disable, auto_disable, auto_resume, use, usage, sign_in: the account ("" for the CLI's own sign-in, disable, auto_disable, auto_resume, use and usage only). |
@@ -290,6 +315,7 @@ A member taken up again.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `id` | string |  | Its id. |
 | `where` | Where |  | Where a link goes. |
 
@@ -299,6 +325,7 @@ A model of this machine's, run here by its program (apple-claude, pi-claude) as 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `model` | string |  | Its model here. |
 | `mode` | string/null |  | Its permission mode. |
 | `effort` | string/null |  | Its effort. |
@@ -316,6 +343,7 @@ Tools allowed whenever a session's agent asks for them, a head attached or not (
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `tools` | array of string |  | These in place of any there were. |
 | `add` | array of string |  | These added to them. |
@@ -326,6 +354,7 @@ An ask of one of a Bot's tasks' runs (task_ask) answered: the Bot's answer_task 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The Bot's session id: the one the ask's waiting on. |
 | `run` | string | yes | The asking run's id. |
 | `answer` | object |  | An ask with a form: its fields' values, by name. |
@@ -337,6 +366,7 @@ A session archived: its agent stopped, and it's listed only to those subscribed 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 
 #### `attach` (Attach)
@@ -345,6 +375,7 @@ This connection attached to a session.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `live` | boolean |  | claude, exited and deleted as they come. |
 | `answers` | boolean |  | (default true; kept for the connection, its last attach's or start's) false for a head that won't answer what the session asks: it isn't counted as there to answer. |
@@ -358,6 +389,7 @@ A chat's Auto-fix: on, its branch's open pull request found (gh) and followed; o
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `on` | boolean |  | On or off. |
 
@@ -367,8 +399,25 @@ A session made a Bot, or its name or picture changed; bot null, a chat again (it
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `bot` | BotFields? |  | The Bot. |
+
+#### `bot_docs` (BotDocs)
+
+List a Bot's docs tree, or read or write a UTF-8 document under docs/ on its host.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `session` | string | yes | The Bot's session id. |
+| `action` | `list` \| `read` \| `write` \| `review` | yes |  |
+| `path` | string |  | A relative path within docs/. |
+| `text` | string |  | The document's new text for write or review. |
+| `review` | boolean |  | Include the pending changes (list) or accepted text and revision (read). |
+| `seen` | string |  | The accepted text after reviewing a document. |
+| `revision` | string |  | The document revision being reviewed. |
+| `decision` | boolean |  | Accept (true) or reject (false) a page addition, removal or move. |
 
 #### `bot_picture` (BotPicture)
 
@@ -376,11 +425,16 @@ A Bot's picture.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 
 #### `browser_open` (BrowserOpen)
 
 Emission's window on the host's own screen, on its Default profile (☰ → Browser): the one that has it brought to the front, else one started.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 
 #### `catalogue` (Catalogue)
 
@@ -388,6 +442,7 @@ What @ lists for one of its sessions' folders, made there (lookup.items: its fil
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `cwd` | string |  | The folder. |
 | `wait` | boolean |  | Wait for it. |
 
@@ -397,6 +452,7 @@ How big a chat is, worked out by its host from its transcript as it is now (neve
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 
 #### `close` (Close)
@@ -415,6 +471,7 @@ The running databases, read-only: their servers and databases (servers), one dat
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `what` | `servers` \| `schema` \| `rows` \| `query` |  | What to read. |
 | `container` | string |  | schema, rows, query: the server's container. |
 | `database` | string |  | schema, rows, query: the database. |
@@ -428,6 +485,7 @@ A member deactivated here: its links let go of and not made, its joins and tunne
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `id` | string |  | Its id. |
 | `where` | Where |  | Where a link goes. |
 
@@ -437,6 +495,7 @@ A decision asked of one of the host's deciders, or a member's through it (baudet
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `decider` | string/null |  | Which (a Decider's value: one of this host's by its id or name, another member's as <member>/<its id or name>); none: this host's first. |
 | `state` | string/object/array |  | Text, or structured data the decider renders as it does text. |
 | `questions` | object | yes | The questions, by name. |
@@ -450,6 +509,7 @@ The host's deciders (Settings → Dependencies, a task's decider variable): list
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `what` | `list` \| `add` \| `remove` \| `test` |  | What to do (list where left out). |
 | `name` | string |  | add: its name. |
 | `url` | string |  | add: where it's served. |
@@ -461,11 +521,16 @@ A session gone: its agent stopped and waited for, its transcript and the folder 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 
 #### `deps` (Deps)
 
 The programs and libraries this host's features and its machine's apps need (schema/deps), each there or not, with the checks of what's installed (a kubeconfig's contexts, gh signed in, Ollama running).
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 
 #### `detach` (Detach)
 
@@ -473,6 +538,7 @@ This connection detached from a session (an ephemeral one its head's done with d
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 
 #### `docker` (Docker)
@@ -481,6 +547,7 @@ Docker's containers, images, volumes, networks and Compose projects on the host,
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `what` | `contexts` \| `list` \| `inspect` \| `start` \| `stop` \| `restart` \| `remove` \| `logs` \| `exec` |  | What to do. |
 | `context` | string |  | The context, by its name, as contexts lists it. |
 | `page` | string |  | list, inspect, logs, exec and the actions: the category's page, by its key. |
@@ -496,6 +563,7 @@ A container's or a Compose project's log, followed (logs): one a connection, the
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `what` | `logs` |  | What to follow. |
 | `context` | string |  | The context, by its name. |
 | `page` | string |  | The category's page, by its key: a container's or a Compose project's. |
@@ -503,11 +571,13 @@ A container's or a Compose project's log, followed (logs): one a connection, the
 
 #### `draft_save` (DraftSave)
 
-A chat's draft written (a change to the chat: Agent Management's write), kept by its host as the newest whatever was there (the last write wins), and told every other head attached to it (draft_changed). Sent a moment after typing stops, as the chat's left, and at once as the box is emptied by sending (sent). One written before the draft's last send is refused (stale_draft), its draft as kept now with it.
+A box's draft written: a chat's (session: a change to the chat, Agent Management's write), or an Inbox ask's box (ask: as its ask's written back to), kept by its host as the newest whatever was there (the last write wins), and told every other head attached to it (draft_changed). Sent a moment after typing stops, as the chat's left, and at once as the box is emptied by sending (sent). One written before the draft's last send is refused (stale_draft), its draft as kept now with it.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string | yes | The session's id. |
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `session` | string |  | The session's id: its chat's draft (or ask). |
+| `ask` | string |  | An Inbox ask's id: the draft of its box (what's written back to whoever asked), kept by its host as a chat's is, in place of session. |
 | `text` | string | yes | What's written in its box now (empty: nothing, as once it's sent). |
 | `epoch` | integer | yes | The draft's epoch its text was written in (ChatDraft's epoch, as this head last had it): one less than its host's now (a send's emptied it since), and it's refused (stale_draft), so what was sent isn't written back. |
 | `sent` | string/null |  | A send's id, of the head's own pick (one each Enter): the box emptied by sending what was in it. The draft emptied, and its epoch one more. |
@@ -519,6 +589,7 @@ Edits waiting on this host's notebooks that another machine's Record kept (Meta'
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `edits` | array of Edit | yes | The edits, each pending. |
 
 #### `edit_decide` (EditDecide)
@@ -527,6 +598,7 @@ A waiting edit accepted or rejected (the user's, in Record). Accepted: the one a
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `notebook` | string | yes | The notebook: its id, or its name (any case). |
 | `id` | string | yes | The edit's id. |
 | `accept` | boolean | yes | true: accepted; false: rejected. |
@@ -537,6 +609,7 @@ An edit proposed to a page of a notebook here, for the user to accept or reject:
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `notebook` | string | yes | The notebook: its id, or its name (any case). |
 | `page` | string | yes | The page: its name (Parent:Child for one under another), any case, or its own name past its parents'. |
 | `old_text` | string |  | The text it replaces, as the page has it; empty or left out: added at the page's end. |
@@ -550,6 +623,7 @@ A waiting edit changed: what it puts in, and what it replaces if old_text is giv
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `notebook` | string | yes | The notebook: its id, or its name (any case). |
 | `id` | string | yes | The edit's id. |
 | `new_text` | string | yes | What it puts in now. |
@@ -562,6 +636,7 @@ A waiting edit taken back. Answered with edit.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `notebook` | string | yes | The notebook: its id, or its name (any case). |
 | `id` | string | yes | The edit's id. |
 
@@ -571,6 +646,7 @@ The edits waiting on the pages of the notebooks here (one notebook's, one page's
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `notebook` | string |  | Only this notebook's: its id, or its name. |
 | `page` | string |  | Only this page's (with notebook). |
 | `all` | boolean |  | The decided ones kept here too (decided). |
@@ -581,6 +657,7 @@ A Bot's browser tool's request (baudelib.emissiontools) to the Emission that has
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `bot` | BotRef |  | The Bot. |
 | `default` | boolean |  | The call is to Emission's own window here on its Default profile instead of a Bot's (☰ → Browser from another host, watched): what a Browser pane does (tabs, navigate, new_tab, close_tab, select_tab, click, hover, drag, type, key, scroll, answer_prompt, copy, paste), nothing else. |
 | `call` | object |  | The tool's request. |
@@ -591,6 +668,7 @@ A phone's answer to an emission_call.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `id` | string |  | The call's id. |
 | `result` | object |  | What the browser answered. |
 | `error` | string |  | What went wrong. |
@@ -601,6 +679,7 @@ A phone showing a Bot of this host's browser (on), or not now: while it is, the 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `bot` | string |  | The Bot's id. |
 | `on` | boolean |  | Showing it. |
 | `urls` | array of string |  | off: the pages it had open. |
@@ -612,6 +691,7 @@ A Bot's browser here watched (Baude's Browser pane): one a connection.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `bot` | BotRef |  | The Bot. |
 | `default` | boolean |  | Emission's own window here watched instead of a Bot's, on its Default profile (☰ → Browser from another host): started (on this host's screen) if none has the profile; checked for browser_write. |
 | `max_w` | integer |  | The pane's width. |
@@ -623,6 +703,7 @@ What the pane says back: a frame taken, its new size.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `line` | WatchSay |  | What it says. |
 
 #### `feedback` (Feedback)
@@ -631,9 +712,15 @@ Feedback a head with no gh of its own wrote (a phone's), filed as an issue by th
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `note` | string |  | The note's id. |
 | `text` | string |  | What it says. |
 | `context` | array of string |  | Context, under it. |
+| `captures` | array of object |  | Screen captures kept with the note on the host, not uploaded to GitHub. |
+| `captures[].png` | string | yes | The screen capture as PNG bytes, base64. |
+| `captures[].width` | integer | yes |  |
+| `captures[].height` | integer | yes |  |
+| `captures[].regions` | array of array |  | Marked rectangles in image pixels (x, y, width, height). |
 | `check` | boolean |  | Only where it would go: feedback_target. |
 
 #### `files` (Files)
@@ -642,6 +729,7 @@ One of this machine's models' files, or where they are (modelfiles.serve), read-
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `method` | string |  | Its method. |
 | `path` | string |  | Its path. |
 | `headers` | object |  | Its headers. |
@@ -652,6 +740,7 @@ Ongoing Feedback, read and acted on with this host's gh, as Baude's Ongoing Feed
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `what` | `list` \| `shot` \| `merge` \| `discard` \| `reopen` \| `reply` \| `fix` \| `stop` |  | What to do. |
 | `item` | object |  | merge, discard, reopen, reply, fix, stop: the issue, as list gave it. |
 | `text` | string |  | reply: what to ask for. |
@@ -663,6 +752,7 @@ A session's folder's git: log (the host's own checkout's too, for a changelog), 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `cwd` | string |  | The folder. |
 | `what` | `log` \| `card` \| `diff` \| `page` \| `pulls` |  | What to read. |
 | `rev` | string |  | log: from where (default HEAD). |
@@ -689,6 +779,7 @@ A message held for a session dropped, or sent as input would send it, from its s
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `id` | string | yes | The held message's id. |
 | `send` | boolean |  | Sent, not dropped. |
@@ -720,12 +811,27 @@ A line for an agent's program's stdin.
 
 The host's asks waiting (and those stopped, till they're removed) of the Bots the head may manage: the Inbox. Changes come as inbox_changed to a head that's subscribed.
 
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+
+#### `inbox_dismiss` (InboxDismiss)
+
+An ask the person dismisses without answering: out of the Inbox's top (Dismissed), its asker told it may raise it again if it's important.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `ask` | string | yes | The ask's id. |
+| `quiet` | boolean |  | Its asker never told: to it, it's still waiting. |
+
 #### `inbox_picture` (InboxPictureGet)
 
 One of an ask's pictures, its bytes.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `version` | integer | yes | Its version (1 for the first). |
 | `name` | string | yes | The picture's name. |
@@ -736,6 +842,7 @@ A button of a waiting ask pressed, with its form's values: its task told (inbox_
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `button` | integer | yes | The button's index. |
 | `values` | object/null |  | The form's values, by its fields' names. |
@@ -748,10 +855,11 @@ A running task's script raises an ask of a person (on the host's own socket, wit
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string |  | A chat's own ask: the asking chat's session id, from its own tools (their connection's hello as), in place of run and token. |
 | `run` | string |  | The asking run's id (BAUDE_TASK_RUN): a task's script's. |
 | `token` | string |  | Its run's token (BAUDE_TASK_TOKEN). |
-| `title` | string/null |  | What it's called in the Inbox's list (its body's first line, if none). |
+| `title` | string/null |  | What it's called in the Inbox's list, and over it as it's opened (its body's first line, if none): a subject line in plain words saying what's asked or decided ("Approve the Android release"), never only numbers, ids or terms; a number, id or term goes with the words that say what it is ("Merge PR #776: Inbox delivery", not "#776") |
 | `body` | string | yes | What it says: Markdown, as a message is written. ![alt](name) on a line of its own, or alone in a table's cell, shows one of its pictures there (by its name). |
 | `pictures` | array/null of InboxPictureData |  | Its pictures, each by the name its body and buttons use. |
 | `buttons` | array of InboxButton | yes | What may be pressed: each tells the task, with the form's values. |
@@ -763,6 +871,7 @@ A stopped ask taken out of every Inbox (and off the host).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 
 #### `inbox_revise` (InboxRevise)
@@ -771,10 +880,11 @@ A new version of a waiting ask: its task's script's (run, token), the asking cha
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `run` | string/null |  | The asking run's id: a script's. |
 | `token` | string/null |  | Its run's token: a script's. |
-| `title` | string/null |  | What it's called in the Inbox's list (its body's first line, if none). |
+| `title` | string/null |  | What it's called in the Inbox's list, and over it as it's opened (its body's first line, if none): a subject line in plain words saying what's asked or decided ("Approve the Android release"), never only numbers, ids or terms; a number, id or term goes with the words that say what it is ("Merge PR #776: Inbox delivery", not "#776") |
 | `body` | string/null |  | What it says now (Markdown). |
 | `pictures` | array/null of InboxPictureData |  | Its pictures, each by the name its body and buttons use. |
 | `buttons` | array/null of InboxButton |  | Its buttons now. |
@@ -786,6 +896,7 @@ A waiting ask handed on: model, a model of the host's asked to answer it (its an
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `model` | string/null |  | A model's value, as the host lists it. |
 | `effort` | string/null |  | Its effort. |
@@ -797,8 +908,19 @@ What a person wrote in an ask's box, sent the asking task's Bot as a message (wi
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `text` | string | yes | What they wrote. |
+
+#### `inbox_send_now` (InboxSendNow)
+
+Interrupt the asking chat so a pending Inbox comment can reach its model now.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `ask` | string | yes |  |
+| `comment` | string | yes |  |
 
 #### `inbox_wait` (InboxWait)
 
@@ -806,6 +928,7 @@ An ask's answer, waited for: a task's script's (run, token), till it's answered 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `session` | string |  | A chat's own ask: the asking chat's session id, from its own tools (their connection's hello as), in place of run and token. |
 | `run` | string |  | The asking run's id (BAUDE_TASK_RUN): a task's script's. |
@@ -818,6 +941,7 @@ A waiting ask taken back by its task's script (run, token), or by its chat's own
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `session` | string |  | A chat's own ask: the asking chat's session id, from its own tools (their connection's hello as), in place of run and token. |
 | `run` | string |  | The asking run's id (BAUDE_TASK_RUN): a task's script's. |
@@ -829,6 +953,7 @@ An HTTP request to one of this machine's model providers (an OpenAI-compatible s
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `provider` | string |  | The provider's id. |
 | `method` | string |  | Its method. |
 | `path` | string |  | Its path. |
@@ -841,6 +966,7 @@ A stream-json message for the session's agent (started on it, with --resume, if 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `msg` | object |  | The message. |
 | `as_agent` | string |  | From an agent outside the apps (baude-mcp), by its name, not the session's user: said as from a chat of that name, as as_meta is. |
@@ -853,6 +979,7 @@ A stream-json message for the session's agent (started on it, with --resume, if 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `host` | HostHello |  | Who it is. |
 | `straight` | boolean |  | A link straight to a member learned of through others (refused by one that's unlinked it). |
 
@@ -866,6 +993,7 @@ A cluster's objects as Freelens lists them, read through the host's kubeconfig a
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `what` | `contexts` \| `check` \| `connect` \| `list` \| `yaml` \| `owner` \| `summary` \| `delete` \| `apply` \| `logs` \| `exec` |  | What to do. |
 | `context` | string |  | The kubeconfig context. |
 | `server` | string |  | The context's server as the head knows it (KubeContext's): a context of that name with another server is another cluster, and the request is answered removed. |
@@ -892,6 +1020,7 @@ The kubeconfig's contexts followed (contexts: kube_contexts, sent again whenever
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `what` | `contexts` \| `logs` \| `watch` |  | What to follow: the kubeconfig's contexts (kube_contexts, as they change), a pod's log, or a kind's list. |
 | `context` | string |  | The kubeconfig context. |
 | `server` | string |  | The context's server as the head knows it (KubeContext's): a context of that name with another server is another cluster, and the request is answered removed. |
@@ -908,6 +1037,7 @@ A link made from this host process to where, kept and made again whenever it dro
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `where` | Where |  | Where (not local or mesh). |
 
 #### `list_dir` (ListDir)
@@ -916,6 +1046,7 @@ A folder on the host: any on a computer's (a mesh member may start a session in 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `path` | string |  | Its absolute path. |
 
 #### `login` (Login)
@@ -924,6 +1055,7 @@ claude auth login run on the host (a chat's claude signed in again there): one a
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `args` | array of string |  | claude auth login's arguments (--console, --sso, --email <address>). |
 | `session` | string/null |  | The chat it signs in for, if any: ignored (the sign-in runs, for no chat) if the asker may not read it (Agent Management's read). |
 
@@ -933,6 +1065,7 @@ The code the sign-in page showed, passed to the connection's claude auth login (
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `code` | string | yes | The code, as pasted. |
 
 #### `mcp` (Mcp)
@@ -966,6 +1099,7 @@ One of an agent's MCP servers (a relay, baude_headless.py mcp-relay): carried to
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `run` | string |  | The run's id. |
 | `name` | string |  | The server's name. |
 | `token` | string |  | The run's token for it. |
@@ -976,6 +1110,7 @@ A Bot's memory (the file its agent keeps it in, on the host), after writing text
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `text` | string |  | What to write. |
 | `seen` | string |  | What the user's accepted of it. |
@@ -987,6 +1122,7 @@ A Bot's terminal tool's request (baudelib.multiplextools) to the terminals here 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `bot` | BotRef |  | The Bot. |
 | `call` | object |  | The tool's request. |
 
@@ -996,6 +1132,7 @@ Record's notebooks here, for another machine's Record: listed, or changed.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `action` | string |  | write: changes made; else listed. |
 | `have` | object |  | Those the asker has, {id: digest}: only those it hasn't as they are are sent. |
 | `changes` | array of object |  | Changes to notebooks. |
@@ -1011,6 +1148,7 @@ A chat's queue changed (a change to the chat: Agent Management's write): message
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `add` | array/null of QueuedMessage |  | Messages queued, at its end (one whose id it has already: left as it is). |
 | `drop` | array/null of string |  | The ids of messages taken out of it (sent by the head, edited, deleted). |
@@ -1022,17 +1160,21 @@ The host process stops, its agents too (their sessions kept, resumed next time; 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `if_idle` | boolean |  | Only if no session's running a command, else busy and it goes on. |
 | `restart` | boolean |  | It's to start again. |
 
 #### `read_file` (ReadFile)
 
-A file in one of the host's sessions' folders.
+A file in one of the host's sessions' folders, or linked in a session.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `path` | string |  | Its absolute path. |
 | `limit` | integer |  | This much at most. |
+| `offset` | integer |  | Byte offset to read from. |
+| `session` | string |  | The chat that names the file (allows files outside its folder that its transcript links). |
 
 #### `relay` (Relay)
 
@@ -1040,6 +1182,7 @@ This connection, from now on, a tunnel to member to's host process (hello first,
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `to` | string |  | The member's id. |
 | `as_agent` | string |  | As input's as_agent: what's sent through it is from that agent. |
 | `as_meta` | boolean |  | As input's as_meta: what's sent through it is from Meta. |
@@ -1051,6 +1194,7 @@ A session renamed (by its agent if it's running; else as it would).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `title` | string |  | Its title. |
 
@@ -1060,6 +1204,7 @@ The host process's restart, as a head asks for it: once nothing's running (its p
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `do` | `free` \| `now` \| `pause` | yes | free: restart once no chat's running a command and no task's running (and this head's pause let go of); now: restart at once, what's running stopped and turns cut short; pause: no restart while this head holds it (till it says free, or its connection goes). |
 
 #### `resume_cancel` (ResumeCancel)
@@ -1068,6 +1213,7 @@ A session's resume after a usage limit (its listing's resume_at) let go of: noth
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 
 #### `rotate` (Rotate)
@@ -1076,9 +1222,12 @@ A Bot's conversation archived as a past thread of its own ("<Bot> / <its title>"
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The Bot's session id. |
 | `model` | string/null |  | The model the Bot carries on on, of whatever program (null: its own). Given, a Bot with nothing said yet is moved onto it without a past thread. |
 | `effort` | string/null |  | Its effort on model, if model's program has one (null: the Bot's own). |
+| `demote` | boolean/null |  | Demote (BaudeInternal#373): its conversation made a chat of its own under the Bot (not archived, not read-only, carried on in on any model), the Bot carried on afresh; model is ignored. |
+| `anyway` | boolean/null |  | Rotated even while it's listed as running something in the background (refused so, code background_running): what's listed is let go of, as its agent is. A task can end without its agent saying so and stay listed. |
 
 #### `run_task` (RunTask)
 
@@ -1086,6 +1235,7 @@ One of a Bot's tasks run now, by hand.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `id` | string | yes | The task's id. |
 | `inputs` | object |  | Its form, filled. |
@@ -1097,6 +1247,7 @@ A session seen: a head shows it on screen (its window the one in front, its chat
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `upto` | integer | yes | How much of its transcript the head shows (its size, as the head has read it). |
 
@@ -1106,6 +1257,7 @@ A session's messages from others than its user.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 
 #### `set_cwd` (SetCwd)
@@ -1114,6 +1266,7 @@ The folder a session's agent runs in, from its next message on (not at a turn).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `cwd` | string |  | The folder. |
 
@@ -1123,6 +1276,7 @@ The names Signal's glossary has for a session's folder, read as they are; nothin
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `cwd` | string |  | The folder. |
 | `session` | string |  | The chat's own mentions only. |
 | `cli_id` | string |  | Its id there, if it's another. |
@@ -1133,6 +1287,7 @@ A new session. Its prompt is sent once it's begun.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `prompt` | string |  | The first message. |
 | `cwd` | string |  | Its folder (default: the forked session's, else home). |
 | `model` | string/null |  | Its model. |
@@ -1144,6 +1299,10 @@ A new session. Its prompt is sent once it's begun.
 | `attach` | boolean |  | This connection's attached live to it first. |
 | `answers` | boolean |  | As attach's. |
 | `spawned_by` | string |  | The id of the chat here whose mesh tools start it. |
+| `bot_of` | object |  | The Bot the chat that starts it is of, on any host (BAUDE_BOT_OF): the new chat is of it too, with the Bot's tools (BaudeInternal#339). |
+| `bot_of.id` | string | yes |  |
+| `bot_of.name` | string |  |  |
+| `bot_of.host` | string |  |  |
 | `task_run` | object |  | A task's run going here that starts it, as the run's environment names it (BAUDE_TASK_RUN, BAUDE_TASK_TOKEN): nested under its Bot (spawned_by), kept in the run's chats, judged as the member that ran it, and its first turn's end told its Bot. Refused if no run's going with that token. |
 | `task_run.run` | string | yes | The run's id. |
 | `task_run.token` | string | yes | The run's token. |
@@ -1171,6 +1330,7 @@ A session's agent stopped: the next message resumes it.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `restart` | boolean |  | Those attached aren't told it went. |
 
@@ -1180,6 +1340,7 @@ A session's subagents' files (in the folder beside its transcript).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `have` | object |  | Where the client's copy of each is: {name: [size, mtime]}. |
 | `limit` | integer |  | All of them together, at most. |
@@ -1190,6 +1351,7 @@ The host's sessions, now and on every change, and ping; turn_ended as each of it
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `archived` | boolean |  | Those archived listed too, and their turns' ends (default: not). |
 
 #### `task` (TaskGet)
@@ -1198,6 +1360,7 @@ One of a Bot's tasks, its script and latest runs.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `id` | string | yes | The task's id. |
 | `script` | boolean |  | Whether the task's script comes back with it (its version always does); left out, it doesn't. |
@@ -1208,6 +1371,7 @@ A running script asks its Bot (on the host's own socket, with its run's token): 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `run` | string | yes | Its run's id. |
 | `token` | string | yes | Its run's token. |
 | `text` | string | yes | What's asked. |
@@ -1220,6 +1384,7 @@ One of a Bot's task's variables bound (binding), or let go of (none): answered a
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `id` | string | yes | The task's id. |
 | `name` | string | yes | The variable's name. |
@@ -1231,6 +1396,7 @@ What a task's variable of a type could be bound to, as the Bot's host has them.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `type` | `model` \| `decider` \| `host` \| `browser_host` \| `terminal_host` \| `kube_context` \| `pod` \| `container` \| `database` \| `text` | yes | The variable's type (TaskVariable's). |
 
@@ -1240,6 +1406,7 @@ The last part of a background task's output file, one a session's transcript nam
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session whose task it is. |
 | `path` | string | yes | The output file a task's start or end named. |
 | `limit` | integer |  | Its last this many bytes (4000 if absent). |
@@ -1250,6 +1417,7 @@ A running script's line in its run's log (on the host's own socket, with its run
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `run` | string | yes | Its run's id (BAUDE_TASK_RUN). |
 | `token` | string | yes | Its run's token (BAUDE_TASK_TOKEN). |
 | `say` | string | yes | The line. |
@@ -1260,6 +1428,7 @@ One of a Bot's tasks' runs and its log.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `run` | string | yes | The run's id. |
 
@@ -1269,6 +1438,7 @@ A run of one of a Bot's tasks stopped.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `run` | string | yes | The run's id. |
 
@@ -1278,6 +1448,7 @@ A Bot's tasks: set, one made or changed (by its id, with its script); delete, on
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `set` | object |  | A task (as Task). |
 | `delete` | string |  | A task's id. |
@@ -1288,35 +1459,41 @@ An app's telemetry, told to its own machine's host as it happens (the phone's ap
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `app` | `baude` \| `record` \| `phone` \| `emission` | yes | The app it's of: Baude, Record, the phone's app, or Emission (its errors only). |
 | `pid` | integer | yes | The app's process id. |
 | `events` | array of TelemetryEvent |  | What happened since it last told (each at its own time). |
+| `links` | array of TelemetryLink |  | Its links' drops, failed tries and comebacks, and what its device did, since it last told (each at its own time). |
 | `profile` | TelemetryProfile? |  | What it profiled since it last told, if it's profiling. |
 | `profile_error` | string/null |  | Why it isn't profiling what it's told to, if it isn't. |
 | `commit` | string/null |  | The commit the app runs (its first 12 characters), as it started: kept on each of its rows. |
 | `wire` | integer/null |  | The wire's version the app speaks: kept on each of its rows. |
 | `errors` | array of TelemetryError |  | Its errors since it last told, each once by its fingerprint with how many times it happened (added to what the host keeps of it). |
 | `counters` | TelemetryCounters? |  | What it counted since it last told them (about once a minute). |
+| `memory` | TelemetryMemory? |  | What it holds now (a memory snapshot), told on its own every 30 seconds or so while telemetry's on. |
 
 #### `telemetry_read` (TelemetryRead)
 
-A host's telemetry over a stretch: its chat events, its samples, its line profiles, and its turns added up, its errors, its processes' counts (each minute's, or added up); its telemetry state with it. Any member of the mesh may ask any other: one machine pulls every host's and puts them together by their times.
+A host's telemetry over a stretch: its chat events, its samples, its line profiles, and its turns added up, its errors, its processes' counts (each minute's, or added up), its apps' links' drops, what its processes hold (memory: asked for by name only); its telemetry state with it. Any member of the mesh may ask any other: one machine pulls every host's and puts them together by their times.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `from` | number | yes | From, in seconds since the epoch. |
 | `to` | number/null |  | To (null: now). |
-| `what` | array of `events` \| `metrics` \| `profiles` \| `usage` \| `errors` \| `counters` \| `counted` |  | What's wanted (none: only the state). |
+| `what` | array of `events` \| `metrics` \| `profiles` \| `usage` \| `errors` \| `counters` \| `counted` \| `links` \| `memory` |  | What's wanted (none: only the state). |
 | `limit` | integer/null |  | The most events, samples, profiles, counts and errors each (default 5000): what's cut is said in the answer's truncated. |
 
 #### `telemetry_set` (TelemetrySet)
 
-A host's telemetry switched on or off, its line profiling switched on or off, or what a process on its machine profiles named (or its defaults again), at run time: kept by the host, and told to its machine's apps (Info's telemetry).
+A host's telemetry switched on or off, its line profiling or memory tracing switched on or off, or what a process on its machine profiles named (or its defaults again), at run time: kept by the host, and told to its machine's apps (Info's telemetry).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `on` | boolean/null |  | Telemetry on or off (null: as it is). |
 | `line_profiling` | boolean/null |  | Line profiling on or off: the host's process, Baude's and Record's each profiling what it's told to while telemetry's on too (null: as it is). |
+| `trace_memory` | boolean/null |  | Memory traced or not: the host's process, Baude's and Record's each keeping the lines that allocated most of what they hold in their memory snapshots, while telemetry's on too (it slows them; null: as it is). |
 | `app` | any |  | The process whose profiled functions are named or put back to its defaults: the host's, Baude's or Record's (null: none). |
 | `functions` | array/null of string |  | What app's process profiles in place of its defaults: functions and modules by their dotted names; empty: nothing (null: as it is). |
 | `default` | boolean/null |  | True: what app's process profiles is its defaults again (Baude's own pick, lineprofile.DEFAULTS), what was named in their place dropped. |
@@ -1327,6 +1504,7 @@ A terminal on this host (Multiplex's, baudelib.hostterminal): a program run in a
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `argv` | array of string |  | What to run: the user's login shell if none. |
 | `cwd` | string |  | The folder it starts in: the home folder if none. |
 | `title` | string |  | What it's called till its program names it. |
@@ -1338,12 +1516,17 @@ A terminal on this host (Multiplex's, baudelib.hostterminal): a program run in a
 
 This connection's terminal closed: its program ended (SIGHUP, as a terminal closing sends).
 
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+
 #### `terminal_in` (TerminalIn)
 
 Typed into this connection's terminal: what a keyboard sends, base64.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `data` | string |  | The bytes, base64. |
 
 #### `terminal_resize` (TerminalResize)
@@ -1352,6 +1535,7 @@ This connection's terminal is now this size.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `columns` | integer | yes | Its width, in characters. |
 | `rows` | integer | yes | Its height, in lines. |
 
@@ -1359,12 +1543,27 @@ This connection's terminal is now this size.
 
 The terminals running on this host, to attach to.
 
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+
+#### `theme_file` (ThemeFile)
+
+A piece of a theme's package (package.baudetheme): the phone's, to install the theme's skin and scene.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `name` | string | yes | The theme's name. |
+| `offset` | integer |  | Where in the package the piece starts; left out: 0. |
+| `length` | integer |  | The piece's length at most; left out, or over 1 MiB: 1 MiB. |
+
 #### `theme_remove` (ThemeRemove)
 
 A theme taken away (the undo of one made).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `name` | string | yes | Its name. |
 
 #### `theme_save` (ThemeSave)
@@ -1373,6 +1572,7 @@ A theme made, or its files replaced, once its tokens are checked (Meta's create_
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `name` | string | yes | Its name: 1 to 40 letters, digits, spaces, - or _. |
 | `css` | string/null |  | Its theme.css; null or left out: none. |
 | `tokens` | object/null |  | Its tokens.json (ThemeFiles' tokens); null or left out: none. |
@@ -1381,12 +1581,17 @@ A theme made, or its files replaced, once its tokens are checked (Meta's create_
 
 The themes this host keeps, each worked out (Settings → Theme, on every app).
 
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+
 #### `transcript` (Transcript)
 
 Whole lines of a session's transcript.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `offset` | integer |  | From here. |
 | `limit` | integer |  | This much at most. |
@@ -1397,6 +1602,7 @@ A session listed to all again.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 
 #### `unlink` (Unlink)
@@ -1405,8 +1611,17 @@ The links made from here to where, or to member id, let go of and forgotten.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `where` | Where |  | Where. |
 | `id` | string |  | A member's id. |
+
+#### `update` (UpdateNow)
+
+The host brought up to date, as ☰ → Mesh's Update asks (BaudeInternal#312): its checkout fetched and fast-forwarded, the new code checked to start, then a restart onto it once nothing's running (as a head's Restart Daemon's), and the apps on its machine told (apps_update).
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 
 #### `waits_on` (WaitsOnOp)
 
@@ -1414,6 +1629,7 @@ A session's agent waits on another chat's answer, or (done) no longer. Kept with
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `on` | WaitTarget |  | What it waits on. |
 | `done` | boolean |  | No longer. |
@@ -1542,6 +1758,24 @@ autofix's answer: the chat's Auto-fix as it is now.
 |---|---|---|---|
 | `session` | string | yes | The session's id. |
 | `autofix` | AutofixPull? |  | The pull request it follows; null while it's off. |
+
+#### `bot_docs` (BotDocsReply)
+
+A Bot's docs tree or one document.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string | yes |  |
+| `entries` | array of object |  |  |
+| `entries[].path` | string | yes |  |
+| `entries[].directory` | boolean | yes |  |
+| `path` | string |  |  |
+| `text` | string |  |  |
+| `changes` | object |  | Pending changes by path. |
+| `seen` | string |  | The accepted text. |
+| `revision` | string |  | The document revision to use when reviewing it. |
+| `change` | `added` \| `removed` \| `moved` \| `edited` \| `None` |  |  |
+| `from` | string/null |  | The old path of a moved document. |
 
 #### `bot_picture` (BotPictureReply)
 
@@ -1726,7 +1960,8 @@ draft_save's answer.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string | yes | The session's id. |
+| `session` | string |  | The session's id: its chat's draft (or ask). |
+| `ask` | string |  | An Inbox ask's id: the draft of its box (what's written back to whoever asked), kept by its host as a chat's is, in place of session. |
 | `draft` | ChatDraft | yes | Its draft as kept now. |
 
 #### `edit` (EditReply)
@@ -1796,7 +2031,7 @@ Anything wrong, with the request's req. A request whose op the host doesn't take
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `error` | string | yes | What's wrong. |
-| `code` | `unsupported_operation` \| `invalid_data_type` \| `access_denied` \| `stale_draft` |  | One of the schema's own refusals; stale_draft: a draft_save written before the draft's last send (its epoch less than its host's), not kept. |
+| `code` | `unsupported_operation` \| `invalid_data_type` \| `access_denied` \| `stale_draft` \| `background_running` |  | One of the schema's own refusals; stale_draft: a draft_save written before the draft's last send (its epoch less than its host's), not kept. background_running: a Bot's rotate refused as it's listed running something in the background (detail: what); rotate anyway goes ahead. |
 | `detail` | string |  | A refusal's: what was wrong (the op, or the field and why), for a person to read; code, not this, says which refusal it is. |
 | `denied` | `shell` \| `browser_read` \| `browser_write` \| `providers` \| `model_files` \| `spawn` \| `manage_read` \| `manage_write` \| `kube_read` \| `kube_write` \| `docker_read` \| `docker_write` \| `databases` \| `subscriptions_read` \| `subscriptions_write` \| `access_read` \| `access_write` |  | access_denied's: the rule refused (AccessRules'): a capability, or one side of one split into read and write. |
 | `plain` | boolean |  | Said for the user as it is. |
@@ -1808,6 +2043,7 @@ Anything wrong, with the request's req. A request whose op the host doesn't take
 | `seen` | string/null |  | memory's refusal: what the user's accepted of it. |
 | `mtime` | number/null |  | memory's refusal: its mtime (ns; a phone's, seconds). |
 | `path` | string |  | memory's refusal: where it is. |
+| `ask` | string |  | stale_draft's, of an Inbox ask's box: the ask. |
 
 #### `feedback_filed` (FeedbackFiled)
 
@@ -1835,6 +2071,7 @@ read_file's answer.
 |---|---|---|---|
 | `path` | string |  | The path asked for. |
 | `size` | integer |  | Its size. |
+| `offset` | integer |  | Byte offset this chunk starts at. |
 | `truncated` | boolean |  | Cut short. |
 | `data` | string |  | What it holds. |
 | `error` | string |  | Why it can't be read. |
@@ -2180,7 +2417,7 @@ rotate's answer.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `session` | Session | yes | The Bot, as it's listed now: in its new conversation. |
-| `thread` | Session? |  | Its past thread, as it's listed now: archived; null if it was only moved onto another model, nothing said yet. |
+| `thread` | Session? |  | Its past thread, as it's listed now: archived (a demote's: a chat of its own under the Bot); null if it was only moved onto another model, nothing said yet. |
 
 #### `seen_set` (SeenSet)
 
@@ -2329,13 +2566,15 @@ telemetry_read's answer, each list the earliest first (errors the latest first).
 | `host` | string | yes | The host's id. |
 | `state` | TelemetryState | yes | Its telemetry state. |
 | `events` | array of TelemetryEvent |  | Its chat events. |
+| `links` | array of TelemetryLink |  | Its apps' links' drops, failed tries and comebacks, and what their devices did. |
 | `metrics` | array of TelemetrySample |  | Its samples. |
 | `profiles` | array of TelemetryProfile |  | Its line profiles. |
+| `memory` | array of TelemetryMemory |  | Its processes' memory snapshots. |
 | `errors` | array of TelemetryError |  | The errors of the processes on its machine that happened in the stretch, the last to happen first. |
 | `counters` | array of TelemetryCounters |  | Its processes' counts, a row a process a minute. |
 | `counted` | array of TelemetryCount |  | Its processes' counts added up over the stretch, by process, kind and name, the most times first. |
 | `usage` | TelemetryUsage? |  | Its turns added up. |
-| `truncated` | array of `events` \| `metrics` \| `profiles` \| `counters` \| `errors` \| `counted` |  | Each list cut short by limit (the latest kept): a read is never cut short without saying so. |
+| `truncated` | array of `events` \| `links` \| `metrics` \| `profiles` \| `counters` \| `errors` \| `counted` \| `memory` |  | Each list cut short by limit (the latest kept): a read is never cut short without saying so. |
 
 #### `telemetry_set` (TelemetrySetReply)
 
@@ -2380,6 +2619,18 @@ The terminals running on this host.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `terminals` | array of TerminalInfo |  | Each one. |
+
+#### `theme_file` (ThemeFileReply)
+
+theme_file's answer: the piece asked for.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `name` | string |  | The theme's name. |
+| `offset` | integer |  | Where the piece starts. |
+| `size` | integer |  | The whole package's size. |
+| `sha256` | string |  | The whole package's SHA-256, in hex. |
+| `data` | string |  | The piece; shorter than asked at its end, empty past it. |
 
 #### `theme_remove` (ThemeRemoved)
 
@@ -2434,6 +2685,15 @@ unlink's answer.
 |---|---|---|---|
 | `any` | boolean |  | There were any. |
 
+#### `updating` (Updating)
+
+update's answer: the commit it'll restart onto, and the restart it keeps (its pending restart, as info's restart says it).
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `to` | string | yes | The commit it'll restart onto. |
+| `restart` | RestartState? |  | Its restart, or null: none pending. |
+
 #### `waits_on` (WaitsOnReply)
 
 waits_on's answer.
@@ -2443,6 +2703,14 @@ waits_on's answer.
 | `session` | string | yes | The session's id. |
 
 ### Events
+
+#### `apps_update` (AppsUpdate)
+
+Told the apps on the host's machine as an update brings its checkout up to date: each restarts onto it once it's idle (BaudeInternal#312).
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `to` | string | yes | The commit its checkout's on now. |
 
 #### `claude` (Claude)
 
@@ -2455,11 +2723,12 @@ What a session's agent says, as it says it (claude's stream-json); to those atta
 
 #### `draft_changed` (DraftChanged)
 
-A chat's draft written by a head (draft_save): told every other head attached to it that may write it, as attach's answer tells one attaching.
+A box's draft written by a head (draft_save): a chat's told every other head attached to it that may write it, as attach's answer tells one attaching; an Inbox ask's, every other head subscribed that may write back to it, as inbox and inbox_changed tell its ask's draft.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string | yes | The session's id. |
+| `session` | string |  | The session's id: its chat's draft (or ask). |
+| `ask` | string |  | An Inbox ask's id: the draft of its box (what's written back to whoever asked), kept by its host as a chat's is, in place of session. |
 | `draft` | ChatDraft | yes | Its draft now. |
 
 #### `emission_call` (EmissionCall)
@@ -2665,7 +2934,7 @@ Who in the mesh may use one of a host's capabilities: every member, none, or tho
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `who` | `everybody` \| `nobody` \| `chosen` | yes | Every member, none, or those in members. |
-| `members` | array of string |  | chosen's: the members' ids. |
+| `members` | array of string |  | chosen's: the members' ids, or groups of them as "group:<name>" (AccessState's groups). |
 
 #### AccessRules
 
@@ -2701,6 +2970,7 @@ A host's access rules, as access and access_set answer them.
 | `rules` | AccessRules | yes | Each capability's. |
 | `members` | array of AccessMember | yes | The members its rules can name, by name. |
 | `editable` | boolean | yes | The connection asking may change them (access_set): a head on its machine or over ssh, else a member the access_write rule allows. |
+| `groups` | object |  | The host's groups of hosts (BaudeInternal#319): each by its name, its members' ids. A rule's members name one as "group:<name>". |
 
 #### Account
 
@@ -2754,6 +3024,16 @@ A Bot, as a session lists it.
 | `since` | number/null |  | When it was made a Bot, epoch seconds. |
 | `picture` | number/null |  | Its picture's mtime; null for none. |
 
+#### BotOf
+
+The Bot a chat is of, on any host: the one whose chat started it, or started the chat that did (BaudeInternal#339).
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `id` | string | yes | Its session's id. |
+| `name` | string/null |  | Its name. |
+| `host` | string/null |  | Its host's id; none: the chat's own host. |
+
 #### BotRef
 
 A Bot, as its browser's ops name it.
@@ -2794,7 +3074,7 @@ What a Codex browser sign-in's server on the host answered the address a browser
 
 #### ChatDraft
 
-A chat's draft, as its host keeps it: the text written in its box and not sent, the same on every head that opens the chat, on any machine. Only the text: what's attached is a file on the head's own machine, kept there.
+A box's draft, as its host keeps it: the text written in it and not sent, the same on every head that shows it, on any machine; a chat's box (keyed by its session), or an Inbox ask's (by the ask's id). Only the text: what's attached is a file on the head's own machine, kept there.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -3190,15 +3470,18 @@ A host process as it says it is on a link (mesh._hello_of).
 
 #### InboxAnswer
 
-How an ask was answered: the button pressed and the form's values.
+How an ask was answered: the button pressed and the form's values; or (button -1) in the person's words (text), a chat's own ask written back to.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `button` | integer | yes | The button's index. |
+| `button` | integer | yes | The button's index; -1: answered in words (text); -2: dismissed. |
 | `label` | string | yes | The button's label. |
 | `values` | object | yes | The form's values, checked against its fields. |
 | `by` | string/null |  | A Bot's name, if a Bot answered it (sent to it, or the asking task's); none: a person. |
 | `at` | number | yes | When (seconds since the epoch). |
+| `text` | string/null |  | What the person wrote, a chat's own ask answered in words (button -1). |
+| `dismissed` | boolean/null |  | Dismissed by the person, unanswered (button -2). |
+| `quiet` | boolean/null |  | Dismissed without its asker told (dismissed too): to it, still waiting. |
 
 #### InboxAsk
 
@@ -3220,6 +3503,13 @@ A task's or a chat's ask of a person, kept by its host (state folder's inbox/) t
 | `sent_to` | string/null |  | The Bot it's been sent to answer (its session id), till it does. |
 | `sent_to_name` | string/null |  | That Bot's name. |
 | `answer` | InboxAnswer? |  | How it was answered. |
+| `replied` | integer/null |  | The version the person last wrote back to in its box (inbox_say): not needing them again till a newer version's put (BaudeInternal#362). |
+| `comments` | array of object |  | What the person wrote in this ask's bottom box, oldest first. |
+| `comments[].id` | string | yes |  |
+| `comments[].text` | string | yes |  |
+| `comments[].at` | number | yes |  |
+| `comments[].pending` | boolean | yes | The asking chat has not taken this comment into a turn yet. |
+| `draft` | ChatDraft? |  | What's written in its box and not sent, as its host keeps it (draft_save's ask), told a head that may write back to it (null: nothing written yet; not there: a host that doesn't keep it, or a head that may only read it). |
 
 #### InboxButton
 
@@ -3291,6 +3581,7 @@ What a host is, as its hello says (and sessions carries).
 | `name` | string |  | Its name. |
 | `group` | string |  | Its default group. |
 | `version` | integer |  | The wire version it speaks. |
+| `traces` | boolean |  | true: it takes a request's trace (Trace), and keeps who sent the requests it answers with an error; one that doesn't say would refuse a request with one. |
 | `models` | array of object |  | Every model it can run: {value, displayName}, a Codex model's as its catalogue has it. |
 | `host` | string |  | Its machine's host name. |
 | `home` | string |  | Its user's home folder. |
@@ -3748,6 +4039,7 @@ A session as a host lists it.
 | `written` | integer/null |  | Its transcript's size as its own agent last left it (more since, with it stopped: another program's writing to it). |
 | `subagents` | number |  | The mtime of its subagents' newest file (0 for none: what a client's copy is checked against). |
 | `commands` | array of Command |  | What its agent is running; none once its agent's gone. |
+| `running_tasks` | array of string |  | The task_ids of background tasks and subagents its agent is running now; none once its agent's gone. |
 | `cut` | number/null |  | When the host process stopped its agent at a turn or asking (shutting down, a quit, a restart), so a head can offer to carry it on; null once a user message is sent to it. |
 | `bot` | BotListing? |  | A Bot's; null for a chat. |
 | `rotated` | number/null |  | A Bot's: when it was last rotated (its conversation archived as a past thread, a new one begun), epoch seconds; null if it never has. A head's copy of its transcript is let go of as it changes. |
@@ -3756,7 +4048,16 @@ A session as a host lists it.
 | `context` | ContextUsage? |  | How much of its context window its agent last said it's used, kept while its agent's stopped; null till it's said. |
 | `on_phone` | boolean |  | A Bot's browser is on a phone now. |
 | `fork_from` | string/null |  | The session it was forked from. |
+| `browser` | BotRef? |  | The browser profile its browser tools drive (a Bot's own, a named one, its Bot's, or the chats' shared one): what a head's Browser page watches for it. |
+| `bot_of` | BotOf? |  | A Bot's chat's subchat: the Bot it's of, whose memory its Memory page shows (BaudeInternal#400): one it started, one demoted from it, or a fork of one of its chats (BaudeInternal#454); null for a Bot, and a chat of no Bot's. |
 | `spawned_by` | string/null |  | The chat whose mesh tools started it (start's spawned_by), or the Bot whose task's run started it. |
+| `bot_child_archive_at` | number/null |  | A finished chat a Bot started: when its host will archive it unless someone speaks to it first, epoch seconds, ten minutes after it was last at work (at a turn, asking, running a command, a background task or subagent, a task's run, or a chat it started that is); null while it is at work, and always for a chat its user wrote in from a New session draft (BaudeInternal#466, #522, #503). |
+| `task_runs` | array of object |  | A Bot's: the runs of its tasks going now, oldest first (the Inbox's Running lists them, BaudeInternal#530). Empty for every other. |
+| `task_runs[].run` | string |  |  |
+| `task_runs[].task` | string |  |  |
+| `task_runs[].name` | string |  |  |
+| `task_runs[].started` | number/null |  |  |
+| `task_runs[].asking` | boolean |  |  |
 | `task_asks` | array of string |  | A Bot's: the uuids of the messages its tasks' runs have sent it as asks, each run waiting for input (asking) till the turn that message began ends. Empty for every other. |
 | `task_run` | TaskRunRef? |  | The task's run that started it (start's task_run), on its Bot's host. |
 | `desktop` | boolean |  | Claude Desktop's: a chat in Claude Desktop's own list on its host's machine. Every app lists it in the Desktop group. |
@@ -3766,6 +4067,8 @@ A session as a host lists it.
 | `account` | Account? |  | The subscription account its agent runs under on its host, fixed as it's made (the one the host's new chats take for its provider then, accounts' defaults, or as it's first written in), or the one picked for it since (accounts' use), from the moment it's picked; null for the CLI's own sign-in, or an account since removed (account_gone). |
 | `account_gone` | boolean |  | Its subscription account was removed from its host after it was picked for it: its agent can't start till another is picked. |
 | `account_disabled` | boolean |  | The subscription it runs on (its account, or its provider's CLI's own sign-in) is disabled on its host (accounts' disable, or auto_disable as it's exhausted): its agent stopped, nothing sent to it nor started, every app's send button off and its banner saying so, till it's enabled or another's picked. |
+| `account_exhausted` | boolean |  | The subscription it runs on is exhausted on its host, whichever chat found it so: its limits as last read or as its chats' turns said them, a usage limit that ended a turn on it, or its disabling itself as it was exhausted (accounts' auto_disable), till its limit resets (account_resets) or a turn goes through on it. Every app's banner says so, with a way to Subscriptions. |
+| `account_resets` | number/null |  | When the subscription it runs on, exhausted (account_exhausted), has its limit reset (seconds since 1970); null where that isn't known or it isn't exhausted. |
 | `resume_at` | number/null |  | When its host sends it a message to carry on (seconds since 1970): its last turn was stopped by a usage limit and the subscription it runs on has Auto Resume on Reset on (accounts' auto_resume), so it's resumed a minute after the limit resets. Null once anything's sent to it, it's cancelled (resume_cancel), or the subscription's disabled or no longer resumes its chats. |
 | `held` | array of HeldMessage |  | Messages held for it, oldest first. |
 | `senders` | integer |  | Its sender store's revision (0 for none): what a head's copy is checked against. |
@@ -3990,8 +4293,13 @@ How many times one thing in a process was used or ran over a stretch, and how lo
 | `kind` | `part` \| `menu` \| `screen` \| `op` \| `callback` \| `function` \| `subprocess` | yes | What it is: a button or row used (part), a menu's item picked (menu), a screen opened (a page, a dialog, a side panel's page: screen), a wire op a host answered (op), a main-loop callback (callback), a function of Baude's own code (function), a program started (subprocess). |
 | `name` | string | yes | Which, by the index every app shares: a part or menu item as Entity.kind/part name (schema/ui's: "Composer.region/send button"; Entity.kind/(what tells it apart) where it isn't one of its entity's parts), a screen as its entity ("Telemetry.dialog"), an op by its name, a callback by its function's (module.Class.method), a function as module:function ("baudelib.telemetry:Telemetry.flush_counts"), a program by its file's name. |
 | `count` | integer | yes | Times. |
-| `seconds` | number | yes | Their time added up: a part's or menu item's from its click till the app was free again (its handlers, and what they drew at once); a screen's in front, with someone at the machine; an op's handling; a callback's running; a function's running, added up (its calls' time with theirs in it); 0 for a program. |
+| `seconds` | number | yes | Their time added up: a part's or menu item's from its click till the app was free again (its handlers, and what they drew at once); a screen's in front, with someone at the machine; an op's handling; a callback's running; a function's running, added up (its calls' time with theirs in it); a program's from its start till it was waited for (0 in rows from before programs were timed). |
 | `max` | number/null |  | The longest of them (a screen's: its longest stretch in front). |
+| `failures` | object |  | A program's: how many of its runs failed, by how (none: every one waited for exited with 0, or none is waited for yet). |
+| `failures.nonzero` | integer |  | Exited with a code other than 0. |
+| `failures.signal` | integer |  | Ended by a signal. |
+| `failures.timeout` | integer |  | Ended by a signal after a wait for it ran out (subprocess.run's timeout). |
+| `failures.unstarted` | integer |  | Never started (its program not found, not allowed). |
 | `own` | number |  | A function's own time added up: the processor time its runs took on their thread, less what the functions of Baude's own it called took (what it ran itself, not what it waited for: what line profiling is aimed by). |
 | `within` | array of object |  | A function's: the clicks and ops it ran within (from the click till it was painted; the op's handling), its own time in each, the most first (at most 3). |
 | `within[].kind` | `part` \| `menu` \| `op` | yes | A click (part, menu) or a wire op the host answered (op). |
@@ -4046,14 +4354,14 @@ An error a process on a host's machine had, kept by that host by its fingerprint
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `app` | `host` \| `baude` \| `record` \| `phone` \| `emission` | yes | The process it was in: the host's, Baude's, Record's, the phone's app, or Emission's. |
-| `kind` | `exception` \| `thread` \| `callback` \| `log` \| `wire` \| `agent_exit` \| `draft_save` \| `send` \| `page_load` \| `crash` | yes | What it was: an exception nothing caught (on the main thread; on another thread; in a main-loop callback, which carries on), a critical or warning GLib or GTK logged, an error answered on the wire, an agent that exited by itself with a code other than 0, a draft its host didn't save, a message not sent, a page Emission couldn't load, or the phone's app crashing. |
-| `fingerprint` | string | yes | What it's kept by: its kind, its type and the frame of Baude's own code it was raised in (its file and function), or for one without a stack what tells it apart (the op and code, a log's domain and its message with numbers taken out). |
+| `kind` | `exception` \| `thread` \| `callback` \| `log` \| `wire` \| `agent_exit` \| `draft_save` \| `send` \| `page_load` \| `crash` \| `stall` | yes | What it was: an exception nothing caught (on the main thread; on another thread; in a main-loop callback, which carries on), a critical or warning GLib or GTK logged, an error answered on the wire, an agent that exited by itself with a code other than 0, a draft its host didn't save, a message not sent, a page Emission couldn't load, or the phone's app crashing, or the phone's app's main thread stalled (nothing it ran for STALL_S: an ANR's start). |
+| `fingerprint` | string | yes | What it's kept by: its kind, its type and the frame of Baude's own code it was raised in (its file and function), or for one without a stack what tells it apart (the op and code, a log's domain and its message with numbers taken out, and the frame of Baude's own code it was logged from, its file and function, where there was one). |
 | `type` | string | yes | The exception's class, the log's domain and level, the op, the agent's program. |
 | `message` | string | yes | What it said, its first line (the last time). |
 | `file` | string/null |  | The file it was raised in, under the checkout, relative to it. |
 | `line` | integer/null |  | Its line there. |
 | `function` | string/null |  | The function. |
-| `stack` | array of string |  | Its frames (file:line function), the innermost last, at most 20 (the last time). |
+| `stack` | array of string |  | Its frames (file:line function), the innermost last, at most 20 (the last time): an exception's where it was raised, Baude's own first where they're cut; a failed request's, the code that made it; a stall's, the main thread's as it stalled; a log's, the frames of Baude's own code it was logged from, after "(in callback module.Class.method)", the main-loop callback it was logged in, or, where none of Baude's code was running (GTK laying out or drawing), "(after callback module.Class.method)" alone, the last that ran. |
 | `count` | integer | yes | Times it happened. |
 | `first` | number | yes | When it first happened, in seconds since the epoch. |
 | `last` | number | yes | When it last happened. |
@@ -4064,6 +4372,8 @@ An error a process on a host's machine had, kept by that host by its fingerprint
 | `part` | string/null |  | The entity's part the user had just used, by its name there, if one was used just before. |
 | `wire_op` | string/null |  | The wire op it happened answering (a wire error's, an exception in a host's op). |
 | `code` | string/integer/null |  | A wire error's code (Error's), an agent's exit code. |
+| `trace` | Trace? |  | The trace of the request it happened answering (a wire error's, an exception in a host's op; an app's own, of the request it sent), the last time. |
+| `senders` | array of TelemetrySender |  | Who sent the requests it was answered to (a host's wire error's, an exception in its op's), the last 5 distinct ones (by app, host and commit), the latest first. |
 | `crumbs` | array of TelemetryCrumb |  | The user's last actions before it (at most 8), the earliest first, the last time. |
 
 #### TelemetryEvent
@@ -4098,6 +4408,18 @@ A chat in front on a host's machine: shown in one of its apps' windows or screen
 | `host` | string | yes | The id of the host the chat is on. |
 | `session` | string | yes | The chat's session id. |
 
+#### TelemetryHeld
+
+What a process holds of one kind, in a memory snapshot: a Python type's objects (Baude's, Record's, the host's), or one of the phone's app's caches and lists.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `name` | string | yes | The type's (module.Class; builtins' bare) or the cache's name. |
+| `count` | integer | yes | How many it holds. |
+| `bytes` | integer/null |  | About how many bytes they take (a Python type's measured from one object in 64, scaled up; null: not known). |
+| `count_change` | integer/null |  | Its count's change since the snapshot before (null: the first; a rolled-up row's, added up over its span). |
+| `bytes_change` | integer/null |  | Its bytes' change since the snapshot before, as count_change. |
+
 #### TelemetryLine
 
 A line of code line_profiler timed.
@@ -4110,6 +4432,54 @@ A line of code line_profiler timed.
 | `code` | string/null |  | The line's text, stripped. |
 | `hits` | integer | yes | Times it ran. |
 | `seconds` | number | yes | Time spent on it. |
+
+#### TelemetryLink
+
+A link to a host going down, failing to come up or coming back up, as an app saw it, or what the app's device did that a link may go with (the app in front or put away, the screen on or off, Doze, the network changing, the process frozen): kept by its machine's host as it's told (telemetry), read back with telemetry_read, so a drop can be lined up with what the device was doing.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `at` | number | yes | When, in seconds since the epoch (to the millisecond). |
+| `app` | `phone` \| `baude` \| `record` |  | The app that saw it. |
+| `kind` | `down` \| `failed` \| `up` \| `front` \| `back` \| `screen_on` \| `screen_off` \| `idle_on` \| `idle_off` \| `network` \| `frozen` | yes | What happened: a link that was up went down; a try to make one failed; one came up (again); the app came in front or was put away; the screen went on or off; the device went into Doze or came out of it; its default network changed (or went); the app's process was found to have been frozen (its threads stopped, the device asleep or the app cached). |
+| `host` | string/null |  | A link's: the id of what it's to, as the app has it (a host's, mesh:<member>, or the phone's mesh link's host). |
+| `name` | string/null |  | A link's: what the app calls that host. |
+| `place` | string/null |  | A link's: how it goes: ssh to a host's public address (direct) or one on the local network (lan); to a member of the mesh through a host's (relay); the phone's own link into the mesh, over a host's ssh (mesh). One of: direct, lan, relay, mesh. |
+| `reason` | string/null |  | A down's or failed's: how it went: let go of here (stopped, removed, switched off); nothing heard for the wire's SILENT_S (its pings unanswered); the stream ended; the host's end closed it, saying why or exiting; a socket error; a connect that timed out; refused (the connection, or the relay); the name not found; the phone's key not taken; the host's key waiting to be trusted; nothing to reach it through; the host's answer to hello not one. One of: let_go, silent, eof, server_closed, socket, timeout, refused, dns, auth, key, no_route, hello_refused. |
+| `cause` | string/null |  | A down's or failed's: what the device was doing that it likely went with, the likeliest first: no network; the network changed just before; the process frozen just before; Doze; the app put away; the screen off; null: none of them. One of: network_lost, network_changed, frozen, idle, background, screen_off. |
+| `error` | string/null |  | A down's or failed's: the exception (its class and message) or what the host said, as it was. |
+| `said` | string/null |  | A down's or failed's: why, as the app says it to the user. |
+| `up_seconds` | number/null |  | A down's: how long it had been up. |
+| `down_seconds` | number/null |  | An up's: how long it had been down (since it went, or since the app started); a failed's: so far. |
+| `attempts` | integer/null |  | An up's: the tries it took (1: the first); a failed's: which try it was. |
+| `network` | string/null |  | The default network as it is (its transport and id: "wifi 104"), null with none. |
+| `network_before` | string/null |  | A network's: the one before it. |
+| `screen` | boolean/null |  | Whether the screen was on. |
+| `front` | boolean/null |  | Whether the app was in front. |
+| `idle` | boolean/null |  | Whether the device was in Doze. |
+| `frozen_seconds` | number/null |  | A frozen's: how long the process was stopped. |
+| `commit` | string/null |  | The commit the app that saw it runs (its first 12 characters), as it started. |
+| `wire` | integer/null |  | The wire's version the app that saw it speaks. |
+| `trace` | string/null |  | A down's or failed's: the trace id (Trace's) of the last request sent on it, to find what that request did on its host (its errors' rows). |
+
+#### TelemetryMemory
+
+What a process held, in a memory snapshot taken while telemetry is on: every 30 seconds with someone at its machine (every 2 minutes with nobody; the phone's app's every 30 seconds in front, every 2 minutes behind, none while it's frozen); older ones rolled up, a row each 10 minutes after a day and a row an hour after a week.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `at` | number | yes | When, in seconds since the epoch. |
+| `app` | `host` \| `baude` \| `record` \| `phone` | yes | Whose: the host's process, Baude's, Record's, or the phone's app (its host too). |
+| `pid` | integer/null |  | Its process id. |
+| `took` | number/null |  | How long the snapshot took, in seconds (a Python process's off its main loop, letting it run between). |
+| `objects` | integer/null |  | A Python process's objects that the garbage collector follows (null: a phone). |
+| `trim` | integer/null |  | The phone's: the last level Android asked its app to trim its memory to (ComponentCallbacks2's onTrimMemory), since it started (null: none yet). |
+| `totals` | array of TelemetryTotal |  | Its memory totals. |
+| `held` | array of TelemetryHeld |  | What it holds: a Python process's 25 most numerous types and 25 largest, and the 10 that changed most since the snapshot before; the phone's app's caches and lists, each. |
+| `sites` | array of TelemetrySite |  | While memory's traced (trace_memory): the 25 lines that allocated most of what it holds (left out while it isn't). |
+| `commit` | string/null |  | The commit its code is (its first 12 characters). |
+| `wire` | integer/null |  | The wire's version its code speaks. |
+| `span` | number/null |  | A rolled-up row's: the seconds it stands for (600, 3600), from at on; its totals and objects their mean, its types and sites as its last snapshot had them with their changes added up (null: one snapshot). |
 
 #### TelemetryModel
 
@@ -4134,8 +4504,10 @@ A function line profiling was aimed at, and the count that picked it: where the 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `function` | string | yes | What's profiled, as its count names it (module:Class.method). |
-| `count` | integer | yes | Its runs in the stretch it was picked from (the last day). |
+| `count` | integer | yes | Its runs in the stretch it was picked from (from, to: the last day). |
 | `seconds` | number | yes | Its own time added up in that stretch (the processor time it took, less its counted callees'). |
+| `from` | number |  | The stretch it was picked from (aim.SINCE_S: the last day's counts, as they were then): its start, in seconds since the epoch (none in what was kept before it was said). |
+| `to` | number |  | Its end: when it was picked. |
 | `within` | object |  | The click or op it ran within that weighted it most (none: it ran within none). |
 | `within.kind` | `part` \| `menu` \| `op` | yes | A click (part, menu) or a wire op the host answered (op). |
 | `within.name` | string | yes | Its count's name ("Composer.region/send button", an op). |
@@ -4198,6 +4570,32 @@ A host's machine sampled while telemetry is on: every 5 seconds with someone at 
 | `wire` | integer/null |  | The wire's version the host speaks. |
 | `span` | number/null |  | A rolled-up row's: the seconds it stands for (60, 3600), from at on, its numbers their mean, its pressure the worst (null: one sample). |
 
+#### TelemetrySender
+
+One of the processes whose requests an error was answered to (TelemetryError's senders): as its trace's from said, or, for one that sent none, as its connection's hello said (its client and commit; host: the member a tunnel came from, or this host for a head on its machine).
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | What it is (Trace's from's app, else its hello's client; "?" if neither said). |
+| `host` | string/null |  | The id of the host it's on. |
+| `pid` | integer/null |  | Its process's id, the last time. |
+| `commit` | string/null |  | The commit its code is. |
+| `trace` | string/null |  | The trace id of its last request answered so (null: it sent none). |
+| `count` | integer | yes | Times its requests were answered so. |
+| `last` | number | yes | When the last was, in seconds since the epoch. |
+
+#### TelemetrySite
+
+A line that allocated what a process still holds (tracemalloc's), in a memory snapshot taken while memory's traced.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `where` | string | yes | Its file and line, file:line. |
+| `bytes` | integer | yes | What it allocated that's still held, in bytes. |
+| `count` | integer | yes | In how many blocks. |
+| `bytes_change` | integer/null |  | Its bytes' change since the snapshot before (null: the first). |
+| `count_change` | integer/null |  | Its blocks' change since the snapshot before (null: the first). |
+
 #### TelemetryState
 
 A host's telemetry: on or off, line profiling on or off, and what each process on its machine profiles.
@@ -4207,7 +4605,17 @@ A host's telemetry: on or off, line profiling on or off, and what each process o
 | `on` | boolean | yes | Events kept and the machine sampled. |
 | `line_profiler` | boolean | yes | line_profiler is installed for the host's Python. |
 | `line_profiling` | boolean | yes | Line profiling on: each process profiles its functions while telemetry's on too (off unless switched on). |
+| `trace_memory` | boolean |  | Memory traced: each process's memory snapshots keep the lines that allocated most (off unless switched on; an older host says nothing). |
 | `profiling` | array of TelemetryProfiling | yes | Each process's: the host's, Baude's, Record's. |
+
+#### TelemetryTotal
+
+One of a process's memory totals, in a memory snapshot.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `name` | string | yes | Which: rss, footprint (macOS's, Activity Monitor's; Linux: RSS and swap), uss (Linux: private), malloc (what malloc has out), purgeable (macOS: malloc's caches the system may take back), traced (what tracemalloc counts, while memory's traced); the phone's: java_used, java_max (Runtime's), native_allocated, native_size (Debug's native heap), and Debug.MemoryInfo's pss_java, pss_native, pss_code, pss_stack, pss_graphics, pss_private_other, pss_system, pss_total. |
+| `bytes` | integer | yes | It, in bytes. |
 
 #### TelemetryUsage
 
@@ -4236,7 +4644,7 @@ A terminal running on a host.
 
 #### Theme
 
-A theme as its host has it (its themes folder's <name>/: theme.css and tokens.json), worked out by the host for every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its colours.
+A theme as its host has it (its themes folder's <name>/: theme.css, tokens.json and package.baudetheme), worked out by the host for every app alike: the desktop apps draw its CSS over theirs and its colours, the phone its colours, and its package's skin and scene.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -4244,7 +4652,17 @@ A theme as its host has it (its themes folder's <name>/: theme.css and tokens.js
 | `css` | string |  | Its theme.css (GTK CSS, the desktop apps': drawn over all of theirs), empty if it has none. |
 | `light` | object |  | Each colour of schema/tokens' libadwaita and baude groups the theme makes other than Baude's own in light, by its token's path: #rrggbb, or #rrggbbaa where it's see-through. A colour made of another (baude.rule of libadwaita.borders) is here when that one's set. |
 | `dark` | object |  | Each colour of schema/tokens' libadwaita and baude groups the theme makes other than Baude's own in dark, by its token's path: #rrggbb, or #rrggbbaa where it's see-through. A colour made of another (baude.rule of libadwaita.borders) is here when that one's set. |
+| `package` | ThemePackage |  | Its package (package.baudetheme: its skin and scene, models, textures and shaders), if it has one: the phone fetches it with theme_file. |
 | `error` | string |  | Why its files can't be used, in place of the rest. |
+
+#### ThemeCompat
+
+The Baude wire versions a theme package works with (its manifest's baude): an app takes a package, or an update of it, only if its own wire version is in the range.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `wire_min` | integer |  | The oldest wire version it works with; left out: any. |
+| `wire_max` | integer |  | The newest wire version it works with; left out: any newer one too. |
 
 #### ThemeFiles
 
@@ -4255,6 +4673,18 @@ A theme's files as they're written: what's kept to put one back (an undo).
 | `css` | string/null |  | theme.css's text, or null with none. |
 | `tokens` | object/null |  | tokens.json's: a resolver document (schema/tokens/baude.resolver.json's format, its sources written in it) whose sets go over Baude's tokens, then its theme modifier's light or dark context over Baude's light or dark; colours of the libadwaita and baude groups only. null with none. |
 
+#### ThemePackage
+
+A theme's package as its host lists it: what the phone needs to know whether the one it has is this one.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `size` | integer | yes | Its size, in bytes. |
+| `sha256` | string | yes | Its SHA-256, in hex. |
+| `version` | string |  | Its manifest's version, empty if it gives none. |
+| `baude` | ThemeCompat |  | The Baude wire versions it says it works with, from its manifest's baude, if it says. |
+| `format` | integer |  | Its manifest's format: the package format it's written in (an app draws those up to its own newest; 1 if it gives none). |
+
 #### ToolNames
 
 How a host's MCP tools are named, for its heads to show (mcp__<server>__<tool> as "Server / Tool"): what its MCP servers and their tools say they're called, and the names its claude says its servers are configured as.
@@ -4263,6 +4693,28 @@ How a host's MCP tools are named, for its heads to show (mcp__<server>__<tool> a
 |---|---|---|---|
 | `servers` | object |  | Each server's title, by its name as it's put in its tools' names (each character not a letter, digit, _ or - made _): mesh: Mesh, claude_ai_Slack: Slack. |
 | `tools` | object |  | A tool's title, by its whole name, where its server gives one (mcp__emission__javascript_tool: Run JavaScript). |
+
+#### Trace
+
+Who a request is from, so it can be followed across the mesh, as W3C's traceparent has it: one id for the whole of what a person or a process set going, a span for each request in it, and the span of the request it was made handling (a host passing it on, or doing something for it on another). Sent only to a host whose hello says it takes it (Info's traces); open, so a field a later one adds isn't refused.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `id` | string | yes | The trace's id: 16 bytes, 32 lowercase hex digits, the same on every request made for it. |
+| `span` | string | yes | This request's own: 8 bytes, 16 lowercase hex digits. |
+| `parent` | string/null |  | The span of the request this one was made handling (null: the first of its trace). |
+| `from` | TraceFrom |  | The process that sent it. |
+
+#### TraceFrom
+
+A process that sent a request (Trace's from), or a few of those that sent one an error's kept for (TelemetryError's senders). Open, as Trace is.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `app` | string | yes | What it is, as its hello's client says (baude, record, baude-android, tool, task), or host: a host process. |
+| `host` | string/null |  | The id of the host it's on (a host process's own), if it knows it. |
+| `pid` | integer/null |  | Its process's id (null: one that didn't say, the phone's app). |
+| `commit` | string/null |  | The commit its code is (its first 12 characters). |
 
 #### TurnEnd
 
@@ -4384,6 +4836,6 @@ Somewhere wire.reach can go: this machine's host process, one listening on anoth
 | `TERMINAL_KEEP_S` | `600` | A terminal (terminal op) no connection is attached to now: its program kept running this long to be attached to again, in seconds. |
 | `TERMINAL_KEPT_BYTES` | `262144` | What a terminal (terminal op) wrote lately, kept to show again on attach: this many bytes at most. |
 | `TTL` | `16` | A tunnel's passed through at most this many hosts (open's ttl). |
-| `VERSION` | `51` | The wire's version, as a host's hello says it. |
+| `VERSION` | `56` | The wire's version, as a host's hello says it. |
 | `ZOOM_MAX` | `1568` | A browser zoom's longest side, in pixels. |
 | `ZOOM_QUALITY` | `90` | A browser zoom's JPEG quality. |

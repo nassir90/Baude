@@ -2,7 +2,7 @@
 """baude-mcp: Baude's mesh and Record's notebooks for any agent, as an MCP server on stdin and stdout (a JSON-RPC
 message a line), with no GTK and no Baude window. It reaches this machine's host process (baude_headless.py), and
 through it every member of the mesh, as Baude does (wire.reach). Its tools are the mesh's, as a Bot has them
-(baudelib/meshtools.py: hosts, chats, start_subagent, read_chat, message_chat), and Record's notebooks on any host
+(baudelib/meshtools.py: hosts, chats, start_session, read_chat, message_chat), and Record's notebooks on any host
 (list_notebooks, list_pages, read_page, and propose_edit, list_edits, revise_edit, withdraw_edit). It's a thin client:
 each tool is one or two of the wire's requests (notes, edits, edit_propose, edit_revise, edit_withdraw), which the
 notebook's host carries out; an edit is kept there, and any Record showing that notebook shows it, for you to accept

@@ -2,7 +2,7 @@
 
 Made by `python3 -m baudelib.tasksdk` from `schema/types` (the wire's requests and answers, the ones Baude, Record and the phone use) and the Bot's own tools' definitions (`baudelib/emissiontools.py`, `baudelib/multiplextools.py`). Run it again after changing either: it writes this page and `baudelib/script/baudetask_sdk/generated.py`.
 
-A Bot's task is a script its host runs (see [docs/tasks-design.md](../../docs/tasks-design.md)). Its Python scripts `import baudetask`, and through it reach whatever the Bot itself can: Emission tabs, Multiplex terminals, Kubernetes and Docker objects, databases, every host of the mesh and its models, chats and subagents, beside asking the Bot (`ask`, `fallback`), asking a person (`inbox`) and starting agents (`agent`).
+A Bot's task is a script its host runs (see [docs/tasks-design.md](../../docs/tasks-design.md)). Its Python scripts `import baudetask`, and through it reach whatever the Bot itself can: Emission tabs, Multiplex terminals, Kubernetes and Docker objects, databases, every host of the mesh and its models, chats and sessions (chats of their own, in the left bar), beside asking the Bot (`ask`, `fallback`), asking a person (`inbox`) and starting agents (`agent`).
 
 ## How calls are judged
 
@@ -24,7 +24,7 @@ task.say(task.kube.logs(pod, tail=20))
 
 gpu = next(h for h in task.hosts() if h.reachable and any("70b" in m.value for m in h.models))
 model = next(m for m in task.models(host=gpu) if m.tools)
-chat = task.subagents.start("Summarise the release notes", host=gpu, model=model)
+chat = task.sessions.start("Summarise the release notes", host=gpu, model=model)
 
 web = next(c for c in task.docker.containers(host="build-box") if c.name.startswith("shop-api"))
 task.docker.restart(web)
@@ -94,7 +94,7 @@ task.terminal.close(terminal=term.terminal)
 out = task.terminal.run(["uname", "-a"], host="lab")   # a command run in a terminal there: {output, status}
 ```
 
-## Hosts, models, chats and subagents
+## Hosts, models, chats and sessions
 
 ### `baudetask.hosts()`
 
@@ -102,11 +102,11 @@ The mesh's hosts, this one first, each a Host with its models; those out of reac
 
 ### `baudetask.models(host=None)`
 
-The models host can run (this one's if none's given), each a Model: pass one as a subagent's model.
+The models host can run (this one's if none's given), each a Model: pass one as a session's model.
 
 ### `baudetask.subscriptions(host=None)`
 
-The Claude and Codex subscriptions host's chats run on (this one's if none's given), each a Subscription: its CLI's own sign-in for each provider whose program the host has, then its accounts. Pass one as account= to subagents.start or agent; a model in none's models runs on no subscription (Ollama's, Apple's, an endpoint's).
+The Claude and Codex subscriptions host's chats run on (this one's if none's given), each a Subscription: its CLI's own sign-in for each provider whose program the host has, then its accounts. Pass one as account= to sessions.start or agent; a model in none's models runs on no subscription (Ollama's, Apple's, an endpoint's).
 
 ## `baudetask.emission`
 
@@ -713,14 +713,14 @@ Besides the generated calls below:
 - `chats.list(*, bots=False, host=None)`: A host's chats, newest first, each a Session (id, title, state, bot, ...) with its host; bots: Bots only.
 - `chats.message(session, text, *, wait=True, timeout_s=600, host=None)`: text sent to a chat (session: a Session or its id), as from the task's Bot, and unless not wait its answer waited for: an Obj with session, text (what it said as its turn ended) and failed.
 
-## `baudetask.subagents`
+## `baudetask.sessions`
 
 The type of the None singleton.
 
 Besides the generated calls below:
 
-- `subagents.start(prompt, *, host=None, model=None, cwd=None, title=None, mode='auto', wait=True, timeout_s=3600, account=None)`: A subagent started on host (this one if none's given) with model (a Model, or its value), given prompt: an Obj with session, host, text (what it said as its first turn ended; None if not wait) and failed. account: the subscription it runs on (a Subscription, or an id or name of one of host's, "" for its CLI's own sign-in), in place of the one it'd take. On this host it's baudetask.agent's: nested under the Bot, kept with the run.
-- `subagents.list(*, host=None)`: The Bot's subagents on host (the chats it, or its tasks' runs, started there), each a Session.
+- `sessions.start(prompt, *, host=None, model=None, cwd=None, title=None, mode='auto', wait=True, timeout_s=3600, account=None)`: A session started on host (this one if none's given) with model (a Model, or its value), given prompt: an Obj with session, host, text (what it said as its first turn ended; None if not wait) and failed. account: the subscription it runs on (a Subscription, or an id or name of one of host's, "" for its CLI's own sign-in), in place of the one it'd take. On this host it's baudetask.agent's: nested under the Bot, kept with the run.
+- `sessions.list(*, host=None)`: The Bot's sessions on host (the chats it, or its tasks' runs, started there), each a Session.
 
 ## `baudetask.ops`
 

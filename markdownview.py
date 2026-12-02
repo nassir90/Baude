@@ -223,17 +223,16 @@ GIT_SCHEME = "baude-git:"  # (a note's link to the Git page: baude-git:<branch>,
 def on_label_link(label, uri):
     """Labels' link handler: a file's link opens it (open_code), a name what it names (open_ref); everything else, the
     default."""
-    if uri.startswith(GIT_SCHEME):  # (a note's Show in Git: the Git page, on the branch it names, if any)
+    parts = decode_link(uri)
+    if parts is not None and parts[0] == "git":  # (a note's Show in Git: the Git page, on the branch it names, if any)
         win = label.get_root()
         if hasattr(win, "show_git"):
-            rev, _, folder = uri[len(GIT_SCHEME):].partition("?")
-            win.show_git(rev=urllib.parse.unquote(rev) or None, folder=urllib.parse.unquote(folder) or None)
+            win.show_git(rev=parts[1], folder=parts[2])
         return True
-    if uri.startswith(REF_SCHEME):
+    if parts is not None:
         win = label.get_root()
         if hasattr(win, "open_ref"):
-            name, _, message = uri[len(REF_SCHEME):].partition("#")
-            win.open_ref(urllib.parse.unquote(name), label, message or None)
+            win.open_ref(parts[1], label, parts[2])
         return True
     win = label.get_root()  # (a file on the server of a session on the network: checked first so local files don't shadow it)
     if hasattr(win, "open_remote_link") and win.open_remote_link(uri):
@@ -266,6 +265,10 @@ def link_markup(url, text=None, markup=None):
     inner = markup if markup is not None else html.escape(text or url, quote=False)
     if "://" not in url and MarkdownView.remote is None and (hit := resolve_path(url) or resolve_link(url)):  # [text](relative/or/abs/path)
         return f'<a href="{html.escape(file_href(*hit))}" title="{html.escape(hit[0])}">{inner}</a>'
+    if "://" not in url and (r := MarkdownView.remote) is not None:  # (a remote chat's: its path there, whole, so
+        import codeview                                              # what's copied of it is: BaudeInternal#486)
+        if (hit := codeview.resolve_remote_uri(url, MarkdownView.base_dir, (r.info or {}).get("home") or "/")):
+            return f'<a href="{html.escape(file_href(*hit))}" title="{html.escape(hit[0])}">{inner}</a>'
     href = html.escape(url)
     if _ARTIFACT_URL.fullmatch(url):
         if text and text != url:
@@ -273,8 +276,67 @@ def link_markup(url, text=None, markup=None):
         else:  # (a title that may come later: what _inline draws with it isn't kept)
             label, _checked_since = html.escape(ARTIFACT_TITLES.get(url, wording.say("references.claude_artifact")),
                                                 quote=False), float("-inf")
+            return f'<a class="{CONTRACTED}" href="{href}" title="{href}">{label} ↗</a>'
         return f'<a href="{href}" title="{href}">{label} ↗</a>'
     return f'<a href="{href}">{inner}</a>'
+
+
+CONTRACTED = "contracted"  # (a link's class: a URL drawn shorter than it is, a pull request's as its number, say)
+
+
+def decode_link(uri):
+    """A Signal or Git link's parts: ("ref", name, reply's hash or None), ("git", branch or None, folder or None); None
+    for any other."""
+    if uri.startswith(REF_SCHEME):
+        name, _, message = uri[len(REF_SCHEME):].partition("#")
+        return "ref", urllib.parse.unquote(name), message or None
+    if uri.startswith(GIT_SCHEME):
+        rev, _, folder = uri[len(GIT_SCHEME):].partition("?")
+        return "git", urllib.parse.unquote(rev) or None, urllib.parse.unquote(folder) or None
+    return None
+
+
+PR_URLS = {}  # a contracted pull request link's href (a Signal one) -> its page's URL
+
+
+def contracted_ref(href, url):
+    """The attribute for a link drawn as its pull request's number (copied as url, BaudeInternal#490)."""
+    if href.startswith(REF_SCHEME):
+        if len(PR_URLS) > 2000:
+            PR_URLS.clear()
+        PR_URLS[href] = url
+    return f' class="{CONTRACTED}"'
+
+
+def ref_path(name, message):
+    """Where a Signal link goes if it's a file, as open_ref finds it (:line after it), else None."""
+    if SIGNAL is None:
+        return None
+    dec = SIGNAL.decision(message, name)
+    if dec is not None:
+        return file_href(os.path.join(SIGNAL.root, dec["path"]), dec.get("line")) \
+            if dec["verdict"] == "link" and dec.get("path") else None
+    ref = SIGNAL.refs.get(name)
+    if ref is None or not ref.locations or ref.locations[0].get("rev"):
+        return None
+    picked = ref.status == "ambiguous" and ref.data.get("checked") == "haiku" and ref.data.get("pick")
+    if not picked and not (ref.status == "resolved" and len(ref.locations) == 1 and
+                           ref.kind in ("file", "symbol", "constant", "config", "cli", "k8s")):
+        return None
+    full, line, how = SIGNAL.locate(ref.locations[0])
+    return None if how == "lost" else file_href(full, line)
+
+
+def link_copied(uri, contracted=False):
+    """What copying a link gives (Copy Link, and a link copied with its text): a file's path, whole (:line after it), a
+    name's file (else the name), a contracted pull request's page, the URL of anything else."""
+    if (parts := decode_link(uri)) is not None:
+        if parts[0] == "git":
+            return parts[1] or ""
+        return PR_URLS.get(uri) if contracted and uri in PR_URLS else ref_path(*parts[1:]) or parts[1]
+    if not re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) and (hit := resolve_link(uri)) is not None:
+        return file_href(*hit)
+    return uri
 
 
 REF_MESSAGE = None  # the hash of the reply being drawn (markdown_blocks): its own decisions apply
@@ -290,13 +352,14 @@ def chat_repo():
         lookupgit.GITHUB.own_repository(getattr(SIGNAL, "folder", None) or MarkdownView.base_dir)
 
 
-def pr_pill(repo, number, inner, href=None, known=False, any_repo=False):
+def pr_pill(repo, number, inner, href=None, known=False, any_repo=False, bare=False):
     """A pull request of repo's as a pill (pr_pill_markup), linked to href (else its page); None if repo isn't the
     chat's (chat_repo: another's keeps its link as it was) unless any_repo (a link to one, whose shape says it is: its
     pill, in where it stands once that's read, and a link's colour till then), with no gh or gh signed out, if
     nothing's been read of its pull requests (and not any_repo), or (known) if number isn't one of them as far as is
     known: an issue, or nothing (a bare #12 may be either, or a colour). Its own #12 in inner reads 12 (pr_numbered),
-    at code's size (pill_code_scale: a number among `names` is as big as they are; LinkLabel's logo and patch follow)."""
+    at code's size (pill_code_scale: a number among `names` is as big as they are; LinkLabel's logo and patch follow). A
+    pill is copied as its page's URL (contracted_ref), unless bare: a #12 as written."""
     if not repo or not any_repo and repo.lower() != (chat_repo() or "").lower():
         return None
     if lookupgit.PULLS.states(repo) is None and \
@@ -307,9 +370,9 @@ def pr_pill(repo, number, inner, href=None, known=False, any_repo=False):
         return None
     # (a size="…%" is a share of the label's own size, not of the span it's in: code in a link's text keeps its)
     inner = f'<span size="{round(pill_code_scale() * 100)}%">{pr_numbered(inner, number)}</span>'
-    return pr_pill_markup(inner,
-                          href or (p or {}).get("url") or f"https://github.com/{repo}/pull/{number}",
-                          pr_title(p, repo, number), (p or {}).get("state"))
+    url = (p or {}).get("url") or f"https://github.com/{repo}/pull/{number}"
+    pill = pr_pill_markup(inner, href or url, pr_title(p, repo, number), (p or {}).get("state"))
+    return pill if bare else pill.replace("<a ", f"<a{contracted_ref(href or url, url)} ", 1)
 
 
 _PR_NAMED = re.compile(r"(?<![\w&;#/.-])(?:(?:PR|pull request) ?)?(?:[\w.-]+/[\w.-]+)?#(\d+)(?![\w-])(?![^<]*>)", re.I)
@@ -337,6 +400,7 @@ def pr_unremembered():
 _PR_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)(?:[/?#]\S*)?")
 
 
+_BARE_NAME = re.compile(r"#\d+")  # (a pull request named as a bare #12: copied as it reads)
 _BARE_PR = re.compile(r"(?<![\w&#/.-])#(\d{1,7})(?![\w-])")  # (#12; not &#12; nor owner/name#12)
 
 
@@ -354,13 +418,17 @@ def ref_markup(ref, inner, icon=True):
     when there are several matches, faint while pending, grey when not found, amber and wavy when stale. A pull
     request found is its pill (pr_pill), if its repository's have been read; else its logo and its number."""
     href = html.escape(REF_SCHEME + urllib.parse.quote(ref.surface, safe=""))
+    bare = _BARE_NAME.fullmatch(ref.surface) is not None
     pr = icon and ref.kind == "pr" and ref.status == "resolved" and not ref.data.get("issue") and \
         isinstance(ref.data.get("number"), int)
     if pr and (pill := pr_pill(ref.data.get("repo"), ref.data["number"], str(ref.data["number"]),
-                               href=REF_SCHEME + urllib.parse.quote(ref.surface, safe=""))) is not None:
+                               href=REF_SCHEME + urllib.parse.quote(ref.surface, safe=""), bare=bare)) is not None:
         return pill
-    if pr:  # (after its logo, as on a pill: PR #12 and owner/name#12 read 12)
+    cls = ""
+    if pr:  # (after its logo, as on a pill: PR #12 and owner/name#12 read 12; copied as its page's URL, a #12 as 12)
         inner = pr_numbered(inner, ref.data["number"])
+        if not bare and ref.data.get("url"):
+            cls = contracted_ref(REF_SCHEME + urllib.parse.quote(ref.surface, safe=""), ref.data["url"])
     if ref.status == "pending":
         inner = f'<span alpha="55%">{inner}</span>'
     elif ref.status == "not_found":
@@ -373,7 +441,7 @@ def ref_markup(ref, inner, icon=True):
     # (its logo once it's found: a name still being looked up, or not there, claims no kind)
     slot = ref_icon_slot(ref_icon(ref.kind, ref.data, [l["role"] for l in ref.locations])) \
         if icon and ref.status in ("resolved", "ambiguous", "stale") else ""
-    return f'{slot}<a href="{href}" title="{html.escape(title)}">{inner}</a>'
+    return f'{slot}<a{cls} href="{href}" title="{html.escape(title)}">{inner}</a>'
 
 
 REF_BARE_NUMBER = re.compile(r"#\d+")  # (in code it's no link: a colour, a comment; owner/name#12 says what it is)
@@ -448,22 +516,27 @@ def ref_decision_markup(surface, dec, inner, icon=True):
     href = html.escape(REF_SCHEME + urllib.parse.quote(surface, safe="") + "#" + dec["message"])
     pr = icon and dec.get("kind") == "pr" and dec["verdict"] != "not_in_code" and \
         re.fullmatch(r"(?:(?:PR|pull request) )?(?:([\w.-]+/[\w.-]+))?#(\d+)", surface, re.I)
-    if pr and (pill := pr_pill(pr[1] or chat_repo(), int(pr[2]), pr[2], known=True,
+    bare = _BARE_NAME.fullmatch(surface) is not None
+    if pr and (pill := pr_pill(pr[1] or chat_repo(), int(pr[2]), pr[2], known=True, bare=bare,
                                href=REF_SCHEME + urllib.parse.quote(surface, safe="") + "#" + dec["message"])):
         return pill
-    if pr:  # (after its logo, as on a pill: PR #12 reads 12)
+    cls = ""
+    if pr:  # (after its logo, as on a pill: PR #12 reads 12; copied as its page's URL, a #12 as 12)
         inner = pr_numbered(inner, int(pr[2]))
+        if not bare and (repo := pr[1] or chat_repo()):
+            cls = contracted_ref(REF_SCHEME + urllib.parse.quote(surface, safe="") + "#" + dec["message"],
+                                 f"https://github.com/{repo}/pull/{pr[2]}")
     if dec["verdict"] == "not_in_code":
         why = REF_ABSENT_WHY.get(dec.get("why"), REF_ABSENT_WHY["not_found"])
         title = html.escape(" · ".join(x for x in (why, dec.get("note")) if x))
         if dec.get("why") != "external":
             inner = f'<span foreground="#8a8a8a" underline="single" underline_color="#c0c0c0">{inner}</span>'
         slot = ref_icon_slot("external") if icon and dec.get("why") == "external" else ""
-        return f'{slot}<a href="{href}" title="{title}">{inner}</a>'
+        return f'{slot}<a{cls} href="{href}" title="{title}">{inner}</a>'
     where = (dec.get("path") or "") + (f":{dec['line']}" if dec.get("line") else "")
     title = html.escape(" · ".join(x for x in (dec.get("note"), where) if x))
     slot = ref_icon_slot(ref_icon(dec.get("kind"), None, [dec.get("role") or ""])) if icon else ""
-    return f'{slot}<a href="{href}" title="{title}">{inner}</a>'
+    return f'{slot}<a{cls} href="{href}" title="{title}">{inner}</a>'
 
 
 _CODE_SPAN = re.compile(r"`([^`\n]+)`")
@@ -573,7 +646,7 @@ def _inline_markup(text):
             p = said.sub(lambda m: keep(unexplained_markup(m[0])), p)
     if "#" in p and _BARE_PR.search(p) and pr_unremembered() and (repo := chat_repo()):  # (a bare #12: a pill if
         # it's one of the repository's pull requests)
-        p = _BARE_PR.sub(lambda m: keep(pill) if (pill := pr_pill(repo, int(m[1]), m[1], known=True)) else m[0], p)
+        p = _BARE_PR.sub(lambda m: keep(pill) if (pill := pr_pill(repo, int(m[1]), m[1], known=True, bare=True)) else m[0], p)
     if "--" in p:  # (the code spans are set aside by now: -- in them stays)
         p = EM_DASH.sub("\u2014", p)
     s = _emphasis(link_paths(html.escape(p, quote=False)))
@@ -1030,7 +1103,8 @@ class CodeBlock(Gtk.Overlay):
         dark = Adw.StyleManager.get_default().get_dark()
         for label, text, spans in self.looks:
             markup = label.get_label() if label.get_use_markup() else ""
-            skip = [(s, e) for s, e, _ in markup_links(markup)] if "<a " in markup else ()
+            skip = [(len(label.get_text()[:s].encode()), len(label.get_text()[:e].encode()))
+                    for s, e, *_ in markup_links(markup)] if "<a " in markup else ()
             label.set_attributes(code_attrs(text, spans, dark, skip) if spans else None)
 
     def relink(self):
@@ -1124,12 +1198,12 @@ def group_header(label, collapsed, toggle, plus=None, tooltip=None, current=Fals
 
 
 _MARKUP_PART = re.compile(r"<(/?)([a-zA-Z]+)([^>]*)>|&(#x?[0-9a-fA-F]+|[a-zA-Z]+);|[^<&]+", re.S)
-_LINKS_OF = {}  # markup -> [(start, end, href)] (labels' links, as hover_uri reads them)
+_LINKS_OF = {}  # markup -> [(start, end, href, contracted)] (labels' links, as hover_uri and copied read them)
 
 
 def markup_links(markup):
-    """A label's links: [(start, end, href)], start and end bytes of its text as Pango lays it out (the markup's tags
-    gone, its entities read)."""
+    """A label's links: [(start, end, href, contracted)], start and end characters of its text as Pango lays it out
+    (the markup's tags gone, its entities read); contracted: drawn shorter than where it goes (CONTRACTED)."""
     if (hit := _LINKS_OF.get(markup)) is not None:
         return hit
     out, at, opened = [], 0, None
@@ -1137,13 +1211,15 @@ def markup_links(markup):
         if m.group(2) is not None:
             if m.group(2) == "a":
                 if m.group(1) and opened is not None:
-                    out.append((opened[0], at, opened[1]))
+                    out.append((opened[0], at, *opened[1:]))
                     opened = None
                 elif not m.group(1):
                     href = re.search(r'href="([^"]*)"', m.group(3))
-                    opened = (at, html.unescape(href.group(1)) if href else "")
+                    klass = re.search(r'class="([^"]*)"', m.group(3))
+                    opened = (at, html.unescape(href.group(1)) if href else "",
+                              CONTRACTED in (klass.group(1).split() if klass else ()))
         else:
-            at += len((html.unescape(m.group(0)) if m.group(4) is not None else m.group(0)).encode("utf-8"))
+            at += len(html.unescape(m.group(0)) if m.group(4) is not None else m.group(0))
     if len(_LINKS_OF) > 2000:
         _LINKS_OF.clear()
     _LINKS_OF[markup] = out
@@ -1159,7 +1235,8 @@ def hover_uri(label, x, y):
     inside, index, _trailing = label.get_layout().xy_to_index(int((x - ox) * Pango.SCALE), int((y - oy) * Pango.SCALE))
     if not inside:
         return None
-    return next((href for start, end, href in markup_links(markup) if start <= index < end), None)
+    at = len(label.get_text().encode()[:index].decode("utf-8", "ignore"))
+    return next((href for start, end, href, _contracted in markup_links(markup) if start <= at < end), None)
 
 
 COPY_LINK = wording.say("tabs.copy_link_to_page")

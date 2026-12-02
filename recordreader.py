@@ -421,8 +421,8 @@ def on_name_hover(widget, win):
         # (by where the pointer is: get_current_uri is the caret's link, the first in a selectable label not clicked in)
         ok, at = widget.compute_point(w, Graphene.Point().init(x, y)) if isinstance(w, Gtk.Label) else (False, None)
         uri = (markdownview.hover_uri(w, at.x, at.y) if ok else None) or ""
-        name = next((urllib.parse.unquote(uri[len(s):].partition("#")[0]) for s in ("ref:", refkinds.REF_SCHEME)
-                     if uri.startswith(s)), None)
+        parts = markdownview.decode_link(refkinds.REF_SCHEME + uri[4:] if uri.startswith("ref:") else uri)
+        name = parts[1] if parts and parts[0] == "ref" else None
         if name != getattr(widget, "hovered", None):
             widget.hovered = name
             called_off()

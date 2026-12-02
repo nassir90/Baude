@@ -12,6 +12,7 @@ import glob
 import json
 import math
 import os
+import re
 import struct
 import weakref
 import subprocess
@@ -915,6 +916,29 @@ if (_settings := Gtk.Settings.get_default()) is not None:  # (a selectable label
 _copyable_made(Adw.StatusPage)
 _copyable_made(Adw.Banner)
 _copyable_made(Adw.AlertDialog, lambda d: d.get_extra_child())  # (its own rows: theirs to click)
+
+_SAYS_WHY = re.compile(r"(?:^|[\s(\"'])(?:~|\.{0,2})/[^\s/]+/|\S: \S")  # (a path in it, or a reason after a colon)
+
+
+def _toast_copied(toast):
+    """A toast that names a path or says why something failed has Copy, which copies what it says, and stays a while
+    longer to be read: a toast's own text can't be selected (BaudeInternal#517)."""
+    title = toast.get_title() or ""
+    if toast.get_button_label() or not _SAYS_WHY.search(title):
+        return
+    try:
+        said = Pango.parse_markup(title, -1, "\0")[2] if toast.get_use_markup() else title
+    except GLib.Error:
+        said = title
+    toast.set_button_label(wording.say("common.copy"))
+    toast.connect("button-clicked", lambda *_: Gdk.Display.get_default().get_clipboard().set(said))
+    if 0 < toast.get_timeout() < TOAST_COPY_S:
+        toast.set_timeout(TOAST_COPY_S)
+
+
+TOAST_COPY_S = 8
+_toast_made = Adw.Toast.__init__
+Adw.Toast.__init__ = lambda self, *a, **kw: (_toast_made(self, *a, **kw), _toast_copied(self))[1]
 
 
 def focus_shown(widget):

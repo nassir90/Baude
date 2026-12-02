@@ -599,7 +599,8 @@ class GitPage(Gtk.Stack):
         self.connect("unrealize", lambda *_: self._stop_timers())
         top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         head = Gtk.Box(spacing=6, margin_start=10, margin_end=8, margin_top=8)
-        self.where = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START, hexpand=True)  # (the repository)
+        self.where = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START, hexpand=True, selectable=True)  # (the
+        # repository: copied)
         self.where.add_css_class("dim-label")
         head.append(self.where)
         self.all_btn = Gtk.ToggleButton(icon_name=themed_icon("view-list-bullet-symbolic", "view-list-symbolic"),

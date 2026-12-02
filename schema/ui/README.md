@@ -161,6 +161,8 @@ An entry or a part may carry:
   buttons, nor rows of its own) can be selected and copied on every app: an error, a path to a log, what didn't open.
   The desktop makes every Adw.StatusPage, Adw.Banner and Adw.AlertDialog so as it's made (widgets.copyable); the
   phone's StatusPage and chat banner are in a SelectionContainer. A label the focus comes to isn't shown all selected.
+  A toast that names a path or gives a reason after a colon has Copy (what it says) and stays 8 s; the folder and
+  repository named at the top of the Code, Git and Signal views, and a missing dependency's title, are selectable.
   The owner asked that error text and file paths be selectable so agent error logs can be copied, and that other
   places where text can't be selected for no reason be found (paraphrased). Source: `[{"issue":
   "BaudeInternal#432"}, {"issue": "BaudeInternal#517"}]`.

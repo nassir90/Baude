@@ -875,8 +875,9 @@ class Tasks:
         not counted): its process group told to stop, and killed after GRACE_S whether or not its script's gone."""
         path = st.script_path(task)
         argv = [*runner(task), path]
+        bot_json = json.dumps(self.bot_of({"run": run["id"], "token": token}))
         env = {**os.environ, "BAUDE_SOCKET": os.path.abspath(self.server.socket_path), "BAUDE_TASK_RUN": run["id"],
-               "BAUDE_SPAWNED_BY": sid, "BAUDE_TASK_BOT": json.dumps(self.bot_of({"run": run["id"], "token": token})),
+               "BAUDE_SPAWNED_BY": sid, "BAUDE_TASK_BOT": bot_json, "BAUDE_BOT_OF": bot_json,
                "BAUDE_TASK_TOKEN": token, "BAUDE_TASK_INPUTS": json.dumps(run["inputs"]),
                "BAUDE_TASK_PAYLOAD": json.dumps(run["payload"] or {}), "BAUDE_TASK_NAME": task["name"],
                "BAUDE_WIRE_VERSION": str(wire.VERSION),
@@ -1000,7 +1001,7 @@ class Tasks:
         with self.server.lock:
             s = self.server.sessions.get(sid)
             bot = (s.meta.get("bot") or {}) if s is not None else {}
-        return {"id": sid, "name": bot.get("name") or "Bot"}
+        return {"id": sid, "name": bot.get("name") or "Bot", "host": self.server.me["id"]}
 
     def report(self, msg):
         got = self.held(msg)

@@ -99,13 +99,94 @@ LINKING_RE = re.compile(r"(?:^|(?<=\s))\+([\w.\-:]*)$")  # +, and what's typed a
 SUBPAGE_RE = re.compile(r"(?:^|(?<=\s))\+(\w[\w.\-]*(?::\w[\w.\-]*)*)$")  # +Ideas just typed, at the caret
 
 
-def page_target(page, target):
+def resolve_page(name, pages=(), aliases=()):
+    """A page name as its notebook has it (any case; / as : when it isn't a literal page name; aliases, e.g.
+    Memory -> Home), or the normalised name if no listed page matches (HOME when blank)."""
+    raw = (name or "").strip()
+    if raw and raw in pages:
+        return raw
+    norm = raw.replace("/", ":").strip(":")
+    if not norm:
+        return HOME
+    fold = norm.casefold()
+    if fold == HOME.casefold():
+        return HOME
+    for alias, target in (aliases.items() if isinstance(aliases, dict) else aliases):
+        if fold == alias.casefold():
+            return target
+    if norm in pages:
+        return norm
+    return next((p for p in pages if p.casefold() == fold), norm)
+
+
+def page_target(page, target, pages=(), aliases=()):
     """The page a link in page goes to, as Zim has it: [[+Ideas]] its own sub-page (page:Ideas), [[:Name]] and
-    [[Name]] the page Name. A sub-page's name is its parent's, a colon, and its own."""
-    target = target.strip()
+    [[Name]] the page Name. A sub-page's name is its parent's, a colon, and its own. Matched against pages in any
+    case when given."""
+    target = (target or "").strip()
     if target.startswith("+"):
-        return f"{page}:{target[1:]}" if target[1:] else page
-    return target.lstrip(":") or HOME
+        rest = target[1:].strip().replace("/", ":").strip(":")
+        base = resolve_page(page, pages, aliases) if page else HOME
+        candidate = f"{base}:{rest}" if rest else base
+        return resolve_page(candidate, pages, aliases)
+    return resolve_page(target, pages, aliases)
+
+
+def md_link_page(here, uri, pages=(), docs_dir=None, aliases=()):
+    """The page a [name](Other.md) link names (relative to here, from docs/, or under docs_dir), resolved in any case,
+    or None if uri is a web URL, escapes docs/, or points to a file outside docs_dir."""
+    is_file = uri.lower().startswith("file:")
+    if re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) and not is_file:
+        return None
+    raw = re.sub(r"^file://(?:localhost)?", "", uri, flags=re.I).split("#", 1)[0]
+    if not raw.lower().endswith(".md"):
+        return None
+    path = urllib.parse.unquote(raw)
+    if os.path.isabs(path):
+        norm = os.path.normpath(path)
+        if docs_dir and norm.startswith(os.path.normpath(docs_dir) + os.sep):
+            joined = norm[len(os.path.normpath(docs_dir)) + 1:]
+        elif docs_dir and os.path.exists(norm):
+            return None
+        elif f"{os.sep}docs{os.sep}" in path and (not os.path.exists(norm) or f"{os.sep}bots{os.sep}" in norm):
+            joined = os.path.normpath(path.rpartition(f"{os.sep}docs{os.sep}")[2])
+        elif is_file or os.path.exists(norm):
+            return None
+        else:
+            joined = os.path.normpath(path.lstrip("/"))
+    else:
+        folder = (here or HOME).rpartition(":")[0].replace(":", "/")
+        joined = os.path.normpath(os.path.join(folder, path))
+    if joined in ("", ".", "..") or joined.startswith(".." + os.sep) or os.path.isabs(joined):
+        return None
+    stem = joined[:-3]
+    return resolve_page(stem.replace(os.sep, ":"), pages, aliases) if stem else None
+
+
+def open_uri_link(win, uri, anchor=None, on_ref=None, toast=None):
+    """A non-page [name](uri) link clicked in a page: Signal/Git links, remote/local file paths (markdownview's
+    resolver), or False for web URLs (Gtk.UriLauncher). Unresolved non-URLs toast and return True."""
+    if (parts := markdownview.decode_link(uri)) is not None:
+        if parts[0] == "git" and hasattr(win, "show_git"):
+            win.show_git(rev=parts[1], folder=parts[2])
+        elif parts[0] == "ref" and on_ref is not None:
+            on_ref(parts[1])
+        elif parts[0] == "ref" and hasattr(win, "open_ref"):
+            win.open_ref(parts[1], anchor or win, parts[2])
+        elif toast is not None:
+            toast(f"Couldn't open link: {uri}")
+        return True
+    if re.match(r"[a-z][a-z0-9+.-]*:(?!\d+(?::\d+)?$)", uri, re.I) and not uri.lower().startswith("file:"):
+        return False
+    if hasattr(win, "open_remote_link") and win.open_remote_link(uri):
+        return True
+    if (hit := markdownview.resolve_link(uri)) is not None:
+        target = anchor if anchor is not None and getattr(anchor, "get_root", lambda: None)() is not None else win
+        markdownview.open_code(*hit, target)
+        return True
+    if toast is not None:
+        toast(f"Couldn't open link: {uri}")
+    return True
 
 
 def page_link(page, target):
@@ -119,7 +200,7 @@ def relinked_pages(pages, moved):
     sub-page)."""
     def relinked(text, here, there):  # (here: the page the text is in, before; there: after)
         def relink(m):
-            to = page_target(here, m.group(1))
+            to = page_target(here, m.group(1), pages)
             if to not in moved:
                 return m.group(0)
             written = page_link(there, moved[to]) if m.group(1).strip().startswith("+") else moved[to]

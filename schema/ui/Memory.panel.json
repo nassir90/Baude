@@ -49,7 +49,7 @@
     },
     {
       "name": "editor",
-      "shows": "Record's page editor with its title row hidden (the tab is the name): one page of Markdown drawn as it reads (headings in decreasing sizes and weights, **bold**, *italic*, ==highlight==, `code`, ``` blocks, - lists and numbered lists, > quotes, [links](url)), the markup shown only on the caret's line, a [[Page]] link saying it is the only page. The column is as wide as the Full-width text setting (full width on, otherwise 820 px centred). It is greyed and not editable until the memory has been read. Spell checking is on.",
+      "shows": "Record's page editor with its title row hidden (the tab is the name): one page of Markdown drawn as it reads (headings in decreasing sizes and weights, **bold**, *italic*, ==highlight==, `code`, ``` blocks, - lists and numbered lists, > quotes, [links](url)), the markup shown only on the caret's line. [[Page]] links (including [[+Sub]] relative to the shown page), [name](Other.md) links, file-path links and @refs follow to the Bot's doc page, file or ref; unresolved non-URLs toast. The column is as wide as the Full-width text setting (full width on, otherwise 820 px centred). It is greyed and not editable until the memory has been read. Spell checking is on.",
       "actions": [
         {
           "by": "typing",
@@ -116,6 +116,28 @@
       "source": [
         {
           "issue": "BaudeInternal#510"
+        }
+      ]
+    }
+  ],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#465, paraphrased) clicking links in a Bot's memory doesn't go to the right page",
+      "rule": "Every app that renders links in a Bot's memory or docs (and Record's notes, sharing one case-insensitive page-name resolver) resolves [[Page]], [[+Sub]] (against the currently shown page), and [name](Other.md) (relative to the shown page, from docs/, or under the Bot's docs folder) to that doc page in any case, with Memory and Home both opening Home; a page not in the cached listing is read from its host before being treated as new so an existing file is never blanked; @refs open through the app's ref opener (chats, folder names, Signal/GitHub refs); file-path links open through the file/code resolver rather than the web launcher; anything else that does not resolve toasts instead of failing silently",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#465"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#454, paraphrased) demoted chats seem to have no memory associated with them",
+      "rule": "Every host (desktop and phone) attaches the Bot's bot_of ({id, name, host}) consistently to every non-ephemeral chat belonging to a Bot — chats the Bot or its tasks started (locally or remotely), chats demoted or rotated from it, and non-ephemeral forks of a Bot or its chats — so every app shows the Bot's Memory page and gives the agent the Bot's memory and tools; demoted chats do not auto-archive after a turn, and ephemeral side questions never inherit bot_of or mesh tools",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#454"
         }
       ]
     }

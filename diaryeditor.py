@@ -515,6 +515,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         def free(a, b):
             return all(b <= x or a >= y for x, y in taken)
         refs = []  # ([[@name]]: a reference made, drawn as an @name is: (where its @ is, where it ends, the name))
+        here = getattr(self.win, "shown_page", lambda p: p)(self.page)
         for m in LINK_RE.finditer(text):  # ([[pages]]: their marks always hidden, as asked of them)
             a, b = link_name(m)
             tag("hidden", m.start(), a)
@@ -523,7 +524,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
             if m.group(1).lstrip().startswith("@"):
                 refs.append((a, b, m.group(1).strip()[1:]))
                 continue
-            kind = "link" if self.notebook["pages"].get(page_target(self.page, m.group(1)), "").strip() else "newlink"
+            kind = "link" if self.notebook["pages"].get(page_target(here, m.group(1), self.notebook["pages"]), "").strip() else "newlink"
             tag(kind, a, b)
         space = self.win.space() if self.win.current is self.notebook else None
         logos = []  # (an @name's logo where its @ is: what ⌘K knows it as; the @ kept, unseen, NotesView)

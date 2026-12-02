@@ -131,6 +131,15 @@ def running_pid(state_dir=None):
     return int(text) if "baude_headless.py" in ran else None
 
 
+def clean_bot_of(bot, default_host=None):
+    """A BotOf dict ({id, name, host?}) validated and normalised, filling default_host when host is absent; else None."""
+    if not isinstance(bot, dict) or not wire.is_id(bot.get("id") or ""):
+        return None
+    host = bot.get("host") if isinstance(bot.get("host"), str) and bot["host"] else default_host
+    return {"id": bot["id"], "name": " ".join(str(bot.get("name") or "Bot").split())[:60],
+            **({"host": host} if isinstance(host, str) and host else {})}
+
+
 def _said(msg):
     """A user message's text (its text blocks', if it's more than text), for a title."""
     content = (msg.get("message") or {}).get("content")
@@ -443,11 +452,25 @@ class Session:
 
     def bot_of(self):
         """The Bot this chat is of ({id, name, host}): its own, a Bot's; else the one it was started under (bot_of, as
-        the chat that started it said it); None for a chat of no Bot's (BaudeInternal#339)."""
+        the chat that started it said it, or the Bot here whose it is: spawned_by); None for a chat of no Bot's or an
+        ephemeral side question (BaudeInternal#339, #454)."""
+        if self.meta.get("ephemeral"):
+            return None
         if self.meta.get("bot"):
-            return {"id": self.id, "name": self.meta["bot"].get("name") or "Bot", "host": self.server.me["id"]}
-        got = self.meta.get("bot_of")
-        return got if isinstance(got, dict) and isinstance(got.get("id"), str) else None
+            return clean_bot_of({"id": self.id, "name": self.meta["bot"].get("name") or "Bot"}, self.server.me["id"])
+        if (got := clean_bot_of(self.meta.get("bot_of"), self.server.me["id"])) is not None:
+            return got
+        seen, cur = {self.id}, self
+        while (pid := cur.meta.get("spawned_by") or "") and pid not in seen:
+            seen.add(pid)
+            cur = self.server.sessions.get(pid)
+            if cur is None or cur.meta.get("ephemeral"):
+                return None
+            if cur.meta.get("bot"):
+                return cur.bot_of()
+            if (got := clean_bot_of(cur.meta.get("bot_of"), self.server.me["id"])) is not None:
+                return got
+        return None
 
     def browser_as(self):
         """The browser profile this chat's browser tools drive, as {id, name} (emissionlink.call_bot's): a Bot's own;

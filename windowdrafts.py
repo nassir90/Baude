@@ -1939,6 +1939,8 @@ class WindowDrafts:
         key = lambda i: (parent, i)  # noqa: E731
         if et == "message_start":
             self.streamed_ids.add(ev["message"]["id"])
+            for k in [k for k in self.blocks if k[0] == parent]:
+                del self.blocks[k]
         elif et == "content_block_start":
             cb = ev["content_block"]
             if cb["type"] == "text":
@@ -1984,10 +1986,30 @@ class WindowDrafts:
                     # words, aborted: said once, as the turn ends, h_result)
                     self.add(api_error_label(c["text"]), parent)
             return
+        uid = msg.get("uuid")
+        if parent is None and uid:
+            if uid in self.drawn_uuids:
+                return
+            self.drawn_uuids.add(uid)
         self.render_assistant(m.get("content", []), parent, streamed=m.get("id") in self.streamed_ids,
                               model=m.get("model"))
         if parent is None:
             self.refresh_context_soon()
+
+    def _took_streamed(self, parent, kind, text):
+        """Whether a streamed block in self.blocks already drew this assistant text or thinking block (e.g. when
+        attaching live mid-message after message_start, so m['id'] is not in streamed_ids). Consumes the matching
+        block so a later identical message still draws."""
+        want = text.strip()
+        for k, w in list(self.blocks.items()):
+            if k[0] != parent:
+                continue
+            got = w.text if kind == "text" and isinstance(w, MarkdownView) else \
+                w.md.text if kind == "thinking" and isinstance(w, ThinkingView) else None
+            if got is not None and got.strip() == want:
+                del self.blocks[k]
+                return True
+        return False
 
     def render_assistant(self, content, parent=None, streamed=False, written_at=None, model=None):
         """Assistant content blocks. Streamed messages already drew their text and thinking."""
@@ -2005,12 +2027,12 @@ class WindowDrafts:
                 self.tool_cards[c["tool_use_id"]].set_state("error" if failed else "done")
             elif c.get("type") == "text" and c.get("text", "").strip():
                 self.queue_refs(c["text"], written_at)  # first: new names are drawn pending, not redrawn
-                if not streamed:
+                if not streamed and not self._took_streamed(parent, "text", c["text"]):
                     self.add(self.reply_view(c["text"]), parent)
                 self.add_artifact_chips(c["text"], parent)
             elif c.get("type") == "thinking" and c.get("thinking", "").strip():
                 self.queue_refs(c["thinking"], written_at)  # (its names link as a reply's do)
-                if not streamed:
+                if not streamed and not self._took_streamed(parent, "thinking", c["thinking"]):
                     view = ThinkingView(c["thinking"], elide=is_gemini_model(model or self.model))
                     self.reply_views.append(view.md)
                     self.add(view, parent)

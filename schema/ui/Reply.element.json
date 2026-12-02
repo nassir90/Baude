@@ -163,6 +163,21 @@
       "shows": "Names the reply mentions (files, env vars, constants, routes, commits, branches) can additionally become links with icons; that is Signal's area."
     }
   ],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#510 and #526, paraphrased) new sessions under Bots duplicate the first user message, and assistant replies can appear twice in the chat UI even when the transcript only contains them once",
+      "rule": "Sending a message always ends file-tailing and attaches live first (one path in send_text), streamed blocks are matched against assistant payloads even if message_start happened before attach, and main-transcript user/assistant records are deduplicated by uuid across history, tail, and live events",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#510"
+        },
+        {
+          "issue": "BaudeInternal#526"
+        }
+      ]
+    }
+  ],
   "scenes": [
     "30-markdown-gallery",
     "36-auto-links",

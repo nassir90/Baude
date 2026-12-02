@@ -105,7 +105,19 @@
     },
     {
       "name": "no longer a Bot",
-      "shows": "Opening a chat that is not a Bot hides the Memory tab; a chat that stops being a Bot keeps its memory on the host as last saved."
+      "shows": "Opening a chat that is not a Bot or a Bot's child hides the Memory tab; a chat that stops being a Bot keeps its memory on the host as last saved."
+    }
+  ],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#510, paraphrased) new sessions spawned under Bots only inherit the memory card after text has been typed/sent there, rather than immediately",
+      "rule": "A blank child draft opened under a Bot (or under a Bot's child) inherits the Bot's Memory tab immediately before any text is typed or sent",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#510"
+        }
+      ]
     }
   ]
 }

@@ -73,8 +73,8 @@ class SidebarMenu:
             at = next((i + 1 for i, (_label, action) in enumerate(items) if action == "make_bot"), 1)
             items.insert(at, (wording.say("sidebar.rotate"), "rotate"))
             items.insert(at + 1, (wording.say("sidebar.demote"), "demote"))  # (#373)
-        if info.get("bot") and info.get("remote") is not None and info["remote"].state == "alive" and \
-                not info["remote"].deactivated and not info.get("dead"):
+        if not info.get("dead") and not info.get("unsaved") and not info.get("ghost") and (
+                info.get("remote") is None or (info["remote"].state == "alive" and not info["remote"].deactivated)):
             items.insert(1, (wording.say("sidebar.new_session"), "new_session"))
         if info.get("remote") is not None and not info.get("dead") and info["remote"].state == "alive" and \
                 info.get("taken_up") is not False:  # (who in the mesh may manage it; a Claude Desktop chat only listed:
@@ -275,9 +275,13 @@ class SidebarMenu:
                                    lambda reply: self.bot_set(info, reply))
 
     def new_agent_session(self, info):
-        """A Bot's right-click → New session: a blank child session, configured through the usual header controls."""
-        if info is not None and info.get("bot") and info.get("remote") is not None:
-            self.win.new_agent_session(info)
+        """A chat's right-click → New session: a blank child session, configured through the usual header controls."""
+        if info is None or info.get("dead") or info.get("unsaved") or info.get("ghost"):
+            return
+        r = info.get("remote")
+        if r is not None and (r.state != "alive" or r.deactivated):
+            return
+        self.win.new_agent_session(info)
 
     def demote(self, info):
         """Demote to a Chat (#373): a Bot's conversation made a chat of its own under it, the Bot carried on afresh;
@@ -696,6 +700,7 @@ class SidebarMenu:
             return
         self.win.opening_remote = None  # (another picked meanwhile, this one too: not opened after all)
         if info.get("unsaved") or info["id"] == self.win.session_id:
+            GLib.idle_add(lambda: self.win.focus_composer() and False)
             return
         self.win.switch_to(lambda: self.win.resume_session(info))
 

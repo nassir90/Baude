@@ -812,10 +812,11 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             moved_group = False
             for key, (_label, _folder, items) in list(groups.items()):
                 for info in list(items):
-                    if (up := home.get(info.get("spawned_by"))) is not None and up != key:
+                    if (by := info.get("spawned_by")) and (up := home.get(by)) is not None and up != key:
                         items.remove(info)
                         groups[up][2].append(info)
-                        home[info["id"]] = up
+                        if info["id"]:
+                            home[info["id"]] = up
                         moved_group = True
         groups = {k: g for k, g in groups.items() if g[2]}
         order_of = lambda items: sorted(items, key=lambda i: (not i.get("unsaved"), -last_used(i)))  # noqa: E731
@@ -832,17 +833,19 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             # listed, a search that finds nothing say, leaves the one empty tree, which has no first session. Made:
             # the day the top one was made)
             newest = (lambda rows: made_at(rows[0][0])) if by_date == "created" else \
-                (lambda rows: max(last_used(info) for info, _depth, _last in rows))  # noqa: E731
+                (lambda rows: max(last_used(info) for info, depth, _last in rows
+                                  if not (depth and info.get("unsaved"))))  # noqa: E731
             trees = sorted(filter(None, trees), key=lambda t: (not t[0][0].get("unsaved"), -newest(t)))
             groups = {}
             for rows in trees:
                 key, label = date_group(newest(rows), now)
                 groups.setdefault(key, [label, None, []])[2].extend(rows)
         # (days don't overlap: by day the latest activity of any session in them puts them in order (made: when its
-        # top-level sessions were made), by folder a top-level session's)
+        # top-level sessions were made), by folder a top-level session's; an unsaved child draft isn't counted till sent)
         when = made_at if by_date == "created" else last_used
         order = sorted(groups.items(), key=lambda kv: (kv[0] != here, -max(
-            when(i) for i, depth, _ in kv[1][2] if by_date == "updated" or not depth)))
+            when(i) for i, depth, _ in kv[1][2]
+            if (by_date == "updated" and not (depth and i.get("unsaved"))) or not depth)))
         out = [(k, label, folder, rows) for k, (label, folder, rows) in order]
         bots = []  # (by folder, Bots first, each with what's under it: its forks, its threads, whatever host they're
         for k, label, folder, rows in ([] if by_date else out):  # on; by date, they're among the chats by their time)
@@ -984,7 +987,11 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                 more.more_key = key
                 self.list.append(more)
         if getattr(self.win, "panel", None) is not None:  # (the open chat a Bot or not: its Memory page)
-            self.win.panel.bot_changed(self.find_info(self.win.session_id) if self.win.session_id else None)
+            info = self.find_info(self.win.session_id) if self.win.session_id else None
+            if info is None and (agent := getattr(self.win, "agent_draft", None)) is not None and agent.get("bot_of"):
+                info = {"id": None, "remote": agent.get("parent_remote") or agent.get("host"),
+                        "bot_of": agent["bot_of"]}
+            self.win.panel.bot_changed(info)
         if current is not None:
             self.list.select_row(current)
         if (skin := sys.modules.get("themeskin")) is not None and skin.active():  # (a theme's cards and titles)

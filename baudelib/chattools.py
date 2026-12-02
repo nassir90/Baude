@@ -22,9 +22,8 @@ SCHEMAS = {
 }
 WAIT_MAX_S = 600  # (an ask's answer waited for in one call, at most: baudelib/inbox.py's)
 PICTURE_MAX = 20_000_000  # (the host checks the kind: images 3.75 MB, MP4 20 MB)
-_TITLE = {"type": "string", "description": "What it's called in the Inbox's list (its body's first line if none): "
-                                          "plain and to the point, as a subject line is (\"Approve Baude APK "
-                                          "Deployment\"), not cut short to sound small"}
+_TITLE = {"type": "string",  # (a task's raise says it so too: one rule, the wire's, BaudeInternal#494)
+          "description": wire.DEFS["InboxRaise"]["properties"]["title"]["description"]}
 _BODY = {"type": "string", "description": "What it says, in Markdown, as a message is written: headings, bold, lists, "
                                          "tables, code, and links ([its PR](https://…), a bare address), which open "
                                          "where they lead: link what it's about rather than describe where to find "

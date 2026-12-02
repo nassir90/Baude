@@ -767,7 +767,8 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
     CompositionLocalProvider(LocalOverScene provides (skin != null)) {
     Box(Modifier.fillMaxSize().background(if (skin != null) clear else c.frame)) {
         Column(Modifier.fillMaxSize().imePadding()) {
-            Bar(a?.let { Inbox.asker(host, it) }?.ifBlank { null } ?: Wording.Inbox.title,
+            Bar(a?.versions?.lastOrNull()?.let { askTitle(it) }?.ifBlank { null } // (its subject, BaudeInternal#493)
+                ?: a?.let { Inbox.asker(host, it) }?.ifBlank { null } ?: Wording.Inbox.title,
                 start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
             CompositionLocalProvider(LocalBaude provides if (skin != null) c.copy(frame = clear, inside = clear, window = clear) else c) {
             Column(Modifier.weight(1f).fillMaxWidth().then(ground)) {

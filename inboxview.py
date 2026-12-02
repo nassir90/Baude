@@ -113,6 +113,11 @@ def latest(ask):
     return ask["versions"][-1]
 
 
+def ask_tab_title(ask):
+    """An opened ask's tab's title: its subject (title_of its latest version), else who asked."""
+    return title_of(latest(ask)) or asker(ask) or wording.say("inbox.title")
+
+
 def title_of(version):
     """An ask's title: its own, else its body's first line that says something (baudelib.inbox.title_of)."""
     from baudelib.inbox import title_of as titled

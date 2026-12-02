@@ -1269,11 +1269,15 @@ class Session(Obj):
         browser (BotRef or None): The browser profile its browser tools drive (a Bot's own, a named one, its
             Bot's, or the chats' shared one): what a head's Browser page watches for it.
         bot_of (BotOf or None): A Bot's chat's subchat: the Bot it's of, whose memory its Memory page shows
-            (BaudeInternal#400); null for a Bot, and a chat of no Bot's.
+            (BaudeInternal#400): one it started, one demoted from it, or a fork of one of its chats
+            (BaudeInternal#454); null for a Bot, and a chat of no Bot's.
         spawned_by (string or None): The chat whose mesh tools started it (start's spawned_by), or the Bot whose
             task's run started it.
         bot_child_archive_at (number or None): A finished chat a Bot started: when its host will archive it
-            unless someone speaks to it first, epoch seconds; null when it is off the clock.
+            unless someone speaks to it first, epoch seconds, ten minutes after it was last at work (at a turn,
+            asking, running a command, a background task or subagent, a task's run, or a chat it started that
+            is); null while it is at work, and always for a chat its user wrote in from a New session draft
+            (BaudeInternal#466, #522, #503).
         task_asks (array of string): A Bot's: the uuids of the messages its tasks' runs have sent it as asks,
             each run waiting for input (asking) till the turn that message began ends. Empty for every other.
         task_run (TaskRunRef or None): The task's run that started it (start's task_run), on its Bot's host.
@@ -1294,6 +1298,13 @@ class Session(Obj):
             in) is disabled on its host (accounts' disable, or auto_disable as it's exhausted): its agent
             stopped, nothing sent to it nor started, every app's send button off and its banner saying so, till
             it's enabled or another's picked.
+        account_exhausted (boolean): The subscription it runs on is exhausted on its host, whichever chat found
+            it so: its limits as last read or as its chats' turns said them, a usage limit that ended a turn on
+            it, or its disabling itself as it was exhausted (accounts' auto_disable), till its limit resets
+            (account_resets) or a turn goes through on it. Every app's banner says so, with a way to
+            Subscriptions.
+        account_resets (number or None): When the subscription it runs on, exhausted (account_exhausted), has
+            its limit reset (seconds since 1970); null where that isn't known or it isn't exhausted.
         resume_at (number or None): When its host sends it a message to carry on (seconds since 1970): its last
             turn was stopped by a usage limit and the subscription it runs on has Auto Resume on Reset on
             (accounts' auto_resume), so it's resumed a minute after the limit resets. Null once anything's sent
@@ -4616,7 +4627,10 @@ class Ops(Area):
                 connection's hello as), in place of run and token.
             run (string): The asking run's id (BAUDE_TASK_RUN): a task's script's.
             token (string): Its run's token (BAUDE_TASK_TOKEN).
-            title (string or None): What it's called in the Inbox's list (its body's first line, if none).
+            title (string or None): What it's called in the Inbox's list, and over it as it's opened (its body's
+                first line, if none): a subject line in plain words saying what's asked or decided ("Approve the
+                Android release"), never only numbers, ids or terms; a number, id or term goes with the words
+                that say what it is ("Merge PR #776: Inbox delivery", not "#776")
             body (string): What it says: Markdown, as a message is written. ![alt](name) on a line of its own,
                 or alone in a table's cell, shows one of its pictures there (by its name).
             pictures (array or None of InboxPictureData): Its pictures, each by the name its body and buttons
@@ -4646,7 +4660,10 @@ class Ops(Area):
             ask (string): The ask's id.
             run (string or None): The asking run's id: a script's.
             token (string or None): Its run's token: a script's.
-            title (string or None): What it's called in the Inbox's list (its body's first line, if none).
+            title (string or None): What it's called in the Inbox's list, and over it as it's opened (its body's
+                first line, if none): a subject line in plain words saying what's asked or decided ("Approve the
+                Android release"), never only numbers, ids or terms; a number, id or term goes with the words
+                that say what it is ("Merge PR #776: Inbox delivery", not "#776")
             body (string or None): What it says now (Markdown).
             pictures (array or None of InboxPictureData): Its pictures, each by the name its body and buttons
                 use.

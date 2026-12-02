@@ -314,7 +314,7 @@ class RecordHosts:
                                 None)
         item.set_action_and_target_value("win.deactivate_host", GLib.Variant("(sb)", (host_key(r), not r.deactivated)))
         menu.append_item(item)
-        pop = Gtk.PopoverMenu(menu_model=menu, has_arrow=False)
+        pop = widgets.key_menu(menu, has_arrow=False)
         pop.set_parent(self.host_dd)
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1

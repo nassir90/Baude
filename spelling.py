@@ -658,7 +658,7 @@ class SpellCheck:
         menu.append_section(None, edit)
         if self.menu is not None:
             self.menu.unparent()
-        self.menu = Gtk.PopoverMenu(menu_model=menu, has_arrow=False, halign=Gtk.Align.START)
+        self.menu = widgets.key_menu(menu, has_arrow=False, halign=Gtk.Align.START)
         widgets.set_popover(self.menu, self.view)
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1

@@ -22,7 +22,8 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Graphene, Gsk, Gtk, Pa
 
 import pointers  # noqa: E402
 from baudelib import wording  # noqa: E402
-from widgets import IMAGE_POOL, fit_size, image_dims, insert_actions, scaled_texture, screen_scale, toast  # noqa: E402
+from widgets import (IMAGE_POOL, fit_size, image_dims, insert_actions, key_menu, scaled_texture,  # noqa: E402
+                     screen_scale, toast)
 
 
 class Fade:
@@ -781,7 +782,7 @@ def make_image_interactive(widget, data, path=None, name=None, url=None, acts=No
     menu.append(wording.say("images.copy_image"), "img.copy")
     menu.append(wording.say("images.open_with_default_app"), "img.open")
     menu.append(wording.say("images.open_in_folder"), "img.folder")
-    popover = widget.image_menu = Gtk.PopoverMenu(menu_model=menu, has_arrow=False)
+    popover = widget.image_menu = key_menu(menu, has_arrow=False)
     popover.set_parent(widget)
     widget.connect("destroy", lambda *_: popover.unparent())
 

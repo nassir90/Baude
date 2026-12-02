@@ -21,7 +21,7 @@ import markdownview  # noqa: E402
 import chatparts  # noqa: E402
 import meshui  # noqa: E402  (each host's pending daemon restart, toasted)
 import pickers  # noqa: E402
-from widgets import Ticker  # noqa: E402,F401
+from widgets import Ticker, key_menu  # noqa: E402,F401
 from pickers import ChoiceDropDown  # noqa: E402  (a dropdown over (value, label): Record's hosts too)
 from widgets import (  # noqa: E402,F401
     discard, ensure_icons, gone, insert_actions, load_settings, pretty_path, save_settings, time_ago, toast, walk,
@@ -461,7 +461,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
 
     def menu_at(self, menu, parent, x, y):
         """A right-click's menu, shown at x, y in parent (gone once it's closed)."""
-        pop = Gtk.PopoverMenu(menu_model=menu, has_arrow=False)
+        pop = key_menu(menu, has_arrow=False)
         pop.set_parent(parent)
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1

@@ -14,7 +14,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa
 
 from baudelib import tokens  # noqa: E402  (the measures and colours below: schema/tokens, the Android app's too)
 from baudelib import wording  # noqa: E402
-from widgets import discard, ensure_icons, insert_actions, paned_rule, toast, walk  # noqa: E402
+from widgets import discard, ensure_icons, insert_actions, mnemonic_menu, paned_rule, toast, walk  # noqa: E402
 from markdownview import CodeBlock  # noqa: E402
 
 
@@ -92,7 +92,6 @@ class MainTabs(Gtk.Box):
         if copy_links:
             menu, acts, copy = Gio.Menu(), Gio.SimpleActionGroup(), Gio.SimpleAction(name="copy-link")
             menu.append(wording.say("tabs.copy_link"), "tab.copy-link")
-            self.view.set_menu_model(menu)
             self.view.connect("setup-menu", lambda _v, page: page is not None and setattr(self, "menu_page", page))
             copy.connect("activate", lambda *_: self.menu_page is not None and self.copy_link(tab_child(self.menu_page)))
             acts.add_action(copy)
@@ -105,6 +104,7 @@ class MainTabs(Gtk.Box):
                 self.view.connect("setup-menu", lambda _v, page: page is not None and named.set_enabled(
                     bool(can(tab_child(page)))))
             insert_actions(self.bar, "tab", acts)
+            self.view.set_menu_model(mnemonic_menu(menu))  # (a tab's right-click menu: keys as key_menu's)
 
     def _bar_shown(self):
         # (Adw.TabBar's own autohide never hides with a pinned tab: by hand)

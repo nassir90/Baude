@@ -957,7 +957,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         menu = Gio.Menu()
         menu.append(wording.say("common.rename"), "win.rename")
         menu.append(wording.say("common.delete"), "win.delete")
-        pop = Gtk.PopoverMenu(menu_model=menu, has_arrow=False)
+        pop = widgets.key_menu(menu, has_arrow=False)
         pop.set_parent(row)
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1

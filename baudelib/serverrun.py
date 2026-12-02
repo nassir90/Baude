@@ -1580,12 +1580,14 @@ class ServerRunning:
         (spawned_by), named as it was, to carry on in on whatever model (one out of quota, say, gone on in on another);
         the Bot carries on afresh. Refused as rotate is. The chat: the new session."""
         thread = self.rotate(s, emit=False, anyway=anyway)
-        for key in ("archived", "thread_of", "seen", "fork_from", "desktop", "bot_of",
+        for key in ("archived", "thread_of", "seen", "fork_from", "desktop",
                     "bot_child_archive_at", "bot_child_reused"):
             thread.meta.pop(key, None)
         listed = thread.meta.get("title") or ""
         prefix = f"{(s.meta.get('bot') or {}).get('name') or ''} / "
-        thread.meta.update(spawned_by=s.id, title=listed[len(prefix):] if listed.startswith(prefix) else listed)
+        bot = s.bot_of()  # (the Bot's chat, as one it started is: its memory, tools and Memory page, #454)
+        thread.meta.update(spawned_by=s.id, title=listed[len(prefix):] if listed.startswith(prefix) else listed,
+                           bot_of={"id": bot["id"], "name": bot["name"]})
         self.save(thread)
         self.log(f"demoted {s.id}: its conversation a chat of its own, {thread.id}")
         self.changed()

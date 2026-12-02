@@ -443,11 +443,15 @@ class Session:
 
     def bot_of(self):
         """The Bot this chat is of ({id, name, host}): its own, a Bot's; else the one it was started under (bot_of, as
-        the chat that started it said it); None for a chat of no Bot's (BaudeInternal#339)."""
+        the chat that started it said it, or the Bot here whose it is: spawned_by); None for a chat of no Bot's
+        (BaudeInternal#339)."""
         if self.meta.get("bot"):
             return {"id": self.id, "name": self.meta["bot"].get("name") or "Bot", "host": self.server.me["id"]}
         got = self.meta.get("bot_of")
-        return got if isinstance(got, dict) and isinstance(got.get("id"), str) else None
+        if isinstance(got, dict) and isinstance(got.get("id"), str):
+            return got
+        parent = self.server.sessions.get(self.meta.get("spawned_by") or "")  # (one under a Bot here that wasn't told
+        return parent.bot_of() if parent is not None and parent.meta.get("bot") else None  # it: a demoted one, #454)
 
     def browser_as(self):
         """The browser profile this chat's browser tools drive, as {id, name} (emissionlink.call_bot's): a Bot's own;

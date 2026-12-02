@@ -134,7 +134,8 @@ class ServerSessions:
             meta["profiles"] = dict(parent.meta.get("profiles", {})) if parent else accounts.defaults()
             bot_of = params.get("bot_of")  # (the Bot it's of: as the chat that started it said, on any host; else
             if not (isinstance(bot_of, dict) and wire.is_id(bot_of.get("id") or "")):  # its parent's here)
-                bot_of = parent.bot_of() if parent is not None and meta["spawned_by"] else None
+                bot_of = parent.bot_of() if parent is not None and (meta["spawned_by"] or origin is not None) else None
+                # (started, or forked, from a Bot's chat: its Bot's too)
             if bot_of is not None:  # (a Bot's chat's subchat: the Bot's tools, browser and all, BaudeInternal#339)
                 meta["bot_of"] = {"id": bot_of["id"], "name": " ".join(str(bot_of.get("name") or "Bot").split())[:60],
                                   **({"host": bot_of["host"]} if isinstance(bot_of.get("host"), str) else {})}

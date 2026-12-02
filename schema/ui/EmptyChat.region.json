@@ -4,7 +4,7 @@
   "opens": [
     "the sidebar's New session (Ctrl+N), on the host picked beside it, in the folder last used there (this machine: the window's folder)",
     "a folder header's + in the sidebar, on that folder's host, in that folder",
-    "Open folder…, on the host picked beside New session, in the folder picked (this machine: its folder chooser; another host: its \"Open a folder on <host>\" step)",
+    "Open folder…, on the host picked beside New session, in the folder picked (this machine: its folder chooser, from a chat not written in yet, as one that has a message carries on in the folder instead; another host: its \"Open a folder on <host>\" step)",
     "/new or /clear in a chat, on that chat's host: another host's, in that chat's folder; this machine's, in the window's folder"
   ],
   "code": ["baudewindow.py:BaudeWindow.__init__", "windowproc.py:WindowProc.draft_changed", "windowdrafts.py:WindowDrafts.sync_models"],

@@ -1578,12 +1578,20 @@ class WindowDrafts:
         return dlg
 
     def pick_folder(self):
-        """Open folder…: a new session in the folder you pick."""
+        """Open folder…: the open chat carried on in the folder you pick, as /cd does (whatever its agent: its host
+        starts it again there), if it's had a message, is this machine's and may be written in (not archived, not
+        read-only); else a new session there."""
         dlg = self.cwd_dialog()
         def done(d, res):
             try:
                 f = d.select_folder_finish(res)
             except GLib.Error:
+                return
+            draft = self.session_id is None or self.remote is not None and \
+                (self.remote.sessions.get(self.session_id) or {}).get("draft")
+            if not draft and (self.remote is None or self.remote.mine) and self.writes_chat() and \
+                    not self.chat_archived() and self.session_id not in self.read_only_ids():
+                self.change_cwd(f.get_path())
                 return
             self.switch_to(lambda: self.start_in_folder(f.get_path()))
         dlg.select_folder(self, None, done)

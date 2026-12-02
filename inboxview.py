@@ -622,16 +622,14 @@ class Previews(Gtk.Widget):
 
 def field_rows(form):
     """An ask's form as setting rows: {name: (row, read(), write(value))}. A text field fills its row's width (its
-    label in it); a number's entry at the row's end; on/off a check before its label (a list of things to tick,
-    BaudeInternal#498); a choice a drop-down."""
+    label in it); a number's entry at the row's end; on/off a check before its label (widgets.check_row); a
+    choice a drop-down."""
     out = {}
     for f in form:
         title = f.get("label") or f["name"]
         default = f.get("default")
         if f["type"] == "bool":
-            check = Gtk.CheckButton(active=bool(default), valign=Gtk.Align.CENTER)
-            row = Adw.ActionRow(title=title, use_markup=False, activatable_widget=check)
-            row.add_prefix(check)
+            row, check = widgets.check_row(title, default)
             out[f["name"]] = (row, check.get_active, lambda v, check=check: check.set_active(bool(v)))
         elif f["type"] == "choice":
             choices = f.get("choices") or [""]

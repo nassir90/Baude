@@ -339,7 +339,7 @@
     },
     {
       "name": "run form",
-      "shows": "An alert dialog headed 'Run <task>', as the app's settings dialogs are (Change Task, a chat's Access): its inputs as one boxed list of setting rows, each titled with its label (its name if none), wrapped, with no subtitle, filled with its default: a yes/no input a switch row, a text or number input an entry row (a number's in the error colour, and Run off, while it isn't one), a choice a drop-down row of its choices. Then the buttons Cancel and Run (suggested). The phone draws the same: its boxed list, switch, entry and choice rows, Cancel and Run at the end.",
+      "shows": "An alert dialog headed 'Run <task>', as the app's settings dialogs are (Change Task, a chat's Access): its inputs as one boxed list of setting rows, each titled with its label (its name if none), wrapped, with no subtitle, filled with its default: a yes/no input a check box before its title (the row toggles it), a text or number input an entry row (a number's in the error colour, and Run off, while it isn't one), a choice a drop-down row of its choices. Then the buttons Cancel and Run (suggested). The phone draws the same: its boxed list, check, entry and choice rows, Cancel and Run at the end.",
       "copy": [
         "tasks.run_heading",
         "common.cancel",

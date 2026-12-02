@@ -694,7 +694,7 @@ private fun RunForm(t: Msg.Task, done: (JSONObject?) -> Unit) {
                     val f = fields[i]
                     val label = f.label?.ifBlank { null } ?: f.name.orEmpty()
                     when (f.type) {
-                        "bool" -> SwitchRow(label, null, values[i] == "true", titleLines = Int.MAX_VALUE) { values[i] = it.toString() }
+                        "bool" -> CheckRow(label, values[i] == "true", titleLines = Int.MAX_VALUE) { values[i] = it.toString() }
                         "choice" -> Choice(label, f.choices.orEmpty(), values[i], { it }, titleLines = Int.MAX_VALUE) { values[i] = it }
                         else -> EntryRow(label, values[i], f.type == "number", !fit(i), { if (filledIn) done(filled()) }) { values[i] = it }
                     }

@@ -10,6 +10,7 @@
     "no_subagents": "No subagents yet",
     "all_subagents": "All subagents",
     "no_processes": "No background processes",
+    "finished": "Finished ({$n})",
     "stop_process": "Stop this process",
     "no_artifacts": "No artifacts yet",
     "subagent": "Subagent",

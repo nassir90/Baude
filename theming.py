@@ -187,6 +187,7 @@ dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-of
 .mesh-card .mesh-answer { background: @baude_raised; border-radius: {radius.bubble}; padding: {gap.bubble-v} {gap.bubble-h}; }
 /* every box's border is 1px, a card's that waits on you too (its colour says so); a quote's rule at the left 3px */
 .perm-card { border: 1px solid @warning_color; border-radius: {radius.card}; padding: 8px 12px; }
+.finished-row { opacity: 0.55; }  /* (a subagent or process that's finished: grey till it goes into Finished) */
 .thinking { opacity: 0.62; }  /* Claude's narration between steps: part of the conversation, quieter */
 .mono { font-family: monospace; font-size: {font.mono-scale}em; }
 .device-code { font-family: monospace; font-size: {font.device-code-scale}em; font-weight: bold; letter-spacing: 0.08em; }  /* (a device-code sign-in's one-time code: read off, typed in elsewhere) */

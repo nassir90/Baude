@@ -48,6 +48,9 @@ MAX_IMAGE = 8 << 20  # (bytes of a picture Codex looked at, at most, shown in it
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Codex's own housekeeping (usage reporting, telemetry): nothing the user can do about it, at any level.
 QUIET_TARGETS = ("codex_analytics", "codex_otel", "codex_feedback")
+# (a tool call's failure Codex gives its model as the call's result, and that the model goes on from, not the turn's:
+# a write to a process of its own that's ended already, BaudeInternal#513)
+MODELS_OWN = re.compile(r"^(?:error=)?write_stdin failed: Unknown process id\b")
 NOT_SUPPORTED = re.compile(r"The '([^']+)' model is not supported when using Codex with a ChatGPT account")
 
 
@@ -121,7 +124,7 @@ def _notice(level, target, fields, model):
         if model is None or unsupported.group(1) != model[0]:
             return None  # (another model's: one it tried ahead, say, not the one this chat asks for)
         return "model", wording.say("model_providers.codex_unsupported", model=model[1])
-    if level != "ERROR" or target.startswith(QUIET_TARGETS):
+    if level != "ERROR" or target.startswith(QUIET_TARGETS) or MODELS_OWN.search(message):
         return None
     if not message.strip():
         message = " ".join(f"{key}={value}" for key, value in fields.items() if key != "message") \

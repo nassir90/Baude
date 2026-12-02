@@ -172,6 +172,11 @@ An entry or a part may carry:
   The owner asked that error text and file paths be selectable so agent error logs can be copied, and that other
   places where text can't be selected for no reason be found (paraphrased). Source: `[{"issue":
   "BaudeInternal#432"}, {"issue": "BaudeInternal#517"}]`.
+- **A Codex chat says Codex's errors in one line, not the model's own.** An error in Codex's log is said once in the
+  chat, as "Codex: <what's wrong>" (its first line), unless it's a tool call's failure Codex gives the model as that
+  call's result and the model goes on from: writing to a process of its own that has ended (write_stdin's "Unknown
+  process id"). The owner asked that that error be handled better (paraphrased). Source:
+  `[{"issue": "BaudeInternal#513"}]`.
 - **Every piece of text starts with a capital letter.** Whatever an app puts on screen starts with a capital: notes and
   messages (a chat's SystemNote, an error, a status line) in sentence case ("Interrupted", "Model → Opus", "Committed on
   main", "Claude couldn't save this chat: the disk is full"), buttons, menu items and links in Title Case ("Show in

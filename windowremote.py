@@ -52,7 +52,8 @@ from sessionlist import (  # noqa: E402
 from refpopovers import chat_checkout  # noqa: E402
 
 
-MESH_CHAT_TOOLS = ("mcp__mesh__start_subagent", "mcp__mesh__message_chat")  # (drawn as MeshCard)
+STARTS_SESSION = ("start_session", "start_subagent")  # (start_subagent: its name before, in older chats' calls)
+MESH_CHAT_TOOLS = (*(f"mcp__mesh__{n}" for n in STARTS_SESSION), "mcp__mesh__message_chat")  # (drawn as MeshCard)
 
 
 def folder_completion(typed, part, names):
@@ -116,7 +117,7 @@ class MeshCard(ToolCard):
         self.reply, self.answer_view, self.mark, self.began = {}, None, None, time.time()  # (began: as it's
         super().__init__(name, tool_id)                                                     # made, a live call's start)
         self.add_css_class("mesh-card")
-        self.input_toggle.set_label("Prompt" if self.base == "start_subagent" else "Message")
+        self.input_toggle.set_label("Prompt" if self.base in STARTS_SESSION else "Message")
         head = self.head = Gtk.Box(spacing=10)
         head.add_css_class("mesh-head")
         self.mark = StatusSlot(self.shown_state())
@@ -168,7 +169,7 @@ class MeshCard(ToolCard):
             listed = r.sessions.get(sid) if r is not None else None
             return {**listed, "server": r} if listed is not None else None
         me = getattr(self.get_root(), "session_id", None)
-        if not me or self.base != "start_subagent" or self.state != "running" or not self.input_whole:
+        if not me or self.base not in STARTS_SESSION or self.state != "running" or not self.input_whole:
             return None
         title, host = self.task_title(), self.input.get("host")
         win = self.get_root()
@@ -202,7 +203,7 @@ class MeshCard(ToolCard):
         self.mark.set_opacity(1 if self.asking is None else 0)  # (waiting on you: the border says so; its place kept)
         r = listed["server"] if listed is not None else None
         host = self.reply.get("host_name") or (remote_name(r) if r is not None else None) or self.input.get("host")
-        if self.base == "start_subagent":
+        if self.base in STARTS_SESSION:
             title = (listed or {}).get("title") or self.task_title() or "Subagent"
             model = self.input.get("model") or (listed or {}).get("model")
             slug = providerslib.model_slug(model, r.info.get("models") or [] if r is not None else []) if model else None
@@ -232,7 +233,7 @@ class MeshCard(ToolCard):
             bits.append("its host went before it answered")
         self.title.set_markup(f"<b>{html.escape(title)}</b>")
         self.sub.set_text(" · ".join(bits))
-        self.sub.set_tooltip_text(slug if self.base == "start_subagent" else None)
+        self.sub.set_tooltip_text(slug if self.base in STARTS_SESSION else None)
         self.head_tip(listed, host)
 
     def head_tip(self, listed, host):

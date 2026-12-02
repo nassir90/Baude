@@ -1,8 +1,8 @@
 """The task-script SDK (site/docs/tasks.md): everything a Bot can reach, for its tasks' scripts, as baudetask's
-emission, terminal, kube, docker, db, chats, subagents, ops, hosts() and models(). Its calls are generated from the
+emission, terminal, kube, docker, db, chats, sessions, ops, hosts() and models(). Its calls are generated from the
 schema (generated.py: don't change it there); this is the hand-written glue over them: the typed objects a list
 answers, which carry where they're from so they can be passed back (kube.logs(pod)), and what's more than one request
-(hosts, models, a subagent on another host, a command run in a terminal). Nothing here but Python's own library."""
+(hosts, models, a session on another host, a command run in a terminal). Nothing here but Python's own library."""
 import base64
 import re
 import threading
@@ -11,7 +11,7 @@ import time
 from . import generated
 from .client import Conn, Obj, Refused, bot, call, failed, here, where
 
-__all__ = ["emission", "terminal", "kube", "docker", "db", "chats", "subagents", "ops", "hosts", "models",
+__all__ = ["emission", "terminal", "kube", "docker", "db", "chats", "sessions", "subagents", "ops", "hosts", "models",
            "subscriptions", "Host", "Model", "Subscription", "Refused", "Obj"]
 
 _DENIED = "Nobody was there to ask (a task's agent)."
@@ -74,7 +74,7 @@ def hosts():
 
 
 def models(host=None):
-    """The models host can run (this one's if none's given), each a Model: pass one as a subagent's model."""
+    """The models host can run (this one's if none's given), each a Model: pass one as a session's model."""
     to = where(host)
     if to is None:
         info = here(fresh=True)
@@ -85,7 +85,7 @@ def models(host=None):
 
 
 class Subscription(Obj):
-    """A Claude or Codex subscription a host's chats run on: id (what agent's and subagents.start's account take; ""
+    """A Claude or Codex subscription a host's chats run on: id (what agent's and sessions.start's account take; ""
     for its CLI's own sign-in), provider (claude or codex), name, kind (folder, token, profile; cli for the CLI's own
     sign-in), default (the one a new chat on its provider's models takes there), disabled (a chat on it is refused),
     models (the host's Models it runs) and host (its id)."""
@@ -94,7 +94,7 @@ class Subscription(Obj):
 def subscriptions(host=None):
     """The Claude and Codex subscriptions host's chats run on (this one's if none's given), each a Subscription: its
     CLI's own sign-in for each provider whose program the host has, then its accounts. Pass one as account= to
-    subagents.start or agent; a model in none's models runs on no subscription (Ollama's, Apple's, an endpoint's)."""
+    sessions.start or agent; a model in none's models runs on no subscription (Ollama's, Apple's, an endpoint's)."""
     to = where(host)
     if to is None:
         info = here(fresh=True)
@@ -425,7 +425,7 @@ class Terminal(generated.Terminal):
         return Obj(output=text, status=status)
 
 
-# ---- chats and subagents
+# ---- chats and sessions
 
 def _listing(host):
     c = Conn(where(host)).connect()  # (its own connection: one subscribed is told of every change after)
@@ -497,13 +497,14 @@ def _turn(c, sid, timeout_s, sent=None):
         return said
 
 
-class Subagents(generated.Area):
-    """Subagents of the task's Bot: chats started on any host of the mesh with any model it runs, as the Bot's own
-    start_subagent starts them (Auto at most; their asks for permission refused)."""
+class Sessions(generated.Area):
+    """Sessions of the task's Bot: chats of their own, listed in Baude's left bar, started on any host of the mesh with
+    any model it runs, as the Bot's own start_session starts them (Auto at most; their asks for permission refused).
+    Not an agent's native subagents (Claude Code's Agent tool, Codex's agents), which work inside one chat."""
 
     def start(self, prompt, *, host=None, model=None, cwd=None, title=None, mode="auto", wait=True, timeout_s=3600,
               account=None):
-        """A subagent started on host (this one if none's given) with model (a Model, or its value), given prompt:
+        """A session started on host (this one if none's given) with model (a Model, or its value), given prompt:
         an Obj with session, host, text (what it said as its first turn ended; None if not wait) and failed.
         account: the subscription it runs on (a Subscription, or an id or name of one of host's, "" for its CLI's own
         sign-in), in place of the one it'd take. On this host it's baudetask.agent's: nested under the Bot, kept with
@@ -537,7 +538,7 @@ class Subagents(generated.Area):
             c.close()
 
     def list(self, *, host=None):
-        """The Bot's subagents on host (the chats it, or its tasks' runs, started there), each a Session."""
+        """The Bot's sessions on host (the chats it, or its tasks' runs, started there), each a Session."""
         me = (bot() or {}).get("id")
         return [s for s in chats.list(host=host) if me and s.get("spawned_by") == me]
 
@@ -548,8 +549,9 @@ kube = Kube()
 docker = Docker()
 db = Db()
 chats = Chats()
-subagents = Subagents()
+sessions = Sessions()
+subagents = sessions  # (its name before: scripts written then)
 ops = generated.Ops()
 AREAS = {"emission": emission, "terminal": terminal, "kube": kube, "docker": docker, "db": db, "chats": chats,
-         "subagents": subagents}
+         "sessions": sessions}
 TOP = ("hosts", "models", "subscriptions")

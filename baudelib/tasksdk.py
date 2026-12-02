@@ -2,7 +2,7 @@
 site/docs/tasks.md, made from schema/types (the wire's requests and answers, the ones the heads use) and the Bot's own
 tools' definitions (baudelib.emissiontools, baudelib.multiplextools), so an op or a tool added there is in the SDK once
 this is run again. The hand-written half (baudetask_sdk/client.py: the wire; baudetask_sdk/__init__.py: typed
-objects to enumerate and pass back, hosts, models, chats, subagents) is documented from its own docstrings.
+objects to enumerate and pass back, hosts, models, chats, sessions) is documented from its own docstrings.
 
     python3 -m baudelib.tasksdk           # both written
     python3 -m baudelib.tasksdk --check   # exit 1 if either isn't as it would be written now
@@ -277,7 +277,7 @@ Run it again after changing either: it writes this page and `baudelib/script/bau
 
 A Bot's task is a script its host runs (see [docs/tasks-design.md](../../docs/tasks-design.md)). Its Python scripts \
 `import baudetask`, and through it reach whatever the Bot itself can: Emission tabs, Multiplex terminals, \
-Kubernetes and Docker objects, databases, every host of the mesh and its models, chats and subagents, beside \
+Kubernetes and Docker objects, databases, every host of the mesh and its models, chats and sessions (chats of their own, in the left bar), beside \
 asking the Bot (`ask`, `fallback`), asking a person (`inbox`) and starting agents (`agent`).
 
 ## How calls are judged
@@ -309,7 +309,7 @@ task.say(task.kube.logs(pod, tail=20))
 
 gpu = next(h for h in task.hosts() if h.reachable and any("70b" in m.value for m in h.models))
 model = next(m for m in task.models(host=gpu) if m.tools)
-chat = task.subagents.start("Summarise the release notes", host=gpu, model=model)
+chat = task.sessions.start("Summarise the release notes", host=gpu, model=model)
 
 web = next(c for c in task.docker.containers(host="build-box") if c.name.startswith("shop-api"))
 task.docker.restart(web)
@@ -392,7 +392,7 @@ def docs():
     sys.path.insert(0, os.path.join(ROOT, "baudelib", "script"))
     import baudetask_sdk as sdk
     from baudetask_sdk import generated as gen
-    out = [INTRO, "## Hosts, models, chats and subagents", ""]
+    out = [INTRO, "## Hosts, models, chats and sessions", ""]
     for name in sdk.TOP:
         fn = getattr(sdk, name)
         out += [f"### `baudetask.{name}{_sig(fn)}`", "", _one(inspect.getdoc(fn)), ""]

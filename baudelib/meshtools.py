@@ -1,7 +1,7 @@
 """The mesh's tools, for a Bot's agent and Meta's: an MCP server on stdin and stdout (a JSON-RPC message a
 line), run on the chat's host. Through that host's process it reaches every member of the mesh, as a head does
 (wire.reach: this machine's socket, or through the mesh), so its agent can see the hosts and their models, start a
-subagent on any of them with any of their models, and read and write to the other chats there, Bots too. Each is
+session (a chat of its own, in Baude's left bar) on any of them with any of their models, and read and write to the other chats there, Bots too. Each is
 called by the agent as mcp__mesh__<tool>."""
 import base64
 import json
@@ -27,19 +27,21 @@ AGAIN_S = 2  # (tried again this often meanwhile)
 BOT = {"type": "string", "description": "A Bot's session id (yours if none's given)"}
 SCHEMAS = {
     "hosts": ("The mesh's hosts (this one first): each one's id, name, whether it's reachable now, and the models it "
-              "can run (their values are what start_subagent's model takes).", {}, []),
+              "can run (their values are what start_session's model takes).", {}, []),
     "subscriptions": ("The Claude and Codex subscriptions a host's chats run on (every reachable host's if none's "
-                      "given): each one's id (what start_subagent's account takes; \"\" for its CLI's own sign-in), "
+                      "given): each one's id (what start_session's account takes; \"\" for its CLI's own sign-in), "
                       "provider, name, kind, whether it's the one a new chat on that provider's models takes "
-                      "(default), whether it's disabled (a subagent on it is refused), and the models of that host "
+                      "(default), whether it's disabled (a session started on it is refused), and the models of that host "
                       "it runs. A model in no subscription's models runs on none (Ollama's, Apple's, an endpoint's).",
                       {"host": {"type": "string", "description": "A host's id or name (hosts)"}}, []),
-    "start_subagent": ("Start a new chat (a subagent) on a host of the mesh, with one of its models, give it a task "
-                       "and, unless wait is false, wait for its answer. It runs as a chat there (listed in Baude), in "
+    "start_session": ("Start a new session on a host of the mesh: a chat of its own, listed in Baude's left bar as New "
+                      "session's chats are, not one of your own native subagents (Claude Code's Agent tool, Codex's "
+                      "agents), which work inside this chat. Give it one of the host's models and a task and, unless "
+                      "wait is false, wait for its answer. It runs as a chat there, in "
                        "cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at "
                        "most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its "
                        "id and its host's come back, to message it again (message_chat). To run a command or read "
-                       "a file on another machine, ssh does it, sooner and for nothing. A subagent is for work worth a "
+                       "a file on another machine, ssh does it, sooner and for nothing. A session is for work worth a "
                        "chat of its own: a feature or line of work given its own session (the person asking for one, "
                        "say), a cheaper model for a cheap task, another subscription, or a host that stays up longer "
                        "than this chat's.",
@@ -73,7 +75,7 @@ SCHEMAS = {
                   "path": {"type": "string", "description": "A path relative to the Bot's docs/"},
                   "text": {"type": "string", "description": "The document's new text for write"}}, ["action"]),
     "read_chat": ("What a chat on a host said last: its last messages, yours and its.",
-                  {"session": {"type": "string", "description": "The chat's id (chats, start_subagent)"},
+                  {"session": {"type": "string", "description": "The chat's id (chats, start_session)"},
                    "host": {"type": "string", "description": "Its host's id or name; looked for on every host if none"},
                    "last": {"type": "integer", "description": "How many messages (default 6)"}}, ["session"]),
     "message_chat": ("Send a message to another chat or Bot on a host, as its user would, and unless wait is false wait "
@@ -515,7 +517,7 @@ class Mesh:
                                offset=int(wait.get("offset") or 0), end=time.monotonic() + left,
                                title=wait.get("title")), **named}
 
-    def start_subagent(self, a):
+    def start_session(self, a):
         """A chat started on a host with the task, attached to as it starts (nothing it says missed), its answer
         waited for. Its host out of reach, or gone as it's started (restarting, say): reached again and started again
         (BACK_S), unless it took it before it went (_started: the start's own start_key)."""
@@ -783,7 +785,7 @@ def said_to(session, text, me=None, meta=False, agent=None):
 def told(wait, got):
     """What a chat's told once a wait of its agent's (waits_on's), cut short by its host's restart, is over: what the
     call would have given."""
-    call = "message_chat" if wait.get("kind") == "chat" else "start_subagent"
+    call = "message_chat" if wait.get("kind") == "chat" else "start_session"
     return (f"(Your mcp__{NAME}__{call} call, waiting on chat {wait.get('session')}, was cut short as this chat's host "
             f"process restarted. It was followed up once the host was back: this is what the call would have "
             f"given.)\n\n"

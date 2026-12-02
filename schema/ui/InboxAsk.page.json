@@ -369,6 +369,16 @@
           "issue": "BaudeInternal#498"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#470, paraphrased) in the Christmas theme, yellow links on white cards are basically invisible",
+      "rule": "Every app draws a link on a theme's paper (a postcard, kraft, a blob card: the Inbox's asks, the sidebar's cards) in the theme's link colour moved toward the paper's ink only as far as it takes to read at 4.5:1 against the paper (themeskin.readable, the phone's readable); on a dark paper it's the theme's own.",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#470"
+        }
+      ]
     }
   ],
   "scenes": [

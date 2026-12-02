@@ -22,6 +22,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.Path
@@ -141,9 +142,22 @@ fun TextStyle.overScene(skin: Skin?): TextStyle = if (skin == null) this else co
 @Composable
 fun OnPaper(ink: Color, paper: Color = Color.Transparent, content: @Composable () -> Unit) {
     val c = LocalBaude.current
+    val accent = (LocalSkin.current?.accent ?: Color(0xFFA3141C)).let { if (paper.alpha > 0f) readable(it, paper, ink) else it }
     CompositionLocalProvider(LocalBaude provides c.copy(fg = ink, rule = ink.copy(alpha = 0.18f), card = ink.copy(alpha = 0.06f),
-        raised = ink.copy(alpha = 0.07f), accent = LocalSkin.current?.accent ?: Color(0xFFA3141C), inside = paper, frame = paper, window = paper,
+        raised = ink.copy(alpha = 0.07f), accent = accent, inside = paper, frame = paper, window = paper,
         dark = false), content = content)
+}
+
+/** fg (a link's, the accent) as it reads on bg (a card's paper): itself if it's ratio:1 against it (WCAG's for text),
+ * else moved toward ink (the paper's text colour) only as far as that takes (themeskin.readable, the desktop's). */
+fun readable(fg: Color, bg: Color, ink: Color, ratio: Float = 4.5f): Color {
+    val lb = bg.luminance()
+    for (step in 0..10) {
+        val c = androidx.compose.ui.graphics.lerp(fg.copy(alpha = 1f), ink.copy(alpha = 1f), step / 10f)
+        val lc = c.luminance()
+        if ((maxOf(lc, lb) + 0.05f) / (minOf(lc, lb) + 0.05f) >= ratio) return c
+    }
+    return ink
 }
 
 private fun tiled(img: ImageBitmap?) = img?.let { ShaderBrush(ImageShader(it, TileMode.Repeated, TileMode.Repeated)) }

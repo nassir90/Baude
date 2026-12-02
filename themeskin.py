@@ -43,11 +43,31 @@ def rgba(value, fallback):
 
 
 def _rgb_tuple(value, fallback):
-    css = rgba(value, None)
+    css = value if isinstance(value, str) and value.startswith("rgb") else rgba(value, None)
     if css is None:
         return fallback
     nums = [float(x) for x in css[css.index("(") + 1:-1].split(",")]
     return tuple(n / 255 for n in nums[:3]) + ((nums[3],) if len(nums) == 4 else (1.0,))
+
+
+def _luminance(rgb):
+    lin = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb[:3]]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def readable(fg, bg, ink, ratio=4.5):
+    """fg (a link's colour: #hex) as it reads on bg (a card's paper): itself if it's ratio:1 against it (WCAG's for
+    text), else moved toward ink (the paper's own text colour) only as far as that takes; as CSS. A theme's gold link on
+    its cream postcard was all but invisible (BaudeInternal#470)."""
+    f, b, k = _rgb_tuple(fg, (1, 0.83, 0.42, 1)), _rgb_tuple(bg, (1, 1, 1, 1)), _rgb_tuple(ink, (0, 0, 0, 1))
+    lb = _luminance(b)
+    for step in range(11):
+        t = step / 10
+        c = tuple(f[i] + (k[i] - f[i]) * t for i in range(3))
+        lc = _luminance(c)
+        if (max(lc, lb) + 0.05) / (min(lc, lb) + 0.05) >= ratio:
+            return "rgb({},{},{})".format(*(round(x * 255) for x in c))
+    return rgba(ink, "black")
 
 
 def active():
@@ -331,6 +351,8 @@ def css(pkg):
     ev_paper, ev_ink, ev_dim, ev_tex, ev_r = paper("evergreen", "#1e4634", "#f6eedb")
     gr_paper, gr_ink, gr_dim, gr_tex, gr_r = paper("greeting", "#8e1520", "#fbefd5")
     gold = rgba(sk.get("gold"), "rgb(255,211,107)")
+    link = sk.get("link") or sk.get("gold") or "#ffd36b"  # (a link's colour on the dark of the theme; on a paper:
+    # readable's)
     glass = sk.get("glass") or {}
     g_fill, g_edge = rgba(glass.get("fill"), "rgba(9,20,48,0.58)"), rgba(glass.get("edge"), "rgba(255,255,255,0.14)")
     g_r = float(glass.get("radius", 14))
@@ -370,6 +392,7 @@ def css(pkg):
             ("greeting", gr_paper, gr_ink, gr_tex, 0.25)):
         add(f"{R}.card-{kind} {{ background-color: {fill}; color: {ink}; "
             f"background-image: {tex(texture, alpha)}; background-repeat: repeat; }}")
+        add(f"{R}.card-{kind} label link {{ color: {readable(link, fill, ink)}; }}")
     # postcard: a rule down near its right edge, the stamp at its top right, the postmark over its edge
     add(f"""
 {R}.card-postcard {{ padding-right: 44px;
@@ -449,6 +472,7 @@ def css(pkg):
 .ask-card.card label, .ask-card.card .heading {{ color: {pc_ink}; }}
 .ask-card.card .heading {{ {title_font} font-size: 1.3em; }}
 .ask-card.card .dim-label {{ color: {pc_dim or pc_ink}; opacity: 0.8; }}
+.ask-card.card label link {{ color: {readable(link, pc_paper, pc_ink)}; }}
 .ask-card.card button:not(.suggested-action) {{ color: {pc_ink}; background-color: rgba(60,30,20,0.08); }}
 .ask-card.card button.suggested-action {{ background-color: #b81a22; color: #fff8ec; }}
 """)
@@ -472,6 +496,7 @@ def css(pkg):
 {R}.card-blob.card-bottom {{ border-bottom-left-radius: {b_r}px; border-bottom-right-radius: {b_r}px;
   box-shadow: inset 0 1px 0 {rim}, inset 0 0 0 1px alpha({rim}, 0.55), 0 6px 14px -4px {shadow}; }}
 {R}.card-blob .dim-label {{ color: {b_dim}; opacity: 1; }}
+{R}.card-blob label link {{ color: {readable(link, f0, b_ink)}; }}
 .session-sidebar .skin-blob {{ {look} border-radius: {b_r}px; padding: 6px; }}
 .session-sidebar .skin-blob label, .session-sidebar .skin-blob image {{ color: {b_ink}; }}
 .session-sidebar .skin-blob entry {{ background-color: rgba(255,255,255,0.45); color: {b_ink}; }}

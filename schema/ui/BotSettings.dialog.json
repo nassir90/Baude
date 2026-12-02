@@ -50,5 +50,13 @@
         {"by": "click", "does": "Sends the name (and picture if changed) to the chat's host, which lists the chat as a Bot. A failure says \"Couldn't update the Bot: <why>\"."}
       ]
     }
+  ],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#429, paraphrased) Pressing Tab in Make Bot should reach Cancel after one press and Save/Make Bot after two, and dialog Tab logic should be consolidated across the codebase",
+      "rule": "In desktop Baude's Make Bot / Bot Settings dialog, Tab from the name field moves to Cancel in one press and Make Bot / Save in two (then Choose Picture, Remove Picture when shown, and back to the name field; Shift+Tab in reverse), showing a 2 px accent ring on focused buttons while stepping by keyboard through widgets.dialog_tabs. On the phone, BotSettings.kt already lays out NameField before Cancel and Make Bot / Save in Popups.AlertDialog, while touch remains its primary input.",
+      "decided": "2026-12-02",
+      "source": [{"issue": "BaudeInternal#429"}]
+    }
   ]
 }

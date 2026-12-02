@@ -158,7 +158,7 @@ def alert(win, heading, child, responses, done):
     """An alert dialog: child, scrolled if it's tall; responses [(id, label, suggested)]; done(id) for each but
     cancel."""
     fits = Gtk.ScrolledWindow(child=child, propagate_natural_height=True, max_content_height=520,
-                              hscrollbar_policy=Gtk.PolicyType.NEVER)
+                              hscrollbar_policy=Gtk.PolicyType.NEVER, focusable=False)
     dlg = Adw.AlertDialog(heading=heading, extra_child=fits, close_response="cancel",
                           default_response=responses[-1][0])
     for rid, label, suggested in responses:

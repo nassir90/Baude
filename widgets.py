@@ -181,6 +181,7 @@ class PickList:
 
     WIDTH, HEIGHT = 520, 360  # px: past that height it scrolls
     STEPS = {Gdk.KEY_Up: -1, Gdk.KEY_Down: 1, Gdk.KEY_Page_Up: -10, Gdk.KEY_Page_Down: 10}
+    ACCEPT_KEYS = (Gdk.KEY_Tab, Gdk.KEY_Return, Gdk.KEY_KP_Enter)
 
     def __init__(self, parent, bind, on_pick, position=Gtk.PositionType.BOTTOM,
                  about_ellipsis=Pango.EllipsizeMode.MIDDLE):
@@ -946,7 +947,81 @@ def copyable(widget, skip=None):
     return widget
 
 
-def _copyable_made(cls, skip=None):
+_TAB_MODS = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.META_MASK
+
+
+def tab_step(keyval, state):
+    """+1 for Tab, -1 for Shift+Tab / ISO_Left_Tab (with no Ctrl/Alt/Meta), else 0."""
+    if keyval not in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_KP_Tab) or state & _TAB_MODS:
+        return 0
+    return -1 if keyval == Gdk.KEY_ISO_Left_Tab or state & Gdk.ModifierType.SHIFT_MASK else 1
+
+
+def dialog_tabs(dialog, order=None, tail=()):
+    """Shared Tab / Shift+Tab navigation for a dialog: lets GTK move focus inside each section (extra_child, tail,
+    response buttons in declared order) and keeps keyboard focus visible on buttons (cleared on click). Calling again
+    updates order or tail."""
+    if (cfg := getattr(dialog, "_tab_nav", None)) is not None:
+        cfg.update(order=order, tail=tuple(tail))
+        return dialog
+
+    cfg = {"order": order, "tail": tuple(tail)}
+    dialog._tab_nav = cfg
+
+    def sections():
+        if cfg["order"] is not None:
+            return list(cfg["order"])
+        extra = dialog.get_extra_child() if isinstance(dialog, Adw.AlertDialog) else None
+        responses = [w for w in walk(dialog) if isinstance(w, Gtk.Button) and w is not extra
+                     and (extra is None or not w.is_ancestor(extra))]
+        if extra is None:
+            return responses
+        if not cfg["tail"]:
+            return [extra, *responses]
+        tail_set = set(cfg["tail"])
+        return [c for c in _children(extra) if c not in tail_set] + list(cfg["tail"]) + responses
+
+    def step_focus(step):
+        parts = [p for p in sections() if p.get_visible() and p.get_sensitive()]
+        if not parts:
+            return False
+        root = dialog.get_root()
+        focused = root.get_focus() if root is not None and hasattr(root, "get_focus") else None
+        direction = Gtk.DirectionType.TAB_FORWARD if step > 0 else Gtk.DirectionType.TAB_BACKWARD
+        if root is not None and step > 0 and focused is parts[0] and isinstance(focused, Gtk.Button) \
+                and not root.get_focus_visible():
+            root.set_focus_visible(True)
+            return True
+        def move_in(part):
+            return part.child_focus(direction) and (root is None or root.get_focus() is not focused)
+
+        idx = next((i for i, p in enumerate(parts) if focused is not None and (focused is p or focused.is_ancestor(p))),
+                   None)
+        if idx is not None and move_in(parts[idx]):
+            if root is not None and hasattr(root, "set_focus_visible"):
+                root.set_focus_visible(True)
+            return True
+        n = len(parts)
+        start = (idx + step) % n if idx is not None else (0 if step > 0 else n - 1)
+        for offset in range(n):
+            if move_in(parts[(start + offset * step) % n]):
+                if root is not None and hasattr(root, "set_focus_visible"):
+                    root.set_focus_visible(True)
+                return True
+        return False
+
+    keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.BUBBLE)
+    keys.connect("key-pressed", lambda _c, kv, _k, st: bool((s := tab_step(kv, st)) and step_focus(s)))
+    dialog.add_controller(keys)
+    click = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    click.connect("pressed", lambda *_: (r := dialog.get_root()) and hasattr(r, "set_focus_visible")
+                  and r.set_focus_visible(False))
+    dialog.add_controller(click)
+    cfg["step"] = step_focus
+    return dialog
+
+
+def _copyable_made(cls, skip=None, then=None):
     """Every cls made from now on copyable as it's made (its text: a status page's, a banner's, an alert's)."""
     made = cls.__init__
 
@@ -954,6 +1029,8 @@ def _copyable_made(cls, skip=None):
         made(self, *args, **kwargs)
         copyable(self, skip(self) if skip else None)
         self.connect("map", lambda w: copyable(w, skip(w) if skip else None))  # (what's made as it's shown, too)
+        if then is not None:
+            then(self)
     cls.__init__ = init
 
 
@@ -961,7 +1038,7 @@ if (_settings := Gtk.Settings.get_default()) is not None:  # (a selectable label
     _settings.set_property("gtk-label-select-on-focus", False)  # selected, as if to be typed over: it's for copying)
 _copyable_made(Adw.StatusPage)
 _copyable_made(Adw.Banner)
-_copyable_made(Adw.AlertDialog, lambda d: d.get_extra_child())  # (its own rows: theirs to click)
+_copyable_made(Adw.AlertDialog, lambda d: d.get_extra_child(), dialog_tabs)  # (its own rows: theirs to click)
 
 _SAYS_WHY = re.compile(r"(?:^|[\s(\"'])(?:~|\.{0,2})/[^\s/]+/|\S: \S")  # (a path in it, or a reason after a colon)
 

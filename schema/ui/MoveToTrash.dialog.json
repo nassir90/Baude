@@ -29,5 +29,13 @@
       ]
     }
   ],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#524, paraphrased) Pressing Tab should also work in the Move to Trash confirmation dialog",
+      "rule": "In desktop Baude's Move to Trash dialog, Tab from opening reaches Cancel with a visible button focus ring on the first press and Move to Trash on the second (then cycles cleanly between Cancel and Move to Trash, skipping the dialog's body scroller and selectable text labels) through widgets.dialog_tabs.",
+      "decided": "2026-12-02",
+      "source": [{"issue": "BaudeInternal#524"}]
+    }
+  ],
   "scenes": ["53b-sidebar-menu", "55g-network-session-menu"]
 }

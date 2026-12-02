@@ -442,6 +442,16 @@
           "issue": "BaudeInternal#433"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#534, paraphrased) on the phone, typing after completing an @name is really slow",
+      "rule": "Every app's box works out the @ list's names, and which of the box's @names it knows, as the chats listed or the folder's catalogue change, never again with each key typed.",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#534"
+        }
+      ]
     }
   ]
 }

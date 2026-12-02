@@ -188,7 +188,11 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val cwd = session?.cwd.orEmpty()
     val hasAt = host && '@' in field.text
     LaunchedEffect(hasAt, cwd, at) { if (hasAt) Catalogue.soon(at, cwd) }
-    val refs = if (hasAt) MentionList.items(chat) else emptyList()
+    // (the @ list's names, and the set of them the box colours, made again only as the chats listed or the folder's
+    // catalogue change: not with each key, which made typing slow once an @name was in the box, BaudeInternal#534)
+    val allRefs = remember(chat) { androidx.compose.runtime.derivedStateOf { MentionList.items(chat) } }
+    val refs = if (hasAt) allRefs.value else emptyList()
+    val known = remember(refs) { MentionList.known(refs) }
     val slash = if (host && !readOnly && marks.dismissed != field.text) SlashList.view(chat, field.text, field.selection.end, marks.typed, marks.typedIn) else null
     LaunchedEffect(slash != null) { if (slash != null) SlashCommands.ask(chat) }
     val mention = if (hasAt && slash == null) MentionList.word(field.text, marks.at, field.selection.end)
@@ -198,8 +202,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val caretLine = field.text.substring(0, field.selection.end.coerceIn(0, field.text.length)).count { it == '\n' }
     val atRange = mentionShown?.let { it.first until field.selection.end }
     val quoteIndent = with(LocalDensity.current) { Tokens.Markdown.quotePad.toSp() }
-    val look = remember(field.text, caretLine, atRange, refs.size, c, quoteIndent) {
-        ComposerLook(caretLine, MentionList.known(refs), atRange, c.fg, Tokens.Color.reference, Tokens.Color.referenceTint,
+    val look = remember(field.text, caretLine, atRange, known, c, quoteIndent) {
+        ComposerLook(caretLine, known, atRange, c.fg, Tokens.Color.reference, Tokens.Color.referenceTint,
             Type.body.fontSize * Tokens.Markdown.h1.toFloat(), Type.body.fontSize * Tokens.Markdown.h2.toFloat(),
             androidx.compose.ui.text.SpanStyle(fontFamily = CodeFont.family, fontSize = Tokens.Font.mono),
             quoteIndent)

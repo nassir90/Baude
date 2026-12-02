@@ -403,8 +403,7 @@ class WindowRemote:
                       "effort": effort, "mode": self.mode, "group": agent.get("group"), "spawned_by": agent["parent"],
                       "bot_of": agent["bot_of"],  # (the Bot's chat, on whichever host it's started: #413)
                       **({"env": claude_env()} if r.mine else {}),
-                      **({"account": self.draft_account(agent)} if model_program(self.model) in
-                         ("claude", "codex", "antigravity") else {})}
+                      **({"account": account} if (account := self.draft_account(agent)) is not None else {})}
 
             def started(reply):
                 if self.agent_draft is not agent or self.agent_start_attempt is not attempt:

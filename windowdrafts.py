@@ -1368,7 +1368,7 @@ class WindowDrafts:
         mine = [a for a in listed if a.get("provider") == program]
         cli = program != "antigravity" or ag_cli
         draft = getattr(self, "agent_draft", None)
-        on = (self.draft_account(draft) if draft is not None else (self.chat_account_info() or {}).get("id")) or ""
+        on = self.account_shown()
         gone = self.chat_account_gone()
         choices = ([(self.ACCOUNT, wording.say("subscriptions.cli_default"))] if cli else []) + \
             [(self.ACCOUNT + a["id"], a["name"]) for a in mine]
@@ -1394,9 +1394,15 @@ class WindowDrafts:
         self.provider_dd.set_tooltip_text(wording.say("subscriptions.account_tip"))
 
     def draft_account(self, draft):
-        """The subscription a Bot's New session draft starts on, as its picker shows it: the one picked (the Bot's own
-        at first) while its model's the provider it's of, else that provider's CLI sign-in; sent as it's started."""
-        return draft.get("account") or "" if draft.get("account_program") == model_program(self.model) else ""
+        """The subscription a Bot's New session draft is to start on: the one picked (the Bot's own at first) while its
+        model's the provider it's of; None (its host's pick) for another provider's model, or after another host."""
+        return draft.get("account") if draft.get("account_program") == model_program(self.model) else None
+
+    def account_shown(self):
+        """The subscription the provider picker shows picked, and what a pick in it is told apart from: a Bot's New
+        session draft's (draft_account), else the chat's (chat_account_info): "" the CLI's own sign-in."""
+        draft = getattr(self, "agent_draft", None)
+        return (self.draft_account(draft) if draft is not None else (self.chat_account_info() or {}).get("id")) or ""
 
     def chat_account_gone(self):
         """Is the chat on a subscription account since removed from its host?"""
@@ -1477,8 +1483,7 @@ class WindowDrafts:
         if key == self.ACCOUNT_GONE:
             return
         if key.startswith(self.ACCOUNT):
-            if key[len(self.ACCOUNT):] != ((self.chat_account_info() or {}).get("id") or "") or \
-                    self.chat_account_gone():
+            if key[len(self.ACCOUNT):] != self.account_shown() or self.chat_account_gone():
                 self.use_account(key[len(self.ACCOUNT):])
             return
         self.move_after_turn = None

@@ -80,6 +80,7 @@
     "auto_resume": "Auto Resume on Reset",
     "disabled": "Disabled",
     "disabled_chat": "Subscription {$name} is disabled",
+    "exhausted_chat": "Subscription {$name} is used up, {$resets}",
     "add_subscription": "Add Subscription",
     "add_heading": "Add a Subscription",
     "not_installed": "Not installed on {$host}",

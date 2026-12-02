@@ -117,14 +117,18 @@ def turn_over(server, s, proc, msg):
     limit stopped has its chat's resume kept for when the limit resets (keep)."""
     reset, proc.limit_reset = getattr(proc, "limit_reset", None), None
     if not msg.get("is_error"):
-        if s.meta.pop("resumed", None) is not None:
+        if (s.meta.pop("resumed", None), s.meta.pop("limit_until", None)) != (None, None):
             server.save(s)
+            server.changed()
         return
     if reset is None:
         reset = said_reset(msg.get("result"))
     key = s.subscription()
     if reset is None or key is None:
         return
+    s.meta["limit_until"] = reset  # (its subscription's used up till then: its banner says so, BaudeInternal#426)
+    server.save(s)
+    server.changed()
     off = accounts.auto_off(key)
     if off is not None and off["until"] is None and accounts.auto_resume(key):
         accounts.mark_auto_off(key, after(reset))  # (disabled by itself before its limit's reset was known)

@@ -1081,7 +1081,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
     def _banner_action(self, *_args):
         if self.banner_kind == "missing":
             self.new_chat_on_host()
-        elif self.banner_kind == "disabled":
+        elif self.banner_kind in ("disabled", "used_up"):
             import subscriptionpage
             subscriptionpage.open_subscriptions(self)
         elif self.banner_kind == "apart":

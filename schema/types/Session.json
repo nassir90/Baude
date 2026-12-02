@@ -97,6 +97,10 @@
       "type": ["number", "null"],
       "description": "When the host process stopped its agent at a turn or asking (shutting down, a quit, a restart), so a head can offer to carry it on; null once a user message is sent to it."
     },
+    "limit_until": {
+      "type": ["number", "null"],
+      "description": "When the usage limit that ended its last turn resets (seconds since 1970), whatever its subscription's switches: its heads' banner says its subscription is used up till then, with a way to Subscriptions; null once a turn goes through."
+    },
     "bot": {
       "anyOf": [
         {

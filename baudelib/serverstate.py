@@ -525,6 +525,7 @@ class Session:
                 "subagents": max((m for _size, m in (self.agents or {}).values()), default=0),
                 "commands": self.commands(), "running_tasks": self.running_tasks(),
                 "cut": self.meta.get("cut"), "bot": self.bot_listing(),
+                "limit_until": self.meta.get("limit_until"),
                 "rotated": self.meta.get("rotated") if self.meta.get("bot") else None,
                 "task_asks": self.server.tasks.asks_of(self.id) if self.meta.get("bot") else [],
                 "autofix": autofix.listing(self.meta.get("autofix")),

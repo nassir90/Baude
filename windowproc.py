@@ -389,6 +389,13 @@ class WindowProc:
         sign-in."""
         return (self.chat_account_info() or {}).get("name")
 
+    def subscription_used_up(self):
+        """When the usage limit that ended the chat's last turn resets (its listing's limit_until), while that's still
+        ahead; else None."""
+        at = (self.remote.sessions.get(self.session_id) or {}).get("limit_until") \
+            if self.remote is not None and self.session_id else None
+        return at if isinstance(at, (int, float)) and not isinstance(at, bool) and at > time.time() else None
+
     def subscription_off(self):
         """Is the subscription the chat runs on disabled on its host (its listing's account_disabled; a chat this
         process runs claude for itself: as this machine keeps it)?"""

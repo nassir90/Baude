@@ -37,7 +37,7 @@
   "parts": [
     {
       "name": "chat banner",
-      "shows": "A full-width strip (an Adw banner) revealed with a slide under the header and above the chat, one title line (markup) and an optional button at its right. It is hidden when nothing applies. When several things apply, the one shown is the first of: host gone, chat missing, active elsewhere, connection dropped, subscription disabled, API retrying, daemon/app older. The composer's send button is switched off while the host is gone, the chat is missing, the connection dropped, or the chat's subscription is disabled.",
+      "shows": "A full-width strip (an Adw banner) revealed with a slide under the header and above the chat, one title line (markup) and an optional button at its right. It is hidden when nothing applies. When several things apply, the one shown is the first of: host gone, chat missing, active elsewhere, connection dropped, subscription disabled, subscription used up, API retrying, daemon/app older. The composer's send button is switched off while the host is gone, the chat is missing, the connection dropped, or the chat's subscription is disabled.",
       "parts": [
         {
           "name": "host gone",
@@ -158,6 +158,27 @@
               "source": [
                 {
                   "issue": "BaudeInternal#280"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "subscription used up",
+          "shows": "The chat's last turn was ended by a usage limit (Claude's, Codex's, or Antigravity's quota notice), whatever its subscription's switches: \"Subscription <name> is used up, resets in <time>\" with a button Subscriptions that opens Settings → Subscriptions, till the limit resets or a turn goes through (the host's limit_until on the chat). The send button stays on: a message sent waits on the provider as ever.",
+          "copy": [
+            "subscriptions.exhausted_chat",
+            "subscriptions.resets_in",
+            "subscriptions.title"
+          ],
+          "decisions": [
+            {
+              "said": "(BaudeInternal#426, paraphrased) an Antigravity quota notice still arrives as a message; there should be an Exhausted banner with a way to go to Subscriptions, as a disabled subscription has, on the phone and the desktop",
+              "rule": "Every app's chat banner says a chat's subscription is used up, and till when, with a Subscriptions button, once a usage limit ends its turn, for every provider",
+              "decided": "2026-12-02",
+              "source": [
+                {
+                  "issue": "BaudeInternal#426"
                 }
               ]
             }

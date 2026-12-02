@@ -25,7 +25,8 @@ import kotlinx.coroutines.delay
 
 /** What's in the way of a chat from outside it, said in a strip under its header while it is (Adw.Banner): its host
  * stopping or gone (Mesh.reach: while it's only away, a cloud and Reconnecting…, Away, instead), its host not having the chat any more, Claude Desktop writing the chat (Baude's
- * live_elsewhere), the subscription it runs on disabled on its host, claude retrying the model's API. Nothing, and no
+ * live_elsewhere), the subscription it runs on disabled on its host or used up (limit_until), claude retrying the
+ * model's API. Nothing, and no
  * room, when nothing is. */
 @Composable
 fun ChatBanner(chat: Chat, open: (String, String) -> Unit, subscriptions: () -> Unit = {}) {
@@ -62,6 +63,12 @@ fun ChatBanner(chat: Chat, open: (String, String) -> Unit, subscriptions: () -> 
             button = Wording.Subscriptions.title to subscriptions
             AnnotatedString(Wording.Subscriptions.disabledChat(
                 name = Mesh.session(at, chat.sid)?.account?.name ?: Wording.Subscriptions.cliDefault))
+        }
+        Mesh.session(at, chat.sid)?.limitUntil?.let { resetsIn(it.toDouble()) } != null -> {  // (its turn a usage limit ended)
+            button = Wording.Subscriptions.title to subscriptions
+            AnnotatedString(Wording.Subscriptions.exhaustedChat(
+                name = Mesh.session(at, chat.sid)?.account?.name ?: Wording.Subscriptions.cliDefault,
+                resets = resetsIn(Mesh.session(at, chat.sid)?.limitUntil?.toDouble()) ?: ""))
         }
         retry != null -> {
             val status = retry.opt("error_status")?.takeIf { !retry.isNull("error_status") && it.toString().isNotBlank() }

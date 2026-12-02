@@ -899,6 +899,23 @@ def _(app):
     return win
 
 
+@scene("74d-panel-finished", "Subagents and processes that finished over five minutes ago folded into Finished "
+                            "under the list (opened here); one that just finished greyed above it", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    T.type_and_send(win, "SUBAGENT")
+    T.wait_for(lambda: "subagent counted" in T.labels_text(win.transcript) and not win.busy, "done", 10)
+    T.type_and_send(win, "NESTED HOLD")
+    T.wait_for(lambda: "toolu_ag2_inner" in win.panel.agent_rows
+               and win.panel.agent_rows["toolu_ag2_inner"].status.state == "done", "inner done", 10)
+    done = win.panel.agent_done
+    done.at[win.panel.agent_rows["toolu_ag1"]] -= done.FINISHED_S + 1  # (the first run: finished long ago)
+    done.sweep()
+    done.toggle()
+    win.show_panel(True, "agents")
+    return win
+
+
 @scene("74c-panel-nested-detail", "The outer agent's transcript: the inner agent is one of its tool calls, "
                                   "linked to its own transcript", size=(1200 + SIDEBAR, H))
 def _(app):

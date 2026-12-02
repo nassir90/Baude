@@ -18,16 +18,18 @@ OUT_TIP = wording.say("common.move_out")  # (as a Bot's browser's button says it
 
 
 class TerminalPane(Gtk.Box):
-    """The tabs (a strip only with more than one, as Emission's and Multiplex's): a new one on host() → (where, its
-    name). changed(): a tab's come, gone or been picked; empty(): the last one's closed."""
+    """The tabs (a strip only with more than one, as Emission's): a new one on host() → (where, its name), or
+    make() → a terminal (Multiplex's window: this machine's). changed(): a tab's come, gone or been picked; empty():
+    the last one's closed. window_keys: the window's own keys come first (Baude's and Record's): the tabs' are off."""
 
-    def __init__(self, host, changed=None, empty=None):
+    def __init__(self, host, changed=None, empty=None, make=None, window_keys=True):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
-        self.host, self.changed, self.empty = host, changed, empty
+        self.host, self.changed, self.empty, self.make = host, changed, empty, make
         self.tabs = Adw.TabView(hexpand=True, vexpand=True)
         self.tabs.connect("close-page", self._closing)
         self.tabs.connect("notify::selected-page", lambda *_: (self._focus(), self.changed and self.changed()))
-        self.tabs.set_shortcuts(Adw.TabViewShortcuts.NONE)  # (the window's own keys: its tabs', its chats')
+        if window_keys:
+            self.tabs.set_shortcuts(Adw.TabViewShortcuts.NONE)  # (the window's own keys: its tabs', its chats')
         self.append(Adw.TabBar(view=self.tabs, autohide=True))
         self.append(self.tabs)
         import multiplexterm
@@ -39,8 +41,10 @@ class TerminalPane(Gtk.Box):
 
     def open(self, where=None, name=None, attach=None):
         """A new terminal on where (the host picked, if none): its login shell there; attach: the one there by that
-        id, attached to (its tab, if one's open here already, picked)."""
+        id, attached to (its tab, if one's open here already, picked). With make, make's."""
         import multiplexterm
+        if self.make is not None:
+            return self.add(self.make())
         if where is None:
             where, name = self.host()
         if attach is not None:
@@ -49,12 +53,17 @@ class TerminalPane(Gtk.Box):
                 if getattr(page.get_child(), "host_id", None) == attach:
                     self.tabs.set_selected_page(page)
                     return page.get_child()
-        term = multiplexterm.HostedTerminal(where, attach=attach, host_name=name, on_exit=self._ended,
-                                            on_title=self._titled, on_close=self._finish)
-        multiplexterm.Terminals.get(wire.HEAD_CLIENT).add(term)
+        multiplexterm.Terminals.get(wire.HEAD_CLIENT)
+        return self.add(multiplexterm.HostedTerminal(where, attach=attach, host_name=name))
+
+    def add(self, term):
+        """term in a tab of its own, picked: its end, title and closing this pane's."""
+        import multiplexterm
+        term.on_exit, term.on_title, term.on_close = self._ended, self._titled, self._finish
+        multiplexterm.Terminals.get().add(term)
         page = self.tabs.append(term)
-        page.set_title(term.title())
-        page.set_tooltip(name or "")
+        page.set_title(self.label(term))
+        page.set_tooltip(term.host_label())
         self.tabs.set_selected_page(page)
         term.vte.grab_focus()
         return term
@@ -69,12 +78,15 @@ class TerminalPane(Gtk.Box):
                 return self.tabs.get_nth_page(i)
         return None
 
+    def label(self, term):
+        return term.title() + (f" ({wording.say('multiplex.ended')})" if term.status is not None else "")
+
     def _titled(self, term):
         if (page := self.page_of(term)) is not None:
-            page.set_title(term.title() + (f" ({wording.say('multiplex.ended')})" if term.status is not None else ""))
+            page.set_title(self.label(term))
 
     def _ended(self, term, _status):
-        if term.closing or term.bot is None:  # (as Multiplex's window: one a Bot's at stays, to be read)
+        if not term.kept_to_read():
             self._finish(term)
         else:
             self._titled(term)
@@ -99,6 +111,10 @@ class TerminalPane(Gtk.Box):
         if tabs.get_n_pages() == 0 and self.empty is not None:
             self.empty()
         return True
+
+    def host_shown(self):
+        """The host of the terminal picked, as a bar names it ("" with none)."""
+        return term.host_label() if (term := self.current()) is not None else ""
 
     def close_all(self):
         for i in reversed(range(self.tabs.get_n_pages())):
@@ -158,8 +174,9 @@ class TerminalView(Gtk.Box):
             pane.close_all()
 
     def show_host(self):
-        term = self.pane.current()
-        self.host_label.set_label((term.host_name or "") if term is not None else "")
+        self.host_label.set_label(self.pane.host_shown())
+        if self.window is not None:
+            self.window.show_host()
 
     def open(self, where=None, name=None):
         """Shown (or, out, its window brought up) on a terminal of yours on where (the host picked, if none): on_host."""
@@ -261,9 +278,16 @@ class TerminalWindow(Adw.ApplicationWindow):
         new.connect("clicked", lambda *_: self.pane.open())
         head = Adw.HeaderBar()
         head.pack_start(new)
+        self.heading = Adw.WindowTitle(title="Multiplex")
+        head.set_title_widget(self.heading)
         view.add_top_bar(head)
         self.set_content(view)
         self.connect("close-request", self._close)
+        self.show_host()
+
+    def show_host(self):
+        """Its bar names the host the terminal picked runs on (BaudeInternal#444)."""
+        self.heading.set_subtitle(self.pane.host_shown())
 
     def _close(self, *_):
         if self.pane.get_parent() is self.holder:

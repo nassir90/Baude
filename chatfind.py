@@ -37,27 +37,39 @@ def char_at(label, x, y):
     return len(layout.get_text().encode()[:index].decode("utf-8", "ignore")) + trailing
 
 
+def links_in(label):
+    """label's links: [(start, end, href, contracted)] in characters (markdownview.markup_links)."""
+    import markdownview
+    return markdownview.markup_links(label.get_label()) if label.get_use_markup() else []
+
+
 def copied(label, start, end):
     """label's text from start to end as it's copied: a contracted link in it whole (a pull request's URL drawn as its
     number, say) as what it goes to (markdownview.link_copied), not what it reads (BaudeInternal#490)."""
     import markdownview
     text, out, at = label.get_text(), [], start
-    for a, b, href, contracted in markdownview.links_of(label):
+    for a, b, href, contracted in links_in(label):
         if contracted and start <= a and b <= end:
-            out += [text[at:a], markdownview.link_copied(href)]
+            out += [text[at:a], markdownview.link_copied(href, True)]
             at = b
     return "".join(out + [text[at:end]]).replace("\u2063", "")  # (a logo's place: LinkLabel)
 
 
+def own_selection(label):
+    """(start, end) of what's selected inside label alone (GTK's), or None."""
+    got = label.get_selection_bounds()
+    return (min(got[1:]), max(got[1:])) if got[0] and got[1] != got[2] else None
+
+
 def link_items(label, char):
-    """A right click on a link in label (at char): [(Copy Path, or Copy Link, its function)]: what it goes to,
-    whole (markdownview.link_copied); [] off a link."""
+    """A right click on a link in label (at char): [(Copy Path, Copy Link or Copy Name, its function)]: what it goes
+    to, whole (markdownview.link_copied); [] off a link."""
     import markdownview
-    for a, b, href, _contracted in markdownview.links_of(label):
+    for a, b, href, contracted in links_in(label):
         if a <= char < b and href:
-            said = markdownview.link_copied(href)
+            said = markdownview.link_copied(href, contracted)
             kind = "tabs.copy_link" if re.match(r"[a-z][a-z0-9+.-]*://", said, re.I) else \
-                "code_view.copy_path" if said.startswith(("/", "~")) else "common.copy"  # (a name's: the name)
+                "code_view.copy_path" if said.startswith(("/", "~")) else "references.copy_name"
             return [(wording.say(kind), lambda: label.get_clipboard().set(said))]
     return []
 
@@ -466,9 +478,8 @@ class ChatSelection:
             self.copy()
             return True
         focus = window.get_focus() if window is not None else None
-        if isinstance(focus, Gtk.Label) and focus.is_ancestor(self.root) and \
-                (got := focus.get_selection_bounds())[0] and got[1] != got[2]:  # (GTK's own, in one label: as it's
-            self.root.get_clipboard().set(copied(focus, min(got[1:]), max(got[1:])))  # copied, a link's whole)
+        if isinstance(focus, Gtk.Label) and focus.is_ancestor(self.root) and (got := own_selection(focus)):
+            self.root.get_clipboard().set(copied(focus, *got))  # (GTK's own, in one label: a link's whole)
             return True
         return False
 
@@ -479,6 +490,8 @@ class ChatSelection:
             return False
         items = self.menu_at(*hit) if self.menu_at is not None else \
             [(wording.say("common.copy"), self.copy)] if hit[0] in self.shown else None
+        if not items and (got := own_selection(hit[0])):  # (GTK's own, in one label: its Copy gives what's drawn)
+            items = [(wording.say("common.copy"), lambda: self.root.get_clipboard().set(copied(hit[0], *got)))]
         items = link_items(*hit) + (items or [])  # (on a link: what it goes to, copied whole: BaudeInternal#486)
         if not items:
             return False

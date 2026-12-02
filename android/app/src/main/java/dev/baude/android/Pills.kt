@@ -72,9 +72,10 @@ private const val SEP = "\u001f"
 private const val INLINE_TAG = "androidx.compose.foundation.text.inlineContent"
 
 /** A pill in text: a pull request's number with the merge logo, in its state's colour, a link to its page; one
- * unbreakable piece, as the desktop's. */
-fun AnnotatedString.Builder.pill(label: String, state: String?, href: String, scale: Float) =
-    appendInlineContent(listOf("pill", state ?: "unknown", scale.toString(), href, label).joinToString(SEP), label)
+ * unbreakable piece, as the desktop's. copy: what selecting it copies, when it's drawn shorter than that (a link's
+ * URL drawn as its number); else its label. */
+fun AnnotatedString.Builder.pill(label: String, state: String?, href: String, scale: Float, copy: String? = null) =
+    appendInlineContent(listOf("pill", state ?: "unknown", scale.toString(), href, label).joinToString(SEP), copy ?: label)
 
 /** A branch or tag in text, as a chip (kind: head, local, remote, tag or chat). */
 fun AnnotatedString.Builder.chip(label: String, kind: String) =

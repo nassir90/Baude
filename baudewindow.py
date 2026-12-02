@@ -1086,6 +1086,8 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             subscriptionpage.open_subscriptions(self)
         elif self.banner_kind == "apart":
             self.act_host_apart()
+        elif self.banner_kind == "host_err" and (err := getattr(self, "host_error", None)) and err[3]:
+            err[3][1]()  # (its action: Restart It, say)
 
     def live_elsewhere(self):
         """Is the viewed session one Claude Desktop runs, and is it writing it now? Desktop runs its chats itself, so a

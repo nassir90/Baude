@@ -5,9 +5,10 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 from baudelib import wire, wording
-from baudelib.serverstate import running_pid, state_home
+from baudelib.serverstate import lock_path, running_pid, state_home
 
 HEADLESS = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "baude_headless.py")
 
@@ -31,12 +32,61 @@ def start_here(wait=20.0, follow_checkout=True, auto_update=False):
             pass
         if wire.wait_for_socket(path, 5):
             return True
+        if _wedged(pid):  # (there, past its start, not stopping, and not answering: one started now would only find
+            return False  # it there and go; a head offers to end it instead, wedged_pid, restart_wedged)
     os.makedirs(state_home(), exist_ok=True)
     with open(os.path.join(state_home(), "host.log"), "ab") as log:
         subprocess.Popen([sys.executable, HEADLESS, "serve", *(["--follow-checkout"] if follow_checkout else []),
                           *(["--auto-update"] if auto_update else [])],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, start_new_session=True)
     return wire.wait_for_socket(path, wait)
+
+
+STARTING_S = 60  # (a host process this new may still be starting: its lock's taken long before it listens)
+
+
+def _wedged(pid):
+    """Is pid this machine's host process, there (holding its lock) STARTING_S or more, not stopping (its agents'
+    grace: .stopping), and not answering on its socket?"""
+    if pid is None or running_pid() != pid:
+        return False
+    state = state_home()
+    if os.path.exists(os.path.join(state, ".stopping")):
+        return False
+    try:
+        since = os.path.getmtime(lock_path(state))  # (written as it took the lock: its pid)
+    except OSError:
+        return False
+    return time.time() - since >= STARTING_S and not wire.wait_for_socket(wire.socket_path(), 0.5)
+
+
+def wedged_pid():
+    """This machine's host process, if it's wedged (_wedged): its pid, for a head to offer to end it and start
+    another (restart_wedged); else None."""
+    pid = running_pid()
+    return pid if _wedged(pid) else None
+
+
+def restart_wedged(pid, grace=10.0):
+    """A wedged host process (wedged_pid) ended and another started: told to end (SIGTERM, its process group, its
+    agents with it, as it leads one), killed (SIGKILL) if it's still there grace seconds on, as a host's own stop
+    gives its agents (serverrun.GRACE_S); then start_here's. True once the new one answers."""
+    if not _wedged(pid):  # (gone, replaced, or answering again meanwhile: the one there now's found, or started)
+        return start_here()
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 2.0)):
+        try:
+            os.killpg(pid, sig)
+        except OSError:
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+        end = time.monotonic() + wait
+        while running_pid() == pid and time.monotonic() < end:
+            time.sleep(0.1)
+        if running_pid() != pid:
+            break
+    return start_here()
 
 
 def log_path():

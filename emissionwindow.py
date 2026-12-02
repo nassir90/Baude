@@ -115,8 +115,9 @@ class Window(Adw.ApplicationWindow):
         self.body = body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         body.append(self.banner)
         frame = Adw.ToolbarView(content=body)  # (its bar: back, forward, reload, the address, its profile)
+        import widgets  # (its status pages and alerts copyable from now on: widgets.copyable)
+        widgets.copyable(self.banner)  # (made before widgets was: what a download's banner says)
         if not agent and not hosted:  # (a window that's seen: its pages set into the frame, as Baude's and Record's)
-            import widgets
             widgets.inside(body, under_bar=True)
             frame.add_css_class("baude-frame")
         frame.add_top_bar(chrome.head)

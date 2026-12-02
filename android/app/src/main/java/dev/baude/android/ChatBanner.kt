@@ -80,8 +80,9 @@ fun ChatBanner(chat: Chat, open: (String, String) -> Unit, subscriptions: () -> 
     if (title == null) return
     Row(Modifier.fillMaxWidth().background(lerp(c.window, c.accentBg, 0.3f)).padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f))
+        androidx.compose.foundation.text.selection.SelectionContainer(Modifier.weight(1f)) {  // (an error, a path: copied)
+            Text(title, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        }
         button?.let { (label, go) -> Button(label, onClick = go) }
     }
 }

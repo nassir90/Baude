@@ -35,7 +35,7 @@
         "string",
         "null"
       ],
-      "description": "What it's called in the Inbox's list (its body's first line, if none)."
+      "description": "What it's called in the Inbox's list, and over it as it's opened (its body's first line, if none): a subject line in plain words saying what's asked or decided (\"Approve the Android release\"), never only numbers, ids or terms; a number, id or term goes with the words that say what it is (\"Merge PR #776: Inbox delivery\", not \"#776\")"
     },
     "body": {
       "type": "string",

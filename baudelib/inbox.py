@@ -168,6 +168,13 @@ def under_title(version):
     return body[m.end():] if m and m.group(1).strip() == title_of(version).strip() else body
 
 
+def opened_body(version):
+    """Its body as shown opened: its own title (one it was given, not its body's first line) a heading over it, its
+    first heading left out where that says it again (under_title), so what it's about is said (BaudeInternal#493)."""
+    own = (version.get("title") or "").strip()
+    return f"## {own}\n\n{under_title(version)}" if own else version.get("body", "")
+
+
 def is_chats(ask):
     """Is it a chat's own ask (its model's, raised with the chat's tools), not a task's run's?"""
     return not ask.get("run")

@@ -346,6 +346,19 @@
           "issue": "BaudeInternal#509"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#493, #494, paraphrased) an Inbox item needs its subject shown when it's opened, as without it you can't tell what you're looking at; and subjects shouldn't be raw numbers or terms with no plain words",
+      "rule": "Every app's opened ask shows its own title as a heading over its body (said once); a title is a plain-words subject line, a number, id or term only with the words that say what it is (the one rule chats' ask_user and tasks' raise both carry)",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#493"
+        },
+        {
+          "issue": "BaudeInternal#494"
+        }
+      ]
     }
   ],
   "scenes": [

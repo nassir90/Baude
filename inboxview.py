@@ -834,8 +834,8 @@ class AskView(Gtk.Box):
             self.body_box.remove(c)
             discard(c)
         v = self.ask["versions"][self.shown_n - 1]
-        from baudelib.inbox import under_title
-        text = under_title(v) if self.cutting else v["body"]  # (a card's: its title not said twice)
+        from baudelib.inbox import opened_body, under_title
+        text = under_title(v) if self.cutting else opened_body(v)  # (a card's: its title not said twice; opened: said)
         if self.gone() and text == v["body"]:  # (its first heading, struck through)
             text = re.sub(r"^(#{1,6})\s+(.+)$", lambda m: f"{m.group(1)} ~~{m.group(2).strip()}~~", text, count=1,
                           flags=re.M)

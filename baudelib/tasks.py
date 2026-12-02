@@ -1148,23 +1148,34 @@ class Tasks:
         return wait["text"] or "", wait["failed"], wait["values"]
 
     def _send(self, st, sid, rid, held, wait, said, name, end):
-        """said sent the Bot sid once it's idle (wait waiting on it: its next turn's end, or its answer_task tool),
-        and waited for: None, or (why, True) if it couldn't be sent."""
+        """said sent the Bot sid (wait waiting on it: the end of the turn it's taken in, or its answer_task tool),
+        and waited for: None, or (why, True) if it couldn't be sent. At a turn, it's put in the Bot's queue at once,
+        shown queued in its chat on every head and sent as the turn ends (hostqueue), its wait not the end of the
+        turn going (queued: unqueued as it's sent, BaudeInternal#497)."""
+        from baudelib import hostqueue
         srv, sent = self.server, False
-        while not sent:  # (sent once its Bot's idle: its next turn's end is this one's)
+        sender = {"kind": "host", "name": wording.say("tasks.sender", name=name), "host": srv.me["id"],
+                  "host_name": srv.me["name"], "session": sid, "task": held.get("task") or "", "run": rid}
+        while not sent:
             with srv.lock:
                 s = srv.sessions.get(sid)
                 if s is None or s.deleting or s.meta.get("archived"):
                     return wording.say("host_errors.no_task"), True
+                if s.busy:  # (queued, seen at once; sent as its turn ends)
+                    with self.lock:
+                        wait["queued"] = True
+                        self.waiting.setdefault(sid, []).append(wait)
+                    q = hostqueue.kept(s)
+                    hostqueue.put(srv, s, q["turns"] + [{"id": wait["said"], "text": said, "content": said,
+                                                        "at": time.time(), "sender": sender}], q.get("upto"))
+                    sent = True
+                    continue
                 if not s.busy:
                     with self.lock:
                         self.waiting.setdefault(sid, []).append(wait)
                     try:
                         srv.take_input(None, s, {"type": "user", "uuid": wait["said"],
-                                                 "message": {"role": "user", "content": said}},
-                                       {"kind": "host", "name": wording.say("tasks.sender", name=name),
-                                        "host": srv.me["id"], "host_name": srv.me["name"], "session": sid,
-                                        "task": held.get("task") or "", "run": rid})
+                                                 "message": {"role": "user", "content": said}}, sender)
                     except Exception as e:  # noqa: BLE001 (Elsewhere, or its agent not started)
                         with self.lock:
                             self.waiting[sid].remove(wait)
@@ -1230,9 +1241,23 @@ class Tasks:
         """(server's lock held) s's turn ended (its result, msg): the ask it was sent for, answered with what it
         said; one to be answered with its answer_task tool and not yet: over, unanswered (or failed, its turn's)."""
         with self.lock:
+            left = []
             for w in self.waiting.pop(s.id, []):
+                if w.get("queued"):  # (in its queue, not sent yet: the end of the turn after it's sent answers it)
+                    left.append(w)
+                    continue
                 w["text"], w["failed"] = str(msg.get("result") or ""), bool(msg.get("is_error"))
                 w["done"].set()
+            if left:
+                self.waiting[s.id] = left
+
+    def unqueued(self, sid, said):
+        """(server's lock held) A task's ask its Bot's queue held, sent it now (hostqueue.send): its turn's end is the
+        answer from here."""
+        with self.lock:
+            for w in self.waiting.get(sid, []):
+                if w.get("said") == said:
+                    w["queued"] = False
 
     # ---- the chats a run starts
     def from_run(self, given):

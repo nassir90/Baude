@@ -640,6 +640,16 @@
           "message": "f01a3226-f8f1-4b43-b6bc-823e69a01394"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#497, paraphrased) the time from a task going to its yellow clock (asking) to its question showing even as queued in the chat is far too long; it should be instant",
+      "rule": "A task's ask of its Bot shows in the Bot's chat as it's asked: sent at once when the Bot's idle, else put in its queue at once (queued on every app's head) and sent as its turn ends, the turn after it the one that answers it",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#497"
+        }
+      ]
     }
   ],
   "removed": [

@@ -408,11 +408,17 @@ class ComposerMarkdown:
         t("hidden", invisible=True)
         for depth in range(6):  # hanging indent so wrapped lines align with the item text
             t(f"item{depth}", left_margin=left + 6 + INDENT_STEP * depth + 18, indent=-18)
-        self.pending, self.cursor_line, self.styling = False, -1, False
-        # style synchronously so a new line is drawn styled in the same frame it appears
-        # (an idle restyle let it flash unstyled first); bullet conversion edits text, so
-        # it stays in an idle callback
-        self.buf.connect_after("changed", lambda *_: (self.restyle_tags(), self.queue()))
+        self.cursor_line, self.styling, self.undoing = -1, False, False
+        # styled synchronously: a new line is drawn styled in the same frame it appears
+        self.buf.connect_after("changed", lambda *_: self.restyle_tags())
+        # bullets made as the text goes in or out, in the same user action as what made them: one ⌘Z takes a paste
+        # and its bullets back together. Not while GTK puts an undo or redo back (undoing): what it restores is
+        # already right, and making them again would undo the undo. undoing also keeps make_bullets' own edits out.
+        self.buf.connect_after("insert-text", self._edited)
+        self.buf.connect_after("delete-range", self._edited)
+        for step in ("undo", "redo"):
+            self.buf.connect(step, lambda *_: setattr(self, "undoing", True))
+            self.buf.connect_after(step, lambda *_: setattr(self, "undoing", False))
         self.buf.connect("notify::cursor-position", self.on_cursor)
         quote_keys(view)
 
@@ -438,10 +444,20 @@ class ComposerMarkdown:
         if line != self.cursor_line:  # symbols show/hide as the cursor changes lines
             self.restyle_tags()
 
-    def queue(self, *_):
-        if not self.pending:
-            self.pending = True
-            GLib.idle_add(self.restyle)
+    def _edited(self, buf, *args):
+        """After text went in or out: its list items' bullets made right (make_bullets), and the iters GTK handed the
+        signal (its caller's) set again where they were (a bullet's one character for another: nothing moves)."""
+        if self.undoing:
+            return
+        iters = [(it, it.get_offset()) for it in args if isinstance(it, Gtk.TextIter)]
+        self.undoing = True  # (make_bullets' own edits come back through here)
+        try:
+            edited = self.make_bullets(buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True))
+        finally:
+            self.undoing = False
+        if edited:
+            for it, at in iters:
+                it.assign(buf.get_iter_at_offset(at))
 
     def _tag(self, name, line, start, end):
         it_s = self.buf.get_iter_at_line_offset(line, start)[1]
@@ -559,12 +575,6 @@ class ComposerMarkdown:
         return "\n".join(line if n in code else re.sub(rf"^(\s*)[{BULLET}{SUB_BULLET}](?= )", r"\1-", line)
                          for n, line in enumerate(lines))
 
-    def restyle(self):
-        self.pending = False
-        buf = self.buf
-        self.make_bullets(buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True))
-        return False
-
     def restyle_tags(self):
         if self.styling:  # applying tags can re-enter through notify::cursor-position
             return
@@ -644,13 +654,7 @@ class ComposerMarkdown:
             end = start.copy()
             end.forward_chars(lead)
             buf.delete(start, end)  # (its indent made again, in spaces: a tab's counted as four)
-            buf.insert(buf.get_iter_at_line(n)[1], " " * new)
-            if m is not None and m.group(2) in "•◦":  # (the bullet the level's: • ◦ • ...)
-                at = buf.get_iter_at_line_offset(n, new)[1]
-                to = at.copy()
-                to.forward_char()
-                buf.delete(at, to)
-                buf.insert(buf.get_iter_at_line_offset(n, new)[1], bullet_for(new // 2))
+            buf.insert(buf.get_iter_at_line(n)[1], " " * new)  # (its bullet the new level's: make_bullets)
         buf.end_user_action()
         return True
 
@@ -670,8 +674,6 @@ class ComposerMarkdown:
         marker = m.group(2)
         if marker[0].isdigit():
             marker = f"{int(marker[:-1]) + 1}{marker[-1]}"
-        elif marker in "-*+":
-            marker = bullet_for(len(m.group(1).expandtabs(4)) // 2)
         buf.insert_at_cursor(f"\n{m.group(1)}{marker} ")
         return True
 

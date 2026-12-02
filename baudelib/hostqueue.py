@@ -135,6 +135,8 @@ def send(server, s, upto=None):
         try:
             server.take_input(None, s, {"type": "user", "uuid": said,
                                         "message": {"role": "user", "content": content(run)}}, run[0].get("sender"))
+            if (tasks := getattr(server, "tasks", None)) is not None:  # (a task's asks it held: sent, their waits on,
+                tasks.unqueued(s.id, {t["id"] for t in run})               # joined in one message or not)
         except Exception as e:  # (its agent couldn't be started, or a Desktop chat written elsewhere: kept, to go again)
             server.log(f"{s.id}: its queue not sent: {type(e).__name__}: {e}")
             put(server, s, [t for r in runs[i:] for t in r] + kept(s)["turns"], None)

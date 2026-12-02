@@ -1278,6 +1278,8 @@ class Session(Obj):
             asking, running a command, a background task or subagent, a task's run, or a chat it started that
             is); null while it is at work, and always for a chat its user wrote in from a New session draft
             (BaudeInternal#466, #522, #503).
+        task_runs (array of object): A Bot's: the runs of its tasks going now, oldest first (the Inbox's Running
+            lists them, BaudeInternal#530). Empty for every other.
         task_asks (array of string): A Bot's: the uuids of the messages its tasks' runs have sent it as asks,
             each run waiting for input (asking) till the turn that message began ends. Empty for every other.
         task_run (TaskRunRef or None): The task's run that started it (start's task_run), on its Bot's host.

@@ -520,6 +520,21 @@ def find_tints():
         ((255, 200, 0, 0.35), (255, 150, 0, 0.70))
 
 
+def found_markup(text, query):
+    """text as markup with each place query is found in it (any case) shaded as a match found is (find_tints): a
+    list searched, as the sidebar's chats are (BaudeInternal#489). Plain (escaped) where it isn't found."""
+    import html
+    if not query:
+        return html.escape(text)
+    (r, g, b, a), _current = find_tints()
+    shade = f'<span background="#{r:02x}{g:02x}{b:02x}" bgalpha="{round(a * 100)}%">'
+    out, at, low, q = [], 0, text.lower(), query.lower()
+    while (i := low.find(q, at)) >= 0:
+        out += [html.escape(text[at:i]), shade, html.escape(text[i:i + len(q)]), "</span>"]
+        at = i + len(q)
+    return "".join(out + [html.escape(text[at:])])
+
+
 class FindMarks(Gtk.Widget):
     """A ChatFind's matches, drawn over the chat's scroller."""
 

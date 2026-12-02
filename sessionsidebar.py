@@ -1046,6 +1046,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         box.append(imageviews.shaded_picture(avatar))
         title = pickers.FadeLabel(label=name, xalign=0, hexpand=True, valign=Gtk.Align.CENTER)
         title.add_css_class("bot-name")
+        self.shade_found(title)
         if info.get("archived_open"):  # (archived, the open chat its: open_archived)
             title.add_css_class("dim-label")
         box.append(title)
@@ -1086,6 +1087,14 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         n = info.get("held") or 0
         return f"{n} message{'s' if n != 1 else ''} held for it, to send or delete in it" if n else ""
 
+    def shade_found(self, title):
+        """A row's title, while the chats are searched: where what's searched for is in it shaded, as every other
+        search's matches are (chatfind.found_markup, BaudeInternal#489)."""
+        q = self.search.get_text().strip()
+        if q:
+            import chatfind
+            title.set_markup(chatfind.found_markup(title.get_label(), q))
+
     def session_row(self, info, depth=0, last=True):
         """Title ··· [dot] — one line; the dot only when something's happening (working, waiting for an answer,
         finished and waiting for input). Forks sit under their session like files in a tree. One Meta's changed:
@@ -1101,6 +1110,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                                   hexpand=True)
         if depth:
             title.add_css_class("fork-title")
+        self.shade_found(title)
         box.append(title)
         r = info.get("remote")
         if info.get("dead") or info.get("bot_child_archive_at") or info.get("archived_open"):  # (a finished Bot

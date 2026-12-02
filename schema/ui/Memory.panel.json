@@ -118,6 +118,16 @@
           "issue": "BaudeInternal#465"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#454, paraphrased) demoted chats seem to have no memory associated with them",
+      "rule": "Every host (desktop and phone) attaches the Bot's bot_of ({id, name, host}) consistently to every non-ephemeral chat belonging to a Bot — chats the Bot or its tasks started (locally or remotely), chats demoted or rotated from it, and non-ephemeral forks of a Bot or its chats — so every app shows the Bot's Memory page and gives the agent the Bot's memory and tools; demoted chats do not auto-archive after a turn, and ephemeral side questions never inherit bot_of or mesh tools",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#454"
+        }
+      ]
     }
   ]
 }

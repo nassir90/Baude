@@ -316,7 +316,10 @@ object PhoneHost {
                 return head.send(PhoneAccess.refused(req, "manage_read"))
             // (from a member: a Bot, or one forked, runs its browser and terminals, so it takes both; answering its own
             // asks, or a mode that doesn't ask, takes the shell)
-            val bot = r.bot != null || src?.meta?.optJSONObject("bot") != null
+            val bot = r.bot != null || (r.ephemeral != true && (
+                cleanBotOf(msg.optJSONObject("bot_of")) != null ||
+                src?.let { botOf(it) } != null ||
+                r.spawnedBy?.takeIf(::isId)?.let { session(it) }?.let { botOf(it) } != null))
             val unasked = r.askDefault == "allow" || (r.mode ?: "default") !in ASKING_MODES
             (if (bot) PhoneAccess.firstRefused(head, "shell", "browser_write") else if (unasked) PhoneAccess.firstRefused(head, "shell") else null)
                 ?.let { return head.send(PhoneAccess.refused(req, it)) }
@@ -646,6 +649,9 @@ object PhoneHost {
             }
         }
         val spawnedBy = r.spawnedBy.orEmpty().takeIf(::isId)
+        val parent = src ?: spawnedBy?.let { session(it) }
+        val botOf = if (ephemeral || botName != null) null else
+            cleanBotOf(msg.optJSONObject("bot_of")) ?: parent?.let { botOf(it) }
         val asked = if (ephemeral) "plan" else r.mode.orEmpty().takeIf { m -> MODES.any { it.first == m } } ?: "default"
         val prompt = r.prompt.orEmpty()
         val meta = JSONObject().put("id", sid).put("cwd", folder.path).put("model", served.value)
@@ -654,6 +660,7 @@ object PhoneHost {
             .put("draft", r.draft == true && prompt.isBlank())
             .put("mode", if (spawnedBy != null && asked !in SUBAGENT_MODES) "auto" else asked)
             .put("spawned_by", spawnedBy ?: JSONObject.NULL)
+            .put("bot_of", botOf ?: JSONObject.NULL)
             .put("ask_timeout", r.askTimeout?.toDouble()?.takeIf { it > 0 } ?: JSONObject.NULL)
             .put("ask_default", if (r.askDefault == "allow") "allow" else "deny")
             .put("bot", if (botName != null) JSONObject().put("name", botName).put("since", now()) else JSONObject.NULL)
@@ -1179,6 +1186,7 @@ object PhoneHost {
                 .put("picture", picture(s).takeIf { it.exists() }?.let { it.lastModified() / 1000.0 } ?: JSONObject.NULL))
             .put("acting", s.acting && s.busy && s.asks.isEmpty()).put("fork_from", JSONObject.NULL)
             .put("spawned_by", s.meta.opt("spawned_by") ?: JSONObject.NULL).put("start_key", s.meta.opt("start_key") ?: JSONObject.NULL)
+            .put("bot_of", if (bot == null) botOf(s) ?: JSONObject.NULL else JSONObject.NULL)
             .put("always_allow", JSONArray(s.alwaysAllow.sorted()))
             .put("ended", s.meta.optJSONObject("ended") ?: JSONObject.NULL).put("seen", s.meta.optJSONObject("seen") ?: JSONObject.NULL)
             .put("held", JSONArray()).put("senders", s.meta.optInt("senders"))
@@ -1470,6 +1478,36 @@ object PhoneHost {
     private const val CATALOGUE_LIMIT = 5000
     private const val DIR_LIMIT = 2000 // (hostfiles.DIR_LIMIT)
     private val SUBAGENT_MODES = setOf("auto", "acceptEdits", "default", "plan") // (meshtools.SUBAGENT_MODES)
+    fun cleanBotOf(raw: JSONObject?, defaultHost: String? = null): JSONObject? {
+        val bid = raw?.optString("id").orEmpty().takeIf(::isId) ?: return null
+        val bname = raw?.optString("name").orEmpty().trim().replace(Regex("\\s+"), " ").take(60).ifBlank { "Bot" }
+        val host = raw?.optString("host").orEmpty().ifBlank { defaultHost.orEmpty() }.ifBlank { null }
+        return JSONObject().put("id", bid).put("name", bname).apply { if (host != null) put("host", host) }
+    }
+
+    /** The Bot this chat belongs to ({id, name, host}): its own, a Bot's; else stored bot_of or spawned_by chain;
+     * null for a chat of no Bot's or an ephemeral side question (mirroring Python Session.bot_of). */
+    fun botOf(s: PhoneSession): JSONObject? = synchronized(lock) {
+        if (s.meta.optBoolean("ephemeral")) return@synchronized null
+        val hostId = id.ifBlank { null }
+        s.meta.optJSONObject("bot")?.let { b ->
+            return@synchronized cleanBotOf(JSONObject().put("id", s.id).put("name", b.optString("name").ifBlank { "Bot" }), hostId)
+        }
+        cleanBotOf(s.meta.optJSONObject("bot_of"), hostId)?.let { return@synchronized it }
+        val seen = mutableSetOf(s.id)
+        var cur: PhoneSession? = s
+        while (cur != null) {
+            val pid = cur.meta.optString("spawned_by").takeIf { it.isNotBlank() && seen.add(it) } ?: break
+            cur = sessions[pid]
+            if (cur == null || cur.meta.optBoolean("ephemeral")) return@synchronized null
+            cur.meta.optJSONObject("bot")?.let { b ->
+                return@synchronized cleanBotOf(JSONObject().put("id", cur.id).put("name", b.optString("name").ifBlank { "Bot" }), hostId)
+            }
+            cleanBotOf(cur.meta.optJSONObject("bot_of"), hostId)?.let { return@synchronized it }
+        }
+        null
+    }
+
     const val MEMORY = "Home.md" // (a Bot's memory, in its own folder, its docs' Home as Record's notebooks have: its
     // file tools edit it)
     const val OLD_MEMORY = "memory.md" // (where it was till then: folded into Home as it's next seen, foldMemory)

@@ -21,7 +21,7 @@ from baudelib import (
     wire, wording, worktree,
 )
 from baudelib.serverstate import (
-    APPS, BOT_PICTURE_MAX, Conn, FRAME_KEYS, Session, _mtime, _write_json, _write_text, bot_dir, bot_folder_name, clean_env,
+    APPS, BOT_PICTURE_MAX, Conn, FRAME_KEYS, Session, _mtime, _write_json, _write_text, bot_dir, bot_folder_name, clean_bot_of, clean_env,
 )
 
 
@@ -1522,8 +1522,10 @@ class ServerRunning:
             # folder, stay the Bot's)
             meta.pop(key, None)
         title = listed.get("title") or time.strftime("%-d %b %Y", time.localtime(listed.get("created") or time.time()))
+        bot_of = s.bot_of() if hasattr(s, "bot_of") else clean_bot_of(
+            {"id": s.id, "name": bot.get("name") or "Bot"}, getattr(self, "me", {}).get("id"))
         meta.update(id=str(uuid.uuid4()), archived=True, thread_of=s.id, title=f"{bot['name']} / {title}",
-                    rotating=True, cli_id=s.meta.get("cli_id") or (
+                    bot_of=bot_of, rotating=True, cli_id=s.meta.get("cli_id") or (
                         None if models.model_program(s.meta.get("model")) in ("codex", "antigravity") else s.id))
         if not meta["cli_id"]:
             meta.pop("cli_id")
@@ -1580,12 +1582,14 @@ class ServerRunning:
         (spawned_by), named as it was, to carry on in on whatever model (one out of quota, say, gone on in on another);
         the Bot carries on afresh. Refused as rotate is. The chat: the new session."""
         thread = self.rotate(s, emit=False, anyway=anyway)
-        for key in ("archived", "thread_of", "seen", "fork_from", "desktop", "bot_of",
-                    "bot_child_archive_at", "bot_child_reused"):
+        for key in ("archived", "thread_of", "seen", "fork_from", "desktop", "bot_child_archive_at"):
             thread.meta.pop(key, None)
         listed = thread.meta.get("title") or ""
         prefix = f"{(s.meta.get('bot') or {}).get('name') or ''} / "
-        thread.meta.update(spawned_by=s.id, title=listed[len(prefix):] if listed.startswith(prefix) else listed)
+        bot = s.bot_of() if hasattr(s, "bot_of") else clean_bot_of(
+            {"id": s.id, "name": (s.meta.get("bot") or {}).get("name") or "Bot"}, getattr(self, "me", {}).get("id"))
+        thread.meta.update(spawned_by=s.id, title=listed[len(prefix):] if listed.startswith(prefix) else listed,
+                           bot_of=bot, bot_child_reused=True)
         self.save(thread)
         self.log(f"demoted {s.id}: its conversation a chat of its own, {thread.id}")
         self.changed()

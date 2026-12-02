@@ -152,7 +152,7 @@
     },
     "bot_of": {
       "anyOf": [{"$ref": "BotOf.json"}, {"type": "null"}],
-      "description": "A Bot's chat's subchat: the Bot it's of, whose memory its Memory page shows (BaudeInternal#400); null for a Bot, and a chat of no Bot's."
+      "description": "A Bot's chat's subchat: the Bot it's of, whose memory its Memory page shows (BaudeInternal#400): one it started, one demoted from it, or a fork of one of its chats (BaudeInternal#454); null for a Bot, and a chat of no Bot's."
     },
     "spawned_by": {
       "type": ["string", "null"],

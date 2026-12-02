@@ -99,7 +99,7 @@ object PhoneTools {
 
     fun names(s: PhoneSession): List<String> = tools(s).map { it.first }
 
-    private fun tools(s: PhoneSession) = TOOLS + (if (s.meta.isNull("bot")) emptyList() else MESH) +
+    private fun tools(s: PhoneSession) = TOOLS + (if (PhoneHost.botOf(s) == null) emptyList() else MESH) +
         (if (PhoneHost.mode(s) == "plan") listOf(EXIT_PLAN) else emptyList())
 
     /** A chat's tools, as OpenAI's API is given them (a Bot's mesh tools too, and ExitPlanMode in plan mode). */

@@ -61,7 +61,7 @@
       "decisions": [
         {
           "said": "(BaudeInternal#515, paraphrased) Open in Record started a Python program that died at once",
-          "rule": "Open in Record (the ☰ menu's, and a Bot's Memory page's) starts Record as its app in the app list does (its installed command, where it's this checkout's), keeps what it says in record.log beside the host's log, and says in a toast, with where to read why, if it's gone within seconds",
+          "rule": "Open in Record (the ☰ menu's, and a Bot's Memory page's) hands a running Record the chat or notebook itself and gives it the front while Baude is in front (a Record that is started has no say in coming forward). Otherwise it starts Record as its app in the app list does (its installed command, where it's this checkout's), keeps what it says in record.log beside the host's log, and says in a toast, with where to read why, if it's gone within seconds. A second start of Record (from anywhere) hands over to the running one before any GTK is imported, so it opens no display and no Dock tile; the cause was a second start importing GTK first, showing a Python tile that vanished as the hand-over succeeded",
           "decided": "2026-12-02",
           "source": [
             {

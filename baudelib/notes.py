@@ -229,18 +229,33 @@ def apply(notebooks, changes):
     return done
 
 
+def ask_record(request, timeout=5):
+    """request (a dict) said to the Record running here (record.listen), its one-line reply; None if none's running."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(timeout)
+            c.connect(socket_path())
+            c.sendall(json.dumps(request).encode() + b"\n")
+            return c.recv(64).decode(errors="replace").strip()
+    except OSError:
+        return None
+
+
+def hand_over(request):
+    """request ({"chat": path}, {"host", "notebook"} or {}) handed to the Record running here, which shows it: its pid
+    (0 if it didn't say) if it took it, None if none's running. Needs no GTK: a second start does it before GTK's
+    loaded, as Baude's Open in Record does."""
+    said = (ask_record(request, 2) or "").split()
+    if said[:1] != ["ok"]:
+        return None
+    return int(said[1]) if len(said) > 1 and said[1].isdigit() else 0
+
+
 def _hand_over(changes):
     """The changes given to the Record running here, which applies them (record.App's notes): True if it did, False if
     it said otherwise, None if none's running."""
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
-            c.settimeout(5)
-            c.connect(socket_path())
-            c.sendall(json.dumps({"notes": changes}).encode() + b"\n")
-            said = c.recv(16)
-    except OSError:
-        return None
-    return said == b"notes\n"
+    said = ask_record({"notes": changes})
+    return None if said is None else said == "notes"
 
 
 BACKUP_EVERY, BACKUPS = 600, 50  # (as recordstore.Store's: a copy at most every 10 minutes, the last 50 kept)

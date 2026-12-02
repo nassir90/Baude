@@ -379,6 +379,16 @@
           "issue": "BaudeInternal#470"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#450, paraphrased) in Christmas mode an ask's form toggles look pretty bad",
+      "rule": "Every app draws an ask's form on a theme's paper (a postcard, a blob) on that paper: its rows' list a faint tint of the paper's ink with a hairline, their text in the ink, an entry a light field; never the theme's own card colour under the paper's ink (themeskin.on_paper).",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#450"
+        }
+      ]
     }
   ],
   "scenes": [

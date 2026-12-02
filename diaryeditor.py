@@ -126,6 +126,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         composerview.no_text_drag(self.view)  # (a selection isn't dragged away: a press in it places the caret)
         composerview.word_steps(self.view)  # (Option and an arrow: as far as a closing } or a line's full stop too)
         self.buf = self.view.get_buffer()
+        composerview.quote_keys(self.view)  # (a quote's marker unseen: the caret after it, Backspace there un-quotes)
         for name, props in self.TAGS.items():  # (code, `x` and ``` blocks, at code's size beside the notes': widgets')
             self.buf.create_tag(name, **({**props, "scale": widgets.code_scale()} if name in ("verbatim", "pre") else props))
         for n in self.HEADING_SPACE:  # (a heading's space below, as the space above the line after it: _heading_looks)
@@ -605,10 +606,10 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
                 tag(self._hang(item), a, b + 1)
                 tag("hidden", a, a + m.end())
                 body = m.end()
-            elif m := re.match(r">\s?", line):
+            elif n_quote := composerview.quote_marker(line):
                 tag("quote", a, b + 1)
-                hide(a, a + m.end())
-                body = m.end()
+                tag("hidden", a, a + n_quote)  # (whatever Markup visibility is: a quote's rule says it's one)
+                body = n_quote
             elif re.fullmatch(r"\s*(-{3,}|\*{3,}|_{3,})\s*", line):
                 if not here:
                     tag("drawn", a, b)

@@ -139,7 +139,34 @@ fun composerEdit(old: TextFieldValue, new: TextFieldValue, st: ComposerState): T
         if (ch != null) wrapSelection(old, ch, st)?.let { v = it }
         else if (isNewline(old, new)) enter(old)?.let { v = it }
     }
-    return makeBullets(v)
+    return makeBullets(quoteCaret(old, v))
+}
+
+/** The length of the "> " a quote line starts with (0: not a quote). It's never shown. */
+private fun quoteMarker(line: String) = if (!line.startsWith(">")) 0 else if (line.startsWith("> ")) 2 else 1
+
+/** The quote line (start, marker length) the offset is on, else null: not in a code block. */
+private fun quoteAt(text: String, at: Int): Pair<Int, Int>? {
+    val lines = text.split("\n")
+    val n = lineOf(text, at)
+    if (lines[n].isEmpty() || lineKinds(lines, n)[n].let { it.code || it.fence }) return null
+    return quoteMarker(lines[n]).takeIf { it > 0 }?.let { lineStart(text, at) to it }
+}
+
+/** A quote's marker is unseen, so the caret stays after it, and Backspace there takes the whole marker off (one press
+ * un-quotes the line). */
+private fun quoteCaret(old: TextFieldValue, v: TextFieldValue): TextFieldValue {
+    if (!v.selection.collapsed) return v
+    val c = v.selection.start
+    if (old.text == v.text) {
+        val (s, n) = quoteAt(v.text, c) ?: return v
+        return if (c < s + n) v.copy(selection = TextRange(s + n)) else v
+    }
+    val o = old.selection
+    if (!o.collapsed || v.text.length != old.text.length - 1 || c != o.start - 1) return v
+    val (s, n) = quoteAt(old.text, o.start) ?: return v
+    if (o.start != s + n || c < s) return v
+    return TextFieldValue(old.text.removeRange(s, s + n), TextRange(s))
 }
 
 /** A single new line put in at the caret (what Enter does). */
@@ -466,7 +493,7 @@ class ComposerLook(
             } else if (line.startsWith(">")) {
                 styles.add(Triple(SpanStyle(color = fg.copy(alpha = fg.alpha * Tokens.Markdown.quoteOpacity.toFloat())), s, e))
                 quotes.add(if (quotes.isNotEmpty() && quotes.last().last == s - 1) quotes.removeAt(quotes.lastIndex).first..e else s..e)
-                hide(s, s + if (line.startsWith("> ")) 2 else 1)
+                removed.add(intArrayOf(s, s + quoteMarker(line))) // (never shown, the caret's line too: its rule says it's one)
             } else {
                 val m = ITEM.find(line)
                 if (m != null) {

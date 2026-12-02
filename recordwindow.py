@@ -82,6 +82,7 @@ class Settings(Adw.PreferencesDialog):
         page.add(meta.settings_group(win.chat))  # (Baude's too, and the same settings)
         group = Adw.PreferencesGroup()
         group.add(theming.settings_switch(wording.say("meta_settings.full_width"), None, "win.fullwidth"))
+        group.add(theming.settings_switch(wording.say("code_view.wrap"), None, "win.codewrap"))  # (Baude's too)
         group.add(markup_row(win))
         group.add(theming.settings_code_font(win, "Record"))  # (Baude's too, and the same setting)
         group.add(theming.settings_accent())  # (Baude's too, and the same setting)
@@ -302,6 +303,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         menu.append(wording.say("window.copy_transcript"), "win.copyreport")
         view = Gio.Menu()
         view.append(wording.say("meta_settings.full_width"), "win.fullwidth")
+        view.append(wording.say("code_view.wrap"), "win.codewrap")
         menu.append_section(None, view)
         tools = Gio.Menu()  # (Baude's views over the window, and Browser: menufamily.attach; Files and Git are in the
         # right bar, code in tabs)
@@ -342,6 +344,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
             self.add_action(a)
         wide = Gio.SimpleAction.new_stateful("fullwidth", None, GLib.Variant.new_boolean(self.store.full_width))
         wide.connect("change-state", Window._full_width_toggled, weakref.ref(self))  # (no closure over the window)
+        markdownview.code_wrap_action(self)  # (Wrap long lines: Baude's too, the one setting)
         self.add_action(wide)
         spell = Gio.SimpleAction.new_stateful("spellcheck", None, GLib.Variant.new_boolean(self.store.spell_check))
         spell.connect("change-state", Window._spell_check_toggled, weakref.ref(self))
@@ -713,6 +716,8 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
             if self.scale_wait is not None:
                 GLib.source_remove(self.scale_wait)
             self.scale_wait = GLib.timeout_add(150, self._scales_changed)
+        if "code_wrap" in keys:
+            markdownview.apply_code_wrap(widgets.load_settings().get("code_wrap"))
         if "zoom_default" in keys:
             zoom = round(min(widgets.ZOOM_MAX, max(widgets.ZOOM_MIN,
                                                    float(widgets.load_settings().get("zoom_default") or 1.0))), 2)

@@ -503,6 +503,12 @@ class Session:
         key = self.subscription()
         return key is not None and accounts.disabled(key)
 
+    def subscription_exhausted(self):
+        """Whether the subscription it runs on is exhausted, and till when (hostresume.exhausted): None, or (resets,)."""
+        key = self.subscription()
+        from baudelib import hostresume
+        return None if key is None else hostresume.exhausted(self.server, key)
+
     def chat_name(self):
         """What this session is called wherever it's named: a Bot's name alone, else its title (None if it has none)."""
         if (bot := self.meta.get("bot")):
@@ -525,7 +531,6 @@ class Session:
                 "subagents": max((m for _size, m in (self.agents or {}).values()), default=0),
                 "commands": self.commands(), "running_tasks": self.running_tasks(),
                 "cut": self.meta.get("cut"), "bot": self.bot_listing(),
-                "limit_until": self.meta.get("limit_until"),
                 "rotated": self.meta.get("rotated") if self.meta.get("bot") else None,
                 "task_asks": self.server.tasks.asks_of(self.id) if self.meta.get("bot") else [],
                 "autofix": autofix.listing(self.meta.get("autofix")),
@@ -542,6 +547,8 @@ class Session:
                 "start_key": self.meta.get("start_key"), "account": self.account(),
                 "account_gone": bool(self.profile()) and self.account() is None,
                 "account_disabled": self.subscription_off(),
+                "account_exhausted": (spent := self.subscription_exhausted()) is not None,
+                "account_resets": spent[0] if spent else None,
                 "resume_at": self.meta.get("resume_at"),
                 "held": [{"id": h["id"], "text": h["text"], "shown": h.get("shown"), "sender": h.get("sender"),
                           "at": h.get("at")} for h in self.meta.get("held") or []],

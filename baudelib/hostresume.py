@@ -117,8 +117,11 @@ def turn_over(server, s, proc, msg):
     limit stopped has its chat's resume kept for when the limit resets (keep)."""
     reset, proc.limit_reset = getattr(proc, "limit_reset", None), None
     if not msg.get("is_error"):
-        if (s.meta.pop("resumed", None), s.meta.pop("limit_until", None)) != (None, None):
+        if s.meta.pop("resumed", None) is not None:
             server.save(s)
+        key = s.subscription()
+        if key is not None and server.limit_said.pop(key, None) is not None:  # (a turn went through: not used up)
+            server.exhausted_seen.pop(key, None)
             server.changed()
         return
     if reset is None:
@@ -126,13 +129,50 @@ def turn_over(server, s, proc, msg):
     key = s.subscription()
     if reset is None or key is None:
         return
-    s.meta["limit_until"] = reset  # (its subscription's used up till then: its banner says so, BaudeInternal#426)
-    server.save(s)
+    server.limit_said[key] = (reset, time.time())  # (its subscription's used up till then: its chats' banners say so)
+    server.exhausted_seen.pop(key, None)
     server.changed()
     off = accounts.auto_off(key)
     if off is not None and off["until"] is None and accounts.auto_resume(key):
         accounts.mark_auto_off(key, after(reset))  # (disabled by itself before its limit's reset was known)
     keep(server, s, reset)
+
+
+def spent(server, key):
+    """The limits ([(key, percent, resets)]) that say a subscription (usage key) is exhausted, as it was last read or as
+    its chats' turns last said it, or None where they don't."""
+    from baudelib.serverstate import state_home
+    read = accounts.last_usage().get(key)
+    seen = accounts.seen_limits(getattr(server, "state_dir", None) or state_home(), key)
+    provider = accounts.key_provider(key)
+    return next((limits for limits in (read[1] if read else None, seen[0] if seen else None)
+                 if accounts.limits_exhausted(limits, provider)), None)
+
+
+EXHAUSTED_FOR = 5  # (s a subscription's exhaustion, as worked out, is kept before it's worked out again)
+
+
+def exhausted(server, key):
+    """Whether a subscription (usage key) is exhausted, and till when: None where it isn't, else (resets,) with resets
+    seconds since 1970 (None where not known). Worked out once for the subscription, whichever of its chats asks: from
+    where it disabled itself as it was exhausted (accounts.auto_off), its limits as last read or as its chats' turns
+    said them, and the reset a turn's usage limit said (limit_said), each while its reset is ahead."""
+    now = time.time()
+    kept = server.exhausted_seen.get(key)
+    if kept is not None and now - kept[0] < EXHAUSTED_FOR:
+        return kept[1]
+    provider = accounts.key_provider(key)
+    off = accounts.auto_off(key)
+    limits = spent(server, key)
+    said, read = server.limit_said.get(key), accounts.last_usage().get(key)
+    if said is not None and read is not None and read[0] > said[1] and not accounts.limits_exhausted(read[1], provider):
+        said = None  # (read since, and not exhausted: it reset early)
+    times = [t for t in (said[0] if said else None, off["until"] if off else None,
+                         accounts.limits_reset(limits, provider) if limits else None)
+             if isinstance(t, (int, float)) and t > now]
+    answer = (max(times),) if times else (None,) if off is not None else None
+    server.exhausted_seen[key] = (now, answer)
+    return answer
 
 
 def drop(server, s):

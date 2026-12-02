@@ -97,10 +97,6 @@
       "type": ["number", "null"],
       "description": "When the host process stopped its agent at a turn or asking (shutting down, a quit, a restart), so a head can offer to carry it on; null once a user message is sent to it."
     },
-    "limit_until": {
-      "type": ["number", "null"],
-      "description": "When the usage limit that ended its last turn resets (seconds since 1970), whatever its subscription's switches: its heads' banner says its subscription is used up till then, with a way to Subscriptions; null once a turn goes through."
-    },
     "bot": {
       "anyOf": [
         {
@@ -209,6 +205,14 @@
     "account_disabled": {
       "type": "boolean",
       "description": "The subscription it runs on (its account, or its provider's CLI's own sign-in) is disabled on its host (accounts' disable, or auto_disable as it's exhausted): its agent stopped, nothing sent to it nor started, every app's send button off and its banner saying so, till it's enabled or another's picked."
+    },
+    "account_exhausted": {
+      "type": "boolean",
+      "description": "The subscription it runs on is exhausted on its host, whichever chat found it so: its limits as last read or as its chats' turns said them, a usage limit that ended a turn on it, or its disabling itself as it was exhausted (accounts' auto_disable), till its limit resets (account_resets) or a turn goes through on it. Every app's banner says so, with a way to Subscriptions."
+    },
+    "account_resets": {
+      "type": ["number", "null"],
+      "description": "When the subscription it runs on, exhausted (account_exhausted), has its limit reset (seconds since 1970); null where that isn't known or it isn't exhausted."
     },
     "resume_at": {
       "type": ["number", "null"],

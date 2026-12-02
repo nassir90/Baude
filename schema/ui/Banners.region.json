@@ -37,7 +37,7 @@
   "parts": [
     {
       "name": "chat banner",
-      "shows": "A full-width strip (an Adw banner) revealed with a slide under the header and above the chat, one title line (markup) and an optional button at its right. It is hidden when nothing applies. When several things apply, the one shown is the first of: host gone, chat missing, active elsewhere, connection dropped, subscription disabled, subscription used up, API retrying, daemon/app older. The composer's send button is switched off while the host is gone, the chat is missing, the connection dropped, or the chat's subscription is disabled.",
+      "shows": "A full-width strip (an Adw banner) revealed with a slide under the header and above the chat, one title line (markup) and an optional button at its right. It is hidden when nothing applies. When several things apply, the one shown is the first of: host gone, chat missing, active elsewhere, connection dropped, subscription disabled or exhausted, API retrying, daemon/app older. The composer's send button is switched off while the host is gone, the chat is missing, the connection dropped, or the chat's subscription is disabled.",
       "parts": [
         {
           "name": "host gone",
@@ -144,10 +144,11 @@
         },
         {
           "name": "subscription disabled",
-          "shows": "The subscription the chat runs on (its account, or its provider's CLI default) is disabled on its host (Settings → Subscriptions, or Auto Disable on Exhaustion): \"Subscription <name> is disabled\" (CLI default's name for the CLI's own sign-in). No button. The send button is off till it's enabled or another subscription is picked in the chat's provider picker; a held message's ↑ says it can't be sent while it is.",
+          "shows": "The subscription the chat runs on (its account, or its provider's CLI default) is disabled on its host (Settings → Subscriptions, or Auto Disable on Exhaustion): \"Subscription <name> is disabled\" (CLI default's name for the CLI's own sign-in), with a button Subscriptions that opens Settings → Subscriptions. The send button is off till it's enabled or another subscription is picked in the chat's provider picker; a held message's ↑ says it can't be sent while it is.",
           "copy": [
             "subscriptions.disabled_chat",
             "subscriptions.cli_default",
+            "subscriptions.title",
             "held_send.while_disabled"
           ],
           "decisions": [
@@ -164,17 +165,18 @@
           ]
         },
         {
-          "name": "subscription used up",
-          "shows": "The chat's last turn was ended by a usage limit (Claude's, Codex's, or Antigravity's quota notice), whatever its subscription's switches: \"Subscription <name> is used up, resets in <time>\" with a button Subscriptions that opens Settings → Subscriptions, till the limit resets or a turn goes through (the host's limit_until on the chat). The send button stays on: a message sent waits on the provider as ever.",
+          "name": "subscription exhausted",
+          "shows": "The subscription the chat runs on is exhausted on its host, whichever of its chats found it so, and whether or not it's disabled: \"Subscription <name> is exhausted, resets in <time>\" (\"Subscription <name> is exhausted\" where the reset isn't known) with a button Subscriptions that opens Settings → Subscriptions, till the limit resets or a turn goes through on it (the chat's account_exhausted and account_resets). Where Auto Disable on Exhaustion disabled it, this wording replaces \"disabled\", and the send button is off as for a disabled subscription; otherwise the send button stays on: a message sent waits on the provider as ever. It's in the order of subscription disabled.",
           "copy": [
             "subscriptions.exhausted_chat",
+            "subscriptions.exhausted_chat_open",
             "subscriptions.resets_in",
             "subscriptions.title"
           ],
           "decisions": [
             {
-              "said": "(BaudeInternal#426, paraphrased) an Antigravity quota notice still arrives as a message; there should be an Exhausted banner with a way to go to Subscriptions, as a disabled subscription has, on the phone and the desktop",
-              "rule": "Every app's chat banner says a chat's subscription is used up, and till when, with a Subscriptions button, once a usage limit ends its turn, for every provider",
+              "said": "(BaudeInternal#426) \"This still isn't handled properly for Neon agents: ⚠ Individual quota reached ... Resets in 122h2m51s. I think maybe the issue is that it comes as a message or something. There should be an 'Exhausted' banner and a way I can click -> go to subscriptions. Similar to how when a sub is disabled there should be a button I can click to go to my subs list. Across mobile and desktop obviously.\"",
+              "rule": "Every app's chat banner says its chat's subscription is \"Exhausted\", and till when, with a Subscriptions button, for every chat on that subscription (not only the one a usage limit ended), whether or not Auto Disable on Exhaustion disabled it, for every provider",
               "decided": "2026-12-02",
               "source": [
                 {

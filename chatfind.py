@@ -515,24 +515,35 @@ class ChatSelection:
 
 def find_tints():
     """The (red, green, blue, alpha) of a match found and of the current one, for the light or dark theme: a code tab's
-    and a page's (codeview.FindInText), a chat's (ChatFind)."""
-    return ((255, 214, 102, 0.28), (255, 170, 40, 0.75)) if Adw.StyleManager.get_default().get_dark() else \
-        ((255, 200, 0, 0.35), (255, 150, 0, 0.70))
+    and a page's (codeview.FindInText), a chat's (ChatFind), the sidebar's chats' (shade_found); the tokens' found
+    colours, the phone's too."""
+    from baudelib import tokens
+    theme = "dark" if Adw.StyleManager.get_default().get_dark() else "light"
+
+    def rgba(name):
+        v = tokens.value(f"found.{name}", "color", theme)
+        return (*(round(c * 255) for c in v["components"]), v.get("alpha", 1))
+    return rgba("match"), rgba("current")
 
 
-def found_markup(text, query):
-    """text as markup with each place query is found in it (any case) shaded as a match found is (find_tints): a
-    list searched, as the sidebar's chats are (BaudeInternal#489). Plain (escaped) where it isn't found."""
-    import html
+def shade_found(label, query):
+    """A listed name (label) with each place query is found in it (any case) shaded as a match found is (find_tints),
+    over whatever else it's drawn with (a Meta mark's colour: its attributes kept): the sidebar's chats searched
+    (BaudeInternal#489)."""
     if not query:
-        return html.escape(text)
+        return
     (r, g, b, a), _current = find_tints()
-    shade = f'<span background="#{r:02x}{g:02x}{b:02x}" bgalpha="{round(a * 100)}%">'
-    out, at, low, q = [], 0, text.lower(), query.lower()
-    while (i := low.find(q, at)) >= 0:
-        out += [html.escape(text[at:i]), shade, html.escape(text[i:i + len(q)]), "</span>"]
-        at = i + len(q)
-    return "".join(out + [html.escape(text[at:])])
+    text, q = label.get_text(), query.lower()
+    attrs = label.get_attributes() or Pango.AttrList()
+    at = text.lower().find(q)
+    while at >= 0:
+        start, end = len(text[:at].encode()), len(text[:at + len(q)].encode())
+        for attr in (Pango.attr_background_new(r * 257, g * 257, b * 257),
+                     Pango.attr_background_alpha_new(round(a * 65535))):
+            attr.start_index, attr.end_index = start, end
+            attrs.insert(attr)
+        at = text.lower().find(q, at + len(q))
+    label.set_attributes(attrs)
 
 
 class FindMarks(Gtk.Widget):

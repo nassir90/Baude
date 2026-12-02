@@ -32,6 +32,36 @@
       "$extensions": {"dev.baude.gtk": "alpha({libadwaita.view_fg_color}, 0.06)"}
     }
   },
+  "found": {
+    "$type": "color",
+    "$description": "What a search has found (every app's: a chat's find, a page's, a code tab's, the sidebar's and home's chats): behind it.",
+    "match": {
+      "$description": "A match found.",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          1.0,
+          0.7843,
+          0.0
+        ],
+        "alpha": 0.35,
+        "hex": "#ffc800"
+      }
+    },
+    "current": {
+      "$description": "The match the find is at.",
+      "$value": {
+        "colorSpace": "srgb",
+        "components": [
+          1.0,
+          0.5882,
+          0.0
+        ],
+        "alpha": 0.7,
+        "hex": "#ff9600"
+      }
+    }
+  },
   "diff": {
     "$type": "color",
     "$description": "A diff's: what's taken out (red) and what's put in (green).",

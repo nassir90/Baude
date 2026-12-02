@@ -127,12 +127,12 @@ fun markColor(how: String): Color = when (how) {
 val LocalSearched = androidx.compose.runtime.compositionLocalOf { "" }
 
 /** A row's name with each place home's search is found in it shaded, as a match found is on the desktop
- * (chatfind.found_markup, its find_tints): BaudeInternal#489. */
+ * (chatfind.shade_found, the tokens' found colours): BaudeInternal#489. */
 @Composable
 fun foundIn(name: AnnotatedString): AnnotatedString {
     val q = LocalSearched.current
     if (q.isEmpty()) return name
-    val shade = if (LocalBaude.current.dark) Color(255, 214, 102, (0.28f * 255).toInt()) else Color(255, 200, 0, (0.35f * 255).toInt())
+    val shade = if (LocalBaude.current.dark) Tokens.dark.found.match else Tokens.light.found.match // (the desktop's find_tints)
     return buildAnnotatedString {
         append(name)
         var at = name.text.indexOf(q, ignoreCase = true)

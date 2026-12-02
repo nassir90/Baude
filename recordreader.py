@@ -249,7 +249,7 @@ class PagesList(Gtk.Box):
         """What the list lists: (sorted names, the grey ones: nothing written in them yet)."""
         pages = self.notebook["pages"] if self.notebook else {}
         names = {n for n, text in pages.items() if text.strip()} | {HOME, *self.win.open_pages()} | {
-            page_target(n, m.group(1)) for n, text in pages.items() for m in LINK_RE.finditer(text)
+            page_target(n, m.group(1), pages) for n, text in pages.items() for m in LINK_RE.finditer(text)
             if not m.group(1).lstrip().startswith("@")}  # ([[@name]]: a reference, not a page)
         for n in list(names):  # (a parent made by its sub-pages' names, Work of Work:Plans)
             while ":" in n:
@@ -380,7 +380,7 @@ class PagesList(Gtk.Box):
 
     def new_page(self, under=None):
         """A page, its name typed in: the list's +, or New Page… on one (under: its name), the new one under it."""
-        d = Adw.AlertDialog(heading="New page", body=f"Under {under}" if under else "")
+        d = Adw.AlertDialog(heading="New page", body=f"Under {under}" if under else "", close_response="cancel")
         e = Gtk.Entry(activates_default=True)
         d.set_extra_child(e)
         d.add_response("cancel", wording.say("common.cancel"))

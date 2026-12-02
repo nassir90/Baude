@@ -20,7 +20,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa
 from baudelib import wording  # noqa: E402
 from fixes import gh, gh_path, code_repo, known_submit_issue_target, submit_issue_target  # noqa: E402,F401
 import pointers  # noqa: E402
-from widgets import FEEDBACK_KEY, ZOOM_MODS, discard, fit_size, scaled_texture, screen_scale, walk  # noqa: E402,F401
+from widgets import FEEDBACK_KEY, ZOOM_MODS, dialog_tabs, discard, fit_size, scaled_texture, screen_scale, walk  # noqa: E402,F401
 from imageviews import FixedPicture  # noqa: E402,F401
 from chatparts import ShutBar  # noqa: E402,F401
 import composerview  # noqa: E402
@@ -829,6 +829,7 @@ class FeedbackDialog(Adw.Dialog):
             keys.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(t), Gtk.CallbackAction.new(
                 lambda *_: (self.save() if self.save_btn.get_sensitive() else None) or True)))
         self.add_controller(keys)
+        dialog_tabs(self, order=(body, cancel, self.save_btn))
 
     def _note_key(self, _c, keyval, _code, state):
         """Enter in the note is a new line (a list's next item), Tab a list item in a level, as in the chat's box;

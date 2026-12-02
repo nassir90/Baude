@@ -126,6 +126,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         composerview.no_text_drag(self.view)  # (a selection isn't dragged away: a press in it places the caret)
         composerview.word_steps(self.view)  # (Option and an arrow: as far as a closing } or a line's full stop too)
         self.buf = self.view.get_buffer()
+        composerview.quote_keys(self.view)  # (a quote's marker unseen: the caret after it, Backspace there un-quotes)
         for name, props in self.TAGS.items():  # (code, `x` and ``` blocks, at code's size beside the notes': widgets')
             self.buf.create_tag(name, **({**props, "scale": widgets.code_scale()} if name in ("verbatim", "pre") else props))
         for n in self.HEADING_SPACE:  # (a heading's space below, as the space above the line after it: _heading_looks)
@@ -514,6 +515,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         def free(a, b):
             return all(b <= x or a >= y for x, y in taken)
         refs = []  # ([[@name]]: a reference made, drawn as an @name is: (where its @ is, where it ends, the name))
+        here = getattr(self.win, "shown_page", lambda p: p)(self.page)
         for m in LINK_RE.finditer(text):  # ([[pages]]: their marks always hidden, as asked of them)
             a, b = link_name(m)
             tag("hidden", m.start(), a)
@@ -522,7 +524,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
             if m.group(1).lstrip().startswith("@"):
                 refs.append((a, b, m.group(1).strip()[1:]))
                 continue
-            kind = "link" if self.notebook["pages"].get(page_target(self.page, m.group(1)), "").strip() else "newlink"
+            kind = "link" if self.notebook["pages"].get(page_target(here, m.group(1), self.notebook["pages"]), "").strip() else "newlink"
             tag(kind, a, b)
         space = self.win.space() if self.win.current is self.notebook else None
         logos = []  # (an @name's logo where its @ is: what ⌘K knows it as; the @ kept, unseen, NotesView)
@@ -605,10 +607,10 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
                 tag(self._hang(item), a, b + 1)
                 tag("hidden", a, a + m.end())
                 body = m.end()
-            elif m := re.match(r">\s?", line):
+            elif n_quote := composerview.quote_marker(line):
                 tag("quote", a, b + 1)
-                hide(a, a + m.end())
-                body = m.end()
+                tag("hidden", a, a + n_quote)  # (whatever Markup visibility is: a quote's rule says it's one)
+                body = n_quote
             elif re.fullmatch(r"\s*(-{3,}|\*{3,}|_{3,})\s*", line):
                 if not here:
                     tag("drawn", a, b)

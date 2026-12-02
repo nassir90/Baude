@@ -4007,7 +4007,10 @@ def test_bot_docs_breadcrumb_and_tree(app):
                       [{"path": d, "directory": True} for d in sorted(dirs)] +
                       [{"path": f, "directory": False} for f in sorted(docs)]})
             elif msg["action"] == "read":
-                done({"op": "bot_docs", "session": msg["session"], "path": msg["path"], "text": docs[msg["path"]]})
+                if msg["path"] in docs:
+                    done({"op": "bot_docs", "session": msg["session"], "path": msg["path"], "text": docs[msg["path"]]})
+                else:
+                    done({"op": "error", "error": f"[Errno 2] No such file or directory: {msg['path']}"})
             else:
                 docs[msg["path"]] = msg["text"]
                 done({"op": "bot_docs", "session": msg["session"], "path": msg["path"], "text": msg["text"]})

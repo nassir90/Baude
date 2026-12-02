@@ -718,7 +718,7 @@ class RecordHosts:
         if not self.current:
             return
         notebook = self.current
-        d = Adw.AlertDialog(heading=heading or wording.say("common.rename"))
+        d = Adw.AlertDialog(heading=heading or wording.say("common.rename"), close_response="cancel")
         e = Gtk.Entry(text=base_name(notebook["name"]), activates_default=True, hexpand=True)
         box = Gtk.Box(spacing=6)
         box.append(e)
@@ -743,7 +743,8 @@ class RecordHosts:
             return
         notebook = self.current
         d = Adw.AlertDialog(heading=f"Delete {full_name(notebook)}?",
-                            body=f"Its notes ({len(notebook['pages'])} pages) go with it.")
+                            body=f"Its notes ({len(notebook['pages'])} pages) go with it.",
+                            default_response="cancel", close_response="cancel")
         d.add_response("cancel", wording.say("common.cancel"))
         d.add_response("delete", wording.say("common.delete"))
         d.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)

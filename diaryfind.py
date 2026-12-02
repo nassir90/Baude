@@ -442,7 +442,8 @@ class DiaryFind:
             if m.start() <= off < m.end():
                 if m.group(1).lstrip().startswith("@"):  # ([[@name]]: a reference)
                     return "ref", m.group(1).strip()[1:]
-                return "link", page_target(self.page, m.group(1))
+                here = getattr(self.win, "shown_page", lambda p: p)(self.page)
+                return "link", page_target(here, m.group(1), self.notebook["pages"])
         for m in REF_RE.finditer(text):
             if m.start() <= off < m.end():
                 return "ref", m.group(1) or m.group(2)
@@ -494,11 +495,12 @@ class DiaryFind:
             return
         if hit[0] == "link":
             self.open_page(hit[1])
-        elif hit[0] == "url" and hit[1].startswith(CITE_SCHEME):
-            self.win.open_citation(hit[1])
         elif hit[0] == "url":
-            Gtk.UriLauncher(uri=hit[1]).launch(self.get_root(), None, None)
-        else:
+            if hit[1].startswith(CITE_SCHEME):
+                self.win.open_citation(hit[1])
+            elif not getattr(self.win, "open_link", lambda _uri: False)(hit[1]):
+                Gtk.UriLauncher(uri=hit[1]).launch(self.get_root(), None, None)
+        elif hit[0] == "ref":
             self.win.open_ref(hit[1])
 
     @staticmethod
@@ -624,7 +626,8 @@ class DiaryFind:
                   "summary": next((line.strip().lstrip("#>-*+ ").strip()[:60] for line in pages.get(n, "").split("\n")
                                    if line.strip().lstrip("#>-*+ ").strip()), "nothing in it yet")}
                  for n in found]
-        new = page_target(self.page, "+" + query) if re.fullmatch(r"\w[\w.\-]*(?::\w[\w.\-]*)*", query) else None
+        here = getattr(self.win, "shown_page", lambda p: p)(self.page)
+        new = page_target(here, "+" + query, pages) if re.fullmatch(r"\w[\w.\-]*(?::\w[\w.\-]*)*", query) else None
         if new and new.lower() not in {n.lower() for n in names}:
             items.append({"surface": new, "label": "+" + query, "link": "+" + query, "icon": "page",
                              "what": "New sub-page", "summary": f"of {short_page(self.page)}"})
@@ -734,8 +737,7 @@ class DiaryFind:
         if keyval in (Gdk.KEY_BackSpace, Gdk.KEY_Delete, Gdk.KEY_KP_Delete) and \
                 self._delete_at_link(keyval == Gdk.KEY_BackSpace):
             return True
-        if keyval in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab, Gdk.KEY_KP_Tab) and not self.pop.get_visible() and \
-                self._indent_items(-1 if keyval == Gdk.KEY_ISO_Left_Tab or state & Gdk.ModifierType.SHIFT_MASK else 1):
+        if not self.pop.get_visible() and (step := widgets.tab_step(keyval, state)) and self._indent_items(step):
             return True
         if Gdk.keyval_to_unicode(keyval) and not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK):
             self._out_of_marker()
@@ -762,7 +764,7 @@ class DiaryFind:
                 self.picks.move(steps[keyval])
                 self.pop_moved = True
             return True
-        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_Tab) and self.pop_selected() is not None:
+        if keyval in widgets.PickList.ACCEPT_KEYS and self.pop_selected() is not None:
             if self._issue_list() and not self.pop_moved:
                 self.pop_sel.set_selected(0)  # (the number typed: not whatever the pointer's over)
             if self._link_list() and keyval != Gdk.KEY_Tab:

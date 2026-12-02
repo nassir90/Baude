@@ -176,16 +176,21 @@ def in_a_popover(win, menu_button, pump):
 
 
 def in_a_dialog(win, pump):
+    """A dialog button shows no ring on open or click (focus-visible off), and shows a keyboard ring when Tab focuses it."""
     dialog = Adw.AlertDialog(heading="Sure?")
     dialog.add_response("no", "No")
     dialog.add_response("yes", "Yes")
     dialog.present(win)
     pump(0.6)
     one, other = [w for w in walk(dialog) if isinstance(w, Gtk.Button) and w.get_mapped()][:2]
+    one.grab_focus()
+    win.set_focus_visible(False)
+    plain = drawn(win, pump)
+    other.grab_focus()
+    win.set_focus_visible(False)
+    assert not (at := changed(drawn(win, pump), plain)), f"a ring in a dialog without keyboard focus, at {at}"
     focus(win, one)
-    first = drawn(win, pump)
-    focus(win, other)
-    assert not (at := changed(drawn(win, pump), first)), f"a ring in a dialog, at {at}"
+    assert changed(drawn(win, pump), plain), "expected keyboard focus ring on dialog button"
     dialog.force_close()
     pump(0.4)
 

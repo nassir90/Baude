@@ -312,7 +312,8 @@ class SidebarMenu:
         """A rotate the host refused as the Bot's listed running something in the background: what it says, and
         Rotate Anyway, which lets that go (a task can end without its agent saying so, and stay listed)."""
         dlg = Adw.AlertDialog(heading=wording.say("sidebar.rotate_anyway_heading"),
-                              body=wording.say("sidebar.rotate_anyway_body", what=what))
+                              body=wording.say("sidebar.rotate_anyway_body", what=what),
+                              default_response="cancel", close_response="cancel")
         dlg.add_response("cancel", wording.say("common.cancel"))
         dlg.add_response("go", wording.say("sidebar.rotate_anyway"))
         dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)

@@ -735,7 +735,7 @@ class SlashCompleter:
         elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and composerview.sends(state):
             self.hide()  # (Ctrl/⌘+Enter sends what's typed, past the list)
             return False
-        elif keyval in (Gdk.KEY_Tab, Gdk.KEY_Return, Gdk.KEY_KP_Enter) and self.picks.picked() is not None:
+        elif keyval in widgets.PickList.ACCEPT_KEYS and self.picks.picked() is not None:
             self.accept()
         elif keyval == Gdk.KEY_Escape:
             self.hide()

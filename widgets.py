@@ -180,6 +180,7 @@ class PickList:
     what's picked (the caller's on_pick)."""
 
     WIDTH, HEIGHT = 520, 360  # px: past that height it scrolls
+    LIMIT = 100  # rows shown at most (the foot still says the full count; keeps GtkListView fast as you type)
     STEPS = {Gdk.KEY_Up: -1, Gdk.KEY_Down: 1, Gdk.KEY_Page_Up: -10, Gdk.KEY_Page_Down: 10}
     ACCEPT_KEYS = (Gdk.KEY_Tab, Gdk.KEY_Return, Gdk.KEY_KP_Enter)
 

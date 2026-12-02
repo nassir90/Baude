@@ -14,6 +14,7 @@ and gh, to read. Kubernetes and the databases are read in lookupkube.py, git and
 import collections
 import datetime
 import hashlib
+import heapq
 import json
 import os
 import re
@@ -102,6 +103,16 @@ CATALOGUE_KINDS = ("k8s", "symbol", "branch", "file")  # (a name in several sour
 
 
 CATALOGUE_TTL = 120  # seconds before what's running (and what the repository has) is catalogued again
+
+SEARCH_LIMIT = 400  # rows shown at most in ⌘K and @ lists (a folder or glossary can have thousands)
+
+NON_GIT_FILE_LIMIT = 10_000  # files catalogued at most outside a git repository (breadth-first)
+
+# Folders skipped when walking outside git (build outputs, caches, dependencies); in $HOME, OS/media folders too.
+SKIP_DIRS = frozenset({"node_modules", "__pycache__", "target", "build", "dist", "venv", "vendor", "Pods",
+                       "DerivedData"})
+HOME_SKIP_DIRS = frozenset({"Library", "Applications", "Movies", "Music", "Pictures", "Public", "Trash"})
+_WORD_SEPS = frozenset("./_-: \t\n\r\f\v")
 
 
 _CATALOGUE_TOKEN = re.compile(r"(?<![\w./@-])[\w@][\w.@/-]*\w")
@@ -434,17 +445,25 @@ def ref_icon(kind, data=None, roles=()):
     return REF_ICON_KINDS.get(kind)
 
 
+def _at_word_start(name, w, i):
+    """Whether w occurs in name at its start or after a word separator (starting at its first hit i)."""
+    while i >= 0:
+        if i == 0 or name[i - 1] in _WORD_SEPS:
+            return True
+        i = name.find(w, i + 1)
+    return False
+
+
 def ref_palette_word(name, canon, extra, w):
     """How well one typed word matches a name (lower is better), or None: the name starting with it, a word in it (after
     . / - _ : or a space, or a capital) starting with it, it anywhere in the name, the same in its canonical name, its
     letters in order in the name, it in the summary or kind."""
-    if name.startswith(w):
+    i = name.find(w)
+    if i == 0:
         return 0
-    if re.search(r"(?:^|[./_\-\s:])" + re.escape(w), name):
-        return 1
-    if w in name:
-        return 2
-    if canon and (canon.startswith(w) or w in canon):
+    if i > 0:
+        return 1 if _at_word_start(name, w, i) else 2
+    if canon and w in canon:
         return 3
     it = iter(name)
     if all(ch in it for ch in w):
@@ -490,7 +509,22 @@ def recency(item, now=None):
     return next((i for i, step in enumerate(RECENT_STEPS) if age < step), len(RECENT_STEPS))
 
 
-def ref_palette_rank(item, q):
+def _rank_row(item, name, canon, extra, words, joined, now):
+    if not words:
+        step = recency(item, now)
+        return (0, 0, 0, step, -item_when(item) if step < len(RECENT_STEPS) else 0, len(name))
+    ranks = []
+    for w in words:
+        r = ref_palette_word(name, canon, extra, w)
+        if r is None:
+            return None
+        ranks.append(r)
+    at = [name.find(w) for w in words]
+    in_order = all(x >= 0 for x in at) and at == sorted(at)
+    return (max(ranks), sum(ranks), 0 if name == joined else 1, 0 if in_order else 1, recency(item, now), len(name))
+
+
+def ref_palette_rank(item, q, now=None):
     """How well a name matches what's typed (lower is better), or None. Nothing typed: what was touched this month,
     the latest first (item_when), then the rest (older, or with no time) shorter name first. Typed: each word must
     match (in any order: "relay job" finds relay_gen_job), the worst-matching word decides, then all of them together,
@@ -500,19 +534,10 @@ def ref_palette_rank(item, q):
     name = (item.get("label") or item["surface"]).lower()
     words = q.split()
     if not words:
-        step = recency(item)
-        return (0, 0, 0, step, -item_when(item) if step < len(RECENT_STEPS) else 0, len(name))
+        return _rank_row(item, name, "", "", words, "", now)
     # (a chat's summary says how long ago too, which isn't what it's searched by: its "where", its folder)
     canon, extra = item["canonical"].lower(), f"{item.get('where', item['summary'])} {item['what']}".lower()
-    ranks = []
-    for w in words:
-        r = ref_palette_word(name, canon, extra, w)
-        if r is None:
-            return None
-        ranks.append(r)
-    at = [name.find(w) for w in words]
-    in_order = all(x >= 0 for x in at) and at == sorted(at)
-    return (max(ranks), sum(ranks), 0 if name == " ".join(words) else 1, 0 if in_order else 1, recency(item), len(name))
+    return _rank_row(item, name, canon, extra, words, " ".join(words), now)
 
 
 def find_spans(text, words, letters=False):
@@ -759,12 +784,37 @@ class Names:
             if self.top:
                 files = [f for f in (_git(self.top, "ls-files", "-z", "-co", "--exclude-standard") or "").split("\0") if f]
             else:
-                files = []
-                for d, subs, names in os.walk(self.root):
-                    subs[:] = [s for s in subs if not s.startswith(".") and s not in ("node_modules", "__pycache__")]
-                    files += [os.path.relpath(os.path.join(d, n), self.root) for n in names]
-                    if len(files) > 50000:
-                        break
+                # Breadth-first outside git so top-level folders are all reached before one deep tree hits the cap.
+                is_home = os.path.realpath(self.root) == os.path.realpath(os.path.expanduser("~"))
+                skip = SKIP_DIRS | (HOME_SKIP_DIRS if is_home else frozenset())
+                files, queue = [], collections.deque([""])
+                while queue and len(files) < NON_GIT_FILE_LIMIT:
+                    rel = queue.popleft()
+                    full = os.path.join(self.root, rel) if rel else self.root
+                    try:
+                        with os.scandir(full) as it:
+                            entries = list(it)
+                    except OSError:
+                        continue
+                    subdirs = []
+                    for e in entries:
+                        name = e.name
+                        try:
+                            is_dir = e.is_dir(follow_symlinks=False)
+                        except OSError:
+                            continue
+                        p = os.path.join(rel, name) if rel else name
+                        if is_dir:
+                            if not name.startswith(".") and name not in skip:
+                                subdirs.append(p)
+                        else:
+                            if rel and name.startswith("."):
+                                continue
+                            files.append(p)
+                            if len(files) >= NON_GIT_FILE_LIMIT:
+                                break
+                    subdirs.sort()
+                    queue.extend(subdirs)
             dirs, by_name = set(), {}
             for f in files:
                 by_name.setdefault(os.path.basename(f), []).append(f)
@@ -833,7 +883,7 @@ class Names:
             charts[root] = {"root": root, "name": name.group(1) if name else os.path.basename(root) or "chart",
                             "values": kube_yaml_scalars(self._text(default[0])) if default else {},
                             "values_files": vfiles, "releases": []}
-        releases = self._kube_releases(charts)
+        releases = self._kube_releases(charts, files)
         kz = {}
         for f in by_name.get("kustomization.yaml", []) + by_name.get("kustomization.yml", []) + \
                 by_name.get("Kustomization", []):
@@ -846,7 +896,12 @@ class Names:
             d = os.path.dirname(path)
             return d if d in kz and any(resource(d, r) == path for r in kz[d]["resources"]) else None
         objects, by_file = [], {}
-        for path in sorted(self._grep_files(["-e", "^kind:"], ["*.yaml", "*.yml"]))[:5000]:
+        if self.top:
+            yaml_paths = sorted(self._grep_files(["-e", "^kind:"], ["*.yaml", "*.yml"]))[:5000]
+        else:
+            yaml_paths = [p for p in sorted(f for f in files if f.endswith((".yaml", ".yml")))[:5000]
+                          if re.search(r"(?m)^kind:", self._text(p))]
+        for path in yaml_paths:
             chart = next((c for r, c in charts.items() if path.startswith((r + "/" if r else "") + "templates/")), None)
             for o in kube_manifest_objects(self._text(path)):
                 base = {"kind": o["kind"], "raw": o["name"], "names": [], "namespace": o["namespace"],
@@ -898,13 +953,28 @@ class Names:
                     objects.append(o)
         return {"objects": objects, "charts": charts, "releases": releases, "kustomizations": kz}
 
-    def _kube_releases(self, charts):
+    def _kube_releases(self, charts, files=()):
         """The Helm releases the repository installs: its helm upgrade --install and helm install lines (scripts,
         workflows, Makefiles, docs), each added to its chart's releases: [{release, chart, namespace, path, line}]."""
         out, seen = [], set()
         if not charts:
             return out
-        for path, n, text in self._grep(["-F", "-e", "helm upgrade", "-e", "helm install"], limit=2000):
+        if self.top:
+            hits = self._grep(["-F", "-e", "helm upgrade", "-e", "helm install"], limit=2000)
+        else:
+            hits = []
+            for path in files:
+                text = self._text(path)
+                if "helm upgrade" not in text and "helm install" not in text:
+                    continue
+                for n, line in enumerate(text.splitlines(), 1):
+                    if "helm upgrade" in line or "helm install" in line:
+                        hits.append((path, n, line))
+                        if len(hits) >= 2000:
+                            break
+                if len(hits) >= 2000:
+                    break
+        for path, n, text in hits:
             lines, cmd, j = self._text(path).splitlines(), text[text.find("helm "):], n
             while cmd.rstrip().endswith("\\") and j < min(len(lines), n + 12):  # (continued on the next lines)
                 cmd, j = cmd.rstrip()[:-1] + " " + lines[j].strip(), j + 1
@@ -984,6 +1054,7 @@ class SearchSpace:
     def __init__(self, source, schedule=None):
         self.source, self.schedule, self._items, self._by = source, schedule, None, {}
         self._made = (None, None, None)  # (the source's catalogue and refs, and GitHub's list, the items were made from)
+        self._rows, self._rows_for = None, None
 
     @property
     def root(self):
@@ -1036,13 +1107,45 @@ class SearchSpace:
         self.items()
         return self._by
 
-    def search(self, q, limit=None):
-        """The items matching what's typed, best first (a place's older version last, and those later says), at most
-        limit; and how many matched."""
+    def version(self):
+        """A cheap key that changes whenever this space's items change."""
+        return id(self.items())
+
+    @staticmethod
+    def _build_rows(items):
+        """Precomputed lowercase fields per item, built once per catalogue so each keystroke searches without
+        re-lowercasing or formatting strings."""
+        return [(it, (it.get("label") or it["surface"]).lower(), it["canonical"].lower(),
+                 f"{it.get('where', it['summary'])} {it['what']}".lower(), it["surface"].lower(), it["faint"])
+                for it in items]
+
+    def _search_rows(self):
+        items = self.items()
+        if self._rows is None or self._rows_for is not items:
+            self._rows, self._rows_for = self._build_rows(items), items
+        return self._rows
+
+    def search(self, q, limit=None, priority=None):
+        """The items matching what's typed, best first (a place's older version last, and those later says; priority,
+        when given, first of all), at most limit; and how many matched."""
         q = q.strip().lower()
-        ranked = sorted(((rank, it) for it in self.items() if (rank := ref_palette_rank(it, q)) is not None),
-                        key=lambda x: (x[1]["faint"], self.later(x[1]), x[0], x[1]["surface"].lower()))
-        return [it for _r, it in ranked[:limit]], len(ranked)
+        words, now = q.split(), time.time()
+        joined = " ".join(words)
+        later = self.later
+        ranked = []
+        for idx, (it, name, canon, extra, surface, faint) in enumerate(self._search_rows()):
+            rank = _rank_row(it, name, canon, extra, words, joined, now)
+            if rank is not None:
+                key = (priority(it), faint, later(it), rank, surface) if priority is not None else \
+                    (faint, later(it), rank, surface)
+                ranked.append((key, idx, it))
+        matched = len(ranked)
+        if limit is not None and matched > limit:
+            top = heapq.nsmallest(limit, ranked)
+        else:
+            ranked.sort()
+            top = ranked if limit is None else ranked[:limit]
+        return [it for _k, _i, it in top], matched
 
     def later(self, item):
         """Is an item listed after the rest, however well it matches (Baude's: another host's)?"""

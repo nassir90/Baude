@@ -297,14 +297,16 @@ object MentionList {
         0
     }
 
-    /** The items matching what's typed, best first, and how many matched. */
-    fun search(items: List<Ref>, q0: String): Pair<List<Ref>, Int> {
+    const val LIMIT = 100
+
+    /** The items matching what's typed, best first (at most limit), and how many matched. */
+    fun search(items: List<Ref>, q0: String, limit: Int = LIMIT): Pair<List<Ref>, Int> {
         val q = q0.trim().lowercase()
         val now = System.currentTimeMillis() / 1000.0
         val ranked = items.mapNotNull { r -> rank(r, q, now)?.let { it to r } }
             .sortedWith(compareBy<Pair<List<Double>, Ref>>({ it.second.faint }, { it.second.later }).thenComparing({ it.first }, BY_RANK)
                 .thenBy { it.second.surface.lowercase() })
-        return ranked.map { it.second } to ranked.size
+        return ranked.take(limit).map { it.second } to ranked.size
     }
 
     /** What's typed after the @ at `at`, while its search is on: (where its @ is, the query), else null. */

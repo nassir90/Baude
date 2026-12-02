@@ -559,13 +559,17 @@ class NotesNames(lookup.SearchSpace):
         return self._items
 
 
+def notes_rank(it):
+    """Priority key for @'s list with nothing typed after the @ yet: the notebook's own pages first, then the
+    notebooks, the other notebooks' pages, and the rest."""
+    return 0 if it.get("kind") == "page" and it.get("mine") else 1 if it.get("kind") == "notebook" else \
+        2 if it.get("kind") == "page" else 3
+
+
 def notes_first(items):
     """@'s list with nothing typed after the @ yet: the notebook's own pages first, then the notebooks, the other
     notebooks' pages, and the rest."""
-    def rank(it):
-        return 0 if it.get("kind") == "page" and it.get("mine") else 1 if it.get("kind") == "notebook" else \
-            2 if it.get("kind") == "page" else 3
-    return sorted(items, key=rank)
+    return sorted(items, key=notes_rank)
 
 
 class ReaderNames:

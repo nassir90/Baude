@@ -646,7 +646,7 @@ class DiaryFind:
             matched = sum(1 for it in self.pop_shown if it["what"] != "New sub-page")
         else:
             self.pop_shown, matched = ([], 0) if space is None else \
-                space.issues(self.token[1]) if issues else space.search(self.token[1])  # (all of them)
+                space.issues(self.token[1]) if issues else space.search(self.token[1], widgets.PickList.LIMIT)
         if issues and not self.pop_shown:  # (a # is an ordinary thing to type: no list, and nothing said)
             return self._hide_pop()
         self.pop_query = self.token[1]

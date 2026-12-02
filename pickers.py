@@ -15,6 +15,7 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
+import lookup  # noqa: E402
 from baudelib import icons  # noqa: E402  (schema/icons: every app's icons, the Android app's too)
 from baudelib import models  # noqa: E402
 from baudelib import providers  # noqa: E402  (every app's model names)
@@ -1127,7 +1128,7 @@ class RefPalette(Adw.Dialog):
     it's old, and the table follows, a part at a time as it comes, dots at the bottom left till it's all in. space: a
     lookup.SearchSpace (Baude's what @ lists: every host's chats and the chat's folder's names from its host; Record's
     its notebook's folders, the chats and the notebooks)."""
-    LIMIT = 400  # rows shown at most (a glossary has thousands)
+    LIMIT = lookup.SEARCH_LIMIT  # rows shown at most (a glossary has thousands)
 
     def __init__(self, win, space, on_open):
         super().__init__(title=wording.say("glossary.title"), content_width=760, content_height=520)

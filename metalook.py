@@ -163,7 +163,7 @@ class RefCompleter:
     Baude's: its chats and its chat's names), as Baude's / is over its composer (SlashCompleter). An @ typed at a word's
     start starts it; what's typed after it is its search, spaces and all, till Enter or Tab takes what's picked (as
     @name, or @{a name} with spaces), Esc leaves it, a new line, the caret back before the @, or words that find
-    nothing. With nothing typed yet, first(items) puts them in order."""
+    nothing. With nothing typed yet, first(item) puts items in priority order."""
 
     def __init__(self, space, view, anchor, first=None):
         self.space, self.view, self.anchor, self.first = space, view, anchor, first
@@ -172,6 +172,7 @@ class RefCompleter:
         self.pop.set_halign(Gtk.Align.START)  # (its left side on the @'s: PickList.over)
         self.pop.set_offset(0, -10)
         self.shown, self.query, self.moved, self.waiting, self.at = [], None, False, None, None
+        self._last, self._marked = None, False
         buf = view.get_buffer()
         # (the @names it knows, as the notes colour theirs, and the search being typed: after the box's own markdown)
         buf.create_tag("record-ref", foreground=REF_COLOR, weight=600, background="rgba(79,138,124,0.14)")
@@ -218,9 +219,11 @@ class RefCompleter:
         space, q = self.space(), word[1]
         if space is None:
             return self.forget()
-        shown, matched = space.search(q)
-        if not q.strip() and self.first is not None:
-            shown = self.first(shown)
+        key = (word, space.version(), space.busy)
+        if self.picks.visible() and key == self._last:
+            return
+        self._last = key
+        shown, matched = space.search(q, widgets.PickList.LIMIT, priority=self.first if not q.strip() else None)
         if not shown and " " in q:  # (an @ and words that name nothing: just words)
             return self.forget()
         i = self.picks.picked()
@@ -248,14 +251,24 @@ class RefCompleter:
         """The @names the catalogue knows, in the notes' @names' colour, and @'s search while it's on."""
         buf = self.view.get_buffer()
         start, end = buf.get_bounds()
+        text = buf.get_text(start, end, True)
+        word = self.word()
+        if "@" not in text and word is None:
+            if self._marked:
+                buf.remove_tag_by_name("record-ref", start, end)
+                self._marked = False
+            return
         buf.remove_tag_by_name("record-ref", start, end)
-        text, space = buf.get_text(start, end, True), self.space()
+        space, marked = self.space(), False
         for m in REF_RE.finditer(text):
             if space is not None and space.find(m.group(1) or m.group(2)) is not None:
                 buf.apply_tag_by_name("record-ref", buf.get_iter_at_offset(m.start()), buf.get_iter_at_offset(m.end()))
-        if (word := self.word()) is not None:
+                marked = True
+        if word is not None:
             buf.apply_tag_by_name("record-ref", buf.get_iter_at_offset(word[0]),
                                   buf.get_iter_at_offset(word[0] + 1 + len(word[1])))
+            marked = True
+        self._marked = marked
 
     def _bind(self, i, icon, name, where):
         it = self.shown[i]
@@ -286,6 +299,7 @@ class RefCompleter:
 
     def hide(self):
         self.moved = False
+        self._last = None
         self.picks.hide()
 
     def handle_key(self, keyval, state=0):

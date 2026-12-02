@@ -107,5 +107,17 @@
       "name": "no longer a Bot",
       "shows": "Opening a chat that is not a Bot hides the Memory tab; a chat that stops being a Bot keeps its memory on the host as last saved."
     }
+  ],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#465, paraphrased) clicking links in a Bot's memory doesn't go to the right page",
+      "rule": "On Baude's Memory page (the phone's edits Home.md alone, as text: no links to follow), a [[Page]] link, a [name](Other.md) link (relative to the page shown, from docs/, or the whole path in the Bot's docs folder) and Memory or Home show that page of the Bot's docs, any case; a [[link]] to a page there's none of yet opens it, made as it's written in, as Record's do",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#465"
+        }
+      ]
+    }
   ]
 }

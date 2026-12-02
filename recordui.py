@@ -1410,6 +1410,11 @@ class EditorHost:
     def open_citation(self, url):
         pass
 
+    def open_link(self, uri):
+        """A [name](uri) link clicked in a page: True if this window opened it itself (a Bot's doc page, botmemory's);
+        False, it's opened as a web link."""
+        return False
+
     def hover_ref(self, name, at=None):
         pass
 

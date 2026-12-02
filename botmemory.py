@@ -11,6 +11,8 @@ Zim keeps them (recordstore.page_paths). They're reached from the breadcrumb ove
 a menu of the pages under it) or the list of pages beside it (☰ at the breadcrumb's end: Record's own, PagesList), each
 read and saved whole through the bot_docs op; a host without docs shows only the memory."""
 import difflib
+import os
+import re
 import time
 import uuid
 
@@ -213,9 +215,29 @@ class _Host:
         widgets.toast(self.owner, text)
 
     def open_note(self, name, select=True):
-        if name != PAGE:
-            self.toast(f"No page named {name}")
+        """A [[link]] followed: the Bot's doc page it names (page_named), shown; one there's none of yet made as it's
+        written in, as Record's [[link]] makes its page (BaudeInternal#465)."""
+        self.owner.pick(self.owner.page_named(name) or (name or "").strip().replace("/", ":") or MEMORY)
         return self.owner.editor
+
+    def open_link(self, uri):
+        """A [name](Other.md) link to a doc of the Bot's (relative to the page shown, from docs/, or its whole path
+        in the Bot's docs folder): that page shown."""
+        import urllib.parse
+        if re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) or not uri.split("#")[0].endswith(".md"):
+            return False
+        path = urllib.parse.unquote(uri.split("#")[0])
+        if os.path.isabs(path) and f"{os.sep}docs{os.sep}" in path:  # (the Bot's docs folder's whole path)
+            path = "/" + path.rpartition(f"{os.sep}docs{os.sep}")[2]
+        here = self.owner.shown_page().rpartition(":")[0].replace(":", "/")
+        joined = os.path.normpath(path.lstrip("/") if path.startswith("/") else os.path.join(here, path))
+        if joined.startswith(".."):
+            return False
+        page = self.owner.page_named(joined[:-3].replace(os.sep, ":"))
+        if page is None:
+            return False
+        self.owner.pick(page)
+        return True
 
 
 class BotMemory(Gtk.Box):
@@ -629,6 +651,15 @@ class BotMemory(Gtk.Box):
 
     def shown_page(self):
         return self.doc or MEMORY
+
+    def page_named(self, name):
+        """The doc page a link names (Memory or Home: the memory; Work:Plans or Work/Plans; any case), or None."""
+        name = (name or "").strip().replace("/", ":")
+        if name.casefold() in (PAGE.casefold(), MEMORY.casefold()):
+            return MEMORY
+        pages = getattr(self, "pages", [])
+        return next((p for p in pages if p == name), None) or \
+            next((p for p in pages if p.casefold() == name.casefold()), None)
 
     def under(self, page):
         """The pages right under one ("" for the top)."""

@@ -496,7 +496,7 @@ class DiaryFind:
             self.open_page(hit[1])
         elif hit[0] == "url" and hit[1].startswith(CITE_SCHEME):
             self.win.open_citation(hit[1])
-        elif hit[0] == "url":
+        elif hit[0] == "url" and not getattr(self.win, "open_link", lambda _uri: False)(hit[1]):
             Gtk.UriLauncher(uri=hit[1]).launch(self.get_root(), None, None)
         else:
             self.win.open_ref(hit[1])

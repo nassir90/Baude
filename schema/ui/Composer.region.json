@@ -95,7 +95,7 @@
             },
             {
               "said": "(BaudeInternal#416, paraphrased) a > typed to quote shows as the bar and the caret; only the bar should show, as a typed * shows only its bullet",
-              "rule": "Every app's text box draws a > quote line with its rule only: the > is never shown, on the caret's line too",
+              "rule": "Baude's and Record's message boxes, Record's note editor and the phone's message box draw a > quote line with its rule only: the > is never shown, on the caret's line too; Backspace at the line's visible start takes the whole \"> \" off, and the caret stays after it",
               "decided": "2026-12-02",
               "source": [
                 {
@@ -104,7 +104,7 @@
               ]
             }
           ],
-          "shows": "The text is styled live like chat messages while still plain text: # headings at the chat's heading sizes, **bold**, *italic*, `inline code` (monospace, shaded), ``` fenced code blocks (one rounded shaded background behind all lines, fence lines dim, monospace), bullet lists with real bullets (- * + typed become • at the top level, ◦ one level in; sent back as -) with hanging indent, numbered lists, > quotes (a rule at the left, as a sent quote's; the > never shown, on the caret's line too, as a bullet's - isn't). Markdown symbols (#, **, `) are hidden except on the line the caret is on, where they show dim. @names the catalogue knows are coloured (green, bold, tinted background), and the @ search being typed too."
+          "shows": "The text is styled live like chat messages while still plain text: # headings at the chat's heading sizes, **bold**, *italic*, `inline code` (monospace, shaded), ``` fenced code blocks (one rounded shaded background behind all lines, fence lines dim, monospace), bullet lists with real bullets (- * + typed become • at the top level, ◦ one level in; sent back as -) with hanging indent, numbered lists, > quotes (a rule at the left, as a sent quote's; the > never shown, on the caret's line too, as a bullet's - isn't; Backspace at the line's start un-quotes it). Markdown symbols (#, **, `) are hidden except on the line the caret is on, where they show dim. @names the catalogue knows are coloured (green, bold, tinted background), and the @ search being typed too."
         }
       ],
       "decisions": [

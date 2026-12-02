@@ -417,6 +417,22 @@
           ],
           "decisions": [
             {
+              "said": "A chat a Bot started faded and was archived ten minutes after it finished even while it was still working; chats with processes, subagents or tasks running, and sessions made by hand under a Bot, should not be culled (paraphrased)",
+              "rule": "A finished chat a Bot started is dimmed and archived only ten minutes after it was last at work: not while it is at a turn, asking, running a command, background task, subagent or task run, or while a chat it started is. A chat its user made with a Bot's New session and wrote in, one spoken to after it finished, and one brought back from Archived are never archived for time.",
+              "decided": "2026-12-02",
+              "source": [
+                {
+                  "issue": "BaudeInternal#466"
+                },
+                {
+                  "issue": "BaudeInternal#522"
+                },
+                {
+                  "issue": "BaudeInternal#503"
+                }
+              ]
+            },
+            {
               "said": "Switching chats while the Ongoing Feedback tab is shown left it on the Feedback tab instead of opening the chat",
               "rule": "In every app, clicking a chat in the list while another main tab (Feedback, a file's code) is shown switches to the chat's tab and opens that chat.",
               "decided": "2026-11-14",

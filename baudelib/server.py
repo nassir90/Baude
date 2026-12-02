@@ -96,6 +96,8 @@ class Server(ServerRunning, ServerSessions):
         _write_json(me, self.me)
         providers.found()  # (this machine's inference providers looked for now: there by the time a head says hello)
         self.sessions = {}
+        self.limit_said = {}  # (subscription key: when the usage limit a turn ended on resets: hostresume.exhausted)
+        self.exhausted_seen = {}
         for meta in kept_sessions(self.state_dir):
             try:
                 self.sessions[meta["id"]] = Session(self, meta)

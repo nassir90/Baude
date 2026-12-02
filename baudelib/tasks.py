@@ -734,6 +734,11 @@ class Tasks:
         self.server.changed()
         return dict(run)
 
+    def running_for(self, sid):
+        """Is a run of a task going for the chat sid (its Bot's, or one it ran)?"""
+        with self.lock:
+            return any(r["sid"] == sid for r in self.running.values())
+
     def going(self, sid, tid):
         with self.lock:
             return any(r["sid"] == sid and r["task"] == tid for r in self.running.values())

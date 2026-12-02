@@ -32,7 +32,7 @@
         {"by": "click a text file", "does": "opens it on the Code page, a tab beside the chat"},
         {"by": "click a picture", "does": "opens the large image viewer with the folder's other pictures to go through (by name)"},
         {"by": "click a file that isn't text, or is very big", "does": "opens it in its own app or the editor"},
-        {"by": "right-click a row", "does": "popover menu with: Show as a gallery (folders only: that folder's gallery), Copy path (toasts \"Path copied\"), Open in your file manager"},
+        {"by": "right-click a row", "does": "popover menu with: Show as a gallery (folders only: that folder's gallery), Copy Path (toasts \"Path copied\"), Open in your file manager"},
         {"by": "hover a row (tooltip)", "does": "the path (with ~); for pictures and other files with thumbnails, a larger thumbnail (about 240px) above the path"}
       ],
       "copy": ["code_view.show_gallery", "code_view.copy_path", "code_view.path_copied", "code_view.open_file_manager"],

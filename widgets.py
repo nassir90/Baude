@@ -12,6 +12,7 @@ import glob
 import json
 import math
 import os
+import re
 import struct
 import weakref
 import subprocess
@@ -915,6 +916,65 @@ def walk(widget):
     while child is not None:
         yield from walk(child)
         child = child.get_next_sibling()
+
+
+def copyable(widget, skip=None):
+    """widget's labels (not a button's, nor in skip) selectable, so what they say, an error or a path, can be copied
+    (BaudeInternal#432, #517). None is shown all selected as the focus comes to it (gtk-label-select-on-focus off:
+    labels())."""
+    def labels(w):
+        if w is skip or isinstance(w, Gtk.Button):
+            return
+        if isinstance(w, Gtk.Label):
+            yield w
+        child = w.get_first_child()
+        while child is not None:
+            yield from labels(child)
+            child = child.get_next_sibling()
+    for label in labels(widget):
+        label.set_selectable(True)
+    return widget
+
+
+def _copyable_made(cls, skip=None):
+    """Every cls made from now on copyable as it's made (its text: a status page's, a banner's, an alert's)."""
+    made = cls.__init__
+
+    def init(self, *args, **kwargs):
+        made(self, *args, **kwargs)
+        copyable(self, skip(self) if skip else None)
+        self.connect("map", lambda w: copyable(w, skip(w) if skip else None))  # (what's made as it's shown, too)
+    cls.__init__ = init
+
+
+if (_settings := Gtk.Settings.get_default()) is not None:  # (a selectable label the focus comes to isn't shown all
+    _settings.set_property("gtk-label-select-on-focus", False)  # selected, as if to be typed over: it's for copying)
+_copyable_made(Adw.StatusPage)
+_copyable_made(Adw.Banner)
+_copyable_made(Adw.AlertDialog, lambda d: d.get_extra_child())  # (its own rows: theirs to click)
+
+_SAYS_WHY = re.compile(r"(?:^|[\s(\"'])(?:~|\.{0,2})/[^\s/]+/|\S: \S")  # (a path in it, or a reason after a colon)
+
+
+def _toast_copied(toast):
+    """A toast that names a path or says why something failed has Copy, which copies what it says, and stays a while
+    longer to be read: a toast's own text can't be selected (BaudeInternal#517)."""
+    title = toast.get_title() or ""
+    if toast.get_button_label() or not _SAYS_WHY.search(title):
+        return
+    try:
+        said = Pango.parse_markup(title, -1, "\0")[2] if toast.get_use_markup() else title
+    except GLib.Error:
+        said = title
+    toast.set_button_label(wording.say("common.copy"))
+    toast.connect("button-clicked", lambda *_: Gdk.Display.get_default().get_clipboard().set(said))
+    if 0 < toast.get_timeout() < TOAST_COPY_S:
+        toast.set_timeout(TOAST_COPY_S)
+
+
+TOAST_COPY_S = 8
+_toast_made = Adw.Toast.__init__
+Adw.Toast.__init__ = lambda self, *a, **kw: (_toast_made(self, *a, **kw), _toast_copied(self))[1]
 
 
 def focus_shown(widget):

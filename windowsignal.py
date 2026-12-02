@@ -764,9 +764,8 @@ class WindowSignal:
             return
         self.hovered = uri
         surface = message = None
-        if uri and uri.startswith(REF_SCHEME):
-            name, _, message = uri[len(REF_SCHEME):].partition("#")
-            surface, message = urllib.parse.unquote(name), message or None
+        if (parts := markdownview.decode_link(uri) if uri else None) and parts[0] == "ref":
+            surface, message = parts[1:]
         ref = self.signal.refs.get(surface) if self.signal and surface else None
         git = ref if ref is not None and ref.status == "resolved" and ref.kind in ("commit", "branch") else None
         self.panel.git_page.hover(git)

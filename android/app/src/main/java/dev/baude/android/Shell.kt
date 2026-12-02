@@ -447,6 +447,7 @@ fun Empty(text: String) {
 @Composable
 fun StatusPage(icon: ImageVector, title: String, description: String? = null) {
     val c = LocalBaude.current
+    androidx.compose.foundation.text.selection.SelectionContainer {  // (what it says, an error or a path: copied)
     Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(icon, null, tint = c.dim, modifier = Modifier.size(64.dp.icon))
@@ -454,6 +455,7 @@ fun StatusPage(icon: ImageVector, title: String, description: String? = null) {
             textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 18.dp))
         if (description != null) Text(description, style = Type.body, color = c.dim,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
+    }
     }
 }
 

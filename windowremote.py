@@ -347,7 +347,10 @@ class WindowRemote:
         listed = r.sessions.get(parent["id"]) or {}
         self.agent_draft = {"parent": parent["id"], "parent_remote": r, "host": r,
                             "host_key": host_key(r), "host_name": remote_name(r), "cwd": listed.get("cwd"),
-                            "group": listed.get("group"), "account": None,
+                            "group": listed.get("group"),
+                            "account": (listed.get("account") or {}).get("id") or "",  # (the Bot's own, as its
+                            # host would give it: shown picked, so another's picked for it is: BaudeInternal#452)
+                            "account_program": model_program(listed.get("model") or self.model),
                             "bot_of": {"id": parent["id"], "name": (listed.get("bot") or {}).get("name") or "Bot",
                                        "host": (r.info or {}).get("id") or r.key}}
         self.model = listed.get("model") or self.model
@@ -400,7 +403,8 @@ class WindowRemote:
                       "effort": effort, "mode": self.mode, "group": agent.get("group"), "spawned_by": agent["parent"],
                       "bot_of": agent["bot_of"],  # (the Bot's chat, on whichever host it's started: #413)
                       **({"env": claude_env()} if r.mine else {}),
-                      **({"account": agent["account"]} if agent.get("account") is not None else {})}
+                      **({"account": self.draft_account(agent)} if model_program(self.model) in
+                         ("claude", "codex", "antigravity") else {})}
 
             def started(reply):
                 if self.agent_draft is not agent or self.agent_start_attempt is not attempt:

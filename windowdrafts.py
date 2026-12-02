@@ -1368,7 +1368,7 @@ class WindowDrafts:
         mine = [a for a in listed if a.get("provider") == program]
         cli = program != "antigravity" or ag_cli
         draft = getattr(self, "agent_draft", None)
-        on = (draft.get("account") if draft is not None else (self.chat_account_info() or {}).get("id")) or ""
+        on = (self.draft_account(draft) if draft is not None else (self.chat_account_info() or {}).get("id")) or ""
         gone = self.chat_account_gone()
         choices = ([(self.ACCOUNT, wording.say("subscriptions.cli_default"))] if cli else []) + \
             [(self.ACCOUNT + a["id"], a["name"]) for a in mine]
@@ -1393,6 +1393,11 @@ class WindowDrafts:
         self.provider_dd.set_visible(True)
         self.provider_dd.set_tooltip_text(wording.say("subscriptions.account_tip"))
 
+    def draft_account(self, draft):
+        """The subscription a Bot's New session draft starts on, as its picker shows it: the one picked (the Bot's own
+        at first) while its model's the provider it's of, else that provider's CLI sign-in; sent as it's started."""
+        return draft.get("account") or "" if draft.get("account_program") == model_program(self.model) else ""
+
     def chat_account_gone(self):
         """Is the chat on a subscription account since removed from its host?"""
         if self.remote is not None:
@@ -1410,7 +1415,7 @@ class WindowDrafts:
         name = next((a["name"] for a in self.host_accounts() if a["id"] == profile), None) or \
             wording.say("subscriptions.cli_default")
         if getattr(self, "agent_draft", None) is not None:
-            self.agent_draft["account"] = profile
+            self.agent_draft["account"], self.agent_draft["account_program"] = profile, model_program(self.model)
             self.sync_providers()
             return
         if self.remote is None:  # (a Claude Desktop chat's own claude, here: started again under it, resuming it,

@@ -69,7 +69,10 @@
       "name": "links",
       "shows": "In the link colour, underlined on hover. Kinds: [text](url) and bare http(s):// addresses (trailing punctuation left out) open in the browser. A path that exists (absolute, ~/, ./, ../, relative with an extension, or relative in a folder; optionally :line or :line:col), in prose or in `code`, relative to the chat's folder, is a link; its tooltip is the full path. A [text](path) link to an existing file (with #L12 or :12 for a line) is too, even without an extension. Paths that don't exist stay plain text. A claude.ai artifact link (https://claude.ai/artifact/… or /code/artifact/…) reads as the artifact's title followed by ↗ (\"Ops Dashboard ↗\"), or \"Claude artifact ↗\" until its title is known, tooltip the URL; a [text](artifact-url) keeps its own text plus ↗. A GitHub pull-request link is drawn as a PR pill (its state's colour, see the Signal area). Links are never fetched to preview.",
       "copy": [
-        "references.claude_artifact"
+        "references.claude_artifact",
+        "references.copy_name",
+        "tabs.copy_link",
+        "code_view.copy_path"
       ],
       "actions": [
         {
@@ -82,10 +85,27 @@
         },
         {
           "by": "right-click a link",
-          "does": "The label's own menu: Copy Link Address gives the path (with :line) or URL."
+          "does": "A menu of one item for what the link goes to, whole: Copy Link for a URL (a pull request's pill: its URL), Copy Path for a file, or a name that is one (its absolute path, :line after it; in a chat on another host, the path there), Copy Name for any other name (the name). With text selected, Copy after it, which gives a link in it as the link copies."
+        },
+        {
+          "by": "copy (⌘C / Ctrl+C, or Copy) a selection with a pull request's pill in it",
+          "does": "A pull request drawn as its number (a link's pill, a Signal one, PR #12 or owner/name#12 shortened to 12) is copied as its page's URL; one written as a bare #12 is copied as 12. The rest is copied as it reads. The phone's chat copies the same."
         }
       ],
       "decisions": [
+        {
+          "said": "File paths that links point to (a PDF that opens on a click, say) should be copyable from a right click, and a pull request link drawn as its number should copy as the link, while a bare number stays a number (paraphrased)",
+          "rule": "In Baude and Record, a link right-clicked in a chat offers its target whole (Copy Link, Copy Path), and a selection copied gives a contracted link's URL",
+          "decided": "2026-12-02",
+          "source": [
+            {
+              "issue": "BaudeInternal#486"
+            },
+            {
+              "issue": "BaudeInternal#490"
+            }
+          ]
+        },
         {
           "said": "PR numbers should be the same size as inline code; they're a bit too big (paraphrased)",
           "rule": "Every app draws a pull request's pill (its number, logo and patch) at inline code's size, never larger than the text round it, though in the prose font",

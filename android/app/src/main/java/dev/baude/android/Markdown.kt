@@ -221,7 +221,7 @@ private fun prPill(place: ChatPlace?, url: String, text: String?): String? {
     val n = m.groupValues[2].toInt()
     val (state, _) = PullStates.link(place, m.groupValues[1], n) ?: return null
     val label = PR_NUMBERED.replace(text ?: n.toString()) { if (it.groupValues[1].toInt() == n) n.toString() else it.value }
-    return "<pill state=\"${state ?: "unknown"}\" href=\"${escAttr(url)}\">${esc(label)}</pill>"
+    return "<pill state=\"${state ?: "unknown"}\" href=\"${escAttr(url)}\" contracted>${esc(label)}</pill>"
 }
 
 private fun linkMarkup(place: ChatPlace?, url: String, text: String?, markup: String?, pills: Boolean = false): String {
@@ -291,7 +291,7 @@ internal fun inlineMarkup(text: String, place: ChatPlace?, pills: Boolean = fals
 
 private val TAG = Regex("""<(/?)(b|i|s|code|a|ins|del)((?: [a-z]+="[^"]*")*)>""")
 private val ATTR = Regex(""" ([a-z]+)="([^"]*)"""")
-private val PILL = Regex("""<pill state="([^"]*)" href="([^"]*)">(.*?)</pill>""")
+private val PILL = Regex("""<pill state="([^"]*)" href="([^"]*)"( contracted)?>(.*?)</pill>""")
 private val PILL_MARK = Regex("(\\d+)")
 
 /** inlineMarkup's markup as styled text: links in the accent, underlined; a file's or a folder's goes to file, a
@@ -314,8 +314,9 @@ internal fun annotate(markup: String, accent: Color, open: (String) -> Unit, fil
             for (m in PILL_MARK.findAll(s)) {
                 append(unesc(s.substring(from, m.range.first)))
                 val p = pills[m.groupValues[1].toInt()]
-                pill(unesc(p.groupValues[3]), p.groupValues[1].takeIf { it != "unknown" }, unesc(p.groupValues[2]),
-                    minOf(1f, Tokens.Font.monoScale.toFloat()))
+                val href = unesc(p.groupValues[2])
+                pill(unesc(p.groupValues[4]), p.groupValues[1].takeIf { it != "unknown" }, href,
+                    minOf(1f, Tokens.Font.monoScale.toFloat()), copy = if (p.groupValues[3].isEmpty()) null else href)
                 from = m.range.last + 1
             }
             append(unesc(s.substring(from)))

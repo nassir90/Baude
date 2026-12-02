@@ -763,7 +763,7 @@ class SignalPage(panels.ExpandStack):
                                          GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
         options.append(self.master)  # (in line with what it may use)
         top.append(options)
-        self.summary = Gtk.Label(xalign=0, wrap=True)
+        self.summary = Gtk.Label(xalign=0, wrap=True, selectable=True)  # (the glossary folder it names: copied)
         self.summary.add_css_class("dim-label")
         self.summary.add_css_class("caption")
         top.append(self.summary)

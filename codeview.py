@@ -632,7 +632,8 @@ class CodePage(Gtk.Box):
         self.win, self.path, self.text, self.line, self.remote_file = win, None, "", None, None
         head = Gtk.Box(spacing=6)
         head.add_css_class("code-bar")  # (on the frame's colour, as the window's bars are: theming.CSS)
-        self.where = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START, hexpand=True)  # (the folder it's in)
+        self.where = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START, hexpand=True, selectable=True)  # (the
+        # folder it's in: copied, Select All taking it whole)
         self.where.add_css_class("dim-label")
         self.where.add_css_class("caption")
         head.append(self.where)
@@ -909,7 +910,7 @@ class FilesPage(Gtk.Box):
         titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
         self.title = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         self.title.add_css_class("heading")
-        self.where = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START)
+        self.where = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.START, selectable=True)
         self.where.add_css_class("dim-label")
         self.where.add_css_class("caption")
         titles.append(self.title)

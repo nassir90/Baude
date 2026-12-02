@@ -1153,6 +1153,8 @@ class ServerRunning:
                     s.proc.kill()
                 s.meta["archived"] = op == "archive"
                 s.meta.pop("bot_child_archive_at", None)
+                if op == "unarchive" and s.meta.pop("bot_child_done", None):  # (a Bot's child brought back: kept)
+                    s.meta["bot_child_reused"] = True
                 self.save(s)
                 if op == "archive":
                     self.inbox.chat_gone(s.id)  # (its model's asks still waiting: stopped)

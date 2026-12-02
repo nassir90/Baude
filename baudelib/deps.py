@@ -82,29 +82,13 @@ def hidden():
     return {n.strip() for n in os.environ.get("BAUDE_HIDE_DEPS", "").split(",") if n.strip()}
 
 
-# (where installers put a command, looked in after PATH: a host started by launchd or ssh has a short PATH, and an
-# installer's own folder may not be on it yet: BaudeInternal#437)
-BIN_FOLDERS = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.npm-global/bin", "~/.bun/bin", "/usr/bin",
-               "/snap/bin")
-
-
-def which(name):
-    """A command's path: PATH's, else the first of BIN_FOLDERS that has it, or None."""
-    if exe := shutil.which(name):
-        return exe
-    if os.sep in name:
-        return None
-    return next((p for d in BIN_FOLDERS if os.access(p := os.path.join(os.path.expanduser(d), name), os.X_OK)
-                 and os.path.isfile(p)), None)
-
-
 def _path(way):
     """The program a way finds (env, which, glob), or None."""
     if "env" in way:
         exe = os.environ.get(way["env"])
         return shutil.which(os.path.expanduser(exe)) if exe else None
     if "which" in way:
-        exe = which(way["which"])
+        exe = shutil.which(way["which"])
         return exe if exe != way.get("not") else None
     if "glob" in way:
         return next((p for p in sorted(glob.glob(os.path.expanduser(way["glob"]))) if os.access(p, os.X_OK)), None)

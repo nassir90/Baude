@@ -233,7 +233,7 @@
             },
             {
               "said": "(BaudeInternal#281, paraphrased) a subscription should have a toggle to auto disable on exhaustion",
-              "rule": "Every app's subscription ⋮ has Auto Disable on Exhaustion, a check item; while it's on, the host disables the subscription (as Disable does, its chats stopped) as soon as its chats' turns or a usage read say one of its limits is used up or extra usage is being billed (Claude's rate-limit events: a limit refused, at 100%, or using overage; Codex's rate-limit updates and usage reads: a window at 100%), or at once when it's turned on if the last reading says so; one disabled so is enabled again by itself as its limit resets (a minute after), or as a usage read says it isn't used up any more, Auto Resume on Reset on or not (BaudeInternal#467); one disabled by hand stays disabled till it's enabled by hand",
+              "rule": "Every app's subscription ⋮ has Auto Disable on Exhaustion, a check item; while it's on, the host disables the subscription (as Disable does, its chats stopped) as soon as its chats' turns or a usage read say one of its limits is used up or extra usage is being billed (Claude's rate-limit events: a limit refused, at 100%, or using overage; Codex's rate-limit updates and usage reads: a window at 100%), or at once when it's turned on if the last reading says so; one disabled so is enabled again by itself as its limit resets (a minute after), Auto Resume on Reset on or not (BaudeInternal#467); one whose reset isn't known (a spend control, say) stays disabled till it's enabled by hand; one disabled by hand stays disabled till it's enabled by hand",
               "decided": "2026-11-27",
               "source": [
                 {
@@ -243,7 +243,7 @@
             },
             {
               "said": "(BaudeInternal#467, paraphrased) a subscription disabled automatically on exhaustion should enable itself again once it isn't exhausted",
-              "rule": "A subscription Auto Disable on Exhaustion disabled is enabled again by its host as its limit resets, or as a usage read says it isn't used up, whether Auto Resume on Reset is on or not; one disabled by hand isn't",
+              "rule": "A subscription Auto Disable on Exhaustion disabled is enabled again by its host as its limit resets, whether Auto Resume on Reset is on or not; one disabled by hand isn't",
               "decided": "2026-12-02",
               "source": [
                 {

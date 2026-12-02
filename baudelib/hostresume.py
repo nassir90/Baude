@@ -165,7 +165,7 @@ def due(server):
     with server.lock:
         if server.stopped.is_set():
             return None
-        for key, off in accounts.auto_off().items():  # (Auto Resume on Reset or not: it's its chats', BaudeInternal#467)
+        for key, off in accounts.auto_off().items():
             if off["until"] is None:
                 continue
             if off["until"] > now:

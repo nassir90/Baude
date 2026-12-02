@@ -189,14 +189,11 @@ def _spent(server, key):
 
 def _exhausted(server, key, limits, provider):
     """A usage read's limits (limits) that say a subscription's used up: disabled if it auto-disables (its chats
-    stopped); that say it isn't, one that disabled itself as it was enabled again (BaudeInternal#467)."""
+    stopped)."""
     reset = accounts.limits_reset(limits, provider)
-    if accounts.limits_exhausted(limits, provider):
-        if accounts.exhausted(key, hostresume.after(reset) if reset is not None else None):
-            getattr(server, "subscription_disabled", lambda _key: None)(key)
-    elif limits and accounts.auto_off(key) is not None:
-        accounts.set_switch(key, disabled=False)
-        getattr(server, "subscription_switched", lambda: None)()
+    if accounts.limits_exhausted(limits, provider) and \
+            accounts.exhausted(key, hostresume.after(reset) if reset is not None else None):
+        getattr(server, "subscription_disabled", lambda _key: None)(key)
 
 
 def _usage(server, profile, provider, done):

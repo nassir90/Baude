@@ -48,6 +48,23 @@ MAX_IMAGE = 8 << 20  # (bytes of a picture Codex looked at, at most, shown in it
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Codex's own housekeeping (usage reporting, telemetry): nothing the user can do about it, at any level.
 QUIET_TARGETS = ("codex_analytics", "codex_otel", "codex_feedback")
+# (a directive Codex's model writes on a line of its own for Codex's own app to draw: ::browser-complete{title="…"},
+# ::git-stage{cwd="…"}: its title said in italics, one with none left out, BaudeInternal#511)
+DIRECTIVE = re.compile(r"^[ \t]*::([a-z][\w-]*)\{([^\n]*)\}[ \t]*$\n?", re.M)
+DIRECTIVE_TITLE = re.compile(r'\btitle="((?:[^"\\]|\\.)*)"')
+
+
+def directives(text):
+    """text with Codex's directives (DIRECTIVE) said as their titles, in italics, on their lines, else left out."""
+    def said(m):
+        title = DIRECTIVE_TITLE.search(m[2])
+        if title is None:
+            return ""
+        words = title[1].replace('\\"', '"').strip().replace("*", "\\*")
+        return f"*{words}*\n" if words else ""
+    return DIRECTIVE.sub(said, text) if "::" in text else text
+
+
 # (a tool call's failure in Codex's own words that say nothing to its user, said plainly: one line, as every error of
 # Codex's is, BaudeInternal#322, #513)
 PLAINLY = ((re.compile(r"write_stdin failed: Unknown process id\b"), "model_providers.codex_process_ended"),)
@@ -495,6 +512,7 @@ class CodexProc(AppServer):
         self.effort = codex_effort(catalog, model, effort)
         self.init_rid = "codex-initialize"
         self.asks, self.streams, self.patches = {}, {}, {}
+        self.held = {}  # (an item's streamed text not sent yet: a line that may be a directive, till it's whole)
         self.tools = set()
         self.inputs = deque()
         self.steers = []  # (messages sent as a turn's being started: given it once it has (steer))
@@ -678,6 +696,7 @@ class CodexProc(AppServer):
             self.starting = True
             self.interrupting = False
             self.streams.clear()
+            self.held.clear()
             self.tools.clear()
             self.patches.clear()
             self.asks.clear()
@@ -742,7 +761,17 @@ class CodexProc(AppServer):
             self.rpc("turn/interrupt", {"threadId": self.thread, "turnId": self.turn},
                      lambda _: None, lambda error: self.emit("_stderr", text=error))
 
-    def delta(self, item_id, text):
+    def delta(self, item_id, text, done=False):
+        """Streamed text of an item's, sent on with its directives said as the finished reply says them (directives):
+        a line that may be one held till it's whole; done: the item's finished, what's held sent."""
+        text = self.held.pop(item_id, "") + text
+        if not done:
+            start = text.rfind("\n") + 1
+            if text[start:].lstrip()[:2] in ("", ":", "::") and text[start:]:
+                text, self.held[item_id] = text[:start], text[start:]
+        text = directives(text)
+        if not text:
+            return
         if item_id not in self.streams:
             index = self.streams[item_id] = next(self.indices)
             self.emit("stream_event", event={"type": "message_start", "message": {"id": item_id}})
@@ -757,9 +786,11 @@ class CodexProc(AppServer):
     def item(self, item, completed):
         kind, item_id = item["type"], item["id"]
         if kind in ("agentMessage", "plan") and completed:
+            if item_id in self.held:
+                self.delta(item_id, "", done=True)
             if kind == "agentMessage":
-                self.last_text = item["text"]
-            self.assistant(item_id, {"type": "text", "text": item["text"]})
+                self.last_text = directives(item["text"])
+            self.assistant(item_id, {"type": "text", "text": directives(item["text"])})
         elif kind == "reasoning" and completed and item.get("summary"):
             self.assistant(item_id, {"type": "thinking", "thinking": "\n".join(item["summary"])})
         elif kind == "contextCompaction":  # (its conversation compacted: marked in the chat as Claude Code's is, #324)

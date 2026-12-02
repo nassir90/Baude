@@ -172,6 +172,10 @@ An entry or a part may carry:
   The owner asked that error text and file paths be selectable so agent error logs can be copied, and that other
   places where text can't be selected for no reason be found (paraphrased). Source: `[{"issue":
   "BaudeInternal#432"}, {"issue": "BaudeInternal#517"}]`.
+- **Codex's directives are said as their titles.** A line a Codex model writes for Codex's own app to draw
+  (`::browser-complete{title="Found Chrome access blocked"}`, `::git-stage{…}`) is shown in its reply as its title in
+  italics on its line, and left out where it has none, never as the raw directive. The owner asked that these be
+  handled better (paraphrased). Source: `[{"issue": "BaudeInternal#511"}]`.
 - **A Codex chat says Codex's errors in one line, plainly.** An error in Codex's log is said once in the chat, as
   "Codex: <what's wrong>" (its first line; the lines it says follow aren't shown), a tool call's failure included (a
   patch that didn't apply); one whose words say nothing to its user is said plainly (write_stdin's "Unknown process id

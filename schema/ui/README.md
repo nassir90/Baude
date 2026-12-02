@@ -176,6 +176,12 @@ An entry or a part may carry:
   (`::browser-complete{title="Found Chrome access blocked"}`, `::git-stage{…}`) is shown in its reply as its title in
   italics on its line, and left out where it has none, never as the raw directive. The owner asked that these be
   handled better (paraphrased). Source: `[{"issue": "BaudeInternal#511"}]`.
+- **A Codex chat says Codex's errors in one line, plainly.** An error in Codex's log is said once in the chat, as
+  "Codex: <what's wrong>" (its first line; the lines it says follow aren't shown), a tool call's failure included (a
+  patch that didn't apply); one whose words say nothing to its user is said plainly (write_stdin's "Unknown process id
+  N": "the command it was writing to had already ended"). The owner asked for a nicer one-line Codex error, and that
+  the write_stdin one be handled better (paraphrased). Source: `[{"issue": "BaudeInternal#322"}, {"issue":
+  "BaudeInternal#513"}]`.
 - **Every piece of text starts with a capital letter.** Whatever an app puts on screen starts with a capital: notes and
   messages (a chat's SystemNote, an error, a status line) in sentence case ("Interrupted", "Model → Opus", "Committed on
   main", "Claude couldn't save this chat: the disk is full"), buttons, menu items and links in Title Case ("Show in

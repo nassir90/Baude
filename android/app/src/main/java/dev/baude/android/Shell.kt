@@ -51,6 +51,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -328,6 +330,35 @@ private const val CHAT_LEAST = 160f   // (the chat at its narrowest beside them)
 private const val CLOSE_WITHIN = 24f  // (panels.PaneSlide.CLOSE_WITHIN)
 private const val GRIP = 16f          // (the rule's width to a finger)
 
+/** A row that scrolls sideways (scroll: its horizontalScroll), each item placed with item(i): the current one
+ * scrolled into view as it changes, only as far as it takes and not at all if it's in view already (a tap on a button
+ * in view didn't scroll the bar, BaudeInternal#535). The bottom bars' and the browser's tab strip's. */
+class Strip(val scroll: androidx.compose.foundation.ScrollState, private val margin: Int) {
+    internal val spans = HashMap<Int, IntRange>()
+    fun item(i: Int): Modifier = Modifier.onPlaced { at ->
+        val x = at.positionInParent().x.toInt()
+        spans[i] = x..(x + at.size.width)
+    }
+
+    suspend fun show(i: Int) {
+        val span = spans[i] ?: return
+        val from = scroll.value
+        val to = from + scroll.viewportSize
+        val start = (span.first - margin).coerceAtLeast(0)
+        val end = span.last + margin
+        if (start < from) scroll.animateScrollTo(start)
+        else if (end > to) scroll.animateScrollTo((end - scroll.viewportSize).coerceAtMost(scroll.maxValue))
+    }
+}
+
+@Composable
+fun rememberStrip(current: Int): Strip {
+    val margin = with(androidx.compose.ui.platform.LocalDensity.current) { 6.dp.roundToPx() }
+    val strip = remember { Strip(androidx.compose.foundation.ScrollState(0), margin) }
+    LaunchedEffect(current, strip.scroll.maxValue) { strip.show(current) }
+    return strip
+}
+
 /** Baude's side panel's switcher as a bottom bar (Adw.ViewSwitcher, narrow: each page's icon over its title, the one
  * shown raised), a row that scrolls when it's wider than the phone. */
 @Composable
@@ -336,16 +367,13 @@ fun BottomBar(pages: List<Page>, current: Int, modifier: Modifier = Modifier, pi
     val skin = LocalSkin.current?.takeIf { it.look("bottomBar") == "shelf" && it.presents.isNotEmpty() }
     if (skin != null) { ShelfBar(skin, pages, current, modifier, pick); return }
     LocalSkin.current?.takeIf { it.look("bottomBar") == "orbs" }?.let { OrbBar(it, pages, current, modifier, pick); return }
-    val scroll = rememberScrollState()
-    LaunchedEffect(current, scroll.maxValue) { // (the page shown in view, where they don't all fit)
-        if (pages.size > 1) scroll.animateScrollTo(scroll.maxValue * current / (pages.size - 1))
-    }
+    val strip = rememberStrip(current)
     Box(modifier.fillMaxWidth().background(c.frame).navigationBarsPadding(), contentAlignment = Alignment.Center) {
-        Row(Modifier.horizontalScroll(scroll).padding(horizontal = 6.dp, vertical = 6.dp),
+        Row(Modifier.horizontalScroll(strip.scroll).padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             pages.forEachIndexed { i, p ->
                 val on = i == current
-                Column(Modifier.widthIn(min = 64.dp).clip(RoundedCornerShape(8.dp))
+                Column(Modifier.widthIn(min = 64.dp).then(strip.item(i)).clip(RoundedCornerShape(8.dp))
                     .background(if (on) c.fg.copy(alpha = 0.10f) else c.frame).clickable { pick(i) }
                     .padding(horizontal = 8.dp, vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(p.icon, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
@@ -363,22 +391,19 @@ fun BottomBar(pages: List<Page>, current: Int, modifier: Modifier = Modifier, pi
 @Composable
 private fun ShelfBar(skin: Skin, pages: List<Page>, current: Int, modifier: Modifier, pick: (Int) -> Unit) {
     val c = LocalBaude.current
-    val scroll = rememberScrollState()
-    LaunchedEffect(current, scroll.maxValue) {
-        if (pages.size > 1) scroll.animateScrollTo(scroll.maxValue * current / (pages.size - 1))
-    }
+    val strip = rememberStrip(current)
     val tag = Skin.color(skin.shelf.optString("tag"), androidx.compose.ui.graphics.Color(0xFFFBF5E6))
     val ink = Skin.color(skin.shelf.optString("tagInk"), androidx.compose.ui.graphics.Color(0xFFA3141C))
     val twine = Skin.color(skin.shelf.optString("twine"), androidx.compose.ui.graphics.Color(0xFFD8C08A))
     Box(modifier.fillMaxWidth().background(c.frame).navigationBarsPadding()) {
         // (the shelf's board behind the tags, its snow behind the presents' feet)
         Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(30.dp).shelf(skin))
-        Row(Modifier.horizontalScroll(scroll).padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 8.dp),
+        Row(Modifier.horizontalScroll(strip.scroll).padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
             pages.forEachIndexed { i, p ->
                 val on = i == current
                 val lift by androidx.compose.animation.core.animateDpAsState(if (on) 7.dp else 0.dp)
-                Column(Modifier.width(70.dp).clip(RoundedCornerShape(8.dp)).clickable { pick(i) },
+                Column(Modifier.width(70.dp).then(strip.item(i)).clip(RoundedCornerShape(8.dp)).clickable { pick(i) },
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     // the present (a picture of it, rendered in 3D), the page's icon on a label on its front, a soft
                     // shadow where it stands
@@ -407,22 +432,19 @@ private fun ShelfBar(skin: Skin, pages: List<Page>, current: Int, modifier: Modi
 @Composable
 private fun OrbBar(skin: Skin, pages: List<Page>, current: Int, modifier: Modifier, pick: (Int) -> Unit) {
     val c = LocalBaude.current
-    val scroll = rememberScrollState()
-    LaunchedEffect(current, scroll.maxValue) {
-        if (pages.size > 1) scroll.animateScrollTo(scroll.maxValue * current / (pages.size - 1))
-    }
+    val strip = rememberStrip(current)
     val ink = Skin.color(skin.orbs.optString("ink"), c.fg)
     val bob = skin.orbs.optDouble("bob", 0.0).toFloat()
     val over = ThemeScene.shot.value != null // (the scene behind it: see-through, on glass; else on the frame)
     Box(modifier.fillMaxWidth().background(if (over) androidx.compose.ui.graphics.Color.Transparent else c.frame).navigationBarsPadding()) {
         Box(Modifier.matchParentSize().padding(horizontal = 6.dp, vertical = 3.dp)
             .then(if (over) Modifier.liquid(skin, 26.dp, seed = 11, fillKey = "bar") else Modifier))
-        Row(Modifier.horizontalScroll(scroll).padding(horizontal = 10.dp, vertical = 6.dp).coversScene(),
+        Row(Modifier.horizontalScroll(strip.scroll).padding(horizontal = 10.dp, vertical = 6.dp).coversScene(),
             horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
             pages.forEachIndexed { i, p ->
                 val on = i == current
                 val size by androidx.compose.animation.core.animateDpAsState(if (on) 44.dp else 36.dp)
-                Column(Modifier.width(72.dp).clip(RoundedCornerShape(12.dp)).clickable { pick(i) },
+                Column(Modifier.width(72.dp).then(strip.item(i)).clip(RoundedCornerShape(12.dp)).clickable { pick(i) },
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Orb(skin, i, on, p.icon, Modifier.size(size).graphicsLayer {
                         translationY = if (on && bob > 0f) kotlin.math.sin(SkinClock.t.floatValue * 2.1f) * bob * density else 0f

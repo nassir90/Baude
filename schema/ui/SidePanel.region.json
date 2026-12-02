@@ -232,6 +232,16 @@
           "message": "30af64bb-6804-4040-984b-d3fd2a444e53"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#535, paraphrased) on the phone, tapping a button on the bottom bar scrolls the bar; it shouldn't",
+      "rule": "Every app's row of pages or tabs that scrolls sideways (the phone's bottom bar, its themed bars, the browser's tab strip; Baude's switcher) scrolls only to bring the one shown into view, only as far as that takes, and not at all when it's in view already (the phone's Strip).",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#535"
+        }
+      ]
     }
   ],
   "scenes": [

@@ -153,14 +153,21 @@ class SidePanel(Gtk.Box):
     styled = False
 
     def page_in_view(self):
-        """The switcher scrolled so the page shown's button is in view (the phone's bottom bar's does the same)."""
-        adj = self.switcher_scroll.get_hadjustment()
-        name = self.stack.get_visible_child_name()
-        pages = self.stack.get_pages()
-        n = pages.get_n_items()
-        i = next((k for k in range(n) if pages.get_item(k).get_name() == name), None)
-        if i is not None and n > 1 and adj.get_upper() > adj.get_page_size():
-            adj.set_value((adj.get_upper() - adj.get_page_size()) * i / (n - 1))
+        """The switcher scrolled so the page shown's button is in view: only as far as that takes, not at all if it's
+        in view already (the phone's bottom bar's Strip does the same, BaudeInternal#535)."""
+        adj, view = self.switcher_scroll.get_hadjustment(), self.switcher_scroll.get_child()
+        btn = next((w for w in widgets.walk(self.switcher) if isinstance(w, Gtk.ToggleButton) and w.get_active()), None)
+        if btn is None or view is None or adj.get_upper() <= adj.get_page_size():
+            return False
+        ok, b = btn.compute_bounds(view)
+        if not ok:
+            return False
+        at, page, margin = adj.get_value(), adj.get_page_size(), 6
+        start, end = b.get_x() + at - margin, b.get_x() + b.get_width() + at + margin
+        if start < at:
+            adj.set_value(max(0, start))
+        elif end > at + page:
+            adj.set_value(min(adj.get_upper() - page, end - page))
         return False
 
     def __init__(self, win):

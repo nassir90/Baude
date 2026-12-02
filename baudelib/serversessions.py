@@ -1605,8 +1605,8 @@ class ServerSessions:
         return min(soon, BOT_CHILD_RECHECK_S) if held and soon is not None else BOT_CHILD_RECHECK_S if held else soon
 
     def bot_child_spoken_to(self, s):
-        """A message to a finished Bot child takes it off the archive clock for good."""
-        if s.meta.pop("bot_child_archive_at", None) is not None:
+        """A message to a finished Bot child (on the clock, or held off it at work) takes it off the clock for good."""
+        if s.meta.pop("bot_child_archive_at", None) is not None or s.meta.pop("bot_child_done", None):
             s.meta["bot_child_reused"] = True
 
     def bot_child_finished(self, s, followed):
@@ -1640,6 +1640,7 @@ class ServerSessions:
             if self.at_work(s):
                 if due is not None:
                     s.meta.pop("bot_child_archive_at")
+                    s.meta["bot_child_done"] = True  # (one clocked before it was kept: put back once it's done)
                     self.save(s)
                     self.dirty = True
             elif due is None:

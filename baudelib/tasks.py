@@ -727,12 +727,21 @@ class Tasks:
             st.put_run(run)
             token = secrets.token_hex(16)
             self.running[run["id"]] = {"sid": s.id, "task": task["id"], "name": task["name"], "proc": None,
+                                       "started": run.get("started"),
                                        "token": token, "stop": None,
                                        "by": by if kind == "manual" else s.meta.get("started_by"), "waited": waited}
         threading.Thread(target=self._run, args=(s.id, st, dict(task), run, token), daemon=True,
                          name=f"task-{run['id']}").start()
         self.server.changed()
         return dict(run)
+
+    def runs_of(self, sid):
+        """The runs of a Bot's tasks going now, as its listing says them (the Inbox's Running, BaudeInternal#530):
+        [{run, task, name, started, asking}], oldest first."""
+        with self.lock:
+            return sorted(({"run": rid, "task": r["task"], "name": r.get("name") or "", "started": r.get("started"),
+                            "asking": bool(r.get("asking"))} for rid, r in self.running.items() if r["sid"] == sid),
+                          key=lambda r: r["started"] or 0)
 
     def running_for(self, sid):
         """Is a run of a task going for the chat sid (its Bot's, or one it ran)?"""

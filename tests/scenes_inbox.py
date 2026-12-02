@@ -530,6 +530,33 @@ def _(app):
     return win
 
 
+@scene("inbox-running", "The Inbox's Running: each chat at a turn with its model and host, a Bot's task's run under "
+                       "it, and the hosts filter beside the heading", size=SIZE)
+def _(app):
+    win = base(app, keys=())
+    server = P.NET["lab"][0]
+    bot = server.sessions[P.NET["ids"]["Write the release notes for 2.4"]]
+    busy = server.sessions[P.NET["ids"]["Speed up the tokenizer's hot loop"]]
+    with server.lock:
+        was = busy.busy
+        busy.busy = True
+        server.tasks.running["run-scene"] = {"sid": bot.id, "task": "t-scene", "name": "Nightly deploy check",
+                                             "proc": None, "token": "x", "stop": None, "started": time.time()}
+        server.changed()
+
+    def gone(*_):
+        with server.lock:
+            busy.busy = was
+            server.tasks.running.pop("run-scene", None)
+            server.changed()
+    win.connect("unrealize", gone)
+    T.wait_for(lambda: any(s.get("task_runs") for s in inboxview.network().sessions()), "the run listed", 20)
+    page = win.open_inbox()
+    T.pump(1)
+    tall(win, page, page.col)
+    return win
+
+
 @scene("inbox-waiting", "The Inbox's titled permission and a chat cut short by a restart", size=SIZE)
 def _(app):
     win = base(app, keys=())

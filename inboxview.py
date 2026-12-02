@@ -1215,7 +1215,8 @@ class InboxPage(Gtk.ScrolledWindow):
         self.col.append(self.dismissed_box)                                             # over each day's)
         self.day_heads = {}  # (a day's key, sessionlist.date_group's: its heading)
         self.others = pickers.TreeList(selection_mode=Gtk.SelectionMode.NONE, css_classes=["navigation-sidebar"])
-        self.others.connect("row-activated", lambda _l, row: getattr(row, "info", None) and self.open_chat(row.info))
+        self.others.connect("row-activated", lambda _l, row: getattr(row, "info", None) and
+                            self.open_chat(row.info, tasks=getattr(row, "tasks", False)))
         others = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["session-sidebar"])
         others.append(self.others)
         self.col.append(others)
@@ -1229,8 +1230,10 @@ class InboxPage(Gtk.ScrolledWindow):
     def open_ask(self, ask):
         self.win.open_ask(ask["server"].key, ask["id"])
 
-    def open_chat(self, info):
+    def open_chat(self, info, tasks=False):
         self.win.show_chat()
+        if tasks:  # (a task's run: its Bot's Tasks page beside its chat)
+            self.win.show_panel(True, "tasks")
         if info["id"] == self.win.session_id:
             return
         self.win.open_remote_soon(info)
@@ -1309,16 +1312,32 @@ class InboxPage(Gtk.ScrolledWindow):
         self.dismissed_label.set_visible(bool(gone))
         self.dismissed_box.set_visible(bool(gone) and self.dismissed_open)
 
+    def running_hosts(self):
+        """Running's host filter (hostfilter's, kept as inbox_running_hosts): made once, as Running's first drawn."""
+        if getattr(self, "hosts_filter", None) is None:
+            import hostfilter
+            self.hosts_filter = hostfilter.HostsFilter(self.win, "inbox_running_hosts", self.refilter)
+            self.hosts_filter.add_css_class("flat")
+            self.hosts_filter.add_css_class("dim-label")  # (quiet beside the heading, as its own words are)
+            self.hosts_filter.add_css_class("caption")
+        return self.hosts_filter
+
+    def refilter(self):
+        self.others_key = None
+        self.fill_others()
+
     def fill_others(self):
         listed = [s for s in network().sessions() if not s.get("archived") and not s.get("draft")]
         pending = [s for s in listed if s.get("state") == "waiting" or s.get("asks") or s.get("cut")]
-        running = [s for s in listed if s.get("state") == "working" and s not in pending]
+        shown = {key for key, _where, _name in self.running_hosts().shown()}
+        running = [s for s in listed if (s.get("state") == "working" or s.get("task_runs")) and s not in pending
+                   and host_key_of(s) in shown]
         def up(s):  # (its host there now or not: rows drawn while it was gone drawn again as it's back, #376)
             return getattr(s.get("server") or s.get("remote"), "state", None)
         key = tuple((s["id"], s.get("state"), s.get("cut"), up(s),
                      tuple((a.get("request_id"), a.get("tool"), str(a.get("input"))) for a in s.get("asks") or []))
                     for s in pending) + \
-            ("|",) + tuple((s["id"], up(s)) for s in running)
+            ("|",) + tuple((s["id"], up(s), s.get("model"), str(s.get("task_runs"))) for s in running)
         if key == self.others_key:
             return
         self.others_key = key
@@ -1332,6 +1351,10 @@ class InboxPage(Gtk.ScrolledWindow):
             if not group or sidebar is None:
                 continue
             box = markdownview.group_header(heading, name in folded, lambda name=name: self.fold(name))
+            if group is running:  # (which hosts' it lists: #519)
+                if (f := self.running_hosts()).get_parent() is not None:
+                    f.get_parent().remove(f)
+                box.append(f)
             box.set_margin_top(tokens.px("rows.header-top"))
             box.set_margin_start(tokens.px("rows.header-start"))
             self.others.append(Gtk.ListBoxRow(child=box, activatable=False, selectable=False))
@@ -1370,9 +1393,15 @@ class InboxPage(Gtk.ScrolledWindow):
                             row.get_child().append(go)
                     row.dot.set_state("waiting")
                 else:
-                    row.dot.set_state("working")
+                    row.dot.set_state("working" if s.get("state") == "working" else "inactive")
+                    tag = Gtk.Label(label=running_said(s), valign=Gtk.Align.CENTER, ellipsize=Pango.EllipsizeMode.END,
+                                    max_width_chars=34)  # (its model and host: what runs it, where, #519)
+                    tag.add_css_class("row-tag")
+                    before_dot(row, tag)
                 row.info = info
                 self.others.append(row)
+                for run in s.get("task_runs") or [] if group is running else []:  # (its tasks' runs under it: #530)
+                    self.others.append(task_run_row(run, row, info))
 
     def fold(self, name):
         """Pending's or Running's arrow: that section folded, or opened, and kept so."""
@@ -1399,6 +1428,36 @@ class InboxPage(Gtk.ScrolledWindow):
         remote.request({"op": "input", "session": session["id"], "msg": {"type": "control_response",
                        "response": {"subtype": "success", "request_id": rid, "response": response}}},
                        lambda reply: toast(self, wording.say("inbox.not_waiting")) if reply.get("op") == "error" else None)
+
+
+def host_key_of(s):
+    """The key a listed chat's host goes by in a hosts filter (hostfilter's): local for this machine's."""
+    r = s.get("server") or s.get("remote")
+    return "local" if r is None or getattr(r, "mine", False) else r.key
+
+
+def running_said(s):
+    """What a running chat runs on, as Running's rows say it: its model, then its host."""
+    from sessionlist import THIS_MACHINE, remote_name
+    r = s.get("server") or s.get("remote")
+    model = providerslib.model_name(s.get("model") or "", ((r.info or {}).get("models") if r is not None else None) or ())
+    return " · ".join(x for x in (model, THIS_MACHINE if r is None or r.mine else remote_name(r)) if x)
+
+
+def task_run_row(run, under, info):
+    """A Bot's task's run in Running, under the Bot's row: Task “name”, its dot (waiting while it asks), its tree's line
+    to the Bot; opening it opens the Bot's Tasks page."""
+    row = Gtk.ListBoxRow(activatable=True)
+    box = Gtk.Box(spacing=8, margin_start=10 + pickers.TreeList.INDENT, margin_end=10, margin_top=4, margin_bottom=4)
+    title = Gtk.Label(label=wording.say("inbox_reply.task", task=run.get("name") or ""), xalign=0, hexpand=True,
+                      ellipsize=Pango.EllipsizeMode.END)
+    box.append(title)
+    from sessionsidebar import StatusDot
+    dot = StatusDot("waiting" if run.get("asking") else "working")
+    box.append(dot)
+    row.set_child(box)
+    row.tree_parent, row.tree_anchor, row.info, row.tasks = under, title, info, True
+    return row
 
 
 def before_dot(row, w):

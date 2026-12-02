@@ -396,7 +396,8 @@ def codex_effort(catalog, value, effort):
 
 
 def codex_exe():
-    return shutil.which(os.environ.get("BAUDE_CODEX", "codex"))
+    from baudelib import deps
+    return deps.program("codex")
 
 
 ANTIGRAVITY_DEFAULT = {"value": "antigravity/default", "displayName": "Antigravity (default model)"}

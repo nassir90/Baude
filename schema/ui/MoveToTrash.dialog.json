@@ -29,5 +29,13 @@
       ]
     }
   ],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#524, paraphrased) Pressing Tab should also work in the Move to Trash confirmation dialog",
+      "rule": "In every app's Move to Trash dialog, Tab and Shift+Tab step cleanly between Cancel and Move to Trash with no non-interactive container stop in between, showing a visible keyboard focus ring while stepping with Tab through the shared dialog Tab helper.",
+      "decided": "2026-12-02",
+      "source": [{"issue": "BaudeInternal#524"}]
+    }
+  ],
   "scenes": ["53b-sidebar-menu", "55g-network-session-menu"]
 }

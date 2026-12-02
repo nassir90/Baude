@@ -567,6 +567,7 @@ class HostAccess:
             ask(self.where, {"op": "access_set", "groups": groups}, self.took)
         dlg.connect("response", answered)
         dlg.present(self.page.get_root())
+        entry.grab_focus()
         return dlg
 
 

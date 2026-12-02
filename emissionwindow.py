@@ -715,6 +715,9 @@ class Window(Adw.ApplicationWindow):
                 self.asking[web].remove(dlg)
             self.show_pages()
         dlg.connect("closed", closed)
+        if isinstance(dlg, Adw.AlertDialog) and not getattr(dlg, "_tab_nav", None):
+            import widgets
+            widgets.dialog_tabs(dlg)
         dlg.present(self)
 
     def say(self, heading, body):

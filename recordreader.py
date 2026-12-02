@@ -380,7 +380,7 @@ class PagesList(Gtk.Box):
 
     def new_page(self, under=None):
         """A page, its name typed in: the list's +, or New Page… on one (under: its name), the new one under it."""
-        d = Adw.AlertDialog(heading="New page", body=f"Under {under}" if under else "")
+        d = Adw.AlertDialog(heading="New page", body=f"Under {under}" if under else "", close_response="cancel")
         e = Gtk.Entry(activates_default=True)
         d.set_extra_child(e)
         d.add_response("cancel", wording.say("common.cancel"))

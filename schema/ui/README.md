@@ -291,3 +291,16 @@ An entry or a part may carry:
   can be told apart without going by times alone. The coordinator's plan, which the owner approved ("You can build
   this", owner, 2026-11-27 session). Source: `[{"session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685", "message":
   "4d4c11e9-63d0-4c6d-ba40-6c8dc5ead7c9"}]`.
+- **Tab moves cleanly through every dialog.** In every dialog of every app (Make Bot / Bot Settings, Move to Trash,
+  Rename, New Group, Add Host, Send Feedback, Add account, Record's alerts, Emission's prompts, and all other
+  confirmation and form dialogs), Tab and Shift+Tab cycle through visible, enabled controls in a predictable order
+  through one shared helper (`widgets.dialog_tabs` on the desktop): form controls first (with secondary switchers such
+  as Add account's Login | Token | Folder moved to the end of the form), then the dialog's response buttons in declared
+  order (Cancel before the action button, regardless of horizontal or vertical layout), skipping non-interactive
+  containers such as an alert's body scroller. While stepping with Tab, the focused control shows a keyboard focus ring
+  (`.tab-focus`), cleared on click, focus change or close so clicked buttons keep no ring. Controls that use Tab
+  themselves (folder path completion, autocomplete popups, markdown list indentation) still take Tab when active. The
+  owner asked for Tab in Add account to skip straight to the chosen box (2026-11-27), for Tab in Make Bot to reach
+  Cancel in one press and Save in two and to consolidate dialog Tab logic across the codebase (2026-11-30, paraphrased),
+  and for Tab to work in Move to Trash as well (2026-12-02, paraphrased). Source: `[{"issue": "BaudeInternal#294"},
+  {"issue": "BaudeInternal#429"}, {"issue": "BaudeInternal#524"}]`.

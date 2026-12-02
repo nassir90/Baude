@@ -32,7 +32,7 @@ gi.require_version("Adw", "1")
 gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
-from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
+from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 from lookup import find_spans, full_time  # noqa: E402,F401
 import pointers  # noqa: E402
 import fontsetup  # noqa: E402  (the code font, and its size beside the prose)
@@ -1020,6 +1020,8 @@ def free_closed_windows(app):
         if dialog is not None and not getattr(dialog, "freed_when_closed", False):
             dialog.freed_when_closed = True
             dialog.connect("closed", discard)
+        if isinstance(dialog, Adw.AlertDialog) and not getattr(dialog, "_tab_nav", None):
+            dialog_tabs(dialog)
 
     def removed(_app, window):
         GLib.idle_add(closed, window)
@@ -1059,6 +1061,163 @@ def _children(widget):
     while c is not None:
         yield c
         c = c.get_next_sibling()
+
+
+_TAB_MODS = Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.META_MASK
+_ENTRY_WRAPPERS = (Gtk.Entry, Gtk.PasswordEntry, Gtk.SearchEntry, Gtk.SpinButton, Adw.EntryRow)
+
+
+def _tab_stops(widget):
+    """Focusable controls inside widget in tree order, skipping non-interactive containers and internal sub-widgets."""
+    if not (widget.get_visible() and widget.get_sensitive() and widget.get_can_focus()):
+        return []
+    if isinstance(widget, _ENTRY_WRAPPERS):
+        text = next((c for c in walk(widget) if isinstance(c, Gtk.Text) and c.get_focusable()), None)
+        return [text] if text is not None else ([widget] if widget.get_focusable() else [])
+    if isinstance(widget, Gtk.DropDown):
+        btn = next((c for c in walk(widget) if isinstance(c, Gtk.ToggleButton) and c.get_focusable()), None)
+        return [btn] if btn is not None else []
+    if isinstance(widget, (Gtk.Button, Gtk.CheckButton, Gtk.Switch, Gtk.Text, Gtk.TextView, Gtk.Scale)):
+        return [widget] if widget.get_focusable() else []
+    if isinstance(widget, Adw.ActionRow):
+        if widget.get_activatable_widget() is not None:
+            return [s for c in _children(widget) for s in _tab_stops(c)]
+        return [widget] if (widget.get_activatable() and widget.get_focusable()) else []
+    if isinstance(widget, (Gtk.ListBoxRow, Gtk.FlowBoxChild)):
+        children = [s for c in _children(widget) for s in _tab_stops(c)]
+        return children or ([widget] if widget.get_focusable() else [])
+    return [s for c in _children(widget) for s in _tab_stops(c)]
+
+
+def _tab_wrapper(stop):
+    """The framed control owning stop (its Entry / EntryRow / composer box, else stop itself), for focus and its ring."""
+    if isinstance(stop, Gtk.Text):
+        for cls in _ENTRY_WRAPPERS:
+            if (anc := stop.get_ancestor(cls)) is not None:
+                return anc
+    if isinstance(stop, Gtk.TextView):
+        w = stop.get_parent()
+        while w is not None and not isinstance(w, Adw.Dialog):
+            if w.has_css_class("composer-box"):
+                return w
+            w = w.get_parent()
+    return stop
+
+
+def _dedupe(items):
+    seen, out = set(), []
+    for item in items:
+        if id(item) not in seen:
+            seen.add(id(item))
+            out.append(item)
+    return out
+
+
+def dialog_tabs(dialog, order=None, tail=()):
+    """Shared Tab / Shift+Tab navigation for a dialog: walks its visible, sensitive controls in a clean cycle, skips
+    Adw.AlertDialog's internal body ScrolledWindow, and shows a keyboard focus ring (.tab-focus) while stepping with
+    Tab (cleared on click, focus change or close). order: explicit sequence of widgets/containers; tail: widgets moved
+    to the end of extra_child stops before the response buttons."""
+    if getattr(dialog, "_tab_nav", None):
+        dialog._tab_nav["order"] = order
+        dialog._tab_nav["tail"] = tuple(tail)
+        return dialog
+
+    cfg = {"order": order, "tail": tuple(tail), "ring": None, "watch": None, "attached": False}
+    dialog._tab_nav = cfg
+
+    def silence_scroller(*_):
+        if isinstance(dialog, Adw.AlertDialog):
+            for w in walk(dialog):
+                if isinstance(w, Gtk.ScrolledWindow) and w.has_css_class("body-scrolled-window"):
+                    w.set_focusable(False)
+                    break
+
+    def stops():
+        if cfg["order"] is not None:
+            return _dedupe([s for part in cfg["order"] for s in _tab_stops(part)])
+        all_stops = _tab_stops(dialog)
+        if not cfg["tail"]:
+            return _dedupe(all_stops)
+        extra = dialog.get_extra_child() if isinstance(dialog, Adw.AlertDialog) else None
+        extra_stops = _tab_stops(extra) if extra is not None else all_stops
+        extra_ids = {id(s) for s in extra_stops}
+        tail_stops = _dedupe([s for w in cfg["tail"] for s in _tab_stops(w)])
+        tail_ids = {id(s) for s in tail_stops}
+        head = [s for s in extra_stops if id(s) not in tail_ids]
+        rest = [s for s in all_stops if id(s) not in extra_ids and id(s) not in tail_ids]
+        return _dedupe(head + tail_stops + rest)
+
+    def clear_ring(*_):
+        if (ring := cfg["ring"]) is not None:
+            ring.remove_css_class("tab-focus")
+            cfg["ring"] = None
+        if (watch := cfg["watch"]) is not None:
+            root, hid = watch
+            if GObject.signal_handler_is_connected(root, hid):
+                root.disconnect(hid)
+            cfg["watch"] = None
+
+    def step_focus(delta):
+        chain = stops()
+        if not chain:
+            return False
+        root = dialog.get_root()
+        focused = root.get_focus() if root is not None and hasattr(root, "get_focus") else None
+        idx = next((i for i, s in enumerate(chain) if focused is not None and (focused is s or focused.is_ancestor(s))),
+                   None)
+        nxt = (idx + delta) % len(chain) if idx is not None else (0 if delta > 0 else -1)
+        target = chain[nxt]
+        wrap = _tab_wrapper(target)
+        clear_ring()
+        (wrap if isinstance(wrap, _ENTRY_WRAPPERS) else target).grab_focus()
+        if root is not None and hasattr(root, "set_focus_visible"):
+            root.set_focus_visible(True)
+        wrap.add_css_class("tab-focus")
+        cfg["ring"] = wrap
+        if root is not None and hasattr(root, "get_focus"):
+            def moved(r, _pspec):
+                now = r.get_focus()
+                if now is None or (now is not target and not now.is_ancestor(target) and not now.is_ancestor(wrap)):
+                    clear_ring()
+            cfg["watch"] = (root, root.connect("notify::focus-widget", moved))
+        return True
+
+    def on_key(_ctrl, keyval, _keycode, state):
+        if state & _TAB_MODS:
+            return False
+        if keyval == Gdk.KEY_ISO_Left_Tab or (
+            keyval in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab) and state & Gdk.ModifierType.SHIFT_MASK
+        ):
+            return step_focus(-1)
+        if keyval in (Gdk.KEY_Tab, Gdk.KEY_KP_Tab):
+            return step_focus(+1)
+        return False
+
+    def attach(*_):
+        silence_scroller()
+        if cfg["attached"]:
+            return
+        host = next((w for w in walk(dialog) if w.get_css_name() == "sheet"), dialog)
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.BUBBLE)
+        keys.connect("key-pressed", on_key)
+        host.add_controller(keys)
+        click = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        click.connect("pressed", lambda *_: clear_ring())
+        host.add_controller(click)
+        cfg["attached"] = True
+
+    if GObject.signal_lookup("move-focus", type(dialog)):
+        def on_move(d, direction):
+            if direction in (Gtk.DirectionType.TAB_FORWARD, Gtk.DirectionType.TAB_BACKWARD):
+                if step_focus(1 if direction == Gtk.DirectionType.TAB_FORWARD else -1):
+                    d.stop_emission_by_name("move-focus")
+        dialog.connect("move-focus", on_move)
+
+    dialog.connect("map", attach)
+    dialog.connect("closed", clear_ring)
+    attach()
+    return dialog
 
 
 # Back, forward and up through what's been shown (MainTabs.back, forward; a window's up): ⌥⌘ and an arrow on macOS

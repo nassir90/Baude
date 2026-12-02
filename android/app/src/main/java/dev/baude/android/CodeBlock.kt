@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -91,7 +92,7 @@ internal fun colour(code: String, syntax: String?, path: String, numbered: Boole
  * (diffBlock), each on its red or green. under: what the panel sits on. */
 @Composable
 fun CodeBlock(code: String, lang: String = "", syntax: String? = lang.ifBlank { null }, path: String = "",
-              numbered: Boolean = false, diff: List<Pair<String, String>>? = null, wrap: Boolean = false,
+              numbered: Boolean = false, diff: List<Pair<String, String>>? = null, wrap: Boolean = Settings.codeWrap.value,
               under: Color = LocalBaude.current.inside) {
     val c = LocalBaude.current
     val dark = c.inside.luminance() < 0.5f
@@ -109,6 +110,7 @@ fun CodeBlock(code: String, lang: String = "", syntax: String? = lang.ifBlank { 
     }
     val ctx = LocalContext.current
     val shape = RoundedCornerShape(Gap.codeRadius)
+    var corner by remember { mutableStateOf(0) } // (the corner's width, px: wrapped text kept clear of it)
     BoxWithConstraints(Modifier.fillMaxWidth().clip(shape).background(panel)) {
         val viewport = maxWidth
         Box(Modifier.heightIn(max = CodeBlocks.maxHeight).verticalScroll(rememberScrollState())) {
@@ -132,14 +134,15 @@ fun CodeBlock(code: String, lang: String = "", syntax: String? = lang.ifBlank { 
             } else {
                 val main = spans.firstOrNull().orEmpty()
                 val text: AnnotatedString = styled(code, main, c, dark)
+                val end = if (wrap) with(androidx.compose.ui.platform.LocalDensity.current) { corner.toDp() } else 8.dp
                 Text(text, style = Type.mono, color = c.fg, softWrap = wrap,
                     modifier = Modifier.then(if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState()))
-                        .padding(horizontal = 8.dp, vertical = 6.dp))
+                        .padding(start = 8.dp, end = maxOf(end, 8.dp), top = 6.dp, bottom = 6.dp))
             }
         }
         val tag = syntax.orEmpty().ifBlank { lang }
         Row(Modifier.align(Alignment.TopEnd).clip(RoundedCornerShape(topEnd = Gap.codeRadius))
-            .height(IntrinsicSize.Min)) {
+            .height(IntrinsicSize.Min).onSizeChanged { corner = it.width }) {
             Box(Modifier.width(Tokens.Markdown.cornerFeather).fillMaxHeight()
                 .background(Brush.horizontalGradient(listOf(panel.copy(alpha = 0f), panel))))
             Row(Modifier.background(panel).padding(start = 4.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),

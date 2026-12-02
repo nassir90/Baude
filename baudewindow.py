@@ -40,6 +40,7 @@ from widgets import (  # noqa: E402,F401
     load_settings, paned_grip, save_settings, themed_icon,
 )
 from imageviews import Fade  # noqa: E402,F401
+import markdownview  # noqa: E402
 from markdownview import ARTIFACT_TITLES  # noqa: E402,F401
 from pickers import PALETTE_KEY, HostPicker  # noqa: E402,F401
 from theming import settings_size, settings_switch  # noqa: E402,F401
@@ -78,6 +79,7 @@ class SettingsDialog(Adw.PreferencesDialog):
         page.add(meta.settings_group(win.panel.meta))  # (Record's too, and the same settings)
         group = Adw.PreferencesGroup()
         group.add(self.switch(wording.say("meta_settings.full_width"), None, "win.fullwidth"))
+        group.add(self.switch(wording.say("code_view.wrap"), None, "win.codewrap"))  # (code in chats and the Code page)
         group.add(theming.settings_code_font(win, "Baude"))
         group.add(theming.settings_accent())
         import themelook
@@ -256,6 +258,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         menu.append(wording.say("window.read_only"), "win.readonly")
         view = Gio.Menu()
         view.append(wording.say("meta_settings.full_width"), "win.fullwidth")
+        view.append(wording.say("code_view.wrap"), "win.codewrap")
         menu.append_section(None, view)
         tools = Gio.Menu()  # (Kubernetes, Docker, Databases, Terminal, Browser: menufamily.attach)
         menu.append_section(None, tools)
@@ -297,6 +300,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             "fullwidth", None, GLib.Variant.new_boolean(bool(self.settings.get("full_width"))))
         fullwidth.connect("change-state", self.on_fullwidth_toggled)
         self.add_action(fullwidth)
+        markdownview.code_wrap_action(self)  # (Wrap long lines: code in chats and the Code page)
         launcher = Gio.SimpleAction.new_stateful("launcher", None,
                                                  GLib.Variant.new_boolean(LAUNCHER.installed()))
         launcher.connect("change-state", self.on_launcher_toggled)
@@ -1035,6 +1039,8 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             if BaudeWindow.scale_timer:
                 GLib.source_remove(BaudeWindow.scale_timer)
             BaudeWindow.scale_timer = GLib.timeout_add(150, BaudeWindow.scales_changed, display)
+        if "code_wrap" in keys:
+            markdownview.apply_code_wrap(load_settings().get("code_wrap"))
         if "zoom_default" in keys:
             zoom = float(load_settings().get("zoom_default") or 1.0)
             for win in Gtk.Window.list_toplevels():

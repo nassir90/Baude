@@ -24,7 +24,7 @@ from gi.repository import Adw, Gio, GLib, Gtk, Pango  # noqa: E402,F401
 import lookupgit  # noqa: E402
 from lookup import _CATALOGUE_TOKEN, catalogue_shaped, ref_icon, ref_key  # noqa: E402,F401
 from baudelib import wording  # noqa: E402
-from widgets import IMAGE_POOL, WrapLabel, code_markup_size, discard, load_settings  # noqa: E402
+from widgets import IMAGE_POOL, WrapLabel, code_markup_size, discard, load_settings, save_settings  # noqa: E402
 from refkinds import (  # noqa: E402
     LinkLabel, REF_SCHEME, _REF_PLAIN, pill_code_scale, pr_pill_markup, pr_title, ref_cloud_provider, ref_icon_slot,
     ref_quiet,
@@ -977,34 +977,25 @@ class CodeBlock(Gtk.Overlay):
             for block in list(cls.live):
                 block.scroll.set_max_content_height(h)
 
-    def __init__(self, code, lang="", markup=None, diff=None, syntax=None, path="", numbered=False, wrap=False):
+    wrap_default = None  # (the setting, Wrap long lines: read once, then kept by apply_code_wrap)
+
+    def __init__(self, code, lang="", markup=None, diff=None, syntax=None, path="", numbered=False, wrap=None):
         super().__init__()
+        self.follows = wrap is None  # (wrapped as the setting says, and again as it changes: apply_code_wrap)
+        if wrap is None:
+            if CodeBlock.wrap_default is None:
+                CodeBlock.wrap_default = bool(load_settings().get("code_wrap"))
+            wrap = CodeBlock.wrap_default
         self.add_css_class("codeblock")
-        if wrap:
-            self.add_css_class("wrapped")
-        self.code, self.diff = code, diff
+        self.code, self.diff, self.markup, self.wrap = code, diff, markup, wrap
         self.how = (syntax or "", path or "", numbered) if (syntax or path) and markup is None else None
         self.looks, self.generation, self.soon = None, 0, None  # ([(label, its text, its spans)]; a highlight due)
-        label_type = WrapLabel if wrap else Gtk.Label  # (wrapped, measured without Pango breaking it at every point)
-        if diff is not None:
-            self.label = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            for kind, line in diff:
-                lbl = label_type(label=line or " ", xalign=0, selectable=True, hexpand=True, wrap=wrap,
-                                 wrap_mode=Pango.WrapMode.WORD_CHAR)
-                lbl.add_css_class("mono")
-                lbl.add_css_class(f"diff-{kind}")
-                self.label.append(lbl)
-        else:
-            self.label = label_type(xalign=0, yalign=0, selectable=True, wrap=wrap, wrap_mode=Pango.WrapMode.WORD_CHAR)
-            self.label.add_css_class("mono")
-            self.own_markup = markup is not None  # (a block drawn with its own markup is left as it is)
-            if markup is not None:
-                self.label.set_markup(markup)
-            else:
-                self.label.set_text(code)
+        self.own_markup = markup is not None  # (a block drawn with its own markup is left as it is)
+        self.label = self._label(wrap)
         scroll = Gtk.ScrolledWindow(child=self.label, vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
                                     hscrollbar_policy=Gtk.PolicyType.NEVER if wrap else Gtk.PolicyType.AUTOMATIC,
                                     propagate_natural_height=True, max_content_height=CodeBlock.max_height)
+        (self.add_css_class if wrap else self.remove_css_class)("wrapped")
         scroll.add_css_class("code-scroll")
         self.scroll = scroll
         CodeBlock.live.add(self)
@@ -1025,6 +1016,41 @@ class CodeBlock(Gtk.Overlay):
             if not CodeBlock.styled:
                 CodeBlock.styled = True
                 Adw.StyleManager.get_default().connect("notify::dark", lambda *_: CodeBlock.restyle())
+            self.highlight()
+
+    def _label(self, wrap):
+        """Its text as labels: wrapped at the block's width, or one line each, scrolled sideways."""
+        label_type = WrapLabel if wrap else Gtk.Label  # (wrapped, measured without Pango breaking it at every point)
+        if self.diff is not None:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            for kind, line in self.diff:
+                lbl = label_type(label=line or " ", xalign=0, selectable=True, hexpand=True, wrap=wrap,
+                                 wrap_mode=Pango.WrapMode.WORD_CHAR)
+                lbl.add_css_class("mono")
+                lbl.add_css_class(f"diff-{kind}")
+                box.append(lbl)
+            return box
+        label = label_type(xalign=0, yalign=0, selectable=True, wrap=wrap, wrap_mode=Pango.WrapMode.WORD_CHAR)
+        label.add_css_class("mono")
+        if self.markup is not None:
+            label.set_markup(self.markup)
+        else:
+            label.set_text(self.code)
+        return label
+
+    def set_wrap(self, wrap):
+        """Its long lines wrapped, or scrolled sideways: its labels made again, coloured as they were."""
+        if wrap == self.wrap:
+            return
+        self.wrap, self.label = wrap, self._label(wrap)
+        self.scroll.set_child(self.label)
+        self.scroll.set_policy(Gtk.PolicyType.NEVER if wrap else Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        (self.add_css_class if wrap else self.remove_css_class)("wrapped")
+        self.linked = False
+        self.relink()
+        if self.how is not None:
+            self.generation += 1
+            self.looks = None
             self.highlight()
 
     @classmethod
@@ -1128,7 +1154,28 @@ class CodeBlock(Gtk.Overlay):
             self.paint()
 
 
-def diff_block(old, new, path="", wrap=False):
+def apply_code_wrap(on):
+    """Wrap long lines (code_wrap) as it is now, in every app's windows here: the code blocks that follow it wrapped or
+    not, and each window's Wrap long lines (Settings, View: its win.codewrap) showing it. As it's switched (Settings,
+    View, the Code page) or changed in another app (theming.watch_settings)."""
+    CodeBlock.wrap_default = bool(on)
+    for block in list(CodeBlock.live):
+        if block.follows:
+            block.set_wrap(bool(on))
+    for win in Gtk.Window.list_toplevels():
+        act = win.lookup_action("codewrap") if isinstance(win, Gtk.ApplicationWindow) else None
+        if act is not None and act.get_state().get_boolean() != bool(on):
+            act.set_state(GLib.Variant.new_boolean(bool(on)))
+
+
+def code_wrap_action(win):
+    """A window's win.codewrap: Wrap long lines, switched from its Settings or View menu (Baude's and Record's)."""
+    act = Gio.SimpleAction.new_stateful("codewrap", None, GLib.Variant.new_boolean(bool(load_settings().get("code_wrap"))))
+    act.connect("change-state", lambda _a, v: (save_settings(code_wrap=v.get_boolean()), apply_code_wrap(v.get_boolean())))
+    win.add_action(act)
+
+
+def diff_block(old, new, path="", wrap=None):
     """An edit's hunk, as Baude's chat shows an Edit's and Meta a change to a page's text: the lines it replaced on red,
     then those it put in on green, highlighted as path's code; wrap: prose's (CodeBlock)."""
     lines = [("del", l) for l in (old or "").splitlines()] + [("add", l) for l in (new or "").splitlines()]

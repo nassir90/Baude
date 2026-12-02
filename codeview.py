@@ -43,6 +43,7 @@ from widgets import (  # noqa: E402,F401
     toast,
 )
 from codespans import code_spans, code_style  # noqa: E402,F401
+import markdownview  # noqa: E402
 from markdownview import open_code, open_in_editor  # noqa: E402,F401
 from chatparts import FindBar  # noqa: E402,F401
 from pickers import LineGutter  # noqa: E402,F401
@@ -646,7 +647,8 @@ class CodePage(Gtk.Box):
                                          active=bool(load_settings().get("code_wrap")))
         self.wrap_btn.add_css_class("flat")
         self.wrap_btn.connect("toggled", lambda b: (self.code.set_wrap(b.get_active()),
-                                                    save_settings(code_wrap=b.get_active())))
+                                                    save_settings(code_wrap=b.get_active()),
+                                                    markdownview.apply_code_wrap(b.get_active())))  # (one setting)
         head.append(self.wrap_btn)
         self.download_btn = Gtk.Button(icon_name="go-bottom-symbolic",
                                        tooltip_text=wording.say("file_view.download"), visible=False)

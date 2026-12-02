@@ -351,8 +351,7 @@ def css(pkg):
     ev_paper, ev_ink, ev_dim, ev_tex, ev_r = paper("evergreen", "#1e4634", "#f6eedb")
     gr_paper, gr_ink, gr_dim, gr_tex, gr_r = paper("greeting", "#8e1520", "#fbefd5")
     gold = rgba(sk.get("gold"), "rgb(255,211,107)")
-    link = sk.get("link") or sk.get("gold") or "#ffd36b"  # (a link's colour on the dark of the theme; on a paper:
-    # readable's)
+    link = sk.get("gold") or "#ffd36b"  # (a link's colour on the theme's dark; on a paper, readable's)
     glass = sk.get("glass") or {}
     g_fill, g_edge = rgba(glass.get("fill"), "rgba(9,20,48,0.58)"), rgba(glass.get("edge"), "rgba(255,255,255,0.14)")
     g_r = float(glass.get("radius", 14))
@@ -473,6 +472,7 @@ def css(pkg):
 .ask-card.card .heading {{ {title_font} font-size: 1.3em; }}
 .ask-card.card .dim-label {{ color: {pc_dim or pc_ink}; opacity: 0.8; }}
 .ask-card.card label link {{ color: {readable(link, pc_paper, pc_ink)}; }}
+.ask-card.card .sender-from link {{ color: inherit; }}
 .ask-card.card button:not(.suggested-action) {{ color: {pc_ink}; background-color: rgba(60,30,20,0.08); }}
 .ask-card.card button.suggested-action {{ background-color: #b81a22; color: #fff8ec; }}
 """)
@@ -523,6 +523,8 @@ def css(pkg):
 .ask-card.card label, .ask-card.card .heading {{ color: {rgba(blob.get("inboxInk"), b_ink)}; }}
 .ask-card.card .heading {{ {title_font} }}
 .ask-card.card .dim-label {{ color: {b_dim}; opacity: 1; }}
+.ask-card.card label link {{ color: {readable(link, i1, rgba(blob.get("inboxInk"), b_ink))}; }}
+.ask-card.card .sender-from link {{ color: inherit; }}
 """)
     orbs = sk.get("orbs")
     if orbs:

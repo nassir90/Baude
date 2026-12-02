@@ -13,6 +13,7 @@
     "ollama_unreachable": "Ollama {$why}",
     "only_embeds": "{$name} only embeds: there's nothing to talk to",
     "no_endpoint": "there's no endpoint {$endpoint} in settings.json",
-    "codex_unsupported": "Codex can't use {$model} with a ChatGPT account. Choose another model."
+    "codex_unsupported": "Codex can't use {$model} with a ChatGPT account. Choose another model.",
+    "codex_process_ended": "the command it was writing to had already ended"
   }
 }

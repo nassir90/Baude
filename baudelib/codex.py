@@ -48,6 +48,9 @@ MAX_IMAGE = 8 << 20  # (bytes of a picture Codex looked at, at most, shown in it
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Codex's own housekeeping (usage reporting, telemetry): nothing the user can do about it, at any level.
 QUIET_TARGETS = ("codex_analytics", "codex_otel", "codex_feedback")
+# (a tool call's failure in Codex's own words that say nothing to its user, said plainly: one line, as every error of
+# Codex's is, BaudeInternal#322, #513)
+PLAINLY = ((re.compile(r"write_stdin failed: Unknown process id\b"), "model_providers.codex_process_ended"),)
 NOT_SUPPORTED = re.compile(r"The '([^']+)' model is not supported when using Codex with a ChatGPT account")
 
 
@@ -126,7 +129,8 @@ def _notice(level, target, fields, model):
     if not message.strip():
         message = " ".join(f"{key}={value}" for key, value in fields.items() if key != "message") \
             or f"an error in {target or 'Codex'}"
-    return "error", f"Codex: {plain(message)}"
+    said = next((wording.say(key) for rx, key in PLAINLY if rx.search(message)), None)
+    return "error", f"Codex: {said or plain(message)}"
 
 
 USED = ("inputTokens", "cachedInputTokens", "cacheWriteInputTokens", "outputTokens")  # (a TokenUsageBreakdown's: its

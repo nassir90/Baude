@@ -204,12 +204,12 @@ class MeshCard(ToolCard):
         r = listed["server"] if listed is not None else None
         host = self.reply.get("host_name") or (remote_name(r) if r is not None else None) or self.input.get("host")
         if self.base in STARTS_SESSION:
-            title = (listed or {}).get("title") or self.task_title() or "Subagent"
+            title = (listed or {}).get("title") or self.task_title() or "Session"
             model = self.input.get("model") or (listed or {}).get("model")
             slug = providerslib.model_slug(model, r.info.get("models") or [] if r is not None else []) if model else None
             if model:
                 model = providerslib.model_name(model, r.info.get("models") or [] if r is not None else [])
-            bits = [f"Subagent on {host}" if host else "Subagent"] + ([model] if model else [])
+            bits = [f"Session on {host}" if host else "Session"] + ([model] if model else [])
         else:
             bot = ((listed or {}).get("bot") or {}).get("name")
             title = bot or (listed or {}).get("title") or f"Chat {str(self.input.get('session') or '')[:8]}".strip()

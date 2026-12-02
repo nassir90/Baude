@@ -31,13 +31,13 @@
         },
         {
           "name": "title",
-          "shows": "Bold, ellipsized: for start_session the started chat's title as its host lists it, else the title given, else the first 60 characters of the prompt, else \"Subagent\"; for message_chat the chat's Bot's name, else its title, else \"Chat <first 8 of its id>\"."
+          "shows": "Bold, ellipsized: for start_session the started chat's title as its host lists it, else the title given, else the first 60 characters of the prompt, else \"Session\"; for message_chat the chat's Bot's name, else its title, else \"Chat <first 8 of its id>\"."
         },
         {
           "name": "subtitle",
-          "shows": "Caption size, dimmed, ellipsized, parts joined by \" · \": \"Subagent on <host>\" (or \"Subagent\") then the model's display name if known; or \"Messaged on <host>\" (or \"Messaged\"). Then at most one of: \"interrupted\", \"the wait ran out\", \"denied\", \"waiting for an answer\", \"still working\" / \"stopped waiting for it\", \"its claude exited (<code>)\", \"its host went before it answered\".",
+          "shows": "Caption size, dimmed, ellipsized, parts joined by \" · \": \"Session on <host>\" (or \"Session\") then the model's display name if known; or \"Messaged on <host>\" (or \"Messaged\"). Then at most one of: \"interrupted\", \"the wait ran out\", \"denied\", \"waiting for an answer\", \"still working\" / \"stopped waiting for it\", \"its claude exited (<code>)\", \"its host went before it answered\".",
           "text": [
-            "Subagent on",
+            "Session on",
             "Messaged on",
             "interrupted",
             "the wait ran out",

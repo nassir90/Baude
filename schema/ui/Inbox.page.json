@@ -177,6 +177,16 @@
   ],
   "decisions": [
     {
+      "said": "(BaudeInternal#496, paraphrased) in the Inbox's list, selecting across lines doesn't work; only one line can be selected",
+      "rule": "The desktop Inbox's list selects across its cards' lines and paragraphs as a chat does (a drag on through, Shift-click, ⌘A/Ctrl+A), copied in order; what a cut card hides isn't selected",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#496"
+        }
+      ]
+    },
+    {
       "said": "Dismissed inbox items should be collapsed by default and grouped by date in a similar manner to the left pane (paraphrased)",
       "rule": "Every app's Inbox keeps Dismissed folded till the person opens it (the arrow beside its name; open or folded is kept), and inside it a heading for each day its asks came, as the sidebar's days (Today, Yesterday, Oct 20, Older), newest first.",
       "decided": "2026-11-29",

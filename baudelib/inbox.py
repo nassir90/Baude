@@ -26,7 +26,7 @@ import threading
 import time
 import uuid
 
-from baudelib import drafts, providers, wire, wording
+from baudelib import drafts, models, providers, wire, wording
 from baudelib.tasks import FIELDS_MAX, _field_said, answered, clean_field
 
 STYLES = tuple(wire.DEFS["InboxButton"]["properties"]["style"]["enum"])
@@ -530,6 +530,7 @@ class Inbox:
                     del self.waiters[ask["id"]]
         if told:
             self.save()
+            self.tell(ask)
         elif ask.get("_tell"):
             self.server.woken.set()  # (its call's gone with its turn: what's still to be told, sent now)
         return out
@@ -567,51 +568,103 @@ class Inbox:
         for a in dropped:
             self.tell(a, removed=True)
 
+    def _deliver_one(self, a, force=False):
+        """(server's lock held) Deliver one answered ask's reply to its asking chat. When force=True (Send to model now),
+        delivers immediately if idle or on a steering model (taken into its turn), interrupts and marks urgent on a
+        non-steering model, and raises on any refusal. Returns True if delivered."""
+        srv = self.server
+        s = srv.sessions.get(a["session"])
+        if s is not None and not s.deleting and s.meta.get("archived"):
+            self.chat_gone(s.id)
+            if force:
+                raise ValueError(wording.say("inbox.chat_archived"))
+            return False
+        if s is None or s.deleting:
+            if force:
+                raise ValueError(wording.say("host_errors.no_task"))
+            with self.lock:
+                return bool(a.pop("_tell", None))
+        if s.subscription_off():
+            if force:
+                raise ValueError(srv.disabled_said(s))
+            return False
+        was_busy = bool(s.busy)
+        if was_busy:
+            if not force:
+                return False
+            if not models.program(s.meta.get("model"))["steers"]:
+                with self.lock:
+                    a["_urgent"] = True
+                if s.proc is not None:
+                    s.proc.send({"type": "control_request", "request_id": f"inbox_{uuid.uuid4()}",
+                                 "request": {"subtype": "interrupt"}})
+                return False
+        with self.lock:
+            if not isinstance(a.get("answer"), dict):  # (revised since it was answered: nothing to tell)
+                a.pop("_tell", None)
+                a.pop("_urgent", None)
+                return False
+            pending_texts = [c["text"] for c in a.get("comments") or [] if c.get("pending") and c.get("text")]
+            if pending_texts and (a.get("answer") or {}).get("button") == -1:
+                a["answer"]["text"] = "\n\n".join(pending_texts)[:TEXT_MAX]
+            said_id = str(uuid.uuid5(uuid.NAMESPACE_OID,
+                                     f"{a['id']} {(a.get('answer') or {}).get('at')} {a.get('_comment') or ''}"))
+            whole = not is_chats(a) and bool((a.get("answer") or {}).get("text")) and \
+                a.get("_said_version") != a["versions"][-1].get("n")  # (a task's Bot: the ask once a version)
+            content = answer_said(a, whole)
+        try:  # (its uuid the answer's: one taken already isn't taken twice)
+            srv.take_input(None, s, {"type": "user", "uuid": said_id,
+                                     "message": {"role": "user", "content": content}},
+                           {"kind": "host", "name": wording.say("inbox.title"), "host": srv.me["id"],
+                            "host_name": srv.me["name"], "session": s.id})
+        except Exception as e:  # noqa: BLE001 (Elsewhere, or its agent not started: kept, tried again)
+            if force:
+                raise
+            if self.untold.get(a["id"]) != str(e):
+                self.untold[a["id"]] = str(e)
+                srv.log(f"telling {s.id} its ask {a['id']} was answered: {e}")
+            return False
+        with self.lock:
+            self.untold.pop(a["id"], None)
+            a.pop("_tell", None)
+            a.pop("_urgent", None)
+            if whole:
+                a["_said_version"] = a["versions"][-1].get("n")
+            for c in a.get("comments") or []:  # (what was written: taken now)
+                c["pending"] = False
+            a.pop("_comment", None)
+        return True
+
+    def deliver_for(self, s):
+        """(server's lock held) Deliver the next waiting Inbox answer for s now that its turn ended, urgent first,
+        before queued turns claim the session."""
+        if s.busy or s.deleting or s.meta.get("archived"):
+            return
+        with self.lock:
+            due = [a for a in self.asks.values()
+                   if a["session"] == s.id and a.get("_tell") and not self.waiters.get(a["id"])]
+        due.sort(key=lambda a: (not a.get("_urgent"), (a.get("answer") or {}).get("at") or 0))
+        for a in due:
+            if self._deliver_one(a, force=False):
+                self.save()
+                self.tell(a)
+                return
+
     def deliver(self):
         """Each chat's asks answered and not yet told it (_tell), sent it, one at a time, once it's idle (the host's
         watch comes by again for the rest), as a message from the Inbox: its model's next turn. One its model waits on
         (inbox_wait) is its wait's to give."""
-        srv, sent = self.server, False
+        srv, changed = self.server, []
         with srv.lock:
             with self.lock:
                 due = [a for a in self.asks.values() if a.get("_tell") and not self.waiters.get(a["id"])]
-            for a in sorted(due, key=lambda a: (a.get("answer") or {}).get("at") or 0):
-                s = srv.sessions.get(a["session"])
-                if s is not None and not s.deleting and not s.meta.get("archived") and s.busy:
-                    continue
-                if s is not None and not s.deleting and s.meta.get("archived"):
-                    self.chat_gone(s.id)  # (archived meanwhile: stopped, what was written kept)
-                    continue
-                if s is None or s.deleting:
-                    with self.lock:
-                        sent = bool(a.pop("_tell", None)) or sent  # (nobody to tell)
-                    continue
-                if s.subscription_off():
-                    continue  # (kept: told once it's on again)
-                said_id = str(uuid.uuid5(uuid.NAMESPACE_OID, f"{a['id']} {(a.get('answer') or {}).get('at')}"))
-                whole = not is_chats(a) and bool((a.get("answer") or {}).get("text")) and \
-                    a.get("_said_version") != a["versions"][-1].get("n")  # (a task's Bot: the ask once a version)
-                try:  # (its uuid the answer's: one taken already isn't taken twice)
-                    srv.take_input(None, s, {"type": "user", "uuid": said_id,
-                                             "message": {"role": "user", "content": answer_said(a, whole)}},
-                                   {"kind": "host", "name": wording.say("inbox.title"), "host": srv.me["id"],
-                                    "host_name": srv.me["name"], "session": s.id})
-                except Exception as e:  # noqa: BLE001 (Elsewhere, or its agent not started: kept, tried again)
-                    if self.untold.get(a["id"]) != str(e):
-                        self.untold[a["id"]] = str(e)
-                        srv.log(f"telling {s.id} its ask {a['id']} was answered: {e}")
-                    continue
-                with self.lock:
-                    self.untold.pop(a["id"], None)
-                    sent = bool(a.pop("_tell", None)) or sent
-                    if whole:
-                        a["_said_version"] = a["versions"][-1].get("n")
-                    for c in a.get("comments") or []:  # (what was written: taken now)
-                        c["pending"] = False
-                    a.pop("_comment", None)
-                self.tell(a)
-        if sent:
+            for a in sorted(due, key=lambda a: (not a.get("_urgent"), (a.get("answer") or {}).get("at") or 0)):
+                if self._deliver_one(a, force=False):
+                    changed.append(a)
+        if changed:
             self.save()
+            for a in changed:
+                self.tell(a)
 
     def run_over(self, rid):
         """A run ended: its asks still waiting, stopped; those it's done with (answered, withdrawn), let go of."""
@@ -780,11 +833,13 @@ class Inbox:
             if ask["status"] not in ("waiting", "answered"):
                 raise ValueError(wording.say("inbox.not_waiting"))
             cid = str(uuid.uuid4())
+            comments = ask.setdefault("comments", [])
+            comments.append({"id": cid, "text": text[:TEXT_MAX], "at": now, "pending": True})
+            combined = "\n\n".join(c["text"] for c in comments if c.get("pending") and c.get("text"))[:TEXT_MAX]
             ask["replied"] = n
-            ask["answer"] = {"button": -1, "label": "", "values": {}, "text": text[:TEXT_MAX], "by": None, "at": now}
+            ask["answer"] = {"button": -1, "label": "", "values": {}, "text": combined, "by": None, "at": now}
             ask.update(status="answered", proposal=None, sent_to=None, sent_to_name=None, _done=now, _tell=True,
                        _comment=cid)
-            ask.setdefault("comments", []).append({"id": cid, "text": text[:TEXT_MAX], "at": now, "pending": True})
         st = srv.tasks.stores.get(ask["session"])
         if st is not None and ask.get("run") in st.runs:
             st.log(ask["run"], "answer", text[:200])
@@ -823,7 +878,7 @@ class Inbox:
         changed = []
         with self.lock:
             for ask in self.asks.values():
-                if ask["session"] != s.id:
+                if ask["session"] != s.id or ask.get("_tell"):
                     continue
                 for comment in ask.get("comments") or []:
                     if comment.get("pending") and (ids is not None and comment["id"] in ids or
@@ -836,16 +891,25 @@ class Inbox:
                 self.tell(self.asks[ask])
 
     def send_now(self, conn, msg):
-        """A pending comment's asking chat interrupted so it can take what's already sent to it."""
+        """Deliver a pending comment to its asking chat immediately: straight into the chat when idle or on a steering
+        model (taken into its turn), or interrupting and prioritizing delivery on a
+        non-steering model."""
         ask, _s = self._find(conn, msg)
+        cid = msg.get("comment")
         with self.lock:
-            if not any(c["id"] == msg.get("comment") and c.get("pending") for c in ask.get("comments") or []):
+            pending = [c for c in ask.get("comments") or [] if c.get("pending")]
+            if not pending or (cid is not None and not any(c["id"] == cid for c in pending)):
                 raise ValueError("no pending comment")
+            if ask.get("status") != "answered" or not isinstance(ask.get("answer"), dict):
+                raise ValueError("the ask isn't answered: it was revised since")
+            ask["_tell"] = True
         with self.server.lock:
-            s = self.server.sessions.get(ask["session"])
-            if s is not None and s.busy and s.proc is not None:
-                s.proc.send({"type": "control_request", "request_id": f"inbox_{uuid.uuid4()}",
-                             "request": {"subtype": "interrupt"}})
+            sent = self._deliver_one(ask, force=True)
+        self.save()
+        if sent:
+            self.tell(ask)
+        else:
+            self.server.woken.set()
         return {"ask": ask["id"]}
 
     def route(self, conn, msg):

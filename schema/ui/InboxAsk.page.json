@@ -336,6 +336,16 @@
           "message": "75fb87b9-c080-453a-b592-ecb49dea4fb6"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#509, paraphrased) clicking Send to model now in Inbox asks is not reliable",
+      "rule": "Every app's Send to model now on a pending Inbox comment disables while in flight, surfaces delivery errors as toasts, and delivers the reply immediately on the host — directly when idle, taken into the turn on steering models, or interrupting and delivering ahead of queued turns on non-steering models; multiple pending comments are joined rather than overwritten, and comments stay pending until actually delivered",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#509"
+        }
+      ]
     }
   ],
   "scenes": [

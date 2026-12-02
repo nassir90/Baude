@@ -359,6 +359,16 @@
           "issue": "BaudeInternal#494"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#498, paraphrased) when the agent asks you to confirm a list of things, toggle switches are the wrong control; check boxes are right",
+      "rule": "Every app shows an ask's on/off form field as a check box before its label, not a switch: the form reads as a list of things to tick.",
+      "decided": "2026-12-02",
+      "source": [
+        {
+          "issue": "BaudeInternal#498"
+        }
+      ]
     }
   ],
   "scenes": [

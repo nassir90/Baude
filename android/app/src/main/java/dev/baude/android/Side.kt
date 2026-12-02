@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.alpha
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +96,33 @@ fun Scrolled(content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), content = content)
 }
 
+/** When each finished row of a chat's pages (subagents', processes') was seen to finish, by "page/id". */
+private val finishedAt = java.util.WeakHashMap<Chat, MutableMap<String, Long>>()
+private val finishedOpen = java.util.WeakHashMap<Chat, MutableMap<String, androidx.compose.runtime.MutableState<Boolean>>>()
+private const val FINISHED_MS = 300_000L
+
+/** A page's rows as sidepanel.Finished lays them out: the running and lately finished in a boxed list (a finished one
+ * greyed), those finished FINISHED_MS ago under it in Finished, folded till it's opened (its caret, as the Inbox's
+ * Dismissed); one running again back in the list. */
+@Composable
+fun <T> FinishedLists(chat: Chat, page: String, rows: List<T>, empty: String, id: (T) -> String,
+                      finished: (T) -> Boolean, row: @Composable (T) -> Unit) {
+    val at = finishedAt.getOrPut(chat) { mutableMapOf() }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    rows.forEach { r -> val k = "$page/${id(r)}"; if (finished(r)) at.putIfAbsent(k, System.currentTimeMillis()) else at.remove(k) }
+    val due = rows.mapNotNull { at["$page/${id(it)}"]?.plus(FINISHED_MS) }.filter { it > now }.minOrNull()
+    LaunchedEffect(due) { if (due != null) { delay(due - System.currentTimeMillis()); now = System.currentTimeMillis() } }
+    val old = rows.filter { r -> at["$page/${id(r)}"]?.let { it + FINISHED_MS <= now } == true }
+    val live = rows.filter { it !in old }
+    val greyed: @Composable (T) -> Unit = { r -> Box(Modifier.alpha(if (finished(r)) 0.55f else 1f)) { row(r) } }
+    if (live.isNotEmpty() || old.isEmpty()) BoxedList(live, empty) { greyed(it) }
+    if (old.isNotEmpty()) {
+        val open = finishedOpen.getOrPut(chat) { mutableMapOf() }.getOrPut(page) { mutableStateOf(false) }
+        GroupHead(Wording.Meta.finished, folded = !open.value) { open.value = !open.value }
+        if (open.value) BoxedList(old, empty) { greyed(it) }
+    }
+}
+
 // -------------------------------------------------------------------------------------------------- subagents --
 
 /** How a subagent stands, as Baude's StatusSlot: working (a spinner), done, interrupted (grey), or gone wrong. */
@@ -145,7 +173,8 @@ fun SubagentsPage(chat: Chat) {
     val a = shown
     if (a == null) {
         Scrolled {
-            BoxedList(chat.agents.toList(), Wording.SidePanel.noSubagents) { agent ->
+            FinishedLists(chat, "agents", chat.agents.toList(), Wording.SidePanel.noSubagents, { it.toolUseId },
+                { it.status.value != "running" }) { agent ->
                 ActionRow(agent.description, describe(agent), onClick = { shown = agent }, prefix = { AgentStatus(agent.status.value) },
                     suffix = { Icon(Adwaita.GoNext, null, tint = LocalBaude.current.dim, modifier = Modifier.size(16.dp.icon)) })
             }

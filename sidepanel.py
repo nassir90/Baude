@@ -63,10 +63,10 @@ class Finished:
         self.live, self.group, self.at, self.timer, self.open = live, group, {}, None, False
         self.done = make()
         self.done.add_css_class("boxed-list")
-        self.done.set_margin_start(live.get_margin_start())
-        self.done.set_margin_end(live.get_margin_end())
+        for prop in ("margin-start", "margin-end"):  # (as wide as the live list, whenever its are set)
+            live.bind_property(prop, self.done, prop, GObject.BindingFlags.SYNC_CREATE)
         self.done.set_visible(False)
-        self.header = group_header(wording.say("side_panel.finished"), True, self.toggle)
+        self.header = group_header(wording.say("meta.finished"), True, self.toggle)
         self.header.set_visible(False)
         self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         for child in (live, self.header, self.done):
@@ -88,6 +88,8 @@ class Finished:
         else:
             row.remove_css_class("finished-row")
             self.at.pop(row, None)
+            while getattr(row, "tree_parent", None) is not None:  # (a started one: with its starter's whole tree)
+                row = row.tree_parent
             if row.get_parent() is self.done:
                 moving = self.group(row, self.rows(self.done)) if self.group else [row]
                 for r in reversed(moving):
@@ -97,7 +99,7 @@ class Finished:
 
     def sweep(self):
         """Rows finished FINISHED_S ago (all of a group's) moved into the section; the next look set for the next due."""
-        now, due = time.monotonic(), []
+        now, due, moved = time.monotonic(), [], 0
         rows = self.rows(self.live)
         for row in rows:
             if getattr(row, "tree_parent", None) is not None:  # (a started one: it moves with its starter)
@@ -109,9 +111,10 @@ class Finished:
             if when > now:
                 due.append(when - now)
                 continue
-            for at, r in enumerate(moving):  # (newest first there too: ahead of what was there, in their order)
+            for r in moving:  # (newest first there too: ahead of what was there, in their order)
                 self.live.remove(r)
-                self.done.insert(r, at)
+                self.done.insert(r, moved)
+                moved += 1
         self.show()
         if self.timer is not None:
             GLib.source_remove(self.timer)
@@ -650,8 +653,8 @@ class SidePanel(Gtk.Box):
             if task.get("prompt"):
                 box.append(self.win.user_bubble(task["prompt"], []))
             self.agent_boxes[tid] = box
-            if parent is not None:  # right under its parent (newest first, like the top level)
-                self.agent_list.insert(row, parent.get_index() + 1)
+            if parent is not None:  # right under its parent (newest first, like the top level), in its list
+                (parent.get_parent() or self.agent_list).insert(row, parent.get_index() + 1)
             else:
                 self.agent_list.prepend(row)
         row.set_title(html.escape(task.get("description") or wording.say("side_panel.subagent")))

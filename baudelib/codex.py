@@ -48,6 +48,23 @@ MAX_IMAGE = 8 << 20  # (bytes of a picture Codex looked at, at most, shown in it
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Codex's own housekeeping (usage reporting, telemetry): nothing the user can do about it, at any level.
 QUIET_TARGETS = ("codex_analytics", "codex_otel", "codex_feedback")
+# (a directive Codex's model writes on a line of its own for Codex's own app to draw: ::browser-complete{title="…"},
+# ::git-stage{cwd="…"}: its title said in italics, one with none left out, BaudeInternal#511)
+DIRECTIVE = re.compile(r"^[ \t]*::([a-z][\w-]*)\{([^\n]*)\}[ \t]*$\n?", re.M)
+DIRECTIVE_TITLE = re.compile(r'\btitle="((?:[^"\\]|\\.)*)"')
+
+
+def directives(text):
+    """text with Codex's directives (DIRECTIVE) said as their titles, in italics, on their lines, else left out."""
+    def said(m):
+        title = DIRECTIVE_TITLE.search(m[2])
+        if title is None:
+            return ""
+        words = title[1].replace('\\"', '"').strip().replace("*", "\\*")
+        return f"*{words}*\n" if words else ""
+    return DIRECTIVE.sub(said, text) if "::" in text else text
+
+
 NOT_SUPPORTED = re.compile(r"The '([^']+)' model is not supported when using Codex with a ChatGPT account")
 
 
@@ -755,7 +772,7 @@ class CodexProc(AppServer):
         if kind in ("agentMessage", "plan") and completed:
             if kind == "agentMessage":
                 self.last_text = item["text"]
-            self.assistant(item_id, {"type": "text", "text": item["text"]})
+            self.assistant(item_id, {"type": "text", "text": directives(item["text"])})
         elif kind == "reasoning" and completed and item.get("summary"):
             self.assistant(item_id, {"type": "thinking", "thinking": "\n".join(item["summary"])})
         elif kind == "contextCompaction":  # (its conversation compacted: marked in the chat as Claude Code's is, #324)

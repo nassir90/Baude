@@ -172,6 +172,10 @@ An entry or a part may carry:
   The owner asked that error text and file paths be selectable so agent error logs can be copied, and that other
   places where text can't be selected for no reason be found (paraphrased). Source: `[{"issue":
   "BaudeInternal#432"}, {"issue": "BaudeInternal#517"}]`.
+- **Codex's directives are said as their titles.** A line a Codex model writes for Codex's own app to draw
+  (`::browser-complete{title="Found Chrome access blocked"}`, `::git-stage{…}`) is shown in its reply as its title in
+  italics on its line, and left out where it has none, never as the raw directive. The owner asked that these be
+  handled better (paraphrased). Source: `[{"issue": "BaudeInternal#511"}]`.
 - **Every piece of text starts with a capital letter.** Whatever an app puts on screen starts with a capital: notes and
   messages (a chat's SystemNote, an error, a status line) in sentence case ("Interrupted", "Model → Opus", "Committed on
   main", "Claude couldn't save this chat: the disk is full"), buttons, menu items and links in Title Case ("Show in

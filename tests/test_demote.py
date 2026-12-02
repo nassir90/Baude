@@ -15,15 +15,16 @@ class DemoteTests(unittest.TestCase):
                                              "fork_from": "old", "bot_of": "other",
                                              "title": "Juniper / Planning the release"})
         saved, said = [], []
-        host = types.SimpleNamespace(rotate=lambda s, emit=True, anyway=False: thread, save=saved.append, log=said.append,
-                                     changed=lambda: None)
+        host = types.SimpleNamespace(me={"id": "h1"}, rotate=lambda s, emit=True, anyway=False: thread,
+                                     save=saved.append, log=said.append, changed=lambda: None)
         bot = types.SimpleNamespace(id="b1", meta={"bot": {"name": "Juniper"}})
         got = ServerRunning.demote(host, bot)
         self.assertIs(got, thread)
         self.assertNotIn("archived", thread.meta)
         self.assertNotIn("thread_of", thread.meta, "not read-only: a chat as any other")
         self.assertNotIn("fork_from", thread.meta)
-        self.assertNotIn("bot_of", thread.meta)
+        self.assertEqual(thread.meta["bot_of"], {"id": "b1", "name": "Juniper", "host": "h1"})
+        self.assertTrue(thread.meta["bot_child_reused"])
         self.assertEqual(thread.meta["spawned_by"], "b1", "nested under the Bot")
         self.assertEqual(thread.meta["title"], "Planning the release", "named as it was")
         self.assertEqual(saved, [thread])

@@ -434,18 +434,27 @@ object PhoneAgent {
      * its memory, as baudelib's bot_system tells a host's Bot). */
     private fun system(s: PhoneSession): String {
         val bot = s.meta.optJSONObject("bot")
+        val of = if (bot == null) PhoneHost.botOf(s) else null
+        val hasMesh = bot != null || of != null
         val memory = PhoneHost.memory(s).takeIf { it.exists() }?.readText()?.trim().orEmpty()
         val head = (if (bot != null) "You are ${bot.optString("name")}, a Bot: a chat the user keeps coming back to, " +
             "with a name and a memory that last. " else "You are the assistant in a chat the user has started. ") +
             "You run on ${PhoneHost.name}, an Android phone in the user's Baude mesh of machines; your model runs on " +
             "another machine of the mesh. You have no shell. Your tools: files in your own folder on the phone (Read, " +
             "Write, Edit, Glob; paths are relative to it), questions to the user (AskUserQuestion)" +
-            (if (bot != null) ", and the mesh's hosts and their chats (mcp__mesh__*)" else "") +
+            (if (hasMesh) ", and the mesh's hosts and their chats (mcp__mesh__*)" else "") +
             ". As this chat's permission mode has it, the user may be asked " +
             "before a tool runs, and may say no." + (if (PhoneHost.mode(s) == "plan") " It's plan mode: look, then " +
             "put your plan to the user with ExitPlanMode; change nothing till they agree." else "") + "\n" +
             "Your folder: ${s.folder.path}"
-        if (bot == null) return head
+        if (bot == null) {
+            if (of == null) return head
+            val botName = of.optString("name").ifBlank { "Bot" }
+            val childMem = PhoneHost.session(of.optString("id"))?.takeIf { it.meta.optJSONObject("bot") != null }
+                ?.let { PhoneHost.memory(it).takeIf { f -> f.exists() }?.readText()?.trim().orEmpty() }.orEmpty()
+            return head + "\n\nYou are working as a child of the Bot $botName." +
+                (if (childMem.isNotEmpty()) "\n\nThe Bot's memory as this run starts:\n<memory>\n${childMem.take(32_000)}\n</memory>" else "")
+        }
         return head + "\n\nYour memory is the Markdown file ${PhoneHost.MEMORY} in your folder. It is yours to keep: " +
             "edit it with your file tools when you learn something worth keeping, and take out what's no longer " +
             "true. Keep it short and current.\n\n" +

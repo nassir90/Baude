@@ -521,9 +521,10 @@ class Subagents(generated.Area):
                                   timeout_s=timeout_s, account=account)
             return Obj(got, host=here().get("id"))
         me = bot() or {}
+        bot_of = {**me, **({"host": here().get("id")} if not me.get("host") and here().get("id") else {})} if me.get("id") else None
         start = {"op": "start", "prompt": str(prompt), "title": title or " ".join(str(prompt).split())[:60],
                  "mode": mode or "auto", "attach": bool(wait),
-                 "answers": False, **({"spawned_by": me["id"], "as": me["id"]} if me.get("id") else {}),
+                 "answers": False, **({"spawned_by": me["id"], "as": me["id"], "bot_of": bot_of} if bot_of else {}),
                  **{k: v for k, v in (("cwd", cwd), ("model", model)) if v},
                  **({"account": account} if account is not None else {})}
         c = Conn(to).connect()

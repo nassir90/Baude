@@ -19,7 +19,7 @@ from baudelib import (
 from baudelib.serverstate import (
     AGENT_TOOLS, CATALOGUE_LIMIT, CATALOGUE_WAIT_S, CHECK_SOCKET_S, CLAUDE_OPTIONS, COMMAND_TOOLS, CONTEXT_EVERY_S,
     FILE_LIMIT, GRACE_MOST, RENAME_S, SETTINGS, Session, TAKEN, TRANSCRIPT_CHUNK, _said, _what, _write_json, bot_dir, bot_system,
-    clean_env, context_kept, context_listing, note_acting,
+    clean_bot_of, clean_env, context_kept, context_listing, note_acting,
 )
 
 CARRY_TRIES = 5  # (copies of a chat's record made, each written to as it was copied, before its account waits again)
@@ -121,10 +121,12 @@ class ServerSessions:
                 **({"task_run": {"bot": came["sid"], "task": came["task"], "run": came["run"], "name": came["name"]}}
                    if came else {})}
         prefetched_memory = None
-        if (params.get("prompt") or "").strip():
-            given_bot = params.get("bot_of")
-            if isinstance(given_bot, dict) and wire.is_id(given_bot.get("id") or "") and \
-                    isinstance(given_bot.get("host"), str) and given_bot["host"] != self.me["id"]:
+        if not meta["ephemeral"] and (params.get("prompt") or "").strip():
+            with self.lock:
+                p = origin or (self.sessions.get(meta["spawned_by"]) if meta["spawned_by"] else None)
+                given_bot = clean_bot_of(params.get("bot_of")) or (
+                    p.bot_of() if p is not None and (meta["spawned_by"] or origin is not None) else None)
+            if given_bot is not None and isinstance(given_bot.get("host"), str) and given_bot["host"] != self.me["id"]:
                 prefetched_memory = self.remote_bot_memory(given_bot)
         with self.lock:
             if self.stopped.is_set():
@@ -132,13 +134,11 @@ class ServerSessions:
             # (its accounts: the chat's it's forked from or asked of, or that spawned it here; else the defaults)
             parent = origin or (self.sessions.get(meta["spawned_by"]) if meta["spawned_by"] else None)
             meta["profiles"] = dict(parent.meta.get("profiles", {})) if parent else accounts.defaults()
-            bot_of = params.get("bot_of")  # (the Bot it's of: as the chat that started it said, on any host; else
-            if not (isinstance(bot_of, dict) and wire.is_id(bot_of.get("id") or "")):  # its parent's here)
-                bot_of = parent.bot_of() if parent is not None and (meta["spawned_by"] or origin is not None) else None
-                # (started, or forked, from a Bot's chat: its Bot's too)
+            bot_of = None if meta["ephemeral"] else (
+                clean_bot_of(params.get("bot_of")) or
+                (parent.bot_of() if parent is not None and (meta["spawned_by"] or origin is not None) else None))
             if bot_of is not None:  # (a Bot's chat's subchat: the Bot's tools, browser and all, BaudeInternal#339)
-                meta["bot_of"] = {"id": bot_of["id"], "name": " ".join(str(bot_of.get("name") or "Bot").split())[:60],
-                                  **({"host": bot_of["host"]} if isinstance(bot_of.get("host"), str) else {})}
+                meta["bot_of"] = bot_of
             if isinstance(params.get("browser_profile"), str) and params["browser_profile"].strip():
                 meta["browser_profile"] = " ".join(params["browser_profile"].split())[:60]  # (a named one: #338)
             if account is not None:  # (one asked for: in place of the one it'd take, for its model's provider)
@@ -462,7 +462,7 @@ class ServerSessions:
         if program in TOOLED and not s.meta.get("ephemeral"):  # (a browser, every chat's: a Bot's own profile, its
             servers[emissiontools.NAME] = server("emission-tools")  # chats' its, any other's the chats' shared one:
             # browser_as, BaudeInternal#338)
-        if s.mesh_tools() and program in TOOLED:  # (the mesh's tools: baudelib.meshtools, here)
+        if s.mesh_tools() and program in TOOLED and not s.meta.get("ephemeral"):  # (the mesh's tools: baudelib.meshtools, here)
             for name, cmd in [(meshtools.NAME, "mesh-tools")] + (  # (a Bot's terminals too)
                     [(multiplextools.NAME, "multiplex-tools")] if s.meta.get("bot") else []):
                 servers[name] = server(cmd)

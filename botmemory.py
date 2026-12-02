@@ -11,8 +11,8 @@ Zim keeps them (recordstore.page_paths). They're reached from the breadcrumb ove
 a menu of the pages under it) or the list of pages beside it (☰ at the breadcrumb's end: Record's own, PagesList), each
 read and saved whole through the bot_docs op; a host without docs shows only the memory."""
 import difflib
+import errno
 import os
-import re
 import time
 import uuid
 
@@ -34,6 +34,15 @@ MEMORY = "Home"  # (the memory's page: Home.md in the Bot's docs, Record's recor
 def page_path(page):
     """A page's file in docs/ (Work:Plans: Work/Plans.md)."""
     return page.replace(":", "/") + ".md"
+
+
+def _missing_doc(reply):
+    """Whether an error reply to a plain bot_docs read says the file does not exist on the host."""
+    said = wire.said(reply) or ""
+    if not said or said in UNREACHED:
+        return False
+    low = said.lower()
+    return os.strerror(errno.ENOENT).lower() in low or "no such file" in low
 
 
 def doc_pages(entries):
@@ -199,8 +208,7 @@ class _Tabs:
 
 class _Host:
     """What diaryeditor.DiaryEditor takes as its window (a recordui.EditorHost, its base: BotMemory._ensure_editor):
-    Baude's window's focus, its toasts, and a notebook of one page, Memory, that a [[link]] says it's the only page
-    of."""
+    Baude's window's focus, its toasts, @-refs, and links to the Bot's doc pages and files."""
     pages_made = False
 
     def __init__(self, owner, win):
@@ -214,30 +222,65 @@ class _Host:
     def toast(self, text):
         widgets.toast(self.owner, text)
 
+    def shown_page(self, page=None):
+        return self.owner.shown_page() if hasattr(self.owner, "shown_page") else (page or PAGE)
+
+    def space(self):
+        panel = getattr(self.win, "panel", None)
+        meta_chat = getattr(panel, "meta", None)
+        return meta_chat.space() if hasattr(meta_chat, "space") else None
+
     def open_note(self, name, select=True):
-        """A [[link]] followed: the Bot's doc page it names (page_named), shown; one there's none of yet made as it's
-        written in, as Record's [[link]] makes its page (BaudeInternal#465)."""
-        self.owner.pick(self.owner.page_named(name) or (name or "").strip().replace("/", ":") or MEMORY)
+        """A [[link]] followed: the Bot's doc page it names (page_named), read from its host before being treated as
+        new."""
+        if not hasattr(self.owner, "pick"):
+            return None
+        self.owner.pick(self.owner.page_named(name))
         return self.owner.editor
 
     def open_link(self, uri):
-        """A [name](Other.md) link to a doc of the Bot's (relative to the page shown, from docs/, or its whole path
-        in the Bot's docs folder): that page shown."""
-        import urllib.parse
-        if re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) or not uri.split("#")[0].endswith(".md"):
-            return False
-        path = urllib.parse.unquote(uri.split("#")[0])
-        if os.path.isabs(path) and f"{os.sep}docs{os.sep}" in path:  # (the Bot's docs folder's whole path)
-            path = "/" + path.rpartition(f"{os.sep}docs{os.sep}")[2]
-        here = self.owner.shown_page().rpartition(":")[0].replace(":", "/")
-        joined = os.path.normpath(path.lstrip("/") if path.startswith("/") else os.path.join(here, path))
-        if joined.startswith(".."):
-            return False
-        page = self.owner.page_named(joined[:-3].replace(os.sep, ":"))
-        if page is None:
-            return False
-        self.owner.pick(page)
-        return True
+        """A [name](uri) link clicked in a page: a Bot doc (.md), a file path (markdownview's resolver), or a web URL
+        (False -> Gtk.UriLauncher). Unresolved non-URLs toast rather than silently failing."""
+        import recordstore
+        if hasattr(self.owner, "pick"):
+            docs_dir = os.path.dirname(self.owner.path) if getattr(self.owner, "path", None) else None
+            if (page := recordstore.md_link_page(self.owner.shown_page(), uri, getattr(self.owner, "pages", ()),
+                                                 docs_dir=docs_dir, aliases={PAGE: MEMORY})) is not None:
+                self.owner.pick(page)
+                return True
+        anchor = self.owner.editor.view if getattr(self.owner, "editor", None) is not None else self.owner
+        return recordstore.open_uri_link(self.win, uri, anchor=anchor, on_ref=self.open_ref, toast=self.toast)
+
+    def open_ref(self, name):
+        """An @ref clicked in a Bot's memory or doc: a chat or folder name via Baude's ref opening, a GitHub ref, or
+        a toast if nothing resolves."""
+        space = self.space()
+        if space is not None and (item := space.find(name)) is not None:
+            import refpopovers
+            refpopovers.palette_open(self.win, item)
+            return
+        if wire.is_id(name) and (sidebar := getattr(self.win, "sidebar", None)) is not None:
+            import baudemeta
+            import refpopovers
+            if any(i.get("id") == name for i in baudemeta.all_chats(sidebar)):
+                refpopovers.palette_open(self.win, {"kind": "chat", "id": name})
+                return
+        anchor = self.owner.editor.view if getattr(self.owner, "editor", None) is not None else self.owner
+        if hasattr(self.win, "open_ref"):
+            if hasattr(self.win, "signal"):
+                import refkinds
+                sig = self.win.signal
+                if sig is not None and (name in sig.refs or refkinds.ref_hashlike(name)):
+                    self.win.open_ref(name, anchor)
+                    return
+            elif self.win.open_ref(name, anchor) is not False:
+                return
+        import lookupgit
+        if (url := lookupgit.github_url(name)) is not None:
+            import fixview
+            fixview.web(self.win, url)
+            return
+        self.toast(f"@{name}: not found")
 
 
 class BotMemory(Gtk.Box):
@@ -257,7 +300,7 @@ class BotMemory(Gtk.Box):
         self.failed = False  # (the last read failed: read again when it's shown again)
         self.entries, self.doc, self.files = [], None, set()  # (its docs as listed; the page shown, None: the
         self.doc_base, self.doc_asked, self.doc_saving = None, 0, None  # memory; the pages written in)
-        self.doc_marks, self.review_docs = {}, False
+        self.doc_marks, self.review_docs, self.listed_docs = {}, False, False
         self.doc_sending = None
         self.selected_change = 0
         self.review = reviewbar.DocsBar(self.step_change, self.decide_change)
@@ -381,7 +424,7 @@ class BotMemory(Gtk.Box):
         self.asked += 1  # (what's asked and saved for the Bot shown before: let be as it's answered)
         self.sid, self.remote = (sid, remote) if bot else (None, None)
         self.entries, self.doc, self.files, self.doc_base = [], None, set(), None
-        self.doc_marks, self.review_docs, self.doc_sending = {}, False, None
+        self.doc_marks, self.review_docs, self.listed_docs, self.doc_sending = {}, False, False, None
         self.doc_asked += 1
         self.selected_change = 0
         self.review.update()
@@ -628,6 +671,7 @@ class BotMemory(Gtk.Box):
                 self.bar.set_visible(False)
                 self.show_pages(False)
             return
+        self.listed_docs = True
         self.review_docs = "changes" in reply
         marks = {p[:-3].replace("/", ":"): kind for p, kind in (reply.get("changes") or {}).items()}
         if (self.dirty or self.sending or not self.review_docs) and self.base is not None:
@@ -653,13 +697,10 @@ class BotMemory(Gtk.Box):
         return self.doc or MEMORY
 
     def page_named(self, name):
-        """The doc page a link names (Memory or Home: the memory; Work:Plans or Work/Plans; any case), or None."""
-        name = (name or "").strip().replace("/", ":")
-        if name.casefold() in (PAGE.casefold(), MEMORY.casefold()):
-            return MEMORY
-        pages = getattr(self, "pages", [])
-        return next((p for p in pages if p == name), None) or \
-            next((p for p in pages if p.casefold() == name.casefold()), None)
+        """The doc page a link names (Memory or Home: the memory; +Sub from shown_page; Work:Plans or Work/Plans;
+        any case), resolved through recordstore.page_target."""
+        import recordstore
+        return recordstore.page_target(self.shown_page(), name, getattr(self, "pages", ()), aliases={PAGE: MEMORY})
 
     def under(self, page):
         """The pages right under one ("" for the top)."""
@@ -754,15 +795,57 @@ class BotMemory(Gtk.Box):
             return
         self.load_doc(page)
 
-    def load_doc(self, page):
+    def load_doc(self, page, fresh=False):
         self.doc_asked += 1
         asked = self.doc_asked
-        if page not in self.files and not self.review_docs:
-            return self._doc_read(page, {"op": "bot_docs", "text": ""})
+        if self.remote is None or self.sid is None:
+            return
         msg = {"op": "bot_docs", "session": self.sid, "action": "read", "path": page_path(page)}
-        if self.review_docs:
-            msg["review"] = True
-        self.remote.request(msg, lambda r: asked == self.doc_asked and self._doc_read(page, r))
+        use_review = self.review_docs or not getattr(self, "listed_docs", False)
+
+        def finish(reply, missing=False, review_ok=use_review):
+            if asked != self.doc_asked:
+                return
+            if missing and not fresh and (not getattr(self, "listed_docs", False)
+                                          or page not in getattr(self, "pages", ())):
+                def relisted(listed):
+                    if asked != self.doc_asked:
+                        return
+                    if listed.get("op") == "bot_docs":
+                        self._listed(listed)
+                        hit = self.page_named(page)
+                        if hit != page:
+                            self.doc = None if hit == MEMORY else hit
+                            self.draw_crumbs()
+                            self.draw_tree()
+                            if self.doc is None:
+                                self._ask()
+                            else:
+                                self.load_doc(hit, fresh=True)
+                            return
+                    elif (wire.said(listed) or "") in UNREACHED:
+                        return self._doc_read(page, listed)
+                    self._doc_read(page, reply)
+
+                lmsg = {"op": "bot_docs", "session": self.sid, "action": "list"}
+                self.remote.request({**lmsg, "review": True} if review_ok else lmsg, relisted)
+                return
+            self._doc_read(page, reply)
+
+        def got(reply, fallback=use_review):
+            if asked != self.doc_asked:
+                return
+            if reply.get("op") != "bot_docs":
+                if fallback and not self.review_docs:
+                    self.remote.request(msg, lambda r: got(r, False))
+                    return
+                if _missing_doc(reply):
+                    return finish({"op": "bot_docs", "text": ""}, missing=True, review_ok=False)
+                return self._doc_read(page, reply)
+            missing = not (reply.get("text") or "") and not (reply.get("seen") or "") and reply.get("change") is None
+            finish(reply, missing=missing, review_ok=use_review and fallback)
+
+        self.remote.request({**msg, "review": True} if use_review else msg, got)
 
     def _doc_read(self, page, reply):
         if page != self.doc:

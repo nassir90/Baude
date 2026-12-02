@@ -365,7 +365,7 @@ class PagesList(Gtk.Box):
                 item.set_action_and_target_value(action, GLib.Variant.new_string(row.page))
                 section.append_item(item)
             menu.append_section(None, section)
-        pop = Gtk.PopoverMenu(menu_model=menu, has_arrow=False)
+        pop = widgets.key_menu(menu, has_arrow=False)
         pop.set_parent(row)
         rect = Gdk.Rectangle()
         rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1

@@ -106,7 +106,8 @@
   ],
   "decisions": [
     {"said": "Bot Settings, Rename and the other right-click actions on the sidebar's rows seemed broken (paraphrased)", "rule": "What a row's menu does shows in its row as soon as the host answers (a Bot made, renamed, its picture changed, or a chat again included), and the list isn't rebuilt while a row's menu is open, so the menu stays open while any chat on any host changes", "decided": "2026-11-26", "source": [{"issue": "BaudeInternal#272"}]},
-    {"said": "Right-click menus jitter and sometimes close as the button comes up; they should show on the press and go on the release (paraphrased)", "rule": "A row's menu opens as the right button goes down and stays open as it comes up; held and let go over an item, that item is chosen", "decided": "2026-11-26", "source": [{"issue": "BaudeInternal#273"}]}
+    {"said": "Right-click menus jitter and sometimes close as the button comes up; they should show on the press and go on the release (paraphrased)", "rule": "A row's menu opens as the right button goes down and stays open as it comes up; held and let go over an item, that item is chosen", "decided": "2026-11-26", "source": [{"issue": "BaudeInternal#273"}]},
+    {"said": "(BaudeInternal#495, paraphrased) right-click a chat, then A should archive it and R rename it", "rule": "Every desktop right-click menu (widgets.key_menu, in Baude and Record) gives each item a key pressed alone while it's open: the first letter of its label no item above it took, else of a later word, else any free letter of it (Rename R, Archive A, Move to Trash T past Move to Group's M).", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#495"}]}
   ],
   "states": [
     {"name": "this machine's session (plain)", "shows": "Rename…, New session, Move to Group ▸, Archive (or Unarchive), Move to Trash…."},

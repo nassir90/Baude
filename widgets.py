@@ -1302,6 +1302,38 @@ def watch_style(widget, signal, update):
     widget.weak_ref(unrealized)
 
 
+def mnemonic_menu(model, taken=None):
+    """model (a Gio.MenuModel) again, each item's label with a key of its own (a mnemonic: pressed while the menu's
+    open, it's that item): the first letter of its first word no item before it has, else of a later
+    word, else any letter of it not taken; Rename R, Archive A. A section's items share their menu's keys, a submenu
+    has its own. A label with an _ in it already is left as it is (it's been given one, or escaped)."""
+    taken = set() if taken is None else taken
+    out = Gio.Menu()
+    for i in range(model.get_n_items()):
+        item = Gio.MenuItem.new_from_model(model, i)
+        if (section := model.get_item_link(i, Gio.MENU_LINK_SECTION)) is not None:
+            item.set_section(mnemonic_menu(section, taken))
+        if (sub := model.get_item_link(i, Gio.MENU_LINK_SUBMENU)) is not None:
+            item.set_submenu(mnemonic_menu(sub))
+        label = model.get_item_attribute_value(i, Gio.MENU_ATTRIBUTE_LABEL, GLib.VariantType.new("s"))
+        label = label.get_string() if label is not None else None
+        if label and "_" not in label:
+            words = [m.start() for m in re.finditer(r"\b\w", label)]
+            at = next((j for j in [*words, *range(len(label))] if label[j].isalnum() and
+                       label[j].casefold() not in taken), None)
+            if at is not None:
+                taken.add(label[at].casefold())
+                item.set_label(label[:at] + "_" + label[at:])
+        out.append_item(item)
+    return out
+
+
+def key_menu(menu, **kw):
+    """A right-click's menu (a Gtk.PopoverMenu of menu, kw its properties), each item with a key of its own
+    (mnemonic_menu), pressed alone while it's open: R Rename, A Archive. Every app's right-click menus are made here."""
+    return Gtk.PopoverMenu(menu_model=mnemonic_menu(menu), **kw)
+
+
 def check_row(title, active):
     """(a setting row for a yes/no field, its check box before its title, the row toggling it; the check box): a form
     of TaskFields reads as a list of things to tick, an ask's and a task run's alike."""

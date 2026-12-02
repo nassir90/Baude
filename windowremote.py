@@ -1325,7 +1325,8 @@ class WindowRemote:
 
         def run():
             baudelib.hosts.restart_wedged(pid)
-            GLib.idle_add(lambda: self.local_server(lambda _r: self.set_host_error(None), quiet=True) and False)
+            GLib.idle_add(lambda: self.get_root() is not None and  # (the window still there)
+                          self.local_server(lambda _r: self.set_host_error(None), quiet=True) and False)
         threading.Thread(target=run, daemon=True, name="restart-host").start()
 
     def banner_text(self, kind):

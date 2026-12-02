@@ -521,10 +521,6 @@ class Inbox:
                     self.cv.wait(max(0.0, min(0.5, end - time.monotonic())))
                 if self._live(conn, sid, began):  # (its call's still there to be answered: told, if it's answered)
                     told = bool(ask.pop("_tell", None))
-                    if told:
-                        for c in ask.get("comments") or []:
-                            c["pending"] = False
-                        ask.pop("_comment", None)
                 status, answer = asker_sees(ask)
                 out = {"ask": ask["id"], "status": status, "answer": answer,
                        "version": len(ask["versions"])}
@@ -574,9 +570,8 @@ class Inbox:
 
     def _deliver_one(self, a, force=False):
         """(server's lock held) Deliver one answered ask's reply to its asking chat. When force=True (Send to model now),
-        delivers immediately if idle or on a steering model (moving foreground Claude tools to background so the model
-        takes it right away), interrupts and marks urgent on a non-steering model, and raises on any refusal. Returns
-        True if delivered."""
+        delivers immediately if idle or on a steering model (taken into its turn), interrupts and marks urgent on a
+        non-steering model, and raises on any refusal. Returns True if delivered."""
         srv = self.server
         s = srv.sessions.get(a["session"])
         if s is not None and not s.deleting and s.meta.get("archived"):
@@ -605,6 +600,10 @@ class Inbox:
                                  "request": {"subtype": "interrupt"}})
                 return False
         with self.lock:
+            if not isinstance(a.get("answer"), dict):  # (revised since it was answered: nothing to tell)
+                a.pop("_tell", None)
+                a.pop("_urgent", None)
+                return False
             pending_texts = [c["text"] for c in a.get("comments") or [] if c.get("pending") and c.get("text")]
             if pending_texts and (a.get("answer") or {}).get("button") == -1:
                 a["answer"]["text"] = "\n\n".join(pending_texts)[:TEXT_MAX]
@@ -625,9 +624,6 @@ class Inbox:
                 self.untold[a["id"]] = str(e)
                 srv.log(f"telling {s.id} its ask {a['id']} was answered: {e}")
             return False
-        if was_busy and models.model_program(s.meta.get("model")) == "claude" and s.proc is not None:
-            s.proc.send({"type": "control_request", "request_id": f"inbox_bg_{uuid.uuid4()}",
-                         "request": {"subtype": "background_tasks"}})
         with self.lock:
             self.untold.pop(a["id"], None)
             a.pop("_tell", None)
@@ -896,7 +892,7 @@ class Inbox:
 
     def send_now(self, conn, msg):
         """Deliver a pending comment to its asking chat immediately: straight into the chat when idle or on a steering
-        model (moving foreground Claude tools to background), or interrupting and prioritizing delivery on a
+        model (taken into its turn), or interrupting and prioritizing delivery on a
         non-steering model."""
         ask, _s = self._find(conn, msg)
         cid = msg.get("comment")
@@ -904,6 +900,8 @@ class Inbox:
             pending = [c for c in ask.get("comments") or [] if c.get("pending")]
             if not pending or (cid is not None and not any(c["id"] == cid for c in pending)):
                 raise ValueError("no pending comment")
+            if ask.get("status") != "answered" or not isinstance(ask.get("answer"), dict):
+                raise ValueError("the ask isn't answered: it was revised since")
             ask["_tell"] = True
         with self.server.lock:
             sent = self._deliver_one(ask, force=True)

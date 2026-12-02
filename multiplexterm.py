@@ -156,15 +156,17 @@ class Terminal(Gtk.Overlay):
         self.pid, self.status, self.id, self.changed, self.started = None, None, None, time.monotonic(), time.time()
         self.bot = None  # (the Bot at its tools here last: {id, name})
         self.bot_at = self.typed_at = 0.0  # (when a Bot's tools, and its user's keys, were last at it)
-        self.feeding = False  # (type's own bytes going in: not its user's, though VTE commits them too)
         self.vte = Vte.Terminal(hexpand=True, vexpand=True, scrollback_lines=SCROLLBACK, scroll_on_output=False,
                                 scroll_on_keystroke=True, pointer_autohide=True, allow_hyperlink=True)
-        shortcuts(self, {"c": lambda: self.vte.copy_clipboard_format(Vte.Format.TEXT), "v": self.vte.paste_clipboard})
+        shortcuts(self, {"c": lambda: self.vte.copy_clipboard_format(Vte.Format.TEXT),
+                         "v": lambda: (self._typed(), self.vte.paste_clipboard())})
         self.vte.set_font(Pango.FontDescription.from_string(MONO_FONT))
         styled()
         self.vte.connect("contents-changed", self._changed)
         self.vte.connect("child-exited", self._exited)
-        self.vte.connect("commit", lambda *_: self.feeding or setattr(self, "typed_at", time.monotonic()))
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)  # (its user's keys: not what
+        keys.connect("key-pressed", self._typed)  # VTE answers a program's questions with, nor a Bot's type)
+        self.vte.add_controller(keys)
         for sig in ("window-title-changed", "notify::window-title"):
             try:
                 self.vte.connect(sig, lambda *_: self.on_title and self.on_title(self))
@@ -249,14 +251,22 @@ class Terminal(Gtk.Overlay):
                 except OSError:
                     pass
 
+    def _typed(self, _c=None, keyval=None, _code=None, state=0):
+        """Its user typed in it (a key but a modifier alone, or the app's own with Super or Meta), or pasted."""
+        if keyval is None or not (Gdk.keyval_name(keyval) or "").startswith(MODIFIER_KEYS) and \
+                not state & (Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.META_MASK):
+            self.typed_at = time.monotonic()
+        return False
+
     def kept_to_read(self):
         """Is it kept in its tab once its program has ended, to be read: a Bot's at it, and was at it since its user
         last typed in it (one its user ended, with Ctrl-D or exit, goes with its tab)?"""
         return self.bot is not None and not self.closing and self.bot_at > self.typed_at
 
     def host_label(self):
-        """The host its program runs on, as its window's bar names it."""
-        return socket.gethostname().removesuffix(".local")
+        """The host its program runs on, as its window's bar names it: this machine, by its name in the mesh."""
+        from baudelib import mesh
+        return mesh.this_name()
 
     def close(self):
         """Closed: its program stopped, and (one that ended is in its window till now) it's gone from there."""
@@ -338,11 +348,7 @@ class Terminal(Gtk.Overlay):
     def type(self, text):
         if self.status is not None:
             raise ValueError(f"{self.id}'s program has ended (exit status {self.status})")
-        self.feeding = True
-        try:
-            self.vte.feed_child(text.replace("\r\n", "\r").replace("\n", "\r").encode())
-        finally:
-            self.feeding = False
+        self.vte.feed_child(text.replace("\r\n", "\r").replace("\n", "\r").encode())
 
     def keys(self, keys):
         for k in keys.split():
@@ -472,7 +478,8 @@ class HostedTerminal(Terminal):
         return self.wanted_cwd or ""
 
     def host_label(self):
-        return self.host_name or wire_said(self.host_where)
+        return super().host_label() if self.host_where.get("via") == "local" else \
+            self.host_name or wire_said(self.host_where)
 
     def info(self, app):
         return {**super().info(app), "host": self.host_label()}
@@ -493,6 +500,7 @@ def wire_said(where):
 MONO_FONT = ("Menlo" if sys.platform == "darwin" else "Monospace") + ", Symbols Nerd Font Mono " + \
     ("12" if sys.platform == "darwin" else "11")
 CSS = "vte-terminal { padding: 6px 10px; }"
+MODIFIER_KEYS = ("Shift", "Control", "Alt", "Meta", "Super", "Hyper", "Caps_Lock", "ISO_")  # (keys that type nothing)
 
 
 def styled():

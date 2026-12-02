@@ -80,7 +80,6 @@ class Window(terminalpane.TerminalWindow):
         pane = terminalpane.TerminalPane(None, empty=lambda: self.get_application().quit(), make=Terminal,
                                          window_keys=False)
         super().__init__(app, pane)
-        pane.changed = self.show_host
         view = self.get_content()
         self.set_content(None)
         self.toasts = Adw.ToastOverlay(child=view)  # (a theme that couldn't be used says so here: themelook's)

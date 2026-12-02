@@ -175,8 +175,6 @@ class TerminalView(Gtk.Box):
 
     def show_host(self):
         self.host_label.set_label(self.pane.host_shown())
-        if self.window is not None:
-            self.window.show_host()
 
     def open(self, where=None, name=None):
         """Shown (or, out, its window brought up) on a terminal of yours on where (the host picked, if none): on_host."""
@@ -283,13 +281,15 @@ class TerminalWindow(Adw.ApplicationWindow):
         view.add_top_bar(head)
         self.set_content(view)
         self.connect("close-request", self._close)
-        self.show_host()
+        self.picked = pane.tabs.connect("notify::selected-page", lambda *_: self.show_host())  # (its own: the
+        self.show_host()  # view it came from may be gone)
 
     def show_host(self):
         """Its bar names the host the terminal picked runs on (BaudeInternal#444)."""
         self.heading.set_subtitle(self.pane.host_shown())
 
     def _close(self, *_):
+        self.pane.tabs.disconnect(self.picked)
         if self.pane.get_parent() is self.holder:
             self.holder.remove(self.pane)
         if self.back is not None:

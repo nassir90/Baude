@@ -78,6 +78,7 @@ class SettingsDialog(Adw.PreferencesDialog):
         page.add(meta.settings_group(win.panel.meta))  # (Record's too, and the same settings)
         group = Adw.PreferencesGroup()
         group.add(self.switch(wording.say("meta_settings.full_width"), None, "win.fullwidth"))
+        group.add(self.switch(wording.say("code_view.wrap"), None, "win.codewrap"))  # (code in chats and the Code page)
         group.add(theming.settings_code_font(win, "Baude"))
         group.add(theming.settings_accent())
         import themelook
@@ -256,6 +257,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         menu.append(wording.say("window.read_only"), "win.readonly")
         view = Gio.Menu()
         view.append(wording.say("meta_settings.full_width"), "win.fullwidth")
+        view.append(wording.say("code_view.wrap"), "win.codewrap")
         menu.append_section(None, view)
         tools = Gio.Menu()  # (Kubernetes, Docker, Databases, Terminal, Browser: menufamily.attach)
         menu.append_section(None, tools)
@@ -297,6 +299,10 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             "fullwidth", None, GLib.Variant.new_boolean(bool(self.settings.get("full_width"))))
         fullwidth.connect("change-state", self.on_fullwidth_toggled)
         self.add_action(fullwidth)
+        codewrap = Gio.SimpleAction.new_stateful(  # (code's long lines wrapped, not scrolled: code blocks drawn from
+            "codewrap", None, GLib.Variant.new_boolean(bool(self.settings.get("code_wrap"))))  # now on, the Code page)
+        codewrap.connect("change-state", lambda a, v: (a.set_state(v), save_settings(code_wrap=v.get_boolean())))
+        self.add_action(codewrap)
         launcher = Gio.SimpleAction.new_stateful("launcher", None,
                                                  GLib.Variant.new_boolean(LAUNCHER.installed()))
         launcher.connect("change-state", self.on_launcher_toggled)

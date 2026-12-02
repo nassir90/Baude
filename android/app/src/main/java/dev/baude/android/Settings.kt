@@ -66,6 +66,7 @@ object Settings {
     val iconScale = mutableStateOf(1f)
     val globalScale = mutableStateOf(1f)
     val fullWidth = mutableStateOf(true)
+    val codeWrap = mutableStateOf(false) // (Wrap long lines: code's lines wrapped, not scrolled sideways)
     val readOnly = mutableStateListOf<String>() // (the sessions that can't be written to: their ids)
     val metaModel = mutableStateOf<String?>(null)
     val metaEffort = mutableStateOf<String?>(null)
@@ -105,6 +106,7 @@ object Settings {
         iconScale.value = p.getFloat("icon_scale", 1f)
         globalScale.value = p.getFloat("global_scale", 1f)
         fullWidth.value = p.getBoolean("full_width", true)
+        codeWrap.value = p.getBoolean("code_wrap", false)
         val sessions = try {
             p.getString("read_only_sessions", null)?.let { j -> JSONArray(j).let { a -> (0 until a.length()).map(a::getString) } }
         } catch (_: Exception) {
@@ -129,7 +131,7 @@ object Settings {
             .putString("accent", accent.value).putString("appearance", appearance.value)
             .putString("theme", theme.value).putString("theme_colours", themeColours.value?.json()?.toString())
             .putFloat("text_scale", textScale.value).putFloat("icon_scale", iconScale.value)
-            .putFloat("global_scale", globalScale.value).putBoolean("full_width", fullWidth.value)
+            .putFloat("global_scale", globalScale.value).putBoolean("full_width", fullWidth.value).putBoolean("code_wrap", codeWrap.value)
             .putString("read_only_sessions", JSONArray(readOnly.toList()).toString())
             .putString("meta_model", metaModel.value).putString("meta_effort", metaEffort.value)
             .putBoolean("meta_commands", metaCommands.value).putString("code_font", codeFont.value)
@@ -238,6 +240,7 @@ private fun GeneralPage(feedback: () -> Unit, chat: List<String>) {
         MetaSettingsGroup()
         BoxedList(listOf<@Composable () -> Unit>(
             { FullWidthRow() },
+            { CodeWrapRow() },
             { CodeFontRow(chat) },
             { AccentRow() },
             { ThemeRow() },
@@ -276,6 +279,17 @@ fun FullWidthRow(fallback: String? = null, extra: (@Composable () -> Unit)? = nu
     val ctx = LocalContext.current
     SwitchRow(Wording.MetaSettings.fullWidth, fallback, Settings.fullWidth.value, extra = extra) {
         Settings.fullWidth.value = it
+        Settings.save(ctx)
+    }
+}
+
+/** Settings' Wrap long lines row: code in chats (a command, a file read, a block in a reply) wrapped at the screen's
+ * width instead of scrolled sideways; a card's one-line summary stays ellipsized. */
+@Composable
+fun CodeWrapRow() {
+    val ctx = LocalContext.current
+    SwitchRow(Wording.CodeView.wrap, null, Settings.codeWrap.value) {
+        Settings.codeWrap.value = it
         Settings.save(ctx)
     }
 }

@@ -977,8 +977,10 @@ class CodeBlock(Gtk.Overlay):
             for block in list(cls.live):
                 block.scroll.set_max_content_height(h)
 
-    def __init__(self, code, lang="", markup=None, diff=None, syntax=None, path="", numbered=False, wrap=False):
+    def __init__(self, code, lang="", markup=None, diff=None, syntax=None, path="", numbered=False, wrap=None):
         super().__init__()
+        if wrap is None:  # (the setting: Wrap long lines, Settings and View, the Code page's too)
+            wrap = bool(load_settings().get("code_wrap"))
         self.add_css_class("codeblock")
         if wrap:
             self.add_css_class("wrapped")
@@ -1128,7 +1130,7 @@ class CodeBlock(Gtk.Overlay):
             self.paint()
 
 
-def diff_block(old, new, path="", wrap=False):
+def diff_block(old, new, path="", wrap=None):
     """An edit's hunk, as Baude's chat shows an Edit's and Meta a change to a page's text: the lines it replaced on red,
     then those it put in on green, highlighted as path's code; wrap: prose's (CodeBlock)."""
     lines = [("del", l) for l in (old or "").splitlines()] + [("add", l) for l in (new or "").splitlines()]

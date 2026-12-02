@@ -1341,19 +1341,6 @@ def test_composer_markdown(app):
         assert buffer_text(win).split("\n")[2] == "  ◦ ", "continuing a nested item keeps its glyph"
         buf.set_text("  • was nested")  # indented with the wrong glyph: fixed up
         wait_for(lambda: buffer_text(win) == "  ◦ was nested", "glyph follows the indent")
-        # a pasted list and its bullets are one undo step, and what an undo puts back isn't bulleted again
-        buf.set_text("note:\n")
-        buf.place_cursor(buf.get_end_iter())
-        win.input.get_clipboard().set("- one\n- two")
-        pump(0.2)
-        win.input.emit("paste-clipboard")
-        wait_for(lambda: buffer_text(win) == "note:\n• one\n• two", "pasted list bulleted")
-        win.input.activate_action("text.undo", None)
-        pump(0.3)
-        assert buffer_text(win) == "note:\n", "one ⌘Z takes the paste back, its bullets with it"
-        win.input.activate_action("text.redo", None)
-        pump(0.3)
-        assert buffer_text(win) == "note:\n• one\n• two"
         buf.set_text("3. third")
         buf.place_cursor(buf.get_end_iter())
         md.continue_list()

@@ -409,12 +409,11 @@ class ComposerMarkdown:
         for depth in range(6):  # hanging indent so wrapped lines align with the item text
             t(f"item{depth}", left_margin=left + 6 + INDENT_STEP * depth + 18, indent=-18)
         self.cursor_line, self.styling, self.undoing = -1, False, False
-        # style synchronously so a new line is drawn styled in the same frame it appears
-        # (an idle restyle let it flash unstyled first)
+        # styled synchronously: a new line is drawn styled in the same frame it appears
         self.buf.connect_after("changed", lambda *_: self.restyle_tags())
         # bullets made as the text goes in or out, in the same user action as what made them: one ⌘Z takes a paste
-        # and its bullets back together, and nothing makes them again after an undo (an idle pass did: undo looked
-        # dead, BaudeInternal#433). Not while GTK puts an undo or redo back: what it restores is already right.
+        # and its bullets back together. Not while GTK puts an undo or redo back (undoing): what it restores is
+        # already right, and making them again would undo the undo. undoing also keeps make_bullets' own edits out.
         self.buf.connect_after("insert-text", self._edited)
         self.buf.connect_after("delete-range", self._edited)
         for step in ("undo", "redo"):

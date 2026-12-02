@@ -331,8 +331,9 @@ private const val CLOSE_WITHIN = 24f  // (panels.PaneSlide.CLOSE_WITHIN)
 private const val GRIP = 16f          // (the rule's width to a finger)
 
 /** A row that scrolls sideways (scroll: its horizontalScroll), each item placed with item(i): the current one
- * scrolled into view as it changes, only as far as it takes and not at all if it's in view already (a tap on a button
- * in view didn't scroll the bar, BaudeInternal#535). The bottom bars' and the browser's tab strip's. */
+ * scrolled into view as it changes, only as far as it takes and not at all if it's in view already (BaudeInternal#535).
+ * Its places are inside the row's padding: margin, past it, keeps an item clear of the edge. The bottom bars' and the
+ * browser's tab strip's. */
 class Strip(val scroll: androidx.compose.foundation.ScrollState, private val margin: Int) {
     internal val spans = HashMap<Int, IntRange>()
     fun item(i: Int): Modifier = Modifier.onPlaced { at ->
@@ -353,7 +354,7 @@ class Strip(val scroll: androidx.compose.foundation.ScrollState, private val mar
 
 @Composable
 fun rememberStrip(current: Int): Strip {
-    val margin = with(androidx.compose.ui.platform.LocalDensity.current) { 6.dp.roundToPx() }
+    val margin = with(androidx.compose.ui.platform.LocalDensity.current) { 12.dp.roundToPx() } // (the rows' padding, 6-10 dp, and some)
     val strip = remember { Strip(androidx.compose.foundation.ScrollState(0), margin) }
     LaunchedEffect(current, strip.scroll.maxValue) { strip.show(current) }
     return strip

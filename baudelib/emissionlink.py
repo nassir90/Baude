@@ -9,11 +9,12 @@ import json
 import os
 import shutil
 import socket
-import subprocess
 import sys
 import tempfile
 import time
 import uuid
+
+from baudelib import detached
 
 PROFILE_SPACE = uuid.UUID("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11")  # (a profile named before ids: its name's uuid)
 DEFAULT = "Default"
@@ -415,9 +416,7 @@ def open_window(show=True):
     env = dict(os.environ)
     if env.get("BAUDE_RUNTIME_DIR"):  # (its folders as this process has them: it starts in another)
         env["BAUDE_RUNTIME_DIR"] = os.path.abspath(env["BAUDE_RUNTIME_DIR"])
-    with open(os.path.join(data_home(), "window.log"), "ab") as log:
-        subprocess.Popen([sys.executable, EMISSION], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                         start_new_session=True, cwd=os.path.dirname(EMISSION), env=env)
+    detached.start([sys.executable, EMISSION], os.path.join(data_home(), "window.log"), os.path.dirname(EMISSION), env)
     return {"started": True}
 
 
@@ -460,14 +459,11 @@ def call_bot(bot_id, name, msg, timeout=60):
     log_path = os.path.join(data_home(), f"agent-{pid[:8]}.log")
 
     def start():
-        with open(log_path, "ab") as log:
-            env = dict(os.environ)
-            if env.get("BAUDE_RUNTIME_DIR"):  # (its folders as this process has them: it starts in another)
-                env["BAUDE_RUNTIME_DIR"] = os.path.abspath(env["BAUDE_RUNTIME_DIR"])
-            return subprocess.Popen([sys.executable, EMISSION, "--agent", "--bot", bot_id,
-                                     *(["--name", str(name)] if name else [])],
-                                    stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
-                                    cwd=os.path.dirname(EMISSION), env=env)
+        env = dict(os.environ)
+        if env.get("BAUDE_RUNTIME_DIR"):  # (its folders as this process has them: it starts in another)
+            env["BAUDE_RUNTIME_DIR"] = os.path.abspath(env["BAUDE_RUNTIME_DIR"])
+        return detached.start([sys.executable, EMISSION, "--agent", "--bot", bot_id,
+                               *(["--name", str(name)] if name else [])], log_path, os.path.dirname(EMISSION), env)
     proc = start()
     end = time.monotonic() + START_S
     while True:

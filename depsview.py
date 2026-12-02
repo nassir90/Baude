@@ -25,7 +25,7 @@ class Missing(Gtk.ScrolledWindow):
         icon = Gtk.Image(icon_name="package-x-generic-symbolic", pixel_size=2 * _scales["icon_px"])
         icon.add_css_class("dim-label")
         box.append(icon)
-        self.title = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+        self.title = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER, selectable=True)
         self.title.add_css_class("title-3")
         box.append(self.title)
         self.fix = Gtk.Label(selectable=True, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)

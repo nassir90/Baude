@@ -389,6 +389,18 @@ class WindowProc:
         sign-in."""
         return (self.chat_account_info() or {}).get("name")
 
+    def subscription_exhausted(self):
+        """Whether the subscription the chat runs on is exhausted on its host (its listing's account_exhausted), and
+        till when (account_resets, seconds since 1970, or None where not known): None, or (resets,); gone as the reset
+        passes."""
+        listed = (self.remote.sessions.get(self.session_id) or {}) if self.remote is not None and self.session_id else {}
+        if not listed.get("account_exhausted"):
+            return None
+        at = listed.get("account_resets")
+        if isinstance(at, (int, float)) and not isinstance(at, bool):
+            return (at,) if at > time.time() else None
+        return (None,)
+
     def subscription_off(self):
         """Is the subscription the chat runs on disabled on its host (its listing's account_disabled; a chat this
         process runs claude for itself: as this machine keeps it)?"""

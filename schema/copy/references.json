@@ -2,6 +2,7 @@
   "description": "Names linked in a reply (Signal's references, pull request pills, artifacts): their tooltips and labels.",
   "messages": {
     "claude_artifact": "Claude artifact",
+    "copy_name": "Copy Name",
     "proposed": "Proposed, not written yet",
     "external": "An outside tool or product",
     "elsewhere": "Somewhere else (another checkout, branch or machine)",

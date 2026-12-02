@@ -144,6 +144,11 @@ def me(path=None):
     return m if isinstance(m, dict) else None
 
 
+def this_name(path=None):
+    """This machine's name as the mesh's members know it (its host process's), else its hostname's first part."""
+    return (me(path) or {}).get("name") or socket.gethostname().split(".")[0]
+
+
 def namespace(key, member):
     """The namespace a member's Ollama models have at the Proxy's /v2/ (its registry for this machine's Ollama): the
     Proxy's key's mark for the member, so what doesn't know the key can't name one."""

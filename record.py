@@ -46,6 +46,34 @@ import macos  # (no GTK: before it's loaded)
 
 macos.full_redraws()
 
+
+def start_request(a):
+    """What a start asks of the Record running: a.chat (a Claude Code transcript), or a.host's a.notebook, or neither."""
+    request = {"chat": os.path.realpath(a.chat)} if a.chat else {}
+    if a.host and a.notebook:
+        request.update(host=a.host, notebook=a.notebook)
+    return request
+
+
+def handed_over(argv):
+    """Record is running already and took what argv asks (start_request): True. Done before GTK's imported, so a second
+    start opens no display (macOS would show a Dock tile for it) and the first's window comes forward."""
+    import argparse
+    ap = argparse.ArgumentParser(add_help=False)
+    for name in ("--chat", "--host", "--notebook"):
+        ap.add_argument(name)
+    ap.add_argument("--install", action="store_true")
+    ap.add_argument("--uninstall", action="store_true")
+    a = ap.parse_known_args(argv)[0]
+    if a.install or a.uninstall:
+        return False
+    from baudelib import notes
+    return notes.hand_over(start_request(a)) is not None
+
+
+if __name__ == "__main__" and handed_over(sys.argv[1:]):
+    sys.exit(0)
+
 import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
@@ -164,20 +192,6 @@ def launcher_logo():
     return False
 
 
-def hand_over(request, path=None):
-    """Record is running already: hand it the request ({"chat": path} or {}). False if none is. (path: another
-    socket's)"""
-    import socket
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
-            c.settimeout(2)
-            c.connect(path or socket_path())
-            c.sendall(json.dumps(request).encode() + b"\n")
-            return c.recv(16) == b"ok\n"
-    except OSError:
-        return False
-
-
 def listen(on_request):
     """Be the Record that's running: a later start's request goes to on_request(dict), on the main loop. (Two would
     each save records.json over the other's.) So does a change to this machine's notebooks from another's Record
@@ -206,7 +220,7 @@ def listen(on_request):
                         ready.wait(4)  # (within notes.write's wait: told no, it's sent again later)
                         conn.sendall(b"notes\n" if made and made[0] else b"no\n")
                         continue
-                    conn.sendall(b"ok\n")
+                    conn.sendall(f"ok {os.getpid()}\n".encode())
                 except (OSError, ValueError):
                     continue
             GLib.idle_add(lambda r=request: on_request(r) and False)
@@ -351,11 +365,6 @@ def main():
         return 0
     bins.refreshed(lambda text: print(f"record: {text}", file=sys.stderr))
     chat = os.path.realpath(args.chat) if args.chat else None
-    request = {"chat": chat} if chat else {}
-    if args.host and args.notebook:
-        request.update(host=args.host, notebook=args.notebook)
-    if hand_over(request):
-        return 0
     if sys.platform == "darwin":
         try:
             macos_app_name()

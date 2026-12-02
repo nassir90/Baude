@@ -25,8 +25,8 @@ import kotlinx.coroutines.delay
 
 /** What's in the way of a chat from outside it, said in a strip under its header while it is (Adw.Banner): its host
  * stopping or gone (Mesh.reach: while it's only away, a cloud and Reconnecting…, Away, instead), its host not having the chat any more, Claude Desktop writing the chat (Baude's
- * live_elsewhere), the subscription it runs on disabled on its host, claude retrying the model's API. Nothing, and no
- * room, when nothing is. */
+ * live_elsewhere), the subscription it runs on disabled on its host or exhausted (account_exhausted), claude retrying the
+ * model's API. Nothing, and no room, when nothing is. */
 @Composable
 fun ChatBanner(chat: Chat, open: (String, String) -> Unit, subscriptions: () -> Unit = {}) {
     val c = LocalBaude.current
@@ -44,6 +44,12 @@ fun ChatBanner(chat: Chat, open: (String, String) -> Unit, subscriptions: () -> 
     val name = Mesh.label(at)
     val conn = Mesh.conn(at)
     val retry = chat.chrome.retrying.value
+    val spent = subscriptionExhausted(chat)
+    var reached by remember { mutableStateOf(0) } // (a limit's reset passing: drawn again then)
+    LaunchedEffect(spent?.resets) {
+        spent?.resets?.let { delay(maxOf(1L, ((it - System.currentTimeMillis() / 1000.0) * 1000).toLong() + 1000)); reached++ }
+    }
+    reached
     val stopping = Stopping.line(at)
     val dots = if (stopping == null && conn?.state == "up" && !chat.chrome.missing.value && retry != null) dotStep() else 0
     var button: Pair<String, () -> Unit>? = null
@@ -58,10 +64,14 @@ fun ChatBanner(chat: Chat, open: (String, String) -> Unit, subscriptions: () -> 
             AnnotatedString(Wording.ChatBanner.missing(name = name))
         }
         Mesh.session(at, chat.sid)?.elsewhere == true -> AnnotatedString(Wording.ChatBanner.activeElsewhere)
-        subscriptionOff(chat) -> {
+        subscriptionOff(chat) || spent != null -> {
             button = Wording.Subscriptions.title to subscriptions
-            AnnotatedString(Wording.Subscriptions.disabledChat(
-                name = Mesh.session(at, chat.sid)?.account?.name ?: Wording.Subscriptions.cliDefault))
+            val who = Mesh.session(at, chat.sid)?.account?.name ?: Wording.Subscriptions.cliDefault
+            AnnotatedString(when {
+                spent == null -> Wording.Subscriptions.disabledChat(name = who)
+                spent.resets == null -> Wording.Subscriptions.exhaustedChatOpen(name = who)
+                else -> Wording.Subscriptions.exhaustedChat(name = who, resets = resetsIn(spent.resets) ?: "")
+            })
         }
         retry != null -> {
             val status = retry.opt("error_status")?.takeIf { !retry.isNull("error_status") && it.toString().isNotBlank() }
@@ -80,8 +90,9 @@ fun ChatBanner(chat: Chat, open: (String, String) -> Unit, subscriptions: () -> 
     if (title == null) return
     Row(Modifier.fillMaxWidth().background(lerp(c.window, c.accentBg, 0.3f)).padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-            modifier = Modifier.weight(1f))
+        androidx.compose.foundation.text.selection.SelectionContainer(Modifier.weight(1f)) {  // (an error, a path: copied)
+            Text(title, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+        }
         button?.let { (label, go) -> Button(label, onClick = go) }
     }
 }
@@ -102,3 +113,14 @@ fun Away(modifier: Modifier = Modifier) {
 /** Whether the subscription a chat runs on is disabled on its host (its listing's account_disabled): its send button
  * off, its banner saying so. */
 fun subscriptionOff(chat: Chat): Boolean = Mesh.session(chat.hostId, chat.sid)?.accountDisabled == true
+
+/** The subscription a chat runs on exhausted on its host (its listing's account_exhausted, with account_resets while
+ * that's ahead), as when it resets (null where not known); null where it isn't. */
+class Exhausted(val resets: Double?)
+
+fun subscriptionExhausted(chat: Chat): Exhausted? {
+    val s = Mesh.session(chat.hostId, chat.sid)
+    if (s?.accountExhausted != true) return null
+    val at = s.accountResets?.toDouble() ?: return Exhausted(null)
+    return if (at > System.currentTimeMillis() / 1000.0) Exhausted(at) else null
+}

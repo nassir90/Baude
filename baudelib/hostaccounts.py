@@ -125,7 +125,7 @@ def answer(server, conn, msg, reply):
             on = bool(msg.get("on"))
             accounts.set_switch(key, **{"disabled" if what == "disable" else "auto_disable": on})
             off = what == "disable" and on
-            if what == "auto_disable" and on and (limits := _spent(server, key)) is not None:  # (exhausted already:
+            if what == "auto_disable" and on and (limits := hostresume.spent(server, key)) is not None:  # (exhausted already:
                 reset = accounts.limits_reset(limits, accounts.key_provider(key))  # disabled now)
                 accounts.exhausted(key, hostresume.after(reset) if reset is not None else None)
                 off = True
@@ -174,17 +174,6 @@ def _for_chat(server, conn, msg, done):
                         why=None if cancelled else extra.get("error") or wording.say("subscriptions.claude_failed"))
         done(**extra)
     return ended
-
-
-def _spent(server, key):
-    """The limits ([(key, percent, resets)]) that say a subscription (usage key) is exhausted, as it was last read or as
-    its chats' turns last said it, or None where they don't."""
-    from baudelib.serverstate import state_home
-    read = accounts.last_usage().get(key)
-    seen = accounts.seen_limits(getattr(server, "state_dir", None) or state_home(), key)
-    provider = accounts.key_provider(key)
-    return next((limits for limits in (read[1] if read else None, seen[0] if seen else None)
-                 if accounts.limits_exhausted(limits, provider)), None)
 
 
 def _exhausted(server, key, limits, provider):

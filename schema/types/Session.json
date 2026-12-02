@@ -160,7 +160,7 @@
     },
     "bot_child_archive_at": {
       "type": ["number", "null"],
-      "description": "A finished chat a Bot started: when its host will archive it unless someone speaks to it first, epoch seconds; null when it is off the clock."
+      "description": "A finished chat a Bot started: when its host will archive it unless someone speaks to it first, epoch seconds, ten minutes after it was last at work (at a turn, asking, running a command, a background task or subagent, a task's run, or a chat it started that is); null while it is at work, and always for a chat its user wrote in from a New session draft (BaudeInternal#466, #522, #503)."
     },
     "task_asks": {
       "type": "array",

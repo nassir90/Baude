@@ -810,6 +810,42 @@ def globe_icon():
     return "web-browser-symbolic"
 
 
+RECORD_DIED_S = 8  # (s a Record started from here is watched: one gone by then didn't start)
+
+
+def open_record(widget, args=()):
+    """Record started with args, as its app in the app list is (its command, bins'; else record.py, beside this file, on
+    this Python), one running already handed them; what it says kept in record.log beside the host's log; one that's
+    gone within RECORD_DIED_S is said in a toast on widget, with where to read why (BaudeInternal#515)."""
+    import subprocess
+    from baudelib import bins, hosts
+    record = os.path.join(os.path.dirname(os.path.realpath(__file__)), "record.py")
+    command = bins.path("record")  # (as its app in the app list starts it: its Python, this checkout's record.py)
+    try:
+        with open(command) as f:
+            ours = os.access(command, os.X_OK) and bins.checkout(f.read()) == bins.ROOT
+    except OSError:
+        ours = False
+    argv = [command, *args] if ours else [sys.executable, record, *args]
+    log_path = os.path.join(os.path.dirname(hosts.log_path()), "record.log")
+    try:
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        with open(log_path, "ab") as log:
+            proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                                    cwd=os.path.dirname(record))
+    except OSError as e:
+        return toast(widget, wording.say("window.record_not_started", why=str(e)))
+    started = time.monotonic()
+
+    def look():
+        if proc.poll() is None:
+            return time.monotonic() - started < RECORD_DIED_S
+        if proc.returncode:
+            toast(widget, wording.say("window.record_died", log=pretty_path(log_path)))
+        return False
+    GLib.timeout_add(500, look)
+
+
 def toast(widget, text):
     root = widget.get_root()
     if root is not None and hasattr(root, "toasts"):

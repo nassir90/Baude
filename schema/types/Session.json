@@ -206,6 +206,14 @@
       "type": "boolean",
       "description": "The subscription it runs on (its account, or its provider's CLI's own sign-in) is disabled on its host (accounts' disable, or auto_disable as it's exhausted): its agent stopped, nothing sent to it nor started, every app's send button off and its banner saying so, till it's enabled or another's picked."
     },
+    "account_exhausted": {
+      "type": "boolean",
+      "description": "The subscription it runs on is exhausted on its host, whichever chat found it so: its limits as last read or as its chats' turns said them, a usage limit that ended a turn on it, or its disabling itself as it was exhausted (accounts' auto_disable), till its limit resets (account_resets) or a turn goes through on it. Every app's banner says so, with a way to Subscriptions."
+    },
+    "account_resets": {
+      "type": ["number", "null"],
+      "description": "When the subscription it runs on, exhausted (account_exhausted), has its limit reset (seconds since 1970); null where that isn't known or it isn't exhausted."
+    },
     "resume_at": {
       "type": ["number", "null"],
       "description": "When its host sends it a message to carry on (seconds since 1970): its last turn was stopped by a usage limit and the subscription it runs on has Auto Resume on Reset on (accounts' auto_resume), so it's resumed a minute after the limit resets. Null once anything's sent to it, it's cancelled (resume_cancel), or the subscription's disabled or no longer resumes its chats."

@@ -1400,6 +1400,7 @@ class ServerSessions:
         have one. A message sent at that turn and not yet taken in (queued) is held
         for the chat (held), sent by its user once the subscription is back."""
         with self.lock:
+            self.exhausted_seen.clear()
             for s in list(self.sessions.values()):
                 if s.subscription() != key:
                     continue
@@ -1425,6 +1426,7 @@ class ServerSessions:
     def subscription_switched(self):
         """A subscription's switches changed (enabled again, auto-disable turned on or off): listed so."""
         with self.lock:
+            self.exhausted_seen.clear()
             hostresume.switched(self)  # (resumes no longer wanted let go of)
             self.changed()
 

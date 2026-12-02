@@ -1310,8 +1310,15 @@ class WindowRemote:
         elif kind == "live":
             text = wording.say("chat_banner.active_elsewhere")
         elif kind == "disabled":
-            text = wording.say("subscriptions.disabled_chat", name=(self.chat_account_info() or {}).get("name") or
-                               wording.say("subscriptions.cli_default"))
+            name = (self.chat_account_info() or {}).get("name") or wording.say("subscriptions.cli_default")
+            spent = self.subscription_exhausted()
+            if spent is None:
+                text = wording.say("subscriptions.disabled_chat", name=name)
+            else:
+                import subscriptionparts
+                resets = subscriptionparts.resets_in(spent[0])
+                text = wording.say("subscriptions.exhausted_chat", name=name, resets=resets) if resets else \
+                    wording.say("subscriptions.exhausted_chat_open", name=name)
         elif kind == "missing":  # (its host there, but with no such session: session_missing)
             name = "Daemon" if self.remote.mine else remote_name(self.remote)
             text = wording.say("chat_banner.missing_because", name=name, reason=self.missing_reason) \
@@ -1351,6 +1358,7 @@ class WindowRemote:
         missing = self.remote is not None and self.proc is None and self.missing_session == self.session_id
         apart = self.host_apart_said()  # (this Mac's host process on other code: said when nothing of the chat's is)
         off = self.subscription_off()
+        spent = self.subscription_exhausted()
         program = model_program(self.model)
         account_id = (self.chat_account_info() or {}).get("id") or ""
         shown_off = (self.remote, self.session_id, program, account_id)
@@ -1371,7 +1379,8 @@ class WindowRemote:
         raw_err = getattr(self, "host_error", None)
         host_err = raw_err if raw_err is not None and raw_err[0] in (self.session_id, None) else None
         kind = "gone" if gone else "missing" if missing else "host_err" if host_err else "live" if live else \
-            "drop" if dropped else "disabled" if off else "retry" if self.retrying is not None else \
+            "drop" if dropped else "disabled" if off or spent is not None else \
+            "retry" if self.retrying is not None else \
             "apart" if apart is not None else None
         self.banner_kind = kind
         if kind is not None:
@@ -1382,6 +1391,14 @@ class WindowRemote:
                                      wording.say("subscriptions.title") if kind == "disabled" else
                                      apart[2] if kind == "apart" else None)
         self.banner.set_revealed(kind is not None)
+        if getattr(self, "exhausted_timer", None) is not None:
+            GLib.source_remove(self.exhausted_timer)
+            self.exhausted_timer = None
+        if spent is not None and spent[0] is not None:  # (gone as its limit resets)
+            def reset():
+                self.exhausted_timer = None
+                self.update_banner()
+            self.exhausted_timer = GLib.timeout_add_seconds(max(1, int(min(spent[0] - time.time(), 3600)) + 1), reset)
         self.locked = live
         if hasattr(self, "composer_box"):
             self.composer_box.gate("network", dropped)

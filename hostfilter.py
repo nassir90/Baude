@@ -30,9 +30,10 @@ class HostsFilter(Gtk.MenuButton):
     """The Hosts menu (key: its pick's setting): changed(), each time the hosts picked change. shown(): the hosts to
     show, [(key, where, name)]."""
 
-    def __init__(self, win, key, changed):
+    def __init__(self, win, key, changed, every=False):
         super().__init__(valign=Gtk.Align.CENTER, tooltip_text=wording.say("subscriptions.hosts"))
         self.win, self.key, self.changed, self.syncing = win, key, changed, False
+        self.every_first = every  # (nothing picked yet: All hosts, not the sidebar's host)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6, margin_start=6,
                       margin_end=6)
         self.every = Gtk.CheckButton(label=wording.say("subscriptions.all_hosts"))
@@ -54,7 +55,7 @@ class HostsFilter(Gtk.MenuButton):
     def picked(self):
         from widgets import load_settings
         got = load_settings().get(self.key)
-        return got if got == "all" or isinstance(got, list) else [self.default_key()]
+        return got if got == "all" or isinstance(got, list) else "all" if self.every_first else [self.default_key()]
 
     def shown(self):
         hosts, picked = hosts_here(self.win), self.picked()

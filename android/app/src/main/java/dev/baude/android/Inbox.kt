@@ -568,7 +568,11 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     Mesh.tick.value
     val asks = Inbox.all()
     val pending = chatsWhere { Mesh.dot(it) == "waiting" || !it.asks.isNullOrEmpty() }
-    val running = chatsWhere { it.state == "working" && Mesh.dot(it) != "waiting" && it.asks.isNullOrEmpty() }
+    val atWork = chatsWhere { (it.state == "working" || !it.taskRuns.isNullOrEmpty()) && Mesh.dot(it) != "waiting" &&
+        it.asks.isNullOrEmpty() } // (a Bot whose task is running too: its run under it, #530)
+    val runHosts = Mesh.sessions.keys.toList()
+    var runPicks by remember { mutableStateOf(HostPicks.get(ctx, "inbox_running_hosts")) }
+    val running = HostPicks.shown(runPicks, runHosts, null, every = true).toSet().let { on -> atWork.filter { it.hostId in on } }
     val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
     AskPictures {
     CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null)) {
@@ -576,7 +580,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
         .sceneTouches()) {
         Column(Modifier.fillMaxSize()) {
             Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
-            if (asks.isEmpty() && pending.isEmpty() && running.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
+            if (asks.isEmpty() && pending.isEmpty() && atWork.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center) {
                 Text(Wording.Inbox.nothing, style = Type.body, color = c.dim, textAlign = TextAlign.Center)
             } else {
@@ -641,11 +645,17 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                             }
                         }
                     }
-                    if (running.isNotEmpty()) {
+                    if (atWork.isNotEmpty()) { // (filtered to none: its heading and filter still there, #519)
                         item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
+                        if (!folds("running")) item(key = "f:running") {
+                            HostsFilter("inbox_running_hosts", runHosts, null, every = true) { runPicks = it }
+                        }
                         if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
-                            Box(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
-                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) { ChatRow(item, null) { open(item.hostId, item.id) } }
+                            Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
+                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) {
+                                ChatRow(item, runningSaid(item)) { open(item.hostId, item.id) }
+                                item.s.taskRuns.orEmpty().forEach { run -> TaskRunRow(run) { open(item.hostId, item.id) } }
+                            }
                         }
                     }
                 }
@@ -676,6 +686,23 @@ private fun OnCard(skin: Skin?, content: @Composable () -> Unit) {
 @Composable
 private fun ChatRow(item: Item, tag: String?, onClick: () -> Unit) {
     if (item.bot != null && !dead(item.hostId)) BotRow(item, false, tag, onClick) else SessionRow(item, emptySet(), false, tag, onClick)
+}
+
+/** What a running chat runs on, as Running's rows say it (inboxview.running_said): its model, then its host. */
+private fun runningSaid(item: Item): String =
+    listOfNotNull(modelName(item.s.model, models(item.hostId))?.ifBlank { null }, Mesh.label(item.hostId).ifBlank { null })
+        .joinToString(" · ")
+
+/** A Bot's task's run in Running, under the Bot's row: Task “name”, running; tapped, its Bot. */
+@Composable
+private fun TaskRunRow(run: org.json.JSONObject, onClick: () -> Unit) {
+    val c = LocalBaude.current
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 30.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(Wording.InboxReply.task(task = run.optString("name")), style = Type.body, color = c.fg, maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        AgentStatus("running")
+    }
 }
 
 /** A group's heading (Pending requests, Running), as home's sections' are; folded: Dismissed's, with the arrow home's

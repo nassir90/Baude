@@ -33,7 +33,8 @@ object HostPicks {
         if (v == null) remove(key) else putString(key, v.joinToString("\n")) }.apply()
 
     /** The hosts shown, of all, as picks says (default: the host picked beside New session). */
-    fun shown(picks: Set<String>?, all: List<String>, default: String?): List<String> = when {
+    fun shown(picks: Set<String>?, all: List<String>, default: String?, every: Boolean = false): List<String> = when {
+        picks == null && every -> all // (nothing picked yet, where every host's the start: the Inbox's Running)
         picks == null -> listOfNotNull(default?.takeIf { it in all } ?: all.firstOrNull())
         "all" in picks -> all
         else -> all.filter { it in picks }
@@ -44,12 +45,13 @@ object HostPicks {
  * (All hosts, or their names), a menu of All hosts and a tick for each host (ticking leaves it open); kept under key.
  * The hosts shown, for the page to draw a section for each. */
 @Composable
-fun HostsFilter(key: String, all: List<String>, default: String?): List<String> {
+fun HostsFilter(key: String, all: List<String>, default: String?, every: Boolean = false,
+                changed: (Set<String>?) -> Unit = {}): List<String> {
     val c = LocalBaude.current
     val ctx = LocalContext.current
     var picks by remember(key) { mutableStateOf(HostPicks.get(ctx, key)) }
-    val shown = HostPicks.shown(picks, all, default)
-    fun pick(p: Set<String>?) { picks = p; HostPicks.set(ctx, key, p) }
+    val shown = HostPicks.shown(picks, all, default, every)
+    fun pick(p: Set<String>?) { picks = p; HostPicks.set(ctx, key, p); changed(p) }
     var open by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {

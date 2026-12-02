@@ -556,6 +556,7 @@ class Session:
                 "cut": self.meta.get("cut"), "bot": self.bot_listing(),
                 "rotated": self.meta.get("rotated") if self.meta.get("bot") else None,
                 "task_asks": self.server.tasks.asks_of(self.id) if self.meta.get("bot") else [],
+                "task_runs": self.server.tasks.runs_of(self.id) if self.meta.get("bot") else [],
                 "autofix": autofix.listing(self.meta.get("autofix")),
                 "acting": self.acting and self.busy and not self.asks,
                 "context": context_listing(self.meta.get("context_usage")),

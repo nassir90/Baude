@@ -162,6 +162,11 @@
       "type": ["number", "null"],
       "description": "A finished chat a Bot started: when its host will archive it unless someone speaks to it first, epoch seconds, ten minutes after it was last at work (at a turn, asking, running a command, a background task or subagent, a task's run, or a chat it started that is); null while it is at work, and always for a chat its user wrote in from a New session draft (BaudeInternal#466, #522, #503)."
     },
+    "task_runs": {
+      "type": "array",
+      "items": {"type": "object", "properties": {"run": {"type": "string"}, "task": {"type": "string"}, "name": {"type": "string"}, "started": {"type": ["number", "null"]}, "asking": {"type": "boolean"}}},
+      "description": "A Bot's: the runs of its tasks going now, oldest first (the Inbox's Running lists them, BaudeInternal#530). Empty for every other."
+    },
     "task_asks": {
       "type": "array",
       "items": {"type": "string"},

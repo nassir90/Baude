@@ -288,6 +288,56 @@ class PickList:
             self.sel.set_selected(i)
             self.list.scroll_to(i, Gtk.ListScrollFlags.NONE, None)
 
+    def fit(self, anchor):
+        """Cap the list's width to anchor (minus margins) or WIDTH."""
+        wide = anchor.get_width() - 10
+        self.scroll.set_size_request(min(self.WIDTH, wide) if wide > 0 else self.WIDTH, -1)
+
+    @staticmethod
+    def bind_ref(item, icon, name, where):
+        """Fill a row with a SearchSpace item: logo, label/surface, kind · summary, and its time tooltip."""
+        icon.icon = item["icon"]
+        name.set_text(item.get("label") or item["surface"])
+        where.set_text(f"{item['what']} · {item['summary']}")
+        time_tip(where, item.get("at"), item.get("ago"))
+
+    @staticmethod
+    def replace(view, start_offset, text):
+        """Replace from start_offset to the caret (consuming a following space) with text in one undoable edit."""
+        buf = view.get_buffer()
+        end = buf.get_iter_at_mark(buf.get_insert())
+        if end.get_char() == " ":
+            end.forward_char()
+        buf.begin_user_action()
+        buf.delete(buf.get_iter_at_offset(start_offset), end)
+        buf.insert_at_cursor(text)
+        buf.end_user_action()
+        view.grab_focus()
+
+    def handle_nav(self, keyval, state, has_items, on_dismiss, on_accept, on_move, sends=None, esc_consume=True):
+        """Shared key handling for / and @ completers: Shift+arrows leave it, arrows move, Ctrl/⌘+Enter sends past it,
+        Tab/Enter accept, Esc leaves it. Returns True when the key was consumed."""
+        if not self.visible():
+            return False
+        if state & Gdk.ModifierType.SHIFT_MASK and keyval in (*self.STEPS, Gdk.KEY_Left, Gdk.KEY_Right):
+            on_dismiss()
+            return False
+        if keyval in self.STEPS:
+            if has_items:
+                self.move(self.STEPS[keyval])
+                on_move()
+            return True
+        if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and sends is not None and sends(state):
+            on_dismiss()
+            return False
+        if keyval in self.ACCEPT_KEYS and self.picked() is not None:
+            on_accept()
+            return True
+        if keyval == Gdk.KEY_Escape:
+            on_dismiss()
+            return esc_consume
+        return False
+
     def visible(self):
         return self.pop.get_visible()
 

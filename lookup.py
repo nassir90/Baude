@@ -13,6 +13,7 @@ and gh, to read. Kubernetes and the databases are read in lookupkube.py, git and
 """
 import collections
 import datetime
+import fnmatch
 import hashlib
 import heapq
 import json
@@ -104,14 +105,19 @@ CATALOGUE_KINDS = ("k8s", "symbol", "branch", "file")  # (a name in several sour
 
 CATALOGUE_TTL = 120  # seconds before what's running (and what the repository has) is catalogued again
 
-SEARCH_LIMIT = 400  # rows shown at most in ⌘K and @ lists (a folder or glossary can have thousands)
+SEARCH_LIMIT = 400  # rows shown at most in ⌘K (@ lists use widgets.PickList.LIMIT)
 
 NON_GIT_FILE_LIMIT = 10_000  # files catalogued at most outside a git repository (breadth-first)
 
-# Folders skipped when walking outside git (build outputs, caches, dependencies); in $HOME, OS/media folders too.
+# Folders skipped when walking outside git (build outputs, caches, dependencies); in $HOME's top level, OS/media too.
 SKIP_DIRS = frozenset({"node_modules", "__pycache__", "target", "build", "dist", "venv", "vendor", "Pods",
                        "DerivedData"})
 HOME_SKIP_DIRS = frozenset({"Library", "Applications", "Movies", "Music", "Pictures", "Public", "Trash"})
+_BINARY_EXTS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".icns", ".pdf", ".zip", ".gz", ".tar",
+                          ".bz2", ".xz", ".7z", ".dmg", ".pkg", ".sqlite", ".db", ".mp4", ".mov", ".webm", ".mp3",
+                          ".wav", ".flac", ".o", ".a", ".so", ".dylib", ".dll", ".exe", ".pyc", ".pyo", ".class",
+                          ".jar", ".apk", ".woff", ".woff2", ".ttf", ".otf", ".rlib", ".rmeta", ".wasm", ".bin"})
+_NON_GIT_GREP_BYTES = 512_000
 _WORD_SEPS = frozenset("./_-: \t\n\r\f\v")
 
 
@@ -786,11 +792,11 @@ class Names:
             else:
                 # Breadth-first outside git so top-level folders are all reached before one deep tree hits the cap.
                 is_home = os.path.realpath(self.root) == os.path.realpath(os.path.expanduser("~"))
-                skip = SKIP_DIRS | (HOME_SKIP_DIRS if is_home else frozenset())
                 files, queue = [], collections.deque([""])
                 while queue and len(files) < NON_GIT_FILE_LIMIT:
                     rel = queue.popleft()
                     full = os.path.join(self.root, rel) if rel else self.root
+                    skip = SKIP_DIRS | (HOME_SKIP_DIRS if is_home and not rel else frozenset())
                     try:
                         with os.scandir(full) as it:
                             entries = list(it)
@@ -807,7 +813,7 @@ class Names:
                         if is_dir:
                             if not name.startswith(".") and name not in skip:
                                 subdirs.append(p)
-                        else:
+                        elif e.is_file(follow_symlinks=False):
                             if rel and name.startswith("."):
                                 continue
                             files.append(p)
@@ -825,14 +831,77 @@ class Names:
             return files, dirs, by_name
         return self._index("files", st, build)
 
+    def _scan_non_git(self, args, paths=(), limit=None, files_only=False):
+        """Match git-grep-style args (-F, -w, -E, -e pat) over the already-indexed non-git files, skipping binaries
+        and oversized files so non-git folders like ~ never run git grep --no-index over the whole tree."""
+        fixed, word, pats, i = False, False, [], 0
+        while i < len(args):
+            a = args[i]
+            if a == "-F":
+                fixed = True
+            elif a == "-w":
+                word = True
+            elif a == "-E":
+                pass
+            elif a == "-e" and i + 1 < len(args):
+                i += 1
+                pats.append(args[i])
+            elif not a.startswith("-"):
+                pats.append(a)
+            i += 1
+        if not pats:
+            return set() if files_only else []
+        raw_pats = [p.encode("utf-8") for p in pats] if fixed and not word else None
+        rx = None
+        if raw_pats is None:
+            parts = [re.escape(p) if fixed else p.replace("[[:space:]]", r"\s") for p in pats]
+            expr = "|".join(f"(?:{p})" for p in parts)
+            if word:
+                expr = rf"(?<!\w)(?:{expr})(?!\w)"
+            try:
+                rx = re.compile(expr.encode("utf-8"), re.MULTILINE)
+            except re.error:
+                return set() if files_only else []
+        want = [p for p in paths if not p.startswith(":(")]
+        files = self._files(self._repo_state())[0]
+        hits = set() if files_only else []
+        for path in files:
+            base = os.path.basename(path)
+            if base.endswith((".lock", "-lock.json", ".min.js")) or os.path.splitext(base)[1].lower() in _BINARY_EXTS:
+                continue
+            if want and not any(fnmatch.fnmatch(base, g) or fnmatch.fnmatch(path, g) for g in want):
+                continue
+            full = os.path.join(self.root, path)
+            try:
+                with open(full, "rb") as f:
+                    head = f.read(8192)
+                    if b"\x00" in head:
+                        continue
+                    data = head + f.read(_NON_GIT_GREP_BYTES - len(head)) if len(head) == 8192 else head
+            except OSError:
+                continue
+            if raw_pats is not None:
+                if not any(p in data for p in raw_pats):
+                    continue
+            elif not rx.search(data):
+                continue
+            if files_only:
+                hits.add(path)
+                continue
+            for n, raw_line in enumerate(data.splitlines(), 1):
+                if (any(p in raw_line for p in raw_pats) if raw_pats is not None else rx.search(raw_line)):
+                    hits.append((path, n, raw_line.decode("utf-8", errors="replace")))
+                    if limit is not None and len(hits) >= limit:
+                        return hits
+        return hits
+
     def _grep(self, args, paths=(), limit=3000):
         """git grep over the folder's files (tracked and untracked, not ignored): [(path, line, text)]. An -E pattern
         spells a space [[:space:]]: Apple's git (macOS) doesn't know \\s."""
-        if self.top:
-            cmd = ["grep", "-n", "-I", "--untracked", *args, "--", *(paths or ["."]),
-                   ":(exclude)*.lock", ":(exclude)*-lock.json", ":(exclude)*.min.js", ":(exclude).baude"]
-        else:
-            cmd = ["grep", "--no-index", "-n", "-I", *args, "--", *(paths or ["."])]
+        if not self.top:
+            return self._scan_non_git(args, paths, limit=limit, files_only=False)
+        cmd = ["grep", "-n", "-I", "--untracked", *args, "--", *(paths or ["."]),
+               ":(exclude)*.lock", ":(exclude)*-lock.json", ":(exclude)*.min.js", ":(exclude).baude"]
         hits = []
         for line in (_git(self.root, *cmd, ok=(0, 1), timeout=60) or "").splitlines()[:limit]:
             parts = line.split(":", 2)
@@ -842,10 +911,9 @@ class Names:
 
     def _grep_files(self, args, paths=()):
         """The files git grep finds a match in (tracked and untracked, not ignored)."""
-        if self.top:
-            cmd = ["grep", "-l", "-I", "--untracked", *args, "--", *(paths or ["."]), ":(exclude).baude"]
-        else:
-            cmd = ["grep", "--no-index", "-l", "-I", *args, "--", *(paths or ["."])]
+        if not self.top:
+            return self._scan_non_git(args, paths, files_only=True)
+        cmd = ["grep", "-l", "-I", "--untracked", *args, "--", *(paths or ["."]), ":(exclude).baude"]
         return set((_git(self.root, *cmd, ok=(0, 1), timeout=60) or "").splitlines())
 
     def _text(self, path):
@@ -883,7 +951,7 @@ class Names:
             charts[root] = {"root": root, "name": name.group(1) if name else os.path.basename(root) or "chart",
                             "values": kube_yaml_scalars(self._text(default[0])) if default else {},
                             "values_files": vfiles, "releases": []}
-        releases = self._kube_releases(charts, files)
+        releases = self._kube_releases(charts)
         kz = {}
         for f in by_name.get("kustomization.yaml", []) + by_name.get("kustomization.yml", []) + \
                 by_name.get("Kustomization", []):
@@ -896,12 +964,7 @@ class Names:
             d = os.path.dirname(path)
             return d if d in kz and any(resource(d, r) == path for r in kz[d]["resources"]) else None
         objects, by_file = [], {}
-        if self.top:
-            yaml_paths = sorted(self._grep_files(["-e", "^kind:"], ["*.yaml", "*.yml"]))[:5000]
-        else:
-            yaml_paths = [p for p in sorted(f for f in files if f.endswith((".yaml", ".yml")))[:5000]
-                          if re.search(r"(?m)^kind:", self._text(p))]
-        for path in yaml_paths:
+        for path in sorted(self._grep_files(["-e", "^kind:"], ["*.yaml", "*.yml"]))[:5000]:
             chart = next((c for r, c in charts.items() if path.startswith((r + "/" if r else "") + "templates/")), None)
             for o in kube_manifest_objects(self._text(path)):
                 base = {"kind": o["kind"], "raw": o["name"], "names": [], "namespace": o["namespace"],
@@ -953,28 +1016,13 @@ class Names:
                     objects.append(o)
         return {"objects": objects, "charts": charts, "releases": releases, "kustomizations": kz}
 
-    def _kube_releases(self, charts, files=()):
+    def _kube_releases(self, charts):
         """The Helm releases the repository installs: its helm upgrade --install and helm install lines (scripts,
         workflows, Makefiles, docs), each added to its chart's releases: [{release, chart, namespace, path, line}]."""
         out, seen = [], set()
         if not charts:
             return out
-        if self.top:
-            hits = self._grep(["-F", "-e", "helm upgrade", "-e", "helm install"], limit=2000)
-        else:
-            hits = []
-            for path in files:
-                text = self._text(path)
-                if "helm upgrade" not in text and "helm install" not in text:
-                    continue
-                for n, line in enumerate(text.splitlines(), 1):
-                    if "helm upgrade" in line or "helm install" in line:
-                        hits.append((path, n, line))
-                        if len(hits) >= 2000:
-                            break
-                if len(hits) >= 2000:
-                    break
-        for path, n, text in hits:
+        for path, n, text in self._grep(["-F", "-e", "helm upgrade", "-e", "helm install"], limit=2000):
             lines, cmd, j = self._text(path).splitlines(), text[text.find("helm "):], n
             while cmd.rstrip().endswith("\\") and j < min(len(lines), n + 12):  # (continued on the next lines)
                 cmd, j = cmd.rstrip()[:-1] + " " + lines[j].strip(), j + 1
@@ -1094,13 +1142,21 @@ class SearchSpace:
     def make_items(self):
         return items(self.source)
 
+    @staticmethod
+    def _index_by(items):
+        """Map each item's surface to its first occurrence in items."""
+        by = {}
+        for it in items:
+            by.setdefault(it["surface"], it)
+        return by
+
     def items(self):
         """The items (made once, and again once the source's catalogue or glossary or GitHub's list is a new one: one
         asked for before the catalogue was in isn't kept past it)."""
         made = (getattr(self.source, "catalogue", None), getattr(self.source, "refs", None), GITHUB.listed(self.root))
         if self._items is None or any(x is not y for x, y in zip(made, self._made)):
             self._items, self._made = self.make_items(), made
-            self._by = {it["surface"]: it for it in self._items}
+            self._by = self._index_by(self._items)
         return self._items
 
     def by_surface(self):
@@ -1125,13 +1181,17 @@ class SearchSpace:
             self._rows, self._rows_for = self._build_rows(items), items
         return self._rows
 
+    def later_fn(self):
+        """Per-search predicate for later(item); subclasses can hoist invariant state once per search."""
+        return self.later
+
     def search(self, q, limit=None, priority=None):
         """The items matching what's typed, best first (a place's older version last, and those later says; priority,
         when given, first of all), at most limit; and how many matched."""
         q = q.strip().lower()
         words, now = q.split(), time.time()
         joined = " ".join(words)
-        later = self.later
+        later = self.later_fn()
         ranked = []
         for idx, (it, name, canon, extra, surface, faint) in enumerate(self._search_rows()):
             rank = _rank_row(it, name, canon, extra, words, joined, now)

@@ -241,13 +241,17 @@ class MetaNames(lookup.SearchSpace):
     def later(self, item):
         return item.get("host", self.host()) != self.host()
 
+    def later_fn(self):
+        host = self.host()
+        return lambda item: item.get("host", host) != host
+
     def _chat_cache(self):
         sidebar = getattr(self.win, "sidebar", None)
         sessions = sidebar.sessions if sidebar is not None else None
         net = tuple((x["id"], x["server"].key, x.get("title"), (x.get("bot") or {}).get("name"), x.get("cwd"),
                      x.get("said"), x.get("draft")) for x in network().sessions())
         if self._chats[0] is not sessions or self._chats[1] != net:
-            items, by = [], {}
+            items = []
             for info in sorted(all_chats(sidebar), key=last_used, reverse=True):
                 name = chat_name(info)
                 if not name:
@@ -260,14 +264,12 @@ class MetaNames(lookup.SearchSpace):
                     wording.say("chats.no_folder")
                 if host != HERE_HOST:  # (another host's: by its name, as the status line says it)
                     where = f"{remote_name(r)} · {where}"
-                it = {"surface": name, "canonical": "", "icon": "claude",
-                      "what": wording.say("chats.chat"),
-                      "kind": "chat", "at": at, "ago": (ago := time_ago(at)), "where": where,
-                      "summary": f"{where} · {ago}", "path": info.get("path"), "id": info["id"], "line": None,
-                      "entry": None, "faint": False, "host": host}
-                items.append(it)
-                by.setdefault(name, it)
-            self._chats = (sessions, net, items, by, self._build_rows(items))
+                items.append({"surface": name, "canonical": "", "icon": "claude",
+                              "what": wording.say("chats.chat"),
+                              "kind": "chat", "at": at, "ago": (ago := time_ago(at)), "where": where,
+                              "summary": f"{where} · {ago}", "path": info.get("path"), "id": info["id"], "line": None,
+                              "entry": None, "faint": False, "host": host})
+            self._chats = (sessions, net, items, self._index_by(items), self._build_rows(items))
         return self._chats
 
     def chat_items(self):
@@ -293,9 +295,8 @@ class MetaNames(lookup.SearchSpace):
         space = self.folder_space()
         parts = (self.chat_items(), space.items() if space is not None else [])
         if self._items is None or any(a is not b for a, b in zip(parts, getattr(self, "_parts", ()))):
-            self._items, self._parts, self._by = parts[0] + parts[1], parts, {}
-            for it in self._items:
-                self._by.setdefault(it["surface"], it)
+            self._items, self._parts = parts[0] + parts[1], parts
+            self._by = self._index_by(self._items)
         return self._items
 
 

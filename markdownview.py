@@ -736,6 +736,14 @@ def fence_spans(lines, tildes=True, typing=()):
     return sorted(spans)
 
 
+def in_code(text, offset, tildes=True):
+    """Whether a place in text is in a fenced code block or an inline `code` span."""
+    before = text[:offset]
+    at = before.count("\n")
+    return any(first <= at <= last for first, last, _closed in fence_spans(text.split("\n"), tildes=tildes, typing=(at,))) or \
+        before.rpartition("\n")[2].count("`") % 2 == 1
+
+
 _TABLE_RULE = re.compile(r":?-{2,}:?")
 
 

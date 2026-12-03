@@ -646,7 +646,10 @@ class AntigravityProc(ClaudeProc):
         self.limit_reset = reset
         key = accounts.usage_key("antigravity", self.profile)
         try:
-            if accounts.exhausted(key, hostresume.after(reset)) and self.on_disabled is not None:
+            # Auto-disable the whole Antigravity subscription only when no other model family still has quota.
+            read = accounts.last_usage().get(key)
+            all_spent = not read or accounts.limits_exhausted(read[1], "antigravity")
+            if all_spent and accounts.exhausted(key, hostresume.after(reset)) and self.on_disabled is not None:
                 self.on_disabled(key, reset)
         except (OSError, sqlite3.Error):
             pass

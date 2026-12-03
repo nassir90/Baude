@@ -781,7 +781,7 @@ class WindowProc:
                 self.remote, self.resume_pending, self.view_path = None, False, None
                 self.tail.stop()
                 MarkdownView.base_dir = self.run_cwd
-                self.update_banner()
+            self.update_banner()
             self.reset_stream_state()
         else:
             # the same conversation carries on: keep tool_use_id -> card, so results, task endings
@@ -1037,7 +1037,7 @@ class WindowProc:
         self.remember_own_writes()
         if self.busy and self.proc is not None:
             self.detach_proc()  # (the turn goes on: detach_proc)
-        self.resume_pending, self.view_path, self.remote, self.desktop_chat = False, None, None, False
+        self.session_id, self.resume_pending, self.view_path, self.remote, self.desktop_chat = None, False, None, None, False
         MarkdownView.remote = None
         MarkdownView.base_dir = self.run_cwd  # (a network session's folder is its server's: open_remote)
         self.tail.stop()

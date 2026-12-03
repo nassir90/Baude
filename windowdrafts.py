@@ -911,6 +911,7 @@ class WindowDrafts:
             self.sync_providers()
             self.sync_effort_choices()
             self.sync_local()
+            self.update_banner()
             return
         if self.remote is not None and model_program(value) != model_program(was) and self.bot_name() and \
                 baudelib.wire.takes(self.remote.info, "rotate"):

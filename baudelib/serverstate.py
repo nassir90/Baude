@@ -527,10 +527,11 @@ class Session:
         return key is not None and accounts.disabled(key)
 
     def subscription_exhausted(self):
-        """Whether the subscription it runs on is exhausted, and till when (hostresume.exhausted): None, or (resets,)."""
+        """Whether the subscription it runs on is exhausted for its model family, and till when (hostresume.exhausted):
+        None, or (resets,)."""
         key = self.subscription()
         from baudelib import hostresume
-        return None if key is None else hostresume.exhausted(self.server, key)
+        return None if key is None else hostresume.exhausted(self.server, key, self.meta.get("model"))
 
     def chat_name(self):
         """What this session is called wherever it's named: a Bot's name alone, else its title (None if it has none)."""

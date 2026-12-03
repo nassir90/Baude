@@ -768,6 +768,7 @@ class ServerSessions:
                         self.changed()
                     if undo and undo[0] == "model" and r.get("subtype") == "success":
                         self.ask_context(s)  # (another model: another window)
+                        self.changed()  # (another model family may have a different exhaustion state)
                     if callable(theirs):  # (the server's own request: rename, ask_context)
                         theirs(r.get("subtype") == "success", r.get("response") or {})
                     else:

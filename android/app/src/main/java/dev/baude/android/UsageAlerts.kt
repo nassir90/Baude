@@ -28,7 +28,7 @@ object UsageAlerts {
             val zoned = java.time.Instant.ofEpochSecond(at.toLong()).atZone(java.time.ZoneId.systemDefault())
             val clock = if (android.text.format.DateFormat.is24HourFormat(Mesh.app)) "HH:mm" else "h:mm a"
             val today = zoned.toLocalDate() == java.time.LocalDate.now()
-            words += Wording.UsageAlerts.resets(when_ = zoned.format(java.time.format.DateTimeFormatter.ofPattern(if (today) clock else "EEE $clock")))
+            words += Wording.UsageAlerts.resets(time = zoned.format(java.time.format.DateTimeFormatter.ofPattern(if (today) clock else "EEE $clock")))
         }
         if (chats) words += Wording.UsageAlerts.chats(n = a.chats ?: 0)
         return words.joinToString(" · ")

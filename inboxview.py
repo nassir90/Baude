@@ -143,7 +143,7 @@ def usage_alert_line(alert, chats=True):
         when = GLib.DateTime.new_from_unix_local(int(resets))
         today = when.format("%Y-%m-%d") == GLib.DateTime.new_now_local().format("%Y-%m-%d")
         clock = "%H:%M" if subscriptionparts.clock_24h() else "%-I:%M %p"
-        words.append(wording.say("usage_alerts.resets", when=when.format(clock if today else "%a " + clock)))
+        words.append(wording.say("usage_alerts.resets", time=when.format(clock if today else "%a " + clock)))
     if chats:
         words.append(wording.say("usage_alerts.chats", n=alert.get("chats") or 0))
     return " · ".join(words)

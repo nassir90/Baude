@@ -259,6 +259,14 @@ class WindowView:
 
     stick_bottom = property(lambda self: self.follow.stick, lambda self, on: setattr(self.follow, "stick", on))
 
+    def to_newest(self):
+        """The chat at its newest messages now, and following them ("End", chatparts.EndStrip): a place being put
+        back or held (a restart's, a chunk opened at) let go first, or it'd be put back over this."""
+        self.restore_scroll, self.place_at = None, None
+        self.follow.stop_glide()
+        self.follow.to_end()
+        self.stick_bottom = True
+
     def on_reader_scroll(self, *_):
         self.restore_scroll = None  # the reader is scrolling: a restart's saved place no longer applies
         return False

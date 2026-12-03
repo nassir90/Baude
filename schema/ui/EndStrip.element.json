@@ -8,6 +8,8 @@
   "code": [
     "chatparts.py:EndStrip",
     "chatfind.py:ChatFind.wrap",
+    "metachat.py:MetaChat",
+    "windowview.py:WindowView.to_newest",
     "android/app/src/main/java/dev/baude/android/Screens.kt:EndStrip"
   ],
   "copy": [
@@ -17,7 +19,7 @@
   "parts": [
     {
       "name": "strip",
-      "shows": "The chat's full width at its foot: a fade from the chat's own colour (clear above, solid at 60%), over the text that scrolls under it."
+      "shows": "The chat's full width at its foot: a fade from the chat's own colour (clear above, solid at 60%), over the text that scrolls under it. Not clicked itself: what's under it still scrolls and is clicked; find's marks are drawn over it."
     },
     {
       "name": "end",
@@ -31,7 +33,7 @@
     },
     {
       "name": "scrolled up",
-      "shows": "Shown once the reader's scrolled up past half a screen from the end (on the desktop, not while the view's easing down to what's come); gone as the end comes back into view."
+      "shows": "Shown while the reader's further than half a screen from the end and the chat isn't following its end (an arrival easing in, or a chat at its end, doesn't show it); gone as the end comes back into view."
     }
   ],
   "removed": [],

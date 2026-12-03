@@ -607,6 +607,7 @@ class ChatFind:
         self.waiting = None  # (the frame waited for, a part just drawn laid out: _then)
         self.searching = None  # (what stops the look through the parts not drawn, while there's one: _step_beyond)
         self.marks = FindMarks(self)
+        self.end_strip = EndStrip(scroller)  # (laid over it with the marks: wrap, or its pane's own overlay)
         self.entry = Gtk.SearchEntry(placeholder_text=wording.say("find.placeholder"), hexpand=True)
         self.count = Gtk.Label(width_chars=10, xalign=1, css_classes=["dim-label", "caption"])
         bar = Gtk.Box(spacing=4)
@@ -645,9 +646,9 @@ class ChatFind:
         """The bar over the scroller, the shading laid over that, for its pane to show in the scroller's place (an open
         compaction summary's heading pinned at its top too: SummaryPin)."""
         over = Gtk.Overlay(child=self.scroller, vexpand=True)
+        self.end_strip.add_to(over)  # (scrolled up: "End", back to the newest; under the marks)
         over.add_overlay(self.marks)
         over.add_overlay(SummaryPin(self.scroller))
-        over.add_overlay(EndStrip(self.scroller))  # (scrolled up: "End", back to the newest)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         box.append(self.bar)
         box.append(over)

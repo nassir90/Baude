@@ -127,6 +127,8 @@ object Gap {
 }
 
 val LocalBaude = staticCompositionLocalOf { LightBaude }
+/** The theme's own palette before OnPaper overrides LocalBaude (restored inside popovers over dark dialog grounds). */
+val LocalThemeBaude = staticCompositionLocalOf { LightBaude }
 
 /** Text as Baude's is: libadwaita's 11pt body (about 15sp), .caption and .sysnote smaller, .heading bold. */
 object Type {
@@ -165,7 +167,7 @@ fun BaudeTheme(content: @Composable () -> Unit) {
         secondaryContainer = c.rowSelected, onSecondaryContainer = c.fg,
     )
     val density = androidx.compose.ui.platform.LocalDensity.current
-    CompositionLocalProvider(LocalBaude provides c, LocalSkin provides ThemeScene.skin.value,
+    CompositionLocalProvider(LocalBaude provides c, LocalThemeBaude provides c, LocalSkin provides ThemeScene.skin.value,
         androidx.compose.ui.platform.LocalDensity provides
         androidx.compose.ui.unit.Density(density.density * Settings.BASE_SCALE * Settings.globalScale.value,
             density.fontScale * Settings.textScale.value)) {

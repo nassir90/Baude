@@ -884,6 +884,16 @@
           "issue": "BaudeInternal#540"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#488, paraphrased) searching for a chat that's part of a big Bot card shows a one-row sliver of it in another theme look, as the look comes from the card's size alone",
+      "rule": "Every app draws a chat a search finds on the card its family is on unfiltered (kept as the list was last drawn whole), not the card a one-row group would get.",
+      "decided": "2026-12-03",
+      "source": [
+        {
+          "issue": "BaudeInternal#488"
+        }
+      ]
     }
   ],
   "scenes": [

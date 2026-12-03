@@ -1403,7 +1403,8 @@ class InboxPage(Gtk.ScrolledWindow):
                                             css_classes=["flat"])
                             go.connect("clicked", lambda _b, session=s, host=remote: self.continue_cut(host, session))
                             row.get_child().append(go)
-                    row.dot.set_state("waiting" if s.get("cut") or s.get("state") == "waiting" else "done")
+                    row.dot.set_state("waiting" if s.get("cut") or s.get("state") == "waiting" or s.get("asks")
+                                      else "done")
                 else:
                     row.dot.set_state("working" if s.get("state") == "working" else "inactive")
                     tag = Gtk.Label(label=running_said(s), valign=Gtk.Align.CENTER, ellipsize=Pango.EllipsizeMode.END,

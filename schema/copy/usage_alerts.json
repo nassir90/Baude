@@ -4,7 +4,7 @@
     "warnings": "Warnings",
     "five_hour": "{$name} is at {$percent}% of its 5-hour limit",
     "seven_day": "{$name} is at {$percent}% of its weekly limit",
-    "resets": "resets {$when}",
+    "resets": "resets {$time}",
     "chats": ".input {$n :number} .match $n one {{{$n} chat on it}} * {{{$n} chats on it}}",
     "dismiss_tip": "Gone from every app's Inbox till this limit resets"
   }

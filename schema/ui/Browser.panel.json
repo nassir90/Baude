@@ -376,6 +376,16 @@
           "issue": "BaudeInternal#550"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#479, paraphrased) opening Send Feedback hides Emission's tabs",
+      "rule": "On macOS, an app's native browser page stays shown while a dialog is open over it: only the dialog's sheet is cut out of the page (and the page takes no clicks till it's closed), as a toast is, not the whole page hidden.",
+      "decided": "2026-12-03",
+      "source": [
+        {
+          "issue": "BaudeInternal#479"
+        }
+      ]
     }
   ]
 }

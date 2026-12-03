@@ -783,14 +783,14 @@ class MacWeb:
         now = send(self.view, b"frame", ret=R)
         if (now.x, now.y, now.w, now.h) != (frame.x, frame.y, frame.w, frame.h):
             send(self.view, b"setFrame:", frame, types=(R,))
-        dialog = getattr(root, "get_visible_dialog", None)  # (an Adw dialog in the window: drawn under the page)
-        hidden = not self.shown or (dialog is not None and dialog() is not None)
+        hidden = not self.shown
         send(self.view, b"setHidden:", hidden, types=(ctypes.c_bool,))
-        self.block(bool(getattr(self.window, "blocked", False)) and not hidden)
+        sheet = dialog_hole(root, b)  # (an Adw dialog open: the page stays, its sheet seen through it, BaudeInternal#479)
+        self.block((bool(getattr(self.window, "blocked", False)) or sheet is not None) and not hidden)  # (modal)
         if self.blocker is not None:
             send(self.blocker, b"setFrame:", frame, types=(R,))
         self.cut_holes([] if hidden else [(x, y if flipped else cbox.h - y - h, w, h, r)
-                                          for x, y, w, h, r in self.over(root, b)])
+                                          for x, y, w, h, r in self.over(root, b) + ([sheet] if sheet else [])])
         if not hosted:  # (its own window's: followed each frame while something's over it, a toast moving in or out)
             self.watch_toasts()
         if hosted and not hidden:
@@ -1340,6 +1340,36 @@ class MacWeb:
             send(self.view, b"removeFromSuperview")
             send(self.view, b"release")
             self.view = None
+
+
+DIALOG_RADIUS = 15  # (libadwaita's floating sheet's corners)
+
+
+def dialog_hole(root, page):
+    """The Adw dialog open in root (its window's get_visible_dialog), where it overlaps page (graphene bounds in
+    root), as (x, y, w, h, corner radius) in root: what's cut out of a native page so the dialog's seen through it,
+    not the page hidden (BaudeInternal#479). None with no dialog, or one beside the page."""
+    visible = getattr(root, "get_visible_dialog", None)
+    dialog = visible() if visible is not None else None
+    if dialog is None or not dialog.get_mapped():
+        return None
+    sheet, todo = None, [dialog]  # (the dialog spans the window, its dimming too: what's seen is its sheet, floating
+    while todo and sheet is None:  # or at the bottom)
+        w = todo.pop(0)
+        if w.get_css_name() == "sheet":
+            sheet = w
+        child = w.get_first_child()
+        while child is not None:
+            todo.append(child)
+            child = child.get_next_sibling()
+    ok, b = (sheet or dialog).compute_bounds(root)
+    if not ok:
+        return None
+    x, y, w, h = b.get_x(), b.get_y(), b.get_width(), b.get_height()
+    px, py, pw, ph = page.get_x(), page.get_y(), page.get_width(), page.get_height()
+    if min(x + w, px + pw) <= max(x, px) or min(y + h, py + ph) <= max(y, py):
+        return None
+    return (x, y, w, h, DIALOG_RADIUS)
 
 
 class MacOverlay:

@@ -460,7 +460,11 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                 if (!local) {
                     val r = reverting
                     val markdown = toMarkdown(text)
-                    if (r != null && own != null) {
+                    if (Replying.of(chat) != null && r == null) {
+                        Replying.send(chat, markdown) { back -> text = back }
+                        Mesh.boxSent(chat)
+                        text = ""
+                    } else if (r != null && own != null) {
                         own.commit(r, markdown)
                         text = ""
                     } else if (r != null) commitRevert(chat, r, markdown, files.toList()) { ok -> if (ok) text = "" }
@@ -510,6 +514,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                 if (sends && (text.isNotBlank() || files.isNotEmpty()) && sendable) send() // (while a turn runs it queues)
                 return sends
             }
+            ReplyBar(chat) // (replying to one of its asks: what's sent goes to it, #499)
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.weight(1f).heightIn(min = Gap.composerButton, max = line * 9 + pad * 2)
                     .padding(vertical = pad)) {

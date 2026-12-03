@@ -58,6 +58,9 @@
     "bad_picture": "{$name}: not a picture this host can read",
     "too_big": "{$name}: larger than {$max} bytes",
     "bad_name": "{$name}: a picture's name is letters, digits, . _ and -",
-    "no_buttons": "An ask needs at least one button"
+    "no_buttons": "An ask needs at least one button",
+    "reply": "Reply",
+    "reply_tip": "Answer this in words: what you send next goes to it, not to the chat",
+    "reply_off": "Don't reply to it: what you send goes to the chat"
   }
 }

@@ -641,3 +641,35 @@ def _(app):
     win.open_inbox()
     T.pump(1.5)
     return win
+
+
+def ask_reply(app, replying):
+    """A chat's own ask in it, Reply at its top right; replying: pressed, the box says so over it, quietly (#499)."""
+    from test_baude import Gtk
+    win = base(app, keys=())
+    chat_ask(win)
+    sid = P.NET["ids"][CHAT]
+    win.sidebar.on_activate(win.sidebar.list, P.session_row(win, sid))
+    T.wait_for(lambda: win.session_id == sid, "the chat open")
+    T.pump(1.5)
+    if replying:
+        go = next((b for b in T.find(win.transcript, Gtk.Button) if b.has_css_class("ask-reply")), None)
+        if go is not None:
+            go.emit("clicked")
+        win.input.get_buffer().set_text("Keep it, but call the branch tokenizer-flat and skip the full benchmark")
+    T.pump(1.0)
+    adj = win.scroller.get_vadjustment()
+    adj.set_value(adj.get_upper())
+    T.pump(0.5)
+    return win
+
+
+@scene("chat-ask-reply", "A chat's own ask in it: Reply at its top right, quiet", size=SIZE)
+def _(app):
+    return ask_reply(app, False)
+
+
+@scene("chat-ask-replying", "Reply pressed: over the box, the reply sign and the ask's subject, and ×; what's sent "
+                            "answers the ask", size=SIZE)
+def _(app):
+    return ask_reply(app, True)

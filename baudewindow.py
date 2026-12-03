@@ -433,6 +433,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         composer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
                            margin_start=12, margin_end=12, margin_bottom=6)
         composer.append(self.attach_strip)
+        import inboxview
+        self.reply_bar = inboxview.ReplyBar()  # (what's written answers one of the chat's asks: reply_to_ask)
+        composer.append(self.reply_bar)
         composer.append(box_overlay)
         # (☰ → Read-only session hides it, as does the chat being archived or another program having it: show_composer)
         self.composer, self.read_only, self.locked, self.archived = composer, False, False, False

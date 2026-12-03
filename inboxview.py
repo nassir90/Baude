@@ -1095,7 +1095,7 @@ class AskCard(Gtk.Box):
     """An ask in the Inbox's list: its title, when and the waiting dot (a stopped one: struck through, and Not
     answered — the task stopped), then the ask itself, cut a few lines down."""
 
-    def __init__(self, win, ask, opened):
+    def __init__(self, win, ask, opened, reply=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["card", "ask-card"])
         from sessionsidebar import StatusDot
         self.win, self.ask = win, ask
@@ -1111,6 +1111,15 @@ class AskCard(Gtk.Box):
         head.append(self.at)
         self.dot = StatusDot("waiting")
         head.append(self.dot)
+        if reply is not None:  # (in its chat: answered in words from the chat's own box, BaudeInternal#499)
+            go = Gtk.Button(css_classes=["flat", "ask-reply"], valign=Gtk.Align.CENTER,
+                            tooltip_text=wording.say("inbox.reply_tip"))
+            inner = Gtk.Box(spacing=5)
+            inner.append(Gtk.Image.new_from_icon_name("mail-reply-sender-symbolic"))
+            inner.append(Gtk.Label(label=wording.say("inbox.reply")))
+            go.set_child(inner)
+            go.connect("clicked", lambda *_: reply(self.ask))
+            head.append(go)
         self.append(head)
         self.view = AskView(win, ask, cut=True)
         self.append(self.view)
@@ -1833,6 +1842,33 @@ def run_log(ask, limit=60):
     return "\n".join(lines)
 
 
+class ReplyBar(Gtk.Box):
+    """Over a chat's box while what's written there answers one of its asks (AskCard's Reply, BaudeInternal#499): the
+    reply sign and the ask's subject, quiet, as Discord's and Slack's say what's replied to; × and what's sent goes to
+    the chat again."""
+
+    def __init__(self):
+        super().__init__(spacing=6, visible=False, css_classes=["reply-bar"])
+        self.ask = None
+        self.append(Gtk.Image.new_from_icon_name("mail-reply-sender-symbolic"))
+        self.subject = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
+                                 css_classes=["caption", "reply-subject"])
+        self.append(self.subject)
+        off = Gtk.Button(icon_name="window-close-symbolic", css_classes=["flat", "circular", "reply-off"],
+                         valign=Gtk.Align.CENTER, tooltip_text=wording.say("inbox.reply_off"))
+        off.connect("clicked", lambda *_: self.clear())
+        self.append(off)
+
+    def set_ask(self, ask):
+        self.ask = ask
+        self.subject.set_label(ask_tab_title(ask))  # (its subject, as its tab says it)
+        self.set_visible(True)
+
+    def clear(self):
+        self.ask = None
+        self.set_visible(False)
+
+
 class AskInChat(Gtk.Box):
     """An ask a chat's agent made (its ask_user or revise_ask call), shown in the chat as the Inbox shows it (AskCard:
     its title, its body cut, its form and buttons, live), under the call's card; once it's answered, or gone from the
@@ -1893,7 +1929,8 @@ class AskInChat(Gtk.Box):
         if ask is not None:
             self.seen = True
             if self.card is None:
-                self.card = AskCard(win, ask, lambda a: win.open_ask(a["server"].key, a["id"]))
+                self.card = AskCard(win, ask, lambda a: win.open_ask(a["server"].key, a["id"]),
+                                    reply=getattr(win, "reply_to_ask", None))
                 self.cut_card(self.card)
                 self.prepend(self.card)
             elif self.card.ask != ask:
@@ -1901,6 +1938,8 @@ class AskInChat(Gtk.Box):
         elif self.card is not None:  # (answered: out of the Inbox)
             self.remove(self.card)
             self.card = None
+            if (bar := getattr(win, "reply_bar", None)) is not None and (bar.ask or {}).get("id") == self.aid:
+                bar.clear()  # (answered elsewhere while it was being replied to)
         self.done.set_visible(ask is None and self.seen)
         if self.shown is not None:
             self.shown(self.card is not None)

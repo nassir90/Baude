@@ -11,7 +11,8 @@
       "copy": ["meta.found", "meta.nothing_found"],
       "decisions": [
         {"said": "@ references should work over the wire, prefer the host's own, and not block on slow hosts: results flow in with loading dots at the bottom left and the count at the bottom right.", "rule": "Every app's @ list lists names as they arrive, never waiting on a slow host, with working dots at its foot's left while more are coming and the count ('{n} found' / 'Nothing found') at its right.", "decided": "2026-11-14", "source": [{"issue": "BaudeInternal#71"}]},
-        {"said": "The ⌘K / @ lists need a more sensible, time-aware default order (paraphrased)", "rule": "With nothing typed after the @, every app lists what was touched lately first, newest first (chats before other names); as you type, the match decides the order and recency only breaks ties", "decided": "2026-11-16", "source": [{"issue": "BaudeInternal#136"}]}
+        {"said": "The ⌘K / @ lists need a more sensible, time-aware default order (paraphrased)", "rule": "With nothing typed after the @, every app lists what was touched lately first, newest first (chats before other names); as you type, the match decides the order and recency only breaks ties", "decided": "2026-11-16", "source": [{"issue": "BaudeInternal#136"}]},
+        {"said": "(paraphrased) Using @ references in the home folder is very slow and grinds the app to a halt", "rule": "Every app's @ list caps the rows shown (PickList.LIMIT) while still showing the full match count, searches without per-item regexes or duplicate per-keystroke refreshes, and outside a git repository catalogues files breadth-first skipping OS and build folders rather than walking tens of thousands of files or running git grep across the whole tree.", "decided": "2026-12-02", "source": [{"session": "48f42cef-22dc-4a51-b2e5-a58e39619fbb"}]}
       ]
     },
     {

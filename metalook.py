@@ -163,7 +163,7 @@ class RefCompleter:
     Baude's: its chats and its chat's names), as Baude's / is over its composer (SlashCompleter). An @ typed at a word's
     start starts it; what's typed after it is its search, spaces and all, till Enter or Tab takes what's picked (as
     @name, or @{a name} with spaces), Esc leaves it, a new line, the caret back before the @, or words that find
-    nothing. With nothing typed yet, first(items) puts them in order."""
+    nothing. With nothing typed yet, first(item) puts items in priority order."""
 
     def __init__(self, space, view, anchor, first=None):
         self.space, self.view, self.anchor, self.first = space, view, anchor, first
@@ -172,6 +172,7 @@ class RefCompleter:
         self.pop.set_halign(Gtk.Align.START)  # (its left side on the @'s: PickList.over)
         self.pop.set_offset(0, -10)
         self.shown, self.query, self.moved, self.waiting, self.at = [], None, False, None, None
+        self._last, self._marked = None, False
         buf = view.get_buffer()
         # (the @names it knows, as the notes colour theirs, and the search being typed: after the box's own markdown)
         buf.create_tag("record-ref", foreground=REF_COLOR, weight=600, background="rgba(79,138,124,0.14)")
@@ -218,9 +219,11 @@ class RefCompleter:
         space, q = self.space(), word[1]
         if space is None:
             return self.forget()
-        shown, matched = space.search(q)
-        if not q.strip() and self.first is not None:
-            shown = self.first(shown)
+        key = (word, space.version(), space.busy)
+        if self.picks.visible() and key == self._last:
+            return
+        shown, matched = space.search(q, widgets.PickList.LIMIT, priority=self.first if not q.strip() else None)
+        self._last = (word, space.version(), space.busy)
         if not shown and " " in q:  # (an @ and words that name nothing: just words)
             return self.forget()
         i = self.picks.picked()
@@ -232,8 +235,7 @@ class RefCompleter:
         if self.waiting is None and space.busy:
             self.waiting = space.refresh(self._catalogued)
         note = wording.say("meta.found", n=matched) if matched else wording.say("meta.nothing_found")
-        wide, most = self.anchor.get_width() - 10, widgets.PickList.WIDTH
-        self.picks.scroll.set_size_request(min(most, wide) if wide > 0 else most, -1)
+        self.picks.fit(self.anchor)
         self.picks.show(len(shown), (at or 0) if shown else None, note,
                         widgets.PickList.over(self.view, word[0], self.anchor), coming=space.busy)
 
@@ -248,68 +250,50 @@ class RefCompleter:
         """The @names the catalogue knows, in the notes' @names' colour, and @'s search while it's on."""
         buf = self.view.get_buffer()
         start, end = buf.get_bounds()
+        text = buf.get_text(start, end, True)
+        word = self.word()
+        if "@" not in text and word is None:
+            if self._marked:
+                buf.remove_tag_by_name("record-ref", start, end)
+                self._marked = False
+            return
         buf.remove_tag_by_name("record-ref", start, end)
-        text, space = buf.get_text(start, end, True), self.space()
+        space, marked = self.space(), False
         for m in REF_RE.finditer(text):
             if space is not None and space.find(m.group(1) or m.group(2)) is not None:
                 buf.apply_tag_by_name("record-ref", buf.get_iter_at_offset(m.start()), buf.get_iter_at_offset(m.end()))
-        if (word := self.word()) is not None:
+                marked = True
+        if word is not None:
             buf.apply_tag_by_name("record-ref", buf.get_iter_at_offset(word[0]),
                                   buf.get_iter_at_offset(word[0] + 1 + len(word[1])))
+            marked = True
+        self._marked = marked
 
     def _bind(self, i, icon, name, where):
-        it = self.shown[i]
-        icon.icon = it["icon"]
-        name.set_text(it.get("label") or it["surface"])
-        where.set_text(f"{it['what']} · {it['summary']}")
-        widgets.time_tip(where, it.get("at"), it.get("ago"))
+        widgets.PickList.bind_ref(self.shown[i], icon, name, where)
 
     def accept(self):
         """The picked name in place of the @word, a space after it (one there already is the one)."""
         i, word = self.picks.picked(), self.word()
         if i is None or i >= len(self.shown) or word is None:
             return
-        buf = self.view.get_buffer()
-        end = buf.get_iter_at_mark(buf.get_insert())
-        if end.get_char() == " ":
-            end.forward_char()
         surface = self.shown[i]["surface"]
         self.forget()
-        buf.begin_user_action()
-        buf.delete(buf.get_iter_at_offset(word[0]), end)
-        buf.insert_at_cursor(plain_ref(surface) + " ")
-        buf.end_user_action()
-        self.view.grab_focus()
+        widgets.PickList.replace(self.view, word[0], plain_ref(surface) + " ")
 
     def visible(self):
         return self.picks.visible()
 
     def hide(self):
         self.moved = False
+        self._last = None
         self.picks.hide()
 
     def handle_key(self, keyval, state=0):
         """True if the key was the list's."""
-        if not self.visible():
-            return False
-        steps = widgets.PickList.STEPS
-        if state & Gdk.ModifierType.SHIFT_MASK and keyval in (*steps, Gdk.KEY_Left, Gdk.KEY_Right):
-            self.forget()  # (Shift and an arrow: selecting the text, not picking in the list)
-            return False
-        if keyval in steps:
-            if self.shown:
-                self.picks.move(steps[keyval])
-                self.moved = True
-        elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and composerview.sends(state):
-            self.forget()  # (Ctrl/⌘+Enter sends, past the list)
-            return False
-        elif keyval in widgets.PickList.ACCEPT_KEYS and self.picks.picked() is not None:
-            self.accept()
-        elif keyval == Gdk.KEY_Escape:
-            self.forget()
-        else:
-            return False
-        return True
+        return self.picks.handle_nav(
+            keyval, state, bool(self.shown), self.forget, self.accept, lambda: setattr(self, "moved", True),
+            sends=composerview.sends)
 
 
 def rows_group(rows, title=None, limit=None):

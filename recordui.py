@@ -3,6 +3,7 @@
 Unexplained, a view's place through a zoom (ZoomPlace), the notes' text (NotesView), a page's Undo (PageHistory), an
 edit's Accept and Reject (EditControls) and what a DiaryEditor needs of its window (EditorHost).
 """
+import itertools
 import json
 import os
 import re
@@ -352,6 +353,7 @@ class Spaces(lookup.SearchSpace):
     def __init__(self, spaces):
         super().__init__(None, GLib.timeout_add)
         self.spaces = spaces
+        self._wrapped = {}  # (space -> (raw_items, wrapped_items, by, rows))
 
     @property
     def root(self):
@@ -380,27 +382,58 @@ class Spaces(lookup.SearchSpace):
             return False
         return GLib.timeout_add(400, check)
 
+    def _part(self, s):
+        raw = s.items()
+        cached = self._wrapped.get(s)
+        if cached is not None and cached[0] is raw:
+            return cached
+        if s.root is None:
+            wrapped = raw
+            by, rows = s.by_surface(), s._search_rows()
+        else:
+            name = os.path.basename(s.root.rstrip(os.sep)) or s.root
+            wrapped = [{**it, "root": s.root, "summary": f"{name} · {it['summary']}"}
+                       if it.get("label") is None else {**it, "root": s.root} for it in raw]
+            by, rows = self._index_by(wrapped), self._build_rows(wrapped)
+        self._wrapped[s] = (raw, wrapped, by, rows)
+        return self._wrapped[s]
+
+    def version(self):
+        return tuple(s.version() for s in self.spaces)
+
+    def find(self, surface):
+        key = lookup.ref_key(surface)
+        for s in self.spaces:
+            by = self._part(s)[2]
+            if (found := by.get(surface) or by.get(key)) is not None:
+                return found
+        return None
+
+    def _search_rows(self):
+        if sum(1 for s in self.spaces if s.root is not None) <= 1:
+            return itertools.chain.from_iterable(self._part(s)[3] for s in self.spaces)
+        return super()._search_rows()
+
     def make_items(self):
         out, on_github = [], set()
         for s in self.spaces:
+            wrapped = self._part(s)[1]
             if s.root is None:  # (the chats: no folder of theirs)
-                out += s.items()
+                out += wrapped
                 continue
-            name = os.path.basename(s.root.rstrip(os.sep)) or s.root
-            for it in s.items():
+            for it in wrapped:
                 if it.get("label") is None:
-                    out.append({**it, "root": s.root, "summary": f"{name} · {it['summary']}"})
+                    out.append(it)
                 elif it["surface"] not in on_github:  # (GitHub's say their repository: and once, if two folders have it)
                     on_github.add(it["surface"])
-                    out.append({**it, "root": s.root})
+                    out.append(it)
         return out
 
     def items(self):
         parts = tuple(s.items() for s in self.spaces)  # (made again once any folder's are: lookup.SearchSpace.items)
         if self._items is None or any(x is not y for x, y in zip(parts, getattr(self, "_parts", ()))):
-            self._items, self._by, self._parts = self.make_items(), {}, parts
-            for it in self._items:
-                self._by.setdefault(it["surface"], it)  # (the first folder's)
+            self._items, self._parts = self.make_items(), parts
+            self._by = self._index_by(self._items)
         return self._items
 
 
@@ -483,9 +516,7 @@ class ChatNames(lookup.SearchSpace):
     def items(self):
         if self._items is None or self._made is not self.chats:
             self._items, self._made = self.make_items(), self.chats
-            self._by = {}
-            for it in self._items:
-                self._by.setdefault(it["surface"], it)
+            self._by = self._index_by(self._items)
         return self._items
 
 
@@ -553,19 +584,22 @@ class NotesNames(lookup.SearchSpace):
     def items(self):
         key = self._key()
         if self._items is None or key != self._made:
-            self._items, self._made, self._by = self.make_items(), key, {}
-            for it in self._items:
-                self._by.setdefault(it["surface"], it)
+            self._items, self._made = self.make_items(), key
+            self._by = self._index_by(self._items)
         return self._items
+
+
+def notes_rank(it):
+    """Priority key for @'s list with nothing typed after the @ yet: the notebook's own pages first, then the
+    notebooks, the other notebooks' pages, and the rest."""
+    return 0 if it.get("kind") == "page" and it.get("mine") else 1 if it.get("kind") == "notebook" else \
+        2 if it.get("kind") == "page" else 3
 
 
 def notes_first(items):
     """@'s list with nothing typed after the @ yet: the notebook's own pages first, then the notebooks, the other
     notebooks' pages, and the rest."""
-    def rank(it):
-        return 0 if it.get("kind") == "page" and it.get("mine") else 1 if it.get("kind") == "notebook" else \
-            2 if it.get("kind") == "page" else 3
-    return sorted(items, key=rank)
+    return sorted(items, key=notes_rank)
 
 
 class ReaderNames:

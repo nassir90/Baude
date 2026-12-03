@@ -25,7 +25,7 @@ from recordmeta import (  # noqa: E402
     RECORD_PROMPT, RECORD_TOOLS, REFS_LIMIT, REF_LIMIT, none_open_said, notebook_said, page_named, pages_root,
     passage_said, pending_edits, place_change, ref_said, selection_said, set_md, split_unknown, what_it_is,
 )
-from recordui import ZoomPlace, backup_zip, label, notes_first, set_zoom_class, zoom_class  # noqa: E402
+from recordui import ZoomPlace, backup_zip, label, notes_rank, set_zoom_class, zoom_class  # noqa: E402
 from diaryeditor import DiaryEditor  # noqa: E402
 from recordreader import markup_row, on_name_hover, page_key  # noqa: E402
 from recordtools import RecordTools  # noqa: E402
@@ -94,8 +94,7 @@ class RecordChat(RecordTools, metachat.MetaChat):
     def space(self):
         return self.win.space()
 
-    def first_refs(self, items):
-        return notes_first(items)
+    first_ref = staticmethod(notes_rank)
 
     def scope(self):
         return tuple(self.win.read_folders())

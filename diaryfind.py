@@ -571,11 +571,7 @@ class DiaryFind:
 
     def _in_code(self, offset):
         """Whether a place in the page is in a code block or a `code` span (a # there is a comment's, a colour's)."""
-        text = self.text()
-        before = text[:offset]
-        at = before.count("\n")
-        return any(first <= at <= last for first, last, _closed in markdownview.fence_spans(text.split("\n"), typing=(at,))) or \
-            before.rpartition("\n")[2].count("`") % 2 == 1
+        return markdownview.in_code(self.text(), offset)
 
     def _mark_token(self):
         """@'s search while it's on: what's been typed of it, from the @ to the farthest the caret has been, in the
@@ -589,11 +585,7 @@ class DiaryFind:
                                            self.buf.get_iter_at_offset(b))
 
     def _pop_bind(self, i, icon, name, where):
-        it = self.pop_shown[i]
-        icon.icon = it["icon"]
-        name.set_text(it.get("label") or it["surface"])
-        where.set_text(f"{it['what']} · {it['summary']}")
-        widgets.time_tip(where, it.get("at"), it.get("ago"))
+        widgets.PickList.bind_ref(self.pop_shown[i], icon, name, where)
 
     def pop_selected(self):
         """The item @'s list has selected, or None."""
@@ -640,15 +632,19 @@ class DiaryFind:
     def _fill_pop(self):
         space = self.win.space()
         issues, linking = self._issue_list(), self._link_list()
+        key = (self.token, issues, linking, None if space is None else (space.version(), space.busy))
+        if not linking and self.pop.get_visible() and key == getattr(self, "_pop_last", None):
+            return
         kept = self.pop_selected() if self.pop_moved and self.pop_query == self.token[1] else None
         if linking:
             self.pop_shown = self.link_items(self.token[1])
             matched = sum(1 for it in self.pop_shown if it["what"] != "New sub-page")
         else:
             self.pop_shown, matched = ([], 0) if space is None else \
-                space.issues(self.token[1]) if issues else space.search(self.token[1])  # (all of them)
+                space.issues(self.token[1]) if issues else space.search(self.token[1], widgets.PickList.LIMIT)
         if issues and not self.pop_shown:  # (a # is an ordinary thing to type: no list, and nothing said)
             return self._hide_pop()
+        self._pop_last = (self.token, issues, linking, None if space is None else (space.version(), space.busy))
         self.pop_query = self.token[1]
         at = next((i for i, it in enumerate(self.pop_shown) if kept and it["surface"] == kept["surface"]), None)
         self.pop_moved = at is not None  # (the same search, listed again: what's picked stays picked)
@@ -685,6 +681,7 @@ class DiaryFind:
     def _hide_pop(self):
         self.token = self.token_far = self.typed_at = None
         self.pop_moved = False
+        self._pop_last = None
         self._mark_token()
         if self.pop.get_visible():
             self.pop.popdown()

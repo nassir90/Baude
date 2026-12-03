@@ -392,6 +392,9 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             if (session?.resumeAt != null && chat.sender == null) item(key = "limit-resume") { ResumeLine(chat) }
         }
         SummaryPin(list, Gap.chatH + side, Modifier.align(Alignment.TopStart))
+        if (placed) EndStrip(list, Gap.chatH + side, Modifier.align(Alignment.BottomCenter)) {
+            placed = true; restored = true; follow = true // (back at its newest, following them again: the follow loop)
+        }
         over?.invoke(this, list, Gap.chatH + side)
         if (finding) FindBar(chat, matches, Modifier.align(Alignment.TopCenter).onSizeChanged { findBarHeight = with(density) { it.height.toDp() } })
         // the / list or the @ list over the box: its left side on the / or @ that started it, a gap above the box
@@ -806,6 +809,34 @@ object ChatPlaces {
 
 /** A chat's list taken to its end (livefeed.FollowEnd's): a line or two, or a whole chat, there at once; between, a
  * glide over 200 ms, easing out (not glide: there at once, as a chat opening is). */
+/** Over the foot of a chat scrolled up past half a screen from its end, as Discord's and Slack's are: a fade from the
+ * chat's own colour and "End", in its text colour; tapped, the chat's at its newest and follows them again
+ * (Baude's chatparts.EndStrip, BaudeInternal#472). */
+@Composable
+fun EndStrip(list: androidx.compose.foundation.lazy.LazyListState, end: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier,
+             go: () -> Unit) {
+    val c = LocalBaude.current
+    val away by remember(list) {
+        androidx.compose.runtime.derivedStateOf {
+            val info = list.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf false
+            val view = info.viewportEndOffset - info.viewportStartOffset
+            last.index < info.totalItemsCount - 1 ||
+                last.offset + last.size + info.afterContentPadding - info.viewportEndOffset > view / 2
+        }
+    }
+    if (!away) return
+    Row(modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+        0f to c.inside.copy(alpha = 0f), 0.6f to c.inside)).padding(top = 18.dp, end = end - 8.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.End) {
+        Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = Wording.ChatTurns.endTip, onClick = go)
+            .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(Wording.ChatTurns.end, style = Type.caption, color = c.fg, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            androidx.compose.material3.Icon(Adwaita.GoBottom, null, Modifier.padding(start = 2.dp).size(16.dp), tint = c.fg)
+        }
+    }
+}
+
 suspend fun toEnd(list: androidx.compose.foundation.lazy.LazyListState, glide: Boolean) {
     val info = list.layoutInfo
     val last = info.visibleItemsInfo.lastOrNull()

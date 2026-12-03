@@ -197,6 +197,8 @@ dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-of
 button.sort-on { background: alpha(currentColor, 0.15); }
 .sysnote { font-size: {font.small}em; opacity: 0.6; }
 .compact-mark label.error { opacity: 1; }
+.end-strip { background-image: linear-gradient(to bottom, alpha(@baude_inside, 0), @baude_inside 60%); padding: 14px 10px 2px; }  /* (a chat scrolled up: "End", its newest messages, BaudeInternal#472) */
+.end-strip .end-to { color: inherit; font-weight: 600; min-height: 22px; padding: 0 8px; }
 .summary-pin { background-color: @baude_inside; padding: 2px 0 4px; border-bottom: 1px solid @baude_rule; }  /* (over the chat's text as it scrolls under) */
 .composer-actions button { min-width: {composer.button}; min-height: {composer.button}; padding: 0; }
 .feedback-actions button { min-width: 34px; min-height: 34px; padding: 0; }

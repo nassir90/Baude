@@ -424,6 +424,43 @@ class LoneSummary(Gtk.Box):
         CompactMark.opened.discard(self)
 
 
+class EndStrip(Gtk.Box):
+    """Laid over the foot of a chat scrolled up from its end (an overlay's, as Discord's and Slack's are): a fade and
+    "End", in the chat's text colour; clicked, the chat's at its newest messages and follows them again (its FollowEnd
+    sees the view reach its end). Shown as the reader scrolls up past half a screen from the end, not as the view's
+    eased down to what's come; gone once the end's in view again (BaudeInternal#472)."""
+
+    def __init__(self, scroller):
+        super().__init__(valign=Gtk.Align.END, visible=False, css_classes=["end-strip"])
+        self.scroller = scroller
+        go = Gtk.Button(halign=Gtk.Align.END, hexpand=True, css_classes=["flat", "end-to", "caption"],
+                        tooltip_text=wording.say("chat_turns.end_tip"))
+        inner = Gtk.Box(spacing=4)
+        inner.append(Gtk.Label(label=wording.say("chat_turns.end")))
+        inner.append(Gtk.Image.new_from_icon_name("go-bottom-symbolic"))
+        go.set_child(inner)
+        go.connect("clicked", lambda *_: self.to_end())
+        self.append(go)
+        adj = scroller.get_vadjustment()
+        self.last = adj.get_value()  # (where it was: moved up, or eased down)
+        adj.connect("value-changed", self._moved)
+        adj.connect("changed", lambda a: self.set_visible(self.get_visible() and self.away(a)))
+
+    @staticmethod
+    def away(adj):
+        """Further from the end than half a screen."""
+        return adj.get_upper() - adj.get_page_size() - adj.get_value() > adj.get_page_size() / 2
+
+    def _moved(self, adj):
+        up, self.last = adj.get_value() < self.last, adj.get_value()
+        self.set_visible(self.away(adj) and (up or self.get_visible()))
+
+    def to_end(self):
+        adj = self.scroller.get_vadjustment()
+        adj.set_value(adj.get_upper() - adj.get_page_size())
+        self.set_visible(False)
+
+
 class SummaryPin(Gtk.Expander):
     """An open compaction summary's heading, pinned at the top of the chat it's in while the heading's scrolled above
     the top and the summary's still in view (a summary runs to many screens): the same heading, opened; clicked, the

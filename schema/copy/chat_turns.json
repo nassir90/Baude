@@ -7,6 +7,8 @@
     "queued_edit": "Edit: put this message back in the box",
     "started_with_prompt": "Started with this prompt",
     "couldnt_revert": "Couldn't revert: {$why}",
-    "not_running": "{$program} isn't running"
+    "not_running": "{$program} isn't running",
+    "end": "End",
+    "end_tip": "Go to the newest messages"
   }
 }

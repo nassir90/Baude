@@ -624,3 +624,20 @@ def _(app):
     win.open_inbox()
     T.pump(1.5)
     return win
+
+
+@scene("inbox-warnings", "Warnings over Pending: subscriptions at 95% or more of a limit, with how many chats are on "
+                         "each and Dismiss; a new one said in a toast too", size=SIZE)
+def _(app):
+    import time
+    from sessionlist import network
+    win = base(app, keys=("logo",))
+    r = next(r for r in network().remotes() if getattr(r, "state", None) == "alive")
+    r.info = {**(r.info or {}), "usage_alerts": [
+        {"key": "acct-work", "provider": "claude", "name": "Work", "window": "seven_day", "percent": 95,
+         "resets": time.time() + 3 * 86400, "chats": 2},
+        {"key": "acct-team", "provider": "claude", "name": "Team", "window": "five_hour", "percent": 97,
+         "resets": time.time() + 3600, "chats": 1}]}
+    win.open_inbox()
+    T.pump(1.5)
+    return win

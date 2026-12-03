@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A subscription in use on a host at 95% or more of one of its whole windows (baudelib.usagealerts): every head lists it in its Inbox's Warnings, till it's dismissed (usage_alert_dismiss) or the window resets.",
+  "properties": {
+    "key": {"type": "string", "description": "The subscription's usage key (accounts.usage_key: an account's id, \"\" for Claude's CLI sign-in)."},
+    "provider": {"type": "string", "description": "Whose subscription it is (claude, codex)."},
+    "name": {"type": "string", "description": "The subscription as it's named (its account's name, else its provider's)."},
+    "window": {"type": "string", "description": "Which window: five_hour or seven_day."},
+    "percent": {"type": "number", "description": "How much of it is used, in percent (whole)."},
+    "resets": {"type": "number", "description": "When it resets, in seconds since 1970 (left out where it isn't known)."},
+    "chats": {"type": "integer", "description": "How many of the host's chats are running on it now."}
+  },
+  "required": ["key", "provider", "name", "window", "percent", "chats"],
+  "additionalProperties": false
+}

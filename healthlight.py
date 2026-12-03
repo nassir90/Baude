@@ -63,9 +63,8 @@ class HealthLight(Gtk.MenuButton):
                 r.request({"op": "health_seen", "kind": "oom"})
         mem = health.get("memory") or {}
         if mem.get("total"):
-            from telemetryview import said_size
-            line = Gtk.Label(label=wording.say("health.memory_line", host=said_size(mem.get("host")),
-                                               agents=said_size(mem.get("agents")), total=said_size(mem.get("total"))),
+            line = Gtk.Label(label=wording.say("health.memory_line",
+                                               **{k: wording.format_bytes(mem.get(k), "memory") for k in ("host", "agents", "total")}),
                              xalign=0)
             line.add_css_class("dim-label")
             line.add_css_class("caption")
@@ -99,8 +98,8 @@ def item_row(item):
     if kind == "memory":
         title = wording.say("health.memory_pressure")
     elif kind == "disk":
-        from telemetryview import said_size
-        title, sub = wording.say("health.disk_pressure"), wording.say("health.disk_free", free=said_size(item.get("free")))
+        title, sub = wording.say("health.disk_pressure"), wording.say("health.disk_free",
+                                                                      free=wording.format_bytes(item.get("free"), "memory"))
     else:
         at = item.get("at")
         title = wording.say("health.oom", time=time.strftime("%H:%M", time.localtime(at)) if at else "")

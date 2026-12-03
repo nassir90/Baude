@@ -202,11 +202,7 @@ private val APP_LOGOS = mapOf("host" to Adwaita.AppBaude, "baude" to Adwaita.App
 private val PROFILED = listOf("host", "baude", "record")
 private const val WEEKS = 53
 
-private fun saidSize(n: Long?): String = when {
-    n == null -> "–"
-    n >= 1L shl 30 -> Wording.Telemetry.sizeGb(gb = String.format(Locale.ROOT, "%.1f", n / (1L shl 30).toDouble()))
-    else -> Wording.Images.sizeMb(mb = String.format(Locale.ROOT, "%.0f", n / (1L shl 20).toDouble()))
-}
+private fun saidSize(n: Long?): String = formatBytes(n, ByteStyle.MEMORY)
 
 private fun pressureSaid(s: Msg.TelemetrySample): String? =
     s.memoryPressure?.let { Wording.byKey["telemetry.pressure_$it"] ?: it }
@@ -421,12 +417,7 @@ private fun valueRow(title: String, value: String?, slug: String? = null, ago: S
 }
 
 /** A size, a change in one too (telemetryview.said_bytes): kB under a MB. */
-internal fun saidBytes(n: Long): String {
-    val sign = if (n > 0) "+" else if (n < 0) "−" else ""
-    val a = kotlin.math.abs(n)
-    return sign + if (a >= 1L shl 20) saidSize(a)
-    else Wording.Images.sizeKb(kb = String.format(Locale.ROOT, if (a < 10240) "%.1f" else "%.0f", a / 1024.0))
-}
+internal fun saidBytes(n: Long): String = formatBytes(n, ByteStyle.MEMORY, signed = true)
 
 /** A process's Memory row's subtitle (telemetryview.memory_said): its memory (the phone's total PSS, else its
  * resident) and its Python objects, or the last trim level its phone asked for. */

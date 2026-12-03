@@ -444,16 +444,6 @@ private val PICTURES = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp")
 private val ARCHIVES = setOf("zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "zst", "apk", "jar", "war", "whl")
 private const val DOWNLOAD_CHUNK = 512 * 1024
 
-private fun formatFileSize(bytes: Long?): String {
-    if (bytes == null || bytes < 0) return "?"
-    var v = bytes.toDouble()
-    for (unit in listOf("B", "KB", "MB", "GB", "TB")) {
-        if (v < 1024.0 || unit == "TB") return if (unit == "B") "${v.toLong()} B" else String.format(java.util.Locale.US, "%.1f %s", v, unit)
-        v /= 1024.0
-    }
-    return "$bytes B"
-}
-
 private fun guessMime(name: String): String {
     val ext = name.substringAfterLast('.', "").lowercase()
     return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
@@ -625,7 +615,7 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
                             tint = c.dim, modifier = Modifier.size(48.dp.icon))
                         Text(name, style = Type.title, color = c.fg, textAlign = TextAlign.Center,
                             modifier = Modifier.padding(top = 12.dp))
-                        Text("${formatFileSize(fileSize)} · ${Wording.FileView.onHost(host = hostLabel)}",
+                        Text("${formatBytes(fileSize)} · ${Wording.FileView.onHost(host = hostLabel)}",
                             style = Type.caption, color = c.dim, modifier = Modifier.padding(top = 4.dp, bottom = 16.dp))
                         val job = downloadJob
                         val saved = savedUri
@@ -634,7 +624,7 @@ private fun FileView(hostId: String, path: String, line: Int? = null, sid: Strin
                                 val frac = dlTotal?.takeIf { it > 0 }?.let { (dlDone.toFloat() / it).coerceIn(0f, 1f) }
                                 if (frac != null) androidx.compose.material3.LinearProgressIndicator({ frac },
                                     Modifier.fillMaxWidth(0.75f).padding(bottom = 8.dp), color = c.accent, trackColor = c.rule)
-                                Text("${formatFileSize(dlDone)} / ${formatFileSize(dlTotal)}", style = Type.caption, color = c.dim,
+                                Text("${formatBytes(dlDone)} / ${formatBytes(dlTotal)}", style = Type.caption, color = c.dim,
                                     modifier = Modifier.padding(bottom = 12.dp))
                                 Button(Wording.Common.cancel) { job.cancel() }
                             }

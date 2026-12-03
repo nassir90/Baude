@@ -396,11 +396,7 @@ def turn_sent(win):
 
 # ---- Settings → Telemetry
 def said_size(n):
-    if n is None:
-        return "–"
-    if n >= 1 << 30:
-        return wording.say("telemetry.size_gb", gb=f"{n / (1 << 30):.1f}")
-    return wording.say("images.size_mb", mb=f"{n / (1 << 20):.0f}")
+    return wording.format_bytes(n, "memory")
 
 
 def said_pressure(s):
@@ -628,9 +624,7 @@ def proc_table(procs, history, sort, resort):
 
 def said_bytes(n):
     """A size, a change in one too: kB under a MB."""
-    sign = "+" if n > 0 else "−" if n < 0 else ""
-    n = abs(n)
-    return sign + (said_size(n) if n >= 1 << 20 else wording.say("images.size_kb", kb=f"{n / 1024:.1f}" if n < 10240 else f"{n / 1024:.0f}"))
+    return wording.format_bytes(n, "memory", signed=True)
 
 
 def memory_said(p):

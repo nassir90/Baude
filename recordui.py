@@ -337,13 +337,7 @@ def zip_sizes(notebooks, stop=None):
 
 def size_said(n):
     """A number of bytes in words: 412 bytes, 3.4 KB, 12 KB, 3.4 MB, 177 MB."""
-    if n < 1000:
-        return f"{n} bytes"
-    for unit in ("KB", "MB", "GB", "TB"):
-        n /= 1000
-        if n < 999.5 or unit == "TB":
-            break
-    return f"{n:.1f} {unit}" if n < 9.95 else f"{round(n)} {unit}"
+    return wording.format_bytes(n, "decimal")
 
 
 class Spaces(lookup.SearchSpace):

@@ -207,9 +207,8 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
         calls.call(o)
     }
     val acting = s?.acting == true && s.state == "working"
-    val addressFocus = remember { FocusRequester() }
     val on = !readOnly && !phoned && watch.status.value == "watching"
-    Column(Modifier.fillMaxSize().addressShortcut(addressFocus, enabled = on)) {
+    Column(Modifier.fillMaxSize()) {
         // the toolbar: back, forward, reload (stop while it loads), the address, a new tab, typing, read-only
         Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -221,7 +220,7 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
             IconButton(if (loading) Adwaita.WindowClose else Adwaita.ViewRefresh, Wording.Browser.reload, enabled = on) {
                 call(JSONObject().put("op", "navigate").put("url", "reload")) }
             AddressField(now?.url.orEmpty(), { call(JSONObject().put("op", "navigate").put("url", it)) },
-                Modifier.weight(1f), enabled = on, focusRequester = addressFocus)
+                Modifier.weight(1f), enabled = on)
             IconButton(Adwaita.ListAdd, Wording.Browser.newTab, enabled = on) { call(JSONObject().put("op", "new_tab").put("url", "about:blank")) }
             IconButton(Adwaita.InputKeyboard, "Type into the page", enabled = on,
                 background = if (typing) c.fg.copy(alpha = 0.10f) else null) { typing = !typing }

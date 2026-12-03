@@ -653,6 +653,18 @@ def focus_address(entry, window=None):
     entry.select_region(0, -1)
 
 
+def typing_address(entry, window=None):
+    """Whether the user is actively typing in entry (not merely holding stale GTK focus while a native macOS web view
+    has AppKit keys)."""
+    if not entry.get_delegate().has_focus():
+        return False
+    if sys.platform == "darwin":
+        root = window or entry.get_root()
+        if root is not None and not MacWeb.gtk_has_keys(root):
+            return False
+    return True
+
+
 class Chrome:
     """An Emission window's bars: back, forward, reload, the address, a new tab, its profile (who), and its tabs' strip
     (tab_bar: given its view), a page's progress along the strip's foot. Emission's window's, and a Bot's browser's

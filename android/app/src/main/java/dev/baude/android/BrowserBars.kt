@@ -26,6 +26,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,13 +39,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isMetaPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextRange
@@ -63,8 +57,7 @@ import androidx.compose.ui.unit.sp
 
 /** The bar: emissiongtk.Chrome's bar, its parts in its order. go: the address typed (activated, as its entry is). */
 @Composable
-fun EmissionBar(b: Browser, profile: String, go: (String) -> Unit, nav: (String) -> Unit, newTab: () -> Unit,
-                addressFocus: FocusRequester? = null) {
+fun EmissionBar(b: Browser, profile: String, go: (String) -> Unit, nav: (String) -> Unit, newTab: () -> Unit) {
     val c = LocalBaude.current
     Row(
         Modifier.fillMaxWidth().background(c.frame).statusBarsPadding().height(Gap.bar).padding(horizontal = 6.dp),
@@ -74,7 +67,7 @@ fun EmissionBar(b: Browser, profile: String, go: (String) -> Unit, nav: (String)
         IconButton(Adwaita.GoNext, Wording.Browser.forward, enabled = b.canForward.value) { nav("forward") }
         if (b.loading.value) IconButton(Adwaita.WindowClose, Wording.Common.stop) { nav("stop") }
         else IconButton(Adwaita.ViewRefresh, Wording.Browser.reload) { nav("reload") }
-        AddressField(b.shownUrl.value, go, Modifier.weight(1f), focusRequester = addressFocus, clearOnGo = true)
+        AddressField(b.shownUrl.value, go, Modifier.weight(1f))
         IconButton(Adwaita.TabNew, Wording.Browser.newTab, onClick = newTab)
         Row(Modifier.heightIn(min = Gap.barButton).padding(horizontal = 8.dp), // (who: the profile's, the Bot's
             verticalAlignment = Alignment.CenterVertically) {                        // own, shown not changed here)
@@ -86,24 +79,43 @@ fun EmissionBar(b: Browser, profile: String, go: (String) -> Unit, nav: (String)
     }
 }
 
-/** Focus the address bar on Cmd+L or Ctrl+L (BaudeInternal#550). */
-fun Modifier.addressShortcut(focus: FocusRequester, enabled: Boolean = true): Modifier = onPreviewKeyEvent { e ->
-    if (enabled && e.type == KeyEventType.KeyDown && e.key == Key.L && (e.isMetaPressed || e.isCtrlPressed)) {
-        focus.requestFocus()
-        true
-    } else false
+/** Shared Cmd+L / Ctrl+L dispatch for whichever Emission AddressField is currently active on screen (BrowserActivity or
+ * MainActivity's BrowserPage), even while a WebView or non-focusable streamed page is shown (BaudeInternal#550). */
+object AddressShortcut {
+    private val targets = mutableListOf<() -> Unit>()
+
+    fun push(action: () -> Unit) { targets += action }
+    fun pop(action: () -> Unit) { targets.remove(action) }
+
+    fun handle(event: android.view.KeyEvent): Boolean {
+        val target = targets.lastOrNull() ?: return false
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.keyCode == android.view.KeyEvent.KEYCODE_L &&
+            (event.isMetaPressed || event.isCtrlPressed) && !event.isAltPressed && !event.isShiftPressed) {
+            target()
+            return true
+        }
+        return false
+    }
 }
 
 /** Shared Emission address entry (used by EmissionBar and BrowserPage): shows the tab's URL until focused, selects all
- * on focus so typing replaces it immediately, and submits on Go/Enter. */
+ * on focus (and on repeat Cmd+L / Ctrl+L while already focused), and clears focus on Go/Enter. */
 @Composable
-fun AddressField(url: String, go: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-                 focusRequester: FocusRequester? = null, clearOnGo: Boolean = false) {
+fun AddressField(url: String, go: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val c = LocalBaude.current
     val focus = LocalFocusManager.current
+    val requester = remember { FocusRequester() }
     var typing by remember { mutableStateOf(false) }
     var value by remember { mutableStateOf(TextFieldValue(url)) }
-    if (!typing && value.text != url) value = TextFieldValue(url)
+    LaunchedEffect(url, typing) { if (!typing && value.text != url) value = TextFieldValue(url) }
+    DisposableEffect(enabled) {
+        val action: () -> Unit = {
+            value = value.copy(selection = TextRange(0, value.text.length))
+            runCatching { requester.requestFocus() }
+        }
+        if (enabled) AddressShortcut.push(action)
+        onDispose { AddressShortcut.pop(action) }
+    }
     Box(modifier.widthIn(min = 74.dp).height(Gap.barButton).clip(RoundedCornerShape(8.dp))
         .background(c.fg.copy(alpha = 0.09f)).padding(horizontal = 9.dp), contentAlignment = Alignment.CenterStart) {
         if (value.text.isEmpty()) Text(Wording.Browser.address, style = Type.body, color = c.dim, maxLines = 1,
@@ -113,10 +125,9 @@ fun AddressField(url: String, go: (String) -> Unit, modifier: Modifier = Modifie
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
             keyboardActions = KeyboardActions(onGo = {
                 if (value.text.isNotBlank()) go(value.text.trim())
-                if (clearOnGo) focus.clearFocus()
+                focus.clearFocus()
             }),
-            modifier = Modifier.fillMaxWidth()
-                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            modifier = Modifier.fillMaxWidth().focusRequester(requester)
                 .onFocusChanged {
                     val now = it.isFocused
                     if (now && !typing) value = value.copy(selection = TextRange(0, value.text.length))

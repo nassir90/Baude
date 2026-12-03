@@ -1584,12 +1584,13 @@ META_KEY = "<Control>m"  # (Meta shown and focused, or closed if open; Control o
 
 def first_keys(window, keys):
     """Window shortcuts (triggers, fn) taken in the capture phase, before the focused widget sees the key: for keys
-    macOS's text boxes bind themselves (Ctrl+B / Ctrl+F, Emacs's back / forward a character)."""
+    macOS's text boxes bind themselves (Ctrl+B / Ctrl+F, Emacs's back / forward a character). Returning False passes
+    the key on to the focused widget."""
     sc = Gtk.ShortcutController(propagation_phase=Gtk.PropagationPhase.CAPTURE)
     for triggers, fn in keys:
         for t in triggers.split():
             sc.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(t),
-                                             Gtk.CallbackAction.new(lambda *_, fn=fn: fn() or True)))
+                                             Gtk.CallbackAction.new(lambda *_, fn=fn: fn() is not False)))
     window.add_controller(sc)
 
 

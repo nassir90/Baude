@@ -610,6 +610,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         # before the focused widget: macOS's text boxes take Ctrl+B / Ctrl+F as Emacs's back / forward. ⌘F on a Mac
         # too; and past those, the chat the focus is in (Meta, a side question, a subagent), else the main chat
         widgets.first_keys(self, (("<Control>b F9", lambda: self.sidebar_slide.toggle()),
+                                  ("<Meta>l <Control>l", lambda: bool(self.panel_slide.target and
+                                                                      getattr(self, "panel", None) and
+                                                                      self.panel.browser.focus_address())),
                                   (" ".join(m + "f" for m in widgets.ZOOM_MODS),
                                    lambda: find_in_focus(self) or self.kube.find() or self.docker.find() or
                                    self.schema.start_find() or

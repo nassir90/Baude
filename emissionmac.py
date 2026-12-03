@@ -662,7 +662,7 @@ class MacWeb:
                 return True
             if "cmd" in mods and (name not in cls.MOVING or {"alt", "ctrl"} & set(mods)):
                 return False  # (Baude's or the window's own shortcut: GTK's, which come first)
-            if "ctrl" in mods and name == "Tab":
+            if "ctrl" in mods and (name == "Tab" or mods == ("ctrl",) and name == "l"):
                 return False
         send(ns, b"sendEvent:", event, types=(ctypes.c_void_p,))
         return True

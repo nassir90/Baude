@@ -595,16 +595,12 @@ class BrowserWindow(Adw.ApplicationWindow):
                 pane.show_out()
         self.pane = BrowserPane(main, bound=self)
         self.set_content(self.pane)
-        keys = Gtk.ShortcutController()  # (Emission's own)
-        for accel, fn in (("<Meta>t|<Control>t", lambda: self.pane.ask({"op": "new_tab", "url": "about:blank"})),
-                          ("<Meta>w|<Control>w", lambda: self.pane.tab() and self.pane.ask(
-                              {"op": "close_tab", "tab": self.pane.tab()})),
-                          ("<Meta>l|<Control>l", lambda: (self.pane.address.grab_focus(), self.keys_to_gtk())),
-                          ("<Meta>r|<Control>r", lambda: self.pane.ask({"op": "navigate", "url": "reload",
-                                                                         "tab": self.pane.tab()}))):
-            keys.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(accel),
-                                               Gtk.CallbackAction.new(lambda *_a, fn=fn: (fn(), True)[1])))
-        self.add_controller(keys)
+        widgets.first_keys(self, (
+            ("<Meta>t <Control>t", lambda: self.pane.ask({"op": "new_tab", "url": "about:blank"})),
+            ("<Meta>w <Control>w", lambda: self.pane.tab() and self.pane.ask({"op": "close_tab", "tab": self.pane.tab()})),
+            ("<Meta>l <Control>l", self.pane.focus_address),
+            ("<Meta>r <Control>r", lambda: self.pane.ask({"op": "navigate", "url": "reload", "tab": self.pane.tab()})),
+        ))
         refuse_tab_drops(self.pane.tabs, lambda surface: surface is not None and surface == self.get_surface())
         self.connect("close-request", lambda *_: self.put_back(closing=True) or False)
         self.connect("notify::is-active", lambda *_: self.is_active() and self.pane.watch_again())  # (stopped:
@@ -641,11 +637,6 @@ class BrowserWindow(Adw.ApplicationWindow):
         self.set_visible(True)
         if sys.platform != "darwin" and self.main is not None:  # (the Baude window in front again, once it's shown)
             GLib.timeout_add(100, lambda: self.main is not None and self.main.present() and False)
-
-    def keys_to_gtk(self):
-        if sys.platform == "darwin":
-            import emissionmac
-            emissionmac.MacWeb.keys_to_gtk(self)
 
     def put_back(self, closing=False):
         """Back in the side panel (its window closed, or asked from there)."""
@@ -940,6 +931,14 @@ class BrowserPane(Gtk.Box):
         self.append(self.prompts)
         self.append(widgets.inside(over, start=False))  # (set into the frame, as the panel's other panes are)
         self.append(self.said)
+
+    def focus_address(self):
+        """Focus and select the address bar when this browser pane is shown and writable; False otherwise."""
+        if not self.get_mapped() or not self.address.get_visible() or not self.address.get_sensitive():
+            return False
+        import emissiongtk
+        emissiongtk.focus_address(self.address, self.get_root())
+        return True
 
     def window_bars(self, over):
         """A BrowserWindow's: Emission's own (emissiongtk.Chrome: back, forward, reload, the address, a new tab, the

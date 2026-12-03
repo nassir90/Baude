@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
@@ -29,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -67,6 +69,16 @@ class BrowserActivity : ComponentActivity() {
     private var reopened: List<String>? = null // (the pages its last time had open, opened again: told to the Bot)
     private var byHand = false // (what's being done is yours, said as it's done: not a page's)
     private lateinit var pagesFile: File
+    private val addressFocus = FocusRequester()
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_L &&
+            (event.isMetaPressed || event.isCtrlPressed)) {
+            addressFocus.requestFocus()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val bot = intent.getStringExtra("bot")
@@ -122,7 +134,8 @@ class BrowserActivity : ComponentActivity() {
         setContent {
             BaudeTheme {
                 val c = LocalBaude.current
-                Column(Modifier.fillMaxSize().background(c.frame).navigationBarsPadding().imePadding()) {
+                Column(Modifier.fillMaxSize().background(c.frame).navigationBarsPadding().imePadding()
+                    .addressShortcut(addressFocus)) {
                     EmissionBar(browser, name, go = { text -> browser.current?.let { t ->
                         val url = Control.address(text)
                         hand += "went to $url in ${t.id}"
@@ -140,7 +153,7 @@ class BrowserActivity : ComponentActivity() {
                     } }, newTab = { mine {
                         val t = browser.open(Control.HOME_PAGE)
                         hand += "opened a new tab, ${t.id}"
-                    } })
+                    } }, addressFocus = addressFocus)
                     TabStrip(browser, pick = { id -> browser.tabs[id]?.let {
                         if (it !== browser.current) hand += "switched to ${it.id}"
                         browser.select(it)

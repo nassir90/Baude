@@ -207,11 +207,12 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
         calls.call(o)
     }
     val acting = s?.acting == true && s.state == "working"
-    Column(Modifier.fillMaxSize()) {
+    val addressFocus = remember { FocusRequester() }
+    val on = !readOnly && !phoned && watch.status.value == "watching"
+    Column(Modifier.fillMaxSize().addressShortcut(addressFocus, enabled = on)) {
         // the toolbar: back, forward, reload (stop while it loads), the address, a new tab, typing, read-only
         Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            val on = !readOnly && !phoned && watch.status.value == "watching"
             IconButton(Adwaita.GoPrevious, Wording.Browser.back, enabled = on && (now == null || now.back == true)) {
                 call(JSONObject().put("op", "navigate").put("url", "back")) }
             IconButton(Adwaita.GoNext, Wording.Browser.forward, enabled = on && now?.forward == true) {
@@ -219,7 +220,8 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
             val loading = now?.loading == true
             IconButton(if (loading) Adwaita.WindowClose else Adwaita.ViewRefresh, Wording.Browser.reload, enabled = on) {
                 call(JSONObject().put("op", "navigate").put("url", "reload")) }
-            Address(now?.url.orEmpty(), on, Modifier.weight(1f)) { call(JSONObject().put("op", "navigate").put("url", it)) }
+            AddressField(now?.url.orEmpty(), { call(JSONObject().put("op", "navigate").put("url", it)) },
+                Modifier.weight(1f), enabled = on, focusRequester = addressFocus)
             IconButton(Adwaita.ListAdd, Wording.Browser.newTab, enabled = on) { call(JSONObject().put("op", "new_tab").put("url", "about:blank")) }
             IconButton(Adwaita.InputKeyboard, "Type into the page", enabled = on,
                 background = if (typing) c.fg.copy(alpha = 0.10f) else null) { typing = !typing }
@@ -339,24 +341,6 @@ private fun Modifier.pointerTaps(bmp: ImageBitmap, picture: IntSize, state: () -
             if (System.currentTimeMillis() - last >= 50) flush()
         }
     }
-
-/** The address entry (the selected tab's address, till it's focused: what you write's opened, or searched for). */
-@Composable
-private fun Address(url: String, enabled: Boolean, modifier: Modifier, go: (String) -> Unit) {
-    val c = LocalBaude.current
-    var text by remember { mutableStateOf(url) }
-    var focused by remember { mutableStateOf(false) }
-    LaunchedEffect(url, focused) { if (!focused) text = url }
-    Box(modifier.widthIn(min = 74.dp).clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))
-        .padding(horizontal = 8.dp, vertical = 7.dp)) {
-        if (text.isEmpty()) Text(Wording.Browser.address, style = Type.body, color = c.dim, maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
-        BasicTextField(text, { text = it }, enabled = enabled, singleLine = true, textStyle = Type.body.copy(color = c.fg),
-            cursorBrush = SolidColor(c.accentBg), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { if (text.isNotBlank()) go(text.trim()) }),
-            modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused })
-    }
-}
 
 /** Typing into the page: what's written here typed as it's written (taken back, Backspace), Enter and Backspace
  * keys beside it. */

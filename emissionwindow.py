@@ -24,7 +24,7 @@ from baudelib.emissionlink import (  # noqa
 from emissioncore import AGENT_IDLE_S, HOME_PAGE, POLL_MS, ProfileSocket, STARTED, address, once  # noqa: E402
 from emissionpointer import BotPointer  # noqa: E402
 from emissionmac import Blocks, MacWeb  # noqa: E402
-from emissiongtk import Chrome, GtkWeb, Tab  # noqa: E402
+from emissiongtk import Chrome, GtkWeb, Tab, focus_address  # noqa: E402
 from emissioncontrol import Control, Watcher, sites_of  # noqa: E402
 
 
@@ -150,6 +150,8 @@ class Window(Adw.ApplicationWindow):
             self.add_action(act)
             if not hosted:
                 app.set_accels_for_action(f"win.{name}", keys)
+        if not hosted:
+            widgets.first_keys(self, (("<Meta>l <Control>l", self.focus_address),))
         if not hosted:  # (a missing dependency's Restart, here: this Emission started again as it was)
             restart = Gio.SimpleAction.new("restart", None)
             restart.connect("activate", lambda *_a: os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]]))
@@ -854,9 +856,7 @@ class Window(Adw.ApplicationWindow):
     # (tabs)
 
     def focus_address(self):
-        if self.Engine is MacWeb:
-            MacWeb.keys_to_gtk(self)
-        self.entry.grab_focus()
+        focus_address(self.entry, self)
 
     def open(self, url, opener=None):
         tab = Tab(self, url, opener)

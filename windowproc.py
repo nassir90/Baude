@@ -1226,6 +1226,10 @@ class WindowProc:
                     not self.revert_asked():  # (one of another's: made with nothing in the box, nothing sent after)
                 self.commit_revert()  # (sent: the revert made, then this sent, reverted)
             return
+        if not self.busy and self.remote is not None and (typed or self.attachments) and \
+                not typed.startswith("/") and (self.subscription_off() or self.subscription_exhausted() is not None):
+            self.queue_message()  # (its subscription out: queued on its host, sent once it's back, BaudeInternal#424)
+            return
         if self.busy:
             if (typed or self.attachments) and not (typed in ("/clear", "/new", "/cd") or typed.startswith("/cd ")):
                 self.queue_message()  # (written mid-turn: queued, sent as the turn ends or with its ↑)

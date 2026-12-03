@@ -1439,7 +1439,8 @@ class WindowRemote:
         if hasattr(self, "composer_box"):
             self.composer_box.gate("network", dropped)
             self.composer_box.gate("host", gone or missing or bool(host_err and host_err[2] and self.proc is None))
-            self.composer_box.gate("disabled", off)
+            self.composer_box.gate("disabled", off and self.remote is None)  # (a host's chat, its subscription out:
+            # what's sent's queued there, send_box; one this window runs itself has no queue to wait in)
         self.show_composer()
 
     def tail_lines(self, lines):

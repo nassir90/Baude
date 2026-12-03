@@ -1412,3 +1412,23 @@ def _(app):
                                 "lately, each with its button", size=(1000 + SIDEBAR, 620))
 def _(app):
     return health_window(app, True)
+
+
+@scene("59-subscription-out-queues", "A chat whose subscription is disabled: the banner says what's sent waits, and a "
+                                     "message sent is queued, sent once it's back", size=(1000 + SIDEBAR, 460))
+def _(app):
+    from baudelib import serverstate
+    was = serverstate.Session.subscription_off
+    win = app.window(opts())
+    T.type_and_send(win, "hello")
+    T.wait_for(lambda: T.button(win, "Allow"), "permission")
+    T.button(win, "Allow").emit("clicked")
+    T.wait_for(lambda: not win.busy, "turn end")
+    serverstate.Session.subscription_off = lambda self: True  # (its host's: the subscription disabled)
+    win.connect("destroy", lambda *_: setattr(serverstate.Session, "subscription_off", was))
+    win.subscription_off = lambda: True
+    win.update_banner()
+    win.input.get_buffer().set_text("Then tidy the README and push it")
+    win.on_send()
+    T.pump(1.5)
+    return win

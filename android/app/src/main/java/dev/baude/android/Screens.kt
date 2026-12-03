@@ -445,8 +445,11 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             val busy = isWorking(chat)
             val gone = chat.sender == null && Stopping.line(chat.hostId) != null // (its host not reached: what's sent waits
                                                                                   // in its queue till it is)
+            // (its subscription out, disabled or exhausted: what's sent waits in its queue, sent once it's back by its
+            // host, under the fuel banner, BaudeInternal#424)
+            val paused = chat.sender == null && (exhausted(chat) || subscriptionOff(chat))
             val ready = !chat.busy.value && chat.preparing.value == 0 && !gone && !chat.chrome.missing.value &&
-                !(chat.sender == null && (exhausted(chat) || subscriptionOff(chat))) && reverting?.asked != true
+                reverting?.asked != true
             val sendable = ready || (chat.sender == null && isLocal(text))
             val send = {
                 val typed = text.trim()
@@ -459,7 +462,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                         text = ""
                     } else if (r != null) commitRevert(chat, r, markdown, files.toList()) { ok -> if (ok) text = "" }
                     else {
-                        Queue.submit(chat, busy, markdown, files.toList())
+                        Queue.submit(chat, busy || paused, markdown, files.toList())
                         Mesh.boxSent(chat) // (a send of its own: its host's draft emptied, and nothing from before it back)
                         text = ""
                         files.clear()

@@ -246,6 +246,10 @@ def send(server, s):
     drop(server, s)
     if s.busy or s.deleting or s.meta.get("archived") or not wanted(s):
         return server.log(f"{s.id}: its resume not sent: {'busy' if s.busy else 'not wanted now'}")
+    from baudelib import hostqueue
+    if hostqueue.kept(s)["turns"]:  # (what was queued while it was out carries it on: one turn, not two)
+        s.meta.pop("queue_paused", None)
+        return hostqueue.send(server, s, hostqueue.kept(s).get("upto"))
     try:
         server.take_input(None, s, {"type": "user", "uuid": str(uuid.uuid4()),
                                     "message": {"role": "user", "content": MESSAGE}})

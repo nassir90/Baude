@@ -495,9 +495,8 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 // (over a scene: each chat a card, its sub-chats down it; the card's first row starts it)
                 val starts = if (skin == null) null else IntArray(rows.size).also { a ->
                     var at = 0; rows.forEachIndexed { k, r -> if (r.depth == 0) at = k; a[k] = at } }
-                // (searching, a chat's found on its own: it keeps the card its family's on unfiltered, kept as home
-                // was last drawn whole; not a leaf's for being one row now, as themeskin.dress_sidebar's)
-                val searching = query.isNotBlank()
+                // (searching: a chat found is on the card its family's on unfiltered, as themeskin.dress_sidebar's)
+                val whole = if (skin != null && query.isNotBlank()) wholeCardKinds(skin) else null
                 itemsIndexed(rows, key = { _, it -> sec.key + "/" + it.hostId + "/" + it.id }) { i, item ->
                     val kids = rows.getOrNull(i + 1)?.let { it.depth > item.depth } == true
                     CompositionLocalProvider(LocalOpenChat provides open, LocalSearched provides query.trim()) {
@@ -508,7 +507,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                             val kidsOf = (starts[i] + 1 until rows.size).takeWhile { starts[it] == starts[i] }.count()
                             val group = isBot(head) || kidsOf > 0
                             val drawn = skin.cardFor(head.id, kidsOf, isBot(head))
-                            val kind = if (searching) CardKinds.kept[head.id] ?: drawn else drawn.also { CardKinds.kept[item.id] = it }
+                            val kind = whole?.get(head.id) ?: drawn
                             val paper = skin.paperOf(kind)
                             val stamp = kind == "postcard"
                             val stub = kind == "ticket"
@@ -1164,7 +1163,20 @@ fun Menu(items: List<Pair<String, () -> Unit>>) {
 }
 
 
-/** The card each chat was last drawn on, home shown whole: a chat found by a search keeps its family's. */
-object CardKinds {
-    val kept = HashMap<String, String>()
+/** The card each chat's drawn on with home unfiltered (its family's: a chat and its sub-chats one card), by id. */
+private fun wholeCardKinds(skin: Skin): Map<String, String> {
+    val out = HashMap<String, String>()
+    for (sec in sections("")) {
+        val rows = sec.rows
+        var k = 0
+        while (k < rows.size) {
+            val head = rows[k]
+            var end = k + 1
+            while (end < rows.size && rows[end].depth > 0) end++
+            val kind = skin.cardFor(head.id, end - k - 1, head.bot != null && head.depth == 0 && !dead(head.hostId))
+            for (j in k until end) out[rows[j].id] = kind
+            k = end
+        }
+    }
+    return out
 }

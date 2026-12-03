@@ -118,6 +118,7 @@ def apply(pkg):
         _state["provider"].load_from_string(css(pkg))
     for win in Gtk.Window.list_toplevels():
         if (sb := getattr(win, "sidebar", None)) is not None and hasattr(sb, "list"):
+            sb.card_kinds = {}  # (another skin's cards: none kept)
             dress_sidebar(sb)
         if (panel := getattr(win, "panel", None)) is not None and hasattr(panel, "switcher"):
             dress_shelf(panel.switcher)
@@ -184,8 +185,7 @@ def dress_sidebar(sb):
             groups[-1].append(row)
         else:
             groups.append([row])
-    # (searching, a chat's shown as it's found, a big card's sub-chat on its own: it keeps the card its family's on
-    # unfiltered, kept as the list was last drawn whole, BaudeInternal#488; not a leaf's for being one row now)
+    # (searching: a chat found is on the card its family's on unfiltered, kept as the list was last drawn whole)
     search = getattr(sb, "search", None)
     searching = search is not None and bool(search.get_text().strip())
     if getattr(sb, "card_kinds", None) is None:

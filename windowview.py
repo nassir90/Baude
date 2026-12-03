@@ -548,6 +548,7 @@ class WindowView:
             self.zoom_toast.set_title(title)
             return
         self.zoom_toast = Adw.Toast(title=title, timeout=1)
+        self.zoom_toast.baude_unlogged = True  # (a zoom level: not a notice to go back to)
         self.zoom_toast.connect("dismissed", lambda *_: setattr(self, "zoom_toast", None))
         self.toasts.add_toast(self.zoom_toast)
 

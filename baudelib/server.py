@@ -25,7 +25,7 @@ import time
 import uuid
 
 from baudelib import (
-    access, accounts, antigravity, codex, deciders, desktopchats, emissionlink, inbox, mesh, multiplexlink, phonebrowser, models, notes, providers,
+    access, accounts, antigravity, codex, deciders, desktopchats, emissionlink, hosthealth, inbox, mesh, multiplexlink, phonebrowser, models, notes, providers,
     selfupdate, tasks, telemetry, toolnames, wire,
     wording,
 )
@@ -154,6 +154,7 @@ class Server(ServerRunning, ServerSessions):
         self.telemetry = telemetry.Telemetry(self.state_dir, self.me["id"], changed=self.changed, log=self.log,
                                              found=self.found_procs, commit=self.commit)  # (its machine's chat events, samples and line
         # profiles: baudelib/telemetry.py)
+        self.health = hosthealth.Health(self.state_dir, changed=self.changed, log=self.log)  # (its machine's: the light)
         self.access = access.Access(self)  # (who in the mesh may use what of its: baudelib/access.py)
         self.tasks = tasks.Tasks(self)  # (its Bots' tasks: baudelib/tasks.py)
         self.inbox = inbox.Inbox(self)  # (what its Bots' tasks ask of a person: baudelib/inbox.py)
@@ -379,6 +380,7 @@ class Server(ServerRunning, ServerSessions):
                 "edits": self.edits_seen,  # (the edits proposed to their pages, as written last: notes.edits_stamp)
                 "telemetry": self.telemetry.state(),  # (on or off, and what each process here profiles: its apps follow it)
                 "front": self.telemetry.front(),  # (the chats in front on this machine: no head anywhere notifies of them)
+                "health": self.health.state(),  # (what's wrong on its machine: every head's light, hosthealth)
                 "tool_names": toolnames.table(self.me.get("mcp_servers") or ())}  # (how its MCP tools are named)
 
     def made_of(self, commit):

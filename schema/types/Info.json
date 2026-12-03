@@ -139,6 +139,7 @@
       },
       "description": "The chats in front on its machine now, as its apps' telemetry says (each one's last chat_front, till its chat_left or the app's gone): none while its telemetry's off. No head notifies of a chat in front on any machine of the mesh."
     },
+    "health": {"$ref": "Health.json", "description": "Its machine's health, as every head's light shows it (hosthealth)."},
     "tool_names": {
       "$ref": "ToolNames.json",
       "description": "How its MCP tools are named: what every head shows for one (\"Mesh / Tasks\")."

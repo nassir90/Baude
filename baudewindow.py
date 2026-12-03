@@ -242,6 +242,10 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.sidebar_btn = Gtk.ToggleButton(icon_name="sidebar-show-symbolic",
                                             tooltip_text="Sessions sidebar (Ctrl+B)")
         header.pack_start(self.sidebar_btn)
+        import healthlight  # (this machine's host's health, and the notices shown lately: BaudeInternal#521)
+        from sessionlist import local_host
+        self.health_light = healthlight.HealthLight(local_host, THIS_MACHINE)
+        header.pack_start(self.health_light)
         # (the chat's name in the text's own weight: a .heading's bold was the one bold thing up here. .title, a header
         # bar's title, for a GTK theme's title bar (theming.theme_css): over libadwaita, still the text's own weight)
         self.title_label = Gtk.Label(label=wording.say("sidebar.new_session"), max_width_chars=48,
@@ -552,7 +556,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         tv.set_content(self.outer)
         self.header_bar = header
         tv.add_bottom_bar(self.make_capture_bar())  # (feedback.FeedbackHost: Capture while one's pending)
-        self.toasts = Adw.ToastOverlay(child=tv)
+        self.toasts = widgets.toast_log(Adw.ToastOverlay(child=tv))  # (each kept to go back to: healthlight's Recent)
         self.zoom_toast = None
         self.zoom_timer = self.zoom_job = None
         self.zoom_wheel = 0.0  # Ctrl+scroll that hasn't added up to a step yet

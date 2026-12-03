@@ -129,7 +129,7 @@ class Window(Adw.ApplicationWindow):
         if agent or hosted:
             self.set_content(frame)
         else:  # (a theme that couldn't be used says so here: themelook's)
-            self.toasts = Adw.ToastOverlay(child=frame)
+            self.toasts = widgets.toast_log(Adw.ToastOverlay(child=frame))
             self.set_content(self.toasts)
         if self.Engine is None:
             self.who.set_sensitive(False)

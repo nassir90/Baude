@@ -47,6 +47,7 @@ class ServerRunning:
     def serve_forever(self):
         """Take connections till it's shut down."""
         threading.Thread(target=self._watch, daemon=True, name="watch").start()
+        self.health.start(pids=self.agent_pids)  # (its machine's health, looked at every 15 s: the light)
         threading.Thread(target=self._emissions, daemon=True, name="emissions").start()
         threading.Thread(target=self._multiplexes, daemon=True, name="multiplexes").start()
         self.mesh.start()
@@ -309,6 +310,11 @@ class ServerRunning:
         s.meta["cut"] = time.time()
         self.save(s)
 
+    def agent_pids(self):
+        """The process ids of the agents running here now (hosthealth's: their memory)."""
+        return [p.p.pid for s in list(self.sessions.values()) if (p := s.proc) is not None
+                and isinstance(getattr(getattr(p, "p", None), "pid", None), int)]
+
     def stop_procs(self, procs, again=False):
         """(shutdown's second half, once halt's stopped it) Its connections, claudes and socket let go of. How far
         along, kept (quitting) and said as it goes, each claude that's stopped (said_quitting): in the menu bar's item
@@ -370,6 +376,7 @@ class ServerRunning:
                 os.unlink(self.socket_path)
         except OSError:
             pass
+        self.health.stop()  # (stopped cleanly: its next start doesn't take this run for one OOM killed)
         os.close(self.lock_file)
         self.closed.set()
 
@@ -909,6 +916,9 @@ class ServerRunning:
                     reply("error", error=f"{type(e).__name__}: {e}")
             threading.Thread(target=read, daemon=True, name=op).start()
             return None
+        if op == "health_seen":  # (a head's shown an OOM kill's report: it goes, and every head's light with it)
+            self.health.seen(msg.get("kind"))
+            return reply("accepted")
         if op == "feedback":  # (a head with no gh of its own: its feedback filed by this host's; on a thread of its own)
             def feedback():
                 try:

@@ -653,11 +653,7 @@ class SlashCompleter:
     @staticmethod
     def in_code(text, offset):
         """Whether a place in the text is in a code block or a `code` span (a / there is a path's, a shell's)."""
-        before = text[:offset]
-        at = before.count("\n")
-        return any(first <= at <= last for first, last, _closed in
-                   markdownview.fence_spans(text.split("\n"), tildes=False, typing=(at,))) or \
-            before.rpartition("\n")[2].count("`") % 2 == 1
+        return markdownview.in_code(text, offset, tildes=False)
 
     def refresh(self):
         word = self.word()
@@ -682,8 +678,7 @@ class SlashCompleter:
         self.q, self.moved = q, at is not None
         n = len(self.matches)
         # (as wide as @'s, or the input box, if that's narrower: its padding and line either side as well)
-        wide, most = self.anchor.get_width() - 10, widgets.PickList.WIDTH
-        self.picks.scroll.set_size_request(min(most, wide) if wide > 0 else most, -1)
+        self.picks.fit(self.anchor)
         self.picks.show(n, at or 0, wording.say("meta.found", n=n) if n else wording.say("meta.nothing_found"),
                         widgets.PickList.over(self.view, word[0], self.anchor))
 
@@ -710,39 +705,13 @@ class SlashCompleter:
         i, word = self.picks.picked(), self.word()
         if i is None or i >= len(self.matches) or word is None:
             return
-        name, buf = f"/{self.matches[i]['name']} ", self.view.get_buffer()
-        end = buf.get_iter_at_mark(buf.get_insert())
-        if end.get_char() == " ":
-            end.forward_char()
-        buf.begin_user_action()
-        buf.delete(buf.get_iter_at_offset(word[0]), end)
-        buf.insert_at_cursor(name)
-        buf.end_user_action()
-        self.view.grab_focus()
+        widgets.PickList.replace(self.view, word[0], f"/{self.matches[i]['name']} ")
 
     def handle_key(self, keyval, state=0):
         """Returns True if the key was consumed by the popover."""
-        if not self.visible():
-            return False
-        steps = widgets.PickList.STEPS
-        if state & Gdk.ModifierType.SHIFT_MASK and keyval in (*steps, Gdk.KEY_Left, Gdk.KEY_Right):
-            self.hide()  # (Shift and an arrow: selecting the text, not picking in the list)
-            return False
-        if keyval in steps:
-            if self.matches:
-                self.picks.move(steps[keyval])
-                self.moved = True
-        elif keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and composerview.sends(state):
-            self.hide()  # (Ctrl/⌘+Enter sends what's typed, past the list)
-            return False
-        elif keyval in widgets.PickList.ACCEPT_KEYS and self.picks.picked() is not None:
-            self.accept()
-        elif keyval == Gdk.KEY_Escape:
-            self.hide()
-            return bool(self.matches)  # ("Nothing found": Esc does what it would have, as a turn's stop, too)
-        else:
-            return False
-        return True
+        return self.picks.handle_nav(
+            keyval, state, bool(self.matches), self.hide, self.accept, lambda: setattr(self, "moved", True),
+            sends=composerview.sends, esc_consume=bool(self.matches))
 
 
 class ChatRefCompleter(metalook.RefCompleter):

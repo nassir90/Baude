@@ -2,6 +2,7 @@
 (HostFolder, MetaNames), and BaudeMeta.
 """
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -202,7 +203,7 @@ class MetaNames(lookup.SearchSpace):
 
     def __init__(self, win):
         super().__init__(None, GLib.timeout_add)
-        self.win, self._chats, self._space = win, (None, None, []), None
+        self.win, self._chats, self._space = win, (None, None, [], {}, []), None
 
     def host(self):
         return self.win.chat_host()
@@ -232,15 +233,19 @@ class MetaNames(lookup.SearchSpace):
     def refresh(self, on_ready=None):
         return space.refresh(on_ready) if (space := self.folder_space()) is not None else None
 
-    def search(self, q, limit=None):
+    def search(self, q, limit=None, priority=None):
         if isinstance(space := self.folder_space(), HostSpace):  # (the list up: another host's names asked for)
             space.source.catalogue_soon()
-        return super().search(q, limit)
+        return super().search(q, limit, priority=priority)
 
     def later(self, item):
         return item.get("host", self.host()) != self.host()
 
-    def chat_items(self):
+    def later_fn(self):
+        host = self.host()
+        return lambda item: item.get("host", host) != host
+
+    def _chat_cache(self):
         sidebar = getattr(self.win, "sidebar", None)
         sessions = sidebar.sessions if sidebar is not None else None
         net = tuple((x["id"], x["server"].key, x.get("title"), (x.get("bot") or {}).get("name"), x.get("cwd"),
@@ -264,16 +269,34 @@ class MetaNames(lookup.SearchSpace):
                               "kind": "chat", "at": at, "ago": (ago := time_ago(at)), "where": where,
                               "summary": f"{where} · {ago}", "path": info.get("path"), "id": info["id"], "line": None,
                               "entry": None, "faint": False, "host": host})
-            self._chats = (sessions, net, items)
-        return self._chats[2]
+            self._chats = (sessions, net, items, self._index_by(items), self._build_rows(items))
+        return self._chats
+
+    def chat_items(self):
+        return self._chat_cache()[2]
+
+    def version(self):
+        space = self.folder_space()
+        return id(self.chat_items()), space.version() if space is not None else None
+
+    def find(self, surface):
+        by = self._chat_cache()[3]
+        if (found := by.get(surface) or by.get(lookup.ref_key(surface))) is not None:
+            return found
+        space = self.folder_space()
+        return space.find(surface) if space is not None else None
+
+    def _search_rows(self):
+        chat_rows = self._chat_cache()[4]
+        space = self.folder_space()
+        return itertools.chain(chat_rows, space._search_rows()) if space is not None else chat_rows
 
     def items(self):
         space = self.folder_space()
         parts = (self.chat_items(), space.items() if space is not None else [])
         if self._items is None or any(a is not b for a, b in zip(parts, getattr(self, "_parts", ()))):
-            self._items, self._parts, self._by = parts[0] + parts[1], parts, {}
-            for it in self._items:
-                self._by.setdefault(it["surface"], it)
+            self._items, self._parts = parts[0] + parts[1], parts
+            self._by = self._index_by(self._items)
         return self._items
 
 

@@ -134,6 +134,7 @@ OPS = {  # (the rule each op is checked for, before it's taken (a function: msg'
     **dict.fromkeys(("login", "login_code"), "subscriptions_write"),
     "access": "access_read",
     "telemetry_read": "access_read",  # (the host's own, as telemetry_set's)
+    "usage_alert_dismiss": "access_read",  # (a usage alert dismissed: what every head lists, nothing changed by it)
     "health_seen": "access_read",  # (an OOM kill's report seen: the host's own, and harmless)
     "fixes": _fixes,  # (Ongoing Feedback, acted on with the host's gh: the host's own, as feedback's)
     "notes": _notes,  # (Record's notebooks here, and the edits waiting on their pages: as its chats' are)

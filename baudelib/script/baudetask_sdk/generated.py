@@ -607,6 +607,30 @@ class Head(Obj):
     """
 
 
+class Health(Obj):
+    """A host's health (baudelib.hosthealth): what's wrong on its machine now, and the memory it and its agents take.
+    Every head shows it in the light at its window's top left, Memory pressure, Disk pressure and OOM Killed as its
+    items.
+
+        items (array of HealthItem): What's wrong now, oldest first; none: nothing.
+        memory (object): Bytes: the machine's memory (total), the host process's (host) and its agents'
+            (agents), each null if it can't be told.
+    """
+    _refs = {"items": "HealthItem"}
+
+
+class HealthItem(Obj):
+    """One thing wrong on a host's machine (Health's).
+
+        kind ('memory' | 'disk' | 'oom'): memory: memory pressure now (macOS's pressure level, Linux's PSI);
+            disk: less than 1 GB free where the host keeps its state; oom: its last run was killed for memory
+            (there till a head says it's seen it: health_seen).
+        level (string or None): memory's: warning or critical.
+        free (integer or None): disk's: bytes free.
+        at (number or None): oom's: when (seconds since the epoch, its last heartbeat).
+    """
+
+
 class HeldMessage(Obj):
     """A message held for a session: one its host had for it while nobody was there to say whether it should go (a
     subagent's answer after a restart, say).
@@ -787,11 +811,14 @@ class Info(Obj):
         front (array of TelemetryFront): The chats in front on its machine now, as its apps' telemetry says
             (each one's last chat_front, till its chat_left or the app's gone): none while its telemetry's off.
             No head notifies of a chat in front on any machine of the mesh.
+        health (Health): Its machine's health, as every head's light shows it (hosthealth).
+        usage_alerts (array of UsageAlert): Its subscriptions at 95% or more of a whole window, not dismissed:
+            every head's Inbox Warnings (usagealerts).
         tool_names (ToolNames): How its MCP tools are named: what every head shows for one ("Mesh / Tasks").
     """
     _refs = {"heads": "Head", "update": "Update", "restart": "RestartState", "providers": "Provider",
-             "mesh": "MeshView", "telemetry": "TelemetryState", "front": "TelemetryFront",
-             "tool_names": "ToolNames"}
+             "mesh": "MeshView", "telemetry": "TelemetryState", "front": "TelemetryFront", "health": "Health",
+             "usage_alerts": "UsageAlert", "tool_names": "ToolNames"}
 
 
 class KubeColumn(Obj):
@@ -2129,6 +2156,21 @@ class Update(Obj):
     _refs = {"waiting": "Running"}
 
 
+class UsageAlert(Obj):
+    """A subscription in use on a host at 95% or more of one of its whole windows (baudelib.usagealerts): every head
+    lists it in its Inbox's Warnings, till it's dismissed (usage_alert_dismiss) or the window resets.
+
+        key (string): The subscription's usage key (accounts.usage_key: an account's id, "" for Claude's CLI
+            sign-in).
+        provider (string): Whose subscription it is (claude, codex).
+        name (string): The subscription as it's named (its account's name, else its provider's).
+        window (string): Which window: five_hour or seven_day.
+        percent (number): How much of it is used, in percent (whole).
+        resets (number): When it resets, in seconds since 1970 (left out where it isn't known).
+        chats (integer): How many of the host's chats are running on it now.
+    """
+
+
 class UsageLimit(Obj):
     """One of a subscription's limits, as Claude Code's get_usage says it, or Codex's App Server's rate limits
     (account/rateLimits/read).
@@ -3306,12 +3348,12 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "DockerContext": DockerContext, "DockerFault": DockerFault, "DockerPage": DockerPage,
          "DockerRow": DockerRow, "DockerSection": DockerSection, "Edit": Edit, "FoundLink": FoundLink,
          "GitFound": GitFound, "GitMade": GitMade, "GitParent": GitParent, "Gone": Gone, "GoneFolder": GoneFolder,
-         "Head": Head, "HeldMessage": HeldMessage, "HostHello": HostHello, "InboxAnswer": InboxAnswer,
-         "InboxAsk": InboxAsk, "InboxButton": InboxButton, "InboxPicture": InboxPicture,
-         "InboxPictureData": InboxPictureData, "InboxProposal": InboxProposal, "InboxVersion": InboxVersion,
-         "Info": Info, "KubeColumn": KubeColumn, "KubeContainer": KubeContainer, "KubeContext": KubeContext,
-         "KubeFault": KubeFault, "KubePage": KubePage, "KubeRef": KubeRef, "KubeRow": KubeRow,
-         "KubeSample": KubeSample, "KubeSection": KubeSection, "KubeShare": KubeShare,
+         "Head": Head, "Health": Health, "HealthItem": HealthItem, "HeldMessage": HeldMessage,
+         "HostHello": HostHello, "InboxAnswer": InboxAnswer, "InboxAsk": InboxAsk, "InboxButton": InboxButton,
+         "InboxPicture": InboxPicture, "InboxPictureData": InboxPictureData, "InboxProposal": InboxProposal,
+         "InboxVersion": InboxVersion, "Info": Info, "KubeColumn": KubeColumn, "KubeContainer": KubeContainer,
+         "KubeContext": KubeContext, "KubeFault": KubeFault, "KubePage": KubePage, "KubeRef": KubeRef,
+         "KubeRow": KubeRow, "KubeSample": KubeSample, "KubeSection": KubeSection, "KubeShare": KubeShare,
          "KubeShareColumn": KubeShareColumn, "KubeSummary": KubeSummary, "KubeUse": KubeUse, "Member": Member,
          "MemberInfo": MemberInfo, "MeshView": MeshView, "Notebook": Notebook, "OutLink": OutLink,
          "PageNow": PageNow, "PointerEvent": PointerEvent, "Provider": Provider, "ProviderModel": ProviderModel,
@@ -3331,33 +3373,33 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetryTotal": TelemetryTotal, "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo,
          "Theme": Theme, "ThemeCompat": ThemeCompat, "ThemeFiles": ThemeFiles, "ThemePackage": ThemePackage,
          "ToolNames": ToolNames, "Trace": Trace, "TraceFrom": TraceFrom, "TurnEnd": TurnEnd, "Update": Update,
-         "UsageLimit": UsageLimit, "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay,
-         "WatchState": WatchState, "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply,
-         "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply, "Activated": Activated,
-         "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived, "Attached": Attached,
-         "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply, "BotPictureReply": BotPictureReply,
-         "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened, "Busy": Busy, "CatalogueReply": CatalogueReply,
-         "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet, "DatabasesReply": DatabasesReply,
-         "Deactivated": Deactivated, "Decided": Decided, "DecidersReply": DecidersReply, "Deleted": Deleted,
-         "DepsReply": DepsReply, "Dir": Dir, "DockerEnd": DockerEnd, "DockerReply": DockerReply,
-         "DockerText": DockerText, "DraftSaved": DraftSaved, "EditReply": EditReply, "EditsReply": EditsReply,
-         "EmissionFrame": EmissionFrame, "EmissionReply": EmissionReply, "EmissionServing": EmissionServing,
-         "EmissionWatchEnd": EmissionWatchEnd, "EmissionWatching": EmissionWatching, "Error": Error,
-         "FeedbackFiled": FeedbackFiled, "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply,
-         "GitReply": GitReply, "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered,
-         "InboxDone": InboxDone, "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised,
-         "InboxReply": InboxReply, "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead,
-         "Joined": Joined, "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply,
-         "KubeRows": KubeRows, "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd,
-         "LoginSaid": LoginSaid, "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply,
-         "NotesReply": NotesReply, "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed,
-         "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
-         "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply,
-         "SignalNamesReply": SignalNamesReply, "Started": Started, "Stopped": Stopped,
-         "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer, "TaskAnswered": TaskAnswered,
-         "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply, "TaskReported": TaskReported,
-         "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted, "TasksReply": TasksReply,
-         "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
+         "UsageAlert": UsageAlert, "UsageLimit": UsageLimit, "UsageReading": UsageReading, "WaitTarget": WaitTarget,
+         "WatchSay": WatchSay, "WatchState": WatchState, "Where": Where, "Accepted": Accepted,
+         "AccessReply": AccessReply, "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply,
+         "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived,
+         "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
+         "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened,
+         "Busy": Busy, "CatalogueReply": CatalogueReply, "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet,
+         "DatabasesReply": DatabasesReply, "Deactivated": Deactivated, "Decided": Decided,
+         "DecidersReply": DecidersReply, "Deleted": Deleted, "DepsReply": DepsReply, "Dir": Dir,
+         "DockerEnd": DockerEnd, "DockerReply": DockerReply, "DockerText": DockerText, "DraftSaved": DraftSaved,
+         "EditReply": EditReply, "EditsReply": EditsReply, "EmissionFrame": EmissionFrame,
+         "EmissionReply": EmissionReply, "EmissionServing": EmissionServing, "EmissionWatchEnd": EmissionWatchEnd,
+         "EmissionWatching": EmissionWatching, "Error": Error, "FeedbackFiled": FeedbackFiled,
+         "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply, "GitReply": GitReply,
+         "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered, "InboxDone": InboxDone,
+         "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised, "InboxReply": InboxReply,
+         "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead, "Joined": Joined,
+         "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply, "KubeRows": KubeRows,
+         "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd, "LoginSaid": LoginSaid,
+         "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "NotesReply": NotesReply,
+         "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed, "Relaying": Relaying,
+         "Renamed": Renamed, "RestartPending": RestartPending, "ResumeCancelled": ResumeCancelled,
+         "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply, "SignalNamesReply": SignalNamesReply,
+         "Started": Started, "Stopped": Stopped, "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer,
+         "TaskAnswered": TaskAnswered, "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply,
+         "TaskReported": TaskReported, "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted,
+         "TasksReply": TasksReply, "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
          "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeFileReply": ThemeFileReply,
          "ThemeRemoved": ThemeRemoved, "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply,
@@ -4561,6 +4603,14 @@ class Ops(Area):
                                   "first_parent": first_parent, "fetch": fetch, "then": then, "repo": repo,
                                   "head": head, "people": people, "fresh": fresh, "github": github}, host, GitReply)
 
+    def health_seen(self, *, kind=None, host=None):
+        """health_seen (HealthSeen): A head has shown a host's health item (an OOM kill's report): it goes. Answered
+        with accepted.
+
+            kind ('oom'): The item seen.
+        """
+        return self._call("health_seen", {"kind": kind}, host, Obj)
+
     def held(self, *, session=None, id=None, send=None, host=None):
         """held (HeldOp): A message held for a session dropped, or sent as input would send it, from its sender.
 
@@ -5416,6 +5466,16 @@ class Ops(Area):
         a head's Restart Daemon's), and the apps on its machine told (apps_update).
         """
         return self._call("update", {}, host, Obj)
+
+    def usage_alert_dismiss(self, *, key=None, window=None, resets=None, host=None):
+        """usage_alert_dismiss (UsageAlertDismiss): A usage alert dismissed: gone from every head's Warnings till its
+        window resets. Answered with accepted.
+
+            key (string): The alert's key.
+            window (string): The alert's window.
+            resets (number or None): The alert's resets (null where it had none).
+        """
+        return self._call("usage_alert_dismiss", {"key": key, "window": window, "resets": resets}, host, Obj)
 
     def waits_on(self, *, session=None, on=None, done=None, host=None):
         """waits_on (WaitsOnOp): A session's agent waits on another chat's answer, or (done) no longer. Kept with the

@@ -124,6 +124,31 @@ def title_of(version):
     return titled(version)
 
 
+ALERTS_SAID = set()  # (the usage alerts a toast's said, this run: each said once)
+
+
+def usage_alerts():
+    """Every reached host's usage alerts (baudelib.usagealerts: its subscriptions at 95% of a whole window, not
+    dismissed), with their host: [(remote, alert)]."""
+    return [(r, a) for r in network().remotes() if getattr(r, "state", None) == "alive"
+            for a in (getattr(r, "info", None) or {}).get("usage_alerts") or []]
+
+
+def usage_alert_line(alert, chats=True):
+    """An alert in words: Work is at 96% of its weekly limit · resets Fri 06:00 · 2 chats on it."""
+    import subscriptionparts
+    words = [wording.say("usage_alerts.five_hour" if alert.get("window") == "five_hour" else "usage_alerts.seven_day",
+                         name=alert.get("name") or "", percent=alert.get("percent"))]
+    if (resets := alert.get("resets")) is not None:
+        when = GLib.DateTime.new_from_unix_local(int(resets))
+        today = when.format("%Y-%m-%d") == GLib.DateTime.new_now_local().format("%Y-%m-%d")
+        clock = "%H:%M" if subscriptionparts.clock_24h() else "%-I:%M %p"
+        words.append(wording.say("usage_alerts.resets", when=when.format(clock if today else "%a " + clock)))
+    if chats:
+        words.append(wording.say("usage_alerts.chats", n=alert.get("chats") or 0))
+    return " · ".join(words)
+
+
 def waiting_count():
     """How many asks and chats wait on you across the mesh."""
     from baudelib.inbox import needs_you
@@ -1350,6 +1375,14 @@ class InboxPage(Gtk.ScrolledWindow):
                     for s in pending) + \
             ("|", bool(at_work)) + tuple((s["id"], up(s), s.get("state"), s.get("model"), str(s.get("task_runs")))
                                          for s in running)
+        alerts = usage_alerts()
+        key += ("|",) + tuple((r.key, a.get("key"), a.get("window"), a.get("percent"), a.get("resets"), a.get("chats"))
+                              for r, a in alerts)
+        for r, a in alerts:  # (a new one said once in a toast too, BaudeInternal#543)
+            said = (r.key, a.get("key"), a.get("window"), a.get("resets"))
+            if said not in ALERTS_SAID:
+                ALERTS_SAID.add(said)
+                toast(self, usage_alert_line(a, chats=False))
         if key == self.others_key:
             return
         self.others_key = key
@@ -1358,6 +1391,14 @@ class InboxPage(Gtk.ScrolledWindow):
             discard(row)
         sidebar = getattr(self.win, "sidebar", None)
         folded = set(load_settings().get("inbox_folded") or ())  # (Pending, Running: folded as the person left them)
+        if alerts and sidebar is not None:  # (Warnings: its subscriptions near a limit, each dismissed for everyone)
+            box = markdownview.group_header(wording.say("usage_alerts.warnings"), "warnings" in folded,
+                                            lambda: self.fold("warnings"))
+            box.set_margin_top(tokens.px("rows.header-top"))
+            box.set_margin_start(tokens.px("rows.header-start"))
+            self.others.append(Gtk.ListBoxRow(child=box, activatable=False, selectable=False))
+            for r, a in alerts if "warnings" not in folded else ():
+                self.others.append(self.alert_row(r, a))
         for name, heading, group in (("pending", wording.say("inbox.pending_requests"), pending),
                                      ("running", wording.say("signal.running"), running)):
             if not (group or group is running and at_work) or sidebar is None:  # (Running filtered to none: its heading,
@@ -1416,8 +1457,24 @@ class InboxPage(Gtk.ScrolledWindow):
                 for run in s.get("task_runs") or [] if group is running else []:  # (its tasks' runs under it: #530)
                     self.others.append(task_run_row(run, row, info))
 
+    def alert_row(self, remote, alert):
+        """A usage alert: its sign, its words (whose, how far, when it resets, how many chats are on it), Dismiss."""
+        box = Gtk.Box(spacing=8, margin_start=tokens.px("rows.header-start"), margin_end=6, margin_top=2, margin_bottom=2)
+        box.append(Gtk.Image.new_from_icon_name("dialog-warning-symbolic"))
+        line = Gtk.Label(label=usage_alert_line(alert), xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        line.set_tooltip_text(line.get_label())
+        box.append(line)
+        go = Gtk.Button(label=wording.say("code_apart.dismiss"), valign=Gtk.Align.CENTER, css_classes=["flat"],
+                        tooltip_text=wording.say("usage_alerts.dismiss_tip"))
+        go.connect("clicked", lambda _b: remote.request({"op": "usage_alert_dismiss", "key": alert.get("key"),
+                                                         "window": alert.get("window"), "resets": alert.get("resets")}))
+        box.append(go)
+        row = Gtk.ListBoxRow(child=box, activatable=False, selectable=False)
+        row.add_css_class("usage-alert")
+        return row
+
     def fold(self, name):
-        """Pending's or Running's arrow: that section folded, or opened, and kept so."""
+        """Warnings', Pending's or Running's arrow: that section folded, or opened, and kept so."""
         folded = set(load_settings().get("inbox_folded") or ())
         folded ^= {name}
         save_settings(inbox_folded=sorted(folded))

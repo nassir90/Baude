@@ -916,6 +916,9 @@ class ServerRunning:
                     reply("error", error=f"{type(e).__name__}: {e}")
             threading.Thread(target=read, daemon=True, name=op).start()
             return None
+        if op == "usage_alert_dismiss":  # (a head's dismissed a usage alert: gone from every head's Warnings)
+            self.usage_alerts.dismiss(msg.get("key"), msg.get("window"), msg.get("resets"))
+            return reply("accepted")
         if op == "health_seen":  # (a head's shown an OOM kill's report: it goes, and every head's light with it)
             self.health.seen(msg.get("kind"))
             return reply("accepted")

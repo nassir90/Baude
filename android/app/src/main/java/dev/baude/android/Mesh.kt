@@ -608,6 +608,7 @@ object Mesh {
                     listing.server?.let { // (its mesh as it is now)
                         val restart = c.info?.restart?.json()?.toString()
                         c.info = it
+                        UsageAlerts.listed(c.id, it) // (a subscription near a limit: said once, BaudeInternal#543)
                         if (it.restart?.json()?.toString() != restart) tick.value++ // (a pending restart's waits, drawn as they are now)
                         if (c.place is Place.Direct) {
                             infos[c.id] = it

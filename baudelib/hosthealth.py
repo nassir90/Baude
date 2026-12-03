@@ -24,6 +24,7 @@ class Health:
         self.state_dir, self.changed, self.log = state_dir, changed, log
         self.stopped = threading.Event()
         self.items, self.memory, self.lock = [], {}, threading.Lock()
+        self.watch = []  # (looked at with it, each LOOK_S: usagealerts.UsageAlerts.look)
         self.oom = None  # ({"at": when it was killed} if the run before this one was: worked out on its thread, start)
         self.was = self.previous_beat()  # (read before this run's own is written over it)
         self.beat()
@@ -39,10 +40,11 @@ class Health:
         except Exception as e:  # noqa: BLE001
             self.log(f"health: {type(e).__name__}: {e}")
         while True:
-            try:
-                self.look()
-            except Exception as e:  # noqa: BLE001 (looked at again next time)
-                self.log(f"health: {type(e).__name__}: {e}")
+            for look in (self.look, *self.watch):
+                try:
+                    look()
+                except Exception as e:  # noqa: BLE001 (looked at again next time)
+                    self.log(f"health: {type(e).__name__}: {e}")
             if self.stopped.wait(LOOK_S):
                 return
             self.beat()

@@ -583,7 +583,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
         .sceneTouches()) {
         Column(Modifier.fillMaxSize()) {
             Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
-            if (asks.isEmpty() && pending.isEmpty() && atWork.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
+            if (asks.isEmpty() && pending.isEmpty() && atWork.isEmpty() && UsageAlerts.all().isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center) {
                 Text(Wording.Inbox.nothing, style = Type.body, color = c.dim, textAlign = TextAlign.Center)
             } else {
@@ -619,6 +619,11 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     fun fold(name: String) {                                          //  left, #410)
                         if (!HomePrefs.collapsed.remove("inbox:$name")) HomePrefs.collapsed.add("inbox:$name")
                         HomePrefs.save()
+                    }
+                    val alerts = UsageAlerts.all()
+                    if (alerts.isNotEmpty()) { // (subscriptions near a limit, each dismissed for every app: #543)
+                        item(key = "h:warnings") { GroupHead(Wording.UsageAlerts.warnings) }
+                        items(alerts, key = { "w:" + it.first + "/" + it.second.key + "/" + it.second.window }) { (h, a) -> UsageAlertRow(h, a) }
                     }
                     if (pending.isNotEmpty()) {
                         item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests, folded = folds("pending")) { fold("pending") } }

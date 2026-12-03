@@ -767,7 +767,9 @@ class WindowView:
         return True
 
     def remember_place(self):
-        """The open chat's place remembered (chat_place), as it's left for another."""
+        """The open chat's place remembered (chat_place), as it's left for another (and no reply to its ask kept)."""
+        if getattr(self, "reply_bar", None) is not None:
+            self.reply_bar.clear()
         if self.session_id and (place := self.chat_place()) is not None:
             self.PLACES.pop(self.session_id, None)
             self.PLACES[self.session_id] = place

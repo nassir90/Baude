@@ -1189,9 +1189,32 @@ class WindowProc:
         finally:
             self.enter_id = None
 
+    def reply_to_ask(self, ask):
+        """An ask of this chat's answered in words from its box (its card's Reply, BaudeInternal#499): the box says
+        so over it, and what's sent next goes to the ask (inbox_say), not the chat."""
+        self.reply_bar.set_ask(ask)
+        self.input.grab_focus()
+
+    def send_reply(self, typed):
+        """What's written sent to the ask being replied to; put back, and said, if its host won't take it."""
+        ask, buf = self.reply_bar.ask, self.input.get_buffer()
+        buf.set_text("")
+        self.completer.hide()
+        self.reply_bar.clear()
+
+        def done(reply):
+            if reply.get("op") == "error":
+                if not buf.get_char_count():  # (what's been written since is kept)
+                    buf.set_text(typed)
+                self.note(reply.get("error") or "")
+        ask["server"].request({"op": "inbox_say", "ask": ask["id"], "text": typed}, done)
+
     def send_box(self):
         buf = self.input.get_buffer()
         typed = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True).strip()
+        if typed and not typed.startswith("/") and getattr(self, "reply_bar", None) is not None and \
+                self.reply_bar.ask is not None:  # (Baude's own /commands still the chat's, as on the phone)
+            return self.send_reply(typed)
         if self.composer_box.gates and not self.busy and not (typed in ("/clear", "/new", "/cd", "/login", "/logout") or
                                                               typed.startswith(("/cd ", "/login "))):
             return  # (the context exhausted, a host gone or its connection dropped: only what Baude does itself goes)

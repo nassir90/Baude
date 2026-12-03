@@ -1473,6 +1473,50 @@ private fun ProposalDismiss(onClick: () -> Unit) {
 /** Is an ask in the Inbox now (waiting or stopped: AskInChat's to show in its call's place)? */
 fun inInbox(id: String) = Inbox.all().any { it.second.id == id && Inbox.open(it.second) }
 
+/** A chat's ask being answered in words from that chat's box (its card's Reply: inboxview.ReplyBar, BaudeInternal#499),
+ * by chat ("host/session"): what's sent there goes to the ask (inbox_say), not the chat, till × or it's sent. */
+object Replying {
+    class To(val host: String, val ask: String, val subject: String)
+    val chats = androidx.compose.runtime.mutableStateMapOf<String, To>()
+
+    fun start(host: String, a: Msg.InboxAsk) {
+        val v = a.versions?.lastOrNull() ?: return
+        chats["$host/${a.session}"] = To(host, a.id.orEmpty(), askTitle(v))
+    }
+
+    fun of(chat: Chat): To? = chats["${chat.hostId}/${chat.sid}"]
+    fun stop(chat: Chat) { chats.remove("${chat.hostId}/${chat.sid}") }
+
+    /** What's written sent to the ask; put back (again) with what its host said if it won't take it. */
+    fun send(chat: Chat, text: String, back: (String) -> Unit) {
+        val to = of(chat) ?: return
+        stop(chat)
+        Mesh.ask(to.host, Msg.InboxSay(ask = to.ask, text = text).json()) { r ->
+            refused(r)?.let { toast(it); back(text) } // (back: only into an empty box)
+        }
+    }
+}
+
+/** Over a chat's box while it replies to one of its asks: the reply sign and the ask's subject, quiet, and ×. */
+@Composable
+fun ReplyBar(chat: Chat) {
+    val c = LocalBaude.current
+    androidx.compose.runtime.DisposableEffect(chat) { onDispose { Replying.stop(chat) } } // (another chat: not replying)
+    Mesh.tick.value
+    val to = Replying.of(chat) ?: return
+    if (Inbox.all().none { it.first == to.host && it.second.id == to.ask && Inbox.open(it.second) }) { // (answered
+        androidx.compose.runtime.SideEffect { Replying.stop(chat) }                                     //  elsewhere)
+        return
+    }
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(14.dp))
+        Text(to.subject, style = Type.caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+            color = c.fg.copy(alpha = c.fg.alpha * 0.82f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        IconButton(Adwaita.WindowClose, Wording.Inbox.replyOff, tint = c.dim, side = 28.dp) { Replying.stop(chat) }
+    }
+}
+
 /** An ask a chat's agent made (inboxview.AskInChat), in its call's place while it's in the Inbox: as the Inbox's list
  * shows it, drawn as a tool call is (no fill, the rule's border: Meta's settings as Settings' turned inside out), the
  * whole of it cut a few lines down with Show more. */
@@ -1493,6 +1537,12 @@ fun AskInChat(id: String) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FadedLine(askTitle(v), Type.bold, c.fg, c.inside, Modifier.weight(1f).clickable { Inbox.openAsk?.invoke(h, id) })
             Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
+            Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = Wording.Inbox.replyTip) { Replying.start(h, a) }
+                .padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) { // (answered in words from the chat's box, #499)
+                Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(16.dp))
+                Text(Wording.Inbox.reply, style = Type.caption, color = c.dim)
+            }
         }
         Box((if (open || !cuts) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds())
             .onGloballyPositioned { box = it }) {

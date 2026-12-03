@@ -3118,6 +3118,39 @@ def test_end_strip_back_to_newest(app):
         close(win)
 
 
+def test_chat_ask_reply_answers_it(app):
+    """A chat's own ask answered in words from the chat's box: Reply, then Send goes to the ask (inbox_say), not
+    the chat; × or another chat and what's sent goes to the chat again (BaudeInternal#499)."""
+    win = app.window()
+    try:
+        sent = []
+
+        class Host:
+            key = "h1"
+
+            def request(self, msg, cb=None):
+                sent.append(msg)
+                if cb:
+                    cb({"op": "inbox_done"})
+        ask = {"id": "a1", "server": Host(), "versions": [{"title": "Keep the merge rewrite?", "body": "x"}]}
+        win.reply_to_ask(ask)
+        assert win.reply_bar.get_visible() and win.reply_bar.subject.get_label() == "Keep the merge rewrite?"
+        win.input.get_buffer().set_text("Keep it")
+        win.on_send()
+        assert sent == [{"op": "inbox_say", "ask": "a1", "text": "Keep it"}], sent
+        assert not win.reply_bar.get_visible() and win.reply_bar.ask is None
+        buf = win.input.get_buffer()
+        assert buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True) == ""
+        win.reply_to_ask(ask)
+        win.reply_bar.clear()
+        assert not win.reply_bar.get_visible()
+        win.reply_to_ask(ask)
+        win.clear_transcript()
+        assert win.reply_bar.ask is None, "another chat: not replying"
+    finally:
+        close(win)
+
+
 def test_own_session_is_not_active_elsewhere(app):
     """Back to a chat baude itself just ran: its fresh writes aren't another program's."""
     folder = os.path.join(TMP, "own")

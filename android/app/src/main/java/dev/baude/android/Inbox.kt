@@ -1492,7 +1492,7 @@ object Replying {
         val to = of(chat) ?: return
         stop(chat)
         Mesh.ask(to.host, Msg.InboxSay(ask = to.ask, text = text).json()) { r ->
-            refused(r)?.let { toast(it); chats["${chat.hostId}/${chat.sid}"] = to; back(text) }
+            refused(r)?.let { toast(it); back(text) } // (back: only into an empty box)
         }
     }
 }
@@ -1501,7 +1501,13 @@ object Replying {
 @Composable
 fun ReplyBar(chat: Chat) {
     val c = LocalBaude.current
+    androidx.compose.runtime.DisposableEffect(chat) { onDispose { Replying.stop(chat) } } // (another chat: not replying)
+    Mesh.tick.value
     val to = Replying.of(chat) ?: return
+    if (Inbox.all().none { it.first == to.host && it.second.id == to.ask && Inbox.open(it.second) }) { // (answered
+        androidx.compose.runtime.SideEffect { Replying.stop(chat) }                                     //  elsewhere)
+        return
+    }
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(14.dp))

@@ -1204,15 +1204,16 @@ class WindowProc:
 
         def done(reply):
             if reply.get("op") == "error":
-                buf.set_text(typed)
-                self.reply_bar.set_ask(ask)
+                if not buf.get_char_count():  # (what's been written since is kept)
+                    buf.set_text(typed)
                 self.note(reply.get("error") or "")
         ask["server"].request({"op": "inbox_say", "ask": ask["id"], "text": typed}, done)
 
     def send_box(self):
         buf = self.input.get_buffer()
         typed = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True).strip()
-        if typed and getattr(self, "reply_bar", None) is not None and self.reply_bar.ask is not None:
+        if typed and not typed.startswith("/") and getattr(self, "reply_bar", None) is not None and \
+                self.reply_bar.ask is not None:  # (Baude's own /commands still the chat's, as on the phone)
             return self.send_reply(typed)
         if self.composer_box.gates and not self.busy and not (typed in ("/clear", "/new", "/cd", "/login", "/logout") or
                                                               typed.startswith(("/cd ", "/login "))):

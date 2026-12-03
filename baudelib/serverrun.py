@@ -608,8 +608,10 @@ class ServerRunning:
         _write_json(os.path.join(folder, "captures.json"), [
             {"image": f"capture-{n}.png", "size": [width, height], "regions": regions, "text": []}
             for n, (_, width, height, regions) in enumerate(captures, 1)])
+        shown = fixes.upload_note_pictures(folder, repo, f"baude-note-{note}") if captures else {}
         body = (text.strip() or "(no text)")[:60000] + ("\n\n## Context\n" + "\n".join(f"- {c[:300]}" for c in context[:20]) if context
-                                        else "") + "".join(f"\n\n## Capture {n}\n\n_(Capture {n}: kept with the note in Baude, not uploaded.)_"
+                                        else "") + "".join(f"\n\n## Capture {n}\n\n![capture {n}]({shown[n]})" if n in shown else
+                                                           f"\n\n## Capture {n}\n\n_(Capture {n}: kept with the note in Baude, not uploaded.)_"
                                                            for n in range(1, len(captures) + 1)) + "\n\n" + mark + "\n"
         ok, out = fixes.gh("issue", "list", "--repo", repo, "--state", "all", "--limit", "5", "--search",
                            f'"baude-note-{note}" in:body', "--json", "number,url,body", feature="fixes.send_feedback")

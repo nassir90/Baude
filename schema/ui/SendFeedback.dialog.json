@@ -206,5 +206,8 @@
     "91-feedback-capture-bar",
     "92-feedback-with-capture",
     "93-feedback-regions"
+  ],
+  "decisions": [
+    {"said": "(BaudeInternal#520, paraphrased) not bundling the actual images with feedback was a misstep: include the real pictures, not just the UI tree", "rule": "Every app files a note's captures with its issue: each (its marked picture if it has regions) put on the issues repo's feedback-shots branch under the note's mark and shown in the issue's body; never on another repo. One that can't be put says it's kept with the note.", "decided": "2026-12-03", "source": [{"issue": "BaudeInternal#520"}]}
   ]
 }

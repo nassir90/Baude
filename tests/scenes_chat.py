@@ -1370,3 +1370,45 @@ def _(app):
     T.wait_for(lambda: win.session_id == sid, "the chat")
     T.pump(1.5)
     return win
+
+
+def health_window(app, open_list):
+    """The light at the top left: this machine's host short of memory, low on disk and OOM killed at 14:02 (its info's
+    health, as the host would say it), and three notices shown lately, one with its Open button."""
+    import time as _t
+    from gi.repository import Adw
+    from sessionlist import local_host
+    win = app.window(opts())
+    T.wait_for(lambda: local_host() is not None, "this machine's host")
+    r = local_host()
+    killed = _t.mktime(_t.localtime()[:3] + (14, 2, 0, 0, 0, -1))
+    said = {"items": [{"kind": "memory", "level": "warning"}, {"kind": "disk", "free": 820 << 20},
+                      {"kind": "oom", "at": killed}],
+            "memory": {"total": 16 << 30, "host": 1288 << 20, "agents": 3650 << 20}}
+    win.health_light.health = lambda: said  # (as the host would say it: this machine's is well)
+    r.request = lambda msg, done=None: None  # (health_seen: not sent to the scene's real host)
+    win.health_light.look()
+    for text in ("Copied the chat's link", "Daemon restarted"):
+        baude.toast(win.sidebar, text)
+    filed = Adw.Toast(title="Feedback filed: BaudeInternal#561", button_label="Open", timeout=3)
+    win.toasts.add_toast(filed)
+    T.pump(0.8)
+    getattr(win.toasts, "dismiss_all", lambda: None)()  # (the notices gone from the window: kept in Recent)
+    T.pump(0.6)
+    if open_list:
+        win.health_light.popup()
+        win.keep = win.health_light.get_popover()
+    T.pump(0.8)
+    return win
+
+
+@scene("58-health-light", "The light at the top left: this machine's host's health (Memory pressure, Disk pressure, "
+                         "OOM Killed with its time), quiet in the header's colour", size=(1000 + SIDEBAR, 360))
+def _(app):
+    return health_window(app, False)
+
+
+@scene("58b-health-light-open", "The light clicked: the host's health, its memory, and Recent, the notices shown "
+                                "lately, each with its button", size=(1000 + SIDEBAR, 620))
+def _(app):
+    return health_window(app, True)

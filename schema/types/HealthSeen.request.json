@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A head has shown a host's health item (an OOM kill's report): it goes. Answered with accepted.",
+  "properties": {
+    "op": {"const": "health_seen", "description": "What it is."},
+    "req": {"type": ["integer", "null"], "description": "The request's number, the client's pick: its answers carry it back."},
+    "trace": {"$ref": "Trace.json", "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."},
+    "kind": {"enum": ["oom"], "description": "The item seen."}
+  },
+  "required": ["op", "kind"],
+  "additionalProperties": false
+}

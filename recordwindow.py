@@ -291,6 +291,10 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         # and ☰ at its end. Nothing a side bar's dragged over hides them
         head = Adw.HeaderBar()
         head.pack_start(side_toggle)
+        import healthlight  # (this machine's host's health, and the notices shown lately, as Baude's)
+        from sessionlist import THIS_MACHINE as _here, local_host
+        self.health_light = healthlight.HealthLight(local_host, _here)
+        head.pack_start(self.health_light)
         head.pack_start(self.host_dd)
         # (the name in the text's own weight, as Baude's chat's is: .title for a GTK theme's title bar)
         self.title_label = Gtk.Label(max_width_chars=48, ellipsize=Pango.EllipsizeMode.END,
@@ -454,7 +458,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.apart_banner.connect("button-clicked", lambda *_: self.act_host_apart())
         framed.add_top_bar(self.apart_banner)
         host = self.viewer_overlays(framed)
-        self.toasts = Adw.ToastOverlay(child=host)  # (Kubernetes, Databases: over it all)
+        self.toasts = widgets.toast_log(Adw.ToastOverlay(child=host))  # (Kubernetes, Databases: over it all)
         self.set_content(self.toasts)
         # (where a theme's scene goes, behind it all: themescene, made only with one drawn. The notes on glass; its
         # stage while no notebook's open)

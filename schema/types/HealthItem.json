@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "One thing wrong on a host's machine (Health's).",
+  "properties": {
+    "kind": {
+      "enum": ["memory", "disk", "oom"],
+      "description": "memory: memory pressure now (macOS's pressure level, Linux's PSI); disk: less than 1 GB free where the host keeps its state; oom: its last run was killed for memory (there till a head says it's seen it: health_seen)."
+    },
+    "level": {"type": ["string", "null"], "description": "memory's: warning or critical."},
+    "free": {"type": ["integer", "null"], "description": "disk's: bytes free."},
+    "at": {"type": ["number", "null"], "description": "oom's: when (seconds since the epoch, its last heartbeat)."}
+  },
+  "required": ["kind"],
+  "additionalProperties": false
+}

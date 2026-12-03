@@ -909,6 +909,29 @@ def open_record(widget, args=()):
     GLib.timeout_add(500, look)
 
 
+TOAST_LOG = deque(maxlen=100)  # ([when, its words, the toast]: the notices shown lately, newest last: healthlight's Recent)
+
+
+def log_toast(toast):
+    """toast kept in TOAST_LOG (one shown again: its entry moved to the end, its time now), unless it's one not kept
+    (baude_unlogged: the zoom level's, say). Its button still works from the log: the toast is kept itself."""
+    if getattr(toast, "baude_unlogged", False):
+        return
+    for entry in list(TOAST_LOG):
+        if entry[2] is toast:
+            TOAST_LOG.remove(entry)
+    words = re.sub(r"<[^>]+>", "", toast.get_title() or "")
+    TOAST_LOG.append([time.time(), words, toast])
+
+
+def toast_log(overlay):
+    """overlay (a window's toasts, an Adw.ToastOverlay: a final type, so not subclassed) with each toast it shows kept
+    in TOAST_LOG as well, to go back to (BaudeInternal#521). Returns it."""
+    shown = overlay.add_toast
+    overlay.add_toast = lambda toast: (log_toast(toast), shown(toast))[1]
+    return overlay
+
+
 def toast(widget, text):
     root = widget.get_root()
     if root is not None and hasattr(root, "toasts"):

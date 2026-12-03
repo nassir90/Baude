@@ -1,0 +1,15 @@
+{
+  "description": "The light at a window's top left (healthlight): this machine's host's health (what's wrong on its machine, the memory it and its agents take) and the notices the app has shown lately (its toasts), to go back to.",
+  "messages": {
+    "title": "{$host}'s host",
+    "memory_pressure": "Memory pressure",
+    "disk_pressure": "Disk pressure",
+    "disk_free": "{$free} free where the host keeps its state",
+    "oom": "OOM Killed {$time}",
+    "memory_line": "Host {$host} · agents {$agents} of {$total}",
+    "recent": "Recent",
+    "nothing_yet": "Nothing yet",
+    "tip": "Host health and recent notices",
+    "tip_items": ".input {$n :number} .match $n one {{Host health: {$n} thing to look at}} * {{Host health: {$n} things to look at}}"
+  }
+}

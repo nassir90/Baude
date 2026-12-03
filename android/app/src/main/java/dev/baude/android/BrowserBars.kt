@@ -136,41 +136,66 @@ fun AddressField(url: String, go: (String) -> Unit, modifier: Modifier = Modifie
     }
 }
 
-/** The tabs' strip (Adw.TabBar's, autohide off: shown with one tab too; its tabs as wide as each other, never
- * narrower than TAB_MIN, the strip scrolled sideways once they don't fit), a page's progress over its foot. */
+/** One tab shown in TabStrip (used by both BrowserActivity and BrowserPage). */
+data class TabItem(val id: String, val label: String, val loading: Boolean = false)
+
+/** The tabs' strip (Adw.TabBar's: clean borderless pills, each as wide as the others and at least TAB_MIN, scrolled
+ * sideways once they don't fit; active tab filled with a close button, optional loading progress bar along the foot). */
 @Composable
-fun TabStrip(b: Browser, pick: (String) -> Unit, close: (String) -> Unit) {
+fun TabStrip(
+    tabs: List<TabItem>,
+    selected: String?,
+    pick: (String) -> Unit,
+    close: (String) -> Unit,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    progress: Float = 0f,
+    autohide: Boolean = false,
+) {
+    if (autohide && tabs.size <= 1) return
     val c = LocalBaude.current
+    val ink = if (enabled) c.fg else c.fg.copy(alpha = 0.45f)
     BoxWithConstraints(Modifier.fillMaxWidth().background(c.frame)) {
-        val n = b.strip.size.coerceAtLeast(1)
+        val n = tabs.size.coerceAtLeast(1)
         val wide = maxOf(TAB_MIN, (maxWidth - 12.dp - 6.dp * (n - 1)) / n)
-        val strip = rememberStrip(b.strip.indexOfFirst { it.id == b.selected.value }) // (the tab in front in view)
+        val strip = rememberStrip(tabs.indexOfFirst { it.id == selected }) // (the tab in front in view)
         Row(Modifier.fillMaxWidth().horizontalScroll(strip.scroll).padding(horizontal = 6.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            b.strip.forEachIndexed { i, t ->
-                val front = t.id == b.selected.value
+            tabs.forEachIndexed { i, t ->
+                val front = t.id == selected
                 Row(
                     Modifier.width(wide).then(strip.item(i)).height(Gap.barButton).clip(RoundedCornerShape(8.dp))
                         .then(if (front) Modifier.background(c.fg.copy(alpha = 0.1f)) else Modifier)
-                        .clickable { pick(t.id) }.padding(start = 8.dp, end = 3.dp),
+                        .clickable(enabled = enabled) { pick(t.id) }.padding(start = 8.dp, end = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (t.loading) CircularProgressIndicator(Modifier.size(14.dp), color = c.fg, strokeWidth = 1.5.dp)
+                    if (t.loading) CircularProgressIndicator(Modifier.size(14.dp), color = ink, strokeWidth = 1.5.dp)
                     else Spacer(Modifier.size(14.dp))
-                    Text(t.label, style = Type.caption.copy(fontSize = 13.sp), color = c.fg, maxLines = 1,
+                    Text(t.label, style = Type.caption.copy(fontSize = 13.sp), color = ink, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
-                    if (front) Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp)).clickable { close(t.id) },
+                    if (front) Box(Modifier.size(26.dp).clip(RoundedCornerShape(13.dp))
+                        .clickable(enabled = enabled) { close(t.id) },
                         contentAlignment = Alignment.Center) {
-                        Icon(Adwaita.WindowClose, "Close Tab", tint = c.fg, modifier = Modifier.size(16.dp.icon))
+                        Icon(Adwaita.WindowClose, Wording.BotBrowser.closeTab, tint = ink, modifier = Modifier.size(16.dp.icon))
                     } else Spacer(Modifier.size(26.dp))
                 }
             }
         }
-        if (b.loading.value) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(b.progress.value.coerceIn(0.05f, 1f))
+        if (loading) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(progress.coerceIn(0.05f, 1f))
             .height(3.dp).background(c.accentBg)) // (the osd progress bar: over the strip's foot, the page not moved)
     }
 }
+
+@Composable
+fun TabStrip(b: Browser, pick: (String) -> Unit, close: (String) -> Unit) = TabStrip(
+    tabs = b.strip.map { TabItem(it.id, it.label, it.loading) },
+    selected = b.selected.value,
+    pick = pick,
+    close = close,
+    loading = b.loading.value,
+    progress = b.progress.value,
+)
 
 private val TAB_MIN = 120.dp // (a tab's least width, as Adw.TabBar's)
 

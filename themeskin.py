@@ -611,7 +611,8 @@ window.scene-on .baude-inside tabbar tab label {{ {title_font} font-size: {1.25 
 window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, {pane}); border-color: {g_edge}; }}
 window.scene-on .side-panel {{ background-color: alpha(@window_bg_color, 0.55); }}
 window.scene-on.scene-home .baude-inside{inbox_clear} {{ background-color: transparent; border-color: transparent; }}
-window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box {{ background: none;
+window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box,
+window.scene-on .baude-frame tabbar, window.scene-on .baude-frame tabbar .box {{ background: none;
   box-shadow: none; }}
 window.scene-on.scene-home .composer-box {{ background-color: {g_fill}; box-shadow: 0 0 0 1px {g_edge}; }}
 window.scene-on.scene-home .composer-head, window.scene-on.scene-home .composer-box textview,

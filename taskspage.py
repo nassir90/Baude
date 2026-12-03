@@ -15,10 +15,10 @@ from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 
 from baudelib import wire, wording  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
-from baudelib.tasks import LOG_SHOWN, MAX_EVERY, MIN_EVERY, number_of  # noqa: E402
+from baudelib.tasks import LOG_SHOWN, MAX_EVERY, MIN_EVERY  # noqa: E402
 from markdownview import CodeBlock  # noqa: E402
 from panels import natural_height  # noqa: E402
-from widgets import INSIDE_GAP, Spinner, check_row, load_settings, save_settings, themed_icon  # noqa: E402
+from widgets import INSIDE_GAP, Spinner, field_row, load_settings, save_settings, themed_icon  # noqa: E402
 
 PAGE = wording.say("tasks.title")
 DAY_NAMES = tuple(wording.say(f"tasks.{d}") for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"))
@@ -33,7 +33,6 @@ STATUS_ICONS = {"done": "object-select-symbolic", "failed": "dialog-error-symbol
                 "skipped": "go-next-symbolic", "asking": "baude-waiting-symbolic"}
 GOING = ("running", "asking")
 REPORTS_S = 3600  # (a run's page looks for what the chats it started said till this long after it's over, at most)
-INVALID = object()  # (a number field's value while its text isn't a number)
 
 
 def branch_icon():
@@ -740,50 +739,12 @@ class TasksPage(Gtk.Box):
         dlg.present(self.win)
         return dlg
 
-    def field_row(self, f):
-        """(an input's row, as a setting's: a check box, a drop-down or an entry beside a title that wraps, as its label
-        may be long; its value as it's read (None: a number left empty, nothing to send; INVALID: not a number); whether
-        it's fit to run; its entry, if it has one)"""
-        title = f.get("label") or f["name"]
-        if f["type"] == "bool":
-            row, check = check_row(title, f.get("default"))
-            return row, check.get_active, lambda: True, None
-        if f["type"] == "choice":
-            choices = f.get("choices") or [""]
-            row = Adw.ComboRow(title=title, use_markup=False, model=Gtk.StringList.new(choices))
-            if f.get("default") in choices:
-                row.set_selected(choices.index(f["default"]))
-            return row, lambda: choices[row.get_selected()], lambda: True, None
-        default = f.get("default")
-        number = f["type"] == "number"
-        entry = Gtk.Entry(valign=Gtk.Align.CENTER, width_request=150, hexpand=False,
-                          input_purpose=Gtk.InputPurpose.NUMBER if number else Gtk.InputPurpose.FREE_FORM,
-                          text="" if default is None else repr(default) if number else str(default))
-        row = Adw.ActionRow(title=title, use_markup=False, activatable_widget=entry)
-        row.add_suffix(entry)
-        if not number:
-            return row, entry.get_text, lambda: True, entry
-
-        def read():
-            try:
-                return number_of(entry.get_text())
-            except ValueError:
-                return INVALID
-
-        def valid():
-            n = read()
-            return n is not INVALID and (n is not None or not f.get("required"))
-        entry.connect("changed", lambda e: (e.remove_css_class if valid() else e.add_css_class)("error"))
-        if not valid():
-            entry.add_css_class("error")
-        return row, read, valid, entry
-
     def run_form(self, t):
         """Run t, its inputs filled here first, each a row as the settings have them."""
         group = Adw.PreferencesGroup()
         read, valid, entries = {}, [], []
         for f in t.get("form") or []:
-            row, read[f["name"]], ok, entry = self.field_row(f)
+            row, read[f["name"]], _write, ok, entry = field_row(f)
             valid.append(ok)
             group.add(row)
             if entry is not None:

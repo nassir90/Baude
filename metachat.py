@@ -74,7 +74,9 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
         self.forms_open = {}  # (each form's id: {spec, form, widget (its card), slot (its place in its reply)})
         over = Gtk.Overlay(child=self.scroll, vexpand=True)
         self.chat_find = chatfind.ChatFind(self.box, self.scroll, pane=self)  # (⌘F / Ctrl+F in Meta: its bar over the
-        over.add_overlay(self.chat_find.marks)                              # conversation, its matches under the forms)
+        # conversation, its matches under the forms; "End" under those, scrolled up: BaudeInternal#472)
+        self.chat_find.end_strip.add_to(over)
+        over.add_overlay(self.chat_find.marks)
         over.add_overlay(chatparts.SummaryPin(self.scroll))  # (an open compaction summary's heading, scrolled past)
         over.add_overlay(self.pins)
         for change in ("value-changed", "changed"):  # (scrolled; laid out again, the conversation's height changed)

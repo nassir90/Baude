@@ -494,6 +494,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.chat_find.drawn = lambda: None if self.history is None else (
             self.history.shown, sum(len(job.items) + len(job.hidden) for job in self.fill_jobs))
         root.append(self.chat_find.wrap())
+        self.chat_find.end_strip.on_end = self.to_newest  # ("End": the window's own way there, held places let go)
         # (over the part of the chat in view that's still to come above, while it's read or drawn: place_earlier_spin)
         self.earlier_spin, self.earlier_spin_y = widgets.Spinner(can_target=False, visible=False), None
         self.scroller.get_parent().add_overlay(self.earlier_spin)

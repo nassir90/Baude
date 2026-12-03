@@ -15,7 +15,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gtk, Pango  # noqa: E40
 
 from baudelib import wording  # noqa: E402
 from widgets import accent_rgba, focus_shown, insert_actions, key_menu, walk, watch_style  # noqa: E402
-from chatparts import FindBar, SummaryPin  # noqa: E402
+from chatparts import EndStrip, FindBar, SummaryPin  # noqa: E402
 
 
 def layout_origin(label):
@@ -607,6 +607,7 @@ class ChatFind:
         self.waiting = None  # (the frame waited for, a part just drawn laid out: _then)
         self.searching = None  # (what stops the look through the parts not drawn, while there's one: _step_beyond)
         self.marks = FindMarks(self)
+        self.end_strip = EndStrip(scroller)  # (laid over it with the marks: wrap, or its pane's own overlay)
         self.entry = Gtk.SearchEntry(placeholder_text=wording.say("find.placeholder"), hexpand=True)
         self.count = Gtk.Label(width_chars=10, xalign=1, css_classes=["dim-label", "caption"])
         bar = Gtk.Box(spacing=4)
@@ -645,6 +646,7 @@ class ChatFind:
         """The bar over the scroller, the shading laid over that, for its pane to show in the scroller's place (an open
         compaction summary's heading pinned at its top too: SummaryPin)."""
         over = Gtk.Overlay(child=self.scroller, vexpand=True)
+        self.end_strip.add_to(over)  # (scrolled up: "End", back to the newest; under the marks)
         over.add_overlay(self.marks)
         over.add_overlay(SummaryPin(self.scroller))
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)

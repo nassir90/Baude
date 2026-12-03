@@ -1400,8 +1400,8 @@ class ServerSessions:
         """A subscription (usage key) disabled: every chat here on it turned off, its agent stopped (a turn going
         on cut short), and listed so (account_disabled). Where it disabled itself as a usage limit stopped chat by
         (reset: when the limit resets), that chat's resume kept (hostresume.keep), and the others' kept where they
-        have one. A message sent at that turn and not yet taken in (queued) is held
-        for the chat (held), sent by its user once the subscription is back."""
+        have one. A message sent at that turn and not yet taken in (queued) joins its
+        queue, which waits and is sent once the subscription is back (hostqueue.send_ready)."""
         with self.lock:
             self.exhausted_seen.clear()
             for s in list(self.sessions.values()):

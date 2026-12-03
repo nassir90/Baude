@@ -66,9 +66,10 @@ def change(server, conn, s, msg):
         put(server, s, turns, upto, conn)
     if turns and paused(s):
         s.meta["queue_paused"] = True  # (what's queued waits for the subscription: send_ready, as it's back)
-    if not s.busy and (added and not getattr(s, "queue_left", False) or isinstance(msg.get("upto"), str)) and \
-            not paused(s):
-        send(server, s, kept(s).get("upto"))  # (none going: at once; its subscription out: once it's back, send_ready)
+    if not s.busy and (added and not getattr(s, "queue_left", False) and not paused(s) or
+                       isinstance(msg.get("upto"), str) and not s.subscription_off()):
+        send(server, s, kept(s).get("upto"))  # (none going: at once; its subscription out: once it's back, send_ready;
+        # a send-now goes while it's only exhausted, its limit's reset maybe not known yet)
     return "queue", {"session": s.id, "queue": kept(s)}
 
 

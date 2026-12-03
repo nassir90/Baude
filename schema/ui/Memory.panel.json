@@ -11,6 +11,7 @@
     "botmemory.py:BotMemory",
     "botmemory.py:changes",
     "botmemory.py:merge",
+    "panels.py:PaneSlide",
     "sidepanel.py:SidePanel.bot_changed",
     "diaryeditor.py:DiaryEditor",
     "recordui.py:EditControls"
@@ -25,6 +26,23 @@
       "shows": "Switcher tab with a document-edit icon and the label 'Memory'; present only for a Bot chat.",
       "copy": [
         "bot_memory.title"
+      ]
+    },
+    {
+      "name": "docs sidebar",
+      "shows": "A collapsible, resizable tree of the Bot's doc pages beside the editor (toggled by the list button in the docs bar, driven by the same PaneSlide logic as the main sidebar). Dragging its divider resizes the list down to its minimum width and collapses it smoothly when dragged past the close threshold; dragging leftwards past the sidebar's bounds keeps the outer side panel's bounds unchanged. Re-expanding restores the remembered width (clamped to the available room in the side panel).",
+      "copy": [
+        "bot_memory.all_docs"
+      ],
+      "actions": [
+        {
+          "by": "click list toggle button",
+          "does": "smoothly collapses or re-expands the docs sidebar at its remembered width"
+        },
+        {
+          "by": "drag divider",
+          "does": "resizes the docs sidebar; dragging leftwards past the close threshold glides it shut on release without moving the outer side panel's bounds"
+        }
       ]
     },
     {
@@ -118,9 +136,7 @@
           "issue": "BaudeInternal#510"
         }
       ]
-    }
-  ],
-  "decisions": [
+    },
     {
       "said": "(BaudeInternal#465, paraphrased) clicking links in a Bot's memory doesn't go to the right page",
       "rule": "Every app that renders links in a Bot's memory or docs (and Record's notes, sharing one case-insensitive page-name resolver) resolves [[Page]], [[+Sub]] (against the currently shown page), and [name](Other.md) (relative to the shown page, from docs/, or under the Bot's docs folder) to that doc page in any case, with Memory and Home both opening Home; a page not in the cached listing is read from its host before being treated as new so an existing file is never blanked; @refs open through the app's ref opener (chats, folder names, Signal/GitHub refs); file-path links open through the file/code resolver rather than the web launcher; anything else that does not resolve toasts instead of failing silently",
@@ -138,6 +154,16 @@
       "source": [
         {
           "issue": "BaudeInternal#454"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#441, paraphrased) the docs sidebar in Bot Memory should share the main sidebar's collapsible and re-expandable behavior, and dragging leftwards past its bounds should not move the outer bounds",
+      "rule": "Every app with a docs sidebar inside a Bot's Memory panel drives it with the same collapsible, resizable sidebar logic as the main sidebar (toggleable and draggable shut, remembering its open width), and dragging leftwards past the sidebar's bounds collapses it without moving the outer panel's bounds",
+      "decided": "2026-12-03",
+      "source": [
+        {
+          "issue": "BaudeInternal#441"
         }
       ]
     }

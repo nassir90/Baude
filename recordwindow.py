@@ -45,7 +45,7 @@ from recordstore import (  # noqa: E402
     local_remote, network, noun, parse_citation, remote_name, restart_path, session_info, session_path, short_dir, short_page,
     uninstall,
 )
-from recordmeta import paned_grip  # noqa: E402
+from widgets import paned_grip  # noqa: E402
 from recordui import (  # noqa: E402
     DiaryPlace, NotesNames, ZOOM_CSS, backup_zip, chat_names, export_zip, set_zoom_class, size_said, zip_sizes,
     zoom_class,

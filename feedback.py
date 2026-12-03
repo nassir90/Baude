@@ -19,7 +19,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
 from baudelib import wording  # noqa: E402
-from fixes import gh, gh_path, code_repo, known_submit_issue_target, submit_issue_target  # noqa: E402,F401
+from fixes import gh, gh_path, code_repo, upload_note_pictures, known_submit_issue_target, submit_issue_target  # noqa: E402,F401
 import pointers  # noqa: E402
 from widgets import FEEDBACK_KEY, ZOOM_MODS, dialog_tabs, discard, fit_size, scaled_texture, screen_scale, walk  # noqa: E402,F401
 from imageviews import FixedPicture  # noqa: E402,F401
@@ -483,8 +483,8 @@ FEEDBACK_SAVE_KEYS = tuple(f"{m}{k}" for m in ZOOM_MODS for k in ("Return", "KP_
 
 # -------------------------------------------------------------------- issues --
 # With the gh CLI signed in to GitHub, a note saved is filed as an issue on the repository Baude runs from (its
-# checkout's origin): the note, where it came from and the text in the regions marked. The captures stay with the note
-# (gh can't upload images; the issue says so). issue.json in the note's folder says where it went.
+# checkout's origin): the note, where it came from, the text in the regions marked, and its captures (upload_captures:
+# on that repo's feedback-shots branch, shown in the issue). issue.json in the note's folder says where it went.
 
 GH_CHECKED_S = 300  # (gh's sign-in, once looked at, taken as it was for this long)
 _gh_seen = {"at": None, "repo": None}
@@ -574,15 +574,23 @@ def _regions_within(md, most):
     return re.sub(_REGION, one, md, flags=flags)
 
 
-def issue_body(md, folder=None):
-    """feedback.md as an issue's body, always short enough for GitHub: its heading left to the title, each capture's image
-    said to be kept with the note (not uploaded), its screen text's link left out, and the words in its regions in code
-    fences (_regions_within): whoever reads the issue has them, not the picture. The note's mark is its last line."""
+def upload_captures(folder, repo):
+    """A note's captures on repo, its issue's (fixes.upload_note_pictures, under the note's mark)."""
+    return upload_note_pictures(folder, repo, note_mark(folder))
+
+
+def issue_body(md, folder=None, pictures=None):
+    """feedback.md as an issue's body, always short enough for GitHub: its heading left to the title, each capture's
+    picture (pictures: {number: its address}, upload_captures'; one not uploaded said to be kept with the note), its
+    screen text's link left out, and the words in its regions in code fences (_regions_within). The note's mark is its
+    last line."""
     md = md.split("\n", 1)[1] if md.startswith("# Feedback") else md
     # (a note saved when a region's text was said to stay with it, its heading as it was then: it still does)
     md = re.sub(r"^### Region \d+ \(.*?(?=^#{2,3} |\Z)", "", md, flags=re.M | re.S)
-    md = re.sub(r"^!\[capture (\d+)\]\([^)]*\)$", r"_(Capture \1: kept with the note in Baude, not uploaded.)_", md,
-                flags=re.M)
+    shown = pictures or {}
+    md = re.sub(r"^!\[capture (\d+)\]\([^)]*\)$", lambda m: f"![capture {m.group(1)}]({shown[int(m.group(1))]})"
+                if int(m.group(1)) in shown else f"_(Capture {m.group(1)}: kept with the note in Baude, not uploaded.)_",
+                md, flags=re.M)
     md = re.sub(r"^Screen text: \[[^\]]*\]\([^)]*\)\n?", "", md, flags=re.M)
     end = "\n\n" + _SENT_FROM + (f" `{note_mark(folder)}`" if folder else "") + "\n"
     md = _regions_within(md, ISSUE_BODY_MOST - len(end)).strip()
@@ -657,7 +665,8 @@ def _file_claimed(folder, repo, again):
     text = md.split("\n", 1)[1].split("\n## ", 1)[0].strip() if "\n" in md else ""
     captures = sum(re.fullmatch(r"capture-\d+\.png", n) is not None for n in os.listdir(folder))
     ok, out = gh("issue", "create", "--repo", repo, "--title", issue_title("" if text == "(no text)" else text, captures),
-                 "--body-file", "-", body=issue_body(md, folder), feature="fixes.send_feedback")
+                 "--body-file", "-", body=issue_body(md, folder, upload_captures(folder, repo) if captures else None),
+                 feature="fixes.send_feedback")
     url = next((l for l in out.splitlines() if l.startswith("https://")), None) if ok else None
     if url is None:
         raise RuntimeError(out or wording.say("host_errors.gh_create_failed"))

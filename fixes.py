@@ -13,6 +13,7 @@ onto a new version. Merging a fix sends it to everyone, through update.py. No GT
 without a display."""
 import argparse
 import importlib.util
+import base64
 import json
 import os
 import re
@@ -113,6 +114,55 @@ def gh(*args, body=None, timeout=60, feature="window.ongoing_feedback"):
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, str(e)
     return r.returncode == 0, (r.stdout if r.returncode == 0 else r.stderr or r.stdout).strip()
+
+
+NOTE_PICTURES_BRANCH = "feedback-shots"  # (the branch of the issues' own repo a note's captures go on, by its mark)
+
+
+def upload_note_pictures(folder, repo, mark):
+    """A note's captures in folder (each one's marked picture if it has regions drawn on it) put on repo's
+    NOTE_PICTURES_BRANCH under its mark, the repo its issue's filed on: the pictures go where the note does, never to
+    another repo (BaudeInternal#520). {capture number: its address}, those that went; none if the branch can't be
+    made. Baude's and Record's Send Feedback, and a host filing a phone's."""
+    made = {}
+    pics = sorted(int(m.group(1)) for n in os.listdir(folder) if (m := re.fullmatch(r"capture-(\d+)\.png", n)))
+    if not pics or not _note_pictures_branch(repo):
+        return made
+    for n in pics:
+        name = f"capture-{n}-marked.png" if os.path.exists(os.path.join(folder, f"capture-{n}-marked.png")) else \
+            f"capture-{n}.png"
+        try:
+            with open(os.path.join(folder, name), "rb") as f:
+                data = base64.b64encode(f.read()).decode()
+        except OSError:
+            continue
+        path = f"{mark}/{name}"
+        ok, out = gh("api", "-X", "PUT", f"repos/{repo}/contents/{path}", "--input", "-", feature="fixes.send_feedback",
+                     body=json.dumps({"message": f"{mark}: {name}", "content": data, "branch": NOTE_PICTURES_BRANCH}))
+        if ok or "sha" in (out or ""):  # (there already: a note filed again)
+            made[n] = f"https://github.com/{repo}/blob/{NOTE_PICTURES_BRANCH}/{path}?raw=true"
+    return made
+
+
+def _note_pictures_branch(repo):
+    """repo's NOTE_PICTURES_BRANCH, made from its default branch's head if it isn't there yet: whether it's there now."""
+    ok, _out = gh("api", f"repos/{repo}/git/ref/heads/{NOTE_PICTURES_BRANCH}", feature="fixes.send_feedback")
+    if ok:
+        return True
+    ok, default = gh("api", f"repos/{repo}", "--jq", ".default_branch", feature="fixes.send_feedback")
+    if not ok or not default:
+        return False
+    ok, sha = gh("api", f"repos/{repo}/git/ref/heads/{default}", "--jq", ".object.sha", feature="fixes.send_feedback")
+    if not ok and "empty" in (sha or "").lower():  # (an issues-only repo, no commit yet: its first, a word on what for)
+        readme = base64.b64encode(b"Pictures of notes filed by Baude's Send Feedback, on the feedback-shots branch.\n")
+        gh("api", "-X", "PUT", f"repos/{repo}/contents/README.md", "--input", "-", feature="fixes.send_feedback",
+           body=json.dumps({"message": "Pictures of Send Feedback's notes", "content": readme.decode()}))
+        ok, sha = gh("api", f"repos/{repo}/git/ref/heads/{default}", "--jq", ".object.sha", feature="fixes.send_feedback")
+    if not ok or not sha:
+        return False
+    ok, _out = gh("api", "-X", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/heads/{NOTE_PICTURES_BRANCH}", "-f", f"sha={sha}",
+                  feature="fixes.send_feedback")
+    return ok or gh("api", f"repos/{repo}/git/ref/heads/{NOTE_PICTURES_BRANCH}", feature="fixes.send_feedback")[0]
 
 
 def must_gh(*args, body=None, timeout=60):

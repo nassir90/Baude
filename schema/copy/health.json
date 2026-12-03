@@ -3,12 +3,9 @@
   "messages": {
     "title": "{$host}'s host",
     "memory_pressure": "Memory pressure",
-    "memory_critical": "Critical: idle chats are stopped first",
-    "memory_warning": "The machine is short of memory",
     "disk_pressure": "Disk pressure",
     "disk_free": "{$free} free where the host keeps its state",
     "oom": "OOM Killed {$time}",
-    "oom_said": "Its chats were carried on as it started again",
     "memory_line": "Host {$host} · agents {$agents} of {$total}",
     "recent": "Recent",
     "nothing_yet": "Nothing yet",

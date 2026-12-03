@@ -24,19 +24,28 @@ class Health:
         self.state_dir, self.changed, self.log = state_dir, changed, log
         self.stopped = threading.Event()
         self.items, self.memory, self.lock = [], {}, threading.Lock()
-        self.oom = self.last_run_killed()  # ({"at": when it was killed} if the run before this one was, else None)
+        self.oom = None  # ({"at": when it was killed} if the run before this one was: worked out on its thread, start)
+        self.was = self.previous_beat()  # (read before this run's own is written over it)
         self.beat()
 
     def start(self, pids=lambda: []):
         """Looked at every LOOK_S till stop(), pids() the agents' process ids now."""
         self.pids = pids
-        self.look()
         threading.Thread(target=self._run, daemon=True, name="health").start()
 
     def _run(self):
-        while not self.stopped.wait(LOOK_S):
+        try:  # (journalctl, dmesg: slow at times; not in the host's start)
+            self.oom = self.last_run_killed()
+        except Exception as e:  # noqa: BLE001
+            self.log(f"health: {type(e).__name__}: {e}")
+        while True:
+            try:
+                self.look()
+            except Exception as e:  # noqa: BLE001 (looked at again next time)
+                self.log(f"health: {type(e).__name__}: {e}")
+            if self.stopped.wait(LOOK_S):
+                return
             self.beat()
-            self.look()
 
     def stop(self):
         """A clean stop: the heartbeat taken away, so the next start knows this run wasn't killed."""
@@ -80,22 +89,28 @@ class Health:
     def seen(self, kind):
         """A head's said it's been seen: an OOM kill's report goes (the others go as they stop being true)."""
         if kind == "oom" and self.oom is not None:
-            self.oom = None
+            with self.lock:
+                self.oom = None
             self.look()
 
     def state(self):
         with self.lock:
             return {"items": list(self.items), "memory": dict(self.memory)}
 
-    def last_run_killed(self):
-        """Was the run before this one killed for memory (its heartbeat left, and the system says it killed it)? Its
-        time, else None."""
+    def previous_beat(self):
         try:
             with open(os.path.join(self.state_dir, BEAT)) as f:
                 beat = json.load(f)
-            pid, at = int(beat["pid"]), float(beat["at"])
+            return int(beat["pid"]), float(beat["at"])
         except (OSError, ValueError, KeyError, TypeError):
             return None
+
+    def last_run_killed(self):
+        """Was the run before this one killed for memory (its heartbeat left, and the system says it killed it)? Its
+        time, else None."""
+        if self.was is None:
+            return None
+        pid, at = self.was
         if pid == os.getpid():
             return None
         return {"at": at} if oom_killed(pid, at) else None

@@ -95,17 +95,16 @@ def heading(text):
 
 def item_row(item):
     kind = item.get("kind")
+    sub = None
     if kind == "memory":
         title = wording.say("health.memory_pressure")
-        sub = wording.say("health.memory_critical" if item.get("level") == "critical" else "health.memory_warning")
     elif kind == "disk":
         from telemetryview import said_size
         title, sub = wording.say("health.disk_pressure"), wording.say("health.disk_free", free=said_size(item.get("free")))
     else:
         at = item.get("at")
         title = wording.say("health.oom", time=time.strftime("%H:%M", time.localtime(at)) if at else "")
-        sub = wording.say("health.oom_said")
-    row = Adw.ActionRow(title=title, subtitle=sub, use_markup=False)
+    row = Adw.ActionRow(title=title, subtitle=sub or "", use_markup=False)
     row.add_prefix(Gtk.Image.new_from_icon_name("drive-harddisk-symbolic" if kind == "disk" else "dialog-warning-symbolic"))
     return row
 

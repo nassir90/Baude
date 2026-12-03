@@ -910,7 +910,6 @@ def open_record(widget, args=()):
 
 
 TOAST_LOG = deque(maxlen=100)  # ([when, its words, the toast]: the notices shown lately, newest last: healthlight's Recent)
-TOAST_LOG_SEEN = []  # (each told a notice's been logged: the lights, to show it)
 
 
 def log_toast(toast):
@@ -923,8 +922,6 @@ def log_toast(toast):
             TOAST_LOG.remove(entry)
     words = re.sub(r"<[^>]+>", "", toast.get_title() or "")
     TOAST_LOG.append([time.time(), words, toast])
-    for told in list(TOAST_LOG_SEEN):
-        told()
 
 
 def toast_log(overlay):

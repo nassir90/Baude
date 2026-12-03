@@ -20,7 +20,7 @@
     },
     {
       "name": "health",
-      "shows": "Clicked, a popover: a heading \"<host>'s host\" (its name) over a boxed list of what's wrong, each a row with a sign: \"Memory pressure\" (macOS's pressure level warning or critical, or Linux's PSI some avg10 at 10% or more; its subtitle saying which), \"Disk pressure\" (under 1 GB free where the host keeps its state; its subtitle the space free), \"OOM Killed HH:MM\" (its last run killed for memory: its heartbeat left and macOS's Jetsam report or Linux's OOM killer naming it; there till a head shows it, then health_seen takes it away). Under it, dim: \"Host 1.3 GB · agents 3.6 GB of 16.0 GB\". None of it while nothing's wrong."
+      "shows": "Clicked, a popover: a heading \"<host>'s host\" (its name) over a boxed list of what's wrong, each a row with a sign: \"Memory pressure\" (macOS's pressure level warning or critical, or Linux's PSI some avg10 at 10% or more), \"Disk pressure\" (under 1 GB free where the host keeps its state; its subtitle the space free), \"OOM Killed HH:MM\" (its last run killed for memory: its heartbeat left and macOS's Jetsam report or Linux's OOM killer naming it; there till a head shows it, then health_seen takes it away). Under it, dim: \"Host 1.3 GB · agents 3.6 GB of 16.0 GB\". None of it while nothing's wrong."
     },
     {
       "name": "recent",

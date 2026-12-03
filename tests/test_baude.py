@@ -3151,6 +3151,28 @@ def test_chat_ask_reply_answers_it(app):
         close(win)
 
 
+def test_emission_page_shows_a_dialog_through_it(app):
+    """A dialog open over Emission's native page (macOS): the page stays, only the dialog's sheet cut out of it, not
+    the whole page hidden (BaudeInternal#479; the maths GTK's, tested here)."""
+    import emissionmac
+    win = app.window()
+    try:
+        pump(0.3)
+        ok, page = win.compute_bounds(win)
+        assert emissionmac.dialog_hole(win, page) is None
+        dialog = Adw.Dialog(content_width=400, content_height=300, child=Gtk.Label(label="Send Feedback"))
+        dialog.present(win)
+        pump(0.8)
+        x, y, w, h, r = emissionmac.dialog_hole(win, page)
+        assert (w, h) == (400, 300) and r == emissionmac.DIALOG_RADIUS, (x, y, w, h)
+        assert 0 < x < win.get_width() - w and 0 < y < win.get_height() - h, "the sheet, not the whole window"
+        dialog.force_close()
+        pump(0.5)
+        assert emissionmac.dialog_hole(win, page) is None
+    finally:
+        close(win)
+
+
 def test_own_session_is_not_active_elsewhere(app):
     """Back to a chat baude itself just ran: its fresh writes aren't another program's."""
     folder = os.path.join(TMP, "own")

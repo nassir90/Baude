@@ -117,8 +117,9 @@ fun HealthLight() {
 @Composable
 internal fun HealthDialog(hosts: List<HostHealth>, dismiss: () -> Unit) {
     val c = LocalBaude.current
+    val shown = remember { hosts } // (kept till closed so an acknowledged OOM row stays readable, as desktop's popover)
     LaunchedEffect(Unit) {
-        for (h in hosts) {
+        for (h in shown) {
             if (h.items.any { it.kind == "oom" }) {
                 Mesh.conn(h.id)?.request(Msg.HealthSeen(kind = "oom").json()) {}
             }
@@ -133,7 +134,7 @@ internal fun HealthDialog(hosts: List<HostHealth>, dismiss: () -> Unit) {
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 3.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                hosts.forEachIndexed { i, h ->
+                shown.forEachIndexed { i, h ->
                     if (i > 0) Spacer(Modifier.height(4.dp))
                     Text(Wording.Health.title(host = h.name), style = Type.bold, color = c.fg)
                     if (h.items.isNotEmpty()) {
@@ -152,7 +153,7 @@ internal fun HealthDialog(hosts: List<HostHealth>, dismiss: () -> Unit) {
                         )
                     }
                 }
-                if (hosts.isNotEmpty()) Spacer(Modifier.height(4.dp))
+                if (shown.isNotEmpty()) Spacer(Modifier.height(4.dp))
                 Text(Wording.Health.recent, style = Type.bold, color = c.fg)
                 if (recent.isEmpty()) {
                     Text(Wording.Health.nothingYet, style = Type.body, color = c.dim)

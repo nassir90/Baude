@@ -242,6 +242,22 @@
           "issue": "BaudeInternal#535"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#456, #457, #460, paraphrased) under the Christmas theme the left pane isn't translucent and should be as frosted as the main chat, Meta's too; the side pane lacks the main pane's fine edge, and its presents could stand on the scene rather than on glass; and the theme should be in a note's context",
+      "rule": "Every app over a theme's scene frosts the sidebar whole and the side panel's pages as the chat is, the same tint and fine edge (themeskin; Baude's scene_glass); the side panel's switcher stands on the scene, not on glass. A note's context says the theme it was written under (- theme: <name>).",
+      "decided": "2026-12-03",
+      "source": [
+        {
+          "issue": "BaudeInternal#456"
+        },
+        {
+          "issue": "BaudeInternal#457"
+        },
+        {
+          "issue": "BaudeInternal#460"
+        }
+      ]
     }
   ],
   "scenes": [

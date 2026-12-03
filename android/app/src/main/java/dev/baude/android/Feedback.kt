@@ -181,7 +181,8 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
             if (r.optString("op") == Op.FEEDBACK_TARGET) target = Msg.FeedbackTarget.from(r).repo.orEmpty()
         }
     }
-    val full = context + listOf("phone: Baude for Android ${version(ctx)} on Android ${Build.VERSION.RELEASE} (${Build.MODEL})")
+    val full = context + listOf("phone: Baude for Android ${version(ctx)} on Android ${Build.VERSION.RELEASE} (${Build.MODEL})") +
+        listOfNotNull(Settings.theme.value?.let { "theme: $it" }) // (a look's complaint says which theme it's under)
     val ready = text.isNotBlank() || FeedbackDraft.captures.isNotEmpty()
     fun save() {
         val app = Mesh.app

@@ -609,7 +609,8 @@ window.scene-on .baude-frame headerbar > windowhandle > box {{ background: none;
 window.scene-on .baude-frame headerbar .title {{ {title_font} font-size: {1.5 if title else 1.1}em; }}
 window.scene-on .baude-inside tabbar tab label {{ {title_font} font-size: {1.25 if title else 1}em; }}
 window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, {pane}); border-color: {g_edge}; }}
-window.scene-on .side-panel {{ background-color: alpha(@window_bg_color, 0.55); }}
+window.scene-on .session-sidebar, window.scene-on .side-panel > stack {{ background-color: alpha(@view_bg_color, {pane});
+  box-shadow: inset 0 0 0 1px {g_edge}; }}
 window.scene-on.scene-home .baude-inside{inbox_clear} {{ background-color: transparent; border-color: transparent; }}
 window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box {{ background: none;
   box-shadow: none; }}

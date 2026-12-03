@@ -984,8 +984,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
     def scene_glass(self, shot, panes=True):
         """What's on glass over a theme's scene in shot, [(widget, its corners' radius in px)]: the scene's blurred under
         each. The full-screen panes (panes: unless the skin leaves them clear), the chat once it has something in it
-        and the Inbox; the box you write in over the stage; the sidebar's top; the side panel, open."""
-        out = [(self.sidebar.top_box, None)]  # (None: the skin's glass's radius, as themeskin draws it)
+        and the Inbox; the box you write in over the stage; the sidebar, whole, as frosted as the chat (BaudeInternal#457);
+        the side panel's pages, open (its switcher stands on the scene: a skin's shelf of presents, #460)."""
+        out = [(self.sidebar, 0)]
         if shot == "chat" and panes:
             out.append((self.tabs, 0))
         elif shot == "inbox" and panes:
@@ -993,7 +994,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         elif shot == "home":
             out.append((self.composer_box, tokens.px("radius.composer")))
         if self.panel.get_visible():
-            out.append((self.panel, 0))
+            out.append((self.panel.stack, 0))
         return out
 
     def dialog_shown(self, _pspec):

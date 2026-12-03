@@ -118,6 +118,7 @@ def apply(pkg):
         _state["provider"].load_from_string(css(pkg))
     for win in Gtk.Window.list_toplevels():
         if (sb := getattr(win, "sidebar", None)) is not None and hasattr(sb, "list"):
+            sb.card_kinds = {}  # (another skin's cards: none kept)
             dress_sidebar(sb)
         if (panel := getattr(win, "panel", None)) is not None and hasattr(panel, "switcher"):
             dress_shelf(panel.switcher)
@@ -184,12 +185,23 @@ def dress_sidebar(sb):
             groups[-1].append(row)
         else:
             groups.append([row])
+    # (searching: a chat found is on the card its family's on unfiltered, kept as the list was last drawn whole)
+    search = getattr(sb, "search", None)
+    searching = search is not None and bool(search.get_text().strip())
+    if getattr(sb, "card_kinds", None) is None:
+        sb.card_kinds = {}
+    kept = sb.card_kinds
     for g in groups:
         if not g:
             continue
         head = g[0]
         info = head.info or {}
         kind = card_for(sk, info.get("id") or "", len(g) - 1, bool(info.get("bot")) and not info.get("dead"))
+        if searching:
+            kind = kept.get(info.get("id") or "", kind)
+        else:
+            for row in g:
+                kept[(getattr(row, "info", None) or {}).get("id") or ""] = kind
         if kind not in KINDS or kind == "blob" and not sk.get("blob"):
             continue
         tints = (sk.get("blob") or {}).get("tints") or []

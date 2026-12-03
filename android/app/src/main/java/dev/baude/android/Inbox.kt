@@ -567,7 +567,8 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     LaunchedEffect(Unit) { HomePrefs.load(ctx) }
     Mesh.tick.value
     val asks = Inbox.all()
-    val pending = chatsWhere { Mesh.dot(it) == "waiting" || !it.asks.isNullOrEmpty() }
+    // (and each chat whose last turn's end nobody's seen yet: its blue dot, gone as it's read, BaudeInternal#442)
+    val pending = chatsWhere { Mesh.dot(it) == "waiting" || Mesh.dot(it) == "done" || !it.asks.isNullOrEmpty() }
     val atWork = chatsWhere { (it.state == "working" || !it.taskRuns.isNullOrEmpty()) && Mesh.dot(it) != "waiting" &&
         it.asks.isNullOrEmpty() } // (a Bot whose task is running too: its run under it, #530)
     val runHosts = Mesh.sessions.keys.toList()

@@ -606,3 +606,21 @@ for _key in ("digest", "screens", "logo"):
               + ("Show more pressed" if _how else "cut, a taste of its pictures"), size=SIZE)(
             lambda app, k=_key, kw=_kw: previews(app, (k,), **kw))
 
+
+
+@scene("inbox-pending-finished", "Pending: a chat whose last turn ended unseen, with its blue dot at the right (gone "
+                                 "once it's opened and read), under a permission waiting", size=SIZE)
+def _(app):
+    import baudelib.client
+    win = base(app, keys=("logo",))
+    sid = P.NET["ids"]["Write the release notes for 2.4"]
+    was = baudelib.client.unseen
+    unseen = lambda s: s.get("id") == sid or was(s)  # noqa: E731  (its turn's end not seen on any head yet)
+    baudelib.client.unseen = unseen
+    if hasattr(inboxview, "turn_unseen"):
+        inboxview.turn_unseen = unseen
+    win.connect("unrealize", lambda *_: (setattr(baudelib.client, "unseen", was),
+                                         hasattr(inboxview, "turn_unseen") and setattr(inboxview, "turn_unseen", was)))
+    win.open_inbox()
+    T.pump(1.5)
+    return win

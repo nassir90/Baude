@@ -595,16 +595,17 @@ class BrowserWindow(Adw.ApplicationWindow):
                 pane.show_out()
         self.pane = BrowserPane(main, bound=self)
         self.set_content(self.pane)
-        keys = Gtk.ShortcutController()  # (Emission's own)
+        keys = Gtk.ShortcutController()  # (Emission's own: bubble phase so macOS Ctrl+W/R/T still reach streamed pages)
         for accel, fn in (("<Meta>t|<Control>t", lambda: self.pane.ask({"op": "new_tab", "url": "about:blank"})),
                           ("<Meta>w|<Control>w", lambda: self.pane.tab() and self.pane.ask(
                               {"op": "close_tab", "tab": self.pane.tab()})),
-                          ("<Meta>l|<Control>l", lambda: (self.pane.address.grab_focus(), self.keys_to_gtk())),
                           ("<Meta>r|<Control>r", lambda: self.pane.ask({"op": "navigate", "url": "reload",
                                                                          "tab": self.pane.tab()}))):
             keys.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string(accel),
                                                Gtk.CallbackAction.new(lambda *_a, fn=fn: (fn(), True)[1])))
         self.add_controller(keys)
+        widgets.first_keys(self, (("<Meta>l <Control>l",
+                                   lambda: self.get_visible_dialog() is None and self.pane.focus_address()),))
         refuse_tab_drops(self.pane.tabs, lambda surface: surface is not None and surface == self.get_surface())
         self.connect("close-request", lambda *_: self.put_back(closing=True) or False)
         self.connect("notify::is-active", lambda *_: self.is_active() and self.pane.watch_again())  # (stopped:
@@ -641,11 +642,6 @@ class BrowserWindow(Adw.ApplicationWindow):
         self.set_visible(True)
         if sys.platform != "darwin" and self.main is not None:  # (the Baude window in front again, once it's shown)
             GLib.timeout_add(100, lambda: self.main is not None and self.main.present() and False)
-
-    def keys_to_gtk(self):
-        if sys.platform == "darwin":
-            import emissionmac
-            emissionmac.MacWeb.keys_to_gtk(self)
 
     def put_back(self, closing=False):
         """Back in the side panel (its window closed, or asked from there)."""
@@ -914,8 +910,7 @@ class BrowserPane(Gtk.Box):
             bar.append(b)
         self.address = Gtk.Entry(hexpand=True, placeholder_text=wording.say("browser.address"), width_chars=4,
                                  width_request=ADDRESS_PX)  # (its least: ADDRESS_PX, not GTK's own wider one)
-        self.address.connect("activate", lambda e: e.get_text().strip() and self.ask(
-            {"op": "navigate", "url": e.get_text().strip(), "tab": self.tab()}))
+        self.address.connect("activate", self.submit_address)
         bar.append(self.address)
         self.gap = Gtk.Box(hexpand=True, visible=False)  # (the address's room, while it's out)
         bar.append(self.gap)
@@ -941,6 +936,24 @@ class BrowserPane(Gtk.Box):
         self.append(widgets.inside(over, start=False))  # (set into the frame, as the panel's other panes are)
         self.append(self.said)
 
+    def submit_address(self, entry):
+        url = entry.get_text().strip()
+        if not url:
+            return
+        self.ask({"op": "navigate", "url": url, "tab": self.tab()})
+        if self.here is not None and (tab := self.here.current()) is not None:
+            tab.web.focus()
+        else:
+            self.picture.grab_focus()
+
+    def focus_address(self):
+        """Focus and select the address bar when this browser pane is shown and writable; False otherwise."""
+        if not self.get_mapped() or not self.address.get_visible() or not self.address.get_sensitive():
+            return False
+        import emissiongtk
+        emissiongtk.focus_address(self.address, self.get_root())
+        return True
+
     def window_bars(self, over):
         """A BrowserWindow's: Emission's own (emissiongtk.Chrome: back, forward, reload, the address, a new tab, the
         profile; the tabs' strip), Restart as Native and read-only beside them. Its tabs those of the Bot's page hosted
@@ -952,8 +965,7 @@ class BrowserPane(Gtk.Box):
         for b, url in ((self.back, "back"), (self.fwd, "forward")):
             b.connect("clicked", lambda _b, u=url: self.ask({"op": "navigate", "url": u, "tab": self.tab()}))
         self.reload.connect("clicked", lambda *_: self.ask({"op": "navigate", "url": "reload", "tab": self.tab()}))
-        self.address.connect("activate", lambda e: e.get_text().strip() and self.ask(
-            {"op": "navigate", "url": e.get_text().strip(), "tab": self.tab()}))
+        self.address.connect("activate", self.submit_address)
         self.new.connect("clicked", lambda *_: self.ask({"op": "new_tab", "url": "about:blank"}))
         chrome.who.set_sensitive(False)  # (the Bot's own profile: shown, not changed here)
         chrome.bar.pack_end(self.read_only)
@@ -1372,7 +1384,8 @@ class BrowserPane(Gtk.Box):
                 self.tabs.append(tab)
             self.strip.set_visible(len(tabs) > 1)
         now = next((t for t in tabs if t.get("selected")), None)
-        if now is not None and not self.address.get_delegate().has_focus():
+        import emissiongtk
+        if now is not None and not emissiongtk.typing_address(self.address, self.get_root()):
             self.address.set_text(now.get("url") or "")
         self.reload.set_icon_name("process-stop-symbolic" if now and now.get("loading") else "view-refresh-symbolic")
         self.state_prompts()
@@ -1391,7 +1404,8 @@ class BrowserPane(Gtk.Box):
         if now is not None:                                                      # offered)
             shown.update(url=now.get("url") or "", loading=bool(now.get("loading")))
         if now is not None or not tabs:
-            self.chrome.show(shown, not self.address.get_delegate().has_focus())
+            import emissiongtk
+            self.chrome.show(shown, not emissiongtk.typing_address(self.address, self.get_root()))
         self.chrome.who.set_label(self.state.get("profile") or self.name or "")
         title = (now or {}).get("title") or (now or {}).get("url") or "Emission"
         self.bound.set_title(f"{title} — {self.name or 'Bot'}")

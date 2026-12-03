@@ -4,6 +4,7 @@
 import ctypes
 import os
 import shutil
+import sys
 import time
 
 import gi  # noqa: E402
@@ -640,6 +641,28 @@ class Tab:
         self.ticking = None
         self.web.follow()  # (as it's left)
         return False
+
+
+def focus_address(entry, window=None):
+    """Give the address bar keyboard focus (taking keys back from a native macOS web view first) and select its text."""
+    if sys.platform == "darwin":
+        root = window or entry.get_root()
+        if root is not None:
+            MacWeb.keys_to_gtk(root)
+    entry.grab_focus()
+    entry.select_region(0, -1)
+
+
+def typing_address(entry, window=None):
+    """Whether the user is actively typing in entry (not merely holding stale GTK focus while a native macOS web view
+    has AppKit keys)."""
+    if not entry.get_delegate().has_focus():
+        return False
+    if sys.platform == "darwin":
+        root = window or entry.get_root()
+        if root is not None and not MacWeb.gtk_has_keys(root):
+            return False
+    return True
 
 
 class Chrome:

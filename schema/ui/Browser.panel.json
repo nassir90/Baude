@@ -65,6 +65,10 @@
           "does": "opens it (a search or address; blank is ignored) in the selected tab; the field shows the selected tab's current address unless you are typing in it"
         },
         {
+          "by": "press Cmd+L or Ctrl+L",
+          "does": "focuses and selects the address bar (taking keyboard focus back from a native or streamed page) in the Browser side panel, in its own window, and in Emission"
+        },
+        {
           "by": "click host picker",
           "does": "lists the hosts that are there (the chat's first, then the other live hosts, each by name); picking one watches that host's browser of this Bot instead (the Bot has a separate browser on each host it has used)"
         },
@@ -360,6 +364,16 @@
       "source": [
         {
           "issue": "BaudeInternal#299"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#550, paraphrased) Cmd+L or Ctrl+L should focus the address/search bar in Emission",
+      "rule": "Pressing Cmd+L or Ctrl+L focuses and selects the address bar in every Emission surface (the Browser side panel when shown, a disembodied browser window, standalone Emission, and Android with a hardware keyboard), taking keyboard focus back from native and streamed pages first; when the Browser side panel is not shown, Baude passes the key through untouched.",
+      "decided": "2026-12-03",
+      "source": [
+        {
+          "issue": "BaudeInternal#550"
         }
       ]
     }

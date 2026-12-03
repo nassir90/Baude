@@ -125,6 +125,8 @@ def upload_note_pictures(folder, repo, mark):
     another repo (BaudeInternal#520). {capture number: its address}, those that went; none if the branch can't be
     made. Baude's and Record's Send Feedback, and a host filing a phone's."""
     made = {}
+    if repo == code_repo():  # (a note filed on the code's own repo, public, as no private one's seen: its pictures not)
+        return made
     pics = sorted(int(m.group(1)) for n in os.listdir(folder) if (m := re.fullmatch(r"capture-(\d+)\.png", n)))
     if not pics or not _note_pictures_branch(repo):
         return made
@@ -139,7 +141,7 @@ def upload_note_pictures(folder, repo, mark):
         path = f"{mark}/{name}"
         ok, out = gh("api", "-X", "PUT", f"repos/{repo}/contents/{path}", "--input", "-", feature="fixes.send_feedback",
                      body=json.dumps({"message": f"{mark}: {name}", "content": data, "branch": NOTE_PICTURES_BRANCH}))
-        if ok or "sha" in (out or ""):  # (there already: a note filed again)
+        if ok or "wasn't supplied" in (out or ""):  # (there already: a note filed again; "sha" wasn't supplied)
             made[n] = f"https://github.com/{repo}/blob/{NOTE_PICTURES_BRANCH}/{path}?raw=true"
     return made
 

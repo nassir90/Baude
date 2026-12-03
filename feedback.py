@@ -6,6 +6,7 @@ issues (fixview.py: feedback_items). A window takes feedback by mixing in Feedba
 import base64
 import html
 import json
+import sys
 import os
 import re
 import threading
@@ -942,7 +943,9 @@ def save_feedback(draft, renderer, win=None):
     os.makedirs(folder)
     lines = [f"# Feedback {time.strftime('%Y-%m-%d %H:%M')}", "", draft.text.strip() or "(no text)", ""]
     # (- session: … (title), - folder: …, the app's path)
-    context = win.feedback_context() if win is not None and hasattr(win, "feedback_context") else []
+    context = list(win.feedback_context()) if win is not None and hasattr(win, "feedback_context") else []
+    if (look := sys.modules.get("themelook")) is not None and (theme := look.shown_name()):
+        context.append(f"- theme: {theme}")  # (a look's complaint says which theme it's under)
     if draft.send_transcript and hasattr(win, "feedback_transcripts"):
         context += win.feedback_transcripts()
     if context or any(cap.regions for cap in draft.captures):

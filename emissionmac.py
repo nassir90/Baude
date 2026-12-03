@@ -426,6 +426,7 @@ class MacWeb:
         self.holes, self.holes_in_view, self.hole_views = [], [], []  # (where GTK draws over it, cut out: cut_holes)
         self.holes_frame = None  # (the page's frame as its holes were cut)
         self.hole_tick, self.hole_frames, self.toasts_seen = None, 0, []  # (watch_toasts)
+        self.under_dialog = False  # (a dialog's sheet cut out of it now: place)
         self.overlay, self.tab_id = None, None  # (overlay: what's drawn over it, hosted: MacOverlay)
 
     @staticmethod
@@ -786,6 +787,9 @@ class MacWeb:
         hidden = not self.shown
         send(self.view, b"setHidden:", hidden, types=(ctypes.c_bool,))
         sheet = dialog_hole(root, b)  # (an Adw dialog open: the page stays, its sheet seen through it, BaudeInternal#479)
+        if sheet is not None and not self.under_dialog:  # (the keys the dialog's, not the page's:
+            self.keys_to_gtk(root)                                          #  one opened without a click too)
+        self.under_dialog = sheet is not None
         self.block((bool(getattr(self.window, "blocked", False)) or sheet is not None) and not hidden)  # (modal)
         if self.blocker is not None:
             send(self.blocker, b"setFrame:", frame, types=(R,))
@@ -881,6 +885,9 @@ class MacWeb:
                     kids = w.observe_children()
                     self.toasts_seen.append((kids, kids.connect("items-changed", lambda *_: self.toast_moved())))
                 w = w.get_parent()
+            root = self.place.get_root()  # (a dialog coming, going or moving: followed as a toast is)
+            if root is not None and root.find_property("visible-dialog") is not None:
+                self.toasts_seen.append((root, root.connect("notify::visible-dialog", lambda *_: self.toast_moved())))
             if not self.toasts_seen:
                 self.toasts_seen.append((None, None))
         if self.holes and self.hole_tick is None:

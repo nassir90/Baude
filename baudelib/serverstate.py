@@ -527,10 +527,11 @@ class Session:
         return key is not None and accounts.disabled(key)
 
     def subscription_exhausted(self):
-        """Whether the subscription it runs on is exhausted, and till when (hostresume.exhausted): None, or (resets,)."""
+        """Whether the subscription it runs on is exhausted for its model family, and till when (hostresume.exhausted):
+        None, or (resets,)."""
         key = self.subscription()
         from baudelib import hostresume
-        return None if key is None else hostresume.exhausted(self.server, key)
+        return None if key is None else hostresume.exhausted(self.server, key, self.meta.get("model"))
 
     def chat_name(self):
         """What this session is called wherever it's named: a Bot's name alone, else its title (None if it has none)."""
@@ -570,9 +571,9 @@ class Session:
                 "desktop": bool(self.meta.get("desktop")), "elsewhere": desktopchats.elsewhere(self),
                 "start_key": self.meta.get("start_key"), "account": self.account(),
                 "account_gone": bool(self.profile()) and self.account() is None,
-                "account_disabled": self.subscription_off(),
-                "account_exhausted": (spent := self.subscription_exhausted()) is not None,
-                "account_resets": spent[0] if spent else None,
+                "account_disabled": False if (child_draft := bool(self.meta.get("draft") and self.meta.get("spawned_by"))) else self.subscription_off(),
+                "account_exhausted": False if child_draft else (spent := self.subscription_exhausted()) is not None,
+                "account_resets": None if child_draft else (spent[0] if spent else None),
                 "resume_at": self.meta.get("resume_at"),
                 "held": [{"id": h["id"], "text": h["text"], "shown": h.get("shown"), "sender": h.get("sender"),
                           "at": h.get("at")} for h in self.meta.get("held") or []],

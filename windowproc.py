@@ -781,7 +781,7 @@ class WindowProc:
                 self.remote, self.resume_pending, self.view_path = None, False, None
                 self.tail.stop()
                 MarkdownView.base_dir = self.run_cwd
-                self.update_banner()
+            self.update_banner()
             self.reset_stream_state()
         else:
             # the same conversation carries on: keep tool_use_id -> card, so results, task endings

@@ -183,6 +183,16 @@
                   "issue": "BaudeInternal#426"
                 }
               ]
+            },
+            {
+              "said": "(BaudeInternal#554, paraphrased) When a parent Bot's subscription is exhausted, child sessions don't need to see that banner, especially when running in a different model family",
+              "rule": "A chat's subscription-exhausted banner reflects only that chat's own subscription and model family: starting a child draft clears the parent's session before updating the banner, and for Antigravity, exhaustion is tracked per model family (gemini vs claude_gpt) so exhausting one family neither shows the banner on chats in the other family nor auto-disables the whole subscription while the other family has quota.",
+              "decided": "2026-12-03",
+              "source": [
+                {
+                  "issue": "BaudeInternal#554"
+                }
+              ]
             }
           ]
         },

@@ -94,9 +94,16 @@ fun shortName(l: HostAccounts.Limit) = when (slot(l.key)) {
 }
 
 /** Whether a subscription's limits say one that stops it is used up (accounts.limits_exhausted): Claude's whole
- * subscription's (five_hour, seven_day), not a model's; any of Codex's or Antigravity's. */
-fun exhausted(limits: List<HostAccounts.Limit>?, provider: String) = limits.orEmpty().any {
-    it.percent >= 100 && "overage" !in it.key && (provider != "claude" || it.key == "five_hour" || it.key == "seven_day")
+ * subscription's (five_hour, seven_day), not a model's; for Antigravity, all reported model families (gemini,
+ * claude_gpt) exhausted; any of Codex's. */
+fun exhausted(limits: List<HostAccounts.Limit>?, provider: String): Boolean {
+    val rows = limits.orEmpty().filter { "overage" !in it.key }
+    if (provider == "claude") return rows.any { it.percent >= 100 && (it.key == "five_hour" || it.key == "seven_day") }
+    if (provider == "antigravity") {
+        val present = listOf("gemini_", "claude_gpt_").map { p -> rows.filter { it.key.startsWith(p) } }.filter { it.isNotEmpty() }
+        if (present.isNotEmpty()) return present.all { fam -> fam.any { it.percent >= 100 } }
+    }
+    return rows.any { it.percent >= 100 }
 }
 
 /** A limit: its short name, when it resets at the end, the context bar under them with its percentage. */

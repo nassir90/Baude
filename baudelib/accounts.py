@@ -17,6 +17,7 @@ once as it starts, so it's in no environment its tools inherit. A Codex account 
 `codex login --with-api-key` writes it)."""
 import glob
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -181,21 +182,71 @@ def exhausted(key, until=None):
 
 
 WHOLE_WINDOWS = ("five_hour", "seven_day")  # (Claude's limits that are the whole subscription's: the others are a model's or an app's)
+_ANTIGRAVITY_FAMILIES = ("gemini", "claude_gpt")
 
 
-def limits_exhausted(limits, provider="claude"):
+def model_family(provider, model):
+    """Which quota bucket family a model draws from on provider: 'gemini' or 'claude_gpt' for Antigravity, else None."""
+    if provider != "antigravity" or not isinstance(model, str):
+        return None
+    low = model.lower()
+    if "gemini" in low:
+        return "gemini"
+    if any(tok in low for tok in ("claude", "gpt", "opus", "sonnet", "haiku", "fable")) or re.search(r"(?:^|[/:_-])o[134]\b", low):
+        return "claude_gpt"
+    return None
+
+
+def all_families_exhausted(limits, provider="antigravity", spent_model=None):
+    """Whether limits confirm every quota family on provider is exhausted (counting spent_model's family as exhausted).
+    Returns False when limits are missing or any other family isn't confirmed exhausted."""
+    if not limits:
+        return False
+    if provider != "antigravity":
+        return limits_exhausted(limits, provider)
+    rows = [(k, p, *rest) for k, p, *rest in limits if isinstance(p, (int, float)) and "overage" not in str(k)]
+    spent_fam = model_family("antigravity", spent_model)
+    for fam in _ANTIGRAVITY_FAMILIES:
+        if fam == spent_fam:
+            continue
+        fam_rows = [r for r in rows if str(r[0]).startswith(fam + "_")]
+        if not fam_rows or not any(r[1] >= 100 for r in fam_rows):
+            return False
+    return True
+
+
+def _spent_windows(limits, provider="claude", model=None):
+    """Exhausted limit tuples (key, percent, *rest) that stop provider (and model's family when given). For Antigravity:
+    with a model, only that model family's buckets; without a model (subscription-wide), exhausted only when every
+    reported model family has an exhausted bucket so exhausting one family doesn't disable the other."""
+    rows = [(k, p, *rest) for k, p, *rest in limits or () if isinstance(p, (int, float)) and "overage" not in str(k)]
+    if provider == "claude":
+        return [r for r in rows if r[1] >= 100 and r[0] in WHOLE_WINDOWS]
+    if provider == "antigravity":
+        fam = model_family("antigravity", model)
+        if fam is not None:
+            return [r for r in rows if r[1] >= 100 and str(r[0]).startswith(fam + "_")]
+        by_fam = {f: [r for r in rows if str(r[0]).startswith(f + "_")] for f in _ANTIGRAVITY_FAMILIES}
+        present = {f: rs for f, rs in by_fam.items() if rs}
+        if present:
+            if all(any(r[1] >= 100 for r in rs) for rs in present.values()):
+                return [r for rs in present.values() for r in rs if r[1] >= 100]
+            return []
+    return [r for r in rows if r[1] >= 100]
+
+
+def limits_exhausted(limits, provider="claude", model=None):
     """Whether a subscription's limits ([(key, percent, resets)]) say one that stops it is used up: Claude's whole
-    subscription's (WHOLE_WINDOWS), not a model's; any of Codex's own windows."""
-    return any(isinstance(p, (int, float)) and p >= 100 and "overage" not in str(k) and
-               (provider != "claude" or k in WHOLE_WINDOWS) for k, p, *_ in limits or ())
+    subscription's (WHOLE_WINDOWS), not a model's; for Antigravity, the model's bucket family (or all reported families
+    when no model is given); any of Codex's own windows."""
+    return bool(_spent_windows(limits, provider, model))
 
 
-def limits_reset(limits, provider="claude"):
+def limits_reset(limits, provider="claude", model=None):
     """When the used-up windows of a subscription's limits (limits_exhausted) are all reset (the latest of them:
     seconds since 1970), or None where none says."""
-    times = [r for k, p, *rest in limits or () for r in rest[:1] if isinstance(r, (int, float)) and
-             isinstance(p, (int, float)) and p >= 100 and "overage" not in str(k) and
-             (provider != "claude" or k in WHOLE_WINDOWS)]
+    times = [r for _k, _p, *rest in _spent_windows(limits, provider, model) for r in rest[:1]
+             if isinstance(r, (int, float))]
     return max(times) if times else None
 
 

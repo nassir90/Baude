@@ -26,6 +26,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,12 +35,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,7 +67,7 @@ fun EmissionBar(b: Browser, profile: String, go: (String) -> Unit, nav: (String)
         IconButton(Adwaita.GoNext, Wording.Browser.forward, enabled = b.canForward.value) { nav("forward") }
         if (b.loading.value) IconButton(Adwaita.WindowClose, Wording.Common.stop) { nav("stop") }
         else IconButton(Adwaita.ViewRefresh, Wording.Browser.reload) { nav("reload") }
-        Address(b.shownUrl.value, go, Modifier.weight(1f))
+        AddressField(b.shownUrl.value, go, Modifier.weight(1f))
         IconButton(Adwaita.TabNew, Wording.Browser.newTab, onClick = newTab)
         Row(Modifier.heightIn(min = Gap.barButton).padding(horizontal = 8.dp), // (who: the profile's, the Bot's
             verticalAlignment = Alignment.CenterVertically) {                        // own, shown not changed here)
@@ -74,26 +79,60 @@ fun EmissionBar(b: Browser, profile: String, go: (String) -> Unit, nav: (String)
     }
 }
 
-/** The address, as Chrome's entry: the page's, put back as it changes except while something's typed there. */
+/** Shared Cmd+L / Ctrl+L dispatch for whichever Emission AddressField is currently active on screen (BrowserActivity or
+ * MainActivity's BrowserPage), even while a WebView or non-focusable streamed page is shown (BaudeInternal#550). */
+object AddressShortcut {
+    private val targets = mutableListOf<() -> Unit>()
+
+    fun push(action: () -> Unit) { targets += action }
+    fun pop(action: () -> Unit) { targets.remove(action) }
+
+    fun handle(event: android.view.KeyEvent): Boolean {
+        val target = targets.lastOrNull() ?: return false
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.keyCode == android.view.KeyEvent.KEYCODE_L &&
+            (event.isMetaPressed || event.isCtrlPressed) && !event.isAltPressed && !event.isShiftPressed) {
+            target()
+            return true
+        }
+        return false
+    }
+}
+
+/** Shared Emission address entry (used by EmissionBar and BrowserPage): shows the tab's URL until focused, selects all
+ * on focus (and on repeat Cmd+L / Ctrl+L while already focused), and clears focus on Go/Enter. */
 @Composable
-private fun Address(url: String, go: (String) -> Unit, modifier: Modifier) {
+fun AddressField(url: String, go: (String) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val c = LocalBaude.current
     val focus = LocalFocusManager.current
+    val requester = remember { FocusRequester() }
     var typing by remember { mutableStateOf(false) }
-    var text by remember { mutableStateOf("") }
-    if (!typing && text != url) text = url
-    Box(modifier.height(Gap.barButton).clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.1f))
-        .padding(horizontal = 9.dp), contentAlignment = Alignment.CenterStart) {
-        if (text.isEmpty()) Text(Wording.Browser.address, style = Type.body, color = c.dim, maxLines = 1,
-            overflow = TextOverflow.Clip)
-        BasicTextField(text, { text = it }, singleLine = true, textStyle = Type.body.copy(color = c.fg),
+    var value by remember { mutableStateOf(TextFieldValue(url)) }
+    LaunchedEffect(url, typing) { if (!typing && value.text != url) value = TextFieldValue(url) }
+    DisposableEffect(enabled) {
+        val action: () -> Unit = {
+            value = value.copy(selection = TextRange(0, value.text.length))
+            runCatching { requester.requestFocus() }
+        }
+        if (enabled) AddressShortcut.push(action)
+        onDispose { AddressShortcut.pop(action) }
+    }
+    Box(modifier.widthIn(min = 74.dp).height(Gap.barButton).clip(RoundedCornerShape(8.dp))
+        .background(c.fg.copy(alpha = 0.09f)).padding(horizontal = 9.dp), contentAlignment = Alignment.CenterStart) {
+        if (value.text.isEmpty()) Text(Wording.Browser.address, style = Type.body, color = c.dim, maxLines = 1,
+            overflow = TextOverflow.Ellipsis)
+        BasicTextField(value, { value = it }, enabled = enabled, singleLine = true, textStyle = Type.body.copy(color = c.fg),
             cursorBrush = SolidColor(c.accentBg),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
             keyboardActions = KeyboardActions(onGo = {
-                if (text.isNotBlank()) go(text.trim())
+                if (value.text.isNotBlank()) go(value.text.trim())
                 focus.clearFocus()
             }),
-            modifier = Modifier.fillMaxWidth().onFocusChanged { typing = it.isFocused })
+            modifier = Modifier.fillMaxWidth().focusRequester(requester)
+                .onFocusChanged {
+                    val now = it.isFocused
+                    if (now && !typing) value = value.copy(selection = TextRange(0, value.text.length))
+                    typing = now
+                })
     }
 }
 

@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -34,6 +35,9 @@ class MainActivity : ComponentActivity() {
 
     /** The screens laid over a chat, opened with its host and session: back goes to the chat. */
     private val OVER = setOf("feedback", "settings", "subscriptions", "changelog", "mesh", "fixes", "databases", "kubernetes", "docker", "terminal")
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        if (AddressShortcut.handle(event)) true else super.dispatchKeyEvent(event)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.inputmethod.InputMethodManager
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
@@ -67,6 +68,9 @@ class BrowserActivity : ComponentActivity() {
     private var reopened: List<String>? = null // (the pages its last time had open, opened again: told to the Bot)
     private var byHand = false // (what's being done is yours, said as it's done: not a page's)
     private lateinit var pagesFile: File
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        if (AddressShortcut.handle(event)) true else super.dispatchKeyEvent(event)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val bot = intent.getStringExtra("bot")

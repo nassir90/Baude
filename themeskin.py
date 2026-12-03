@@ -70,6 +70,28 @@ def readable(fg, bg, ink, ratio=4.5):
     return rgba(ink, "black")
 
 
+def on_paper(card, ink):
+    """CSS for what a form puts on a paper card (card: its selector): its setting rows' list drawn on the paper, a
+    hairline round it, their text in the paper's ink, an entry a light field on it; not the theme's own card colour,
+    dark under a dark theme, its labels in the paper's dark ink on it (BaudeInternal#450). Popovers opened from the
+    card (Choice menus, Route to…, Dismiss) stay in the theme's popover palette."""
+    tint = f"alpha({ink}, 0.06)"
+    return f"""{card} list.boxed-list {{ background-color: {tint}; box-shadow: inset 0 0 0 1px alpha({ink}, 0.16); }}
+{card} list.boxed-list > row {{ background-color: transparent; color: {ink}; }}
+{card} list.boxed-list > row label {{ color: {ink}; }}
+{card} list.boxed-list > row:hover {{ background-color: alpha({ink}, 0.05); }}
+{card} entry, {card} spinbutton {{ background-color: rgba(255,255,255,0.55); color: {ink};
+  box-shadow: inset 0 0 0 1px alpha({ink}, 0.18); }}
+{card} entry text, {card} spinbutton text {{ color: {ink}; }}
+{card} dropdown > button {{ color: {ink}; background-color: alpha({ink}, 0.08); }}
+{card} popover, {card} popover label, {card} popover text,
+{card} list.boxed-list > row popover label, {card} list.boxed-list > row popover text {{ color: @popover_fg_color; }}
+{card} popover .dim-label {{ color: @popover_fg_color; opacity: 0.6; }}
+{card} popover button:not(.suggested-action) {{ color: @popover_fg_color; background-color: transparent; }}
+{card} popover entry, {card} popover entry text {{ color: @popover_fg_color;
+  background-color: alpha(@popover_fg_color, 0.08); box-shadow: none; }}"""
+
+
 def active():
     return _state["skin"] is not None
 
@@ -475,6 +497,7 @@ def css(pkg):
 .ask-card.card .sender-from link {{ color: inherit; }}
 .ask-card.card button:not(.suggested-action) {{ color: {pc_ink}; background-color: rgba(60,30,20,0.08); }}
 .ask-card.card button.suggested-action {{ background-color: #b81a22; color: #fff8ec; }}
+{on_paper(".ask-card.card", pc_ink)}
 """)
     # blob: liquid glass (format 2): cards, the Inbox's asks, the search's box; orbs: the side panel's pages
     blob = sk.get("blob")
@@ -524,6 +547,7 @@ def css(pkg):
 .ask-card.card .heading {{ {title_font} }}
 .ask-card.card .dim-label {{ color: {b_dim}; opacity: 1; }}
 .ask-card.card label link {{ color: {readable(link, i1, rgba(blob.get("inboxInk"), b_ink))}; }}
+{on_paper(".ask-card.card", rgba(blob.get("inboxInk"), b_ink))}
 .ask-card.card .sender-from link {{ color: inherit; }}
 """)
     orbs = sk.get("orbs")

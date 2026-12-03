@@ -493,7 +493,8 @@ fun CheckRow(title: String, on: Boolean, enabled: Boolean = true, titleLines: In
     Box(Modifier.alpha(if (enabled) 1f else 0.5f)) {
         ActionRow(title, null, onClick = if (enabled) ({ set(!on) }) else null, titleLines = titleLines, prefix = {
             androidx.compose.material3.Checkbox(on, set, enabled = enabled,
-                colors = androidx.compose.material3.CheckboxDefaults.colors(checkedColor = c.accentBg, checkmarkColor = c.accentFg))
+                colors = androidx.compose.material3.CheckboxDefaults.colors(checkedColor = c.accentBg, checkmarkColor = c.accentFg,
+                    uncheckedColor = c.dim, disabledUncheckedColor = c.dim.copy(alpha = 0.38f)))
         })
     }
 }

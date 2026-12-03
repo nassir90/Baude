@@ -275,6 +275,18 @@ class SideSlide:
         if not self.quiet:  # (set directly)
             self.target = self.pane.get_visible()
             self._sync_toggles()
+            was_moving = self.anim is not None or self.glide is not None or self.held_shut
+            if self.glide is not None:
+                self.glide.pause()
+                self.glide = None
+            self.held_shut = False
+            self.when_glided = None
+            if self.anim is not None:
+                self.anim.pause()
+                self.anim = None
+            if was_moving:
+                self.settle()
+                self.motion(False)
 
     def _sync_toggles(self):
         self.quiet = True
@@ -303,6 +315,8 @@ class SideSlide:
             self._set_visible(show)
             if moving:
                 self.settle()
+            elif show:
+                self.restore_open()
             return
         if not moving:
             self.begin()
@@ -384,6 +398,9 @@ class SideSlide:
     def settle(self):
         """Moved: as it was."""
 
+    def restore_open(self):
+        """Shown without sliding: put back at the width it opens at, if the host has none."""
+
 
 class PaneSlide(SideSlide):
     """A side bar that's one side of a Gtk.Paned (end: its end child): the rule between them moved. Its child can be
@@ -461,10 +478,26 @@ class PaneSlide(SideSlide):
         position = self.host.get_position()
         size = self.host.get_width() - position if self.end else position
         # (never less than it can be: closed since it started there's no position yet, and it'd open at nothing, nothing to drag)
-        self.open_size = max(size, self.pane.measure(Gtk.Orientation.HORIZONTAL, -1)[0])
+        self.open_size = max(size or self.open_size or 0, self.pane.measure(Gtk.Orientation.HORIZONTAL, -1)[0])
 
     def open_value(self):
-        return float(self.host.get_width() - self.open_size if self.end else self.open_size)
+        width = self.host.get_width()
+        size = self.open_size
+        if width > 0:
+            other = self.host.get_start_child() if self.end else self.host.get_end_child()
+            shrink_other = self.host.get_shrink_start_child() if self.end else self.host.get_shrink_end_child()
+            need = other.measure(Gtk.Orientation.HORIZONTAL, -1)[0] if other is not None and not shrink_other else 0
+            least = self.pane.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+            size = max(least, min(size, width - need - 1))
+        return float(width - size if self.end else size)
+
+    def restore_open(self):
+        if self.open_size is None:
+            return
+        position = self.host.get_position()
+        size = self.host.get_width() - position if self.end else position
+        if size <= 0:
+            self.host.set_position(round(self.open_value()))
 
     def begin(self):
         if not self.begun:

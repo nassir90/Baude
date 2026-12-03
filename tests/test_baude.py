@@ -4106,6 +4106,22 @@ def test_bot_docs_breadcrumb_and_tree(app):
         snapshot(win, "bot_docs_home_tree")
         heights = {r.get_height() for r in iter_children(page.tree)}
         assert max(heights) <= 30, heights  # (Record's compact rows, not libadwaita's tall ones)
+        # (the main sidebar's PaneSlide: a rule to drag, folded and opened again at its width, BaudeInternal#441)
+        assert isinstance(page.split, Gtk.Paned) and page.split.get_start_child() is page.tree_scroll
+        opened = page.split.get_position()
+        assert opened >= 150, opened
+        page.split.set_position(-400)  # (dragged leftwards past its bounds: the bounds stay)
+        pump(0.2)
+        assert page.split.get_position() >= page.tree_scroll.measure(Gtk.Orientation.HORIZONTAL, -1)[0] > 0
+        page.split.set_position(opened)
+        pump(0.1)
+        page.tree_btn.set_active(False)
+        pump(0.6)
+        assert not page.tree_scroll.get_visible()
+        page.tree_btn.set_active(True)
+        pump(0.6)
+        assert page.tree_scroll.get_visible() and page.split.get_position() >= 150, page.split.get_position()
+        snapshot(win, "bot_docs_home_tree_again")
         page.pick("Guides:Style")
         pump(0.3)
         assert page.editor.kept() == "# Style" and page.doc == "Guides:Style"

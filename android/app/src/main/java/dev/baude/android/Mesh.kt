@@ -8,7 +8,6 @@ import android.content.Intent
 import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Handler
-import android.widget.Toast
 import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -607,9 +606,10 @@ object Mesh {
                     Shares.look() // (its Bots, in the share sheet)
                     listing.server?.let { // (its mesh as it is now)
                         val restart = c.info?.restart?.json()?.toString()
+                        val health = c.info?.health?.json()?.toString()
                         c.info = it
                         UsageAlerts.listed(c.id, it) // (a subscription near a limit: said once, BaudeInternal#543)
-                        if (it.restart?.json()?.toString() != restart) tick.value++ // (a pending restart's waits, drawn as they are now)
+                        if (it.restart?.json()?.toString() != restart || it.health?.json()?.toString() != health) tick.value++ // (a pending restart's waits or host health, drawn as they are now)
                         if (c.place is Place.Direct) {
                             infos[c.id] = it
                             meshed()
@@ -1572,9 +1572,9 @@ object Mesh {
             main.post {
                 chat.holding.remove(id)
                 if (r.optString("op") == Op.ERROR)
-                    Toast.makeText(app, Msg.Error.from(r).said.orEmpty().ifBlank { Wording.BotBrowser.hostSaidNo }
+                    toast(Msg.Error.from(r).said.orEmpty().ifBlank { Wording.BotBrowser.hostSaidNo }
                         .let { if (send) Wording.HeldSend.notSent(why = it) else Wording.HeldSend.notDeleted(why = it) },
-                        Toast.LENGTH_SHORT).show()
+                        ctx = app)
                 else read(chat)
             }
         }
@@ -1587,8 +1587,8 @@ object Mesh {
         c.request(Msg.ResumeCancel(session = chat.sid).json()) { r ->
             main.post {
                 if (r.optString("op") == Op.ERROR)
-                    Toast.makeText(app, Wording.LimitResume.notCancelled(why = Msg.Error.from(r).said.orEmpty()
-                        .ifBlank { Wording.BotBrowser.hostSaidNo }), Toast.LENGTH_SHORT).show()
+                    toast(Wording.LimitResume.notCancelled(why = Msg.Error.from(r).said.orEmpty()
+                        .ifBlank { Wording.BotBrowser.hostSaidNo }), ctx = app)
             }
         }
     }

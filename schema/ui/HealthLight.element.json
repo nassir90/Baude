@@ -2,17 +2,26 @@
   "description": "The light at a window's top left, beside the sidebar button (Baude's and Record's): this machine's host's health, quiet in the header's colour, and the notices the app has shown lately, to go back to. A warning sign while the host has something to look at, the recent-notices sign else.",
   "apps": [
     "baude",
-    "record"
+    "record",
+    "phone"
   ],
   "code": [
     "healthlight.py:HealthLight",
     "baudelib/hosthealth.py:Health",
     "widgets.py:toast_log",
-    "widgets.py:log_toast"
+    "widgets.py:log_toast",
+    "android/app/src/main/java/dev/baude/android/HealthLight.kt:HealthLight",
+    "android/app/src/main/java/dev/baude/android/HealthLight.kt:HealthNotices",
+    "android/app/src/main/java/dev/baude/android/HealthLight.kt:toast"
   ],
   "copy": [
     "health"
   ],
+  "phone": {
+    "does": "Top-left button in the Home header bar beside Baude; tapping opens a dialog listing each reached host's health items and memory line above Recent notices (Android toasts have no action button).",
+    "why": "Phone reaches multiple mesh hosts from Home and uses a dialog rather than a desktop popover.",
+    "decided": "2026-12-03"
+  },
   "parts": [
     {
       "name": "light",

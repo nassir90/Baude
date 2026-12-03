@@ -431,7 +431,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     Box(Modifier.fillMaxSize().background(if (over) androidx.compose.ui.graphics.Color.Transparent else c.frame).sceneTouches()) {
     CompositionLocalProvider(LocalOverScene provides over) {
     Column(Modifier.fillMaxSize()) {
-        Bar("Baude", left = true, end = {
+        Bar("Baude", left = true, start = { HealthLight() }, end = {
             IconButton(Adwaita.Phone, Wording.ThisPhone.title, onClick = phone) // (its own agents: PhoneScreen)
             HomeMenu(settings, changelog, mesh, feedback, fixes, tool, subscriptions)
         })

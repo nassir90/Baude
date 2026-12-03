@@ -11,11 +11,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+
 /** Usage alerts (baudelib.usagealerts, BaudeInternal#543): each reached host's subscriptions at 95% or more of a
  * whole window, not dismissed; listed in the Inbox's Warnings, each new one said once in a toast (as Baude's
  * inboxview.usage_alerts and usage_alert_line). */
 object UsageAlerts {
-    private val said = HashSet<String>() // (said in a toast, this run: each once)
+    private val said = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>()) // (said in a toast, this run: each once)
 
     fun all(): List<Pair<String, Msg.UsageAlert>> = Mesh.infos.keys.toList().filter { Mesh.reach(it) == "up" }
         .flatMap { h -> Mesh.infos[h]?.usageAlerts.orEmpty().map { h to it } }

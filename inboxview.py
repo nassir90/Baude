@@ -31,7 +31,6 @@ import videos  # noqa: E402
 from baudelib import providers as providerslib  # noqa: E402
 from baudelib import tokens, toolnames, wording  # noqa: E402
 from baudelib.client import chat_name, unseen as turn_unseen  # noqa: E402
-from baudelib.tasks import number_of  # noqa: E402
 from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
 import widgets  # noqa: E402
 from boxdraft import BoxDraft  # noqa: E402  (its box's draft, as its host keeps it)
@@ -645,42 +644,6 @@ class Previews(Gtk.Widget):
             x += box.width + self.GAP
 
 
-def field_rows(form):
-    """An ask's form as setting rows: {name: (row, read(), write(value))}. A text field fills its row's width (its
-    label in it); a number's entry at the row's end; on/off a check before its label (widgets.check_row); a
-    choice a drop-down."""
-    out = {}
-    for f in form:
-        title = f.get("label") or f["name"]
-        default = f.get("default")
-        if f["type"] == "bool":
-            row, check = widgets.check_row(title, default)
-            out[f["name"]] = (row, check.get_active, lambda v, check=check: check.set_active(bool(v)))
-        elif f["type"] == "choice":
-            choices = f.get("choices") or [""]
-            row = Adw.ComboRow(title=title, use_markup=False, model=Gtk.StringList.new(choices))
-            if default in choices:
-                row.set_selected(choices.index(default))
-            out[f["name"]] = (row, lambda row=row, c=choices: c[row.get_selected()],
-                              lambda v, row=row, c=choices: v in c and row.set_selected(c.index(v)))
-        elif f["type"] == "number":
-            entry = Gtk.Entry(valign=Gtk.Align.CENTER, width_request=150, input_purpose=Gtk.InputPurpose.NUMBER,
-                              text="" if default is None else str(default))
-            row = Adw.ActionRow(title=title, use_markup=False, activatable_widget=entry)
-            row.add_suffix(entry)
-
-            def read(entry=entry):
-                try:
-                    return number_of(entry.get_text())
-                except ValueError:
-                    return entry.get_text()
-            out[f["name"]] = (row, read, lambda v, entry=entry: entry.set_text("" if v is None else str(v)))
-        else:
-            row = Adw.EntryRow(title=title, use_markup=False, text="" if default is None else str(default))
-            out[f["name"]] = (row, row.get_text, lambda v, row=row: row.set_text("" if v is None else str(v)))
-    return out
-
-
 def route_menu(ask, pick_model, pick_bot):
     """Route to…'s popover: Send to a Bot (that host's Bots), then Have a model answer (the ask's host's models, as the
     model picker names them)."""
@@ -804,7 +767,7 @@ class AskView(Gtk.Box):
             self.more.set_visible(False)
         self.top.set_visible(not self.no_sender or self.state.get_visible())
         if key != self.drawn:
-            kept = {name: read() for name, (_row, read, _w) in self.fields.items()}
+            kept = self.values()
             self.drawn = key
             self.draw_body()
             self.draw_form(kept)
@@ -927,12 +890,12 @@ class AskView(Gtk.Box):
             self.form_box.remove(c)
             discard(c)
         form = self.ask["versions"][self.shown_n - 1]["form"]
-        self.fields = field_rows(form)
+        self.fields = {f["name"]: widgets.field_row(f, wide_text=True) for f in form}
         if not form:
             self.form_box.set_visible(False)
             return
         group = Adw.PreferencesGroup()
-        for name, (row, _read, write) in self.fields.items():
+        for name, (row, _read, write, _valid, _entry) in self.fields.items():
             group.add(row)
             if name in kept:
                 write(kept[name])
@@ -1078,7 +1041,7 @@ class AskView(Gtk.Box):
 
     # ---- the form
     def values(self):
-        return {name: read() for name, (_row, read, _w) in self.fields.items()}
+        return {name: f[1]() for name, f in self.fields.items()}
 
     def fill(self, values):
         """values written into the form (a model's answer, Meta's fill_ask): what didn't fit, {name: why}."""

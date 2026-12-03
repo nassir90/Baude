@@ -1418,6 +1418,56 @@ def check_row(title, active):
     return row, check
 
 
+def field_row(f, wide_text=False):
+    """One TaskField as a setting row: (row, read(), write(value), valid(), entry).
+    bool: a check box before its title (check_row); choice: a drop-down; number: an entry at the row's end, marked
+    error while it isn't a finite number (or is empty when required), read() returning None when empty and its raw
+    text while invalid; text: an Adw.EntryRow filling the row's width (wide_text) or a Gtk.Entry beside a wrapping
+    title."""
+    from baudelib.tasks import number_of
+    title, default, kind = f.get("label") or f["name"], f.get("default"), f["type"]
+    if kind == "bool":
+        row, check = check_row(title, default)
+        return row, check.get_active, lambda v: check.set_active(bool(v)), lambda: True, None
+    if kind == "choice":
+        choices = f.get("choices") or [""]
+        row = Adw.ComboRow(title=title, use_markup=False, model=Gtk.StringList.new(choices))
+        if default in choices:
+            row.set_selected(choices.index(default))
+        return (row, lambda: choices[row.get_selected()],
+                lambda v: v in choices and row.set_selected(choices.index(v)), lambda: True, None)
+    text = "" if default is None else str(default)
+    if kind != "number" and wide_text:
+        row = Adw.EntryRow(title=title, use_markup=False, text=text)
+        return row, row.get_text, lambda v: row.set_text("" if v is None else str(v)), lambda: True, row
+    number = kind == "number"
+    entry = Gtk.Entry(valign=Gtk.Align.CENTER, width_request=150, hexpand=False,
+                      input_purpose=Gtk.InputPurpose.NUMBER if number else Gtk.InputPurpose.FREE_FORM, text=text)
+    row = Adw.ActionRow(title=title, use_markup=False, activatable_widget=entry)
+    row.add_suffix(entry)
+    write = lambda v: entry.set_text("" if v is None else str(v))  # noqa: E731
+    if not number:
+        return row, entry.get_text, write, lambda: True, entry
+
+    def read():
+        try:
+            return number_of(entry.get_text())
+        except ValueError:
+            return entry.get_text()
+
+    def valid():
+        try:
+            n = number_of(entry.get_text())
+        except ValueError:
+            return False
+        return n is not None or not f.get("required")
+
+    entry.connect("changed", lambda e: (e.remove_css_class if valid() else e.add_css_class)("error"))
+    if not valid():
+        entry.add_css_class("error")
+    return row, read, write, valid, entry
+
+
 def themed_icon(name, fallback):
     """name if the current icon theme has it, else fallback (themes differ: Yaru vs Adwaita)."""
     ensure_icons()

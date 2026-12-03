@@ -485,7 +485,7 @@ fun SwitchRow(title: String, subtitle: String?, on: Boolean, enabled: Boolean = 
     }
 }
 
-/** A row ticked on or off by a check before its name (inboxview.field_rows' bool: a list of things to tick, not a
+/** A row ticked on or off by a check before its name (widgets.field_row's bool: a list of things to tick, not a
  * setting switched): the whole row ticks it. */
 @Composable
 fun CheckRow(title: String, on: Boolean, enabled: Boolean = true, titleLines: Int = 1, set: (Boolean) -> Unit) {

@@ -39,8 +39,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -69,7 +67,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
@@ -77,7 +74,6 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -345,28 +341,13 @@ object Inbox {
         val m = forms.getOrPut(key(host, a.id)) { mutableStateMapOf() }
         for (f in v.form.orEmpty()) {
             val n = f.name ?: continue
-            if (n in m) continue
-            m[n] = when (f.type) {
-                "bool" -> f.default == true
-                "choice" -> defaultText(f).ifBlank { f.choices.orEmpty().firstOrNull().orEmpty() }
-                else -> defaultText(f)
-            }
+            if (n !in m) m[n] = fieldDefault(f)
         }
         return m
     }
 
     /** The form's values as they're sent: a number as the number it is (none while it's empty), on/off as true or false. */
-    fun sent(v: Msg.InboxVersion, values: Map<String, Any>): JSONObject = JSONObject().apply {
-        for (f in v.form.orEmpty()) {
-            val n = f.name ?: continue
-            val x = values[n] ?: continue
-            when (f.type) {
-                "bool" -> put(n, x == true)
-                "number" -> numberOf(x.toString())?.let { put(n, it) }
-                else -> put(n, x.toString())
-            }
-        }
-    }
+    fun sent(v: Msg.InboxVersion, values: Map<String, Any>): JSONObject = fieldValuesJson(v.form.orEmpty(), values)
 
     /** values put in the ask's form where they fit its fields: what didn't, said (none: all of it did). */
     fun fill(host: String, a: Msg.InboxAsk, v: Msg.InboxVersion, values: JSONObject): List<String> {
@@ -1124,7 +1105,7 @@ internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, an
     val values = Inbox.form(host, a, all.last())
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         a.proposal?.takeIf { live || it.status == "answering" && !stopped }?.let { Proposal(host, id, it, v) }
-        if (!v.form.isNullOrEmpty()) FormRows(v, values, enabled = live)
+        if (!v.form.isNullOrEmpty()) TaskFormRows(v.form, values, enabled = live, suffixNumber = true)
         val suggested = a.proposal?.takeIf { it.status == "ready" }?.button?.toInt()
         val press = { i: Int ->
             Mesh.ask(host, Msg.InboxPress(ask = id, button = i, version = v.n, values = Inbox.sent(v, values)).json()) { r ->
@@ -1332,37 +1313,6 @@ private fun Previews(host: String, id: String, version: Int, previews: List<Trip
             else Box(frame) { ImageTouch("ask:$k") { Box(Modifier.fillMaxSize()) { inside() } } }
         }
         if (more != null) ShowMore(Wording.Git.showMore, onClick = more)
-    }
-}
-
-/** The ask's form as setting rows (TaskField's types, as Run's form has them): text, an entry the row's width with its
- * label in it; number, an entry at the row's end; on/off, a switch; choice, a drop-down. */
-@Composable
-private fun FormRows(v: Msg.InboxVersion, values: SnapshotStateMap<String, Any>, enabled: Boolean) {
-    val c = LocalBaude.current
-    Box(Modifier.alpha(if (enabled) 1f else 0.5f)) {
-        BoxedList(v.form.orEmpty(), "", inset = 0.dp) { f ->
-            val n = f.name.orEmpty()
-            val label = f.label?.ifBlank { null } ?: n
-            when (f.type) {
-                "bool" -> CheckRow(label, values[n] == true, enabled = enabled, titleLines = Int.MAX_VALUE) { values[n] = it }
-                "choice" -> Choice(label, f.choices.orEmpty(), values[n]?.toString().orEmpty(), { it }, enabled = enabled,
-                    titleLines = Int.MAX_VALUE) { values[n] = it }
-                "number" -> {
-                    val text = values[n]?.toString().orEmpty()
-                    val bad = text.isNotBlank() && numberOf(text) == null
-                    ActionRow(label, null, titleLines = Int.MAX_VALUE, suffix = {
-                        Box(Modifier.width(96.dp).clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))
-                            .padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            BasicTextField(text, { values[n] = it }, enabled = enabled, singleLine = true,
-                                textStyle = Type.body.copy(color = if (bad) c.destructive else c.fg), cursorBrush = SolidColor(c.accentBg),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-                        }
-                    })
-                }
-                else -> EntryRow(label, values[n]?.toString().orEmpty(), false, false, {}) { if (enabled) values[n] = it }
-            }
-        }
     }
 }
 

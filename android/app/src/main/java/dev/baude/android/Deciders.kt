@@ -1,17 +1,7 @@
 package dev.baude.android
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -21,8 +11,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,8 +48,8 @@ fun DecidersGroup(hostId: String) {
         when (r) {
             is Msg.Decider -> DeciderRow(r, test = { ask(Msg.Deciders(what = "test", id = r.id)) },
                 remove = { ask(Msg.Deciders(what = "remove", id = r.id)) })
-            "name" -> DeciderEntry(Wording.Common.name, name, KeyboardType.Text) { name = it }
-            "url" -> DeciderEntry(Wording.Deciders.url, url, KeyboardType.Uri) { url = it }
+            "name" -> EntryRow(Wording.Common.name, name) { name = it }
+            "url" -> EntryRow(Wording.Deciders.url, url, KeyboardType.Uri) { url = it }
             else -> ButtonRow(Wording.Deciders.add, Adwaita.ListAdd) {
                 ask(Msg.Deciders(what = "add", name = name.trim(), url = url.trim()))
             }
@@ -80,20 +68,4 @@ private fun DeciderRow(d: Msg.Decider, test: () -> Unit, remove: () -> Unit) {
             IconButton(Adwaita.UserTrash, Wording.Common.remove, onClick = remove)
         }
     })
-}
-
-/** A row to type in (Adw.EntryRow, as Settings' add rows have it): its title small over what's typed, a pencil after. */
-@Composable
-private fun DeciderEntry(title: String, value: String, type: KeyboardType, set: (String) -> Unit) {
-    val c = LocalBaude.current
-    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 12.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = Type.caption, color = c.dim)
-            BasicTextField(value, set, singleLine = true, textStyle = Type.body.copy(color = c.fg),
-                cursorBrush = SolidColor(c.accentBg), modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = type, imeAction = ImeAction.Done), keyboardActions = KeyboardActions())
-        }
-        Icon(Adwaita.DocumentEdit, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
-    }
 }

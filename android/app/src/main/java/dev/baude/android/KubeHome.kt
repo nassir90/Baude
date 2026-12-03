@@ -152,15 +152,7 @@ class KubeSamples(val at: List<Double>, val used: List<Double?>, val requested: 
 fun kubeCores(n: Double?): String = if (n == null) "N/A" else String.format(java.util.Locale.ROOT, "%.2f", n)
 
 /** A byte count as Home shows it (kubedata.kube_fmt_bytes). */
-fun kubeBytes(n: Double?): String {
-    if (n == null) return "N/A"
-    var v = n
-    for (unit in listOf("B", "KiB", "MiB", "GiB", "TiB")) {
-        if (v < 1024 || unit == "TiB") return String.format(java.util.Locale.ROOT, if (unit == "B") "%.0f%s" else "%.1f%s", v, unit)
-        v /= 1024
-    }
-    return ""
-}
+fun kubeBytes(n: Double?): String = formatBytes(n, ByteStyle.IEC)
 
 /** The value a history's top stands for, and whether that's allocatable (kubehome.spark_top): allocatable (and a
  * little) while what's used or requested reaches a quarter of it (once it has, till it falls under a fifth: full, how

@@ -17,10 +17,8 @@ from imageviews import FileImageActions  # noqa: E402
 
 
 def image_description(data, tex):
-    kb = (data if isinstance(data, int) else len(data)) / 1024
-    size = wording.say("images.size_mb", mb=f"{kb / 1024:.1f}") if kb > 1024 else \
-        wording.say("images.size_kb", kb=f"{kb:.0f}")
-    return f"{tex.get_intrinsic_width()}×{tex.get_intrinsic_height()} · {size}"
+    n = data if isinstance(data, int) else len(data)
+    return f"{tex.get_intrinsic_width()}×{tex.get_intrinsic_height()} · {wording.format_bytes(n, 'image')}"
 
 
 class ZoomPicture(Gtk.Picture):
@@ -535,11 +533,9 @@ class Lightbox(Gtk.Box):
         zoomed in) and the pointer."""
         n, zoom, acts = len(self.items), self.target[0], self.current()
         if isinstance(acts, FileImageActions):  # (its own size, not its thumbnail's; nothing until it's read)
-            kb = acts.size() / 1024
             failed = acts.undecodable and not getattr(acts, "loading", False)
             what = (image_description(acts.size(), acts.full) if not acts.full_is_thumb else
-                    wording.say("images.size_mb", mb=f"{kb / 1024:.1f}") if kb > 1024 else
-                    wording.say("images.size_kb", kb=f"{kb:.0f}")) if acts.full is not None else \
+                    wording.format_bytes(acts.size(), "image")) if acts.full is not None else \
                 wording.say("images.cannot_show") if failed else ""
         else:  # (not decoded again)
             what = image_description(acts.full[0] if acts.full else acts.data, self.picture.get_paintable())

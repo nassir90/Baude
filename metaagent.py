@@ -210,7 +210,7 @@ def models_report():
                                                    if m["window"] < 8192 else ""),
                      "tools" if m.get("tools") else "no tools", *(["thinks"] if m.get("thinking") else []),
                      *(["sees images"] if "image" in (m.get("input") or ()) else [])]
-            size = f"{m['size'] / 1e9:.1f} GB, " if m.get("size") else ""
+            size = f"{wording.format_bytes(m['size'], 'decimal')}, " if m.get("size") else ""
             lines.append(f"  {m['resolvedModel']}: {size}{', '.join(notes)}")
     elif installed:
         lines.append(f"Ollama: installed ({installed}) but {(o or {}).get('error') or 'not running'}: the user opens "
@@ -225,7 +225,7 @@ def models_report():
     extra = [m for m in providerslib.mlx_downloaded() if not m["added"]]
     if extra:
         lines.append("  also downloaded, listed as found (add_mlx_model names one, or says it thinks): " + ", ".join(
-            f"{m['repo']} ({m['where']}, {m['size'] / 1e9:.1f} GB{', sees images' if m['vision'] else ''})"
+            f"{m['repo']} ({m['where']}, {wording.format_bytes(m['size'], 'decimal')}{', sees images' if m['vision'] else ''})"
             for m in extra))
     lines.append("  looked for in: the Hugging Face cache (" + modelslib.hf_hub() + ")" +
                  "".join(f", {d}" for d in modelslib.mlx_dirs()) + " (settings.json's mlx_dirs adds folders)")
@@ -241,9 +241,9 @@ def models_report():
         if st["build"] == "failed" and st["log"]:
             lines.append("  its build's last lines: " + " | ".join(st["log"][-6:]))
     for f in list(FETCHES.values()):
-        gb = lambda n: f"{n / 1e9:.1f} GB"  # noqa: E731
         lines.append(f"Fetching {f['model']} from {f['host']}: " + (
-            f"{gb(f['done'])} of {gb(f['total'])}" if f["state"] == "copying" and f["total"] else f["state"]) +
+            f"{wording.format_bytes(f['done'], 'decimal')} of {wording.format_bytes(f['total'], 'decimal')}"
+            if f["state"] == "copying" and f["total"] else f["state"]) +
             (f" ({f['error']})" if f.get("error") else ""))
     if hosts := modelfiles.hosts():
         lines.append("Other hosts with models (fetch_model copies one here; model_files says where its files are): " +
@@ -262,7 +262,7 @@ FETCHES = {}  # (fetch_model's, by (host, model): {"host", "model", "kind", "sta
 
 def files_report(where, kind, host):
     """model_files' answer: where a model's files are."""
-    gb = f"{where['size'] / 1e9:.1f} GB" if where["size"] >= 1e8 else f"{where['size'] / 1e6:.1f} MB"
+    gb = wording.format_bytes(where["size"], "decimal")
     if kind == "ollama":
         lines = [f"Ollama model {where['name']} on {host}, {gb}: Ollama's models folder {where['dir']}",
                  f"  manifest: {where['manifest']}"]

@@ -273,4 +273,32 @@ def say(key, /, **args):
     return "".join(out)
 
 
+_BYTE_STYLES = {
+    "file": (1024, ("B", "KB", "MB", "GB", "TB"), " ", "?"),
+    "iec": (1024, ("B", "KiB", "MiB", "GiB", "TiB"), "", "N/A"),
+    "decimal": (1000, ("bytes", "KB", "MB", "GB", "TB"), " ", "?"),
+}
+
+
+def format_bytes(n, style="file", *, signed=False):
+    """A byte count formatted for display: 'file' (B/KB/MB…), 'iec' (B/KiB/MiB…, no space), 'decimal' (1000-based
+    bytes/KB/MB…), 'memory' (wording MB/GB, plus kB under 1 MiB when signed) or 'image' (wording kB/MB)."""
+    if n is None:
+        return "–" if style in ("memory", "image") else _BYTE_STYLES[style][3]
+    sign = ("+" if n > 0 else "−" if n < 0 else "") if signed else ""
+    v = float(abs(n) if signed else max(0, n))
+    if style == "memory":
+        return sign + (say("images.size_kb", kb=f"{v / 1024:.1f}" if v < 10240 else f"{v / 1024:.0f}")
+                       if signed and v < 1 << 20 else say("telemetry.size_gb", gb=f"{v / (1 << 30):.1f}")
+                       if v >= 1 << 30 else say("images.size_mb", mb=f"{v / (1 << 20):.0f}"))
+    if style == "image":
+        return sign + (say("images.size_mb", mb=f"{v / (1 << 20):.1f}") if v >= 1 << 20 else
+                       say("images.size_kb", kb=f"{v / 1024:.0f}"))
+    base, units, sep, _ = _BYTE_STYLES[style]
+    compact, i = style == "decimal", 0
+    while i < len(units) - 1 and v >= (base - 0.5 if compact and i else base):
+        v, i = v / base, i + 1
+    return f"{sign}{v:.0f}{sep}{units[i]}" if not i or (compact and v >= 9.95) else f"{sign}{v:.1f}{sep}{units[i]}"
+
+
 _load()

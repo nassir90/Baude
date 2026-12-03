@@ -391,7 +391,7 @@ class MetaTools:
             names[:] = self.ollama_named(names, have)
             if missing := [m for m in names if m not in have]:
                 raise ValueError(f"Ollama has no {', '.join(missing)}: nothing was removed.")
-            listed = ", ".join(f"{m} ({have[m] / 1e9:.1f} GB)" if have[m] else m for m in names)
+            listed = ", ".join(f"{m} ({wording.format_bytes(have[m], 'decimal')})" if have[m] else m for m in names)
             if not self.confirm(turn, wording.say("meta_asks.remove_models", n=len(names), models=listed),
                                 wording.say("common.remove")):
                 return {"text": "The user said no: nothing was removed."}

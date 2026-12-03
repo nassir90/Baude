@@ -58,17 +58,6 @@ REMOTE_PROBE_LIMIT = 64 * 1024  # initial chunk fetched when opening a remote fi
 _REMOTE_URI_RE = re.compile(r"(?:file://(?:localhost)?)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?$")
 
 
-def format_size(n):
-    """Human-readable byte size (e.g. '420 B', '14.2 KB', '3.8 MB')."""
-    if n is None:
-        return "?"
-    v = float(max(0, int(n)))
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if v < 1024 or unit == "TB":
-            return f"{int(v)} {unit}" if unit == "B" else f"{v:.1f} {unit}"
-        v /= 1024
-
-
 def resolve_remote_uri(uri, cwd, home="/"):
     """(absolute path, line) for a link in a remote chat, or None if it is a non-file URL."""
     if re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) and not uri.lower().startswith("file:"):
@@ -125,8 +114,8 @@ def download_remote_file(win, r, path, *, session=None, first=None, size=None, h
             if prog_toast is None or now - last_update[0] < 0.2:
                 return
             last_update[0] = now
-            title = wording.say("file_view.downloading_progress", name=name, done=format_size(done),
-                                total=format_size(total)) if total else wording.say("file_view.downloading", name=name)
+            title = wording.say("file_view.downloading_progress", name=name, done=wording.format_bytes(done),
+                                total=wording.format_bytes(total)) if total else wording.say("file_view.downloading", name=name)
             GLib.idle_add(lambda t=title: (prog_toast.set_title(GLib.markup_escape_text(t)), False)[1])
 
         def worker():

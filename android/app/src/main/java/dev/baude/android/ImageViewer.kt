@@ -551,8 +551,7 @@ private fun ViewerStage(st: ViewerState) {
             ?: item.name ?: item.url ?: Wording.Images.untitled
         val bytes = img?.bytes?.size ?: 0
         val info = listOfNotNull(
-            img?.let { "${it.w}×${it.h} · " + if (bytes / 1024.0 >= 1024) Wording.Images.sizeMb(mb = String.format(java.util.Locale.ROOT, "%.1f", bytes / 1024.0 / 1024))
-                else Wording.Images.sizeKb(kb = String.format(java.util.Locale.ROOT, "%.0f", bytes / 1024.0)) },
+            img?.let { "${it.w}×${it.h} · ${formatBytes(bytes, ByteStyle.IMAGE)}" },
             if (n > 1) "${st.index + 1} / $n" else null,
             if (zoom > 1.01f) "${Math.round(zoom * 100)}%" else null).joinToString("  ·  ")
         val hostFile = hostHit(item) != null

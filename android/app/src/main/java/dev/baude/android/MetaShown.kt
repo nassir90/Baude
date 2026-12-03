@@ -3,7 +3,6 @@ package dev.baude.android
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -526,5 +525,5 @@ fun metaReport(): String {
 fun copyMetaReport(ctx: Context) {
     val app = ctx.applicationContext
     app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(Wording.Meta.copyTip, metaReport()))
-    Toast.makeText(app, Wording.Meta.copied, Toast.LENGTH_SHORT).show()
+    toast(Wording.Meta.copied, ctx = app)
 }

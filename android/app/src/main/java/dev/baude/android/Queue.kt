@@ -1,7 +1,6 @@
 package dev.baude.android
 
 import android.content.Context
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -426,5 +425,5 @@ private fun heldSend(ctx: Context, chat: Chat, h: Msg.HeldMessage, working: Bool
         subscriptionOff(chat) -> Wording.HeldSend.whileDisabled
         else -> null
     }
-    if (why != null) Toast.makeText(ctx, why, Toast.LENGTH_SHORT).show() else Mesh.held(chat, h.id.orEmpty(), true)
+    if (why != null) toast(why, ctx = ctx) else Mesh.held(chat, h.id.orEmpty(), true)
 }

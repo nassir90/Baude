@@ -1,6 +1,5 @@
 package dev.baude.android
 
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -209,7 +208,7 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
     val ctx = LocalContext.current
     val d = remember(hostId, sid) { DocsState.of(hostId, sid) }
     val m = remember(hostId, sid) { MemoryState.of(hostId, sid) }
-    val say = { t: String -> Toast.makeText(ctx, t, Toast.LENGTH_SHORT).show() }
+    val say = { t: String -> toast(t, ctx = ctx) }
     var tree by remember(hostId, sid) { mutableStateOf(false) }
     LaunchedEffect(here) {
         if (here) { d.list(); d.refresh(say); m.load() }

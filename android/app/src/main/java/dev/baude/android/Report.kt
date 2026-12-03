@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -48,7 +47,7 @@ fun copyReport(ctx: Context, hostId: String, sid: String) {
         Handler(Looper.getMainLooper()).post {
             app.getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText(Wording.Window.copyTranscript, text))
-            Toast.makeText(app, Wording.Window.transcriptCopied, Toast.LENGTH_SHORT).show()
+            toast(Wording.Window.transcriptCopied, ctx = app)
         }
     }
 }

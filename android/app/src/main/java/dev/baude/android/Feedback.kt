@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
 import android.os.Build
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -191,12 +190,12 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
         Outbox.keep(id, toMarkdown(text), full, h ?: "", FeedbackDraft.captures.toList())
         FeedbackDraft.clear()
         back()
-        Toast.makeText(app, if (h != null) Wording.Feedback.savedFiling else Wording.Feedback.saved, Toast.LENGTH_LONG).show()
+        toast(if (h != null) Wording.Feedback.savedFiling else Wording.Feedback.saved, long = true, ctx = app)
         if (h != null) Outbox.send(id, h) { r ->
             if (r.optString("op") == Op.FEEDBACK_FILED) {
-                Toast.makeText(app, Wording.Feedback.filed(repo = Msg.FeedbackFiled.from(r).repo.orEmpty()), Toast.LENGTH_LONG).show()
+                toast(Wording.Feedback.filed(repo = Msg.FeedbackFiled.from(r).repo.orEmpty()), long = true, ctx = app)
             } else if (!repo.isNullOrBlank()) {
-                Toast.makeText(app, Wording.Feedback.notFiledWhy(repo = repo, why = said(Msg.Error.from(r))), Toast.LENGTH_LONG).show()
+                toast(Wording.Feedback.notFiledWhy(repo = repo, why = said(Msg.Error.from(r))), long = true, ctx = app)
             }
         }
     }

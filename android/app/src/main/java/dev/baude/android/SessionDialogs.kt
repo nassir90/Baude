@@ -1,6 +1,5 @@
 package dev.baude.android
 
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,11 +25,6 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-
-/** A short note, as Baude's toast. */
-fun toast(text: String) {
-    Toast.makeText(Mesh.app, text, Toast.LENGTH_SHORT).show()
-}
 
 /** A name with its spaces tidied (Baude's " ".join(text.split())). */
 fun tidy(text: String): String = text.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")

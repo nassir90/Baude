@@ -7,7 +7,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -617,7 +616,7 @@ fun take(ctx: Context, chat: Chat, uris: List<Uri>) {
             main.post {
                 chat.preparing.value -= 1
                 if (picked != null) chat.files.add(picked)
-                if (why != null) Toast.makeText(ctx, why, Toast.LENGTH_SHORT).show()
+                if (why != null) toast(why, ctx = ctx)
             }
         }
     }

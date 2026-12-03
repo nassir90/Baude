@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -309,7 +308,7 @@ fun ArtifactsPage(chat: Chat) {
     fun open(url: String) = try {
         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     } catch (_: Exception) {
-        Toast.makeText(ctx, "No browser to open it in", Toast.LENGTH_SHORT).show()
+        toast("No browser to open it in", ctx = ctx)
     }
     Scrolled {
         BoxedList(chat.artifacts.toList(), Wording.SidePanel.noArtifacts) { a ->
@@ -321,7 +320,7 @@ fun ArtifactsPage(chat: Chat) {
                         Button(Wording.Common.open) { open(a.url) }
                         IconButton(Adwaita.EditCopy, Wording.Artifacts.copyLink) {
                             ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Artifact", a.url))
-                            Toast.makeText(ctx, Wording.Tabs.linkCopied, Toast.LENGTH_SHORT).show()
+                            toast(Wording.Tabs.linkCopied, ctx = ctx)
                         }
                     }
                 })

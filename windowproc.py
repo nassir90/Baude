@@ -1037,7 +1037,7 @@ class WindowProc:
         self.remember_own_writes()
         if self.busy and self.proc is not None:
             self.detach_proc()  # (the turn goes on: detach_proc)
-        self.session_id, self.resume_pending, self.view_path, self.remote, self.desktop_chat = None, False, None, None, False
+        self.resume_pending, self.view_path, self.remote, self.desktop_chat = False, None, None, False
         MarkdownView.remote = None
         MarkdownView.base_dir = self.run_cwd  # (a network session's folder is its server's: open_remote)
         self.tail.stop()

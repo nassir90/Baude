@@ -17,6 +17,7 @@ once as it starts, so it's in no environment its tools inherit. A Codex account 
 `codex login --with-api-key` writes it)."""
 import glob
 import os
+import re
 import shutil
 import sqlite3
 import threading
@@ -191,9 +192,27 @@ def model_family(provider, model):
     low = model.lower()
     if "gemini" in low:
         return "gemini"
-    if any(tok in low for tok in ("claude", "gpt", "opus", "sonnet", "haiku", "o1", "o3", "o4")):
+    if any(tok in low for tok in ("claude", "gpt", "opus", "sonnet", "haiku", "fable")) or re.search(r"(?:^|[/:_-])o[134]\b", low):
         return "claude_gpt"
     return None
+
+
+def all_families_exhausted(limits, provider="antigravity", spent_model=None):
+    """Whether limits confirm every quota family on provider is exhausted (counting spent_model's family as exhausted).
+    Returns False when limits are missing or any other family isn't confirmed exhausted."""
+    if not limits:
+        return False
+    if provider != "antigravity":
+        return limits_exhausted(limits, provider)
+    rows = [(k, p, *rest) for k, p, *rest in limits if isinstance(p, (int, float)) and "overage" not in str(k)]
+    spent_fam = model_family("antigravity", spent_model)
+    for fam in _ANTIGRAVITY_FAMILIES:
+        if fam == spent_fam:
+            continue
+        fam_rows = [r for r in rows if str(r[0]).startswith(fam + "_")]
+        if not fam_rows or not any(r[1] >= 100 for r in fam_rows):
+            return False
+    return True
 
 
 def _spent_windows(limits, provider="claude", model=None):

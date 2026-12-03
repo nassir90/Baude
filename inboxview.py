@@ -30,7 +30,7 @@ import pickers  # noqa: E402
 import videos  # noqa: E402
 from baudelib import providers as providerslib  # noqa: E402
 from baudelib import tokens, toolnames, wording  # noqa: E402
-from baudelib.client import chat_name  # noqa: E402
+from baudelib.client import chat_name, unseen as turn_unseen  # noqa: E402
 from baudelib.tasks import number_of  # noqa: E402
 from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
 import widgets  # noqa: E402
@@ -1334,14 +1334,18 @@ class InboxPage(Gtk.ScrolledWindow):
 
     def fill_others(self):
         listed = [s for s in network().sessions() if not s.get("archived") and not s.get("draft")]
-        pending = [s for s in listed if s.get("state") == "waiting" or s.get("asks") or s.get("cut")]
+        # (and each chat whose last turn's end nobody's seen yet: its blue dot at the right, gone as it's opened and
+        # read, BaudeInternal#442: what its notification's about is here too)
+        pending = [s for s in listed if s.get("state") == "waiting" or s.get("asks") or s.get("cut") or
+                   turn_unseen(s) and s.get("state") != "working" and
+                   getattr(s.get("server"), "state", None) == "alive"]  # (a gone host's: not known to be unread now)
         every = self.running_hosts().picked() == "all"
         shown = {key for key, _where, _name in self.running_hosts().shown()}
         at_work = [s for s in listed if (s.get("state") == "working" or s.get("task_runs")) and s not in pending]
         running = [s for s in at_work if every or host_key_of(s) in shown]  # (filtered to none: its heading stays)
         def up(s):  # (its host there now or not: rows drawn while it was gone drawn again as it's back, #376)
             return getattr(s.get("server") or s.get("remote"), "state", None)
-        key = tuple((s["id"], s.get("state"), s.get("cut"), up(s),
+        key = tuple((s["id"], s.get("state"), s.get("cut"), up(s), turn_unseen(s),
                      tuple((a.get("request_id"), a.get("tool"), str(a.get("input"))) for a in s.get("asks") or []))
                     for s in pending) + \
             ("|", bool(at_work)) + tuple((s["id"], up(s), s.get("state"), s.get("model"), str(s.get("task_runs")))
@@ -1399,7 +1403,8 @@ class InboxPage(Gtk.ScrolledWindow):
                                             css_classes=["flat"])
                             go.connect("clicked", lambda _b, session=s, host=remote: self.continue_cut(host, session))
                             row.get_child().append(go)
-                    row.dot.set_state("waiting")
+                    row.dot.set_state("waiting" if s.get("cut") or s.get("state") == "waiting" or s.get("asks")
+                                      else "done")
                 else:
                     row.dot.set_state("working" if s.get("state") == "working" else "inactive")
                     tag = Gtk.Label(label=running_said(s), valign=Gtk.Align.CENTER, ellipsize=Pango.EllipsizeMode.END,

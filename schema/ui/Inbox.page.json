@@ -300,7 +300,8 @@
           "issue": "BaudeInternal#326"
         }
       ]
-    }
+    },
+    {"said": "(BaudeInternal#442, from the owner's Inbox answer, paraphrased) notifications that aren't in the Inbox make no sense; finished turns as full Inbox items would be bloated: put them in Pending, with a blue indicator at the right", "rule": "Every app's Inbox lists under Pending each chat whose last turn ended and nobody's seen yet (its host reached), with the blue dot at the right, gone once it's opened and read anywhere; so what a turn's notification is about is in the Inbox too.", "decided": "2026-12-03", "source": [{"issue": "BaudeInternal#442"}]}
   ],
   "scenes": [
     "inbox-list",

@@ -452,6 +452,16 @@
           "issue": "BaudeInternal#534"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#424, from the owner's Inbox answer, paraphrased) a message sent on a chat whose subscription is disabled shouldn't end as an error and a revert that can't work; it goes back as not sent, but queued, as messages that can't go for want of a connection wait; when the subscription's back, they go",
+      "rule": "Every app lets a chat whose subscription is out (disabled, or exhausted till it resets) be written in: what's sent is queued on its host, its banner saying it waits, and the host sends the queue once the subscription's back (hostqueue.paused, send_ready); disabling a subscription keeps its chats' queues, never moves them to held.",
+      "decided": "2026-12-03",
+      "source": [
+        {
+          "issue": "BaudeInternal#424"
+        }
+      ]
     }
   ]
 }

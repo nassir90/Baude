@@ -1407,17 +1407,20 @@ class ServerSessions:
             for s in list(self.sessions.values()):
                 if s.subscription() != key:
                     continue
+                taken = []  # (what was sent at its turn, not taken yet: queued again, to go once it's back)
                 for message, said, _by in s.queued:
                     content = message.get("content")
                     text = content if isinstance(content, str) else "".join(
                         b.get("text", "") for b in content or () if isinstance(b, dict) and b.get("type") == "text")
-                    s.meta["held"] = (s.meta.get("held") or []) + [{"id": said if isinstance(said, str) else str(uuid.uuid4()),
-                                                                     "text": text, "shown": None, "sender": None,
-                                                                     "at": time.time()}]
+                    taken.append({"id": said if isinstance(said, str) else str(uuid.uuid4()), "text": text,
+                                  "content": content if content is not None else text, "at": time.time(),
+                                  "sender": None})
                 if s.queued:
                     s.queued = []
+                if taken or hostqueue.kept(s)["turns"]:  # (its queue waits for the subscription, sent once it's back:
+                    hostqueue.put(self, s, taken + hostqueue.kept(s)["turns"], None)  # send_ready, BaudeInternal#424)
+                    s.meta["queue_paused"] = True
                     self.save(s)
-                hostqueue.hold(self, s)  # (what its heads queued: held the same, so they show why and nothing's stuck)
                 if s.proc is not None and not getattr(s.proc, "stopping", False):
                     s.proc.stopping, s.proc.restarting = True, False
                     s.proc.kill()
@@ -1725,6 +1728,7 @@ class ServerSessions:
                     self.notes_seen, self.dirty = seen, True
         with self.lock:
             self.archive_bot_children()
+            hostqueue.send_ready(self)  # (queues that waited for their subscription: sent, now it's back)
             for s in list(self.sessions.values()):
                 grew = self.rescan(s)
                 self.dirty |= grew

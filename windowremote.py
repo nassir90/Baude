@@ -37,7 +37,7 @@ import meshui  # noqa: E402  (a daemon's pending restart and what it waits for: 
 import metalook  # noqa: E402
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; see widgets.py)
 import telemetryview  # noqa: E402  (its chats' activity, told to this machine's host)
-from chatparts import fmt_tokens  # noqa: E402,F401
+from chatparts import AgentBubble, fmt_tokens  # noqa: E402,F401
 from widgets import load_settings, pretty_path, save_settings, toast  # noqa: E402,F401
 from markdownview import MarkdownView, sel_label  # noqa: E402,F401
 from startup import trace  # noqa: E402
@@ -126,6 +126,7 @@ class MeshCard(ToolCard):
     call's); under it, once it's come, what the chat said back. Prompt (Message) opens what it was given."""
 
     def __init__(self, name, tool_id):
+        self.bubble = None  # (message_chat's: AgentBubble, set before anything draws its header)
         self.reply, self.answer_view, self.mark, self.began = {}, None, None, time.time()  # (began: as it's
         super().__init__(name, tool_id)                                                     # made, a live call's start)
         self.add_css_class("mesh-card")
@@ -159,6 +160,16 @@ class MeshCard(ToolCard):
         self.grid.set_margin_start(10)
         self.grid.set_margin_end(10)
         self.grid.set_column_homogeneous(True)  # (what opens under the line as wide as the card: its line's gone)
+        self.frame = frame
+        if self.base == "message_chat":  # (a message to another chat: drawn as that chat draws it, the same bubble,
+            # "to" it at its top and at the left, where this chat's agent's words are: BaudeInternal#427)
+            self.said_view = MarkdownView("")
+            self.bubble = AgentBubble(self.said_view, outgoing=True)
+            self.bubble.who.connect("activate-link", lambda *_: self.open_chat() or True)
+            frame.remove_css_class("tool-card")
+            head.set_visible(False)
+            frame.prepend(self.bubble)
+            self.input_toggle.set_visible(False)
         click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
         click.connect("released", lambda g, _n, x, y: g.get_widget().contains(x, y) and self.open_chat())
         head.add_controller(click)
@@ -245,6 +256,21 @@ class MeshCard(ToolCard):
             bits.append("its host went before it answered")
         self.title.set_markup(f"<b>{html.escape(title)}</b>")
         self.sub.set_text(" · ".join(bits))
+        if self.bubble is not None:
+            plain = self.state != "error" and self.asking is None  # (failed, or asked about: its card's frame and
+            (self.frame.remove_css_class if plain else self.frame.add_css_class)("tool-card")  # line back, its
+            self.head.set_visible(not plain)  # error or its buttons in it, as any call's)
+            if self.state == "running":
+                bits.append(wording.say("senders.waiting_answer") if self.input.get("wait", True) is not False
+                            else wording.say("senders.sending"))
+            to = wording.say("senders.to_who", who=f'<a href="chat">{html.escape(title)}</a>')
+            self.bubble.who.set_markup(" · ".join([wording.say("senders.on", who=to, where=html.escape(host)) if host else to] +
+                                                  [html.escape(b) for b in bits[1:]]))
+            listed_bot = (listed or {}).get("bot")
+            self.bubble.set_face(title if listed_bot else None, remote_info(listed) if listed_bot else None)
+            said = str(self.input.get("text") or "")
+            if said != self.said_view.text:
+                self.said_view.set_text(said)
         self.sub.set_tooltip_text(slug if self.base in STARTS_SESSION else None)
         self.head_tip(listed, host)
 
@@ -275,6 +301,11 @@ class MeshCard(ToolCard):
     def ask(self, buttons):
         super().ask(buttons)
         buttons.set_margin_bottom(8)
+        self.refresh_header()  # (a message's bubble: its card's frame and line back while it's asked about)
+
+    def answered(self):
+        super().answered()
+        self.refresh_header()
 
     def build_input(self):
         fresh = self.input_box is None

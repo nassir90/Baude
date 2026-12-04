@@ -75,7 +75,6 @@ def css():
     border-radius: {tokens.px("radius.card")}px; }}  /* (in its chat: drawn as a tool call is, the inside's colour in it
     and the rule's border, as Meta's settings are Settings' turned inside out) */
 .ask-picture {{ border-radius: 12px; }}
-.sender-from link {{ color: inherit; text-decoration: none; }}  /* (#378: opens its chat, as it's clicked; not drawn as a link) */
 .ask-picture-frame {{ border-radius: 12px; border: 1px solid alpha(currentColor, 0.12); }}
 .ask-preview {{ border-radius: 10px; border: 1px solid alpha(currentColor, 0.12); }}
 .ask-number {{ min-width: 20px; min-height: 20px; padding: 0; border-radius: 99px; font-size: 0.85em;

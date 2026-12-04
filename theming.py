@@ -169,6 +169,8 @@ dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-of
 .user-bubble.sender-bubble { background: alpha(@view_fg_color, 0.07); }  /* (a message from another than you:
    grey, as a queued one is, not your accent: SenderTurn; held, grey words too: HeldTurn) */
 .sender-from { font-size: 0.85em; color: alpha(@view_fg_color, 0.6); }
+.sender-from link { color: inherit; text-decoration: none; }  /* (#378: opens its chat as it's clicked, not drawn as a
+   link: the Inbox's from lines and the chats' bubbles alike, #427) */
 .tool-card { border: 1px solid @baude_rule; border-radius: {radius.card}; padding: {gap.card-v} {gap.card-h}; }
 .api-error { margin-left: 11px; margin-right: 11px; }  /* (its text where a .tool-card's is: border and padding in) */
 .tool-card.error { border-color: @error_color; }

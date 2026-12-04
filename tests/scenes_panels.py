@@ -1868,3 +1868,27 @@ def _(app):
     win.transcript.append(bubble)
     T.pump(1.0)
     return win
+
+
+@scene("55y-network-pick-cut-paste", "Two chats picked with Ctrl (lit), right-clicked: the menu for both (Archive, Move "
+                                     "to Trash, Cut); one cut and pasted under Fern: its host puts it under her "
+                                     "(BaudeInternal#525)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    server = NET["lab"][0]
+    a, b = NET["ids"]["List the files in the build folder"], NET["ids"]["Speed up the tokenizer's hot loop"]
+    fern = NET["ids"]["Plan the Q1 roadmap"]
+    sb = win.sidebar
+    sb.cut = [a]
+    sb.paste_cut(sb.find_info(fern))
+    T.wait_for(lambda: server.sessions[a].meta.get("spawned_by") == fern, "pasted under Fern", 20)
+    T.pump(1.0)
+    sb.chosen = [b, a]
+    sb.mark_picked()
+    T.pump(0.3)
+    row = sidebar_row(win, "Speed up the tokenizer's hot loop")
+    sb.show_menu(row, 40, 10)
+    T.pump(0.8)
+    win.keep = sb.menu
+    return win

@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-from baudelib import tokens  # noqa: E402  (Baude's measures: schema/tokens, the Android app's too)
+from baudelib import tokens, wire  # noqa: E402  (Baude's measures: schema/tokens, the Android app's too)
 from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 
 import gi
@@ -181,6 +181,13 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         self.list = TreeList(selection_mode=Gtk.SelectionMode.SINGLE)
         self.list.add_css_class("navigation-sidebar")
         self.list.connect("row-activated", self.on_activate)
+        # (several chats picked, as a file manager's: Ctrl (⌘) and a click adds one or takes it out, Shift and a click
+        # the run from the last picked; right-clicked, the menu's for them all; cut ones dim till pasted under a Bot:
+        # BaudeInternal#525)
+        self.chosen, self.cut, self.pick_anchor = [], [], None
+        picking = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        picking.connect("pressed", self.pick_pressed)
+        self.list.add_controller(picking)
         self.scroller = Gtk.ScrolledWindow(child=self.list, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.append(self.scroller)
         # (at the foot, under a rule from the chats: Update, while a new version waits: show_update_bars; each host's
@@ -194,7 +201,9 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         keys.connect("key-pressed", self.on_key)
         self.list.add_controller(keys)
         actions = Gio.SimpleActionGroup()
-        for name, fn in (("rename", self.ask_rename), ("archive", self.archive), ("unarchive", self.unarchive),
+        for name, fn in (("bulk_archive", self.archive_picked), ("bulk_trash", self.ask_trash_picked),
+                         ("cut", self.cut_picked), ("paste", self.paste_cut),
+                         ("rename", self.ask_rename), ("archive", self.archive), ("unarchive", self.unarchive),
                          ("trash", self.ask_trash), ("hide", self.hide_remote), ("stop", self.stop_remote),
                          ("make_bot", self.ask_bot), ("unbot", self.unbot), ("rotate", self.rotate), ("demote", self.demote),
                          ("access", self.ask_access), ("new_session", self.new_agent_session)):
@@ -1050,6 +1059,98 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         for row, mine in ((self.inbox_row, "inbox"), (self.meta_row, "meta")):
             (row.add_css_class if name == mine else row.remove_css_class)("current")
 
+    def chat_rows(self):
+        """The rows that are chats (each with its info), as listed."""
+        row = self.list.get_first_child()
+        while row is not None:
+            if isinstance(row, Gtk.ListBoxRow) and (getattr(row, "info", None) or {}).get("id"):
+                yield row
+            row = row.get_next_sibling()
+
+    def pick_pressed(self, gesture, _n, _x, y):
+        """A click on a chat: with Ctrl (⌘) it's picked or let go of, with Shift the run from the last one picked to
+        it, the chat open left as it is; a plain click lets them all go (it opens the chat, as ever)."""
+        row = self.list.get_row_at_y(int(y))
+        sid = (getattr(row, "info", None) or {}).get("id") if row is not None else None
+        mods = gesture.get_current_event_state()
+        if not sid or not mods & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK |
+                                  Gdk.ModifierType.SHIFT_MASK):
+            if self.chosen:
+                self.chosen = []
+                self.mark_picked()
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        if not self.chosen and self.win.session_id and self.win.session_id != sid:
+            self.chosen = [self.win.session_id]  # (the open chat the first of them, as a list's selection is)
+        if mods & Gdk.ModifierType.SHIFT_MASK and self.pick_anchor:
+            ids = [r.info["id"] for r in self.chat_rows()]
+            if self.pick_anchor in ids:
+                a, b = sorted((ids.index(self.pick_anchor), ids.index(sid)))
+                self.chosen = list(dict.fromkeys(self.chosen + ids[a:b + 1]))
+        elif sid in self.chosen:
+            self.chosen.remove(sid)
+        else:
+            self.chosen.append(sid)
+        self.pick_anchor = sid
+        self.mark_picked()
+
+    def mark_picked(self):
+        """Each row lit if it's picked, dimmed if it's cut (and waiting to be pasted)."""
+        for row in self.chat_rows():
+            (row.add_css_class if row.info["id"] in self.chosen else row.remove_css_class)("picked")
+            (row.add_css_class if row.info["id"] in self.cut else row.remove_css_class)("cut")
+
+    def chosen_infos(self):
+        return [i for i in (self.find_info(sid) for sid in self.chosen) if i is not None]
+
+    def archive_picked(self, _info=None):
+        for info in self.chosen_infos():
+            self.archive(info)
+        self.chosen = []
+        self.mark_picked()
+
+    def ask_trash_picked(self, _info=None):
+        infos = self.chosen_infos()
+        if not infos:
+            return
+        dlg = Adw.AlertDialog(heading=wording.say("sidebar.trash_n_heading", n=len(infos)),
+                              body=wording.say("sidebar.trash_n_body"), default_response="cancel",
+                              close_response="cancel")
+        dlg.add_response("cancel", wording.say("common.cancel"))
+        dlg.add_response("trash", wording.say("trash.move"))
+        dlg.set_response_appearance("trash", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def gone(*_):
+            for info in infos:
+                self.trash(info)
+            self.chosen = []
+            self.mark_picked()
+        dlg.connect("response", lambda d, r: r == "trash" and gone())
+        self.dialog = dlg
+        dlg.present(self.win)
+
+    def cut_picked(self, _info=None):
+        self.cut, self.chosen = list(self.chosen), []
+        self.mark_picked()
+
+    def paste_cut(self, bot):
+        """The chats cut, put under a Bot (its host's nest): only those on its host; the rest said, left cut."""
+        if bot is None or not bot.get("bot"):
+            return
+        r, moved, away = bot.get("remote"), [], []
+        for info in [i for i in (self.find_info(sid) for sid in self.cut) if i is not None]:
+            if info.get("remote") is not r or r is None:
+                away.append(info["id"])
+                continue
+            moved.append(info["id"])
+            r.request({"op": "nest", "session": info["id"], "under": bot["id"]},
+                      lambda reply, n=chat_name(info): reply.get("op") == "error" and toast(self, wording.say(
+                          "trash.host_refused", host=remote_name(r), op="nest", why=wire.said(reply))))
+        self.cut = away
+        self.mark_picked()
+        if away:
+            toast(self, wording.say("sidebar.paste_other_host", n=len(away), bot=bot["bot"].get("name") or "Bot"))
+
     def meta_marks(self):
         """{session id: (how, note, action)}: the chats Meta's changed and that aren't kept so yet, and those it's
         highlighted (BaudeMeta.marks)."""
@@ -1091,6 +1192,9 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         row.info, row.dot, row.depth, row.tree_anchor = info, dot, 0, avatar
         if info["id"] == getattr(self, "ref_lit", None):
             row.add_css_class("ref-lit")
+        for kind, ids in (("picked", self.chosen), ("cut", self.cut)):  # (picked, or cut: as it's listed again)
+            if info["id"] in ids:
+                row.add_css_class(kind)
         if (mark := getattr(self, "marks", {}).get(info["id"])) is not None:  # (Meta's change: metalook.mark_row)
             metalook.mark_row(row, ("chat", info["id"]), mark, self.win.panel.meta, title)
         self.shade_found(title)  # (over a Meta mark's colour, if it has one)
@@ -1177,6 +1281,9 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         row.info, row.dot, row.depth, row.tree_anchor = info, dot, depth, title
         if info["id"] == getattr(self, "ref_lit", None):  # (picked in @'s list: light_ref)
             row.add_css_class("ref-lit")
+        for kind, ids in (("picked", self.chosen), ("cut", self.cut)):  # (picked, or cut: as it's listed again)
+            if info["id"] in ids:
+                row.add_css_class(kind)
         if (mark := getattr(self, "marks", {}).get(info["id"])) is not None:  # (Meta's change: metalook.mark_row)
             metalook.mark_row(row, ("chat", info["id"]), mark, self.win.panel.meta, title)
         self.shade_found(title)  # (over a Meta mark's colour, if it has one)

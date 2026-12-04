@@ -116,6 +116,7 @@ Make one of your tasks, or change one (by its id; a field left out kept as it wa
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string |  | A task's id, to change it |
 | `name` | string |  |  |
 | `runtime` | `python` \| `shell` \| `bot` |  | bot: the script is a prompt you're given as a turn |
@@ -137,6 +138,7 @@ Run one of your tasks now, its form filled with inputs (the rest by default). Yo
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string | yes |  |
 | `inputs` | object |  |  |
 | `wait` | boolean |  |  |
@@ -148,6 +150,7 @@ One run of one of your tasks, and its log.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `run` | string | yes |  |
 
 ### `answer_task`
@@ -157,6 +160,7 @@ Answer an ask of one of your tasks' runs whose message says to answer with this 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `run` | string | yes | The asking run's id (its table's run) |
 | `answer` | object |  | The form's fields, by name: each a text, number, true or false, or one of a choice's choices |
 | `text` | string |  | The answer to an ask with no form |

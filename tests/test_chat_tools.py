@@ -102,7 +102,16 @@ class ChatToolsTests(unittest.TestCase):
             mesh.bot_docs({"action": "list"})  # (none named: its own, here)
             with self.assertRaises(ValueError):
                 mesh.tasks({"session": "Nobody"})
-        self.assertEqual([(w, m["session"]) for w, m in calls], [(far, "bot-2"), (far, "bot-2"), (mesh.local, "me")])
+            listed = mesh.sessions
+            mesh.sessions = lambda where: listed(where) + ([{"id": "bot-3", "bot": {"name": "juniper"}}]
+                                                           if where is mesh.local else [])
+            with self.assertRaisesRegex(ValueError, "2 Bots"):  # (two of that name: which isn't guessed)
+                mesh.tasks({"session": "Juniper"})
+            mesh.sessions = lambda where: listed(where) + ([{"id": "x", "bot": {"name": "bot-2"}}]
+                                                           if where is mesh.local else [])
+            mesh.tasks({"session": "bot-2"})  # (an id, though a Bot here's called that: the id's)
+        self.assertEqual([(w, m["session"]) for w, m in calls], [(far, "bot-2"), (far, "bot-2"), (mesh.local, "me"),
+                                                                    (far, "bot-2")])
 
 
 if __name__ == "__main__":

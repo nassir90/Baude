@@ -108,7 +108,8 @@ SCHEMAS = {
                  "exception handed to you). A shell script gets its inputs as $BAUDE_IN_<FIELD>. A trigger's payload "
                  "fills a field of the same name, or the one fills maps it to. Saving a new script makes a new "
                  "version.",
-                 {"session": BOT, "id": {"type": "string", "description": "A task's id, to change it"},
+                 {"session": BOT, "host": BOT_HOST,
+                  "id": {"type": "string", "description": "A task's id, to change it"},
                   "name": {"type": "string"},
                   "runtime": {"type": "string", "enum": ["python", "shell", "bot"],
                               "description": "bot: the script is a prompt you're given as a turn"},
@@ -141,15 +142,17 @@ SCHEMAS = {
     "run_task": ("Run one of your tasks now, its form filled with inputs (the rest by default). Your own task's run is started and given at once (wait true: waited for until it ends or asks you, "
                  "as you can only answer once this turn's over); another Bot's is waited for until it ends (wait "
                  "false: at once). Gives its record and log; task_run reads it again.",
-                 {"session": BOT, "id": {"type": "string"}, "inputs": {"type": "object"},
+                 {"session": BOT, "host": BOT_HOST, "id": {"type": "string"}, "inputs": {"type": "object"},
                   "wait": {"type": "boolean"}}, ["id"]),
-    "task_run": ("One run of one of your tasks, and its log.", {"session": BOT, "run": {"type": "string"}}, ["run"]),
+    "task_run": ("One run of one of your tasks, and its log.",
+                 {"session": BOT, "host": BOT_HOST, "run": {"type": "string"}}, ["run"]),
     "answer_task": ("Answer an ask of one of your tasks' runs whose message says to answer with this tool "
                     "(mcp__mesh__answer_task); the run's id is in its table. With a form, answer is an object of its "
                     "fields (the ask lists them); with none, text. Its run goes on as soon as you've answered: what "
                     "you say besides is only commentary. A wrong answer is refused with what's wrong: call it again. "
                     "A message from a task that doesn't say to use this tool is answered in your reply, not with it.",
-                    {"session": BOT, "run": {"type": "string", "description": "The asking run's id (its table's run)"},
+                    {"session": BOT, "host": BOT_HOST,
+                     "run": {"type": "string", "description": "The asking run's id (its table's run)"},
                      "answer": {"type": "object", "description": "The form's fields, by name: each a text, number, "
                                                                  "true or false, or one of a choice's choices"},
                      "text": {"type": "string", "description": "The answer to an ask with no form"}}, ["run"]),
@@ -354,6 +357,7 @@ class Mesh:
         chats lists it, its case aside)."""
         places = [self.where(host)] if host else [self.local] + [
             {"via": "mesh", "host": h["id"], **self.relay} for h in self.hosts() if not h["here"] and h["reachable"]]
+        named, key = [], str(session).strip().casefold()
         for where in places:
             try:
                 listed = self.sessions(where)
@@ -362,11 +366,17 @@ class Mesh:
                     raise
                 continue
             for s in listed:
-                if s["id"] == session or bots and ((s.get("bot") or {}).get("name") or "").casefold() == \
-                        session.casefold():
+                if s["id"] == session:  # (an id first, wherever it is: a name never takes its place)
                     return where, s
+                if bots and s.get("bot") and (s["bot"].get("name") or "").strip().casefold() == key:
+                    named.append((where, s))
+        if len(named) == 1:
+            return named[0]
+        if named:
+            raise ValueError(f"{len(named)} Bots are called {session}: give its session id, or its host "
+                             f"(chats lists them, bots: true)")
         raise ValueError(f"no {'Bot' if bots else 'chat'} {session} {'on ' + host if host else 'in the mesh'}: "
-                         f"chats lists them")
+                         f"chats lists them{' (bots: true)' if bots else ''}")
 
     def channel(self, where, timeout=10):
         """(channel, info) for where, as from this chat (relay's as, or on its host's socket hello's): what's sent on
@@ -640,15 +650,18 @@ class Mesh:
                                         "waited": own and a.get("wait", False) is True})["run"]
         end = time.monotonic() + WAIT_MAX_S
         while a.get("wait", not own) is True and time.monotonic() < end:
-            got = self.task_run({"session": sid, "host": a.get("host"), "run": run["id"]})
+            got = self._task_run(where, sid, run["id"])
             if got["run"]["status"] not in ("running", "asking") or own and got["run"]["status"] == "asking":
                 return got
             time.sleep(1)
-        return self.task_run({"session": sid, "host": a.get("host"), "run": run["id"]})
+        return self._task_run(where, sid, run["id"])
 
     def task_run(self, a):
-        where, sid = self._bot_at(a)
-        got = self.request(where, {"op": "task_run", "session": sid, "run": a["run"]})
+        return self._task_run(*self._bot_at(a), a["run"])
+
+    def _task_run(self, where, sid, run):
+        """A run of a Bot's task as its host has it now (where: as _bot_at found it, once: run_task's waits too)."""
+        got = self.request(where, {"op": "task_run", "session": sid, "run": run})
         return {"run": got["run"], "log": got.get("log") or []}
 
     def answer_task(self, a):

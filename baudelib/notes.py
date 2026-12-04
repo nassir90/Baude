@@ -364,7 +364,7 @@ def _edits_read(saved):
 
 def _edits_write(edits):
     path = edits_path()
-    atomicfile.write_json(path, {"edits": edits}, sync=True, indent=1, ensure_ascii=False)
+    atomicfile.write_json(path, {"edits": edits}, sync=True, strict=True, indent=1, ensure_ascii=False)  # (callers say why)
 
 
 def _edits_moved(moved):

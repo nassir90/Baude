@@ -181,9 +181,10 @@ def trash(path):
     return target
 
 
-def _write_json(path, data):
-    """data written to path whole (atomicfile: a full disk's said, not raised: what's in memory goes on)."""
-    return atomicfile.write_json(path, data, indent=1)
+def _write_json(path, data, strict=False):
+    """data written to path whole (atomicfile: a full disk's said, not raised, what's in memory going on; strict:
+    raised, for a caller that must say it wasn't kept)."""
+    return atomicfile.write_json(path, data, strict=strict, indent=1)
 
 
 def _read_json(path):
@@ -768,9 +769,9 @@ def _mtime(path):
         return None
 
 
-def _write_text(path, text):
-    """A file's text replaced whole (written beside it, then moved over it: never half there)."""
-    return atomicfile.write(path, text)
+def _write_text(path, text, strict=False):
+    """A file's text replaced whole (written beside it, then moved over it: never half there; strict: _write_json's)."""
+    return atomicfile.write(path, text, strict=strict)
 
 
 class AlreadyRunning(OSError):

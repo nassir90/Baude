@@ -402,20 +402,27 @@ class Access:
         if name not in RULES:
             raise ValueError(wording.say("access.bad_rule"))
         rule = clean(rule)
-        from baudelib.serverstate import _write_json
         with self.lock:
             self.rules[name] = rule
             kept_together(self.rules, name)
-            _write_json(self.path, {"rules": self.rules, "groups": self.groups})
+            self._keep()
 
     def set_groups(self, groups):
         """The host's groups of hosts set (groups: {name: member ids}), and kept: ValueError if they can't be. A rule
         naming a group that's gone lets none of it in."""
         groups = clean_groups(groups)
-        from baudelib.serverstate import _write_json
         with self.lock:
             self.groups = groups
-            _write_json(self.path, {"rules": self.rules, "groups": self.groups})
+            self._keep()
+
+    def _keep(self):
+        """(lock held) The rules and groups written: ValueError if they can't be (a full disk), not kept quietly
+        in memory only to be lost (BaudeInternal#537)."""
+        from baudelib.serverstate import _write_json
+        try:
+            _write_json(self.path, {"rules": self.rules, "groups": self.groups}, strict=True)
+        except OSError as e:
+            raise ValueError(f"{os.path.basename(self.path)}: {e.strerror or e}") from None
 
     def set_own(self, meta, name, rule):
         """A chat's own rule name (manage_read or manage_write) set in its meta (rule None: the host's again), its

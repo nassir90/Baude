@@ -50,6 +50,20 @@ class AtomicFileTests(unittest.TestCase):
         with patch("os.replace", side_effect=over):
             self.assertFalse(atomicfile.write(self.path, "x"))
 
+    def test_strict_raises_on_a_full_disk(self):
+        with patch("os.replace", side_effect=full):
+            with self.assertRaises(OSError):
+                atomicfile.write(self.path, "x", strict=True)
+            with self.assertRaises(OSError):
+                serverstate._write_text(self.path, "x", strict=True)
+
+    def test_access_rule_not_kept_says_so(self):
+        from baudelib import access
+        rules = access.Access(type("Server", (), {"state_dir": self.dir})())
+        with patch("os.replace", side_effect=full):
+            with self.assertRaises(ValueError):
+                rules.set_groups({})
+
     def test_other_failures_still_raise(self):
         def denied(*_a, **_k):
             raise PermissionError(errno.EACCES, "Permission denied")

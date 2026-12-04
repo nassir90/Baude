@@ -383,7 +383,7 @@ def save_settings(**changes):
     settings = {**fresh, **load_settings(), **changes}
     path = os.path.realpath(_settings_path())  # (a link to it kept a link)
     try:
-        atomicfile.write_json(path, settings, indent=2)  # (a full disk: kept in memory, said once)
+        atomicfile.write_json(path, settings, mode=0o600, indent=2)  # (a full disk: kept in memory, said once)
     except OSError:
         pass
     if _watch["seen"] is not None:  # (this process's own change: no news to it)

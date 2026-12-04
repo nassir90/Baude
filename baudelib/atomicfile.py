@@ -10,12 +10,13 @@ import time
 
 FULL = (errno.ENOSPC, errno.EDQUOT)
 _said, _lock = set(), threading.Lock()
-full = None  # (when a write last failed for want of room: the health light's disk pressure says so too)
+full = None  # (when a write last failed for want of room)
 log = None  # (where a full disk's said: the host's log, set by the host; stderr else)
 
 
-def write(path, data, mode=None, sync=False):
-    """data (str or bytes) written to path whole. False if the disk's full (the file as it was), True else."""
+def write(path, data, mode=None, sync=False, strict=False):
+    """data (str or bytes) written to path whole. False if the disk's full (the file as it was), True else; strict:
+    raised then, as any failure is (what a caller must say didn't happen: an access rule, a Bot's memory)."""
     global full
     folder = os.path.dirname(path)
     tmp = os.path.join(folder, f".{os.path.basename(path)}.{os.getpid()}.{threading.get_ident()}.tmp")
@@ -38,7 +39,7 @@ def write(path, data, mode=None, sync=False):
             os.remove(tmp)
         except OSError:
             pass
-        if e.errno not in FULL:
+        if e.errno not in FULL or strict:
             raise
         full = time.time()
         with _lock:
@@ -46,10 +47,13 @@ def write(path, data, mode=None, sync=False):
             _said.add(path)
         if first:
             said = f"disk full: {path} not saved (kept in memory; the one before stays)"
-            (log or (lambda t: print(t, file=__import__("sys").stderr)))(said)
+            try:  # (a log that's a file on the same full disk: not this write's failure too)
+                (log or (lambda t: print(t, file=__import__("sys").stderr)))(said)
+            except Exception:  # noqa: BLE001
+                pass
         return False
 
 
-def write_json(path, data, mode=None, sync=False, **dump):
+def write_json(path, data, mode=None, sync=False, strict=False, **dump):
     """data as JSON (json.dumps' dump args: indent…) written to path whole: write's."""
-    return write(path, json.dumps(data, **dump), mode, sync)
+    return write(path, json.dumps(data, **dump), mode, sync, strict)

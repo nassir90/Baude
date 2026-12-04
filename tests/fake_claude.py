@@ -32,9 +32,9 @@ COMMANDS = [
 LEVELS = ["low", "medium", "high", "xhigh", "max"]
 MODELS = [
     {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
-     "supportsEffort": True, "supportedEffortLevels": LEVELS},
+     "supportsEffort": True, "supportedEffortLevels": LEVELS, "supportsFastMode": True},
     {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
-     "supportsEffort": True, "supportedEffortLevels": LEVELS},
+     "supportsEffort": True, "supportedEffortLevels": LEVELS, "supportsFastMode": True},
     {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5",
      "supportsEffort": True, "supportedEffortLevels": LEVELS[:4]},
     {"value": "claude-haiku-4-5", "resolvedModel": "claude-haiku-4-5", "displayName": "Haiku 4.5"},

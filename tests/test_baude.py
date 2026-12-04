@@ -6034,6 +6034,34 @@ def test_side_bars_settle_as_the_drag_ends(app):
         close(win)
 
 
+def test_fast_mode_toggle(app):
+    """Claude's fast mode beside the model: shown for a model that has it, switched in the running chat with
+    apply_flag_settings, gone for one that hasn't (BaudeInternal#440)."""
+    win = app.window()
+    try:
+        wait_for(lambda: win.model_dd.values, "models")
+        win.model_dd.select("opus")
+        win.sync_effort_choices()
+        pump(0.2)
+        assert win.fast_btn.get_visible()
+        sent = []
+        proc = win.proc
+        if proc is not None:
+            control = proc.control
+            proc.control = lambda m: (sent.append(m), control(m))
+        win.fast_btn.set_active(True)
+        pump(0.2)
+        assert win.fast
+        if proc is not None:
+            assert {"subtype": "apply_flag_settings", "settings": {"fastMode": True}} in sent, sent
+        win.model_dd.select("claude-haiku-4-5")
+        win.sync_effort_choices()
+        pump(0.2)
+        assert not win.fast_btn.get_visible()
+    finally:
+        close(win)
+
+
 def test_choice_drop_downs_list_centred(app):
     """Model, effort and mode: the list comes up centred under the button, not with their left sides lined up. (#154)"""
     app.next_size = (1100, 420)

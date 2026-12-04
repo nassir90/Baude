@@ -985,6 +985,26 @@ class WindowDrafts:
             self.effort_dd.set_tooltip_text(wording.say("meta_settings.no_effort", model=self.model_dd.label() or
                                                         wording.say("chat_header.this_model")))
         self.effort_dd.set_sensitive(bool(levels))
+        self.sync_fast()
+
+    def sync_fast(self):
+        """The fast mode toggle: shown for a model that has it (its CLI says so), on as its chat's host keeps it."""
+        info = self.models_info.get(self.model_dd.value() or "", {})
+        listed = (self.remote.sessions.get(self.session_id) or {}) if self.remote is not None and self.session_id else {}
+        if "fast" in listed:
+            self.fast = bool(listed["fast"])
+        self.fast_quiet = True
+        self.fast_btn.set_active(self.fast)
+        self.fast_quiet = False
+        self.fast_btn.set_visible(bool(info.get("supportsFastMode")))
+
+    def on_fast_toggled(self, btn):
+        if getattr(self, "fast_quiet", False):
+            return
+        self.fast = btn.get_active()
+        if self.proc:
+            self.proc.control({"subtype": "apply_flag_settings", "settings": {"fastMode": self.fast}})
+            self.note(wording.say("chat_header.fast_on" if self.fast else "chat_header.fast_off"))
 
     def sync_effort(self, effort):
         if effort and effort in self.effort_dd.values:

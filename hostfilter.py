@@ -56,7 +56,8 @@ class HostsFilter(Gtk.MenuButton):
         self.search = Gtk.SearchEntry(placeholder_text=self.words["search"], margin_bottom=4)
         self.search.connect("search-changed", lambda *_: self.narrow())
         self.box.append(self.search)
-        self.every = Gtk.CheckButton(label=self.words["all"])
+        self.every = Gtk.CheckButton(label=self.words["all"], visible=not adds)  # (adds: none picked is all, no row
+        # for it: the owner, #565)
         self.every.connect("toggled", lambda b: not self.syncing and self.pick("all" if b.get_active() else []))
         self.box.append(self.every)
         self.checks, self.made = {}, None
@@ -112,7 +113,7 @@ class HostsFilter(Gtk.MenuButton):
         q = self.search.get_text().strip().lower()
         for check in self.checks.values():
             check.set_visible(not q or q in check.name.lower())
-        self.every.set_visible(not q)
+        self.every.set_visible(not q and not self.adds)
         if q:
             self.rule.set_visible(False)
 
@@ -123,6 +124,8 @@ class HostsFilter(Gtk.MenuButton):
     def picked(self):
         from widgets import load_settings
         got = load_settings().get(self.key)
+        if self.adds and got == []:  # (none picked: all, as the menu has no row for none)
+            return "all"
         return got if got == "all" or isinstance(got, list) else "all" if self.every_first else [self.default_key()]
 
     def shown(self):
@@ -160,6 +163,11 @@ class HostsFilter(Gtk.MenuButton):
             self.popdown()
             return
         picked = self.picked()
+        if self.adds:  # (none ticked is all: one ticked narrows it to that one, more add)
+            now = set() if picked == "all" else set(picked)
+            now = (now | {key}) if on else (now - {key})
+            self.pick(sorted(now) if now else "all")
+            return
         now = set(self.checks) if picked == "all" else set(picked)
         now = (now | {key}) if on else (now - {key})
         self.pick("all" if now >= set(self.checks) else sorted(now))
@@ -169,7 +177,7 @@ class HostsFilter(Gtk.MenuButton):
         try:
             self.every.set_active(picked == "all")
             for k, check in self.checks.items():
-                check.set_active(picked == "all" or k in picked)
+                check.set_active(k in picked if picked != "all" else not self.adds)
         finally:
             self.syncing = False
         names = {k: n for k, _w, n in self.items(self.win)}

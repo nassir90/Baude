@@ -17,14 +17,16 @@ HOST_WAIT_S = 85  # (the host's wait on Emission's answer: a page's load is 30 s
 WAIT_S = 130  # (a request's answer waited for this long: the host's start of Emission and its wait, and then some)
 
 S, N, B = {"type": "string"}, {"type": "number"}, {"type": "boolean"}
-TAB = {"type": "string", "description": "tabs_context's"}  # (the one in front if none)
+TAB = {"type": "string", "description": "tabs_context's; none: the one you last used"}  # (yours: another chat of
+# the Bot's may be using the one in front, #553)
 HOST = {"type": "string", "description": "A mesh host (mcp__mesh__hosts); none: this one"}
 REF = {"type": "string", "description": "ref_12: from read_page, find or scroll"}
 SHOT = "x, y: the last screenshot's pixels, CSS ones before a tab's first"  # (said where a tool takes them)
 
 SCHEMAS = {
     "tabs_context": ("Your browser's tabs (started if need be) and recent downloads; sites: the sites it's signed in "
-                     "to. A tab's id is the tabId the tools take (none: the front tab). Each host has its own "
+                     "to. A tab's id is the tabId the tools take (none: the tab you last used, else the front one; other chats "
+                     "of the Bot use the same browser, each its own tabs). Each host has its own "
                      "browser and sign-ins.", {"host": HOST, "sites": B}, []),
     "tabs_create": ("Open a tab (on url: an address or a search) and wait for it to load.",
                     {"url": S, "host": HOST}, []),
@@ -114,6 +116,8 @@ class Browser:
         self.me = me
         self.mesh = meshtools.Mesh(me, socket)
         self.name = None
+        self.tabs = {}  # (the tab this chat last used, by host: its calls with no tabId go to it, not to whichever
+        # another chat of the Bot brought to the front, #553)
         try:  # (the profile its host said it drives: a Bot's own, a named one, the chats' shared one; BaudeInternal#338)
             self.as_ = json.loads(os.environ.get("BAUDE_BROWSER_AS") or "null")
         except ValueError:
@@ -140,9 +144,32 @@ class Browser:
             raise ValueError("these tools are a chat's (its chat's id wasn't given)")
         args = dict(args)
         where = self.mesh.where(args.pop("host", None))
-        got = self.mesh.request(where, {"op": "emission", "bot": self.identity(),
-                                        "call": request(tool, args)}, timeout=WAIT_S)
+        key = json.dumps(where, sort_keys=True)
+        mine = self.tabs.get(key)
+        injected = "tabId" in SCHEMAS[tool][1] and not args.get("tabId") and mine is not None and \
+            tool not in ("tabs_close",)
+        if injected:
+            args["tabId"] = mine
+        def ask():
+            return self.mesh.request(where, {"op": "emission", "bot": self.identity(), "call": request(tool, args)},
+                                     timeout=WAIT_S)
+        try:
+            got = ask()
+            gone = injected and f"no tab {mine}" in str((got.get("result") or {}).get("error") or "")
+        except ValueError as e:
+            if not injected or f"no tab {mine}" not in str(e):
+                raise
+            gone = True
+        if gone:  # (closed since, by another chat or by hand: the front one, as before)
+            self.tabs.pop(key, None)
+            args.pop("tabId")
+            got = ask()
         result = answered(got.get("result") or {})
+        if tool == "tabs_close":
+            if args.get("tabId") == self.tabs.get(key):
+                self.tabs.pop(key, None)
+        elif tool != "tabs_context" and isinstance(result, dict) and isinstance(result.get("tabId"), str):
+            self.tabs[key] = result["tabId"]
         if tool == "tabs_context" and args.get("sites"):
             sites = self.mesh.request(where, {"op": "emission", "bot": self.identity(),
                                               "call": {"op": "sites"}}, timeout=WAIT_S).get("result") or {}

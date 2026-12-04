@@ -120,7 +120,7 @@ Besides the generated calls below:
 
 ### `emission.tabs(...)`
 
-Your browser's tabs (started if need be) and recent downloads; sites: the sites it's signed in to. A tab's id is the tabId the tools take (none: the front tab). Each host has its own browser and sign-ins. (the `tabs_context` tool)
+Your browser's tabs (started if need be) and recent downloads; sites: the sites it's signed in to. A tab's id is the tabId the tools take (none: the tab you last used, else the front one; other chats of the Bot use the same browser, each its own tabs). Each host has its own browser and sign-ins. (the `tabs_context` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
@@ -141,7 +141,7 @@ Go to url (an address, a search, or back, forward, reload) and wait for it to lo
 | Argument | Type | What it is |
 |---|---|---|
 | `url` | string (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.close(...)`
 
@@ -149,7 +149,7 @@ Close a tab. (the `tabs_close` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string (required) | tabs_context's |
+| `tab` | string (required) | tabs_context's; none: the one you last used |
 
 ### `emission.screenshot(...)`
 
@@ -157,7 +157,7 @@ A picture of the page, for what text can't show: layout, images, a canvas, how i
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.zoom(...)`
 
@@ -166,7 +166,7 @@ The page as it is now, at full detail, in region [x0, y0, x1, y1] of the last sc
 | Argument | Type | What it is |
 |---|---|---|
 | `region` | array of number (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.read_page(...)`
 
@@ -174,7 +174,7 @@ How to read a page: its elements on screen and a screen above and below (links, 
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 | `filter` | 'interactive' \| 'all' |  |
 | `ref` | string |  |
 | `max_chars` | number |  |
@@ -186,7 +186,7 @@ Elements anywhere on the page matching words (role, name, placeholder, id, link)
 | Argument | Type | What it is |
 |---|---|---|
 | `query` | string (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.text(...)`
 
@@ -194,7 +194,7 @@ The page's text (its main part's, if it has one). (the `get_page_text` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 | `max_chars` | number |  |
 
 ### `emission.click(...)`
@@ -206,7 +206,7 @@ Click ref's element (its middle) or x, y, as a person would (x, y: the last scre
 | `ref` | string | ref_12: from read_page, find or scroll |
 | `x` | number |  |
 | `y` | number |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 | `button` | 'left' \| 'right' |  |
 | `count` | number |  |
 | `modifiers` | array of 'shift' \| 'ctrl' \| 'alt' \| 'cmd' |  |
@@ -218,7 +218,7 @@ Drag along path [[x, y], ...] (x, y: the last screenshot's pixels, CSS ones befo
 | Argument | Type | What it is |
 |---|---|---|
 | `path` | array of array of number (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.hover(...)`
 
@@ -229,7 +229,7 @@ Move the mouse over ref's element or x, y (x, y: the last screenshot's pixels, C
 | `ref` | string | ref_12: from read_page, find or scroll |
 | `x` | number |  |
 | `y` | number |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.type(...)`
 
@@ -239,7 +239,7 @@ Type text, key by key, into the focused field (or ref's, focused first). (the `t
 |---|---|---|
 | `text` | string (required) |  |
 | `ref` | string | ref_12: from read_page, find or scroll |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.key(...)`
 
@@ -248,7 +248,7 @@ Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, 
 | Argument | Type | What it is |
 |---|---|---|
 | `keys` | string (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.scroll(...)`
 
@@ -261,7 +261,7 @@ Turn the mouse wheel over ref's element, x, y (x, y: the last screenshot's pixel
 | `ref` | string | ref_12: from read_page, find or scroll |
 | `x` | number |  |
 | `y` | number |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.form_input(...)`
 
@@ -271,7 +271,7 @@ Set ref's field: a select's option (value or text), a checkbox or radio (true, f
 |---|---|---|
 | `ref` | string (required) | ref_12: from read_page, find or scroll |
 | `value` | any (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.javascript(...)`
 
@@ -280,7 +280,7 @@ Run text in the page as a REPL does: top-level await works, and the last express
 | Argument | Type | What it is |
 |---|---|---|
 | `text` | string (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.console(...)`
 
@@ -288,7 +288,7 @@ The page's console messages and errors, newest last: pattern, a regex they match
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 | `pattern` | string |  |
 | `onlyErrors` | boolean |  |
 | `limit` | number |  |
@@ -300,7 +300,7 @@ What the page loaded: each URL, its kind, status, time and size; urlPattern: wor
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 | `urlPattern` | string |  |
 | `limit` | number |  |
 | `clear` | boolean |  |
@@ -313,7 +313,7 @@ Make the page's viewport width by height CSS pixels. (the `resize_window` tool)
 |---|---|---|
 | `width` | number (required) |  |
 | `height` | number (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.prompts(...)`
 

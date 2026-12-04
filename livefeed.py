@@ -175,7 +175,6 @@ class FollowEnd:
 
     def __init__(self, scroller):
         self.scroller = scroller
-        scroller.follow_end = self  # (what chatparts.EndStrip asks whether it's following)
         self.stick, self.glide = True, None  # (glide: (from, start µs, tick id) while easing down to new content)
         self.auto, self.last_set = False, 0.0
         self.clock = self.layout = None

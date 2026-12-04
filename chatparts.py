@@ -424,55 +424,6 @@ class LoneSummary(Gtk.Box):
         CompactMark.opened.discard(self)
 
 
-class EndStrip(Gtk.Box):
-    """Laid over the foot of a chat scrolled up from its end (an overlay's, as Discord's and Slack's are): a fade, and
-    over it "End" (go, its own overlay: the fade's not clicked, so what's under it still scrolls and is clicked), in
-    the chat's text colour; clicked, the chat's at its newest messages and follows them again (on_end: its window's,
-    else the scroller's FollowEnd's). Shown while it's further than half a screen from its end and not following it
-    (an arrival easing in isn't the reader's being away); gone once the end's in view again (BaudeInternal#472)."""
-
-    def __init__(self, scroller):
-        super().__init__(valign=Gtk.Align.END, visible=False, can_target=False, css_classes=["end-strip"])
-        self.scroller, self.on_end = scroller, None
-        self.go = Gtk.Button(halign=Gtk.Align.END, valign=Gtk.Align.END, visible=False,
-                             css_classes=["flat", "end-to", "caption"], tooltip_text=wording.say("chat_turns.end_tip"))
-        inner = Gtk.Box(spacing=4)
-        inner.append(Gtk.Label(label=wording.say("chat_turns.end")))
-        inner.append(Gtk.Image.new_from_icon_name("go-bottom-symbolic"))
-        self.go.set_child(inner)
-        self.go.connect("clicked", lambda *_: self.to_end())
-        adj = scroller.get_vadjustment()
-        for change in ("value-changed", "changed"):  # (after FollowEnd's: whether it follows is settled by then)
-            adj.connect_after(change, lambda *_: self.look())
-
-    def add_to(self, over):
-        """Laid over an overlay's scroller: under what else is over it (find's marks, forms pinned), "End" on top."""
-        over.add_overlay(self)
-        over.add_overlay(self.go)
-        return self
-
-    def look(self):
-        adj, follow = self.scroller.get_vadjustment(), getattr(self.scroller, "follow_end", None)
-        page = adj.get_page_size()
-        away = page > 0 and adj.get_upper() - page - adj.get_value() > page / 2 and \
-            not (follow is not None and (follow.stick or follow.glide is not None))
-        if away != self.get_visible():
-            self.set_visible(away)
-            self.go.set_visible(away)
-
-    def to_end(self):
-        if self.on_end is not None:
-            self.on_end()
-        elif (follow := getattr(self.scroller, "follow_end", None)) is not None:
-            follow.stop_glide()
-            follow.to_end()
-            follow.stick = True
-        else:
-            adj = self.scroller.get_vadjustment()
-            adj.set_value(adj.get_upper() - adj.get_page_size())
-        self.look()
-
-
 class SummaryPin(Gtk.Expander):
     """An open compaction summary's heading, pinned at the top of the chat it's in while the heading's scrolled above
     the top and the summary's still in view (a summary runs to many screens): the same heading, opened; clicked, the

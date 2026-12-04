@@ -3087,37 +3087,6 @@ def test_follow_binds_only_at_bottom(app):
         close(win)
 
 
-def test_end_strip_back_to_newest(app):
-    """Scrolled up past half a screen: "End" over the chat's foot (not while it follows, nor while an arrival eases
-    in); clicked, at the end and following again (BaudeInternal#472)."""
-    win = app.window()
-    try:
-        for i in range(30):
-            win.render_assistant([{"type": "text", "text": f"para {i}\n\n" + "words " * 60}])
-        pump(0.5)
-        strip, adj = win.chat_find.end_strip, win.scroller.get_vadjustment()
-        assert not strip.get_visible(), "at the end: no strip"
-        win.render_assistant([{"type": "text", "text": "a long arrival " * 400}])
-        pump(0.05)
-        assert not strip.get_visible(), "following an arrival in: no strip"
-        pump(0.5)
-        adj.set_value(adj.get_upper() - adj.get_page_size() - adj.get_page_size() * 0.3)
-        assert not strip.get_visible(), "a little up: no strip"
-        adj.set_value(0)
-        pump(0.2)
-        assert strip.get_visible() and strip.go.get_visible(), "scrolled up: End"
-        assert not strip.get_can_target() and strip.go.get_can_target(), "the fade's not clicked; End is"
-        strip.go.emit("clicked")
-        pump(0.3)
-        assert adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1 and win.stick_bottom
-        assert not strip.get_visible()
-        win.render_assistant([{"type": "text", "text": "and more " * 80}])
-        pump(0.5)
-        assert adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1, "and it follows"
-    finally:
-        close(win)
-
-
 def test_chat_ask_reply_answers_it(app):
     """A chat's own ask answered in words from the chat's box: Reply, then Send goes to the ask (inbox_say), not
     the chat; × or another chat and what's sent goes to the chat again (BaudeInternal#499)."""

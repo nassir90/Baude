@@ -66,6 +66,18 @@ class Peeks(unittest.TestCase):
         got = ServerRunning.peek(types.SimpleNamespace(), {"browser": {"at": 0}}, {"id": "nobody"})
         self.assertEqual(got, {"browser": None, "terminal": None})
 
+    def test_shared_by_heads_asking_together(self):
+        import threading
+        from baudelib.serverrun import ServerRunning
+        calls = []
+        host = types.SimpleNamespace(lock=threading.RLock())
+        host.peek = lambda peeks, browser: calls.append(dict(peeks)) or {"browser": None, "terminal": ["x"]}
+        for _ in range(3):
+            self.assertEqual(ServerRunning.peek_cached(host, "s", {"terminal": {"id": "1.1"}}, {})["terminal"], ["x"])
+        self.assertEqual(len(calls), 1, "asked again within PEEK_FRESH_S: the last one's")
+        ServerRunning.peek_cached(host, "s", {"terminal": {"id": "1.1"}, "browser": {}}, {})
+        self.assertEqual(len(calls), 2, "asked for more than was fetched: fetched again")
+
 
 if __name__ == "__main__":
     unittest.main()

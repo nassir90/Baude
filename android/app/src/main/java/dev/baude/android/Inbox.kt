@@ -720,6 +720,7 @@ private fun runningModel(item: Item): String? = modelName(item.s.model, models(i
 @Composable
 private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject>, peeks: List<String>, onClick: () -> Unit) {
     if (doing.isEmpty() && peeks.isEmpty()) return
+    LaunchedEffect(host, id, peeks.isEmpty()) { if (peeks.isEmpty()) Inbox.peeked.remove(Inbox.key(host, id)) } // (nothing now)
     val c = LocalBaude.current
     val k = Inbox.key(host, id)
     if (peeks.isNotEmpty()) LaunchedEffect(host, id) {
@@ -730,10 +731,11 @@ private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject
             kotlinx.coroutines.delay(PEEK_S * 1000L)
         }
     }
-    val got = Inbox.peeked[k]
+    val got = Inbox.peeked[k].takeIf { peeks.isNotEmpty() }
     val jpeg = got?.optJSONObject("browser")?.optString("jpeg")?.ifBlank { null }
     var page by remember(k) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-    LaunchedEffect(jpeg) { // (the last page kept till the next one's decoded: never blank between)
+    LaunchedEffect(jpeg, got) { // (the last page kept till the next one's decoded: never blank between; none: gone)
+        if (got != null && jpeg == null) page = null
         jpeg?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
             ?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }?.let { page = it }
     }

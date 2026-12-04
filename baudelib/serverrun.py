@@ -25,6 +25,7 @@ from baudelib.serverstate import (
 )
 
 PEEK_W, PEEK_H, PEEK_WAIT_S = 240, 150, 3  # (peek's browser frame: at most this big, waited for this long)
+PEEK_FRESH_S = 2.5  # (a peek of a chat given every head that asks this soon after: peek_cached)
 PEEK_LINES, PEEK_COLS = 5, 60  # (peek's terminal: its last lines, cut to this wide)
 GRACE_S = 10  # (how long a stopping host gives its agents to go, its whole stop, before it kills them: stop_procs)
 
@@ -482,6 +483,27 @@ class ServerRunning:
             err["trace"] = trace
         self.telemetry.note(err)
 
+    def peek_cached(self, sid, peeks, browser):
+        """peek's, for a chat, shared by every head that asks within PEEK_FRESH_S, and one at a time: one asked while
+        another's fetching gets the last there was (a browser's page is a capture of its whole window). Fetched again
+        when it's asked for more than was fetched."""
+        cache = self.__dict__.setdefault("peeked", {})
+        with self.lock:
+            had = cache.get(sid)
+            if had is not None and (had["busy"] or time.monotonic() - had["at"] < PEEK_FRESH_S and
+                                    set(peeks) <= had["kinds"]):
+                return dict(had["out"])
+            cache[sid] = {"busy": True, "at": time.monotonic(), "kinds": set(), "out": (had or {}).get("out") or {}}
+        out = {}
+        try:
+            out = self.peek(peeks, browser)
+        finally:
+            with self.lock:
+                cache[sid] = {"busy": False, "at": time.monotonic(), "kinds": set(peeks), "out": out}
+                for old in [k for k, v in cache.items() if time.monotonic() - v["at"] > 60]:
+                    del cache[old]
+        return dict(out)
+
     def peek(self, peeks, browser):
         """What a chat's turn's tools look at now (peeks: Session.peeks', of this turn), small: its browser's page (a
         frame of its Emission's, if that's running: never started for this) and the last lines of the terminal it's
@@ -490,17 +512,27 @@ class ServerRunning:
         if "browser" in peeks:
             path = emissionlink.profile_socket(emissionlink.bot_profile_id(browser["id"]))
             try:
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                    sock.settimeout(PEEK_WAIT_S)
+                end = time.monotonic() + PEEK_WAIT_S
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:  # (a watcher till its first frame:
+                    sock.settimeout(PEEK_WAIT_S)                                 # its state's said before it)
                     sock.connect(path)
                     sock.sendall((json.dumps({"op": "watch", "from_pane": False, "max_w": PEEK_W, "max_h": PEEK_H})
                                   + "\n").encode())
                     buffer = b""
-                    while b"\n" not in buffer and len(buffer) < 4 << 20 and (part := sock.recv(1 << 20)):
+                    while out["browser"] is None and len(buffer) < 8 << 20 and (left := end - time.monotonic()) > 0:
+                        sock.settimeout(left)
+                        if not (part := sock.recv(1 << 20)):
+                            break
                         buffer += part
-                said = json.loads(buffer.split(b"\n", 1)[0])
-                if isinstance(said.get("jpeg"), str):
-                    out["browser"] = {k: said[k] for k in ("jpeg", "w", "h") if k in said}
+                        while b"\n" in buffer:
+                            line, buffer = buffer.split(b"\n", 1)
+                            try:
+                                said = json.loads(line)
+                            except ValueError:
+                                continue
+                            if isinstance(said, dict) and isinstance(said.get("jpeg"), str):
+                                out["browser"] = {k: said[k] for k in ("jpeg", "w", "h") if k in said}
+                                break
             except (OSError, ValueError):
                 pass  # (not running, or nothing to show: no picture)
         if "terminal" in peeks:
@@ -1278,10 +1310,16 @@ class ServerRunning:
                     return reply("error", error=wording.say("host_errors.senders_unreadable"))
                 return reply("senders", session=s.id, senders=dict(have), rev=s.meta.get("senders") or 0)
             if op == "peek":  # (what its turn's tools look at, small, for Running's pictures: #492)
-                peeks, browser = {k: dict(v) for k, v in s.peeks.items() if v["at"] >= (s.turn_began or 0)}, \
-                    s.browser_as()
-                threading.Thread(target=lambda: reply("peek", session=s.id, **self.peek(peeks, browser)),
-                                 daemon=True, name="peek").start()
+                peeks = {k: dict(v) for k, v in s.peeks.items() if v["at"] >= (s.turn_began or 0)} \
+                    if s.busy and not s.asks else {}
+                shown = {k for k, cap in (("browser", "browser_read"), ("terminal", "shell"))  # (its page: who may
+                         if k in peeks and self.access.allowed(conn, cap)}  # watch its browser; its terminal: a shell)
+                browser = s.browser_as()
+
+                def look():
+                    got = self.peek_cached(s.id, {k: peeks[k] for k in shown}, browser)
+                    reply("peek", session=s.id, **{k: got.get(k) if k in shown else None for k in ("browser", "terminal")})
+                threading.Thread(target=look, daemon=True, name="peek").start()
                 return None
             if op == "chat_size":  # (worked out from its transcript as it is, on a thread of its own: never kept)
                 path = s.transcript()

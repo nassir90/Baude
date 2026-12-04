@@ -478,7 +478,7 @@ class DiaryFind:
         a selection. Elsewhere, the text view's, but the caret it puts at the end of a line's text goes past the
         markup hidden after it (_past_markup)."""
         self.pressed = None
-        if self.view.pick(x, y, Gtk.PickFlags.DEFAULT) not in (None, self.view):
+        if self._over_table(x, y):
             return
         if gesture.get_current_button() != 1 or n != 1 or \
                 gesture.get_current_event_state() & (Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SHIFT_MASK):

@@ -5,6 +5,7 @@ diaryfind.py (DiaryFind).
 import contextlib
 import math
 import re
+import urllib.parse
 import weakref
 
 import gi
@@ -21,7 +22,8 @@ import composerview  # noqa: E402
 from codeview import FindInText  # noqa: E402
 import spelling  # noqa: E402  (the pages' spelling and grammar, as they're written: beside this file)
 from recordstore import (  # noqa: E402
-    HOME, LINK_RE, LIST_ITEM_RE, MD_LINK_RE, REF_RE, URL_RE, link_name, page_target, relinked_pages, short_page,
+    CITE_SCHEME, HOME, LINK_RE, LIST_ITEM_RE, MD_LINK_RE, REF_RE, URL_RE, link_name, page_target, relinked_pages,
+    short_page,
 )
 from recordmeta import pending_edits, place_change  # noqa: E402
 from recordui import DiaryPlace, EditControls, NotesView, PageHistory, UNSEEN, WORD_JOINER  # noqa: E402
@@ -37,48 +39,22 @@ def diff_bg(kind):
     return color.to_string()
 
 
-def _table_cells(line):
-    """Pipe-separated cells of a Markdown table line, or None if it isn't one."""
-    s = line.strip()
-    if "|" not in s:
-        return None
-    if s.startswith("|") and s.endswith("|") and len(s) > 1:
-        return [c.strip() for c in s[1:-1].split("|")]
-    if s.startswith((">", "#")):
-        return None
-    return [c.strip() for c in s.split("|")]
+def _cell_wikilinks(cell):
+    """Turn Record [[Page]] / [[Page|label]] / [[@name]] links outside backtick code spans into standard Markdown links
+    so markdownview.markdown_table renders them as clickable links."""
+    if "[[" not in cell:
+        return cell
 
+    def sub(m):
+        target = m.group(1).strip()
+        if target.startswith("@"):
+            name = target[1:].strip()
+            return f"[@{name}](ref:{urllib.parse.quote(name, safe='')})"
+        label = (m.group(2) or "").strip() or target
+        return f"[{label}](record-page:{urllib.parse.quote(target, safe='')})"
 
-def _is_table_sep(cells, piped):
-    return bool(cells) and (piped or len(cells) >= 2) and all(markdownview._TABLE_RULE.fullmatch(c) for c in cells)
-
-
-def table_spans(lines, in_block):
-    """Markdown pipe tables in lines outside fenced code blocks: [(first, last, row_lines, rows)].
-    A table is a header row followed by a |---| separator row and zero or more body rows."""
-    out, i, n = [], 0, len(lines)
-    while i + 1 < n:
-        if i in in_block or (i + 1) in in_block:
-            i += 1
-            continue
-        head = _table_cells(lines[i])
-        sep = _table_cells(lines[i + 1]) if head is not None else None
-        piped = lines[i + 1].strip().startswith("|") and lines[i + 1].strip().endswith("|")
-        if head is not None and not _is_table_sep(head, piped) and sep is not None and _is_table_sep(sep, piped):
-            rows, row_lines, j = [head], [i], i + 2
-            while j < n and j not in in_block and lines[j].strip():
-                cells = _table_cells(lines[j])
-                if cells is None:
-                    break
-                if not _is_table_sep(cells, lines[j].strip().startswith("|")):
-                    rows.append(cells)
-                    row_lines.append(j)
-                j += 1
-            out.append((i, j - 1, row_lines, rows))
-            i = j
-            continue
-        i += 1
-    return out
+    return "".join(part if len(part) > 1 and part.startswith("`") and part.endswith("`")
+                   else LINK_RE.sub(sub, part) for part in re.split(r"(`[^`\n]+`)", cell))
 
 
 class _TableLayer(Gtk.Widget):
@@ -234,10 +210,12 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
                                                           lambda: self.win.store.spell_check, skip=("proposal-old",))
         self.view.restyled = self._heading_looks
         self.view.resized = self._place_tables_soon
+        self.view.connect("map", lambda *_: self._place_tables_soon())
         self._table_layer = _TableLayer()
         self._table_layer.set_visible(False)
         self.view.add_overlay(self._table_layer, 0, 0)
         self._tables, self._table_spans, self._table_placing, self._table_seq = [], [], None, 0
+        self._table_passes = 0
         self._search_tables = set()
         self._heading_looks()
         widgets.watch_style(self, "notify::dark", lambda editor: editor.notebook is not None and editor._highlight())
@@ -286,6 +264,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         # each. Scrolling itself, GTK lays out what's in view, the rest as it's idle. Window.apply_full_width)
         self.clamp = Adw.ClampScrollable(maximum_size=self.WIDTH, child=self.view)
         self.scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER, child=self.clamp)
+        self.scroll.get_vadjustment().connect("notify::upper", lambda *_: self._place_tables_soon())
         self.title_hits, self.on_title = [], None  # (the find bar's matches in the title, and the one it's on: find)
         self.title_mark = None  # (Meta's mark on the page, as its row in the pages' list has it: mark_title)
         main.prepend(self.make_find_bar())  # (over all of the page, the title's in what it finds)
@@ -669,11 +648,11 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         prop_lines = set()
         for e in self.proposals:
             for k0, k1 in (("a", "b"), ("g0", "g1")):
-                if e.get(k0) is not None and e.get(k1) is not None and not e[k0].get_deleted():
+                if e.get(k0) is not None and e.get(k1) is not None and not e[k0].get_deleted() and not e[k1].get_deleted():
                     l0 = buf.get_iter_at_mark(e[k0]).get_line()
                     l1 = buf.get_iter_at_mark(e[k1]).get_line()
                     prop_lines.update(range(min(l0, l1), max(l0, l1) + 1))
-        all_tables = table_spans(clean_lines, in_block)
+        all_tables = markdownview.table_spans(clean_lines, in_block)
         self._table_spans = [(first, last) for first, last, _, _ in all_tables]
         overlaid, table_hidden, table_head, table_sep, table_body = [], set(), set(), set(), set()
         for first, last, row_lines, rows in all_tables:
@@ -787,8 +766,11 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
                         hide(x, x + side)
                         hide(y - side, y)
         # Hide overlaid tables' raw markdown (all characters & inner newlines from first to last, leaving last's \n)
-        for first, last, _row_lines, _rows in overlaid:
-            tag("hidden", line_starts[first][0], line_starts[last][1])
+        hidden_spans = [(line_starts[first][0], line_starts[last][1]) for first, last, _rl, _rows in overlaid]
+        for x, y in hidden_spans:
+            tag("hidden", x, y)
+        if hidden_spans:  # (don't paint ghost @name icons on collapsed table lines)
+            logos = [(off, icon) for off, icon in logos if not any(x <= off < y for x, y in hidden_spans)]
         self._sync_tables(overlaid, raw_lines, line_starts)
         self.view.logos, self.view.marks, self.view.blocks, self.view.quotes = logos, marks, blocks, quotes
         self.view.queue_draw()
@@ -800,6 +782,13 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
             self._find_again()
 
     # ---- rendered Markdown tables overlaid on NotesView (markdownview.markdown_table)
+    def _over_table(self, x, y):
+        """Whether widget coordinates (x, y) in NotesView hit a formatted table overlay."""
+        if not self._tables:
+            return False
+        picked = self.view.pick(x, y, Gtk.PickFlags.DEFAULT)
+        return picked is self._table_layer or (picked is not None and picked.is_ancestor(self._table_layer))
+
     def _tables_matching(self, query):
         """Table (first, last) spans whose raw Markdown contains query (case-insensitive)."""
         if not query or not self._table_spans:
@@ -808,13 +797,33 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         lines = self.text().split("\n")
         return {(a, b) for a, b in self._table_spans if q in "\n".join(lines[a:b + 1]).lower()}
 
+    def _table_link(self, lbl, uri):
+        """Handle links clicked inside a formatted table cell (Record pages, refs, citations, BotMemory docs, files)."""
+        if uri.startswith("record-page:"):
+            here = getattr(self.win, "shown_page", lambda p: p)(self.page)
+            self.open_page(page_target(here, urllib.parse.unquote(uri[len("record-page:"):]), self.notebook["pages"]))
+            return True
+        if uri.startswith("ref:"):
+            self.win.open_ref(urllib.parse.unquote(uri[4:]))
+            return True
+        if uri.startswith(CITE_SCHEME):
+            self.win.open_citation(uri)
+            return True
+        if getattr(self.win, "open_link", lambda _u: False)(uri):
+            return True
+        return markdownview.on_label_link(lbl, uri)
+
     def _make_table(self, entry):
-        """Build a markdownview.TableScroll for entry and wire hover + click-to-edit."""
+        """Build a markdownview.TableScroll for entry and wire links, hover and click-to-edit."""
+        rows = [[_cell_wikilinks(c) for c in r] for r in entry["rows"]]
         as_signal = getattr(self.win, "as_chat_signal", None)
-        scroll = as_signal(lambda: markdownview.markdown_table(entry["rows"])) if as_signal is not None \
-            else markdownview.markdown_table(entry["rows"])
+        scroll = as_signal(lambda: markdownview.markdown_table(rows)) if as_signal is not None \
+            else markdownview.markdown_table(rows)
         scroll.available = lambda: max(120, self.view.get_width() - 2 * self.MARGIN)
-        if hasattr(self.win, "hover_ref"):
+        for lbl, *_rest in scroll.cells:
+            lbl.disconnect_by_func(markdownview.on_label_link)
+            lbl.connect("activate-link", self._table_link)
+        if hasattr(self.win, "card") and hasattr(self.win, "hide_card"):
             from recordreader import on_name_hover
             on_name_hover(scroll, self.win)
         # Map each cell label back to its row index so clicking a cell enters edit mode on that row
@@ -830,8 +839,11 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
             p, press[0] = press[0], None
             if p is None or math.hypot(x - p[0], y - p[1]) > 4:
                 return
-            w = scroll.pick(x, y, Gtk.PickFlags.DEFAULT)
-            while w is not None and w is not scroll and not isinstance(w, Gtk.Label):
+            picked = scroll.pick(x, y, Gtk.PickFlags.DEFAULT)
+            if picked is None or (picked is not scroll.grid and not picked.is_ancestor(scroll.grid)):
+                return  # (horizontal scrollbar click: don't collapse the table into raw Markdown)
+            w = picked
+            while w is not None and w is not scroll.grid and not isinstance(w, Gtk.Label):
                 w = w.get_parent()
             if isinstance(w, Gtk.Label):
                 ok, at = scroll.compute_point(w, Graphene.Point().init(x, y))
@@ -858,6 +870,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         pool = list(self._tables)
         kept = []
         tags = self.buf.get_tag_table()
+        char_count = self.buf.get_char_count()
         for first, last, row_lines, rows in overlaid:
             key = tuple(tuple(r) for r in rows)
             reuse = next((t for t in pool if t["key"] == key), None)
@@ -869,13 +882,13 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
                 self._table_seq += 1
                 pad = self.buf.create_tag(f"table-pad-{self._table_seq}")
                 entry = {"key": key, "first": first, "last": last, "row_lines": row_lines, "rows": rows,
-                         "pad": pad, "extra": 0}
+                         "pad": pad, "extra": 0, "y": None}
                 entry["scroll"] = self._make_table(entry)
                 self._table_layer.put(entry["scroll"], self.MARGIN, 0)
-            if last + 1 < len(raw_lines):
+            if last + 1 < len(raw_lines) and line_starts[last + 1][0] < char_count:
                 a, b = line_starts[last + 1]
                 self.buf.apply_tag(entry["pad"], self.buf.get_iter_at_offset(a),
-                                   self.buf.get_iter_at_offset(min(b + 1, self.buf.get_char_count())))
+                                   self.buf.get_iter_at_offset(min(b + 1, char_count)))
             kept.append(entry)
         for old in pool:
             if old["scroll"].get_parent() is self._table_layer:
@@ -886,27 +899,28 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         if not kept and self.view.get_bottom_margin() != 40:
             self.view.set_bottom_margin(40)
         if kept:
+            self._table_passes = 0
             self._place_tables_soon()
 
     def _place_tables_soon(self):
         if self._tables and self._table_placing is None:
             self._table_placing = GLib.idle_add(self._place_tables)
 
-    def _place_tables(self, reposition_only=False):
-        if not reposition_only:
-            self._table_placing = None
+    def _place_tables(self):
+        self._table_placing = None
         if not self._tables:
             return False
         w = self.view.get_width()
         if w <= 0:
             return False
         avail = max(120, w - 2 * self.MARGIN)
-        line_count = self.buf.get_line_count()
+        line_count, char_count = self.buf.get_line_count(), self.buf.get_char_count()
         font = self.view.get_pango_context().get_font_description()
         px = font.get_size() / Pango.SCALE * (1 if font.get_size_is_absolute() else 96 / 72)
         bottom_extra, changed = 0, False
         for entry in self._tables:
             scroll = entry["scroll"]
+            scroll.set_visible(True)  # (GTK4 returns 0x0 from measure() while visible=False)
             scroll.fit()
             nat_w = scroll.grid.measure(Gtk.Orientation.HORIZONTAL, -1)[1]
             want_w = min(avail, nat_w + 4)
@@ -914,7 +928,9 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
             table_h = scroll.measure(Gtk.Orientation.VERTICAL, want_w)[1]
             loc = self.view.get_iter_location(self.buf.get_iter_at_line(entry["first"])[1])
             extra = max(0, table_h - loc.height + 12)
-            if entry["last"] + 1 < line_count:
+            has_next = entry["last"] + 1 < line_count and \
+                self.buf.get_iter_at_line(entry["last"] + 1)[1].get_offset() < char_count
+            if has_next:
                 nxt_start = self.buf.get_iter_at_line(entry["last"] + 1)[1]
                 nxt_end = nxt_start.copy()
                 if not nxt_end.ends_line():
@@ -931,13 +947,19 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
                     changed = True
             else:
                 bottom_extra = extra
+            if entry["y"] != loc.y:
+                entry["y"] = loc.y
+                changed = True
             self._table_layer.place(scroll, self.MARGIN, loc.y + 4, want_w, table_h)
         want_bottom = 40 + bottom_extra
         if self.view.get_bottom_margin() != want_bottom:
             self.view.set_bottom_margin(want_bottom)
             changed = True
-        if changed and not reposition_only:
-            GLib.idle_add(self._place_tables, True)
+        if changed and self._table_passes < 4:
+            self._table_passes += 1
+            self._place_tables_soon()
+        else:
+            self._table_passes = 0
         return False
 
 
@@ -1353,7 +1375,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         """Over a link or an @name, the hand, as links have; else the I-beam. Set once the text view's own handling of
         the motion is done: after typing, its first motion puts its I-beam back (it hid the pointer while you typed),
         which would cover the hand. Come over an @name, what it is (Window.hover_ref), once till it's left."""
-        if self.view.pick(x, y, Gtk.PickFlags.DEFAULT) not in (None, self.view):
+        if self._over_table(x, y):
             if self.hovered is not None:
                 self.hovered = None
                 self.win.hover_left()

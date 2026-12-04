@@ -27,6 +27,10 @@ class PhoneFeedbackTests(unittest.TestCase):
             sent = []
 
             class Gh:
+                @staticmethod
+                def upload_note_pictures(*_a, **_k):  # (no repo to put pictures on here: kept with the note)
+                    return {}
+
                 def gh(self, *args, body=None, **_kw):
                     if args[1] == "list":
                         return True, "[]"

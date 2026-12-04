@@ -18,6 +18,9 @@
     "not_filed_why": "Saved, and it'll be filed on {$repo} when it can be: {$why}",
     "filing_elsewhere": "Another window is filing this",
     "capture_bar": "Feedback: go to what you want to show, then capture it",
-    "capture": "Capture"
+    "capture": "Capture",
+    "disk_full_filing": "The disk is full, so it wasn't saved here: filing it straight to {$repo}…",
+    "disk_full_kept": "The disk is full, so it couldn't be saved. It's kept open here till there's room.",
+    "disk_full_not_filed": "The disk is full and it couldn't be filed either: it's kept open here. {$why}"
   }
 }

@@ -31,8 +31,10 @@ SCHEMAS = {
     "subscriptions": ("The Claude and Codex subscriptions a host's chats run on (every reachable host's if none's "
                       "given): each one's id (what start_session's account takes; \"\" for its CLI's own sign-in), "
                       "provider, name, kind, whether it's the one a new chat on that provider's models takes "
-                      "(default), whether it's disabled (a session started on it is refused), and the models of that host "
-                      "it runs. A model in no subscription's models runs on none (Ollama's, Apple's, an endpoint's).",
+                      "(default), whether it's disabled (a session started on it is refused), the models of that host "
+                      "it runs, and how much of each of its limits is used (usage: each window, five_hour or seven_day, "
+                      "its percent used and when it resets, as last read): before starting sessions or subagents, "
+                      "prefer a subscription with room over one near its limits. A model in no subscription's models runs on none (Ollama's, Apple's, an endpoint's).",
                       {"host": {"type": "string", "description": "A host's id or name (hosts)"}}, []),
     "start_session": ("Start a new session on a host of the mesh: a chat of its own, listed in Baude's left bar as New "
                       "session's chats are, not one of your own native subagents (Claude Code's Agent tool, Codex's "
@@ -40,7 +42,9 @@ SCHEMAS = {
                       "wait is false, wait for its answer. It runs as a chat there, in "
                        "cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at "
                        "most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its "
-                       "id and its host's come back, to message it again (message_chat). To run a command or read "
+                       "id and its host's come back, to message it again (message_chat). Which subscription it runs on "
+                       "matters: subscriptions says how much of each one's limits is used; pick one with room (account). "
+                       "To run a command or read "
                        "a file on another machine, ssh does it, sooner and for nothing. A session is for work worth a "
                        "chat of its own: a feature or line of work given its own session (the person asking for one, "
                        "say), a cheaper model for a cheap task, another subscription, or a host that stays up longer "
@@ -765,11 +769,21 @@ def subscriptions_of(info, got):
            "antigravity": "antigravity" not in missing and bool(got.get("antigravity_cli"))}
     cli = [{"id": "", "provider": p, "name": wording.say("subscriptions.cli_default"), "kind": "cli"}
            for p in PROVIDERS if has[p]]
+    from baudelib.accounts import usage_key
+    last = got.get("last_usage") or {}
+
+    def usage(a):
+        """Its limits as last read ([{window, percent, resets?, read}]): a Bot spawning work can steer clear of one
+        near its limit (BaudeInternal#538). [] where none's been read."""
+        read = last.get(usage_key(a["provider"], a["id"])) or {}
+        return [{"window": u.get("key") or u.get("name"), "percent": u.get("percent"),
+                 **({"resets": u["resets"]} if u.get("resets") is not None else {}), "read": read.get("read")}
+                for u in read.get("usage") or [] if isinstance(u, dict) and u.get("percent") is not None]
     return [{**{k: a.get(k) for k in ("id", "provider", "name", "kind")},
              "default": defaults.get(a["provider"], "") == a["id"],
              "disabled": (a["id"] or ("codex" if a["provider"] == "codex" else
                                       "antigravity" if a["provider"] == "antigravity" else "")) in off,
-             "models": runs.get(a["provider"]) or []}
+             "models": runs.get(a["provider"]) or [], "usage": usage(a)}
             for a in cli + [a for a in got.get("accounts") or [] if a.get("provider") in PROVIDERS]]
 
 

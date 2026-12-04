@@ -7909,6 +7909,21 @@ def test_status_bar_has_no_session_id(app):
         close(win)
 
 
+def test_status_bar_never_holds_the_chat_wide(app):
+    """The bar along the bottom gives way as the chat narrows: what's running in the background, however much, is cut
+    short (its whole in its tooltip), so the side panel can be dragged out over it (BaudeInternal#516)."""
+    win = app.window()
+    try:
+        least = win.main_stack.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+        win.tasks_label.set_label("⚙ 12 background processes running · 4 background agents running · 3 tasks")
+        win.tasks_btn.set_visible(True)
+        pump(0.2)
+        held = win.main_stack.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+        assert held <= least + 80, (least, held)  # (its few letters and …, no more)
+    finally:
+        close(win)
+
+
 CI_EVENT = """<ci-monitor-event>"Auto-fix pull requests" is watching owner/repo PR #2243 and detected the following. The CI \
 and merge state reported here was read from GitHub by the desktop app.
 

@@ -1960,3 +1960,20 @@ def _(app):
        size=(1200 + SIDEBAR, H))
 def _(app):
     return task_run_scene(app, "Deploy site", FAILED_SCRIPT)
+
+
+@scene("72c-panel-dragged-over-busy-chat", "The side panel dragged as far left as it goes over a chat with three commands "
+                                           "running: the bar along the bottom gives way (what's running cut short), "
+                                           "the chat as narrow as it can be (BaudeInternal#516)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    T.type_and_send(win, "BACKGROUND HOLD")
+    T.wait_for(lambda: "bg1" in win.panel.proc_rows, "row")
+    win.show_panel(True, "processes")
+    win.tasks_label.set_label("⚙ 3 background processes running")
+    win.tasks_btn.set_visible(True)
+    for _ in range(4):
+        T.pump(0.4)
+        win.split.set_position(0)
+    T.pump(0.5)
+    return win

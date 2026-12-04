@@ -40,6 +40,8 @@ class BackgroundRunning(ValueError):
         super().__init__(wording.say("host_errors.background_running"))
         self.whats = [w for w in whats if w] or ["?"]
 
+ROTATE_SLOW_S = 1.0  # (a rotation or demote taking longer: logged with where its time went)
+
 class ServerRunning:
     """Server's running: serving its socket, shutting down, a head's requests, feedback, tasks and Bots."""
 
@@ -1552,6 +1554,12 @@ class ServerRunning:
         one left half done is undone or finished as the host next starts (settle_rotations), or at once if a step
         fails here. The thread: the new session, as it's kept."""
         bot = s.meta.get("bot")
+        took, at = [], time.monotonic()  # (each step's time: logged when it's slow, BaudeInternal#438)
+
+        def step(name):
+            nonlocal at
+            took.append((name, time.monotonic() - at))
+            at = time.monotonic()
         self.can_rotate(s, anyway)
         if anyway:  # (what it's listed as running: let go of, as its agent goes too)
             self.forget_session_commands(s)
@@ -1559,6 +1567,7 @@ class ServerRunning:
         if s.transcript() is None:
             raise ValueError(wording.say("host_errors.nothing_to_rotate"))
         self.rescan(s)  # (its title as its transcript has it now)
+        step("read")
         listed = s.listing()
         meta = copy.deepcopy(s.meta)
         for key in ("bot", "autofix", "held", "waits_on", "follow_ups", "routines", "task_run", "spawned_by",
@@ -1592,6 +1601,7 @@ class ServerRunning:
             s.meta.update(said=listed.get("said"), rotated=time.time(), senders=(s.meta.get("senders") or 0) + 1,
                           last_thread=thread.id)  # (its place in the list kept: what's next said in it moves it up)
             self.save(s)  # (3: the Bot afresh: from here the thread's its own)
+            step("saved")
         except Exception:
             s.meta = was
             self.undo_rotation(s.id, thread.id)
@@ -1608,13 +1618,21 @@ class ServerRunning:
         except OSError as e:
             self.log(f"rotating {s.id}: {thread.id} not marked done yet: {e}")
         self.sessions[thread.id] = thread
+        # (the thread's transcript the Bot's as it was just read: what's read of it carried over, not read again from
+        # its start under the lock, as a long Bot's tens of MB were, #438)
+        thread.scan, thread.info, thread.stat, thread.agents = s.scan, s.info, s.stat, s.agents
         self.rescan(thread)
-        thread.agents = thread.subagent_files()
+        if thread.agents is None:
+            thread.agents = thread.subagent_files()
+        step("thread")
         s.scan = s.info = s.stat = s.agents = None
         s.senders, s.outputs, s.outputs_at, s.context_asked = {}, set(), 0, 0.0
         s.rewinds.clear()
         s.reverting.clear()
         self.rescan(s)
+        step("bot")
+        if sum(t for _n, t in took) > ROTATE_SLOW_S:
+            self.log(f"rotating {s.id} took " + ", ".join(f"{n} {t:.2f}s" for n, t in took))
         if emit:
             self.log(f"rotated {s.id}: its conversation archived as {thread.id}")
             self.changed()

@@ -125,6 +125,7 @@
     "no_variable": "No such variable",
     "variable_needs_name": "A variable needs a name",
     "variables_one_name": "Two variables have one name",
-    "no_decider": "No such decider"
+    "no_decider": "No such decider",
+    "output_lines": ".input {$n :number} .match $n one {{Output · 1 line}} * {{Output · {$n} lines}}"
   }
 }

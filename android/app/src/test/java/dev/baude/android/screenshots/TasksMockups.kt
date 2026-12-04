@@ -140,6 +140,11 @@ abstract class TasksMockups(private val theme: String) {
     }
 
     /** A task whose run waits for input: its row, its run's row and the run's page, each with the hourglass. */
+    @Test fun runReport() {
+        show(TaskFixtures.reportRun())
+        shoot("run-report")
+    }
+
     @Test fun waitingList() {
         show(TaskFixtures.waitingList())
         shoot("waiting-list")

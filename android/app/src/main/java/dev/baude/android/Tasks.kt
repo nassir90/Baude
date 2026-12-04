@@ -569,20 +569,25 @@ private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, tas
                     suffix = { Icon(Adwaita.GoNext, null, tint = c.dim, modifier = Modifier.size(16.dp.icon)) })
             }
         }
-        // (consecutive output lines together as one block, consecutive errors as another)
+        // (what it says and does in order; its raw output and errors under Output at the foot, folded as a subagent's
+        // thinking is, consecutive output lines one block and consecutive errors another: #529)
         val parts = mutableListOf<List<Msg.TaskLogLine>>()
+        val output = mutableListOf<List<Msg.TaskLogLine>>()
         for (l in log) {
-            val prev = parts.lastOrNull()
-            val block = l.kind == "out" || l.kind == "err"
-            if (block && prev != null && prev.first().kind == l.kind) parts[parts.size - 1] = prev + l
-            else parts.add(listOf(l))
+            if (l.kind == "out" || l.kind == "err") {
+                val prev = output.lastOrNull()
+                if (prev != null && prev.first().kind == l.kind) output[output.size - 1] = prev + l else output.add(listOf(l))
+            } else parts.add(listOf(l))
         }
+        val said = log.any { it.kind == "say" }
+        var outputOpen by remember(r.id) { mutableStateOf<Boolean?>(null) } // (null: as it is by itself)
+        val opened = outputOpen ?: (r.status == "failed" || !said)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (p in parts) {
                 val l = p.first()
                 when (l.kind) {
-                    "out", "err" -> LogBlock(p, LogWrap.on)
+                    "say" -> MarkdownView(l.text.orEmpty())
                     "ask", "answer", "agent" -> Column(Modifier.fillMaxWidth().card(c), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val chat = chats.firstOrNull { it.id == l.session }?.let(::chatName) ?: Wording.Tasks.aChat
                         Text(when {
@@ -604,6 +609,12 @@ private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, tas
                     }
                     else -> Text(l.text.orEmpty(), style = Type.body, color = c.fg)
                 }
+            }
+            if (output.isNotEmpty()) {
+                Text((if (opened) "▾ " else "▸ ") + Wording.Tasks.outputLines(n = output.sumOf { it.size }), style = Type.bold,
+                    color = c.dim, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { outputOpen = !opened }
+                        .padding(vertical = 6.dp))
+                if (opened) for (p in output) LogBlock(p, LogWrap.on)
             }
             Spacer(Modifier.padding(bottom = 6.dp))
         }

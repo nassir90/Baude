@@ -1892,3 +1892,71 @@ def _(app):
     T.pump(0.8)
     win.keep = sb.menu
     return win
+
+
+REPORT_SCRIPT = '''import sys, baudetask
+baudetask.say("Benchmarked **main @ 8f3c2a1** against last night's run.")
+for i in range(40):
+    print(f"bench tokenize: iteration {i} 2.1{i % 10} s")
+print("warning: parse is 1.8% slower", file=sys.stderr)
+baudetask.say("| Bench | Last night | Tonight |\\n|---|---|---|\\n| tokenize | 3.02 s | **2.14 s** |\\n| parse | 1.10 s | 1.12 s |")
+baudetask.say("**tokenize is 29% faster** (the flat merge array). Nothing slower than 5%.")
+'''
+FAILED_SCRIPT = '''import baudetask
+baudetask.say("Built **2.5**")
+for i in range(12):
+    print(f"upload: {i + 1}/48 files")
+print("HTTP 403 Forbidden: the deploy token expired")
+raise SystemExit(1)
+'''
+
+
+def task_run_of(win, name, script):
+    """A task of Juniper's run once by hand (script: its Python): (the Bot, its run's id), gone with the window."""
+    server = NET["lab"][0]
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    with server.lock:
+        s = server.sessions[bot]
+        st = server.tasks.store(s)
+        task, kept = baude.baudelib.tasks.clean({"name": name, "runtime": "python", "script": script})
+        st.put_script(task, kept)
+        st.tasks.append(task)
+        st.save()
+        rid = server.tasks.start(s, task, None, "manual", {})["id"]
+    T.wait_for(lambda: st.runs[rid]["status"] not in ("running", "asking"), "the run", 30)
+
+    def gone(*_):
+        with server.lock:
+            st.tasks = [t for t in st.tasks if t["id"] != task["id"]]
+            st.forget(task["id"])
+            st.save()
+    win.connect("unrealize", gone)
+    return bot, rid, st.runs[rid]["status"]
+
+
+def task_run_scene(app, name, script):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot, rid, status = task_run_of(win, name, script)
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot and win.panel.tasks.sid == bot, "Juniper open")
+    win.show_panel(True, "tasks")
+    tasks = win.panel.tasks
+    T.wait_for(lambda: any(t.get("name") == name for t in tasks.tasks), "the task")
+    tasks.open_run({"id": rid, "name": name, "status": status})
+    T.wait_for(lambda: tasks.log, "the run's log")
+    T.pump(2)
+    return win
+
+
+@scene("57j-task-run-report", "A run whose script says what it found (baudetask.say: Markdown, a table), in order, as "
+                              "a subagent's messages are; its raw output and errors folded under Output (#529)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_run_scene(app, "Nightly benchmarks", REPORT_SCRIPT)
+
+
+@scene("57k-task-run-failed", "A run that failed: what it said, then Output opened by itself on its raw output (#529)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_run_scene(app, "Deploy site", FAILED_SCRIPT)

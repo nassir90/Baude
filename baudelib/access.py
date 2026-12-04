@@ -117,6 +117,7 @@ def _tasks(msg):
 
 OPS = {  # (the rule each op is checked for, before it's taken (a function: msg's, by its fields); FOUND's as it's found)
     **dict.fromkeys(("terminal", "terminal_in", "terminal_resize", "terminal_close", "terminals", "multiplex"), "shell"),
+    "trust_folder": "shell",  # (a folder's own hooks and permission rules let in: a shell's worth, as Bash allowed is)
     "emission_watch": _watch,
     "emission_watch_say": "browser_read",
     **dict.fromkeys(("emission", "emission_serve", "emission_answer", "browser_open"), "browser_write"),
@@ -151,7 +152,7 @@ OPS = {  # (the rule each op is checked for, before it's taken (a function: msg'
     "bot_docs": _bot_docs,
     "tasks": _tasks,
     "autofix": _autofix,  # (no on: only as it is)
-    **dict.fromkeys(("input", "held", "stop", "rename", "archive", "unarchive", "persist", "trust_folder", "delete", "set_cwd", "always_allow",
+    **dict.fromkeys(("input", "held", "stop", "rename", "archive", "unarchive", "persist", "delete", "set_cwd", "always_allow",
                      "bot", "rotate", "run_task", "task_stop", "task_bind", "answer_task", "waits_on", "seen",
                      "draft_save", "queue", "resume_cancel"), "manage_write"),
     # (seen: what every head shows of it changed, as memory's seen is a write; a draft: a write)

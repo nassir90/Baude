@@ -27,22 +27,38 @@ def configs():
     return out
 
 
+TRIES = 5  # (Claude rewrites its config often: a write that'd lose one of its own read again, this many times)
+
+
 def trust(folder, config, cwd):
-    """folder trusted in config (projects[folder].hasTrustDialogAccepted), as Claude's own trust dialog does it:
-    ValueError unless config is one of this host's Claude configs and folder is the chat's folder or one it's in."""
+    """folder trusted in config (projects[folder].hasTrustDialogAccepted), as Claude's own trust dialog does it, the
+    rest of the file kept. ValueError unless config is one of this host's Claude configs and folder is exactly the
+    chat's folder (absolute, links resolved; never /): trust holds for what's under it, so not a parent of it. Claude
+    writing the file meanwhile: read again and done over, not written over (BaudeInternal#545)."""
     real = os.path.realpath(config)
     if os.path.basename(real) != ".claude.json" or real not in configs():
         raise ValueError(f"{config} isn't one of this host's Claude configs")
-    folder, cwd = os.path.normpath(folder), os.path.normpath(cwd or "")
-    if not (cwd == folder or cwd.startswith(folder.rstrip(os.sep) + os.sep)):
+    if not folder or not cwd or not os.path.isabs(folder) or not os.path.isabs(cwd):
+        raise ValueError(f"{folder or '?'} isn't this chat's folder")
+    if os.path.realpath(folder) != os.path.realpath(cwd) or os.path.realpath(folder) == os.path.realpath(os.sep):
         raise ValueError(f"{folder} isn't this chat's folder")
-    try:
-        with open(real, encoding="utf-8") as f:
-            data = json.load(f)
-    except FileNotFoundError:
-        data = {}
-    if not isinstance(data, dict):
-        raise ValueError(f"{config} isn't a Claude config")
-    projects = data.setdefault("projects", {})
-    projects.setdefault(folder, {})["hasTrustDialogAccepted"] = True
-    atomicfile.write_json(real, data, mode=0o600, strict=True, indent=2)
+    for _try in range(TRIES):
+        try:
+            before = os.stat(real)
+            with open(real, encoding="utf-8") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            before, data = None, {}
+        if not isinstance(data, dict):
+            raise ValueError(f"{config} isn't a Claude config")
+        data.setdefault("projects", {}).setdefault(folder, {})["hasTrustDialogAccepted"] = True
+        try:
+            now = os.stat(real)
+        except FileNotFoundError:
+            now = None
+        if (before is None) != (now is None) or before is not None and \
+                (before.st_mtime_ns, before.st_size) != (now.st_mtime_ns, now.st_size):
+            continue  # (Claude wrote it as it was read: read again)
+        atomicfile.write_json(real, data, mode=0o600, strict=True, indent=2)
+        return
+    raise ValueError(f"{config} kept changing: try again")

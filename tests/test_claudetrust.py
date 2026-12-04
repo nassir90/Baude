@@ -29,10 +29,12 @@ class TrustTests(unittest.TestCase):
         self.assertIsNone(claudetrust.untrusted("Ignoring nothing at all"))
 
     def test_trusted_and_the_rest_kept(self):
-        claudetrust.trust("/w", self.config, "/w/app")
+        os.makedirs(os.path.join(self.dir, "w"), exist_ok=True)
+        w = os.path.join(self.dir, "w")
+        claudetrust.trust(w, self.config, w)
         with open(self.config) as f:
             data = json.load(f)
-        self.assertTrue(data["projects"]["/w"]["hasTrustDialogAccepted"])
+        self.assertTrue(data["projects"][w]["hasTrustDialogAccepted"])
         self.assertEqual(data["projects"]["/elsewhere"], {"x": 1})
         self.assertEqual(data["mcpServers"], {"a": {}})
         self.assertEqual(os.stat(self.config).st_mode & 0o777, 0o600)
@@ -41,8 +43,9 @@ class TrustTests(unittest.TestCase):
         other = os.path.join(self.dir, ".claude.json")
         with self.assertRaises(ValueError):
             claudetrust.trust("/w", other, "/w")
-        with self.assertRaises(ValueError):
-            claudetrust.trust("/etc", self.config, "/w")
+        for folder, cwd in (("/etc", "/w"), ("/", "/w"), ("/w", "/w/app"), ("w", "w"), ("/w", None)):
+            with self.assertRaises(ValueError, msg=(folder, cwd)):  # (another's, /, a parent, relative, none)
+                claudetrust.trust(folder, self.config, cwd)
 
 
 if __name__ == "__main__":

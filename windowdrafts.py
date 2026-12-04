@@ -1678,7 +1678,7 @@ class WindowDrafts:
     def untrusted_note(self, folder, config, n):
         """Claude ignoring a folder's permission rules as it isn't trusted (BaudeInternal#545): said plainly, Trust This
         Folder beside it, which tells Claude to (its host's, for a host's chat), not a line telling you to edit JSON."""
-        label = self.note(wording.say("chat_notes.untrusted", folder=folder, n=n))
+        label = self.note(wording.say("chat_notes.untrusted", folder=folder, n=n))  # (the folder named: what's trusted)
         go = Gtk.Button(label=wording.say("chat_notes.trust"), css_classes=["flat"], halign=Gtk.Align.START)
         sid, remote = self.session_id, self.remote
 

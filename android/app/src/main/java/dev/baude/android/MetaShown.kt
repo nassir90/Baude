@@ -1,8 +1,5 @@
 package dev.baude.android
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -352,17 +349,16 @@ fun FootButton(label: String, tip: String, text: Color, onClick: () -> Unit) {
         modifier = Modifier.clip(RoundedCornerShape(4.dp)).tip(tip, onClick.tapping(label, tip)).padding(horizontal = 4.dp))
 }
 
-/** The foot of Meta's page, as its box's status line: Clear, Copy, the working dots, the context meter. */
+/** The foot of Meta's page, as its box's status line: Rotate (a new conversation, this one kept: BaudeInternal#428),
+ * the working dots, the context meter. */
 @Composable
 fun MetaFoot() {
     val c = LocalBaude.current
-    val ctx = LocalContext.current
     Mesh.tick.value
     val text = c.fg.copy(alpha = c.fg.alpha * 0.75f)
     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        FootButton(Wording.Common.clear, Wording.Meta.clearTip, text) { Meta.clear() }
-        FootButton(Wording.Common.copy, Wording.Meta.copyTip, text) { copyMetaReport(ctx) }
+        FootButton(Wording.Sidebar.rotate, Wording.Meta.rotateTip, text) { Meta.clear(keep = true) }
         val chat = Meta.chat
         val working = chat.thinking.value
         var now by remember(chat) { mutableStateOf(android.os.SystemClock.elapsedRealtime()) }
@@ -521,9 +517,3 @@ fun metaReport(): String {
     return capped(reportHead(), parts)
 }
 
-/** The conversation copied: on the clipboard, and said so. */
-fun copyMetaReport(ctx: Context) {
-    val app = ctx.applicationContext
-    app.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(Wording.Meta.copyTip, metaReport()))
-    toast(Wording.Meta.copied, ctx = app)
-}

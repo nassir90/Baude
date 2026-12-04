@@ -140,6 +140,16 @@ object Meta {
 
     private fun file() = java.io.File(Mesh.app.filesDir, "meta.json")
 
+    /** A conversation rotated away (Rotate), kept with the newest 20 before it in meta-past.json. */
+    private fun keepPast(lines: List<JSONArray>) {
+        val f = java.io.File(Mesh.app.filesDir, "meta-past.json")
+        val past = try { JSONArray(f.readText()) } catch (_: Exception) { JSONArray() }
+        past.put(JSONObject().put("at", System.currentTimeMillis() / 1000.0).put("lines", JSONArray(lines)))
+        val kept = JSONArray()
+        for (i in maxOf(0, past.length() - 20) until past.length()) kept.put(past.get(i))
+        try { f.writeText(kept.toString()) } catch (_: Exception) {}
+    }
+
     /** Its conversation, its session's place, its journal and its forms, written out (after each change). */
     fun save() {
         if (!loaded) return
@@ -517,8 +527,9 @@ object Meta {
 
     /** A new conversation: the one there let go of, nothing kept but its journal, which the left bar's marks and the
      * changes bar are made of. */
-    fun clear() {
+    fun clear(keep: Boolean = false) {
         val c = chat
+        if (keep && c.lines.isNotEmpty()) keepPast(c.lines.map { JSONArray(listOf(it.kind, it.text, it.uuid ?: "")) })
         val draft = c.reverting?.draft
         c.reverting = null
         if (started && c.sid.isNotEmpty()) {
@@ -553,7 +564,19 @@ object Meta {
     }
 }
 
-/** Meta's page: its conversation (as a chat's), Clear at the foot. */
+/** Meta on its own, from its row under the Inbox on Home (BaudeInternal#428): its bar (back, its pickers), its page; a
+ * chat it shows opened (open). */
+@Composable
+fun MetaScreen(back: () -> Unit, open: (String, String) -> Unit) {
+    Meta.opener = open
+    Column(Modifier.fillMaxSize().background(LocalBaude.current.frame)) {
+        Bar(Wording.MetaSettings.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
+        MetaControls()
+        androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { MetaPage(Meta.host.value ?: Mesh.hosts.firstOrNull()?.id.orEmpty(), true) }
+    }
+}
+
+/** Meta's page: its conversation (as a chat's), Rotate at the foot. */
 @Composable
 fun MetaPage(chatHost: String, here: Boolean) {
     val c = LocalBaude.current

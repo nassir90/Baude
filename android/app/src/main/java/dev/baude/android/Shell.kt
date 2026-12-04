@@ -86,7 +86,6 @@ fun pages(bot: Boolean, hostId: String, memoryHost: String? = if (bot) hostId el
     fun has(op: String) = takes(hostId, op)
     return listOfNotNull(
         Page("chat", Wording.Chats.chat, Adwaita.Claude),
-        Page("meta", "Meta", Adwaita.Meta),
         if (memoryHost != null && takes(memoryHost, "memory")) Page("memory", Wording.BotMemory.title, Adwaita.DocumentEdit) else null,
         if (has("emission_watch")) Page("browser", Wording.BotBrowser.title, Adwaita.WebBrowser) else null, // (every
         // chat's: the profile its tools drive, a Bot's own, BaudeInternal#338)
@@ -129,7 +128,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     val split = wide && Settings.split.value // (upright, one page at a time: too narrow for two)
     val beside by androidx.compose.runtime.rememberUpdatedState(split)
     var shown by rememberSaveable(hostId, sid) { mutableStateOf(first) }
-    var side by rememberSaveable(hostId, sid) { mutableStateOf(if (first == "chat") "meta" else first) } // (the page
+    var side by rememberSaveable(hostId, sid) { mutableStateOf(if (first == "chat") "agents" else first) } // (the page
     val pager = rememberPagerState(initialPage = all.indexOfFirst { it.key == shown }.coerceAtLeast(0)) { all.size } // beside it)
     val scope = rememberCoroutineScope()
     val show = { key: String -> // (a page shown: beside the chat while they're side by side, else swiped to)
@@ -188,7 +187,7 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
         Mesh.tellSeen(chat)
     }
     LaunchedEffect(all.size) { // (a Bot no more: its pages gone, Meta shown if one of them was, as Baude does)
-        if (sideAll.none { it.key == side }) side = "meta"
+        if (sideAll.none { it.key == side }) side = sideAll.firstOrNull()?.key ?: "agents"
         val i = all.indexOfFirst { it.key == shown }
         if (i < 0) pager.scrollToPage(1) else if (i != pager.currentPage) pager.scrollToPage(i)
     }

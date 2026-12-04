@@ -554,8 +554,9 @@ def _(app):
     return win
 
 
-@scene("inbox-running", "The Inbox's Running: each chat at a turn with its model and host, a Bot's task's run under "
-                       "it, and the hosts filter beside the heading", size=SIZE)
+@scene("inbox-running", "The Inbox's Running: each chat at a turn with its model and host, what it's doing under it "
+                       "(its latest tool calls, the older dimmed: #492), a Bot's task's run under it, and the hosts "
+                       "filter beside the heading", size=SIZE)
 def _(app):
     win = base(app, keys=())
     server = P.NET["lab"][0]
@@ -564,13 +565,15 @@ def _(app):
     with server.lock:
         was = busy.busy
         busy.busy = True
+        busy.doing = [{"text": "Ran cargo bench --bench tokenize", "at": time.time() - 20},
+                      {"text": "Edit fast.rs", "at": time.time()}]
         server.tasks.running["run-scene"] = {"sid": bot.id, "task": "t-scene", "name": "Nightly deploy check",
                                              "proc": None, "token": "x", "stop": None, "started": time.time()}
         server.changed()
 
     def gone(*_):
         with server.lock:
-            busy.busy = was
+            busy.busy, busy.doing = was, []
             server.tasks.running.pop("run-scene", None)
             server.changed()
     win.connect("unrealize", gone)

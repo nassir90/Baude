@@ -299,6 +299,7 @@ class Session:
         # their tasks running, task_id -> their Agent call's id; each Agent call, id -> (the call it's in, run in the
         # background); and those running in the background, by call id (what runs in one outlives a turn's result)
         self.calls, self.tasks, self.agent_tasks, self.agent_calls, self.background_agents = {}, {}, {}, {}, set()
+        self.doing = []  # (its turn's latest tool calls in plain words, the newest last: Running's lines, #492)
         self.outputs, self.outputs_at = set(), 0  # (the output files its transcript names, and how far it's read for them)
         self.linked, self.linked_at, self._linked_lock = set(), 0, threading.Lock()  # (file paths linked in transcript)
 
@@ -574,6 +575,7 @@ class Session:
                 "task_runs": self.server.tasks.runs_of(self.id) if self.meta.get("bot") else [],
                 "autofix": autofix.listing(self.meta.get("autofix")),
                 "acting": self.acting and self.busy and not self.asks,
+                "doing": list(self.doing) if self.busy else [],
                 "context": context_listing(self.meta.get("context_usage")),
                 "on_phone": self.server.phones.phone(self.id) is not None,
                 "fork_from": self.meta.get("fork_from"), "spawned_by": self.meta.get("spawned_by"),

@@ -61,6 +61,16 @@
               "message": "9ce0edc4-86b9-4597-b333-286fa9180d83"
             }
           ]
+        },
+        {
+          "said": "(BaudeInternal#492, paraphrased) a better way to snoop on what agents do in their browser and terminal: fold it into the Inbox's Running list, text rolling over line by line with small pictures at the right; on the mockups: design looks good, maybe two lines",
+          "rule": "Under a working chat's row in Running (every app), what it's doing: its turn's latest two tool calls in plain words (a call's description, else its tool and what it was for: toolnames.doing), the newest last and the older dimmed, a line each; opening them opens the chat. Its host keeps them as they're called (Session.doing, listed as doing while it works). Its browser's page and its terminal's last lines as small live pictures at their right come next.",
+          "decided": "2026-12-04",
+          "source": [
+            {
+              "issue": "BaudeInternal#492"
+            }
+          ]
         }
       ],
       "parts": [

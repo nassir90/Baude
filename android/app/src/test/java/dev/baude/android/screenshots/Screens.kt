@@ -1369,6 +1369,20 @@ abstract class Screens(private val theme: String) {
         screen("inbox-waiting")
     }
 
+    // (Running: a working chat with what it's doing under its row, its latest tool calls, the older dimmed: #492)
+    @Test fun inboxRunningDoing() {
+        inboxFixture()
+        dev.baude.android.Inbox.clear()
+        val now = System.currentTimeMillis() / 1000.0
+        Mesh.sessions["h1"] = listOf(
+            Msg.Session(id = "r", title = "Speed up the tokenizer's hot loop", state = "working", said = now,
+                doing = listOf(org.json.JSONObject().put("text", "Ran cargo bench --bench tokenize").put("at", now - 20),
+                    org.json.JSONObject().put("text", "Edit fast.rs").put("at", now))))
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-running-doing")
+    }
+
     // ---- a theme package's skin over its scene (the sample, Lanterns, given postcards, foil and Home's cards; the
     // scene itself, GL, isn't drawn here: a night-blue ground stands in for it)
     private fun overScene(content: @Composable () -> Unit) {

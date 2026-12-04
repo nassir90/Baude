@@ -29,6 +29,7 @@ TOOLED = ("claude", "pi", "codex", "antigravity")  # (the programs given the hos
 
 
 ANSWERER_BACK_S = 120  # (s one who answers a chat's asks, gone, is waited for still: ask_timer)
+DOING_KEEP = 2  # (Running's lines under a working chat: its latest tool calls, #492)
 BOT_CHILD_ARCHIVE_S = 600  # (a finished chat a Bot started: time to talk to it again before it's archived)
 BOT_CHILD_RECHECK_S = 30  # (a finished one at work again: how soon it's looked at again)
 _BACKGROUNDED_RE = re.compile(r"Command (?:running in background|was manually backgrounded by user) with ID: "
@@ -991,6 +992,11 @@ class ServerSessions:
                 if c.get("type") != "tool_use" or not isinstance(c.get("id"), str):
                     continue
                 inp = c.get("input") if isinstance(c.get("input"), dict) else {}
+                if parent is None and isinstance(c.get("name"), str):  # (Running's lines: what it's doing, #492)
+                    if not s.busy or s.doing and s.doing[-1].get("at", 0) < (s.turn_began or 0):
+                        s.doing = []  # (a turn before's: gone)
+                    s.doing = [*s.doing, {"text": toolnames.doing(c["name"], inp), "at": time.time()}][-DOING_KEEP:]
+                    changed = True
                 if c.get("name") in AGENT_TOOLS:
                     s.agent_calls[c["id"]] = (parent, inp.get("run_in_background") is True)
                 elif c.get("name") in COMMAND_TOOLS and c["id"] not in s.calls:

@@ -61,6 +61,10 @@
     "no_buttons": "An ask needs at least one button",
     "reply": "Reply",
     "reply_tip": "Answer this in words: what you send next goes to it, not to the chat",
-    "reply_off": "Don't reply to it: what you send goes to the chat"
+    "reply_off": "Don't reply to it: what you send goes to the chat",
+    "search": "Search the Inbox",
+    "bots_tip": "Which Bots' asks and chats are shown",
+    "all_bots": "All Bots",
+    "no_bots": "No Bots"
   }
 }

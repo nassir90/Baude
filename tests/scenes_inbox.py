@@ -673,3 +673,19 @@ def _(app):
                             "answers the ask", size=SIZE)
 def _(app):
     return ask_reply(app, True)
+
+
+@scene("inbox-search", "The Inbox's search and its Bots and Hosts filters at its top left: \"logo\" searched for, its "
+                       "asks and chats narrowed to those that say it, the word shaded where it's found", size=SIZE)
+def _(app):
+    win = base(app, keys=ORDER)
+    win.open_inbox()
+    T.pump(1.5)
+    page = next(w for w in T.walk(win) if isinstance(w, inboxview.InboxPage))
+    if hasattr(page, "search"):
+        n = sum(c.get_visible() for c in page.cards.values())
+        page.search.set_text("logo")
+        T.pump(1.0)
+        print(f"INBOX-SEARCH cards {n} -> {sum(c.get_visible() for c in page.cards.values())}; heights {page.search.get_height()} "
+              f"{page.bots_filter().get_height()} {page.running_hosts().get_height()}", flush=True)
+    return win

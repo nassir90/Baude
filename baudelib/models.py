@@ -623,3 +623,10 @@ def launch(model, mode, effort, session_id=None, resumed=False):
     return {"program": p["name"], "exe": exe, "missing": bool(p["exe"]) and exe is None,
             "mode": mode if p["modes"] else "default",
             "effort": effort if p["effort"] else None, "resume": resume, "extra": extra}
+
+
+def fast_capable(model):
+    """Might Claude's fast mode be on for model (an Opus, or the CLI's default, which is one), so its claude is started
+    with it: the CLI's own supportsFastMode says for sure, as the window's toggle shows it (BaudeInternal#440)."""
+    m = str(model or "default").lower()
+    return model_program(model) == "claude" and (m in ("default", "opus") or "opus" in m)

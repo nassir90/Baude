@@ -27,6 +27,10 @@
       "type": ["string", "null"],
       "description": "Its model."
     },
+    "fast": {
+      "type": "boolean",
+      "description": "Start it in Claude's fast mode (a model that has it; BaudeInternal#440)."
+    },
     "effort": {
       "type": ["string", "null"],
       "description": "Its effort."

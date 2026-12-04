@@ -864,7 +864,12 @@ class Inbox:
     def deliver_soon(self):
         """deliver, after the request that answered an ask's been answered: a chat started for it (the host's lock
         held while its agent starts) doesn't hold up the person's reply (BaudeInternal#560)."""
-        threading.Thread(target=self.deliver, daemon=True, name="inbox-deliver").start()
+        def go():
+            try:
+                self.deliver()
+            except Exception as e:  # noqa: BLE001 (the watch tries again: said in the host's log, not lost)
+                self.server.log(f"inbox: delivering answers: {type(e).__name__}: {e}")
+        threading.Thread(target=go, daemon=True, name="inbox-deliver").start()
 
     def dismiss(self, conn, msg):
         """An ask the person's dismissed, unanswered: out of the Inbox's top (Dismissed), its asker told so, and that

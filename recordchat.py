@@ -636,15 +636,13 @@ class RecordChat(RecordTools, metachat.MetaChat):
 
     def prose(self, text):
         """A reply's text, as Baude's chat and Read show one (MarkdownView): quotes, tables, code and linked names."""
-        self.win.ensure_signal()
-        view = super().prose(text)
+        view = self.win.as_chat_signal(lambda: super(RecordChat, self).prose(text))
         view.add_css_class("prose")
         on_name_hover(view, self.win)
         return view
 
     def set_prose(self, widget, text):
-        self.win.ensure_signal()
-        super().set_prose(widget, text)
+        self.win.as_chat_signal(lambda: super(RecordChat, self).set_prose(widget, text))
 
     def linked(self, lb):
         lb.connect("activate-link", lambda _l, uri: self.win.follow(uri, from_chat=True))

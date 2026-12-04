@@ -784,17 +784,28 @@ class RecordHosts:
 
     def record_names(self):
         """The notebook and folder names for RecordChat's MarkdownView replies (ReaderNames)."""
-        space = self.space()
+        space, key = self.space(), self.notes._key()
         names = getattr(self, "_record_names", None)
         if names is None or names.space is not space:
             folders = self.read_folders()
             names = self._record_names = ReaderNames(space, folders[0] if folders else None)
+            self._record_names_key = key
+        elif getattr(self, "_record_names_key", None) != key:
+            names.update()
+            self._record_names_key = key
         return names
 
-    def ensure_signal(self):
-        """Ensure markdownview.SIGNAL is set for RecordChat replies even when no Read tab is open."""
-        if markdownview.SIGNAL is None:
-            markdownview.SIGNAL = self.record_names()
+    def as_chat_signal(self, fn):
+        """Run fn() with RecordChat's notebook/folder names in markdownview.SIGNAL (and base_dir), restoring whatever
+        Read tab's Signal was active before (mirroring Reader.as_mine)."""
+        names, folders = self.record_names(), self.read_folders()
+        was = markdownview.SIGNAL, markdownview.MarkdownView.base_dir, markdownview.MarkdownView.remote
+        markdownview.SIGNAL, markdownview.MarkdownView.base_dir, markdownview.MarkdownView.remote = (
+            names, folders[0] if folders else None, None)
+        try:
+            return fn()
+        finally:
+            markdownview.SIGNAL, markdownview.MarkdownView.base_dir, markdownview.MarkdownView.remote = was
 
     def follow(self, uri, from_chat=False):
         """A link in the chat or a reply: a name (ref:) opened where it is (open_ref); a web link opens as links do."""
@@ -832,7 +843,10 @@ class RecordHosts:
         with no pointer, at the bottom (ref_card), unless that's showing already."""
         space = self.reader.space if from_chat and self.reader is not None and self.reader.space is not None \
             else self.space()
-        if (item := space.find(name) if space is not None else None) is None:
+        item = space.find(name) if space is not None else None
+        if item is None and from_chat:
+            item = self.notes.find(name)
+        if item is None:
             return
         self._card_stay()
         if self.card is None or self.card.surface != item["surface"]:
@@ -1048,7 +1062,9 @@ class RecordHosts:
         names = getattr(self, "_record_names", None)
         if names is not None:
             names.update()
-            if markdownview.SIGNAL is names and getattr(self, "chat", None) is not None:
-                for w in widgets.walk(self.chat.box):
-                    if isinstance(w, markdownview.MarkdownView):
-                        w.relink()
+            if getattr(self, "chat", None) is not None:
+                def relink():
+                    for w in widgets.walk(self.chat.box):
+                        if isinstance(w, markdownview.MarkdownView) and w.has_css_class("prose"):
+                            w.relink()
+                self.as_chat_signal(relink)

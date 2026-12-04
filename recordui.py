@@ -598,6 +598,9 @@ def notes_first(items):
     return sorted(items, key=notes_rank)
 
 
+lookup.REF_ICON_KINDS.update(page="page", notebook="notebook", chat="claude")
+
+
 class ReaderNames:
     """What Baude's markdown (markdownview.MarkdownView, through markdownview.SIGNAL) asks of a Signal to link a reply's
     names, from the notebook's search (Record has no Signal, and looks nothing up): a name its folders have is a link
@@ -624,6 +627,9 @@ class ReaderNames:
                     refs[f"PR #{it['label']}"] = refs[s]
             elif (ref := self._looked_up(s)) is not None:  # (one Baude's Signal looked up: its glossary's)
                 refs[s] = ref
+            elif it.get("kind") in (*NotesNames.KINDS, "chat"):
+                note = " · ".join(x for x in (it.get("what"), it.get("summary")) if x)
+                refs[s] = lookup.Ref(s, it["kind"], "resolved", s, data={"note": note})
         self.refs, self.catalogue = refs, catalogue
 
     def _looked_up(self, surface):

@@ -374,6 +374,19 @@ class ComposerView(Gtk.TextView):
         self.code_blocks = []  # (first line, last line) of each code block, fences included
         self.quotes = []  # (first line, last line) of each run of "> " lines
         self.block_rgba, self.rule_rgba = Gdk.RGBA(), Gdk.RGBA()
+        self.restyled = None
+
+    def do_css_changed(self, change):
+        Gtk.TextView.do_css_changed(self, change)
+        if self.restyled is not None and not getattr(self, "restyling", False):
+            self.restyling = True
+            GLib.idle_add(self._restyle)
+
+    def _restyle(self):
+        self.restyling = False
+        if self.restyled is not None:
+            self.restyled()
+        return False
 
     def do_size_allocate(self, width, height, baseline):
         """A new height for the box (Composer's, grown or shrunk with its text): the text at its top while it all
@@ -447,6 +460,8 @@ class ComposerMarkdown:
             self.buf.connect(step, lambda *_: setattr(self, "undoing", True))
             self.buf.connect_after(step, lambda *_: setattr(self, "undoing", False))
         self.buf.connect("notify::cursor-position", self.on_cursor)
+        if isinstance(view, ComposerView):
+            view.restyled = self.colours
         quote_keys(view)
 
     def colours(self):
@@ -461,6 +476,7 @@ class ComposerMarkdown:
         if isinstance(self.view, ComposerView):
             self.view.block_rgba = tone(0.07)  # same shade as the chat's code blocks
             self.view.rule_rgba = quote_rule
+            self.view.queue_draw()
         tags.lookup("quote").set_property("foreground-rgba", quote_fg)
         tags.lookup("fence").set_property("foreground-rgba", tone(0.45))
         tags.lookup("inline").set_property("background-rgba", tone(0.10))

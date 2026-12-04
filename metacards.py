@@ -14,7 +14,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
 
 import lookupgit  # noqa: E402
 import update  # noqa: E402
@@ -32,6 +32,10 @@ from metaagent import (  # noqa: E402
     Agent, CODE_SYSTEM, COMMANDS_SYSTEM, CONFIRM_WAIT, RUN_PYTHON, SETUP_NAMES, SETUP_TOOLS, SHARED_TOOLS, SYSTEM,
 )
 from metalook import action_parts, paint_label, rows_group  # noqa: E402
+
+
+_REF_RGBA = Gdk.RGBA()
+_REF_RGBA.parse(REF_COLOR)
 
 
 class MetaCards:
@@ -350,11 +354,22 @@ class MetaCards:
             text = "\n".join(line if n in in_code else mark_line(line) for n, line in enumerate(lines))
         view = markdownview.MarkdownView(text)
         if pills:
-            for lbl in widgets.walk(view):
-                if isinstance(lbl, refkinds.LinkLabel) and "\ue010" in lbl.get_label():
-                    lbl.add_css_class("said-refs")
-                    lbl.set_markup(re.sub(r"\ue010(\d+)\ue011", lambda hit: pills[int(hit.group(1))], lbl.get_label()))
-                    self.linked(lbl)
+            def apply_pills():
+                for lbl in widgets.walk(view):
+                    if isinstance(lbl, refkinds.LinkLabel) and "\ue010" in lbl.get_label():
+                        if not lbl.has_css_class("said-refs"):
+                            lbl.add_css_class("said-refs")
+                            lbl.get_color = lambda: _REF_RGBA
+                            self.linked(lbl)
+                        markdownview.set_markup_safe(
+                            lbl, re.sub(r"\ue010(\d+)\ue011", lambda hit: pills[int(hit.group(1))], lbl.get_label()))
+            apply_pills()
+            relink = view.relink
+
+            def relink_with_pills():
+                relink()
+                apply_pills()
+            view.relink = relink_with_pills
         return view
 
     def plain(self, text):

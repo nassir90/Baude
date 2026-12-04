@@ -1025,6 +1025,20 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         row.folder, row.key = folder, key
         return row
 
+    def light_ref(self, item):
+        """A chat picked in @'s list (the chat's box's or Meta's), its row lit here while it's picked; another
+        item, or none, and none is (BaudeInternal#476)."""
+        sid = item.get("id") if item and item.get("kind") == "chat" else None
+        if sid == getattr(self, "ref_lit", None):
+            return
+        self.ref_lit = sid
+        row = self.list.get_first_child()
+        while row is not None:
+            if isinstance(row, Gtk.ListBoxRow):
+                lit = sid is not None and (getattr(row, "info", None) or {}).get("id") == sid
+                (row.add_css_class if lit else row.remove_css_class)("ref-lit")
+            row = row.get_next_sibling()
+
     def meta_marks(self):
         """{session id: (how, note, action)}: the chats Meta's changed and that aren't kept so yet, and those it's
         highlighted (BaudeMeta.marks)."""
@@ -1064,6 +1078,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         row = Gtk.ListBoxRow(child=box, tooltip_text="\n".join(t for t in tip if t), css_classes=["chat-row"])
         row.add_css_class("bot-row")
         row.info, row.dot, row.depth, row.tree_anchor = info, dot, 0, avatar
+        if info["id"] == getattr(self, "ref_lit", None):
+            row.add_css_class("ref-lit")
         if (mark := getattr(self, "marks", {}).get(info["id"])) is not None:  # (Meta's change: metalook.mark_row)
             metalook.mark_row(row, ("chat", info["id"]), mark, self.win.panel.meta, title)
         self.shade_found(title)  # (over a Meta mark's colour, if it has one)
@@ -1142,6 +1158,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         row = Gtk.ListBoxRow(child=box, tooltip_text="\n".join(t for t in tip if t),
                              css_classes=["chat-row"] + (["sub-row"] if depth else []))  # (for a theme's CSS: a chat, not a heading)
         row.info, row.dot, row.depth, row.tree_anchor = info, dot, depth, title
+        if info["id"] == getattr(self, "ref_lit", None):  # (picked in @'s list: light_ref)
+            row.add_css_class("ref-lit")
         if (mark := getattr(self, "marks", {}).get(info["id"])) is not None:  # (Meta's change: metalook.mark_row)
             metalook.mark_row(row, ("chat", info["id"]), mark, self.win.panel.meta, title)
         self.shade_found(title)  # (over a Meta mark's colour, if it has one)

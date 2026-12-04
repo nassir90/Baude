@@ -230,6 +230,8 @@ class PickList:
     def _row(self):
         line = Gtk.Box(spacing=8, margin_start=4, margin_end=4, margin_top=2, margin_bottom=2)
         line.append(RefIcon())
+        # (a Bot's picture in its logo's place, its initials till it has one: an item's face, bind_ref; #476)
+        line.append(Adw.Avatar(size=scales["icon_px"], show_initials=True, valign=Gtk.Align.CENTER, visible=False))
         name = Gtk.Label(xalign=0, css_classes=["heading"], ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=36)
         line.append(name)
         line.append(Gtk.Label(xalign=0, css_classes=["dim-label", "caption"], ellipsize=self.about_ellipsis,
@@ -238,7 +240,10 @@ class PickList:
 
     def _bind(self, li):
         icon = li.get_child().get_first_child()
-        name = icon.get_next_sibling()
+        face = icon.get_next_sibling()
+        face.set_visible(False)  # (a row's, reused: a logo, unless what it shows now has a face)
+        icon.set_visible(True)
+        name = face.get_next_sibling()
         self.bind(int(li.get_item().get_string()), icon, name, name.get_next_sibling())
         icon.queue_draw()
 
@@ -294,8 +299,17 @@ class PickList:
 
     @staticmethod
     def bind_ref(item, icon, name, where):
-        """Fill a row with a SearchSpace item: logo, label/surface, kind · summary, and its time tooltip."""
+        """Fill a row with a SearchSpace item: logo (or its face: a Bot's picture, face(avatar) putting it in), label/
+        surface, kind · summary, and its time tooltip."""
         icon.icon = item["icon"]
+        if item.get("face") is not None:
+            avatar = icon.get_next_sibling()
+            avatar.set_size(scales["icon_px"])
+            avatar.set_text(item.get("label") or item["surface"])
+            avatar.set_custom_image(None)
+            avatar.set_visible(True)
+            icon.set_visible(False)
+            item["face"](avatar)
         name.set_text(item.get("label") or item["surface"])
         where.set_text(f"{item['what']} · {item['summary']}")
         time_tip(where, item.get("at"), item.get("ago"))

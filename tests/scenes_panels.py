@@ -582,6 +582,20 @@ def _(app):
     return win
 
 
+@scene("55x-network-chat-refs", "@ in a chat's box: its list of chats, a Bot's with its picture and \"Bot\", and the "
+                                "one picked lit where the left bar lists it (BaudeInternal#476)")
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    buf = win.input.get_buffer()
+    buf.insert_at_cursor("Ask ")
+    buf.insert_at_cursor("@")
+    T.wait_for(lambda: win.refs.visible() and win.refs.shown, "@'s list")
+    win.refs.picks.sel.set_selected(next(i for i, it in enumerate(win.refs.shown) if it["surface"] == "Juniper"))
+    T.pump(0.8)
+    return win
+
+
 @scene("55w-network-make-bot", "Right-click a chat on lab-mac → Promote: its picture, Choose Picture, and the "
                                "Bot's name, the chat's title to keep or type over")
 def _(app):

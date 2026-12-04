@@ -1572,3 +1572,12 @@ def _(app):
     win.show_meta()
     T.pump(0.8)
     return win
+
+
+@scene("38z-bubble-wide-code", "A short message with a wide code block under it: the bubble as wide as the code needs, "
+                             "to the width there is, then scrolled sideways (BaudeInternal#434)")
+def _(app):
+    win = app.window(opts())
+    T.type_and_send(win, "Look:\n```\nkubectl -n shop rollout restart deployment/orders-api && kubectl -n shop rollout status deployment/orders-api --timeout=120s\n```")
+    T.pump(1.5)
+    return win

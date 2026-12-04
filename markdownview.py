@@ -1067,6 +1067,17 @@ class CodeBlock(Gtk.Overlay):
     live = weakref.WeakSet()
     styled = False  # (the theme watched: a block's colours follow it)
 
+    BUBBLES = ("user-bubble", "ask-comment")  # (a message's bubble: as wide as what's in it, its code too)
+
+    @staticmethod
+    def _in_bubble(block):
+        """In a message's bubble (BaudeInternal#434): the code as wide as its lines need, the bubble with it (to the
+        width there is, then scrolled sideways), not as narrow as the words around it."""
+        w = block.get_parent()
+        while w is not None and not any(w.has_css_class(c) for c in CodeBlock.BUBBLES):
+            w = w.get_parent()
+        block.scroll.set_propagate_natural_width(w is not None)
+
     @classmethod
     def set_max_height(cls, h):
         h = max(160, int(h))
@@ -1096,6 +1107,7 @@ class CodeBlock(Gtk.Overlay):
         (self.add_css_class if wrap else self.remove_css_class)("wrapped")
         scroll.add_css_class("code-scroll")
         self.scroll = scroll
+        self.connect("map", CodeBlock._in_bubble)
         CodeBlock.live.add(self)
         self.set_child(scroll)
         corner = Gtk.Box(spacing=4, halign=Gtk.Align.END, valign=Gtk.Align.START)

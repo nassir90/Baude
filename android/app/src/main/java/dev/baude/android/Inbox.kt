@@ -588,9 +588,13 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     noneWord = Wording.Inbox.noBots, bare = true) { botPicks = it }
                 HostsFilter("inbox_running_hosts", runHosts, null, every = true, bare = true) { runPicks = it }
             }
-            if (asks.isEmpty() && pending.isEmpty() && atWork.isEmpty() && UsageAlerts.all().isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
+            val nothing = asks.isEmpty() && pending.isEmpty() && atWork.isEmpty() && UsageAlerts.all().isEmpty()
+            val unmatched = !nothing && shownAsks.isEmpty() && running.isEmpty() && pending.none { wantedChat(it) } &&
+                UsageAlerts.all().isEmpty() // (all of it filtered away: said, not a blank page)
+            if (nothing || unmatched) Box(Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center) {
-                Text(Wording.Inbox.nothing, style = Type.body, color = c.dim, textAlign = TextAlign.Center)
+                Text(if (nothing) Wording.Inbox.nothing else Wording.Find.noMatches, style = Type.body, color = c.dim,
+                    textAlign = TextAlign.Center)
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 10.dp)) {
@@ -659,7 +663,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                             }
                         }
                     }
-                    if (atWork.isNotEmpty()) { // (filtered to none: its heading and filter still there, #519)
+                    if (running.isNotEmpty()) { // (its filter's at the top now, #471: no rows, no heading)
                         item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
                         if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)

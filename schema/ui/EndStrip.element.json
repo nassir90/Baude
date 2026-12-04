@@ -1,15 +1,9 @@
 {
-  "description": "Over the foot of a chat scrolled up from its end (Baude's, Record's Read, Meta's, a side question's, and the phone's chat): a way back to its newest messages, as Discord's and Slack's chats have.",
+  "description": "Over the foot of the phone's chat scrolled up from its end: a way back to its newest messages, as Discord's and Slack's chats have. Not on the desktop, where the scrollbar does it (BaudeInternal#558).",
   "apps": [
-    "baude",
-    "record",
     "phone"
   ],
   "code": [
-    "chatparts.py:EndStrip",
-    "chatfind.py:ChatFind.wrap",
-    "metachat.py:MetaChat",
-    "windowview.py:WindowView.to_newest",
     "android/app/src/main/java/dev/baude/android/Screens.kt:EndStrip"
   ],
   "copy": [
@@ -23,7 +17,7 @@
     },
     {
       "name": "end",
-      "shows": "At its right, a flat button \"End\" and a go-bottom sign, in the chat's text colour (not the accent), semibold, small. Clicked (tapped), the chat's at its newest messages and follows them again as they come."
+      "shows": "At its right, a flat button \"End\" and a go-bottom sign, in the chat's text colour (not the accent), semibold, small. Tapped, the chat's at its newest messages and follows them again as they come."
     }
   ],
   "states": [
@@ -33,13 +27,26 @@
     },
     {
       "name": "scrolled up",
-      "shows": "Shown while the reader's further than half a screen from the end and the chat isn't following its end (an arrival easing in, or a chat at its end, doesn't show it); gone as the end comes back into view."
+      "shows": "Shown while the reader's further than half a screen from the end and the chat isn't following its end; gone as the end comes back into view."
     }
   ],
-  "removed": [],
-  "scenes": [
-    "60-chat-end-strip"
+  "removed": [
+    {
+      "name": "The desktop's End strip (Baude's chat, Record's Read, Meta, side questions)",
+      "apps": [
+        "baude",
+        "record"
+      ],
+      "why": "the scrollbar at the right does it",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#558"
+        }
+      ]
+    }
   ],
+  "scenes": [],
   "decisions": [
     {
       "said": "(BaudeInternal#472, paraphrased) there should be an easy way to get to a chat's newest messages; look at what Discord and Slack do, not a big floating button; a strip with a gradient, just \"End\", in the text colour, not the accent",
@@ -48,6 +55,16 @@
       "source": [
         {
           "issue": "BaudeInternal#472"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#558, paraphrased) on desktop \"End\" isn't needed: there's the scrollbar on the right",
+      "rule": "Only the phone's chat has the End strip; desktop chats go to their end with the scrollbar.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#558"
         }
       ]
     }

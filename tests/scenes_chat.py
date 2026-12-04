@@ -1432,18 +1432,3 @@ def _(app):
     win.on_send()
     T.pump(1.5)
     return win
-
-
-@scene("60-chat-end-strip", "A chat scrolled up from its end: \"End\" over its foot, in the text colour, on a fade; "
-                            "clicked, back at the newest messages", size=(1000 + SIDEBAR, 560))
-def _(app):
-    win = app.window(opts())
-    long = "\n\n".join(f"**Step {i}.** Checked the {w} module and its tests; nothing changed there, so it's left as it "
-                       f"was and the next one's looked at." for i, w in enumerate(
-                           ["parser", "lexer", "router", "store", "cache", "auth", "billing", "search", "ui", "api",
-                            "cli", "jobs", "mail", "export", "import", "sync", "audit", "metrics", "queue", "admin"], 1))
-    win.render_assistant([{"type": "text", "text": long}])
-    T.pump(1.0)
-    win.scroller.get_vadjustment().set_value(0)
-    T.pump(1.2)
-    return win

@@ -815,7 +815,7 @@ object ChatPlaces {
 
 /** Over the foot of a chat scrolled up past half a screen from its end, as Discord's and Slack's are: a fade from the
  * chat's own colour and "End", in its text colour; tapped, the chat's at its newest and follows them again
- * (Baude's chatparts.EndStrip, BaudeInternal#472). Not while the chat follows its end (go: what follows it again). */
+ * (BaudeInternal#472; the phone's alone: a desktop has its scrollbar, #558). Not while the chat follows its end (go: what follows it again). */
 @Composable
 fun EndStrip(list: androidx.compose.foundation.lazy.LazyListState, end: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier,
              go: () -> Unit) {

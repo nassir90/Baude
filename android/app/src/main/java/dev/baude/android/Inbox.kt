@@ -670,6 +670,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
                                 .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) {
                                 ChatRow(item, Mesh.label(item.hostId).ifBlank { null }, runningModel(item)) { open(item.hostId, item.id) }
+                                if (item.s.state == "working") DoingLines(item.s.doing.orEmpty()) { open(item.hostId, item.id) }
                                 item.s.taskRuns.orEmpty().forEach { run -> TaskRunRow(run) { open(item.hostId, item.id) } }
                             }
                         }
@@ -707,6 +708,20 @@ private fun ChatRow(item: Item, tag: String?, model: String? = null, onClick: ()
 
 /** A running chat's model's name, as Running's rows say it beside its host's (inboxview.running_said). */
 private fun runningModel(item: Item): String? = modelName(item.s.model, models(item.hostId))?.ifBlank { null }
+
+/** What a working chat in Running is doing, under its row (#492, inboxview.doing_row): its turn's latest tool calls
+ * in plain words, the newest last and the older dimmed, a line each; tapped, the chat. */
+@Composable
+private fun DoingLines(doing: List<org.json.JSONObject>, onClick: () -> Unit) {
+    if (doing.isEmpty()) return
+    val c = LocalBaude.current
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 30.dp, end = 12.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        for ((i, d) in doing.withIndex())
+            Text(d.optString("text"), style = Type.caption, color = if (i < doing.lastIndex) c.dim else c.fg, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    }
+}
 
 /** A Bot's task's run in Running, under the Bot's row: Task “name”, running; tapped, its Bot. */
 @Composable

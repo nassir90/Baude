@@ -1289,6 +1289,8 @@ class Session(Obj):
             as it changes.
         autofix (AutofixPull or None): Its Auto-fix: the pull request its host follows for it; null while it's
             off.
+        doing (array of object): While it works: its turn's latest tool calls in plain words, the newest last
+            (the Inbox's Running says them under its row, BaudeInternal#492); none otherwise.
         acting (boolean): Whether its turn is at its browser's tools (Emission's), its own or a subagent's: from
             the start of a call of Emission's till another tool's call or text starts after it (in each agent's
             own messages; on while any agent is at one), the turn ends or its agent goes; only while it's

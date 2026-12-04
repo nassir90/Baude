@@ -179,23 +179,13 @@ class MetaCards:
         value, the code's first line."""
         name = name.removeprefix("mcp__meta__")
         short = lambda v: ", ".join(map(str, v)) if isinstance(v, list) else str(v)  # noqa: E731
-        if name in ("Read", "Edit", "Write"):
-            return os.path.basename(str(inp.get("file_path") or "").rstrip(os.sep))
-        if name in ("Grep", "Glob"):
-            return str(inp.get("pattern") or "")
-        if name == "Bash":
-            return next((line for line in str(inp.get("command") or "").splitlines() if line.strip()), "")
-        if name == "WebFetch":
-            return str(inp.get("url") or "")
-        if name == "WebSearch":
-            return str(inp.get("query") or "")
         if name == "run_python":
             return next((line for line in str(inp.get("code") or "").splitlines() if line.strip()), "")
         if name == "set_setting":
             return f"{inp.get('name')} → {said_value(inp.get('value'))}"
         if name == "show":
             return " · ".join(filter(None, [str(inp.get("what") or ""), short(inp.get("items") or [])]))
-        return " · ".join(short(v) for v in inp.values() if v not in (None, "", []))[:200]
+        return toolnames.call_summary(name, inp)
 
     def tool_card(self, it, controls=True):
         """A tool card as Baude's chat has one (theming.CSS's .tool-card): its name, what it was for, an edit's hunks

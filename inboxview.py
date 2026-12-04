@@ -1450,7 +1450,8 @@ class InboxPage(Gtk.ScrolledWindow):
         key = tuple((s["id"], s.get("state"), s.get("cut"), up(s), turn_unseen(s),
                      tuple((a.get("request_id"), a.get("tool"), str(a.get("input"))) for a in s.get("asks") or []))
                     for s in pending) + \
-            ("|", bool(at_work)) + tuple((s["id"], up(s), s.get("state"), s.get("model"), str(s.get("task_runs")))
+            ("|", bool(at_work)) + tuple((s["id"], up(s), s.get("state"), s.get("model"), str(s.get("task_runs")),
+                                          str(s.get("doing")))
                                          for s in running) + ("|", self.search.get_text().strip())
         alerts = usage_alerts()
         key += ("|",) + tuple((r.key, a.get("key"), a.get("window"), a.get("percent"), a.get("resets"), a.get("chats"))
@@ -1535,6 +1536,8 @@ class InboxPage(Gtk.ScrolledWindow):
                     if (title := next((w for w in walk(row) if isinstance(w, pickers.FadeLabel)), None)) is not None:
                         chatfind.shade_found(title, q)
                 self.others.append(row)
+                if group is running and s.get("state") == "working" and s.get("doing"):  # (what it's doing: #492)
+                    self.others.append(doing_row(s["doing"], info))
                 for run in s.get("task_runs") or [] if group is running else []:  # (its tasks' runs under it: #530)
                     self.others.append(task_run_row(run, row, info))
 
@@ -1616,6 +1619,22 @@ def model_tag(value, name):
     box.append(Gtk.Label(label=name, ellipsize=Pango.EllipsizeMode.END, max_width_chars=22,
                          css_classes=["dim-label", "caption"]))
     return box
+
+
+def doing_row(doing, info):
+    """What a working chat in Running is doing, under its row (BaudeInternal#492): its turn's latest tool calls in
+    plain words, the newest last and the older dimmed, each one line; opening it opens the chat, as its row does."""
+    row = Gtk.ListBoxRow(activatable=True)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_start=10 + pickers.TreeList.INDENT,
+                  margin_end=10, margin_bottom=4, css_classes=["running-doing"])
+    for i, d in enumerate(doing):
+        line = Gtk.Label(label=d.get("text") or "", xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                         css_classes=["caption"] + (["dim-label"] if i < len(doing) - 1 else []))
+        line.set_tooltip_text(d.get("text") or "")
+        box.append(line)
+    row.set_child(box)
+    row.info = info
+    return row
 
 
 def task_run_row(run, under, info):

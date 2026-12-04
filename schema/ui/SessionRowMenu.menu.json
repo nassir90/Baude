@@ -31,13 +31,13 @@
     },
     {
       "name": "Bot items",
-      "shows": "Only for a top-level session on a host that is alive, supports Bots, and runs a model of Claude's, pi's or Codex's program (not a fork): either \"Make Bot…\" (a plain chat) or both \"Bot Settings…\" and \"Turn Back into a Chat\" (a Bot). They sit right after Rename…, before Move to Group.",
-      "copy": ["bot_settings.make_bot", "bot_settings.settings", "sidebar.unbot"],
+      "shows": "Only for a top-level session on a host that is alive, supports Bots, and runs a model of Claude's, pi's or Codex's program (not a fork): either \"Promote…\" (a plain chat) or both \"Bot Settings…\" and \"Turn Back into a Chat\" (a Bot). They sit right after Rename…, before Move to Group.",
+      "copy": ["bot_settings.promote", "bot_settings.settings", "sidebar.unbot"],
       "actions": [
-        {"by": "click Make Bot… / Bot Settings…", "does": "Opens the Make Bot / Bot Settings dialog (BotSettings.dialog.json)."},
+        {"by": "click Promote… / Bot Settings…", "does": "Opens the Promote / Bot Settings dialog (BotSettings.dialog.json)."},
         {"by": "click Turn Back into a Chat", "does": "The host lists it as a plain chat again; its memory and picture stay on the host for if it is made a Bot again."}
       ],
-      "decisions": [{"said": "Can a codex agent become a bot? … Yes", "rule": "Every app offers Make Bot…, Bot Settings… and Turn Back into a Chat on a Codex chat as on a Claude or pi one; a Codex Bot is told its name and memory, has Baude's chat tools and the mesh's tools, and may write its memory's folder without being asked", "decided": "2026-11-27", "source": [{"session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685", "message": "ceb54a99-30f3-4f30-9321-ef6ef10ed186"}, {"session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685", "message": "ec231658-1ba1-47f8-8a4f-3dbbeb9634b5"}]}]
+      "decisions": [{"said": "Can a codex agent become a bot? … Yes", "rule": "Every app offers Promote…, Bot Settings… and Turn Back into a Chat on a Codex chat as on a Claude or pi one; a Codex Bot is told its name and memory, has Baude's chat tools and the mesh's tools, and may write its memory's folder without being asked", "decided": "2026-11-27", "source": [{"session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685", "message": "ceb54a99-30f3-4f30-9321-ef6ef10ed186"}, {"session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685", "message": "ec231658-1ba1-47f8-8a4f-3dbbeb9634b5"}]}]
     },
     {
       "name": "Rotate",
@@ -107,11 +107,17 @@
   "decisions": [
     {"said": "Bot Settings, Rename and the other right-click actions on the sidebar's rows seemed broken (paraphrased)", "rule": "What a row's menu does shows in its row as soon as the host answers (a Bot made, renamed, its picture changed, or a chat again included), and the list isn't rebuilt while a row's menu is open, so the menu stays open while any chat on any host changes", "decided": "2026-11-26", "source": [{"issue": "BaudeInternal#272"}]},
     {"said": "Right-click menus jitter and sometimes close as the button comes up; they should show on the press and go on the release (paraphrased)", "rule": "A row's menu opens as the right button goes down and stays open as it comes up; held and let go over an item, that item is chosen", "decided": "2026-11-26", "source": [{"issue": "BaudeInternal#273"}]},
-    {"said": "(BaudeInternal#495, paraphrased) right-click a chat, then A should archive it and R rename it", "rule": "Every desktop right-click menu (widgets.key_menu, in Baude and Record) gives each item a key pressed alone while it's open: the first letter of its label no item above it took, else of a later word, else any free letter of it (Rename R, Archive A, Move to Trash T past Move to Group's M).", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#495"}]}
+    {"said": "(BaudeInternal#495, paraphrased) right-click a chat, then A should archive it and R rename it", "rule": "Every desktop right-click menu (widgets.key_menu, in Baude and Record) gives each item a key pressed alone while it's open: the first letter of its label no item above it took, else of a later word, else any free letter of it (Rename R, Archive A, Move to Trash T past Move to Group's M).", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#495"}]},
+    {
+      "said": "(BaudeInternal#451, paraphrased) \"Make Bot\" is going to be called \"Promote\" from here on",
+      "rule": "A chat's menu item that makes it a Bot, its dialog's heading and its button say Promote (bot_settings.promote), on desktop and the phone; its opposite stays Demote.",
+      "decided": "2026-12-04",
+      "source": [{"issue": "BaudeInternal#451"}]
+    }
   ],
   "states": [
     {"name": "this machine's session (plain)", "shows": "Rename…, New session, Move to Group ▸, Archive (or Unarchive), Move to Trash…."},
-    {"name": "host session, idle", "shows": "Plain chat: Rename…, New session, [Make Bot…], Move to Group ▸, Archive, Access…, Move to Trash…. Bot: New session, Bot Settings…, Edit ▸, Turn Back into a Chat; Demote, Rotate; Move to Group ▸, Access…; Archive, Move to Trash…."},
+    {"name": "host session, idle", "shows": "Plain chat: Rename…, New session, [Promote…], Move to Group ▸, Archive, Access…, Move to Trash…. Bot: New session, Bot Settings…, Edit ▸, Turn Back into a Chat; Demote, Rotate; Move to Group ▸, Access…; Archive, Move to Trash…."},
     {"name": "host session, working or waiting", "shows": "Same as idle, with Archive and Rotate greyed out and Stop offered."},
     {"name": "host session, host gone", "shows": "Move to Group ▸, Delete. (Rename… and New session are absent.)"},
     {"name": "host session, deactivated", "shows": "As gone: Move to Group ▸, Delete."}

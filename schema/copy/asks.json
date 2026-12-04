@@ -4,6 +4,7 @@
     "own_answer": "Your own answer",
     "answer": "Answer",
     "skip": "Skip",
+    "answered_in_chat": "Answered in its chat",
     "waiting": "Waiting for your answer",
     "waiting_for_tool": "Waiting for your answer: {$tool}",
     "a_tool": "a tool",

@@ -147,6 +147,7 @@
     }
   ],
   "decisions": [
+    {"said": "(BaudeInternal#546, #468, paraphrased) I need to attach images (and files) in Inbox replies, pasted as in any other chat, as the models give pictures and files to me", "rule": "Every app's Inbox reply box (an ask's, and a chat's Reply) takes images and PDFs as a chat's box does (+, paste, drop), each shown over it with its ×, and sends them with what's written; its agent's given them as a chat's are.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#546"}, {"issue": "BaudeInternal#468"}]},
     {
       "said": "Tasks render their asks the way a person formats a message: markdown, tables that can hold images.",
       "rule": "Every app draws an ask's body as a message's Markdown, a table cell holding only a picture showing it.",

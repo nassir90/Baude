@@ -46,6 +46,8 @@ object HostPicks {
  * The hosts shown, for the page to draw a section for each. */
 @Composable
 fun HostsFilter(key: String, all: List<String>, default: String?, every: Boolean = false,
+                label: (String) -> String = { Mesh.label(it) }, allWord: String = Wording.Subscriptions.allHosts,
+                noneWord: String = Wording.Subscriptions.noHosts, bare: Boolean = false,
                 changed: (Set<String>?) -> Unit = {}): List<String> {
     val c = LocalBaude.current
     val ctx = LocalContext.current
@@ -53,20 +55,20 @@ fun HostsFilter(key: String, all: List<String>, default: String?, every: Boolean
     val shown = HostPicks.shown(picks, all, default, every)
     fun pick(p: Set<String>?) { picks = p; HostPicks.set(ctx, key, p); changed(p) }
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Spacer(Modifier.weight(1f))
+    Row((if (bare) Modifier else Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (!bare) Spacer(Modifier.weight(1f))
         Box {
-            Text(if (picks?.contains("all") == true) Wording.Subscriptions.allHosts
-                else shown.joinToString(", ") { Mesh.label(it) }.ifBlank { Wording.Subscriptions.noHosts },
-                style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            Text(if (picks?.contains("all") == true || picks == null && every) allWord
+                else shown.joinToString(", ") { label(it) }.ifBlank { noneWord },
+                style = if (bare) Type.caption else Type.body, color = if (bare) c.dim else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 200.dp).clip(RoundedCornerShape(6.dp)).clickable { open = true }
                     .padding(horizontal = 8.dp, vertical = 8.dp))
             Popover(open, { open = false }, ticks = Ticks.START) {
-                MenuChoice(Wording.Subscriptions.allHosts, picks?.contains("all") == true) {
+                MenuChoice(allWord, picks?.contains("all") == true) {
                     pick(if (picks?.contains("all") == true) emptySet() else setOf("all"))
                 }
-                for (h in all) MenuChoice(Mesh.label(h), h in shown) {
+                for (h in all) MenuChoice(label(h), h in shown) {
                     val now = (if (picks?.contains("all") == true) all.toSet() else shown.toSet()).let { if (h in it) it - h else it + h }
                     pick(if (now.containsAll(all)) setOf("all") else now)
                 }

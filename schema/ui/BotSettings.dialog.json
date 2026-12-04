@@ -1,14 +1,14 @@
 {
   "description": "The dialog to make a chat on a host a Bot (a name, a picture and a memory it reads each time it starts), or change an existing Bot's name and picture. Making a Bot is where its name is set: from then on the Bot is shown by that name alone, everywhere both apps list or show it (sidebar and home rows, the chat's header, notifications, This phone, share targets, the @ and ⌘K lists), never with its chat's title.",
   "apps": ["baude", "phone"],
-  "opens": ["session row right-click → Make Bot…", "session row right-click → Bot Settings…", "phone: session row long-press → Make Bot… / Bot Settings…"],
+  "opens": ["session row right-click → Promote…", "session row right-click → Bot Settings…", "phone: session row long-press → Promote… / Bot Settings…"],
   "code": ["sidebarmenu.py:SidebarMenu.ask_bot", "sidebarmenu.py:SidebarMenu.bot_set", "BotSettings.kt:BotSettings", "SessionMenu.kt:SessionMenu"],
   "copy": ["common", "bot_settings"],
   "parts": [
     {
       "name": "heading",
-      "shows": "\"Make Bot\", or \"Bot Settings\" for an existing Bot.",
-      "copy": ["bot_settings.make_bot", "bot_settings.settings"]
+      "shows": "\"Promote\", or \"Bot Settings\" for an existing Bot.",
+      "copy": ["bot_settings.promote", "bot_settings.settings"]
     },
     {
       "name": "body",
@@ -43,9 +43,9 @@
       "copy": ["common.cancel"]
     },
     {
-      "name": "Save / Make Bot",
-      "shows": "The default, suggested-style button: \"Make Bot\" when making, \"Save\" for settings; disabled while the name is blank.",
-      "copy": ["common.save", "bot_settings.make_bot", "bot_settings.failed"],
+      "name": "Save / Promote",
+      "shows": "The default, suggested-style button: \"Promote\" when making, \"Save\" for settings; disabled while the name is blank.",
+      "copy": ["common.save", "bot_settings.promote", "bot_settings.failed"],
       "actions": [
         {"by": "click", "does": "Sends the name (and picture if changed) to the chat's host, which lists the chat as a Bot. A failure says \"Couldn't update the Bot: <why>\"."}
       ]
@@ -54,7 +54,7 @@
   "decisions": [
     {
       "said": "(BaudeInternal#429, paraphrased) Pressing Tab in Make Bot should reach Cancel after one press and Save/Make Bot after two, and dialog Tab logic should be consolidated across the codebase",
-      "rule": "In desktop Baude's Make Bot / Bot Settings dialog, Tab from the name field moves to Cancel in one press and Make Bot / Save in two (then Choose Picture, Remove Picture when shown, and back to the name field; Shift+Tab in reverse), showing a 2 px accent ring on focused buttons while stepping by keyboard through widgets.dialog_tabs. On the phone, BotSettings.kt already lays out NameField before Cancel and Make Bot / Save in Popups.AlertDialog, while touch remains its primary input.",
+      "rule": "In desktop Baude's Promote / Bot Settings dialog, Tab from the name field moves to Cancel in one press and Promote / Save in two (then Choose Picture, Remove Picture when shown, and back to the name field; Shift+Tab in reverse), showing a 2 px accent ring on focused buttons while stepping by keyboard through widgets.dialog_tabs. On the phone, BotSettings.kt already lays out NameField before Cancel and Promote / Save in Popups.AlertDialog, while touch remains its primary input.",
       "decided": "2026-12-02",
       "source": [{"issue": "BaudeInternal#429"}]
     }

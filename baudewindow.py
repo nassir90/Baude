@@ -52,7 +52,7 @@ import terminalpane  # noqa: E402  (☰ → Terminal: Record's too)
 from schemaview import SchemaView  # noqa: E402,F401
 from startup import LAUNCHER, apply_scales, record_item, take_restart_state  # noqa: E402
 from toolcards import COMMAND_TOOLS, CUT_CONTINUE, command_what  # noqa: E402
-from chatinput import Attachment, ChatRefCompleter, SlashCompleter  # noqa: E402
+from chatinput import Attachment, AttachTray, ChatRefCompleter, SlashCompleter  # noqa: E402
 from sessionlist import THIS_MACHINE, background_proc, is_desktop, network, remote_info, remote_name  # noqa: E402
 from sessionsidebar import SessionSidebar  # noqa: E402
 from sidequestion import CompactMarks  # noqa: E402
@@ -180,7 +180,6 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.always_allowed = {}  # (a chat's session id, None for a new one till it has one: the tools always allowed
         # in it, here and on its host)
         self.host_allowed = {}  # (a chat's session id: the tools its host said it allows always, as it was attached)
-        self.attachments = []
         self.chat_sent, self.listed_begun = False, None  # (the sidebar lists the open chat once it's begun)
         self.pending = {}          # control request id -> (callback(response), refused(error) or None) (request)
         self.tasks = {}            # background task id -> latest info (commands and subagents)
@@ -424,14 +423,14 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.input.connect("paste-clipboard", self.on_paste)  # (⌘V, Ctrl+V, Shift+Insert, the menu's Paste)
         self.send_btn.connect("clicked", lambda *_: self.interrupt() if self.busy else self.on_send())
         # (the stop button, at a turn: stops it, a revert pending or not; Enter queues what's written: on_send)
-        self.attach_row = Gtk.Box(spacing=6)
-        self.attach_strip = Gtk.ScrolledWindow(child=self.attach_row, visible=False, vexpand=False,
-                                               vscrollbar_policy=Gtk.PolicyType.NEVER,
-                                               propagate_natural_height=True)
+        # (what's attached to it: chatinput.AttachTray's, as the Inbox's reply box has, BaudeInternal#546)
+        self.tray = AttachTray(self.input, changed=lambda: self.draft_changed(), note=lambda t: self.note(t))
+        self.attach_strip = self.tray.strip
         self.completer = SlashCompleter(self.input, box_overlay)
         # (@'s list, as in Meta's box: the chats, and the names the chat's folder has)
         self.refs = ChatRefCompleter(lambda: self.panel.meta.names if getattr(self, "panel", None) else None,
-                                     self.input, box_overlay, self.completer)
+                                     self.input, box_overlay, self.completer,
+                                     light=lambda item: (s := getattr(self, "sidebar", None)) and s.light_ref(item))
         composer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
                            margin_start=12, margin_end=12, margin_bottom=6)
         composer.append(self.attach_strip)

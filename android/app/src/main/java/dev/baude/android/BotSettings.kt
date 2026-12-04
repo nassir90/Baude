@@ -23,7 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.util.Base64
 
-/** Make Bot / Bot Settings (Baude's ask_make_bot): a name and a picture for a chat on a host, which then lists it as a
+/** Promote / Bot Settings (Baude's ask_make_bot): a name and a picture for a chat on a host, which then lists it as a
  * Bot. */
 @Composable
 fun BotSettings(item: Item, done: () -> Unit) {
@@ -60,7 +60,7 @@ fun BotSettings(item: Item, done: () -> Unit) {
     }
     AlertDialog(
         onDismissRequest = done,
-        title = { Text(if (making) Wording.BotSettings.makeBot else Wording.BotSettings.settings) },
+        title = { Text(if (making) Wording.BotSettings.promote else Wording.BotSettings.settings) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (making) Text(Wording.BotSettings.body, style = Type.body, color = c.fg)
@@ -80,7 +80,7 @@ fun BotSettings(item: Item, done: () -> Unit) {
             }
         },
         confirmButton = {
-            Button(if (making) Wording.BotSettings.makeBot else Wording.Common.save, suggested = true, enabled = tidy(name).isNotBlank(), onClick = ::go)
+            Button(if (making) Wording.BotSettings.promote else Wording.Common.save, suggested = true, enabled = tidy(name).isNotBlank(), onClick = ::go)
         },
         dismissButton = { Button(Wording.Common.cancel, onClick = done) },
         containerColor = c.dialog,

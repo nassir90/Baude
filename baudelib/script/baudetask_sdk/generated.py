@@ -696,6 +696,8 @@ class InboxAsk(Obj):
         versions (array of InboxVersion): Every version of it, oldest first: the last is what's answered.
         proposal (InboxProposal or None): A model's answer waiting to be confirmed, if one was asked for.
         sent_to (string or None): The Bot it's been sent to answer (its session id), till it does.
+        question (string or None): Its chat's model's AskUserQuestion call it's for (the permission request's
+            id), answered as it's pressed: the call's questions put as an ask (BaudeInternal#477).
         sent_to_name (string or None): That Bot's name.
         answer (InboxAnswer or None): How it was answered.
         replied (integer or None): The version the person last wrote back to in its box (inbox_say): not needing
@@ -4753,14 +4755,17 @@ class Ops(Area):
         """
         return self._call("inbox_route", {"ask": ask, "model": model, "effort": effort, "bot": bot}, host, Obj)
 
-    def inbox_say(self, *, ask=None, text=None, host=None):
+    def inbox_say(self, *, ask=None, text=None, attachments=None, host=None):
         """inbox_say (InboxSay): What a person wrote in an ask's box, sent the asking task's Bot as a message (with the
         ask): it may answer the ask or put a new version of it.
 
             ask (string): The ask's id.
             text (string): What they wrote.
+            attachments (array of object): Images and PDFs attached to what's written (BaudeInternal#546): each
+                a chat box's content block, {type: image|document, source: {type: base64, media_type, data},
+                title?}; at most 10, each at most 10 MB.
         """
-        return self._call("inbox_say", {"ask": ask, "text": text}, host, Obj)
+        return self._call("inbox_say", {"ask": ask, "text": text, "attachments": attachments}, host, Obj)
 
     def inbox_send_now(self, *, ask=None, comment=None, host=None):
         """inbox_send_now (InboxSendNow): Interrupt the asking chat so a pending Inbox comment can reach its model now.

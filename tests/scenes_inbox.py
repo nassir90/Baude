@@ -689,3 +689,17 @@ def _(app):
         print(f"INBOX-SEARCH cards {n} -> {sum(c.get_visible() for c in page.cards.values())}; heights {page.search.get_height()} "
               f"{page.bots_filter().get_height()} {page.running_hosts().get_height()}", flush=True)
     return win
+
+
+@scene("inbox-ask-attached", "An ask's box with an image attached (+, pasted or dropped), sent with what's written",
+       size=SIZE)
+def _(app):
+    win, page = opened(app, "deploy", whole=False)
+    if hasattr(page, "tray"):
+        from chatinput import Attachment
+        from scenelib import png_bytes
+        page.tray.add(Attachment("chart.png", "image", "image/png", png_bytes(160, 100, 0x3b82f6ff)))
+        page.writing.input.get_buffer().set_text("Here's the chart from staging, for comparison.")
+    at_foot(page)
+    T.pump(0.6)
+    return win

@@ -555,24 +555,52 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     val atWork = chatsWhere { (it.state == "working" || !it.taskRuns.isNullOrEmpty()) && Mesh.dot(it) != "waiting" &&
         it.asks.isNullOrEmpty() }.filter { w -> pending.none { it.hostId == w.hostId && it.s.id == w.s.id } } // (a Bot with a run whose turn ended unseen: Pending's) // (a Bot whose task is running too: its run under it, #530)
     val runHosts = Mesh.sessions.keys.toList()
+    // (at its top: words to find, which Bots', which hosts': its asks, Pending and Running alike, the words shaded
+    // where they're found, as the home list's search shades them: the desktop's InboxPage, BaudeInternal#471)
+    var query by remember { mutableStateOf("") }
     var runPicks by remember { mutableStateOf(HostPicks.get(ctx, "inbox_running_hosts")) }
-    val running = HostPicks.shown(runPicks, runHosts, null, every = true).toSet().let { on -> atWork.filter { it.hostId in on } }
+    var botPicks by remember { mutableStateOf(HostPicks.get(ctx, "inbox_bots")) }
+    val bots = (asks.filter { (_, a) -> a.bot != null || a.run != null }.map { (h, a) -> Inbox.asker(h, a) } +
+        Mesh.sessions.values.flatten().filter { it.bot != null && it.archived != true }.mapNotNull { chatName(it) })
+        .filter { it.isNotBlank() }.distinct().sorted()
+    val hostsOn = HostPicks.shown(runPicks, runHosts, null, every = true).toSet()
+    val botsOn = HostPicks.shown(botPicks, bots, null, every = true).toSet()
+    val allBots = botPicks == null || "all" in botPicks!!
+    fun wanted(host: String, bot: String?, vararg words: String?) = host in hostsOn &&
+        (allBots || bot != null && bot in botsOn) &&
+        (query.isBlank() || words.any { it != null && it.contains(query.trim(), ignoreCase = true) })
+    fun wantedChat(it: Item) = wanted(it.hostId, if (it.s.bot != null) chatName(it.s) else null, chatName(it.s))
+    val shownAsks = asks.filter { (h, a) -> val v = a.versions?.lastOrNull()
+        wanted(h, if (a.bot != null || a.run != null) Inbox.asker(h, a) else null, v?.let { askTitle(it) }, v?.body, Inbox.asker(h, a)) }
+    val running = atWork.filter { wantedChat(it) }
     val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
     AskPictures {
-    CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null)) {
+    CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null),
+        LocalSearched provides query.trim()) { // (what's searched for shaded in the titles, as the home list's)
     Box(Modifier.fillMaxSize().background(if (skin != null) androidx.compose.ui.graphics.Color.Transparent else c.frame)
         .sceneTouches()) {
         Column(Modifier.fillMaxSize()) {
             Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
-            if (asks.isEmpty() && pending.isEmpty() && atWork.isEmpty() && UsageAlerts.all().isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SearchField(query, { query = it }, Wording.Inbox.search, Modifier.weight(1f))
+                HostsFilter("inbox_bots", bots, null, every = true, label = { it }, allWord = Wording.Inbox.allBots,
+                    noneWord = Wording.Inbox.noBots, bare = true) { botPicks = it }
+                HostsFilter("inbox_running_hosts", runHosts, null, every = true, bare = true) { runPicks = it }
+            }
+            val nothing = asks.isEmpty() && pending.isEmpty() && atWork.isEmpty() && UsageAlerts.all().isEmpty()
+            val unmatched = !nothing && shownAsks.isEmpty() && running.isEmpty() && pending.none { wantedChat(it) } &&
+                UsageAlerts.all().isEmpty() // (all of it filtered away: said, not a blank page)
+            if (nothing || unmatched) Box(Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center) {
-                Text(Wording.Inbox.nothing, style = Type.body, color = c.dim, textAlign = TextAlign.Center)
+                Text(if (nothing) Wording.Inbox.nothing else Wording.Find.noMatches, style = Type.body, color = c.dim,
+                    textAlign = TextAlign.Center)
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 10.dp)) {
-                    val top = asks.filter { Inbox.open(it.second) } // (what waits on you: no heading)
-                    val unsent = asks.filter { !Inbox.open(it.second) && Inbox.pending(it.second) } // (answered, not yet
-                    val gone = asks.filter { !Inbox.open(it.second) && !Inbox.pending(it.second) } // taken; then Dismissed)
+                    val top = shownAsks.filter { Inbox.open(it.second) } // (what waits on you: no heading)
+                    val unsent = shownAsks.filter { !Inbox.open(it.second) && Inbox.pending(it.second) } // (answered, not yet
+                    val gone = shownAsks.filter { !Inbox.open(it.second) && !Inbox.pending(it.second) } // taken; then Dismissed)
                     items(top, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
                         OnCard(skin) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
                     }
@@ -606,6 +634,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         item(key = "h:warnings") { GroupHead(Wording.UsageAlerts.warnings) }
                         items(alerts, key = { "w:" + it.first + "/" + it.second.key + "/" + it.second.window }) { (h, a) -> UsageAlertRow(h, a) }
                     }
+                    val pending = pending.filter { wantedChat(it) }
                     if (pending.isNotEmpty()) {
                         item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests, folded = folds("pending")) { fold("pending") } }
                         if (!folds("pending")) items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
@@ -634,11 +663,8 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                             }
                         }
                     }
-                    if (atWork.isNotEmpty()) { // (filtered to none: its heading and filter still there, #519)
+                    if (running.isNotEmpty()) { // (its filter's at the top now, #471: no rows, no heading)
                         item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
-                        if (!folds("running")) item(key = "f:running") {
-                            HostsFilter("inbox_running_hosts", runHosts, null, every = true) { runPicks = it }
-                        }
                         if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
                                 .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) {
@@ -749,7 +775,7 @@ fun underTitle(v: Msg.InboxVersion): String {
 @Composable
 private fun FadedLine(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, under: Color, modifier: Modifier) {
     var cut by remember(text) { mutableStateOf(false) }
-    Text(text, style = style, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+    Text(foundIn(androidx.compose.ui.text.AnnotatedString(text)), style = style, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
         onTextLayout = { cut = it.hasVisualOverflow }, modifier = modifier.drawWithContent {
             drawContent()
             if (cut) {
@@ -811,11 +837,23 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                     LaunchedEffect(box, draft.value) { if (into.value == null) box.typed(toMarkdown(draft.value)) }
                     val live = !Inbox.chats(a) || a.status != "stopped" // (stopped: shown only with what's written, not sent)
                     if (live || draft.value.isNotBlank()) Box(Modifier.navigationBarsPadding()) {
+                        val files = remember(id) { androidx.compose.runtime.mutableStateListOf<Picked>() }
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+                            androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                            take(ctx, files, uris) // (images and PDFs with what's written, as a chat's box: #468)
+                        }
                         AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live,
-                            incoming = into) { text ->
+                            incoming = into, files = files, pick = { pick.launch(arrayOf("image/*", "application/pdf")) }) { text ->
                             box.sentNow() // (a send of its own: its host's draft emptied, nothing from before it back)
-                            Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r ->
-                                refused(r)?.let(::toast) ?: back() // (the words answer it, closed as a button's)
+                            val sent = files.toList()
+                            files.clear() // (taken off at once: a second tap doesn't send them again; back if refused)
+                            kotlin.concurrent.thread { // (read and encoded off the main thread, as a chat's send)
+                                val say = Msg.InboxSay(ask = id, text = text).json()
+                                fileBlocks(sent).takeIf { it.length() > 0 }?.let { say.put("attachments", it) }
+                                Mesh.post { Mesh.ask(host, say) { r -> // (sent from the main thread, as before)
+                                    refused(r)?.let { toast(it); files.addAll(0, sent) } ?: back() // (answered: closed as a button's)
+                                } }
                             }
                         }
                     }

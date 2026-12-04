@@ -1863,8 +1863,13 @@ class WindowRemote:
         if asking:  # (claude's questions: answered in a form, sent back as the call's answers)
             choices = []
             row.set_orientation(Gtk.Orientation.VERTICAL)
-            row.append(QuestionForm(inp["questions"], lambda answers: decide(None, "answer", answers),
-                                    lambda: decide(None, "deny")))
+            form = QuestionForm(inp["questions"], lambda answers: decide(None, "answer", answers),
+                                lambda: decide(None, "deny"))
+            row.append(form)
+            if self.remote is not None and self.session_id:  # (its host's ask for them, as the Inbox shows it, in the
+                import inboxview  # form's place once it's there: one form, answered here or in the Inbox, #477)
+                row.append(inboxview.AskInChat(None, lambda on: form.set_visible(not on),
+                                               question=(self.remote, self.session_id, rid)))
         row.set_sensitive(self.writes_chat())  # (one its host lets this head only read: nothing to answer with)
         for label, beh, always, css in choices:
             b = Gtk.Button(label=label)

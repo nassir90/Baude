@@ -16,6 +16,7 @@
     "forward_menu": "Forward…",
     "forward_tip": "Forward it to a Bot, anywhere in the mesh, with a message: it answers for you",
     "forward_note_hint": "Add a message (optional)",
+    "forward_host_unknown": "{$bot} on {$host} can't be told yet: its host hasn't said who it is. Try again in a moment",
     "forward_failed": "{$bot} on {$host} wasn't told: {$why}. Forward it again once it's back",
     "sent_to": "Sent to {$bot}",
     "send_to": "Send to {$bot}",

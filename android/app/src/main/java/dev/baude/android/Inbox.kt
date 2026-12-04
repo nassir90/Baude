@@ -1451,10 +1451,13 @@ private fun RouteTo(host: String, a: Msg.InboxAsk, enabled: Boolean) {
         }
         Popover(open, { open = false }) {
             fun forward(b: Contact) {
-                open = false
                 val here = b.hostId == host
+                val botHost = if (here) null else Mesh.hostIdOf(b.hostId) ?: return toast(Wording.Inbox.forwardHostUnknown(
+                    bot = b.name, host = Mesh.label(b.hostId)))
+                open = false
                 val msg = Msg.InboxRoute(ask = a.id, bot = b.id, note = note.trim().ifBlank { null },
-                    botHost = if (here) null else Mesh.hostIdOf(b.hostId) ?: b.hostId, botName = if (here) null else b.name).json()
+                    botHost = botHost, botName = if (here) null else b.name).json()
+                query = ""; note = ""; picked = null // (the next one begun afresh)
                 Mesh.ask(host, msg) { r ->
                     refused(r)?.let(::toast) ?: r.optString("deliver").ifBlank { null }?.let { text ->
                         Mesh.ask(b.hostId, org.json.JSONObject().put("op", "input").put("session", b.id).put("msg",

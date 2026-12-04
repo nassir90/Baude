@@ -1,5 +1,5 @@
 {
-  "description": "One ask a task raised, or a chat's model raised itself with its chat's tools, opened in a tab of its own (titled with its subject, else the task's name or the chat's, an alarm icon): who it's from and ⋯, its Markdown body with pictures, its form, its buttons and Route to…, and a message box at the foot that writes to the asking task's Bot (or the asking chat). Full width.",
+  "description": "One ask a task raised, or a chat's model raised itself with its chat's tools, opened in a tab of its own (titled with its subject, else the task's name or the chat's, an alarm icon): who it's from and ⋯, its Markdown body with pictures, its form, its buttons and Forward…, and a message box at the foot that writes to the asking task's Bot (or the asking chat). Full width.",
   "apps": [
     "baude",
     "phone"
@@ -60,7 +60,7 @@
     },
     {
       "name": "Buttons",
-      "shows": "The ask's buttons, each sized to its label, wrapping as whole buttons when a row is full (Adw.WrapBox; the phone's FlowRow): style primary (the accent), secondary (plain), or a colour of the accent palette (blue, teal, green, yellow, orange, red, pink, purple, slate: schema/tokens accent.*). Picture buttons come first, large enough to judge their pictures in place: as many to a row as fit (at least 240 px wide each, three to a row at most on the desktop; at least 150 dp, two at most on the phone), each wrapping as a whole. A picture button is its picture, framed, with a magnifier in its corner, over a button with its label in the button's style. Route to… at the row's end.",
+      "shows": "The ask's buttons, each sized to its label, wrapping as whole buttons when a row is full (Adw.WrapBox; the phone's FlowRow): style primary (the accent), secondary (plain), or a colour of the accent palette (blue, teal, green, yellow, orange, red, pink, purple, slate: schema/tokens accent.*). Picture buttons come first, large enough to judge their pictures in place: as many to a row as fit (at least 240 px wide each, three to a row at most on the desktop; at least 150 dp, two at most on the phone), each wrapping as a whole. A picture button is its picture, framed, with a magnifier in its corner, over a button with its label in the button's style. Forward… at the row's end.",
       "actions": [
         {
           "by": "click a button (a picture button's label)",
@@ -86,22 +86,21 @@
       ]
     },
     {
-      "name": "Route to…",
-      "shows": "A flat menu button: \"Have a model answer\", then the ask's host's models as the model picker lists them; \"Send to a Bot\", then that host's Bots with their pictures.",
+      "name": "Forward…",
+      "shows": "A flat menu button; its popover every Bot in the mesh (its picture, its name, its host after it), narrowed by a search over their names and hosts (no headings), a message to go with it (Add a message (optional)) and Forward (desktop and phone alike).",
       "copy": [
         "inbox.forward_menu",
+        "inbox.search_bots",
+        "inbox.forward_host_unknown",
+        "inbox.forward_failed",
         "inbox.forward_tip",
         "browser.forward",
         "inbox.forward_note_hint"
       ],
       "actions": [
         {
-          "by": "pick a model",
-          "does": "The model is asked to answer; meanwhile \"<model> is answering…\" over the buttons. Its answer fills the form and says \"<model> would press “<button>”\" with its reason; nothing takes effect till the person presses a button (the model's, or another, the form as they leave it). Dismiss lets it go."
-        },
-        {
-          "by": "pick a Bot",
-          "does": "The ask is sent to that Bot, which answers it with its answer_ask tool (the one way a Bot's answer takes effect without the person pressing); the ask stays, \"Sent to <Bot>\", till it does."
+          "by": "pick a Bot, Forward",
+          "does": "The ask is sent to that Bot with the message: its host tells it, if it's the ask's, else this app does, the ask's host keeping it as sent to that Bot. It answers with its answer_ask tool (given the ask's host when that's another's), the one way a Bot's answer takes effect without the person pressing; the ask stays, \"Sent to <Bot>\", till it does. A model's answer (inbox_route's model) is no longer offered here."
         }
       ]
     },
@@ -132,7 +131,7 @@
   "states": [
     {
       "name": "stopped",
-      "shows": "Its task went away unanswered (a chat's own ask: its chat was archived or deleted): the body's first heading struck through and the body greyed, \"Not answered — the task stopped\" (\"Not answered — the chat was archived or deleted\") on the from line, form and buttons off, Route to… off, the box still writes to the Bot (a chat's: no box).",
+      "shows": "Its task went away unanswered (a chat's own ask: its chat was archived or deleted): the body's first heading struck through and the body greyed, \"Not answered — the task stopped\" (\"Not answered — the chat was archived or deleted\") on the from line, form and buttons off, Forward… off, the box still writes to the Bot (a chat's: no box).",
       "copy": [
         "inbox.not_answered",
         "inbox.chat_stopped"
@@ -147,7 +146,7 @@
     }
   ],
   "decisions": [
-    {"said": "(BaudeInternal#436, paraphrased) I should be able to route inbox items to any bot anywhere in the mesh, forward with a message, the Bot taking it on; I've never used Route to, so replace it with Forward; filter the Bots as the Inbox filters, not under headings", "rule": "An ask's Route to… is Forward… on the desktop: every Bot in the mesh (picture, name, host), narrowed by a search, a message to go with it, Forward; the Bot is told the note and the ask and answers it with answer_ask (given the ask's host when it's another's), the ask then sent to it. Threads (several Bots in one ask) are their own feature, later.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#436"}]},
+    {"said": "(BaudeInternal#436, paraphrased) I should be able to route inbox items to any bot anywhere in the mesh, forward with a message, the Bot taking it on; I've never used Route to, so replace it with Forward; filter the Bots as the Inbox filters, not under headings", "rule": "An ask's Forward… is Forward… on the desktop: every Bot in the mesh (picture, name, host), narrowed by a search, a message to go with it, Forward; the Bot is told the note and the ask and answers it with answer_ask (given the ask's host when it's another's), the ask then sent to it. Threads (several Bots in one ask) are their own feature, later.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#436"}]},
     {"said": "(BaudeInternal#546, #468, paraphrased) I need to attach images (and files) in Inbox replies, pasted as in any other chat, as the models give pictures and files to me", "rule": "Every app's Inbox reply box (an ask's, and a chat's Reply) takes images and PDFs as a chat's box does (+, paste, drop), each shown over it with its ×, and sends them with what's written; its agent's given them as a chat's are.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#546"}, {"issue": "BaudeInternal#468"}]},
     {
       "said": "Tasks render their asks the way a person formats a message: markdown, tables that can hold images.",
@@ -330,7 +329,7 @@
     },
     {
       "said": "A model should be able to ask the user stuff in a formatted task like manners without a task to begin with i.e. direct access to the human ask machinery and the artefact builder",
-      "rule": "A chat's model asks the person directly, no task needed: its chat's tools (every chat's: Claude Code, pi and Codex, Bots too) raise an ask (ask_user: title, Markdown body, pictures it made given as files on its host or as data, styled and picture buttons, a form), put a new version (revise_ask), withdraw it (withdraw_ask) and read its state and answer (read_ask, waiting a while if asked). Every app shows it in the Inbox as a task's ask is shown, from the chat (\"from <chat> on <host>\"); a press sends the button and the form's values back into that chat as a message from the Inbox, its next turn; the box writes to that chat; Route to… and Meta work the same; who may see and press it is who may manage the chat. It keeps waiting across the host's restarts and stops once the chat is archived or deleted. Supersedes the decision that asks come from tasks only, for now.",
+      "rule": "A chat's model asks the person directly, no task needed: its chat's tools (every chat's: Claude Code, pi and Codex, Bots too) raise an ask (ask_user: title, Markdown body, pictures it made given as files on its host or as data, styled and picture buttons, a form), put a new version (revise_ask), withdraw it (withdraw_ask) and read its state and answer (read_ask, waiting a while if asked). Every app shows it in the Inbox as a task's ask is shown, from the chat (\"from <chat> on <host>\"); a press sends the button and the form's values back into that chat as a message from the Inbox, its next turn; the box writes to that chat; Forward… and Meta work the same; who may see and press it is who may manage the chat. It keeps waiting across the host's restarts and stops once the chat is archived or deleted. Supersedes the decision that asks come from tasks only, for now.",
       "decided": "2026-11-27",
       "source": [
         {

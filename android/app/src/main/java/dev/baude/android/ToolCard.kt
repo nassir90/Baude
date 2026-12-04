@@ -79,6 +79,28 @@ fun Toggle(label: String, on: Boolean, onClick: () -> Unit) {
 
 private val slide = tween<androidx.compose.ui.unit.IntSize>(120)
 
+/** A message_chat call (a message to another chat, its agent's): the bubble that chat shows it in, at the left, "to"
+ * it at its top with its picture, a link to it; while it runs, that it waits for its answer (BaudeInternal#427). */
+@Composable
+fun MessageChatBubble(call: Call) {
+    Mesh.tick.value
+    val c = LocalBaude.current
+    val sid = call.input.optString("session")
+    val found = Mesh.sessions.entries.firstNotNullOfOrNull { (h, l) -> l.firstOrNull { it.id == sid }?.let { h to it } }
+    val listed = found?.second
+    val name = listed?.bot?.name?.ifBlank { null } ?: listed?.title?.ifBlank { null } ?: Wording.Senders.chatUnnamed
+    val host = call.input.optString("host").ifBlank { null } ?: found?.first?.let { Mesh.label(it) }
+    val bits = listOfNotNull(Wording.Senders.toWho(who = name).let { if (host != null) Wording.Senders.on(who = it, where = host) else it },
+        if (call.state == "running") (if (call.input.optBoolean("wait", true)) Wording.Senders.waitingAnswer else Wording.Senders.sending) else null)
+    AgentBubble(true, found?.let { (h, s) -> s.takeIf { it.bot != null }?.let { Contact(h, it) } }, name.takeIf { listed?.bot != null },
+        head = {
+            Text(bits.joinToString(" · "), style = Type.caption, color = c.dim,
+                modifier = if (found != null) Modifier.clickable { Meta.opener(found.first, sid) } else Modifier)
+        }) {
+        SelectionContainer { Prose(call.input.optString("text")) }
+    }
+}
+
 /** One tool call as Baude's card has it (ToolCard): its name, toggles that open what it was given and what came back,
  * its summary and, while it runs, a spinner; under that its views, its pictures, and, asked, its permission buttons
  * (answer). A call that failed or was cut short is red all through. view: opens its subagent's page. background: moves
@@ -88,6 +110,8 @@ fun ToolCard(call: Call, ask: Ask?, answer: @Composable (Ask) -> Unit, view: ((C
              background: ((Call) -> Unit)? = null) {
     call.askId?.let { id -> Mesh.tick.value; if (inInbox(id)) return AskInChat(id) } // (the ask it made in its place,
     // while it's in the Inbox: drawn as a call is)
+    if (call.name == "mcp__mesh__message_chat" && ask == null && call.state != "error" && call.state != "interrupted")
+        return MessageChatBubble(call) // (a message to another chat: as that chat draws it, BaudeInternal#427)
     val outer = LocalBaude.current
     val state = call.state
     val bad = state == "error" || state == "interrupted"

@@ -62,14 +62,14 @@ class Search(unittest.TestCase):
         return types.SimpleNamespace(lock=threading.Lock(), sessions=sessions,
                                      access=types.SimpleNamespace(allowed=lambda conn, cap, s: s.id in readable))
 
-    def op(self, host, **msg):
+    def op(self, host, member=None, **msg):
         got = threading.Event()
         out = {}
 
         def reply(kind, **kw):
             out.update(op=kind, **kw)
             got.set()
-        Server.search_chats(host, None, {"op": "search_chats", **msg}, reply)
+        Server.search_chats(host, types.SimpleNamespace(member=member), {"op": "search_chats", **msg}, reply)
         self.assertTrue(got.wait(5))
         return out
 
@@ -84,6 +84,16 @@ class Search(unittest.TestCase):
         self.assertEqual(len(self.op(self.host({"s-a", "s-b"}), query=r"deploy\s+again", regex=True)["hits"]), 1)
         self.assertEqual(self.op(self.host({"s-a"}), query="(", regex=True)["op"], "error")
         self.assertEqual(self.op(self.host({"s-a"}), query="(")["op"], "search_chats", "as text, not a pattern")
+        self.assertEqual(self.op(self.host({"s-a"}), member="ada", query="a+", regex=True)["op"], "error",
+                         "a member's pattern: refused (it could hold the host)")
+        self.assertEqual(len(self.op(self.host({"s-a"}), member="ada", query="deploy")["hits"]), 2)
+
+    def test_odd_records_and_empty_matches_never_hits_nor_failures(self):
+        odd = transcript(self.dir, "odd.jsonl", [
+            json.dumps({"type": "user", "message": "not a dict"}) + "\n",
+            json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": 5}]}}) + "\n",
+            rec("user", "", "2026-12-01T00:00:00Z"), rec("user", "real", "2026-12-01T00:00:01Z")])
+        self.assertEqual([h["text"] for h in transcripts.search(odd, lambda t: (0, 0), 10)], ["real"])
 
     def test_mesh_tool_asks_every_host_and_says_which_missed(self):
         mesh = meshtools.Mesh.__new__(meshtools.Mesh)

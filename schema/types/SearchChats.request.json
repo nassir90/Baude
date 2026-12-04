@@ -21,11 +21,12 @@
     "query": {
       "type": "string",
       "minLength": 1,
+      "maxLength": 1000,
       "description": "The text looked for, any case; a regular expression if regex."
     },
     "regex": {
       "type": "boolean",
-      "description": "query is a regular expression."
+      "description": "query is a regular expression (this machine's own only: a member's is refused)."
     },
     "bots": {
       "type": "boolean",

@@ -1366,6 +1366,8 @@ class ServerRunning:
         """search_chats: the messages of its chats here (those conn may read; Bots' only, if msg says so) that match
         msg's query, the newest first, on a thread of its own: {hits: [{session, title, bot, offset, at, who, text}]}."""
         query, limit = msg.get("query") or "", max(1, min(int(msg.get("limit") or 20), 200))
+        if msg.get("regex") and conn.member is not None:  # (a pattern can take for ever, holding the whole host: only
+            return reply("error", error=wording.say("host_errors.search_regex_here"))  # this machine's user's)
         try:
             pattern = re.compile(query if msg.get("regex") else re.escape(query), re.I)
         except re.error as e:
@@ -1376,6 +1378,13 @@ class ServerRunning:
         chats = sorted(((s, li, p) for s, li, p in chats if p), key=lambda c: _mtime(c[2]) or 0, reverse=True)
 
         def look():
+            try:
+                hits = searched()
+            except Exception as e:  # noqa: BLE001 (anything gone wrong: still answered)
+                return reply("error", error=f"{type(e).__name__}: {e}")
+            reply("search_chats", hits=hits[:limit])
+
+        def searched():
             hits = []
             match = lambda text: (m := pattern.search(text)) and m.span()  # noqa: E731
             for s, li, path in chats:
@@ -1385,7 +1394,7 @@ class ServerRunning:
                     hits.append({"session": s.id, "title": li.get("title"),
                                  **({"bot": b} if (b := (s.meta.get("bot") or {}).get("name")) else {}), **h})
             hits.sort(key=lambda h: transcripts.ref_epoch(h.get("at")) or 0, reverse=True)
-            reply("search_chats", hits=hits[:limit])
+            return hits
         threading.Thread(target=look, daemon=True, name="search-chats").start()
         return None
 

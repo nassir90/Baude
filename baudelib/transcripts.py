@@ -956,10 +956,11 @@ def said(rec):
     call or result is in it, at: its ISO time); None for a record that isn't a message."""
     if not isinstance(rec, dict) or rec.get("type") not in ("user", "assistant"):
         return None
-    content = (rec.get("message") or {}).get("content")
+    message = rec.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
     blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
     text = content if isinstance(content, str) else "\n".join(
-        b.get("text") for b in blocks if b.get("type") == "text" and b.get("text"))
+        b["text"] for b in blocks if b.get("type") == "text" and isinstance(b.get("text"), str) and b["text"])
     return rec["type"], text, any(b.get("type") in ("tool_use", "tool_result") for b in blocks), rec.get("timestamp")
 
 
@@ -984,7 +985,7 @@ def search(path, match, limit, since=None):
                 got = said(json.loads(raw))
             except ValueError:
                 continue
-            if got is None or got[2] and not got[1].strip():
+            if got is None or not got[1].strip():
                 continue
             who, text, _tool, when = got
             if since and (ref_epoch(when) or 0) < since:

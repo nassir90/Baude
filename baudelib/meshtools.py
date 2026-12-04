@@ -96,7 +96,8 @@ SCHEMAS = {
                      "it.",
                      {"query": {"type": "string", "description": "The text to look for (any case), or a regular "
                                                                  "expression if regex is true"},
-                      "regex": {"type": "boolean"},
+                      "regex": {"type": "boolean", "description": "Other hosts than this chat's own refuse it (listed "
+                                                                   "in missed): search them for text"},
                       "host": {"type": "string", "description": "A host's id or name; every host if none"},
                       "bots": {"type": "boolean", "description": "Only Bots' chats"},
                       "days": {"type": "number", "description": "Only messages from the last this many days"},

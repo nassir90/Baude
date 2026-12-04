@@ -5146,7 +5146,7 @@ class Ops(Area):
         may read.
 
             query (string): The text looked for, any case; a regular expression if regex.
-            regex (boolean): query is a regular expression.
+            regex (boolean): query is a regular expression (this machine's own only: a member's is refused).
             bots (boolean): Only Bots' chats.
             since (number): An epoch: messages before it left out.
             limit (integer): How many hits at most (20 if none).

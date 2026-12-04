@@ -1792,3 +1792,41 @@ def _(app):
     T.wait_for(lambda: tasks.log, "the run's log")
     T.pump(2)
     return win
+
+
+def feedback_disk_full(app, repo):
+    """Send with the disk full (BaudeInternal#537): the note kept in memory; filed straight from there (repo), or the
+    dialog kept open with what's written in it."""
+    import errno
+    import feedback as fb
+    win = app.window(opts())
+    dlg = win.open_feedback()
+    dlg.text.get_buffer().set_text("The send button does nothing after a long paste")
+    dlg.repo = repo
+    real = os.replace
+
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    os.replace = full
+    was = fb.file_unsaved
+    fb.file_unsaved = lambda note, repo: __import__("time").sleep(20)  # (filing: still going as it's drawn)
+    try:
+        dlg.sync() if hasattr(dlg, "sync") else None
+        dlg.save()
+    finally:
+        os.replace = real
+        T.GLib.timeout_add(100, lambda: setattr(fb, "file_unsaved", was) or False)
+    T.pump(0.6)
+    return win
+
+
+@scene("94c-feedback-disk-full-kept", "Send with the disk full and nowhere to file it: said so, the note kept open "
+                                      "with what's written in it")
+def _(app):
+    return feedback_disk_full(app, None)
+
+
+@scene("94d-feedback-disk-full-filing", "Send with the disk full: not saved here, filed straight to the issues repo "
+                                        "from memory")
+def _(app):
+    return feedback_disk_full(app, "example/notes")

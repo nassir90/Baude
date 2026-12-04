@@ -124,20 +124,30 @@ def upload_note_pictures(folder, repo, mark):
     NOTE_PICTURES_BRANCH under its mark, the repo its issue's filed on: the pictures go where the note does, never to
     another repo (BaudeInternal#520). {capture number: its address}, those that went; none if the branch can't be
     made. Baude's and Record's Send Feedback, and a host filing a phone's."""
-    made = {}
-    if repo == code_repo():  # (a note filed on the code's own repo, public, as no private one's seen: its pictures not)
-        return made
-    pics = sorted(int(m.group(1)) for n in os.listdir(folder) if (m := re.fullmatch(r"capture-(\d+)\.png", n)))
-    if not pics or not _note_pictures_branch(repo):
-        return made
-    for n in pics:
+    files = {}
+    for n in sorted(int(m.group(1)) for n in os.listdir(folder) if (m := re.fullmatch(r"capture-(\d+)\.png", n))):
         name = f"capture-{n}-marked.png" if os.path.exists(os.path.join(folder, f"capture-{n}-marked.png")) else \
             f"capture-{n}.png"
         try:
             with open(os.path.join(folder, name), "rb") as f:
-                data = base64.b64encode(f.read()).decode()
+                files[name] = f.read()
         except OSError:
             continue
+    return upload_pictures(files, repo, mark)
+
+
+def upload_pictures(files, repo, mark):
+    """upload_note_pictures' pictures given ({capture-N[-marked].png: its bytes}: a note's that couldn't be saved,
+    BaudeInternal#537, as a saved one's are read): {capture number: its address}, those that went."""
+    made = {}
+    if repo == code_repo():  # (a note filed on the code's own repo, public, as no private one's seen: its pictures not)
+        return made
+    pics = {int(m.group(1)): name for name in files if (m := re.fullmatch(r"capture-(\d+)(?:-marked)?\.png", name))
+            and (name.endswith("-marked.png") or f"capture-{m.group(1)}-marked.png" not in files)}
+    if not pics or not _note_pictures_branch(repo):
+        return made
+    for n, name in sorted(pics.items()):
+        data = base64.b64encode(files[name]).decode()
         path = f"{mark}/{name}"
         ok, out = gh("api", "-X", "PUT", f"repos/{repo}/contents/{path}", "--input", "-", feature="fixes.send_feedback",
                      body=json.dumps({"message": f"{mark}: {name}", "content": data, "branch": NOTE_PICTURES_BRANCH}))

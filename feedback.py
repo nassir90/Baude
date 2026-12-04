@@ -6,6 +6,7 @@ issues (fixview.py: feedback_items). A window takes feedback by mixing in Feedba
 import base64
 import html
 import json
+import shutil
 import sys
 import os
 import re
@@ -18,8 +19,8 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
-from baudelib import wording  # noqa: E402
-from fixes import gh, gh_path, code_repo, upload_note_pictures, known_submit_issue_target, submit_issue_target  # noqa: E402,F401
+from baudelib import atomicfile, wording  # noqa: E402
+from fixes import gh, gh_path, code_repo, upload_note_pictures, upload_pictures, known_submit_issue_target, submit_issue_target  # noqa: E402,F401
 import pointers  # noqa: E402
 from widgets import FEEDBACK_KEY, ZOOM_MODS, dialog_tabs, discard, fit_size, scaled_texture, screen_scale, walk  # noqa: E402,F401
 from imageviews import FixedPicture  # noqa: E402,F401
@@ -579,7 +580,7 @@ def upload_captures(folder, repo):
     return upload_note_pictures(folder, repo, note_mark(folder))
 
 
-def issue_body(md, folder=None, pictures=None):
+def issue_body(md, folder=None, pictures=None, mark=None):
     """feedback.md as an issue's body, always short enough for GitHub: its heading left to the title, each capture's
     picture (pictures: {number: its address}, upload_captures'; one not uploaded said to be kept with the note), its
     screen text's link left out, and the words in its regions in code fences (_regions_within). The note's mark is its
@@ -592,7 +593,8 @@ def issue_body(md, folder=None, pictures=None):
                 if int(m.group(1)) in shown else f"_(Capture {m.group(1)}: kept with the note in Baude, not uploaded.)_",
                 md, flags=re.M)
     md = re.sub(r"^Screen text: \[[^\]]*\]\([^)]*\)\n?", "", md, flags=re.M)
-    end = "\n\n" + _SENT_FROM + (f" `{note_mark(folder)}`" if folder else "") + "\n"
+    mark = mark or (note_mark(folder) if folder else None)  # (an unsaved note's given: it has no folder)
+    end = "\n\n" + _SENT_FROM + (f" `{mark}`" if mark else "") + "\n"
     md = _regions_within(md, ISSUE_BODY_MOST - len(end)).strip()
     if len(md) > ISSUE_BODY_MOST - len(end):  # (the note by itself)
         cut = "\n\n_(The rest is kept with the note.)_"
@@ -662,16 +664,24 @@ def _file_claimed(folder, repo, again):
         return _keep_issue(folder, made["url"], made["number"], repo)
     with open(os.path.join(folder, "feedback.md"), encoding="utf-8") as f:
         md = f.read()
-    text = md.split("\n", 1)[1].split("\n## ", 1)[0].strip() if "\n" in md else ""
     captures = sum(re.fullmatch(r"capture-\d+\.png", n) is not None for n in os.listdir(folder))
+    url, number = _create_issue(md, repo, note_mark(folder), lambda: upload_captures(folder, repo) if captures else None,
+                                captures)
+    return _keep_issue(folder, url, number, repo)
+
+
+def _create_issue(md, repo, mark, pictures, captures):
+    """A note's issue made on repo (gh issue create) from its feedback.md, its pictures put up first (pictures():
+    {capture number: address} or None): (url, number), or RuntimeError with gh's error. A saved note's and an
+    unsaved one's alike."""
+    text = md.split("\n", 1)[1].split("\n## ", 1)[0].strip() if "\n" in md else ""
     ok, out = gh("issue", "create", "--repo", repo, "--title", issue_title("" if text == "(no text)" else text, captures),
-                 "--body-file", "-", body=issue_body(md, folder, upload_captures(folder, repo) if captures else None),
-                 feature="fixes.send_feedback")
+                 "--body-file", "-", body=issue_body(md, mark=mark, pictures=pictures()), feature="fixes.send_feedback")
     url = next((l for l in out.splitlines() if l.startswith("https://")), None) if ok else None
     if url is None:
         raise RuntimeError(out or wording.say("host_errors.gh_create_failed"))
     m = re.search(r"/issues/(\d+)", url)
-    return _keep_issue(folder, url, int(m.group(1)) if m else None, repo)
+    return url, int(m.group(1)) if m else None
 
 
 def file_next_saved():
@@ -910,6 +920,8 @@ class FeedbackDialog(Adw.Dialog):
 
     def save(self):
         folder = save_feedback(self.draft, self.win.get_native().get_renderer(), self.win)
+        if isinstance(folder, UnsavedNote):  # (the disk full: filed from memory if it can be, else kept open here)
+            return self.unsaved(folder)
         self.win.feedback_draft = None
         self.close()
         toast = Adw.Toast(title=wording.say("feedback.saved_filing") if self.repo else wording.say("feedback.saved"),
@@ -920,6 +932,39 @@ class FeedbackDialog(Adw.Dialog):
         if self.repo:
             file_soon(self.win, folder, self.repo)
         return folder
+
+
+    def unsaved(self, note):
+        """The disk's full (BaudeInternal#537): the note filed on the issues repo straight from memory, the dialog
+        closed once it is; with nowhere to file it (or filing fails), kept open, what's written in it kept."""
+        def say(text):
+            if getattr(self.win, "toasts", None) is not None:
+                self.win.toasts.add_toast(Adw.Toast(title=html.escape(text, quote=False), timeout=10))
+        if not self.repo:
+            say(wording.say("feedback.disk_full_kept"))
+            return None
+        say(wording.say("feedback.disk_full_filing", repo=self.repo))
+
+        def run():
+            try:
+                url, error = file_unsaved(note, self.repo), None
+            except (OSError, RuntimeError) as e:
+                url, error = None, str(e)
+            GLib.idle_add(done, url, error)
+
+        def done(url, error):
+            if url:
+                self.win.feedback_draft = None
+                self.close()
+                toast = Adw.Toast(title=wording.say("feedback.filed", repo=self.repo),
+                                  button_label=wording.say("feedback.open_issue"), timeout=8)
+                toast.connect("button-clicked", lambda *_: Gtk.UriLauncher(uri=url).launch(self.win, None, None))
+                self.win.toasts.add_toast(toast)
+            else:
+                say(wording.say("feedback.disk_full_not_filed", why=(error or "").splitlines()[0][:100] if error else ""))
+            return False
+        threading.Thread(target=run, daemon=True).start()
+        return None
 
 
 REPORT_MOST = ISSUE_BODY_MOST - 15000  # (what a note's copied conversations take of its issue's body, at most)
@@ -940,16 +985,18 @@ def report_lines(sources):
     return lines
 
 
-def save_feedback(draft, renderer, win=None):
-    """feedback/<time>/: feedback.md (what you wrote, where it came from and the text in each capture's regions, quoted,
-    each capture), capture-N.png, capture-N-marked.png (regions drawn on) and capture-N.txt (the screen's text).
-    Returns the folder."""
-    stamp = time.strftime("%Y%m%d-%H%M%S")
-    folder, n = os.path.join(feedback_dir(), stamp), 1
-    while os.path.exists(folder):  # (two in a second: each its own, never one written over the other)
-        n += 1
-        folder = os.path.join(feedback_dir(), f"{stamp}-{n}")
-    os.makedirs(folder)
+class UnsavedNote:
+    """A note that couldn't be written (the disk full, BaudeInternal#537): its files kept in memory, {name: data},
+    as save_feedback would have written them, to be filed from here (file_unsaved)."""
+
+    def __init__(self, name, files):
+        self.name, self.files = name, files
+
+
+def note_files(draft, renderer, win=None):
+    """A note's files, {name: str or bytes}, as save_feedback writes them: feedback.md (what you wrote, where it came
+    from and the text in each capture's regions, quoted, each capture), capture-N.png, capture-N-marked.png (regions
+    drawn on), capture-N.txt (the screen's text) and captures.json."""
     lines = [f"# Feedback {time.strftime('%Y-%m-%d %H:%M')}", "", draft.text.strip() or "(no text)", ""]
     # (- session: … (title), - folder: …, the app's path)
     context = list(win.feedback_context()) if win is not None and hasattr(win, "feedback_context") else []
@@ -967,22 +1014,50 @@ def save_feedback(draft, renderer, win=None):
             lines += [f"> {t['text']}" if "\n" not in t["text"] else "\n".join("> " + l for l in t["text"].splitlines())
                       for t in texts] or ["(no text in it)"]
             lines.append("")
+    files = {}
     for n, cap in enumerate(draft.captures, 1):
-        with open(os.path.join(folder, f"capture-{n}.png"), "wb") as f:
-            f.write(cap.png)
-        with open(os.path.join(folder, f"capture-{n}.txt"), "w", encoding="utf-8") as f:
-            f.write(cap.page_text())
+        files[f"capture-{n}.png"] = cap.png
+        files[f"capture-{n}.txt"] = cap.page_text()
         lines += [f"## Capture {n}", "", f"![capture {n}](capture-{n}{'-marked' if cap.regions else ''}.png)",
                   f"Screen text: [capture-{n}.txt](capture-{n}.txt)", ""]
         if cap.regions:
-            with open(os.path.join(folder, f"capture-{n}-marked.png"), "wb") as f:
-                f.write(cap.marked_png(renderer, win))
-    with open(os.path.join(folder, "feedback.md"), "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
-    with open(os.path.join(folder, "captures.json"), "w", encoding="utf-8") as f:
-        json.dump([{"image": f"capture-{n}.png", "size": [c.width, c.height], "regions": c.regions,
-                    "text": c.items} for n, c in enumerate(draft.captures, 1)], f, indent=1)
+            files[f"capture-{n}-marked.png"] = cap.marked_png(renderer, win)
+    files["feedback.md"] = "\n".join(lines)
+    files["captures.json"] = json.dumps([{"image": f"capture-{n}.png", "size": [c.width, c.height],
+                                          "regions": c.regions, "text": c.items}
+                                         for n, c in enumerate(draft.captures, 1)], indent=1)
+    return files
+
+
+def save_feedback(draft, renderer, win=None):
+    """feedback/<time>/ with the note's files (note_files). Returns the folder; an UnsavedNote, its files in memory,
+    if the disk's full (BaudeInternal#537)."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    folder, n = os.path.join(feedback_dir(), stamp), 1
+    while os.path.exists(folder):  # (two in a second: each its own, never one written over the other)
+        n += 1
+        folder = os.path.join(feedback_dir(), f"{stamp}-{n}")
+    files = note_files(draft, renderer, win)
+    try:
+        os.makedirs(folder)
+        for name, data in files.items():
+            atomicfile.write(os.path.join(folder, name), data, strict=True)
+    except OSError as e:
+        if e.errno not in atomicfile.FULL:
+            raise
+        shutil.rmtree(folder, ignore_errors=True)  # (what of it was written: none of it kept half)
+        return UnsavedNote(os.path.basename(folder), files)
     return folder
+
+
+def file_unsaved(note, repo):
+    """An UnsavedNote filed on repo from memory, its captures with it: its issue's url, or RuntimeError with gh's
+    error. Not claimed or kept (there's nowhere to keep that): filed by the window that has it, once."""
+    md = note.files["feedback.md"]
+    mark = f"baude-note-{note.name}"
+    captures = sum(re.fullmatch(r"capture-\d+\.png", n) is not None for n in note.files)
+    return _create_issue(md, repo, mark, lambda: upload_pictures(note.files, repo, mark) if captures else None,
+                         captures)[0]
 
 
 def feedback_items():

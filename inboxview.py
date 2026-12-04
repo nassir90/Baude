@@ -1312,7 +1312,11 @@ class InboxPage(Gtk.ScrolledWindow):
                                            for c in self.cards.values()))
         self.fill_dismissed(gone)
         self.fill_others()
-        self.empty.set_visible(not asks and self.others.get_first_child() is None)
+        shown = any(c.get_visible() for c in self.cards.values()) or self.others.get_first_child() is not None
+        self.empty.set_label(wording.say("inbox.nothing") if not asks or not self.search.get_text().strip() and
+                             self.bots_filter().picked() == "all" and self.running_hosts().picked() == "all"
+                             else wording.say("find.no_matches"))  # (all of it filtered away: said, #471)
+        self.empty.set_visible(not shown)
 
     def toggle_dismissed(self):
         self.dismissed_open = not self.dismissed_open
@@ -1428,8 +1432,8 @@ class InboxPage(Gtk.ScrolledWindow):
                 self.others.append(self.alert_row(r, a))
         for name, heading, group in (("pending", wording.say("inbox.pending_requests"), pending),
                                      ("running", wording.say("signal.running"), running)):
-            if not (group or group is running and at_work) or sidebar is None:  # (Running filtered to none: its heading,
-                continue                                                         # and its filter, still there)
+            if not group or sidebar is None:  # (none shown: no heading; the filters are at the Inbox's top, #471)
+                continue
             box = markdownview.group_header(heading, name in folded, lambda name=name: self.fold(name))
             box.set_margin_top(tokens.px("rows.header-top"))
             box.set_margin_start(tokens.px("rows.header-start"))

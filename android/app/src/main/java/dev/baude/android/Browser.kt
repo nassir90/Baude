@@ -117,6 +117,10 @@ class Stage(ctx: Context, accent: Int) : FrameLayout(ctx) {
 
 /** The Bot's browser on this phone: its tabs (phone1, phone2, …: their own ids, apart from a desktop Emission's), what
  * its pages wait on, the downloads they've asked for. early: what's put in each page as it starts loading. */
+/** This run's tab ids apart from another run's (a chat remembers the tab it used; started again, a browser numbers its
+ * tabs from 1 again: BaudeInternal#553). */
+private val RUN = "-" + java.security.SecureRandom().nextInt(0x10000).toString(16).padStart(4, '0')
+
 class Browser(private val ctx: Context, val profile: String, val stage: Stage) {
     var early: ((Tab) -> String)? = null // (made for each page as it loads: its own em, key and secret)
     var changed: (Tab, String) -> Unit = { _, _ -> } // (a tab opened or closed: by a page, or anyone)
@@ -162,7 +166,7 @@ class Browser(private val ctx: Context, val profile: String, val stage: Stage) {
 
     fun open(url: String?, transport: WebView.WebViewTransport? = null): Tab {
         made += 1
-        val t = Tab("phone$made", WebView(ctx))
+        val t = Tab("phone$made$RUN", WebView(ctx)) // (this run's apart from another's: a chat remembers its tab, #553)
         setUp(t)
         tabs[t.id] = t
         count.value = tabs.size

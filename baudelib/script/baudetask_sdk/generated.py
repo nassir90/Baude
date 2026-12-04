@@ -2653,7 +2653,10 @@ class EmissionServing(Obj):
 
 
 class EmissionWatchEnd(Obj):
-    """emission_watch's last answer: the watch is over."""
+    """emission_watch's last answer: the watch is over.
+
+        idle (boolean): Not watched, as lazy asked: it isn't running and would be a blank page.
+    """
 
 
 class EmissionWatching(Obj):
@@ -3800,8 +3803,8 @@ class Emission(Area):
 
     def tabs(self, *, sites=None, host=None):
         """Your browser's tabs (started if need be) and recent downloads; sites: the sites it's signed in to. A tab's
-        id is the tabId the tools take (none: the front tab). Each host has its own browser and sign-ins. (the
-        tabs_context tool)
+        id is the tabId the tools take (none: the tab you last used, else the front one; other chats of the Bot use
+        the same browser, each its own tabs). Each host has its own browser and sign-ins. (the tabs_context tool)
 
             sites (boolean):
         """
@@ -3818,14 +3821,14 @@ class Emission(Area):
         """Go to url (an address, a search, or back, forward, reload) and wait for it to load. (the navigate tool)
 
             url (string, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "navigate", "url": url, "tab": tab}, host)
 
     def close(self, *, tab=None, host=None):
         """Close a tab. (the tabs_close tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "close_tab", "tab": tab}, host)
 
@@ -3834,7 +3837,7 @@ class Emission(Area):
         get_page_text read pages for less. Its pixels are click, hover, drag, scroll and zoom's x, y. (the
         screenshot tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "screenshot", "tab": tab}, host)
 
@@ -3843,7 +3846,7 @@ class Emission(Area):
         y stay in). (the zoom tool)
 
             region (array of number, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "zoom", "region": region, "tab": tab}, host)
 
@@ -3852,7 +3855,7 @@ class Emission(Area):
         filter all: the rest, text too), each with its role, name and ref; refs stay the same between reads. ref_id:
         only that element's part. (the read_page tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
             filter ('interactive' | 'all'):
             ref (string):
             max_chars (number):
@@ -3864,14 +3867,14 @@ class Emission(Area):
         """Elements anywhere on the page matching words (role, name, placeholder, id, link), with refs. (the find tool)
 
             query (string, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "find", "query": query, "tab": tab}, host)
 
     def text(self, *, tab=None, max_chars=None, host=None):
         """The page's text (its main part's, if it has one). (the get_page_text tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
             max_chars (number):
         """
         return self._tool("emission", {"op": "get_text", "tab": tab, "max_chars": max_chars}, host)
@@ -3883,7 +3886,7 @@ class Emission(Area):
             ref (string): ref_12: from read_page, find or scroll
             x (number):
             y (number):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
             button ('left' | 'right'):
             count (number):
             modifiers (array of 'shift' | 'ctrl' | 'alt' | 'cmd'):
@@ -3896,7 +3899,7 @@ class Emission(Area):
         text, move a slider, drag into place. (the drag tool)
 
             path (array of array of number, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "drag", "path": path, "tab": tab}, host)
 
@@ -3907,7 +3910,7 @@ class Emission(Area):
             ref (string): ref_12: from read_page, find or scroll
             x (number):
             y (number):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "hover", "ref": ref, "x": x, "y": y, "tab": tab}, host)
 
@@ -3916,7 +3919,7 @@ class Emission(Area):
 
             text (string, required):
             ref (string): ref_12: from read_page, find or scroll
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "type", "text": text, "ref": ref, "tab": tab}, host)
 
@@ -3925,7 +3928,7 @@ class Emission(Area):
         End, PageUp, PageDown, a character, or a combination like cmd+a. (the key tool)
 
             keys (string, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "key", "keys": keys, "tab": tab}, host)
 
@@ -3939,7 +3942,7 @@ class Emission(Area):
             ref (string): ref_12: from read_page, find or scroll
             x (number):
             y (number):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "scroll", "dy": dy, "dx": dx, "ref": ref, "x": x, "y": y,
                                        "tab": tab}, host)
@@ -3950,7 +3953,7 @@ class Emission(Area):
 
             ref (string, required): ref_12: from read_page, find or scroll
             value (any, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "form_input", "ref": ref, "value": value, "tab": tab}, host)
 
@@ -3959,7 +3962,7 @@ class Emission(Area):
         return needed). Its coordinates are CSS pixels, not the screenshot's. (the javascript_tool tool)
 
             text (string, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "javascript", "text": text, "tab": tab}, host)
 
@@ -3967,7 +3970,7 @@ class Emission(Area):
         """The page's console messages and errors, newest last: pattern, a regex they match; onlyErrors; clear: forget
         them after. (the read_console_messages tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
             pattern (string):
             onlyErrors (boolean):
             limit (number):
@@ -3980,7 +3983,7 @@ class Emission(Area):
         """What the page loaded: each URL, its kind, status, time and size; urlPattern: words in the URL; clear: forget
         them after. (the read_network_requests tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
             urlPattern (string):
             limit (number):
             clear (boolean):
@@ -3993,7 +3996,7 @@ class Emission(Area):
 
             width (number, required):
             height (number, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "resize", "width": width, "height": height, "tab": tab}, host)
 
@@ -4576,7 +4579,7 @@ class Ops(Area):
         """
         return self._call("emission_serve", {"bot": bot, "on": on, "urls": urls, "note": note}, host, Obj)
 
-    def emission_watch(self, *, bot=None, default=None, max_w=None, max_h=None, host=None):
+    def emission_watch(self, *, bot=None, default=None, max_w=None, max_h=None, lazy=None, host=None):
         """emission_watch (EmissionWatch): A Bot's browser here watched (Baude's Browser pane): one a connection.
 
             bot (BotRef): The Bot.
@@ -4585,9 +4588,11 @@ class Ops(Area):
                 for browser_write.
             max_w (integer): The pane's width.
             max_h (integer): The pane's height.
+            lazy (boolean): Not started if it isn't running and has no pages to open again (it'd be a blank
+                page): emission_watch_end with idle instead (#484).
         """
-        return self._call("emission_watch", {"bot": bot, "default": default, "max_w": max_w,
-                                             "max_h": max_h}, host, Obj)
+        return self._call("emission_watch", {"bot": bot, "default": default, "max_w": max_w, "max_h": max_h,
+                                             "lazy": lazy}, host, Obj)
 
     def emission_watch_say(self, *, line=None, host=None):
         """emission_watch_say (EmissionWatchSay): What the pane says back: a frame taken, its new size.

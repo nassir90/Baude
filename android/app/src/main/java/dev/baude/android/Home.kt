@@ -974,7 +974,7 @@ fun ModelTag(value: String, name: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         modelLogo(value, name)?.let { Icon(it, null, tint = c.dim, modifier = Modifier.size(14.dp)) }
         Text(name, style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 120.dp))
+            modifier = Modifier.widthIn(max = 90.dp))  // (the title keeps most of a phone's row)
     }
 }
 
@@ -1081,7 +1081,7 @@ private fun HostPick() {
             onLongClick = { menu = true }).padding(horizontal = 8.dp, vertical = 7.dp).alpha(if (ids.size > 1) 1f else 0.5f),
             verticalAlignment = Alignment.CenterVertically) {
             Text(pick?.let(name).orEmpty(), style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
-                modifier = Modifier.widthIn(max = 120.dp))
+                modifier = Modifier.widthIn(max = 90.dp))  // (the title keeps most of a phone's row)
             Icon(Adwaita.PanDown, Wording.Sidebar.hostPickerTip, tint = c.fg, modifier = Modifier.size(16.dp.icon))
         }
         Popover(open, { open = false }, ticks = Ticks.END) {

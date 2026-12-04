@@ -46,6 +46,7 @@ Start a new session on a host of the mesh: a chat of its own, listed in Baude's 
 | `mode` | `auto` \| `acceptEdits` \| `default` \| `plan` |  | Its permission mode (default: auto; a model with no modes runs in default) |
 | `wait` | boolean |  | Wait for its answer (default true) |
 | `timeout_s` | integer |  | How long to wait (default 600) |
+| `asked` | boolean |  | true only if the person asked for a new session (or a session of its own) for this; otherwise they're asked first whether to do it here, in this chat, instead |
 
 ### `chats`
 

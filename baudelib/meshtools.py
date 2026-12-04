@@ -69,7 +69,11 @@ SCHEMAS = {
                                  "description": "Its permission mode (default: auto; a model with no modes runs in "
                                                 "default)"},
                         "wait": {"type": "boolean", "description": "Wait for its answer (default true)"},
-                        "timeout_s": {"type": "integer", "description": f"How long to wait (default {WAIT_S})"}},
+                        "timeout_s": {"type": "integer", "description": f"How long to wait (default {WAIT_S})"},
+                        "asked": {"type": "boolean",
+                                  "description": "true only if the person asked for a new session (or a session of "
+                                                 "its own) for this; otherwise they're asked first whether to do it "
+                                                 "here, in this chat, instead"}},
                        ["prompt"]),
     "chats": ("The chats on a host (this one if none's given), newest first: each one's id, title, state, and its "
               "Bot's name if it's a Bot.",
@@ -190,8 +194,10 @@ SCHEMAS = {
                  "timeout_s": {"type": "integer", "description": "How long to wait for its answer (default 30)"}},
                 ["op"]),
 }
-ASKED = ("set_task", "run_task", "call_op")  # (run code on the host, or anything: asked about as Bash is, by the chat's
-# permission mode)
+ASKED = ("set_task", "run_task", "call_op", "start_session")  # (run code on the host, or anything: asked about as Bash
+# is, by the chat's permission mode; a session the person didn't ask for, asked about always: Do Here or New Session,
+# BaudeInternal#453)
+NEW_SESSION = f"mcp__{NAME}__start_session"
 OWN_FIELDS = ("op", "req", "as", "as_meta", "as_agent")  # (what call_op sets itself, never its args)
 
 

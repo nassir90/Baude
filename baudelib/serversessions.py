@@ -386,6 +386,9 @@ class ServerSessions:
                     extra[at:at] = rules
                 else:
                     extra += ["--allowedTools", *rules]
+                if meshtools.NAME in servers:  # (a new session it starts: asked about in any mode, Auto's too; one
+                    # the person asked for let through here, as it's asked: BaudeInternal#453)
+                    extra += ["--settings", json.dumps({"permissions": {"ask": [meshtools.NEW_SESSION]}})]
         if s.app_tools is not None and run["program"] == "claude":  # (a head's own tools: relays back to it, never
             tools = s.app_tools.config()                              # asked about: the head runs them itself)
             if "--mcp-config" in extra:  # (the mesh's with them, in one)
@@ -783,6 +786,10 @@ class ServerSessions:
                     proc.send({"type": "control_response", "response": {
                         "subtype": "error", "request_id": msg.get("request_id"),
                         "error": f"baude-server: unsupported {request.get('subtype')}"}})
+                    return
+                if request.get("tool_name") == meshtools.NEW_SESSION and (request.get("input") or {}).get("asked") is True:
+                    proc.respond(msg.get("request_id"), {"behavior": "allow",  # (the person asked for it: no need
+                                                         "updatedInput": request.get("input") or {}})  # to ask)
                     return
                 if request.get("tool_name") in s.always_allow and models.model_program(s.meta.get("model")) == "claude":
                     proc.respond(msg.get("request_id"), {"behavior": "allow",  # (always allowed, a head said:

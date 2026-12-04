@@ -113,6 +113,12 @@ class ChatToolsTests(unittest.TestCase):
         self.assertEqual([(w, m["session"]) for w, m in calls], [(far, "bot-2"), (far, "bot-2"), (mesh.local, "me"),
                                                                     (far, "bot-2")])
 
+    def test_new_sessions_asked_about(self):
+        """A session an agent starts is asked about (Do Here or New Session) unless the person asked for it: its
+        tool's among those asked about, and says whether they did (BaudeInternal#453)."""
+        self.assertIn("start_session", meshtools.ASKED)
+        self.assertEqual(meshtools.NEW_SESSION, "mcp__mesh__start_session")
+        self.assertEqual(meshtools.SCHEMAS["start_session"][1]["asked"]["type"], "boolean")
 
 if __name__ == "__main__":
     unittest.main()

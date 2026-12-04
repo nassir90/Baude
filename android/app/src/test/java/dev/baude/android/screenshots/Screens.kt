@@ -1472,6 +1472,24 @@ abstract class Screens(private val theme: String) {
         screen("inbox-3-ask")
     }
 
+    // (an ask's thread (#478): what you asked under it, as a bubble, and the asking Bot's reply (reply_ask) as a normal
+    // thread's message: its name over its text, no bubble; the ask waiting on your press again)
+    @Test @Config(qualifiers = "+h1600dp") fun inboxAskThreadReply() {
+        inboxFixture()
+        val asks = dev.baude.android.Inbox.asks.getValue("h1").toMutableList()
+        val i = asks.indexOfFirst { it.id == "deploy" }
+        val at = (asks[i].versions!!.last().at?.toDouble() ?: 0.0) + 60
+        asks[i] = Msg.InboxAsk.from(asks[i].json().put("comments", org.json.JSONArray()
+            .put(org.json.JSONObject().put("id", "q").put("text", "Does 2.5 include the /cart change, or is that still on staging only?")
+                .put("at", at).put("pending", false))
+            .put(org.json.JSONObject().put("id", "r").put("by", "Juniper").put("at", at + 30).put("pending", false)
+                .put("text", "Yes: `/cart`'s free delivery over £30 is in 2.5. Staging has had it since 08:10 with no errors."))))
+        dev.baude.android.Inbox.asks["h1"] = asks
+        show { dev.baude.android.AskScreen("h1", "deploy", {}) }
+        laidOut()
+        screen("inbox-ask-thread-reply")
+    }
+
     @Test @Config(qualifiers = "+h1300dp") fun inboxAskRoute() {
         inboxFixture()
         show { dev.baude.android.AskScreen("h1", "deploy", {}) }

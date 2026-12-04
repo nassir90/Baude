@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "The asking chat's reply in its ask's thread, to what the person wrote under it (reply_ask): the ask waits on their press again (BaudeInternal#478).",
+  "properties": {
+    "op": {
+      "const": "inbox_thread_reply",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "ask": {
+      "type": "string",
+      "description": "The ask's id."
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "description": "What it says: short text, Markdown."
+    }
+  },
+  "required": [
+    "op",
+    "ask",
+    "text"
+  ],
+  "additionalProperties": false
+}

@@ -2,7 +2,7 @@
 Bots' too), run on the chat's host, for what's the chat's alone; the mesh's tools (baudelib.meshtools) stay a Bot's
 and Meta's. Each call is a request of the chat's host process (the wire's), which does the work: a thin client, but
 for an ask's pictures given as files, read here (on the chat's host, as its agent would). Each is called by the agent
-as mcp__chat__<tool>. The Inbox's (ask_user, revise_ask, withdraw_ask, read_ask): the asks a task raises
+as mcp__chat__<tool>. The Inbox's (ask_user, revise_ask, reply_ask, withdraw_ask, read_ask): the asks a task raises
 (baudelib/inbox.py), raised by the chat's model itself, answered back into the chat."""
 import base64
 import os
@@ -72,6 +72,12 @@ SCHEMAS |= {
                    {"ask": _ASK, "title": _SAME, "body": _SAME, "buttons": _SAME_LIST, "form": _SAME_FORM,
                     "pictures": {"type": "array", "items": {"type": "object"},
                                  "description": "As in ask_user. Given: they replace all of them"}}, ["ask"]),
+    "reply_ask": ("Answer, in one of this chat's asks' thread, what the person wrote under it, when they asked "
+                  "something (a clarification) and the proposal itself stays as it is: short text, no pictures, "
+                  "buttons or forms. The ask then waits on their press again. When their words change what's "
+                  "proposed, revise_ask instead. Only ever in reply to their words: never to start a thread.",
+                  {"ask": _ASK, "text": {"type": "string", "description": "Your reply, in Markdown: short"}},
+                  ["ask", "text"]),
     "withdraw_ask": ("Take back one of this chat's asks that's still waiting: it leaves the person's Inbox.",
                      {"ask": _ASK}, ["ask"]),
     "read_ask": ("One of this chat's asks as it is: its status (waiting, answered, withdrawn, stopped), its answer "
@@ -129,6 +135,12 @@ class Chat:
         got = self.mesh.request(self.mesh.local, msg, timeout=60)
         return {"ask": got["ask"], "version": got.get("version"),
                 **({"answered": got["answered"]} if got.get("answered") else {})}
+
+    def reply_ask(self, args):
+        self._mine()
+        got = self.mesh.request(self.mesh.local, {"op": "inbox_thread_reply", "ask": args.get("ask"),
+                                                  "text": args.get("text") or ""}, timeout=30)
+        return {"ask": got["ask"], "status": "waiting"}
 
     def withdraw_ask(self, args):
         got = self.mesh.request(self.mesh.local, {"op": "inbox_withdraw", "session": self._mine(),

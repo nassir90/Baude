@@ -164,6 +164,18 @@ def waiting_count():
         if not s.get("archived") and not s.get("draft") and not asked_here(s))
 
 
+def comment_item(comment, spacing):
+    """One of an ask's thread's messages: the person's words as a bubble, as they're drawn in a chat; the asking chat's
+    reply (by: reply_ask, BaudeInternal#478) as a normal thread's message, its name over its text, plain."""
+    if not comment.get("by"):
+        return markdownview.message_bubble(comment.get("text") or "", "ask-comment", spacing=spacing)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing, halign=Gtk.Align.FILL,
+                  css_classes=["ask-reply"])
+    box.append(Gtk.Label(label=comment["by"], xalign=0, css_classes=["heading"]))
+    box.append(markdownview.MarkdownView(comment.get("text") or ""))
+    return box
+
+
 def find_ask(key, aid):
     """The ask aid of the host key, as it says now (with its host: server), or None."""
     r = next((r for r in network().remotes() if r.key == key), None)
@@ -833,8 +845,8 @@ class AskView(Gtk.Box):
             box.remove(child)
         since = self.ask["versions"][-1].get("at") or 0  # (what you wrote to this version: the rest's in its thread)
         for comment in [c for c in self.ask.get("comments") or [] if (c.get("at") or 0) >= since]:
-            bubble = markdownview.message_bubble(comment["text"], "ask-comment", spacing=4)
-            if comment.get("pending"):
+            bubble = comment_item(comment, spacing=4)
+            if comment.get("pending") and not comment.get("by"):
                 bubble.append(self._pending_row(self.ask, comment["id"]))
             box.append(bubble)
 
@@ -1860,8 +1872,9 @@ class AskPage(Gtk.Box):
             self.thread.append(toggles)
         for _at, kind, it in sorted(items, key=lambda x: x[0]):
             if kind == "comment":
-                bubble = markdownview.message_bubble(it.get("text") or "", "ask-comment", spacing=2)
-                bubble.append(Gtk.Label(label=when(it.get("at") or 0), xalign=1, css_classes=["dim-label", "caption"]))
+                bubble = comment_item(it, spacing=2)
+                bubble.append(Gtk.Label(label=when(it.get("at") or 0), xalign=0 if it.get("by") else 1,
+                                        css_classes=["dim-label", "caption"]))
                 self.thread.append(bubble)
             else:
                 self.thread.append(self.version_item(ask, it, mode))

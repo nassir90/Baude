@@ -2393,6 +2393,16 @@ Which one leads the listing?
     }
     /** A message between agents, the same bubble at both ends (BaudeInternal#427): this chat's message_chat to another
      * at the left, "to" it at its top; one it was sent "from" another at the right; a long one cut, Show more. */
+    /** Initials centred in their circles at every size a picture's drawn at, one letter and two. */
+    @Test fun avatarInitials() = render("90-avatar-initials") {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+            for (size in listOf(16, 18, 20, 24, 32, 48)) androidx.compose.foundation.layout.Row(
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                for (n in listOf("Release QA", "Fern", "Morning digest", "Juniper")) dev.baude.android.Avatar(n, null, size.dp)
+            }
+        }
+    }
     @Test fun chatAgentMessages() {
         val chat = Mesh.openChat("h1", "a")
         settle()

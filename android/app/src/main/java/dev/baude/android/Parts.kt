@@ -67,7 +67,17 @@ fun Avatar(name: String, picture: ImageBitmap?, size: Dp = Gap.avatar) {
         Modifier.size(size).clip(CircleShape).background(Brush.verticalGradient(listOf(top, bottom))).pictureShade(),
         contentAlignment = Alignment.Center,
     ) {
-        Text(initials(name), color = fg, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.4f).sp)
+        // (centred in its circle at any size: sized by the circle, not the reader's font scale; its line box the
+        // letters' own height, no font padding over or under them, as AdwAvatar centres its initials)
+        val said = initials(name)
+        val two = said.length > 1  // (two letters a little smaller: clear of the circle's edge)
+        val px = with(androidx.compose.ui.platform.LocalDensity.current) { (size * if (two) 0.36f else 0.4f).toSp() }
+        Text(said, color = fg, maxLines = 1, softWrap = false, style = androidx.compose.ui.text.TextStyle(
+            fontWeight = FontWeight.Bold, fontSize = px, lineHeight = px,
+            platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+            lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+                androidx.compose.ui.text.style.LineHeightStyle.Trim.Both)))
     }
 }
 

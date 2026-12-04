@@ -15,7 +15,7 @@
     {"name": "pop-row-menu-move-to-group", "what": "Row menu → Move to Group page", "where": "Row menu → Move to Group (sub-page)", "kind": "menu", "as": "home-row-menu", "steps": [["code", "groups"], ["tap", "Move to Group"]]},
     {"name": "pop-rename-session", "what": "Row menu → Rename…", "where": "Row menu → Rename…", "kind": "dialog", "as": "home-row-menu", "steps": [["tap", "Rename…"]]},
     {"name": "pop-move-to-trash", "what": "Row menu → Move to Trash…", "where": "Row menu → Move to Trash…", "kind": "dialog", "as": "home-row-menu", "steps": [["tap", "Move to Trash…"]]},
-    {"name": "pop-make-bot", "what": "Row menu → Make Bot…", "where": "Row menu → Make Bot…", "kind": "dialog", "as": "home-row-menu", "steps": [["tap", "Make Bot…"]]},
+    {"name": "pop-make-bot", "what": "Row menu → Promote…", "where": "Row menu → Promote…", "kind": "dialog", "as": "home-row-menu", "steps": [["tap", "Promote…"]]},
     {"name": "pop-new-session-folder", "what": "Home → Open folder… (New session on workshop)", "where": "Home → Open folder…", "kind": "dialog", "as": "home", "steps": [["tap", "Open folder…"]]},
     {"name": "pop-new-session-network", "what": "A folder heading's + (New session on the network)", "where": "Home, a folder heading's +", "kind": "dialog", "as": "home", "steps": [["desc", "New session in"]]},
     {"name": "pop-new-session-host-picker", "what": "New session (network) → Host picker", "where": "New session (network) → Host", "kind": "dropdown", "as": "home", "steps": [["desc", "New session in"], ["tap", "Host"]]},

@@ -67,7 +67,7 @@ class SidebarMenu:
         if can_be_bot(info) and (top or info.get("bot")):  # (a Bot lives on its chat's host: one there, only)
             items[1:1] = [(wording.say("bot_settings.settings"), "make_bot"),
                                 (wording.say("sidebar.unbot"), "unbot")] if info.get("bot") else \
-                [(wording.say("bot_settings.make_bot"), "make_bot")]
+                [(wording.say("bot_settings.promote"), "make_bot")]
         if info.get("bot") and can_rotate(info):
             # (after Bot Settings…; greyed out while at a turn, as Archive is)
             at = next((i + 1 for i, (_label, action) in enumerate(items) if action == "make_bot"), 1)
@@ -181,7 +181,7 @@ class SidebarMenu:
         entry.grab_focus()
 
     def ask_bot(self, info):
-        """Make Bot… (or Bot Settings…): a name and a picture for a chat on a host, which then lists it as a Bot, gives
+        """Promote… (or Bot Settings…): a name and a picture for a chat on a host, which then lists it as a Bot, gives
         its agent its name and its memory each time it starts, and keeps both there."""
         if info is None or info.get("remote") is None:
             return
@@ -233,11 +233,11 @@ class SidebarMenu:
         body.append(imageviews.shaded_picture(avatar))
         body.append(buttons)
         body.append(entry)
-        dlg = Adw.AlertDialog(heading=wording.say("bot_settings.settings") if bot else wording.say("bot_settings.make_bot"),
+        dlg = Adw.AlertDialog(heading=wording.say("bot_settings.settings") if bot else wording.say("bot_settings.promote"),
                               body=None if bot else wording.say("bot_settings.body"),
                               extra_child=body, default_response="save", close_response="cancel")
         dlg.add_response("cancel", wording.say("common.cancel"))
-        dlg.add_response("save", wording.say("common.save") if bot else wording.say("bot_settings.make_bot"))
+        dlg.add_response("save", wording.say("common.save") if bot else wording.say("bot_settings.promote"))
         dlg.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
 
         def typed(e):
@@ -325,7 +325,7 @@ class SidebarMenu:
         dlg.present(self.win)
 
     def bot_set(self, info, reply):
-        """A host answered Make Bot…, Bot Settings…, a Bot's Rename… or Turn Back into a Chat: listed as it answered
+        """A host answered Promote…, Bot Settings…, a Bot's Rename… or Turn Back into a Chat: listed as it answered
         (as renamed_remote lists a rename), not as it was till the host next says what it has."""
         if reply.get("op") == "error":
             return self.win.note(wording.say("bot_settings.failed", why=baudelib.wire.said(reply)))

@@ -1321,7 +1321,7 @@ abstract class Screens(private val theme: String) {
         render("41-home-phone") { HomeScreen() }
     }
 
-    @Test fun makeBot() { // (a chat on workshop, its row's Make Bot: the Bot's name, its chat's title to keep or type over)
+    @Test fun makeBot() { // (a chat on workshop, its row's Promote: the Bot's name, its chat's title to keep or type over)
         show { BotSettings(Item("h1", Mesh.sessions.getValue("h1")[1], 0)) {} }
         screen("42-make-bot")
     }
@@ -2264,7 +2264,7 @@ Which one leads the listing?
         screen("09c-home-session-menu")
     }
 
-    @Test fun homeCodexSessionMenu() { // (a Codex chat's long-press menu: Make Bot too)
+    @Test fun homeCodexSessionMenu() { // (a Codex chat's long-press menu: Promote too)
         Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
             if (it.title == "Why the build is slow") Msg.Session.from(it.json().put("model", "codex/default")) else it
         }

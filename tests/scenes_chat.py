@@ -1469,6 +1469,33 @@ def _(app):
     return shown
 
 
+@scene("61b-sub-bot", "A Bot's chat promoted to a sub-Bot, under its Bot: its picture (shaded, its initials till "
+                     "it has one) and its name, a chat row's height; its own chats under it (BaudeInternal#451)",
+       size=(320, 240))
+def _(app):
+    from sessionlist import local_host
+    win = app.window(opts())
+    T.wait_for(lambda: local_host() is not None, "this machine's host")
+    r = local_host()
+    r.request = lambda msg, done=None: None  # (not sent to the scene's real host)
+    rows = Gtk.ListBox(css_classes=["navigation-sidebar"], selection_mode=Gtk.SelectionMode.NONE, width_request=300)
+    for i, (info, depth, last) in enumerate(((
+            {"id": "b0", "title": "Plan the release", "bot": {"name": "Juniper"}}, 0, False),
+            ({"id": "c1", "title": "Summarise yesterday's logs"}, 1, False),
+            ({"id": "b1", "title": "Check the installs", "bot": {"name": "Release QA"}}, 1, False),
+            ({"id": "c2", "title": "Check 2.5's install on the Pi"}, 2, False),
+            ({"id": "c3", "title": "Re-run the smoke tests"}, 2, True),
+            ({"id": "c4", "title": "Tidy the changelog"}, 1, True))):
+        rows.append(win.sidebar.session_row({**info, "cwd": win.cwd, "remote": r}, depth=depth, last=last))
+    box = Gtk.Box(css_classes=["session-sidebar", "baude-sidebar"], margin_top=12, margin_bottom=12)
+    box.append(rows)
+    shown = Gtk.Window(child=box, application=win.get_application(), default_width=320, default_height=240)
+    shown.present()
+    T.pump(0.6)
+    win.close()
+    return shown
+
+
 @scene("62-reading-place-panel", "Reading partway up a chat, the bottom bar's running processes clicked: the side panel "
                                  "opens beside it and what was being read stays at the top", size=(760 + SIDEBAR, 560))
 def _(app):

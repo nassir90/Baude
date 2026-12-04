@@ -807,7 +807,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                 home.pop(info["id"], None)
                 archived_ids.discard(info["id"])
         while moved := [(k, i) for k, (_label, _folder, items) in groups.items() for i in items
-                        if i.get("spawned_by") in archived_ids]:
+                        if i.get("spawned_by") in archived_ids and not i.get("bot")]:  # (a sub-Bot: its own,
+            # listed as a Bot, #451)
             for key, info in moved:
                 groups[key][2].remove(info)
                 gone.append(info)
@@ -1129,6 +1130,12 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         is_open = info.get("unsaved") or info["id"] == self.win.session_id
         dot = StatusDot(self.win.session_state() if is_open else self.file_state(info))
         label = info.get("fork_label") if depth else None
+        sub_bot = info.get("bot") if depth and not info.get("dead") else None  # (a sub-Bot, under its Bot: #451)
+        if sub_bot:  # (its picture before its name, shaded as a Bot's is, a chat row's height)
+            label = sub_bot.get("name") or wording.say("sidebar.bot")
+            face = Adw.Avatar(size=tokens.px("gap.sub-avatar"), text=label, show_initials=True, valign=Gtk.Align.CENTER)
+            box.append(imageviews.shaded_picture(face))
+            bot_picture(info, lambda tex: tex is not None and not gone(box) and face.set_custom_image(tex))
         # (a title too long for the row fades out where it's cut: pickers.FadeLabel)
         title = pickers.FadeLabel(label=label or chat_name(info) or wording.say("common.untitled"), xalign=0,
                                   hexpand=True)

@@ -144,6 +144,7 @@
       "$value": {"value": 600, "unit": "px"}
     },
     "avatar": {"$description": "A Bot's picture in its row.", "$value": {"value": 32, "unit": "px"}},
+    "sub-avatar": {"$description": "A sub-Bot's picture in its row, under its Bot: a chat row's height (BaudeInternal#451).", "$value": {"value": 18, "unit": "px"}},
     "avatar-gap": {"$description": "Between a Bot's picture and its name.", "$value": {"value": 8, "unit": "px"}},
     "chat-h": {"$description": "The chat, in from the inside's sides.", "$value": {"value": 16, "unit": "px"}},
     "chat-v": {"$description": "And from its top and bottom.", "$value": {"value": 12, "unit": "px"}},

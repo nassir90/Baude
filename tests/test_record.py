@@ -269,7 +269,7 @@ def test_bot_docs_under_bots(app):
     dropdown, which is in the window's bar right of the left bar's toggle. A Bot's picked: its docs shown, on this
     machine's host process; a notebook again: this machine's."""
     win, store = app.win, app.win.store
-    assert not win.bots_head.get_visible() and not win.bots_reveal.get_visible(), "no Bots: no heading"
+    assert not win.bots_tab.get_visible(), "no Bots: no Bots tab"
     bar = win.host_dd.get_ancestor(Adw.HeaderBar)
     assert bar is not None and win.host_dd.get_ancestor(recordreader.FixedWidth) is None, "in the window's bar"
     assert win.host_dd.compute_point(bar, Graphene.Point())[1].x > \
@@ -283,12 +283,15 @@ def test_bot_docs_under_bots(app):
     try:
         win.books_changed()
         pump(0.1)
-        assert win.bots_head.get_visible() and win.bots_reveal.get_visible()
-        assert win.bots_head.name.get_label() == "Bots" and win.books_head.name.get_label() == "Notebooks"
+        assert win.bots_tab.get_visible() and win.books_tab.get_visible()
+        assert win.bots_tab.get_child().get_label() == "Bots" and win.books_tab.get_child().get_label() == "Notebooks"
         bots = win.list_rows(win.bot_list)
         assert [r.name.get_text() for r in bots] == ["Scout", "Teller"], "by the Bot's name"
         assert all(isinstance(r.avatar, Adw.Avatar) and r.avatar.get_text() == r.name.get_text() for r in bots)
         assert [r.notebook["id"] for r in win.list_rows(win.notebook_list)] == ["a", "b"], "the notebooks, apart"
+        win.show_books_tab("bots")
+        pump(0.1)
+        assert win.books_stack.get_visible_child_name() == "bots" and not win.books_plus.get_visible()
         shot(win, "record-bot-sections")
         win.select_row(bots[0])
         pump(0.1)
@@ -298,7 +301,14 @@ def test_bot_docs_under_bots(app):
         assert [r.name.get_text() for r in win.list_rows(win.notebook_list)] == ["Systems for me", "Biology reading"]
         select(win, "a")
         assert win.current["id"] == "a" and store.host == recordstore.HERE_HOST
+        assert win.books_stack.get_visible_child_name() == "notebooks" and win.books_plus.get_visible()
         assert win.bot_list.get_selected_row() is None
+        win.fold_books(True)
+        pump(0.05)
+        assert not win.books_reveal.get_reveal_child()
+        win.fold_books(False)
+        pump(0.05)
+        assert win.books_reveal.get_reveal_child()
     finally:
         select(win, "a")
         store.remote.pop(recordstore.BOTS_HERE, None)

@@ -696,6 +696,7 @@ class RecordHosts:
             self.notebook_list.select_row(self.notebook_list.get_row_at_index(0))
         else:
             self.select(blank["id"])
+        self.show_books_tab("notebooks", unfold=True)
         self.open_note(HOME)
         self.rename(f"New {book()}", wording.say("common.create"))
 

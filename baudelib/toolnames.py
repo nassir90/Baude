@@ -280,7 +280,7 @@ def selected(query):
 
 def call_summary(name, inp):
     """What a call of a tool was for, in a line (a tool card's header, Running's lines): the file read or changed, the
-    pattern, the command (its description, if it has one), the page, the search; any other tool's arguments, joined."""
+    pattern, the command's first line, the page, the search; any other tool's arguments, joined."""
     inp = inp if isinstance(inp, dict) else {}
     short = lambda v: ", ".join(map(str, v)) if isinstance(v, list) else str(v)  # noqa: E731
     first = lambda text: next((line for line in str(text or "").splitlines() if line.strip()), "")  # noqa: E731

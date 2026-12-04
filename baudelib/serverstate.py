@@ -390,6 +390,7 @@ class Session:
         Returns the task_ids of background tasks and subagents that were running."""
         ended = self.running_tasks()
         self.calls, self.tasks, self.agent_tasks, self.agent_calls, self.background_agents = {}, {}, {}, {}, set()
+        self.doing = []
         return ended
 
     def in_background_agent(self, tool):
@@ -575,7 +576,8 @@ class Session:
                 "task_runs": self.server.tasks.runs_of(self.id) if self.meta.get("bot") else [],
                 "autofix": autofix.listing(self.meta.get("autofix")),
                 "acting": self.acting and self.busy and not self.asks,
-                "doing": list(self.doing) if self.busy else [],
+                "doing": [d for d in self.doing if d["at"] >= (self.turn_began or 0)] if self.busy and not self.asks
+                else [],  # (this turn's only, while it works)
                 "context": context_listing(self.meta.get("context_usage")),
                 "on_phone": self.server.phones.phone(self.id) is not None,
                 "fork_from": self.meta.get("fork_from"), "spawned_by": self.meta.get("spawned_by"),

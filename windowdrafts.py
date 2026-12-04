@@ -1985,37 +1985,43 @@ class WindowDrafts:
     def toggle_meta(self):
         """Ctrl+M (widgets.META_KEY), from anywhere in the window: Meta shown (show_meta), or closed if it's open
         already (close_meta)."""
-        if self.panel_slide.target and self.panel.stack.get_visible_child_name() == "meta" \
-                and self.capture_cover() is None:
+        if self.main_stack.get_visible_child_name() == "meta" and self.capture_cover() is None:
             self.close_meta()
         else:
             self.show_meta()
 
     def show_meta(self):
-        """Meta's page of the side panel, the panel shown if it was hidden, and the focus in Meta's box."""
+        """Meta in the main area, as the Inbox's page is (its row under the Inbox lit: SessionSidebar.main_shown),
+        and the focus in Meta's box (BaudeInternal#428)."""
         cover = self.capture_cover()  # (the large image, the Kubernetes or the database view: over Meta too)
         if cover is not None:
             cover.close()
         if self.completer.visible():
             self.completer.hide()  # (/'s or @'s list, not left over the chat's box)
         self.refs.forget()
-        self.show_panel(True, "meta")
+        if (shown := self.main_stack.get_visible_child_name()) != "meta":
+            self.meta_back = shown  # (where closing it goes back to: the chat's tabs as they were, or the Inbox)
+            self.main_stack.set_visible_child_name("meta")
+            self.inbox_header(True, meta.NAME)
         self.panel.meta.composer.grab_focus()
 
     def _focus_moved(self, _pspec):
         focus = self.get_focus()
-        if focus is not None and not focus.is_ancestor(self.panel):
+        if focus is not None and not focus.is_ancestor(self.panel.meta):
             self.meta_from = focus
 
     def close_meta(self):
-        """The side panel hidden, Meta's @ list with it, and the focus, if it was in the panel, back where it was last
-        outside it if that's still on screen, else in what the tab shown has to type in or scroll: the chat's box,
-        the transcript (the box hidden: read-only), a file's code."""
+        """Meta gone from the main area, the chat back, Meta's @ list with it, and the focus, if it was in Meta, back
+        where it was last outside it if that's still on screen, else in what the tab shown has to type in or scroll:
+        the chat's box, the transcript (the box hidden: read-only), a file's code."""
         meta_chat, focus = self.panel.meta, self.get_focus()
         if meta_chat.refs.visible():
             meta_chat.refs.hide()
-        self.show_panel(False)
-        if focus is not None and not focus.is_ancestor(self.panel):
+        if self.main_stack.get_visible_child_name() == "meta":  # (what was there before it, as it was: its tab)
+            back = getattr(self, "meta_back", "chat")
+            self.main_stack.set_visible_child_name(back)
+            self.inbox_header(back == "inbox")
+        if focus is not None and not focus.is_ancestor(meta_chat):
             return
         page = self.tabs.current()
         if not (widgets.focus_shown(self.meta_from) or widgets.focus_shown(self.input)

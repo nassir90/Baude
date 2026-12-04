@@ -523,6 +523,10 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.outgrown = False  # (a turn ended with claude saying the prompt's too long: exhausted, show_context)
         root.append(statusbar)
         self.panel = SidePanel(self)
+        self.main_stack.add_named(self.panel.meta, "meta")  # (Meta, in the main area as the Inbox is: show_meta)
+        self.apply_full_width(bool(self.settings.get("full_width")))  # (its column as the chat's)
+        self.main_stack.connect("notify::visible-child", lambda *_: self.sidebar.main_shown(
+            self.main_stack.get_visible_child_name()) if getattr(self, "sidebar", None) is not None else None)
         # a plain split: same background on both sides, a 1px rule between them, no shadow;
         # drag the rule to resize the panel. It stops where the chat's at its least (what it has, its cards' lines, its
         # composer): the panel never goes over the chat, nor does the sessions' rule push it under the panel

@@ -1529,3 +1529,19 @@ def _(app):
                   '/Users/you/.config/baude/accounts/claude-0b10/.claude.json.'})
     T.pump(0.6)
     return win
+
+
+@scene("66-meta-main-area", "Meta from its row under the Inbox (Ctrl+M): in the main area as the Inbox is, its row lit; "
+                            "Rotate under its box (BaudeInternal#428)")
+def _(app):
+    import baudemeta
+    win = app.window(opts())
+    now = time.time()
+    baudemeta.meta_store()["messages"][:] = [
+        {"role": "user", "text": "Which of my chats are still running on lab-mac?", "t": now - 120},
+        {"role": "meta", "text": "Two: **Speed up the tokenizer's hot loop** and **List the files in the build "
+         "folder**. Both are on Opus 5.5.", "t": now - 110}]
+    win.panel.meta.render()
+    win.show_meta()
+    T.pump(0.8)
+    return win

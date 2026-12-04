@@ -906,15 +906,16 @@ class WindowProc:
             self.inbox_header(False)
         self.tabs.show("chat")
 
-    def inbox_header(self, on):
-        """The header as the main area has it: the Inbox's page (on), titled Inbox, without the chat's model, provider,
-        effort, mode and links pickers (laid out as if gone, their own showing and hiding as the chat has them left
-        alone: child-visible); else the chat's again."""
+    def inbox_header(self, on, title=None):
+        """The header as the main area has it: the Inbox's page or Meta's (on), titled so (title: Inbox's), without
+        the chat's model, provider, effort, mode and links pickers (laid out as if gone, their own showing and hiding
+        as the chat has them left alone: child-visible); else the chat's again."""
         for w in (self.model_dd, self.provider_dd, self.effort_dd, self.mode_dd, self.signal_btn):
             w.set_child_visible(not on)
         if on:
-            self.title_label.set_text(wording.say("inbox.title"))
-            self.set_title(f"Baude — {wording.say('inbox.title')}")
+            title = title or wording.say("inbox.title")
+            self.title_label.set_text(title)
+            self.set_title(f"Baude — {title}")
         else:
             self.show_title(getattr(self, "session_title", None))
 

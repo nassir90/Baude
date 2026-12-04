@@ -132,6 +132,11 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         # inboxview.InboxRow)
         self.inbox_row = InboxRow(lambda: self.win.open_inbox())
         top.append(self.inbox_row)
+        # (under it: Meta, opened in the main area as the Inbox is, its row lit while it's there: BaudeInternal#428)
+        self.meta_row = sidebar_action("baude-meta-symbolic", wording.say("meta_settings.title"), wording.say("meta.row_tip"),
+                                       lambda: self.win.show_meta())
+        self.meta_row.set_margin_top(2)
+        top.append(self.meta_row)
         find_row = Gtk.Box(spacing=2, margin_top=6)
         self.search = Gtk.SearchEntry(placeholder_text=wording.say("sidebar.search"), hexpand=True)
         self.search.connect("search-changed", lambda *_: self.fill())
@@ -1038,6 +1043,11 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                 lit = sid is not None and (getattr(row, "info", None) or {}).get("id") == sid
                 (row.add_css_class if lit else row.remove_css_class)("ref-lit")
             row = row.get_next_sibling()
+
+    def main_shown(self, name):
+        """What the main area shows ("chat", "inbox", "meta"): the Inbox's or Meta's row lit while it's theirs."""
+        for row, mine in ((self.inbox_row, "inbox"), (self.meta_row, "meta")):
+            (row.add_css_class if name == mine else row.remove_css_class)("current")
 
     def meta_marks(self):
         """{session id: (how, note, action)}: the chats Meta's changed and that aren't kept so yet, and those it's

@@ -3,6 +3,7 @@ an edit's card, what's asked and what it says. Its tools are in recordtools.py (
 """
 import difflib
 import os
+import time
 import re
 
 import gi
@@ -619,9 +620,15 @@ class RecordChat(RecordTools, metachat.MetaChat):
         super().render()
         self.show_pending_bar()
 
-    def _clear(self):
-        super()._clear()
+    def _clear(self, keep=False):
+        super()._clear(keep)
         self.after_revert()
+
+    def keep_past(self, messages):
+        """A conversation rotated away (Rotate), kept with the notebook's Meta, the newest 20 (BaudeInternal#428)."""
+        past = self.win.store.meta.setdefault("past", [])
+        past.append({"at": time.time(), "messages": messages})
+        del past[:-20]
 
     def after_revert(self):
         for child in self.win.tabs.children():  # (and what it proposed, from the pages open)

@@ -263,10 +263,10 @@ fun ReviewText(page: Any, seen: String, text: String, enabled: Boolean, status: 
                 val part = a.subList(from, to).joinToString("\n")
                 if (!editable) {
                     if (from < to) Prose(part)
-                } else MarkdownField(part, { now ->
+                } else androidx.compose.runtime.key(from, to) { MarkdownField(part, { now ->
                     val replacement = if (from == to && now.isEmpty()) emptyList() else now.split("\n")
                     edit((a.subList(0, from) + replacement + a.subList(to, a.size)).joinToString("\n"))
-                }, modifier = Modifier.fillMaxWidth().heightIn(min = if (from == to) 22.dp else 0.dp))
+                }, modifier = Modifier.fillMaxWidth().heightIn(min = if (from == to) 22.dp else 0.dp)) } // (each its own)
             }
             var at = 0
             for ((k, h) in pending.withIndex()) {

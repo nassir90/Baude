@@ -606,12 +606,19 @@ fun MarkdownField(value: String, onChange: (String) -> Unit, modifier: androidx.
     val caretLine = field.text.substring(0, field.selection.end.coerceIn(0, field.text.length)).count { it == '\n' }
     val look = rememberComposerLook(field.text, caretLine)
     androidx.compose.foundation.text.BasicTextField(field, { now ->
+        val was = field
         field = composerEdit(field, now, composer)
-        val md = toMarkdown(field.text)
-        if (md != value) onChange(md)
+        // (only what was written is a change: a tap moving the caret, or the box's bullets made over a "* " it was
+        // given, isn't: nothing's saved for it)
+        if (now.text != was.text && toMarkdown(field.text) != toMarkdown(was.text)) onChange(toMarkdown(field.text))
     }, enabled = enabled, textStyle = Type.body.copy(color = c.fg), cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accentBg),
         visualTransformation = look, modifier = modifier.onPreviewKeyEvent { e ->
             if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
-            composerKey(e, field, composer)?.let { field = it; onChange(toMarkdown(it.text)); true } ?: false
+            composerKey(e, field, composer)?.let { now ->
+                val was = field
+                field = now
+                if (toMarkdown(now.text) != toMarkdown(was.text)) onChange(toMarkdown(now.text))
+                true
+            } ?: false
         })
 }

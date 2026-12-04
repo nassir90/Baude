@@ -91,7 +91,7 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
         comp.append(self.changes_box)
         self.writing = composerview.Composer()  # (its button's tip says the model: model_changed)
         self.composer, self.send = self.writing.input, self.writing.send
-        self.refs = RefCompleter(self.space, self.composer, self.writing, self.first_ref)
+        self.refs = RefCompleter(self.space, self.composer, self.writing, self.first_ref, light=self.light_ref)
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._key)
         self.composer.add_controller(keys)
@@ -148,6 +148,9 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
         return None
 
     first_ref = None
+
+    def light_ref(self, item):
+        """@'s picked item (None: none), lit where the app lists it (Baude's: a chat's row in the left bar)."""
 
     def said_where(self, m):
         """What goes before a message's text in a new session's earlier conversation (earlier_said)."""

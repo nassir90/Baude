@@ -720,9 +720,9 @@ class ChatRefCompleter(metalook.RefCompleter):
     one word, or once the arrows have moved to it; else it's a new line. Ctrl+Enter (⌘Enter) always sends, past the
     list. Esc over "Nothing found" is the box's (a turn's stop), as with /'s list."""
 
-    def __init__(self, space, view, anchor, slash):
+    def __init__(self, space, view, anchor, slash, light=None):
         self.slash = slash
-        super().__init__(space, view, anchor)
+        super().__init__(space, view, anchor, light=light)
 
     def word(self):
         word = super().word()

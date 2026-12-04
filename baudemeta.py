@@ -34,8 +34,8 @@ from markdownview import open_code  # noqa: E402,F401
 
 from baudelib.client import chat_name  # noqa: E402
 from sessionlist import (  # noqa: E402
-    HERE_HOST, THIS_MACHINE, chat_group, chat_groups, host_key, is_desktop, last_used, made_groups, network,
-    remote_info, remote_name, remote_path,
+    HERE_HOST, THIS_MACHINE, bot_picture, chat_group, chat_groups, host_key, is_desktop, last_used, made_groups,
+    network, remote_info, remote_name, remote_path,
 )
 
 
@@ -264,13 +264,22 @@ class MetaNames(lookup.SearchSpace):
                     wording.say("chats.no_folder")
                 if host != HERE_HOST:  # (another host's: by its name, as the status line says it)
                     where = f"{remote_name(r)} · {where}"
+                bot = bool(info.get("bot"))
                 items.append({"surface": name, "canonical": "", "icon": "claude",
-                              "what": wording.say("chats.chat"),
+                              "what": wording.say("sidebar.bot") if bot else wording.say("chats.chat"),
+                              # (a Bot's picture in the logo's place, its initials till it comes: #476)
+                              "face": (lambda avatar, info=info: self._bot_face(avatar, info)) if bot else None,
                               "kind": "chat", "at": at, "ago": (ago := time_ago(at)), "where": where,
                               "summary": f"{where} · {ago}", "path": info.get("path"), "id": info["id"], "line": None,
                               "entry": None, "faint": False, "host": host})
             self._chats = (sessions, net, items, self._index_by(items), self._build_rows(items))
         return self._chats
+
+    @staticmethod
+    def _bot_face(avatar, info):
+        avatar.face_of = info["id"]
+        bot_picture(info, lambda tex: tex is not None and getattr(avatar, "face_of", None) == info["id"] and
+                    avatar.set_custom_image(tex))
 
     def chat_items(self):
         return self._chat_cache()[2]
@@ -423,6 +432,10 @@ class BaudeMeta(metachat.MetaChat):
                                             "the days they were last used")
 
         return out
+
+    def light_ref(self, item):
+        if (sidebar := getattr(self.win, "sidebar", None)) is not None:
+            sidebar.light_ref(item)
 
     def marks_changed(self):
         if (sidebar := getattr(self.win, "sidebar", None)) is not None:

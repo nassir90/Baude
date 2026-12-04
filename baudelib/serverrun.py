@@ -1445,6 +1445,8 @@ class ServerRunning:
             else:
                 folder = self.name_bot_folder(s, name)
             s.meta["bot"] = {"name": name, "since": (was or {}).get("since") or time.time()}
+            for key in ("bot_child_done", "bot_child_archive_at"):  # (a Bot's chat promoted: off its archive clock)
+                s.meta.pop(key, None)
             docs = self.docs_folder(folder)
             if was is None:
                 docsreview.Review(docs)

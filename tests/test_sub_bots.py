@@ -43,5 +43,13 @@ class SubBots(unittest.TestCase):
         self.assertFalse(saved)
 
 
+    def test_promoted_off_the_clock_and_not_swept(self):
+        """One promoted while on its archive clock (a Bot's finished chat): the sweep leaves it be."""
+        self.sub.meta.update(bot_child_done=True, bot_child_archive_at=0)
+        host = types.SimpleNamespace(sessions=self.server.sessions, at_work=lambda s: False, save=lambda s: None,
+                                     changed=lambda: None, log=lambda *a: None)
+        ServerSessions.archive_bot_children(host)
+        self.assertFalse(self.sub.meta.get("archived"))
+
 if __name__ == "__main__":
     unittest.main()

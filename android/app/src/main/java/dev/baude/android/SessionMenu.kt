@@ -174,7 +174,7 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
         } else {
             if (!gone) MenuChoice(Wording.Common.rename, false) { dismiss(); renaming = true }
             if (!gone) MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newChildSession(h, s, openChat) }
-            if (!gone && canBot && (top || s.botOf?.id != null)) // (a Bot's chat promoted: a sub-Bot, under it: #451)
+            if (!gone && canBot && (top || s.botOf?.id != null && !archived)) // (a Bot's chat promoted: a sub-Bot, under it: #451)
                 MenuChoice(Wording.BotSettings.promote, false) { dismiss(); botting = true }
         }
         MenuDivider()

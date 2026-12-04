@@ -807,7 +807,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                 home.pop(info["id"], None)
                 archived_ids.discard(info["id"])
         while moved := [(k, i) for k, (_label, _folder, items) in groups.items() for i in items
-                        if i.get("spawned_by") in archived_ids]:
+                        if i.get("spawned_by") in archived_ids and not i.get("bot")]:  # (a sub-Bot: its own,
+            # listed as a Bot, #451)
             for key, info in moved:
                 groups[key][2].remove(info)
                 gone.append(info)

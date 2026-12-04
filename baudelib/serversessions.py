@@ -291,9 +291,9 @@ class ServerSessions:
         """(not under the lock) Fetch a remote Bot's Home.md before starting a child session's agent."""
         with self.lock:
             s = self.sessions.get(sid)
-            if s is None or s.meta.get("bot") or (s.proc is not None and not getattr(s.proc, "stopping", False)):
+            if s is None or (s.proc is not None and not getattr(s.proc, "stopping", False)):
                 return
-            bot = s.bot_of()
+            bot = s.parent_bot() if s.meta.get("bot") else s.bot_of()  # (a sub-Bot's: its Bot's, #451)
             if bot is None or bot["id"] in self.sessions or not bot.get("host") or bot["host"] == self.me["id"]:
                 return
         text = self.remote_bot_memory(bot)
@@ -363,7 +363,7 @@ class ServerSessions:
             mem = self.bot_memory(s)                                              # start)
             told = bot_system(s.meta["bot"]["name"], mem["path"], mem["text"])
             if (parent := s.parent_bot()) is not None:  # (a sub-Bot: its parent Bot's memory and docs too, #451)
-                told += "\n\n" + self.child_told(parent)
+                told += "\n\n" + self.child_told(parent, memory=getattr(s, "remote_bot_memory", None))
         elif (bot := s.bot_of()) is not None and run["program"] in ("claude", "pi", "codex", "apple", "antigravity"):
             told = self.child_told(bot, memory=getattr(s, "remote_bot_memory", None))
         if told is not None and run["program"] in ("claude", "pi"):
@@ -1708,8 +1708,8 @@ class ServerSessions:
         now = time.time()
         for s in self.sessions.values():
             due = s.meta.get("bot_child_archive_at")
-            if s.meta.get("archived") or s.meta.get("bot_child_reused") or \
-                    (due is None and not s.meta.get("bot_child_done")):
+            if s.meta.get("archived") or s.meta.get("bot_child_reused") or s.meta.get("bot") or \
+                    (due is None and not s.meta.get("bot_child_done")):  # (a sub-Bot: never, #451)
                 continue
             if self.at_work(s):
                 if due is not None:

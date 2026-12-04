@@ -174,6 +174,65 @@ def is_chats(ask):
     return not ask.get("run")
 
 
+def _options(q):
+    return [o if isinstance(o, dict) else {"label": str(o)} for o in q.get("options") or [] if o]
+
+
+def question_version(inp):
+    """An AskUserQuestion's questions as an Inbox ask (title, body, buttons, form), or None if it has none: one
+    question of one answer, its options as buttons; more, or one of several answers, a form (each a choice, or a box
+    per option, and Other to write one's own), Answer and Skip (BaudeInternal#477)."""
+    qs = [q for q in inp.get("questions") or [] if isinstance(q, dict) and isinstance(q.get("question"), str)
+          and q["question"].strip()]
+    if not qs:
+        return None
+    if len(qs) == 1 and not qs[0].get("multiSelect"):  # (the question's its title, not said again under it)
+        opts = _options(qs[0])
+        body = "\n".join(f"- **{o.get('label', '')}**" + (f": {o['description']}" if o.get("description") else "")
+                         for o in opts) or qs[0]["question"]
+        return {"title": qs[0]["question"], "body": body, "buttons": [{"label": str(o.get("label") or "?")}
+                                                                       for o in opts] or [wording.say("asks.answer")],
+                "form": []}
+    form, parts = [], []
+    for i, q in enumerate(qs):
+        opts = _options(q)
+        parts.append(f"**{q['question']}**\n\n" + "\n".join(
+            f"- **{o.get('label', '')}**" + (f": {o['description']}" if o.get("description") else "") for o in opts))
+        label = q.get("header") or q["question"]
+        if q.get("multiSelect"):
+            form += [{"name": f"q{i}_{j}", "type": "bool", "label": f"{label}: {o.get('label', '')}"}
+                     for j, o in enumerate(opts)]
+        elif opts:
+            form.append({"name": f"q{i}", "type": "choice", "label": label,
+                         "choices": [str(o.get("label") or "?") for o in opts]})
+        form.append({"name": f"q{i}_other", "type": "text", "label": f"{label}: {wording.say('common.other')}"})
+    return {"title": wording.say("asks.has_question", name="Claude") if len(qs) > 1 else qs[0]["question"],
+            "body": "\n\n".join(parts), "form": form,
+            "buttons": [{"label": wording.say("asks.answer"), "style": "primary"}, {"label": wording.say("asks.skip")}]}
+
+
+def question_answers(inp, version, button, values):
+    """What an AskUserQuestion's call is given for a press of its ask (question_version's): {question: answer}, or
+    None for Skip."""
+    qs = [q for q in inp.get("questions") or [] if isinstance(q, dict) and isinstance(q.get("question"), str)
+          and q["question"].strip()]
+    if not version["form"]:
+        return {qs[0]["question"]: version["buttons"][button]["label"]} if qs else {}
+    if button == 1:
+        return None
+    out = {}
+    for i, q in enumerate(qs):
+        other = str(values.get(f"q{i}_other") or "").strip()
+        if q.get("multiSelect"):
+            picked = [str(o.get("label") or "") for j, o in enumerate(_options(q)) if values.get(f"q{i}_{j}")]
+            said = ", ".join(picked + ([other] if other else []))
+        else:
+            said = other or str(values.get(f"q{i}") or "")
+        if said:
+            out[q["question"]] = said
+    return out
+
+
 def chat_of(s):
     """What a chat's called, as an ask from it says: its Bot's name, else its title."""
     if s is None:
@@ -267,7 +326,8 @@ class Inbox:
             if a.get("status") in ("answered", "withdrawn") and not dismissed(a) and not (  # (its run's gone with
                     chat is not None and (a.get("_tell") or time.time() - (a.get("_done") or 0) < DONE_KEEP_S)):
                 continue  # collect it; a chat's, its model may yet read, or be told)
-            if a.get("status") == "waiting" and (not is_chats(a) or chat is None or chat.meta.get("archived")):
+            if a.get("status") == "waiting" and (not is_chats(a) or chat is None or chat.meta.get("archived") or
+                                                 a.get("question")):  # (a question's: its call went with the host)
                 a["status"] = "stopped"  # (its run ended as the host stopped; its chat's gone meanwhile)
             if a.get("status") == "answered" and a.get("_tell") and chat is not None and chat.meta.get("archived"):
                 a.pop("_tell")
@@ -737,8 +797,76 @@ class Inbox:
         with open(os.path.join(self.folder, "pictures", p["sha"]), "rb") as f:
             return {"mime": p["mime"], "data": base64.b64encode(f.read()).decode()}
 
+    def question(self, s, rid, inp):
+        """(server's lock held) A chat's model asked the person questions (its AskUserQuestion call, waiting as
+        permission request rid): an ask of the chat's for them, answered here or in the chat (BaudeInternal#477)."""
+        msg = question_version(inp)
+        if msg is None:
+            return
+        version = self.version(msg)
+        bot = (s.meta.get("bot") or {}).get("name") or None
+        ask = {"id": uuid.uuid4().hex[:16], "session": s.id, "bot": bot, "chat": chat_of(s), "task": None,
+               "task_name": None, "run": None, "at": version["at"], "status": "waiting", "versions": [version],
+               "proposal": None, "sent_to": None, "sent_to_name": None, "answer": None, "question": rid,
+               "_question_input": inp}
+        with self.lock:
+            self.asks[ask["id"]] = ask
+        self.save()
+        self.tell(ask)
+
+    def question_closed(self, sid, rid, answered):
+        """(server's lock held) A chat's questions answered (answered) in the chat, or gone unanswered (its turn
+        over, its agent gone, nobody there in time): its ask so too."""
+        with self.lock:
+            ask = next((a for a in self.asks.values() if a.get("question") == rid and a["session"] == sid
+                        and a["status"] == "waiting"), None)
+            if ask is None:
+                return
+            now = time.time()
+            if answered:
+                ask["answer"] = {"button": -1, "label": wording.say("asks.answered_in_chat"), "values": {}, "by": None,
+                                 "at": now}
+            ask.update(status="answered" if answered else "stopped", proposal=None, sent_to=None, sent_to_name=None,
+                       _done=now)
+        self.save()
+        self.tell(ask)
+
+    def _answer_question(self, ask, msg):
+        """A press of a question's ask: its chat's call given the answers (Skip: declined), then answered here."""
+        with self.lock:
+            if ask["status"] != "waiting":
+                raise ValueError(wording.say("inbox.not_waiting"))
+            v, n, values = self._picked(ask, msg)
+        answers = question_answers(ask.get("_question_input") or {}, v, n, values)
+        self.server.answer_question(ask["session"], ask["question"], answers)
+        with self.lock:
+            ask["answer"] = {"button": n, "label": v["buttons"][n]["label"], "values": values, "by": None,
+                             "at": time.time()}
+            ask.update(status="answered", proposal=None, sent_to=None, sent_to_name=None, _done=ask["answer"]["at"])
+        self.save()
+        self.tell(ask)
+        return {"ask": ask["id"]}
+
+    def _picked(self, ask, msg):
+        """(lock held) The version pressed, its button and its form's values, or ValueError."""
+        v = ask["versions"][-1]
+        if msg.get("version") is not None and msg["version"] != v.get("n", len(ask["versions"])):
+            raise ValueError(wording.say("inbox.changed"))
+        n = msg.get("button")
+        if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n < len(v["buttons"]):
+            raise ValueError(wording.say("inbox.no_button", n=str(n)))
+        values = {}
+        if v["form"]:
+            given = {**{f["name"]: f["default"] for f in v["form"] if "default" in f}, **(msg.get("values") or {})}
+            values, wrong = answered(given, v["form"])
+            if wrong:
+                raise ValueError(wrong)
+        return v, n, values
+
     def press(self, conn, msg):
         ask, _s = self._find(conn, msg)
+        if ask.get("question") and msg.get("as") is None:  # (the person's: its chat's call answered)
+            return self._answer_question(ask, msg)
         by = None
         if msg.get("as") is not None:  # (a Bot's answer_ask: the asking task's Bot, or one it's been sent to)
             if msg["as"] not in (ask["session"], ask.get("sent_to")) or \
@@ -750,18 +878,7 @@ class Inbox:
         with self.lock:
             if ask["status"] != "waiting":
                 raise ValueError(wording.say("inbox.not_waiting"))
-            v = ask["versions"][-1]
-            if msg.get("version") is not None and msg["version"] != v.get("n", len(ask["versions"])):
-                raise ValueError(wording.say("inbox.changed"))
-            n = msg.get("button")
-            if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n < len(v["buttons"]):
-                raise ValueError(wording.say("inbox.no_button", n=str(n)))
-            values = {}
-            if v["form"]:
-                given = {**{f["name"]: f["default"] for f in v["form"] if "default" in f}, **(msg.get("values") or {})}
-                values, wrong = answered(given, v["form"])
-                if wrong:
-                    raise ValueError(wrong)
+            v, n, values = self._picked(ask, msg)
             if by is not None and msg["as"] != ask.get("sent_to"):  # (the asking Bot's, after a person wrote to it:
                 ask["proposal"] = {"model": by, "name": by, "status": "ready", "button": n,  # a proposal, for the
                                    "values": values, "text": None}  # person to confirm, as a model's is)
@@ -823,6 +940,20 @@ class Inbox:
         started = time.monotonic()  # (how long each part took, logged when it's slow: BaudeInternal#560)
         ask, s = self._find(conn, msg)
         text = msg.get("text") if isinstance(msg.get("text"), str) else ""
+        if ask.get("question"):  # (its questions answered in words: its chat's call told them, not answered)
+            if not text.strip():
+                raise ValueError("nothing to send")
+            if ask["status"] != "waiting":
+                raise ValueError(wording.say("inbox.not_waiting"))
+            self.server.answer_question(ask["session"], ask["question"], None, said=text[:TEXT_MAX])
+            with self.lock:
+                now = time.time()
+                ask["answer"] = {"button": -1, "label": "", "values": {}, "text": text[:TEXT_MAX], "by": None,
+                                 "at": now}
+                ask.update(status="answered", proposal=None, sent_to=None, sent_to_name=None, _done=now)
+            self.save()
+            self.tell(ask)
+            return {"ask": ask["id"]}
         blocks = (msg.get("attachments") or [])[:ATTACHMENTS_MOST]  # (#546)
         if any(isinstance(b, dict) and b.get("type") == "document" for b in blocks):
             with self.server.lock:  # (a PDF only to a chat whose agent reads one: Claude's; Codex's and the rest's

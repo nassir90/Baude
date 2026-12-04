@@ -3589,6 +3589,7 @@ A task's or a chat's ask of a person, kept by its host (state folder's inbox/) t
 | `versions` | array of InboxVersion | yes | Every version of it, oldest first: the last is what's answered. |
 | `proposal` | InboxProposal? |  | A model's answer waiting to be confirmed, if one was asked for. |
 | `sent_to` | string/null |  | The Bot it's been sent to answer (its session id), till it does. |
+| `question` | string/null |  | Its chat's model's AskUserQuestion call it's for (the permission request's id), answered as it's pressed: the call's questions put as an ask (BaudeInternal#477). |
 | `sent_to_name` | string/null |  | That Bot's name. |
 | `answer` | InboxAnswer? |  | How it was answered. |
 | `replied` | integer/null |  | The version the person last wrote back to in its box (inbox_say): not needing them again till a newer version's put (BaudeInternal#362). |

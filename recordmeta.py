@@ -14,11 +14,6 @@ from recordstore import HOME, QUOTE_LIMIT, REF_RE, full_name, page_paths, plain_
 from recordui import chat_text
 
 
-# ---------------------------------------------------------------- markdown → Pango
-
-_name_link, _inline, md_markup, set_md = meta._name_link, meta._inline, meta.md_markup, meta.set_md
-
-
 # ---------------------------------------------------------------- Meta, in Record
 # Record's helper is Meta (meta.py, Baude's too), in the right bar: its conversation is the window's (RecordChat, a
 # metachat.MetaChat), whichever notebook's open, one session kept for it, and a new one (another chat's folder, Record

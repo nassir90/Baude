@@ -23,6 +23,7 @@ gi.require_version("Graphene", "1.0")
 gi.require_version("Gsk", "4.0")
 from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
+import composerview  # noqa: E402
 import lookup  # noqa: E402  (⌘K's engine: what a chat's folder has; beside this file)
 import lookupgit  # noqa: E402
 import pointers  # noqa: E402  (the pointer's shape: beside this file)
@@ -65,8 +66,9 @@ CSS = EDITOR_CSS + tokens.css("""
 .reader-assistant label.prose { font-size: 1.02em; }
 .pending-bar { background: alpha(@success_color, 0.12); border-radius: 8px; padding: 1px 2px 1px 10px; }
 .pending-bar button { min-height: 24px; min-width: 24px; padding: 0; }  /* (edits waiting: RecordChat._pending_bar) */
-.quote-in-bubble { border-left: 3px solid alpha(@view_fg_color, 0.25); padding-left: 8px; font-size: 0.92em;
-                   opacity: 0.8; }  /* (a quote as Baude's chat has one: .md-quote) */
+.quote-in-bubble { border-left: {markdown.quote-rule} solid alpha(@view_fg_color, {markdown.quote-rule-opacity});
+                   padding-left: {markdown.quote-pad}; font-size: 0.92em; opacity: {markdown.quote-opacity}; }
+/* (a quote as Baude's chat has one: .md-quote) */
 .quote-in-bubble.quote-chip { border-left-color: @accent_bg_color; opacity: 1; color: alpha(@card_fg_color, 0.8); }
 /* (one to send, its bar as bright as the accent: RecordChat.quote_box) */
 button.quote-drop { min-width: 24px; min-height: 24px; padding: 0; border-radius: 0; }
@@ -596,6 +598,9 @@ def notes_first(items):
     return sorted(items, key=notes_rank)
 
 
+lookup.REF_ICON_KINDS.update(page="page", notebook="notebook", chat="claude")
+
+
 class ReaderNames:
     """What Baude's markdown (markdownview.MarkdownView, through markdownview.SIGNAL) asks of a Signal to link a reply's
     names, from the notebook's search (Record has no Signal, and looks nothing up): a name its folders have is a link
@@ -622,6 +627,9 @@ class ReaderNames:
                     refs[f"PR #{it['label']}"] = refs[s]
             elif (ref := self._looked_up(s)) is not None:  # (one Baude's Signal looked up: its glossary's)
                 refs[s] = ref
+            elif it.get("kind") in (*NotesNames.KINDS, "chat"):
+                note = " · ".join(x for x in (it.get("what"), it.get("summary")) if x)
+                refs[s] = lookup.Ref(s, it["kind"], "resolved", s, data={"note": note})
         self.refs, self.catalogue = refs, catalogue
 
     def _looked_up(self, surface):
@@ -1062,7 +1070,8 @@ class NotesView(Gtk.TextView):
 
     def __init__(self, **kw):
         super().__init__(**kw)
-        self.logos, self.marks, self.blocks = [], [], []
+        self.logos, self.marks, self.blocks, self.quotes = [], [], [], []
+        self.rule_rgba = Gdk.RGBA()
         self.spell = None  # (the spelling's squiggles, drawn over the text: spelling.SpellCheck)
         self.restyled = None  # (told when its style's changed: the text's size or colour, DiaryEditor._heading_looks)
         self.resized, self.width_was = None, None  # (told when its width's changed)
@@ -1113,8 +1122,12 @@ class NotesView(Gtk.TextView):
 
     def do_snapshot_layer(self, layer, snapshot):
         if layer == Gtk.TextViewLayer.BELOW_TEXT:
-            if self.blocks:
-                self._snapshot_blocks(snapshot, self.in_view())
+            if self.blocks or self.quotes:
+                view = self.in_view()
+                if self.blocks:
+                    self._snapshot_blocks(snapshot, view)
+                if self.quotes:
+                    composerview.draw_quote_rules(self, snapshot, self.quotes, self.rule_rgba, (view[2], view[3]))
             return
         if layer != Gtk.TextViewLayer.ABOVE_TEXT:
             return

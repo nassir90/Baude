@@ -72,10 +72,13 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef) {
     private var conn: Connection? = null
 
     /** The watch asked for: lazily (not started if it'd be a blank page: its host says idle) till it's woken. */
+    @Volatile private var lazyRefused = false // (a host from before it: watched as it was)
+
     private fun ask(c: Connection) {
         fresh = true
+        Mesh.post { if (status.value == "idle") status.value = "connecting" }
         c.send(Msg.EmissionWatch(req = REQ, bot = bot, maxW = size.width.coerceAtLeast(200),
-            maxH = size.height.coerceAtLeast(200)).json().apply { if (!woken) put("lazy", true) })
+            maxH = size.height.coerceAtLeast(200)).json().apply { if (!woken && !lazyRefused) put("lazy", true) })
     }
 
     /** Started for what's been asked of it (an address typed), and watched as it comes up. */
@@ -115,10 +118,14 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef) {
         if (msg.optInt("req", -1) != REQ) return
         when (msg.optString("op")) {
             Op.EMISSION_WATCHING -> Mesh.post { status.value = "watching"; why.value = null }
-            Op.ERROR -> Mesh.post { status.value = "failed"; why.value = Msg.Error.from(msg).said.orEmpty() }
+            Op.ERROR -> if (!woken && !lazyRefused && Msg.Error.from(msg).said.orEmpty().contains("lazy")) {
+                lazyRefused = true
+                ask(c)
+            } else Mesh.post { status.value = "failed"; why.value = Msg.Error.from(msg).said.orEmpty() }
             Op.EMISSION_WATCH_END -> if (msg.optBoolean("idle")) Mesh.post { // (it'd be a blank page: not started,
                 status.value = "idle"                                                // looked at again in a while)
-                later.postDelayed({ if (conn === c && status.value == "idle") ask(c) }, IDLE_MS)
+                frame.value = null
+                later.postDelayed({ if (conn === c && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
             } else Mesh.post { status.value = "stopped" }
             Op.EMISSION_FRAME -> {
                 val f = Msg.EmissionFrame.from(msg)

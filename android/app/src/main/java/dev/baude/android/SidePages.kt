@@ -184,7 +184,7 @@ fun SideQuestionsPage(chat: Chat) {
 @Composable
 internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = false, sendLabel: String = "Ask",
                     draft: MutableState<String>? = null, sendable: Boolean = true, incoming: MutableState<String?>? = null,
-                    send: (String) -> Unit) {
+                    files: MutableList<Picked>? = null, pick: (() -> Unit)? = null, send: (String) -> Unit) {
     val c = LocalBaude.current
     val own = remember { mutableStateOf("") }
     val kept = draft ?: own // (draft: kept by whoever shows it, past this box, BaudeInternal#406)
@@ -208,6 +208,10 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
     val side = if (compact) Gap.composerButton else Gap.barButton
     val pad = if (compact) ((Gap.composerButton - line) / 2).coerceAtLeast(0.dp) else 7.dp
     val lift = ((line + pad * 2 - side) / 2).coerceAtLeast(0.dp) // (the button centred on the last line, at any text size)
+    if (!files.isNullOrEmpty()) Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp)
+        .horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (f in files.toList()) Attached(f, { files.remove(f) }) {} // (what's attached to it: the chat box's chips, #468)
+    }
     Row(Modifier.fillMaxWidth().padding(8.dp).clip(RoundedCornerShape(Gap.composerRadius)).background(c.inside)
         .border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(inset), verticalAlignment = Alignment.Bottom) {
         Box(Modifier.weight(1f).padding(horizontal = 6.dp, vertical = pad)) {
@@ -228,7 +232,10 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
                         } else false
                     })
         }
-        val ready = enabled && sendable && text.isNotBlank()
+        if (pick != null) Box(Modifier.padding(bottom = lift)) { // (+ beside Send, as the chat box has it)
+            IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = side) { pick() }
+        }
+        val ready = enabled && sendable && (text.isNotBlank() || !files.isNullOrEmpty())
         Box(Modifier.padding(bottom = lift)) {
             IconButton(Adwaita.Return, sendLabel, enabled = ready, tip = sendLabel.takeIf { it != "Ask" }, tint = if (ready) c.accentFg else c.fg,
                 background = if (ready) c.accentBg else null, side = side) {

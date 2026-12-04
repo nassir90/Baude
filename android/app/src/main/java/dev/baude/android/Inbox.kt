@@ -837,11 +837,19 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                     LaunchedEffect(box, draft.value) { if (into.value == null) box.typed(toMarkdown(draft.value)) }
                     val live = !Inbox.chats(a) || a.status != "stopped" // (stopped: shown only with what's written, not sent)
                     if (live || draft.value.isNotBlank()) Box(Modifier.navigationBarsPadding()) {
+                        val files = remember(id) { androidx.compose.runtime.mutableStateListOf<Picked>() }
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+                            androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                            take(ctx, files, uris) // (images and PDFs with what's written, as a chat's box: #468)
+                        }
                         AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live,
-                            incoming = into) { text ->
+                            incoming = into, files = files, pick = { pick.launch(arrayOf("image/*", "application/pdf")) }) { text ->
                             box.sentNow() // (a send of its own: its host's draft emptied, nothing from before it back)
-                            Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r ->
-                                refused(r)?.let(::toast) ?: back() // (the words answer it, closed as a button's)
+                            val say = Msg.InboxSay(ask = id, text = text).json()
+                            fileBlocks(files).takeIf { it.length() > 0 }?.let { say.put("attachments", it) }
+                            Mesh.ask(host, say) { r ->
+                                refused(r)?.let(::toast) ?: run { files.clear(); back() } // (answered: closed as a button's)
                             }
                         }
                     }

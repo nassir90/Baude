@@ -89,6 +89,10 @@
       "name": "Route to…",
       "shows": "A flat menu button: \"Have a model answer\", then the ask's host's models as the model picker lists them; \"Send to a Bot\", then that host's Bots with their pictures.",
       "copy": [
+        "inbox.forward_menu",
+        "inbox.forward_tip",
+        "browser.forward",
+        "inbox.forward_note_hint",
         "inbox.route_to",
         "inbox.route_tip",
         "inbox.have_model_answer",
@@ -147,6 +151,7 @@
     }
   ],
   "decisions": [
+    {"said": "(BaudeInternal#436, paraphrased) I should be able to route inbox items to any bot anywhere in the mesh, forward with a message, the Bot taking it on; I've never used Route to, so replace it with Forward; filter the Bots as the Inbox filters, not under headings", "rule": "An ask's Route to… is Forward… on the desktop: every Bot in the mesh (picture, name, host), narrowed by a search, a message to go with it, Forward; the Bot is told the note and the ask and answers it with answer_ask (given the ask's host when it's another's), the ask then sent to it. Threads (several Bots in one ask) are their own feature, later.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#436"}]},
     {"said": "(BaudeInternal#546, #468, paraphrased) I need to attach images (and files) in Inbox replies, pasted as in any other chat, as the models give pictures and files to me", "rule": "Every app's Inbox reply box (an ask's, and a chat's Reply) takes images and PDFs as a chat's box does (+, paste, drop), each shown over it with its ×, and sends them with what's written; its agent's given them as a chat's are.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#546"}, {"issue": "BaudeInternal#468"}]},
     {
       "said": "Tasks render their asks the way a person formats a message: markdown, tables that can hold images.",

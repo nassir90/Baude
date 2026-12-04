@@ -24,6 +24,7 @@ class FakeServer:
         self.state_dir, self.lock, self.sessions, self.conns = folder, threading.RLock(), {}, []
         self.access = types.SimpleNamespace(allowed=lambda *_a: True)
         self.answered = []
+        self.me = {"id": "host-a", "name": "lab-mac"}
 
     def on_change(self):
         pass
@@ -103,6 +104,17 @@ class QuestionAsks(unittest.TestCase):
 
     def test_no_options_no_ask(self):
         self.assertIsNone(inbox.question_version({"questions": [{"question": "Anything else?", "options": []}]}))
+    def test_forwarded_to_another_hosts_bot(self):
+        """Forward… to a Bot on another host (BaudeInternal#436): the ask kept as sent to it, and what it's to be told
+        given back for the head to deliver: the note, the ask, and its host for answer_ask."""
+        a = self.asked(ONE)
+        a.pop("question")  # (a chat's own ask, not its questions')
+        got = self.ib._forwarded(a, {"ask": a["id"], "bot": "bot-9", "bot_host": "host-b", "bot_name": "Fern",
+                                     "note": "Use Sonnet for this one"})
+        self.assertEqual((a["sent_to"], a["sent_to_name"]), ("bot-9", "Fern"))
+        self.assertIn("Use Sonnet for this one", got["deliver"])
+        self.assertIn("host-a", got["deliver"])
+        self.assertIn(a["id"], got["deliver"])
 
 if __name__ == "__main__":
     unittest.main()

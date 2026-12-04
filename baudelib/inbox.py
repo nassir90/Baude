@@ -1136,8 +1136,10 @@ class Inbox:
         with self.lock:
             if ask["status"] != "waiting":
                 raise ValueError(wording.say("inbox.not_waiting"))
+        if msg.get("bot") and msg.get("bot_host") and msg["bot_host"] != self.server.me["id"]:
+            return self._forwarded(ask, msg)  # (a Bot on another host: the head delivers it there, #436)
         if msg.get("bot"):
-            return self._to_bot(conn, ask, msg["bot"])
+            return self._to_bot(conn, ask, msg["bot"], note=msg.get("note"))
         if msg.get("model"):
             return self._to_model(ask, msg["model"], msg.get("effort"))
         with self.lock:
@@ -1146,21 +1148,38 @@ class Inbox:
         self.tell(ask)
         return {"ask": ask["id"]}
 
-    def _to_bot(self, conn, ask, sid):
+    def _sent_text(self, ask, note=None, host=None):
+        """What a Bot an ask's forwarded to is told: the person's note, the ask, and how to answer it (host: the ask's,
+        for a Bot on another)."""
+        srv = self.server
+        head = wording.say("inbox.chat_sent", chat=ask.get("chat") or "", ask=ask["id"]) if is_chats(ask) else \
+            wording.say("inbox.bot_sent", task=ask["task_name"], ask=ask["id"], bot=ask.get("bot") or "Bot")
+        if host:
+            head += " " + wording.say("inbox.sent_host", host=srv.me["name"], id=srv.me["id"])
+        return "\n\n".join([*([wording.say("inbox.forward_note", note=note.strip())] if (note or "").strip() else []),
+                              head, said(ask)])
+
+    def _forwarded(self, ask, msg):
+        """An ask forwarded to a Bot on another host: kept as sent to it (its answer_ask, with this host, answers it);
+        the text it's to be told given back for the head to deliver there."""
+        with self.lock:
+            ask.update(sent_to=msg["bot"], sent_to_name=msg.get("bot_name") or "Bot")
+        self.save()
+        self.tell(ask)
+        return {"ask": ask["id"], "deliver": self._sent_text(ask, msg.get("note"), host=True)}
+
+    def _to_bot(self, conn, ask, sid, note=None):
         srv = self.server
         with srv.lock:
             b = srv.sessions.get(sid)
             if b is None or b.deleting or not b.meta.get("bot") or not srv.access.allowed(conn, "manage_write", b):
                 raise ValueError(f"no Bot {sid} here")
             name = (b.meta.get("bot") or {}).get("name") or "Bot"
+            text = self._sent_text(ask, note)
             if is_chats(ask):
-                text = "\n\n".join((wording.say("inbox.chat_sent", chat=ask.get("chat") or "", ask=ask["id"]),
-                                     said(ask)))
                 sender = {"kind": "bot" if ask.get("bot") else "chat", "name": ask.get("chat") or "",
                           "host": srv.me["id"], "host_name": srv.me["name"], "session": ask["session"]}
             else:
-                text = "\n\n".join((wording.say("inbox.bot_sent", task=ask["task_name"], ask=ask["id"],
-                                                bot=ask.get("bot") or "Bot"), said(ask)))
                 sender = {"kind": "host", "name": wording.say("tasks.sender", name=ask["task_name"]),
                           "host": srv.me["id"], "host_name": srv.me["name"], "session": ask["session"],
                           "task": ask["task"], "run": ask["run"]}

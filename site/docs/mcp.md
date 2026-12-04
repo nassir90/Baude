@@ -173,6 +173,7 @@ Answer an ask in a person's Inbox whose message says to answer with this tool (m
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `ask` | string | yes | The ask's id (its message says it) |
+| `host` | string |  | The ask's host, if its message names one (an ask forwarded to you from another host); this one if none |
 | `button` | integer | yes | The button's index (its message lists them) |
 | `values` | object |  | The form's fields, by name: each a text, number, true or false, or one of a choice's choices |
 
@@ -914,6 +915,9 @@ A waiting ask handed on: model, a model of the host's asked to answer it (its an
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `bot_host` | string |  | The Bot's host's id, if it's another's than the ask's: the ask kept as forwarded to it, and what it's to be told given back (deliver) for the head to send it (BaudeInternal#436). |
+| `bot_name` | string |  | That Bot's name, as the ask says it's been sent to. |
+| `note` | string |  | The person's message with it (Forward…'s), told the Bot first. |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `model` | string/null |  | A model's value, as the host lists it. |
@@ -1319,6 +1323,7 @@ A new session. Its prompt is sent once it's begun.
 | `prompt` | string |  | The first message. |
 | `cwd` | string |  | Its folder (default: the forked session's, else home). |
 | `model` | string/null |  | Its model. |
+| `fast` | boolean |  | Start it in Claude's fast mode (a model that has it; BaudeInternal#440). |
 | `effort` | string/null |  | Its effort. |
 | `account` | string |  | The subscription its agent runs under, one of the host's accounts for its model's provider (Claude's or Codex's: Account's id or name; "" for the CLI's own sign-in), in place of the one it would take (the chat's that starts it, else the host's default for that provider). Refused for a model that runs on no subscription, or one that isn't an account there; a disabled one's refused as its chats are. Asks subscriptions_read of a member besides spawn. |
 | `mode` | string/null |  | Its permission mode. |
@@ -2227,6 +2232,7 @@ inbox_withdraw's, inbox_press's, inbox_route's, inbox_say's and inbox_remove's a
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `deliver` | string |  | For an ask forwarded to a Bot on another host: what it's to be told, for the head to send its chat (input). |
 | `ask` | string | yes | The ask's id. |
 
 #### `inbox_picture_data` (InboxPictureReply)
@@ -4121,6 +4127,7 @@ A session as a host lists it.
 | `title` | string/null |  | Its title: given, its agent's, or its prompt's start. |
 | `cwd` | string/null |  | The folder its agent runs in. |
 | `model` | string/null |  | Its model. |
+| `fast` | boolean |  | Claude's fast mode is on for it (BaudeInternal#440). |
 | `effort` | string/null |  | Its effort. |
 | `mode` | string/null |  | Its permission mode. |
 | `group` | string/null |  | Its group. |

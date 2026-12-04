@@ -613,7 +613,7 @@
   "decisions": [
     {
       "said": "(BaudeInternal#523, paraphrased) there needs to be an easy way of maximising the central well that toggles back to whatever the view looked like before",
-      "rule": "Baude's ☰ has Maximise the Chat (Ctrl+Shift+Enter): both bars slide away, and again they come back as they were; a bar opened meanwhile ends it.",
+      "rule": "Baude's and Record's ☰ have Maximise (Ctrl+Shift+Enter, even from a text box): both bars slide away, and again they come back as they were; a bar opened meanwhile ends it.",
       "decided": "2026-12-04",
       "source": [
         {

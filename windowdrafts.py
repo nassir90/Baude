@@ -24,6 +24,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib, Gtk, Pango  # noqa: E402
 
 import meta  # noqa: E402  (Meta, the helper in the side panel: Record's too; see meta.py)
+import panels  # noqa: E402
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; see widgets.py)
 import telemetryview  # noqa: E402  (its chats' activity, told to this machine's host)
 from chatparts import QueuedTurn, SenderTurn, UserTurn  # noqa: E402
@@ -1901,20 +1902,8 @@ class WindowDrafts:
                                                           for t in self.running_tasks()) else "processes"))
 
     def toggle_maximised(self):
-        """The chat alone in the window (Ctrl+Shift+Enter, ☰ → Maximise the Chat): both bars slid away, the ones that
-        were shown remembered; again, they're back as they were. A bar opened meanwhile ends it: then this maximises
-        again, from how it is now (BaudeInternal#523)."""
-        shown = (self.sidebar_slide.target, self.panel_slide.target)
-        if self.maximised is not None and not any(shown):
-            self.sidebar_slide.set_shown(self.maximised[0])
-            self.panel_slide.set_shown(self.maximised[1])
-            self.maximised = None
-        else:
-            self.maximised = shown
-            self.sidebar_slide.set_shown(False)
-            self.panel_slide.set_shown(False)
-        if (action := self.lookup_action("maximise")) is not None:
-            action.set_state(GLib.Variant.new_boolean(self.maximised is not None))
+        """The chat alone in the window (Ctrl+Shift+Enter, ☰ → Maximise): panels.toggle_maximised's."""
+        panels.toggle_maximised(self, (self.sidebar_slide, self.panel_slide))
 
     def toggle_meta(self):
         """Ctrl+M (widgets.META_KEY), from anywhere in the window: Meta shown (show_meta), or closed if it's open

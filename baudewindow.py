@@ -306,10 +306,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         fullwidth.connect("change-state", self.on_fullwidth_toggled)
         self.add_action(fullwidth)
         markdownview.code_wrap_action(self)  # (Wrap long lines: code in chats and the Code page)
-        self.maximised = None  # (the bars shown before the chat was maximised: toggle_maximised)
-        maximise = Gio.SimpleAction.new_stateful("maximise", None, GLib.Variant.new_boolean(False))
-        maximise.connect("activate", lambda *_: self.toggle_maximised())
-        self.add_action(maximise)
+        panels.maximise_action(self, self.toggle_maximised)  # (the chat alone, and back: #523)
         launcher = Gio.SimpleAction.new_stateful("launcher", None,
                                                  GLib.Variant.new_boolean(LAUNCHER.installed()))
         launcher.connect("change-state", self.on_launcher_toggled)
@@ -596,7 +593,6 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         for triggers, fn in (("<Control>n", lambda: self.sidebar.new_chat()), ("<Control>o", self.show_sessions),
                              # (Ctrl+Alt+B the panel on the right, as VS Code's secondary sidebar)
                              ("<Control><Alt>b", lambda: self.show_panel(not self.panel_slide.target)),
-                             (widgets.MAXIMISE_KEY, self.toggle_maximised),  # (the chat alone, and back as it was: #523)
                              (widgets.META_KEY, self.toggle_meta),
                              # (⌘K / Ctrl+K: every name in the glossary, searched, as an editor's command palette)
                              (PALETTE_KEY, lambda: RefPalette(self).present(self)),
@@ -788,6 +784,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             "size": [self.get_width(), self.get_height()], "maximized": self.is_maximized(),
             "frame": window_frame(self),  # (macOS: the display it's on, where; put back by put_back)
             "panel": self.panel.get_visible(),
+            "maximised": self.maximised,  # (the bars that were shown before it was maximised: put back after it)
             "places": self.PLACES,  # (where the other chats were left: open_at)
         }
 
@@ -807,6 +804,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         theming.put_back(self, state.get("frame"), state.get("maximized"))  # (where it was, on macOS)
         if state.get("panel"):
             self.show_panel(True)
+        if isinstance(state.get("maximised"), list) and len(state["maximised"]) == 2:  # (maximised as it restarted:
+            self.maximised = tuple(bool(x) for x in state["maximised"])  # still, its bars to come back)
+            self.lookup_action("maximise").set_state(GLib.Variant.new_boolean(True))
         if state.get("draft") and (not hosts or state.get("draft_dirty")):
             self.input.get_buffer().set_text(state["draft"])
         elif state.get("draft") and not widgets.typed_text(self.input):  # (a host's chat's, its host's copy not in yet:

@@ -1493,7 +1493,7 @@ def _(app):
     return win
 
 
-@scene("64-chat-maximised", "Ctrl+Shift+Enter (☰ → Maximise the Chat): the chat alone, both bars slid away; again, "
+@scene("64-chat-maximised", "Ctrl+Shift+Enter (☰ → Maximise): the chat alone, both bars slid away; again, "
                             "back as it was", size=(1100 + SIDEBAR, 460))
 def _(app):
     win = app.window(opts())

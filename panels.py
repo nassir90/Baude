@@ -14,6 +14,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa
 
 from baudelib import tokens  # noqa: E402  (the measures and colours below: schema/tokens, the Android app's too)
 from baudelib import wording  # noqa: E402
+import widgets  # noqa: E402
 from widgets import discard, ensure_icons, insert_actions, mnemonic_menu, paned_rule, toast, walk  # noqa: E402
 from markdownview import CodeBlock  # noqa: E402
 
@@ -1257,3 +1258,32 @@ class ScrollGlide:
         if moving:
             self.rested()
         return GLib.SOURCE_REMOVE
+
+
+def toggle_maximised(win, slides):
+    """A window's main pane alone (Maximise, Ctrl+Shift+Enter: Baude's chat, Record's page): its side bars (slides,
+    SideSlides) slid away, those shown remembered (win.maximised); again, they're back as they were. A bar opened
+    meanwhile ends it: then this maximises again, from how it is now. Its stateful win.maximise action's check follows
+    (BaudeInternal#523)."""
+    shown = tuple(s.target for s in slides)
+    was = getattr(win, "maximised", None)
+    if was is not None and not any(shown):
+        for s, on in zip(slides, was):
+            s.set_shown(on)
+        win.maximised = None
+    else:
+        win.maximised = shown
+        for s in slides:
+            s.set_shown(False)
+    if (action := win.lookup_action("maximise")) is not None:
+        action.set_state(GLib.Variant.new_boolean(win.maximised is not None))
+
+
+def maximise_action(win, toggle):
+    """win's stateful maximise action (☰'s Maximise item), toggle run as it's activated, and its key, before the
+    focused widget (a text box takes Ctrl+Shift+Enter as Send otherwise)."""
+    win.maximised = None
+    action = Gio.SimpleAction.new_stateful("maximise", None, GLib.Variant.new_boolean(False))
+    action.connect("activate", lambda *_: toggle())
+    win.add_action(action)
+    widgets.first_keys(win, ((widgets.MAXIMISE_KEY, toggle),))

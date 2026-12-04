@@ -3181,7 +3181,7 @@ def test_reading_place_kept_as_the_panel_opens(app):
 
 
 def test_maximise_the_chat_and_back(app):
-    """Maximise the Chat (Ctrl+Shift+Enter): both bars away; again, the ones that were shown back. A bar opened
+    """Maximise (Ctrl+Shift+Enter, from the box too): both bars away; again, the ones that were shown back. A bar opened
     meanwhile: it maximises again from there (BaudeInternal#523)."""
     win = app.window()
     try:
@@ -3193,9 +3193,18 @@ def test_maximise_the_chat_and_back(app):
         pump(0.6)
         assert not win.sidebar_slide.target and not win.panel_slide.target
         assert win.lookup_action("maximise").get_state().get_boolean()
-        win.toggle_maximised()
+        win.input.grab_focus()  # (the key from the box: maximise, not Send)
+        win.input.get_buffer().set_text("not sent")
+        sent = len(win.sent_messages()) if hasattr(win, "sent_messages") else None
+        for ctl in list(win.observe_controllers()):
+            if isinstance(ctl, Gtk.ShortcutController) and ctl.get_propagation_phase() == Gtk.PropagationPhase.CAPTURE:
+                for i in range(ctl.get_n_items()):
+                    sc = ctl.get_item(i)
+                    if sc.get_trigger().to_string() == "<Shift><Control>Return":
+                        sc.get_action().activate(Gtk.ShortcutActionFlags.EXCLUSIVE, win, None)
         pump(0.6)
         assert (win.sidebar_slide.target, win.panel_slide.target) == was, "back as it was"
+        assert win.input.get_buffer().get_text(*win.input.get_buffer().get_bounds(), True) == "not sent"
         assert not win.lookup_action("maximise").get_state().get_boolean()
         win.toggle_maximised()
         pump(0.4)

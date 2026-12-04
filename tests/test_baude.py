@@ -3238,10 +3238,15 @@ def test_hosts_filter_click_picks_one_shift_adds(app):
                 self.claimed = s == Gtk.EventSequenceState.CLAIMED
         plain = Click(Gdk.ModifierType(0))
         f.clicked(plain, "local")
-        assert f.picked() == ["local"] and plain.claimed and seen, f.picked()
+        assert f.picked() == ["local"] and seen, f.picked()
+        f.checks["local"].set_active(False)  # (the check toggling itself as the click's let go of: not a pick)
+        assert f.picked() == ["local"] and f.checks["local"].get_active() and not f.alone
         shift = Click(Gdk.ModifierType.SHIFT_MASK)
         f.clicked(shift, "local")
-        assert not shift.claimed and f.picked() == ["local"], "with Shift: the check's own toggle does it"
+        assert not f.alone and f.picked() == ["local"], "with Shift: the check's own toggle does it"
+        f.clicked(plain, "local")
+        f.alone_done()  # (no toggle came after it: the flag's gone all the same)
+        assert not f.alone
         import subscriptionpage
         assert subscriptionpage.hosts_here is hostfilter.hosts_here, "one list of hosts"
     finally:

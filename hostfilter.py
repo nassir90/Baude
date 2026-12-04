@@ -7,7 +7,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Gdk, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from baudelib import wording  # noqa: E402
 
@@ -33,6 +33,7 @@ class HostsFilter(Gtk.MenuButton):
     def __init__(self, win, key, changed, every=False):
         super().__init__(valign=Gtk.Align.CENTER, tooltip_text=wording.say("subscriptions.hosts"))
         self.win, self.key, self.changed, self.syncing = win, key, changed, False
+        self.alone = False  # (a plain click just picked a host alone: the check's own toggle after it isn't a pick)
         self.every_first = every  # (nothing picked yet: All hosts, not the sidebar's host)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6, margin_start=6,
                       margin_end=6)
@@ -45,6 +46,7 @@ class HostsFilter(Gtk.MenuButton):
             check.connect("toggled", lambda b, k=k: not self.syncing and self.toggled(k, b.get_active()))
             alone = Gtk.GestureClick(button=1, propagation_phase=Gtk.PropagationPhase.CAPTURE)  # (a plain click: it
             alone.connect("pressed", lambda g, *_a, k=k: self.clicked(g, k))                    # alone, #544)
+            alone.connect("released", lambda *_a: GLib.idle_add(self.alone_done))
             check.add_controller(alone)
             box.append(check)
             self.checks[k] = check
@@ -77,11 +79,23 @@ class HostsFilter(Gtk.MenuButton):
         this machine, BaudeInternal#544); with one, the check toggles as it would, the menu left open."""
         if gesture.get_current_event_state() & self.MULTI:
             return
-        gesture.set_state(Gtk.EventSequenceState.CLAIMED)  # (not toggled as well)
+        self.alone = True  # (the check toggles itself as the click's let go of all the same: undone, toggled)
         self.pick([key])
-        self.popdown()
+
+    def alone_done(self):
+        """After a plain click's let go of: the checks as picked, the menu closed."""
+        if self.alone:
+            self.alone = False
+            self.sync()
+            self.popdown()
+        return False
 
     def toggled(self, key, on):
+        if self.alone:  # (a plain click's own toggle: it picked alone already)
+            self.alone = False
+            self.sync()
+            self.popdown()
+            return
         picked = self.picked()
         now = set(self.checks) if picked == "all" else set(picked)
         now = (now | {key}) if on else (now - {key})

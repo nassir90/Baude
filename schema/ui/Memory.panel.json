@@ -166,6 +166,16 @@
           "issue": "BaudeInternal#441"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#552, paraphrased) the formatting was removed from the memory page to support consistent edits; it should be formatted AND editable",
+      "rule": "Every app's Bot memory and docs pages are edited as they read: formatted (headings, bold, code, quotes) while written in, the phone's by the chat box's own look and rules (MarkdownField).",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#552"
+        }
+      ]
     }
   ]
 }

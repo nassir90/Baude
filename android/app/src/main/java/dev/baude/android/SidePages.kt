@@ -202,12 +202,7 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
     val composer = remember { ComposerState() }
     val text = field.text
     val caretLine = text.take(field.selection.end).count { it == '\n' }
-    val quoteIndent = with(androidx.compose.ui.platform.LocalDensity.current) { Tokens.Markdown.quotePad.toSp() }
-    val look = remember(text, caretLine, c, quoteIndent) {
-        ComposerLook(caretLine, { false }, null, c.fg, Tokens.Color.reference, Tokens.Color.referenceTint,
-            Type.body.fontSize * Tokens.Markdown.h1.toFloat(), Type.body.fontSize * Tokens.Markdown.h2.toFloat(),
-            androidx.compose.ui.text.SpanStyle(fontFamily = CodeFont.family, fontSize = Tokens.Font.mono), quoteIndent)
-    }
+    val look = rememberComposerLook(text, caretLine)
     val line = with(androidx.compose.ui.platform.LocalDensity.current) { Tokens.Font.bodyLine.toDp() }
     val inset = if (compact) Gap.composerInset else 6.dp
     val side = if (compact) Gap.composerButton else Gap.barButton

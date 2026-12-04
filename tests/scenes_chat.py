@@ -55,6 +55,18 @@ def _(app):
     return win
 
 
+@scene("15c-new-session-asked", "An agent starting a session the person didn't ask for: one line, what and on which "
+                               "model and host, Do Here or New Session (BaudeInternal#453)", size=(1000 + SIDEBAR, 360))
+def _(app):
+    win = app.window(opts())
+    win.render_assistant([{"type": "text", "text": "I'll start by profiling the build."}])
+    ask_permission(win, "mcp__mesh__start_session", {
+        "prompt": "Profile the nightly build and report the slowest steps", "title": "Profile the nightly build",
+        "model": "claude-sonnet-5-5", "host": "studio"}, "s1")
+    T.pump(0.6)
+    return win
+
+
 @scene("15-question-asking", "claude's AskUserQuestion: its questions and options, one picked, Other typed")
 def _(app):
     win = app.window(opts())

@@ -19,6 +19,7 @@ import baudelib.client  # noqa: E402  (servers on the network and their sessions
 import baudelib.hosts  # noqa: E402  (this machine's host process, started when it's wanted: see baudelib/hosts.py)
 from baudelib import worktree as worktreelib  # noqa: E402  (a chat's worktree that's gone: made again from its branch)
 from baudelib import providers as providerslib  # noqa: E402  (every app's model names)
+from baudelib.meshtools import NEW_SESSION  # noqa: E402  (a session an agent starts: asked about, #453)
 from baudelib import toolnames  # noqa: E402
 from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 from baudelib.models import model_program  # noqa: E402,F401
@@ -106,6 +107,17 @@ def folder_keys(keyval, held, complete, pick, picked, into, up, home, hidden):
     did()
     return True
 
+
+def new_session_line(inp, remote=None):
+    """What a session an agent would start says, asked about (Do Here or New Session): its title (else its task's
+    first line), its model and its host."""
+    task = str(inp.get("prompt") or "").strip()
+    what = str(inp.get("title") or "").strip() or (task.splitlines()[0][:80] if task else "")
+    listed = ((remote.info or {}).get("models") or []) if remote is not None else []
+    model = providerslib.model_name(inp["model"], listed) if inp.get("model") else wording.say("asks.its_default_model")
+    host = str(inp.get("host") or "").strip() or (remote_name(remote) if remote is not None else "") or \
+        wording.say("asks.this_host")
+    return wording.say("asks.wants_new_session", what=what, model=model, host=host)
 
 class MeshCard(ToolCard):
     """A call of the mesh's tools (baudelib/meshtools.py) that starts a subagent on a host of the mesh, or messages a
@@ -1836,6 +1848,10 @@ class WindowRemote:
                 if tool_use_id in self.tool_cards:  # (its card says what was answered)
                     self.tool_cards[tool_use_id].set_input({**inp, "answers": always})
                 behavior, always = "allow", False
+            elif behavior == "here":  # (Do Here: no new session; this chat does it, #453)
+                proc.respond(rid, {"behavior": "deny", "message": "The user wants this done here, in this chat, not "
+                                   "in a new session: do it yourself now."})
+                behavior = "deny"
             elif asking:
                 proc.respond(rid, {"behavior": "deny", "message": "The user chose not to answer. Carry on without "
                                    "their answers, or ask in your reply."})
@@ -1848,10 +1864,11 @@ class WindowRemote:
             self.waiting_cards.discard(waiting)
             self.update_session_state()
             decision = ("always allowed" if always else "allowed") if behavior == "allow" else \
-                "not answered" if asking else "denied"
+                "not answered" if asking else "done here" if name == NEW_SESSION else "denied"
             if tool_use_id in self.tool_cards:
                 self.tool_cards[tool_use_id].set_decision(decision)  # keeps tool groups together
-            elif behavior != "allow":  # (allowed, it runs: nothing to say)
+            elif behavior != "allow" and decision != "done here":  # (allowed, it runs: nothing to say; Do Here:
+                # the chat goes on with it)
                 self.note(wording.say("tool_calls.denied_tool" if decision == "denied" else "tool_calls.not_answered_tool",
                                       tool=tool_label(name)))
 
@@ -1860,6 +1877,13 @@ class WindowRemote:
                    (wording.say("common.deny"), "deny", False, "destructive-action")]
         if model_program(self.model) != "claude" and not self.host_lists("always_allow"):  # (Apple's model, or one on
             del choices[1]  # this Mac: each call asked, no always; a host's that keeps it, as a phone's: offered)
+        if name == NEW_SESSION:  # (a session it'd start that the person didn't ask for: Do Here or New Session, one
+            # line saying what, on which model and host, as Claude Code's own choice is: BaudeInternal#453)
+            choices = [(wording.say("asks.do_here"), "here", False, "suggested-action"),
+                       (wording.say("asks.new_session"), "allow", False, "flat")]
+            row.append(Gtk.Label(label=wording.say("asks.wants_a_session") if card is not None else  # (its card
+                                 new_session_line(inp, self.remote), xalign=0, hexpand=True, wrap=True,  # says what,
+                                 css_classes=["dim-label"]))  # on which model and host: not said twice)
         if asking:  # (claude's questions: answered in a form, sent back as the call's answers)
             choices = []
             row.set_orientation(Gtk.Orientation.VERTICAL)

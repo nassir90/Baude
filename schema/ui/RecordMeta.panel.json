@@ -155,7 +155,19 @@
     },
     {
       "name": "names in replies",
-      "shows": "Names of the notebooks, pages, chats and of the chat read's folder in a reply are links with logos, and resting on one shows its card with a \"To notes\" button; a click opens it where it is (as in a chat read)."
+      "shows": "Replies and sent messages render through the same Markdown view as Baude's chat and Record's Read tab (including blockquote left bars, tables, lists, and code blocks). Names of the notebooks, pages, chats and of the chat read's folder in a reply are links with logos, and resting on one shows its card with a \"To notes\" button; a click opens it where it is (as in a chat read).",
+      "decisions": [
+        {
+          "said": "Blockquote bars were missing in Record's side-chat quotations; formatting should be homogeneous across text fields, incoming messages, and outgoing messages.",
+          "rule": "Every app's side chat (Record and Meta) renders both outgoing user messages and incoming replies with the same Markdown renderer and blockquote left-bar styling as the main chat and editors.",
+          "decided": "2026-12-04",
+          "source": [
+            {
+              "issue": "BaudeInternal#547"
+            }
+          ]
+        }
+      ]
     },
     {
       "name": "marks in lists",

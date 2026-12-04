@@ -14,6 +14,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 import lookupgit  # noqa: E402
+import markdownview  # noqa: E402
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; beside this file)
 import pickers  # noqa: E402
 import meshui  # noqa: E402  (a daemon's pending restart and what it waits for, as Baude shows them)
@@ -29,7 +30,7 @@ from recordstore import (  # noqa: E402
     full_name, host_key,
     local_remote, network, ref_text, remote_name, short_dir,
 )
-from recordui import ChatDialog, NotesNames, search_spaces  # noqa: E402
+from recordui import ChatDialog, NotesNames, ReaderNames, search_spaces  # noqa: E402
 from diaryeditor import DiaryEditor  # noqa: E402
 from recordreader import Reader  # noqa: E402
 
@@ -781,10 +782,19 @@ class RecordHosts:
         pages (what @ lists, in the notes and in the Record's box)."""
         return search_spaces(self.read_folders(), self.notes)
 
-    def names_in(self, text):
-        """The names in a text that the chat read's folder has (to link): none until they're catalogued."""
+    def record_names(self):
+        """The notebook and folder names for RecordChat's MarkdownView replies (ReaderNames)."""
         space = self.space()
-        return {it["surface"] for it in space.mentions(text)} if space is not None and not space.busy else set()
+        names = getattr(self, "_record_names", None)
+        if names is None or names.space is not space:
+            folders = self.read_folders()
+            names = self._record_names = ReaderNames(space, folders[0] if folders else None)
+        return names
+
+    def ensure_signal(self):
+        """Ensure markdownview.SIGNAL is set for RecordChat replies even when no Read tab is open."""
+        if markdownview.SIGNAL is None:
+            markdownview.SIGNAL = self.record_names()
 
     def follow(self, uri, from_chat=False):
         """A link in the chat or a reply: a name (ref:) opened where it is (open_ref); a web link opens as links do."""
@@ -1035,3 +1045,10 @@ class RecordHosts:
         for child in self.tabs.children():
             if isinstance(child, DiaryEditor):
                 child.github_changed()
+        names = getattr(self, "_record_names", None)
+        if names is not None:
+            names.update()
+            if markdownview.SIGNAL is names and getattr(self, "chat", None) is not None:
+                for w in widgets.walk(self.chat.box):
+                    if isinstance(w, markdownview.MarkdownView):
+                        w.relink()

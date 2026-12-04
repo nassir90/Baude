@@ -53,6 +53,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
     # (headings under the page's title, .diary-title, 1.75em and 800 to the text's 1.05: the first a little smaller,
     # each deeper one smaller again, as Org mode's custom styles have them, and lighter, the third on grey too
     # (HEADING_INK); the fourth the text's size, and the two below it smaller still)
+    MARGIN = 22  # the page's text, and its title, this far in
     TAGS = {"h1": {"weight": 800, "scale": 1.4}, "h2": {"weight": 700, "scale": 1.22},
             "h3": {"weight": 600, "scale": 1.1}, "h4": {"weight": 500}, "h5": {"weight": 500, "scale": 0.9},
             "h6": {"weight": 500, "scale": 0.85},
@@ -61,7 +62,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
             "verbatim": {"family": "monospace", "background": "rgba(128,128,128,0.16)"},
             "pre": {"family": "monospace", "left_margin": 34, "right_margin": 34, "pixels_above_lines": 0},  # (a ``` block:
             #        its card's NotesView's, the text set MARGIN + 12 in)
-            "quote": {"foreground": "#8a8a8a", "style": Pango.Style.ITALIC, "left_margin": 40},
+            "quote": {"left_margin": MARGIN + composerview.QUOTE_RULE + composerview.QUOTE_PAD},
             "link": {"underline": Pango.Underline.SINGLE},  # (in the accent: accent_changed)
             # (to a page with nothing in it yet: grey and italic, as the page list shows it)
             "newlink": {"foreground": "#8a8a8a", "underline": Pango.Underline.SINGLE, "style": Pango.Style.ITALIC},
@@ -80,7 +81,6 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
             "proposal-new": {"background": diff_bg("added")},
             "proposal-lock": {"editable": False},
             "proposal-current": {}}
-    MARGIN = 22  # the page's text, and its title, this far in
     # a list as Baude's chat lays one out (markdownview.MarkdownView): LIST_PAD in, INDENT more a level (its spaces
     # kept, unseen), its text MARKER_GAP after its marker's column (NotesView.marker_col)
     INDENT, LIST_PAD, MARKER_GAP = markdownview.INDENT_STEP, 6, 6
@@ -482,6 +482,8 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
                 grey = ink.copy()
                 grey.alpha *= self.HEADING_INK[n]
                 tag.set_property("foreground-rgba", grey)
+        quote_fg, self.view.rule_rgba = composerview.quote_colors(self.view)
+        table.lookup("quote").set_property("foreground-rgba", quote_fg)
 
     def accent_changed(self):
         """Links, [[pages]] and [names](url), in the accent as Baude's are (Settings → Accent Colour), its shade for
@@ -555,6 +557,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         in_block = {n for first, last, _closed in spans for n in range(first, last + 1)}
         fences = {first for first, _last, _closed in spans} | {last for _first, last, closed in spans if closed}
         below = None  # (the heading just before: its space below, this line's above)
+        quotes = []  # (first line, last line) of each run of "> " lines for NotesView's left rule
         for n, line in enumerate(text.split("\n")):
             a, b = pos, pos + len(line)
             pos = b + 1
@@ -610,6 +613,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
             elif n_quote := composerview.quote_marker(line):
                 tag("quote", a, b + 1)
                 tag("hidden", a, a + n_quote)  # (whatever Markup visibility is: a quote's rule says it's one)
+                composerview.append_quote_line(quotes, n)
                 body = n_quote
             elif re.fullmatch(r"\s*(-{3,}|\*{3,}|_{3,})\s*", line):
                 if not here:
@@ -638,7 +642,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
                         tag(name, x + side, y - side)
                         hide(x, x + side)
                         hide(y - side, y)
-        self.view.logos, self.view.marks, self.view.blocks = logos, marks, blocks
+        self.view.logos, self.view.marks, self.view.blocks, self.view.quotes = logos, marks, blocks, quotes
         self.view.queue_draw()
         self._mark_token()  # (@'s search, if it's on: its colour over what was just drawn)
         self._mark_proposals()  # (and a proposed change's)

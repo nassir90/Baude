@@ -4,6 +4,7 @@ what you said, the reply as it comes, and the asks it makes on the way (a read t
 import html
 import json
 import os
+import re
 import threading
 import time
 import urllib.parse
@@ -30,7 +31,7 @@ from meta import (  # noqa: E402
 from metaagent import (  # noqa: E402
     Agent, CODE_SYSTEM, COMMANDS_SYSTEM, CONFIRM_WAIT, RUN_PYTHON, SETUP_NAMES, SETUP_TOOLS, SHARED_TOOLS, SYSTEM,
 )
-from metalook import SaidLabel, action_parts, paint_label, rows_group  # noqa: E402
+from metalook import action_parts, paint_label, rows_group  # noqa: E402
 
 
 class MetaCards:
@@ -321,30 +322,40 @@ class MetaCards:
         return None
 
     def _said(self, m):
-        """What you wrote, its @references in it as a page draws an @name: the logo where its @ is (LinkLabel draws
-        it), the name in the @names' colour on their patch, a pull request or an issue by its number alone;
-        clicked, opened as one on a page is."""
+        """What you wrote, drawn as Baude's chat draws Markdown (MarkdownView), with its @references in the @names'
+        colour on their patch; clicked, opened as one on a page is."""
         refs, text = {r["surface"]: r for r in m.get("refs") or ()}, self.plain(m["text"])
-        out, at = [], 0
-        for found in REF_RE.finditer(text):
-            r = refs.get(found.group(1) or found.group(2))
-            if r is None:
-                continue
-            github = lookupgit.GITHUB_NAME.fullmatch(r["surface"]) \
-                if (r.get("icon") or "").startswith(("pr_", "issue")) else None
-            name = html.escape(github[2] if github else r["surface"], False)
-            out += [html.escape(text[at:found.start()], False),
+        pills = []
+        if refs:
+            lines = text.split("\n")
+            in_code = {n for first, last, _closed in markdownview.fence_spans(lines) for n in range(first, last + 1)}
+
+            def pill(found):
+                r = refs.get(found.group(1) or found.group(2))
+                if r is None:
+                    return found.group(0)
+                github = lookupgit.GITHUB_NAME.fullmatch(r["surface"]) \
+                    if (r.get("icon") or "").startswith(("pr_", "issue")) else None
+                name = html.escape(github[2] if github else r["surface"], False)
+                pills.append(
                     f'<a href="ref:{urllib.parse.quote(r["surface"], safe="")}"><span foreground="{REF_COLOR}" '
                     f'background="#4f8a7c" bgalpha="14%" weight="600" underline="none">'
-                    f'{refkinds.ref_icon_slot(r.get("icon")) or "@"}{name}</span></a>']
-            at = found.end()
-        out.append(html.escape(text[at:], False))
-        said = SaidLabel(xalign=0.0, wrap=True, selectable=True)
-        said.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        said.add_css_class("said-refs")
-        said.set_markup("".join(out))
-        self.linked(said)
-        return said
+                    f'{refkinds.ref_icon_slot(r.get("icon")) or "@"}{name}</span></a>')
+                return f"\ue010{len(pills) - 1}\ue011"
+
+            def mark_line(line):
+                return "".join(part if len(part) > 1 and part.startswith("`") and part.endswith("`")
+                               else REF_RE.sub(pill, part) for part in re.split(r"(`[^`\n]+`)", line))
+
+            text = "\n".join(line if n in in_code else mark_line(line) for n, line in enumerate(lines))
+        view = markdownview.MarkdownView(text)
+        if pills:
+            for lbl in widgets.walk(view):
+                if isinstance(lbl, refkinds.LinkLabel) and "\ue010" in lbl.get_label():
+                    lbl.add_css_class("said-refs")
+                    lbl.set_markup(re.sub(r"\ue010(\d+)\ue011", lambda hit: pills[int(hit.group(1))], lbl.get_label()))
+                    self.linked(lbl)
+        return view
 
     def plain(self, text):
         return text

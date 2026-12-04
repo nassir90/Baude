@@ -333,6 +333,37 @@ def swap_list_item(lines, at, by):
 QUOTE_RULE, QUOTE_PAD = tokens.px("markdown.quote-rule"), tokens.px("markdown.quote-pad")  # (.md-quote's)
 
 
+def quote_colors(widget):
+    """(text_rgba, rule_rgba) for a blockquote in a Gtk.TextView, from the widget's foreground and .md-quote tokens."""
+    fg = widget.get_color()
+    text, rule = fg.copy(), fg.copy()
+    text.alpha = fg.alpha * tokens.number("markdown.quote-opacity")
+    rule.alpha = fg.alpha * tokens.number("markdown.quote-rule-opacity")
+    return text, rule
+
+
+def append_quote_line(quotes, line):
+    """Record quote line number in quotes as contiguous (first, last) runs."""
+    if quotes and quotes[-1][1] == line - 1:
+        quotes[-1] = (quotes[-1][0], line)
+    else:
+        quotes.append((line, line))
+
+
+def draw_quote_rules(view, snapshot, quotes, rgba, lines=None):
+    """Draw each blockquote run's left rule (matching .md-quote) in view's BELOW_TEXT layer."""
+    if not quotes:
+        return
+    buf = view.get_buffer()
+    x = view.get_left_margin()
+    for first, last in quotes:
+        if lines is not None and (last < lines[0] or first > lines[1]):
+            continue
+        y0, _ = view.get_line_yrange(buf.get_iter_at_line(first)[1])
+        y1, h1 = view.get_line_yrange(buf.get_iter_at_line(last)[1])
+        snapshot.append_color(rgba, Graphene.Rect().init(x, y0, QUOTE_RULE, y1 + h1 - y0))
+
+
 class ComposerView(Gtk.TextView):
     """The input TextView. Code blocks get one rounded background drawn behind the text:
     GTK doesn't paint a paragraph background on empty lines, so per-line backgrounds made
@@ -365,11 +396,7 @@ class ComposerView(Gtk.TextView):
             return
         buf = self.get_buffer()
         visible = self.get_visible_rect()
-        for first, last in self.quotes:  # (a quote's rule at the text's left, as the chat's .md-quote has it)
-            y0, _ = self.get_line_yrange(buf.get_iter_at_line(first)[1])
-            y1, h1 = self.get_line_yrange(buf.get_iter_at_line(last)[1])
-            snapshot.append_color(self.rule_rgba, Graphene.Rect().init(self.get_left_margin(), y0, QUOTE_RULE,
-                                                                       y1 + h1 - y0))
+        draw_quote_rules(self, snapshot, self.quotes, self.rule_rgba)
         x = self.get_left_margin() + 2
         width = max(0, visible.x + visible.width - self.get_right_margin() + 8 - x)
         for first, last in self.code_blocks:
@@ -430,10 +457,11 @@ class ComposerMarkdown:
             c.alpha = alpha
             return c
         tags = self.buf.get_tag_table()
+        quote_fg, quote_rule = quote_colors(self.view)
         if isinstance(self.view, ComposerView):
             self.view.block_rgba = tone(0.07)  # same shade as the chat's code blocks
-            self.view.rule_rgba = tone(fg.alpha * tokens.number("markdown.quote-rule-opacity"))
-        tags.lookup("quote").set_property("foreground-rgba", tone(fg.alpha * tokens.number("markdown.quote-opacity")))
+            self.view.rule_rgba = quote_rule
+        tags.lookup("quote").set_property("foreground-rgba", quote_fg)
         tags.lookup("fence").set_property("foreground-rgba", tone(0.45))
         tags.lookup("inline").set_property("background-rgba", tone(0.10))
         tags.lookup("marker").set_property("foreground-rgba", tone(0.7))
@@ -594,10 +622,7 @@ class ComposerMarkdown:
         quotes = []
         for n, line, in_code, fence in self._lines(text):
             if line.startswith(">") and not (in_code or fence):
-                if quotes and quotes[-1][1] == n - 1:
-                    quotes[-1] = (quotes[-1][0], n)
-                else:
-                    quotes.append((n, n))
+                append_quote_line(quotes, n)
         if isinstance(self.view, ComposerView):
             self.view.code_blocks, self.view.quotes = blocks, quotes
             self.view.queue_draw()

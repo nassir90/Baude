@@ -23,7 +23,7 @@ from recordstore import (  # noqa: E402
 )
 from recordmeta import (  # noqa: E402
     RECORD_PROMPT, RECORD_TOOLS, REFS_LIMIT, REF_LIMIT, none_open_said, notebook_said, page_named, pages_root,
-    passage_said, pending_edits, place_change, ref_said, selection_said, set_md, split_unknown, what_it_is,
+    passage_said, pending_edits, place_change, ref_said, selection_said, split_unknown, what_it_is,
 )
 from recordui import ZoomPlace, backup_zip, label, notes_rank, set_zoom_class, zoom_class  # noqa: E402
 from diaryeditor import DiaryEditor  # noqa: E402
@@ -635,15 +635,16 @@ class RecordChat(RecordTools, metachat.MetaChat):
         return q
 
     def prose(self, text):
-        """A reply's text, its folders' names linked (Window.follow), as Read shows a chat's."""
-        lb = label(select=True)
-        lb.add_css_class("prose")
-        self.set_prose(lb, text)
-        self.linked(lb)
-        return lb
+        """A reply's text, as Baude's chat and Read show one (MarkdownView): quotes, tables, code and linked names."""
+        self.win.ensure_signal()
+        view = super().prose(text)
+        view.add_css_class("prose")
+        on_name_hover(view, self.win)
+        return view
 
-    def set_prose(self, lb, text):
-        set_md(lb, text, self.win.names_in(text))
+    def set_prose(self, widget, text):
+        self.win.ensure_signal()
+        super().set_prose(widget, text)
 
     def linked(self, lb):
         lb.connect("activate-link", lambda _l, uri: self.win.follow(uri, from_chat=True))

@@ -919,6 +919,8 @@ class FeedbackDialog(Adw.Dialog):
         self.close()
 
     def save(self):
+        if getattr(self, "filing", False):  # (an unsaved note being filed: not made, nor filed, twice)
+            return None
         folder = save_feedback(self.draft, self.win.get_native().get_renderer(), self.win)
         if isinstance(folder, UnsavedNote):  # (the disk full: filed from memory if it can be, else kept open here)
             return self.unsaved(folder)
@@ -944,17 +946,22 @@ class FeedbackDialog(Adw.Dialog):
             say(wording.say("feedback.disk_full_kept"))
             return None
         say(wording.say("feedback.disk_full_filing", repo=self.repo))
+        self.filing = True
+        self.save_btn.set_sensitive(False)
 
         def run():
             try:
                 url, error = file_unsaved(note, self.repo), None
-            except (OSError, RuntimeError) as e:
+            except Exception as e:  # noqa: BLE001 (whatever it was: said, the note kept open)
                 url, error = None, str(e)
             GLib.idle_add(done, url, error)
 
         def done(url, error):
+            self.filing = False
+            self.save_btn.set_sensitive(True)
             if url:
-                self.win.feedback_draft = None
+                if self.win.feedback_draft is self.draft:  # (not a draft begun since, the dialog closed meanwhile)
+                    self.win.feedback_draft = None
                 self.close()
                 toast = Adw.Toast(title=wording.say("feedback.filed", repo=self.repo),
                                   button_label=wording.say("feedback.open_issue"), timeout=8)

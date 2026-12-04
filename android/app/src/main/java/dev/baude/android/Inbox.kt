@@ -1431,40 +1431,61 @@ private const val PICTURE_ROW = 2
 private val PICTURE_GAP = 10.dp
 private const val PICTURE_TALL = 1.25f // (a picture button's picture, at most, this many times as tall as it's wide)
 
-/** Route to…: a flat menu button; its menu "Have a model answer" (the ask's host's models, as the model picker lists
- * them) and "Send to a Bot" (that host's Bots, with their pictures). */
+/** Forward… (BaudeInternal#436, as Baude's): a flat menu button; its popover every Bot in the mesh (its picture, its
+ * name, its host after it), narrowed as it's searched, a message to go with it, and Forward. A Bot on the ask's host
+ * is sent it by that host; one on another, by the phone: the ask's host told it's sent to that Bot (and what to tell it,
+ * back), then that Bot's chat sent it. */
 @Composable
 private fun RouteTo(host: String, a: Msg.InboxAsk, enabled: Boolean) {
     val c = LocalBaude.current
     var open by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf<Contact?>(null) }
     Box {
         Row(Modifier.clip(RoundedCornerShape(6.dp)).alpha(if (enabled) 1f else 0.4f)
-            .tip(Wording.Inbox.routeTip) { if (enabled) open = true }.padding(horizontal = 8.dp, vertical = 8.dp),
+            .tip(Wording.Inbox.forwardTip) { if (enabled) open = true }.padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(Wording.Inbox.routeTo, style = Type.bold, color = c.fg, maxLines = 1)
+            Text(Wording.Inbox.forwardMenu, style = Type.bold, color = c.fg, maxLines = 1)
             Icon(Adwaita.PanDown, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
         }
         Popover(open, { open = false }) {
-            fun route(model: String? = null, effort: String? = null, bot: String? = null) {
+            fun forward(b: Contact) {
+                val here = b.hostId == host
+                val botHost = if (here) null else Mesh.hostIdOf(b.hostId) ?: return toast(Wording.Inbox.forwardHostUnknown(
+                    bot = b.name, host = Mesh.label(b.hostId)))
                 open = false
-                Mesh.ask(host, Msg.InboxRoute(ask = a.id, model = model, effort = effort, bot = bot).json()) { r -> refused(r)?.let(::toast) }
-            }
-            val bots = Mesh.contacts.filter { it.hostId == host }.sortedBy { it.name.lowercase() }
-            if (bots.isNotEmpty()) { // (Bots first: #625)
-                MenuHeading(Wording.Inbox.sendToBot)
-                for (b in bots) MenuLine(onClick = { route(bot = b.id) }) {
-                    LaunchedEffect(b.pictureKey) { Mesh.picture(b) }
-                    Avatar(b.name, Mesh.pictures[b.pictureKey], size = 20.dp.icon)
-                    Text(b.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                val msg = Msg.InboxRoute(ask = a.id, bot = b.id, note = note.trim().ifBlank { null },
+                    botHost = botHost, botName = if (here) null else b.name).json()
+                query = ""; note = ""; picked = null // (the next one begun afresh)
+                Mesh.ask(host, msg) { r ->
+                    refused(r)?.let(::toast) ?: r.optString("deliver").ifBlank { null }?.let { text ->
+                        Mesh.ask(b.hostId, org.json.JSONObject().put("op", "input").put("session", b.id).put("msg",
+                            org.json.JSONObject().put("type", "user").put("uuid", java.util.UUID.randomUUID().toString())
+                                .put("message", org.json.JSONObject().put("role", "user").put("content", text)))) { r2 ->
+                            refused(r2)?.let { why -> toast(Wording.Inbox.forwardFailed(bot = b.name, host = Mesh.label(b.hostId), why = why)) }
+                        }
+                    }
                 }
             }
-            if (bots.isNotEmpty()) MenuDivider()
-            MenuHeading(Wording.Inbox.haveModelAnswer)
-            for (m in models(host)) MenuLine(onClick = { route(model = m.value, effort = m.defaultEffort) }) {
-                val logo = modelLogo(m.value, m.name)
-                if (logo != null) Icon(logo, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
-                else Spacer(Modifier.size(16.dp.icon))
-                Text(m.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Column(Modifier.padding(8.dp).width(300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SearchField(query, { query = it }, Wording.Inbox.searchBots, Modifier.fillMaxWidth())
+                val q = query.trim().lowercase()
+                val bots = Mesh.contacts.filter { q.isEmpty() || q in "${it.name} ${Mesh.label(it.hostId)}".lowercase() }
+                    .sortedBy { it.name.lowercase() }
+                Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                    for (b in bots) MenuLine(onClick = { picked = b }) {
+                        LaunchedEffect(b.pictureKey) { Mesh.picture(b) }
+                        Avatar(b.name, Mesh.pictures[b.pictureKey], size = 20.dp.icon)
+                        Text(b.name, style = Type.body, color = if (picked == b) c.accent else c.fg, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(Mesh.label(b.hostId), style = Type.caption, color = c.dim, maxLines = 1)
+                    }
+                }
+                NameField(note, { note = it }, Wording.Inbox.forwardNoteHint, onDone = { picked?.let(::forward) }, focus = false)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(Wording.Browser.forward, suggested = true, enabled = picked != null) { picked?.let(::forward) }
+                }
             }
         }
     }

@@ -1476,7 +1476,7 @@ abstract class Screens(private val theme: String) {
         inboxFixture()
         show { dev.baude.android.AskScreen("h1", "deploy", {}) }
         laidOut()
-        tap(dev.baude.android.Wording.Inbox.routeTo)
+        tap(dev.baude.android.Wording.Inbox.forwardMenu)  // (Forward…, as Route to… was: #436)
         layOut()
         withMenus("inbox-4-route")
     }

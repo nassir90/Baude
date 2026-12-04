@@ -59,12 +59,13 @@ object PhoneTools {
             "title, state, and its Bot's name if it's a Bot.",
             schema(emptyList(), "host" to prop("string", "A host's id or name (mcp__mesh__hosts)"),
                 "bots" to prop("boolean", "Only Bots"))),
-        Triple("mcp__mesh__read_chat", "What a chat on a host said last: its last messages, yours and its.",
+        Triple("mcp__mesh__read_chat", "The last messages of a chat (default 6): who said each, and the text.",
             schema(listOf("session"), "session" to prop("string", "The chat's id (mcp__mesh__chats)"),
                 "host" to prop("string", "Its host's id or name; looked for on every host if none"),
                 "last" to prop("integer", "How many messages (default 6)"))),
-        Triple("mcp__mesh__message_chat", "Send a message to a chat or Bot on a host, as its user would, and unless " +
-            "wait is false wait for its answer. Only when the user asked for this.",
+        Triple("mcp__mesh__message_chat", "Send a message to another chat or Bot. It sees it marked as from you, not " +
+            "from its user. Waits for its answer unless wait is false; if the wait runs out, it keeps working and " +
+            "read_chat shows it. Only when the user asked for this.",
             schema(listOf("session", "text"), "session" to prop("string", "The chat's id"),
                 "text" to prop("string", "What to say, in full: it doesn't see this chat"),
                 "host" to prop("string", "Its host's id or name; looked for if none"),

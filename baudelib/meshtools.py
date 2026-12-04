@@ -38,19 +38,14 @@ SCHEMAS = {
                       "its percent used and when it resets, as last read): before starting sessions or subagents, "
                       "prefer a subscription with room over one near its limits. A model in no subscription's models runs on none (Ollama's, Apple's, an endpoint's).",
                       {"host": {"type": "string", "description": "A host's id or name (hosts)"}}, []),
-    "start_session": ("Start a new session on a host of the mesh: a chat of its own, listed in Baude's left bar as New "
-                      "session's chats are, not one of your own native subagents (Claude Code's Agent tool, Codex's "
-                      "agents), which work inside this chat. Give it one of the host's models and a task and, unless "
-                      "wait is false, wait for its answer. It runs as a chat there, in "
-                       "cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at "
-                       "most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its "
-                       "id and its host's come back, to message it again (message_chat). Which subscription it runs on "
-                       "matters: subscriptions says how much of each one's limits is used; pick one with room (account). "
-                       "To run a command or read "
-                       "a file on another machine, ssh does it, sooner and for nothing. A session is for work worth a "
-                       "chat of its own: a feature or line of work given its own session (the person asking for one, "
-                       "say), a cheaper model for a cheap task, another subscription, or a host that stays up longer "
-                       "than this chat's.",
+    "start_session": ("Start a new session on a host: a chat of its own in Baude's left bar, not one of your native "
+                      "subagents (Claude Code's Agent tool, Codex's agents). Do the work in this chat by default. Use "
+                      "a session only when the user asked for one, or for a separate line of work, a cheaper model, "
+                      "another subscription, or a host that stays up longer. To run a command or read a file on "
+                      "another machine, use ssh instead. Give it a prompt (it doesn't see this chat) and, unless wait "
+                      "is false, wait for its answer. It runs in cwd on that host (its home if none), in Auto mode "
+                      "unless you pick a lower one; permissions it needs wait for its user. Its id and host come back "
+                      "for message_chat. subscriptions shows which account has room (account).",
                        {"prompt": {"type": "string", "description": "The task, said in full: it doesn't see this chat"},
                         "host": {"type": "string", "description": "A host's id or name (hosts); this one if none"},
                         "model": {"type": "string", "description": "A model's value on that host (hosts)"},
@@ -66,36 +61,42 @@ SCHEMAS = {
                         "cwd": {"type": "string", "description": "The folder on that host it works in"},
                         "title": {"type": "string", "description": "Its title in the list"},
                         "mode": {"type": "string", "enum": list(SUBAGENT_MODES),
-                                 "description": "Its permission mode (default: auto; a model with no modes runs in "
-                                                "default)"},
+                                 "description": "Its permission mode: auto (default), or a lower one. Never above "
+                                                "auto; a model with no modes runs in default"},
                         "wait": {"type": "boolean", "description": "Wait for its answer (default true)"},
-                        "timeout_s": {"type": "integer", "description": f"How long to wait (default {WAIT_S})"},
+                        "timeout_s": {"type": "integer",
+                                      "description": f"Seconds to wait (default {WAIT_S}, at most {WAIT_MAX_S}). If "
+                                                     "it runs out the session keeps working: read_chat shows it"},
                         "asked": {"type": "boolean",
-                                  "description": "true only if the person asked for a new session (or a session of "
-                                                 "its own) for this; otherwise they're asked first whether to do it "
-                                                 "here, in this chat, instead"}},
+                                  "description": "true only when the user, in their own words, asked for a new "
+                                                 "session for this. Never set it yourself to skip the question. "
+                                                 "Otherwise they're asked first; if they pick Do Here, do the work "
+                                                 "in this chat"}},
                        ["prompt"]),
     "chats": ("The chats on a host (this one if none's given), newest first: each one's id, title, state, and its "
               "Bot's name if it's a Bot.",
               {"host": {"type": "string", "description": "A host's id or name"},
                "bots": {"type": "boolean", "description": "Only Bots"}}, []),
-    "bot_docs": ("List your Bot's docs tree, read one document, or write one; another Bot's too, by its session or "
-                 "name (to learn from it, or to merge two Bots). Its memory is Home.md within docs/. A Bot's subchat "
-                 "uses the Bot's host even when it runs elsewhere in the mesh.",
+    "bot_docs": ("List your Bot's docs, read one document (path relative to docs/), or write one. Pass session (id "
+                 "or name) to use another Bot's, to learn from it or to merge two Bots. Your memory is Home.md.",
                  {"session": BOT, "host": BOT_HOST, "action": {"type": "string", "enum": ["list", "read", "write"]},
                   "path": {"type": "string", "description": "A path relative to the Bot's docs/"},
                   "text": {"type": "string", "description": "The document's new text for write"}}, ["action"]),
-    "read_chat": ("What a chat on a host said last: its last messages, yours and its.",
+    "read_chat": ("The last messages of a chat (default 6): who said each, and the text.",
                   {"session": {"type": "string", "description": "The chat's id (chats, start_session)"},
                    "host": {"type": "string", "description": "Its host's id or name; looked for on every host if none"},
                    "last": {"type": "integer", "description": "How many messages (default 6)"}}, ["session"]),
-    "message_chat": ("Send a message to another chat or Bot on a host, as its user would, and unless wait is false wait "
-                     "for its answer. Only when the user asked for this.",
-                     {"session": {"type": "string"},
+    "message_chat": ("Send a message to another chat or Bot. It sees it marked as from you, not from its user. Waits "
+                     "for its answer unless wait is false; if the wait runs out, it keeps working and read_chat shows "
+                     "it. Only when the user asked for this.",
+                     {"session": {"type": "string", "description": "The chat's or Bot's session id, or a Bot's name "
+                                                                   "(chats lists them)"},
                       "text": {"type": "string", "description": "What to say, in full: it doesn't see this chat"},
                       "host": {"type": "string", "description": "Its host's id or name; looked for if none"},
                       "wait": {"type": "boolean", "description": "Wait for its answer (default true)"},
-                      "timeout_s": {"type": "integer"}}, ["session", "text"]),
+                      "timeout_s": {"type": "integer",
+                                    "description": f"Seconds to wait (default {WAIT_S}, at most {WAIT_MAX_S})"}},
+                     ["session", "text"]),
     "tasks": ("Your tasks (a Bot's; another Bot's, by its session): scripts your host runs, by hand or as a trigger "
               "fires (a schedule; a git push to a branch of a repo on the host), each one's triggers, form, last run "
               "and version. Their scripts call you mid-run (import baudetask: ask, fallback) when they can't decide "
@@ -143,11 +144,13 @@ SCHEMAS = {
                   "notify_exit": {"type": "boolean", "description": "A run that finishes with exit 0 is told to you, for your information (default false)"},
                   "timeout_s": {"type": "integer"}, "paused": {"type": "boolean"},
                   "delete": {"type": "boolean", "description": "Delete the task (id)"}}, []),
-    "run_task": ("Run one of your tasks now, its form filled with inputs (the rest by default). Your own task's run is started and given at once (wait true: waited for until it ends or asks you, "
-                 "as you can only answer once this turn's over); another Bot's is waited for until it ends (wait "
-                 "false: at once). Gives its record and log; task_run reads it again.",
+    "run_task": ("Run one of your tasks now, its form filled from inputs (the rest by default). Your own task's run "
+                 "comes back at once, unless wait is true: then it waits until it ends or asks you (you answer once "
+                 "this turn's over). Another Bot's task waits until it ends, unless wait is false. Gives its record "
+                 "and log; task_run reads it again.",
                  {"session": BOT, "host": BOT_HOST, "id": {"type": "string"}, "inputs": {"type": "object"},
-                  "wait": {"type": "boolean"}}, ["id"]),
+                  "wait": {"type": "boolean", "description": "Wait for the run to end. Default: false for your own "
+                                                             "task, true for another Bot's"}}, ["id"]),
     "task_run": ("One run of one of your tasks, and its log.",
                  {"session": BOT, "host": BOT_HOST, "run": {"type": "string"}}, ["run"]),
     "answer_task": ("Answer an ask of one of your tasks' runs whose message says to answer with this tool "
@@ -767,9 +770,11 @@ class Mesh:
     def message_chat(self, a):
         if a["session"] == self.me:
             raise ValueError("that's this chat")
-        where, s = self.find(a["session"], a.get("host"))
+        where, s = self.find(a["session"], a.get("host"), bots=True)  # (a Bot by its name too, as the Bot tools: #481)
+        if s["id"] == self.me:
+            raise ValueError("that's this chat")
         named = self.named(where)
-        return {**self.ask(where, a["session"], a["text"], a.get("wait", True), a.get("timeout_s") or WAIT_S,
+        return {**self.ask(where, s["id"], a["text"], a.get("wait", True), a.get("timeout_s") or WAIT_S,
                            title=(s.get("bot") or {}).get("name") or s.get("title")), **named}
 
 

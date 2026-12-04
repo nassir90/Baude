@@ -36,6 +36,7 @@ BUTTONS_MAX = 30
 LABEL_MAX = 200
 PICTURES_MAX = 24
 PICTURE_MAX = wire.CONSTANTS["IMAGE_BYTES_MAX"]  # (one picture's bytes, at most)
+ATTACHMENTS_MOST, ATTACHMENT_MAX = 10, 10_000_000  # (what one reply may carry: images and PDFs, #546)
 VIDEO_MAX = 20_000_000  # (one short ask video)
 FRESH_S = 120  # (seconds a picture just kept is safe from save() while its ask is made)
 VERSIONS_MAX = 50  # (an ask's versions kept: the oldest go, its first kept)
@@ -283,7 +284,8 @@ class Inbox:
             _write_json(os.path.join(self.folder, "asks.json"), {"asks": list(self.asks.values())})
             now = time.monotonic()
             self.fresh = {k: t for k, t in self.fresh.items() if now - t < FRESH_S}
-            used = {p["sha"] for a in self.asks.values() for v in a["versions"] for p in v["pictures"]} | set(self.fresh)
+            used = {p["sha"] for a in self.asks.values() for v in a["versions"] for p in v["pictures"]} | set(self.fresh) | \
+                {x["sha"] for a in self.asks.values() for c in a.get("comments") or [] for x in c.get("attachments") or []}
             folder = os.path.join(self.folder, "pictures")
             for n in os.listdir(folder) if os.path.isdir(folder) else ():
                 if n not in used:
@@ -614,6 +616,9 @@ class Inbox:
             whole = not is_chats(a) and bool((a.get("answer") or {}).get("text")) and \
                 a.get("_said_version") != a["versions"][-1].get("n")  # (a task's Bot: the ask once a version)
             content = answer_said(a, whole)
+            sent = [x for c in a.get("comments") or [] if c.get("pending") for x in c.get("attachments") or []]
+            if sent:  # (what the person attached, as a chat's are sent: the words, then each image or PDF, #546)
+                content = [{"type": "text", "text": content}, *filter(None, (self._block(x) for x in sent))]
         try:  # (its uuid the answer's: one taken already isn't taken twice)
             srv.take_input(None, s, {"type": "user", "uuid": said_id,
                                      "message": {"role": "user", "content": content}},
@@ -818,7 +823,14 @@ class Inbox:
         started = time.monotonic()  # (how long each part took, logged when it's slow: BaudeInternal#560)
         ask, s = self._find(conn, msg)
         text = msg.get("text") if isinstance(msg.get("text"), str) else ""
-        if not text.strip():
+        blocks = (msg.get("attachments") or [])[:ATTACHMENTS_MOST]  # (#546)
+        if any(isinstance(b, dict) and b.get("type") == "document" for b in blocks):
+            with self.server.lock:  # (a PDF only to a chat whose agent reads one: Claude's; Codex's and the rest's
+                asking = self.server.sessions.get(ask["session"])  # take images only, the answer stuck otherwise)
+            if asking is not None and models.model_program(asking.meta.get("model")) != "claude":
+                raise ValueError("this chat's model takes images, not PDFs")
+        kept = [self._attachment(b) for b in blocks]
+        if not text.strip() and not kept:
             raise ValueError("nothing to send")
         n = ask["versions"][-1].get("n")
         srv = self.server
@@ -839,7 +851,8 @@ class Inbox:
                 raise ValueError(wording.say("inbox.not_waiting"))
             cid = str(uuid.uuid4())
             comments = ask.setdefault("comments", [])
-            comments.append({"id": cid, "text": text[:TEXT_MAX], "at": now, "pending": True})
+            comments.append({"id": cid, "text": text[:TEXT_MAX], "at": now, "pending": True,
+                             **({"attachments": kept} if kept else {})})
             combined = "\n\n".join(c["text"] for c in comments if c.get("pending") and c.get("text"))[:TEXT_MAX]
             ask["replied"] = n
             ask["answer"] = {"button": -1, "label": "", "values": {}, "text": combined, "by": None, "at": now}
@@ -870,6 +883,47 @@ class Inbox:
             except Exception as e:  # noqa: BLE001 (the watch tries again: said in the host's log, not lost)
                 self.server.log(f"inbox: delivering answers: {type(e).__name__}: {e}")
         threading.Thread(target=go, daemon=True, name="inbox-deliver").start()
+
+    def _attachment(self, block):
+        """An image or PDF a person attached to what they wrote (a chat box's content block, base64): its bytes kept
+        with the asks' pictures, {kind, media_type, name, sha, size}; ValueError for anything else, or too big."""
+        src = block.get("source") if isinstance(block, dict) else None
+        kind = block.get("type") if isinstance(block, dict) else None
+        if kind not in ("image", "document") or not isinstance(src, dict) or src.get("type") != "base64":
+            raise ValueError("only images and PDFs can be attached here")
+        mime = src.get("media_type") or ""
+        if kind == "image" and not mime.startswith("image/") or kind == "document" and mime != "application/pdf":
+            raise ValueError("only images and PDFs can be attached here")
+        if not isinstance(src.get("data"), str) or len(src["data"]) > ATTACHMENT_MAX * 4 // 3 + 4:  # (before it's
+            raise ValueError(wording.say("inbox.too_big", name=block.get("title") or kind, max=ATTACHMENT_MAX))  # read)
+        try:
+            data = base64.b64decode(src.get("data") or "", validate=True)
+        except (ValueError, TypeError):
+            raise ValueError("an attachment that isn't base64") from None
+        if len(data) > ATTACHMENT_MAX:
+            raise ValueError(wording.say("inbox.too_big", name=block.get("title") or kind, max=ATTACHMENT_MAX))
+        sha = hashlib.sha256(data).hexdigest()[:16]
+        path = os.path.join(self.folder, "pictures", sha)
+        with self.lock:
+            self.fresh[sha] = time.monotonic()
+            if not os.path.exists(path):
+                os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+                with open(path + ".tmp", "wb") as f:
+                    f.write(data)
+                os.replace(path + ".tmp", path)
+        return {"kind": kind, "media_type": src.get("media_type") or "", "name": block.get("title") or "",
+                "sha": sha, "size": len(data)}
+
+    def _block(self, kept):
+        """A kept attachment as its agent's sent it (a content block), None if its bytes are gone."""
+        try:
+            with open(os.path.join(self.folder, "pictures", kept["sha"]), "rb") as f:
+                data = base64.b64encode(f.read()).decode()
+        except OSError:
+            return None
+        src = {"type": "base64", "media_type": kept.get("media_type") or "", "data": data}
+        return {"type": kept["kind"], "source": src, **({"title": kept["name"]} if kept["kind"] == "document" and
+                                                            kept.get("name") else {})}
 
     def dismiss(self, conn, msg):
         """An ask the person's dismissed, unanswered: out of the Inbox's top (Dismissed), its asker told so, and that

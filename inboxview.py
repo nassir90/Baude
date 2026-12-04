@@ -1666,7 +1666,14 @@ class AskPage(Gtk.Box):
         self.scroll = Gtk.ScrolledWindow(child=clamped(col), vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.append(self.scroll)
         bot = asker(ask) if not ask.get("run") else ask.get("bot") or "Bot"  # (the asking chat, or task's Bot)
-        self.writing = composerview.Composer(send_tip=wording.say("inbox.send_to", bot=bot))
+        attach = Gtk.Button(icon_name="list-add-symbolic", tooltip_text=wording.say("attachments.attach_tip"),
+                            css_classes=["flat"])  # (images and PDFs with what's written, as a chat's box: #546)
+        self.writing = composerview.Composer(buttons=[attach], send_tip=wording.say("inbox.send_to", bot=bot))
+        from chatinput import AttachTray
+        self.tray = AttachTray(self.writing.input, note=lambda t: toast(self, t), only=("image", "pdf"))
+        attach.connect("clicked", lambda *_: self.tray.pick(self.get_root()))
+        self.writing.input.connect("paste-clipboard", lambda v: self.tray.paste() and v.stop_emission_by_name(
+            "paste-clipboard"))
         self.writing.set_margin_start(20)
         self.writing.set_margin_end(20)
         self.writing.set_margin_bottom(10)
@@ -1674,6 +1681,8 @@ class AskPage(Gtk.Box):
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._key)
         self.writing.input.add_controller(keys)
+        self.tray.strip.set_margin_start(20)
+        self.append(self.tray.strip)
         self.append(self.writing)
         buf = self.writing.input.get_buffer()
         self.putting, self.enter_id = False, None
@@ -1768,7 +1777,8 @@ class AskPage(Gtk.Box):
 
     def send(self):
         text = self.writing.text().strip()
-        if not text or self.writing.gates:
+        atts = [b for a in self.tray.items if (b := a.block()) is not None]
+        if not text and not atts or self.writing.gates:
             return
         buf = self.writing.input.get_buffer()
 
@@ -1780,9 +1790,12 @@ class AskPage(Gtk.Box):
                 buf.set_text("")
             finally:
                 self.enter_id = None
+            if reply.get("op") != "error":
+                self.tray.set_items([])
             if own and reply.get("op") != "error":
                 self.conclude()
-        self.view.request({"op": "inbox_say", "ask": self.aid, "text": text}, done)
+        self.view.request({"op": "inbox_say", "ask": self.aid, "text": text,
+                           **({"attachments": atts} if atts else {})}, done)
 
     def draw_thread(self, ask):
         """Its thread, oldest first, under Changes | Whole (for every version at once): each earlier version, what it

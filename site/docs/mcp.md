@@ -58,10 +58,12 @@ The chats on a host (this one if none's given), newest first: each one's id, tit
 
 ### `bot_docs`
 
-List your Bot's docs tree, read one document, or write one. Its memory is Home.md within docs/. A Bot's subchat uses the Bot's host even when it runs elsewhere in the mesh.
+List your Bot's docs tree, read one document, or write one; another Bot's too, by its session or name (to learn from it, or to merge two Bots). Its memory is Home.md within docs/. A Bot's subchat uses the Bot's host even when it runs elsewhere in the mesh.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `action` | `list` \| `read` \| `write` | yes |  |
 | `path` | string |  | A path relative to the Bot's docs/ |
 | `text` | string |  | The document's new text for write |
@@ -94,7 +96,8 @@ Your tasks (a Bot's; another Bot's, by its session): scripts your host runs, by 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 
 ### `task`
 
@@ -102,7 +105,8 @@ One of your tasks: its script, triggers, form and variables (what each's bound t
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string | yes |  |
 
 ### `set_task`
@@ -111,7 +115,8 @@ Make one of your tasks, or change one (by its id; a field left out kept as it wa
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string |  | A task's id, to change it |
 | `name` | string |  |  |
 | `runtime` | `python` \| `shell` \| `bot` |  | bot: the script is a prompt you're given as a turn |
@@ -132,7 +137,8 @@ Run one of your tasks now, its form filled with inputs (the rest by default). Yo
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string | yes |  |
 | `inputs` | object |  |  |
 | `wait` | boolean |  |  |
@@ -143,7 +149,8 @@ One run of one of your tasks, and its log.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `run` | string | yes |  |
 
 ### `answer_task`
@@ -152,7 +159,8 @@ Answer an ask of one of your tasks' runs whose message says to answer with this 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `run` | string | yes | The asking run's id (its table's run) |
 | `answer` | object |  | The form's fields, by name: each a text, number, true or false, or one of a choice's choices |
 | `text` | string |  | The answer to an ask with no form |
@@ -920,6 +928,7 @@ What a person wrote in an ask's box, sent the asking task's Bot as a message (wi
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `text` | string | yes | What they wrote. |
+| `attachments` | array of object |  | Images and PDFs attached to what's written (BaudeInternal#546): each a chat box's content block, {type: image\|document, source: {type: base64, media_type, data}, title?}; at most 10, each at most 10 MB. |
 
 #### `inbox_send_now` (InboxSendNow)
 
@@ -3588,6 +3597,12 @@ A task's or a chat's ask of a person, kept by its host (state folder's inbox/) t
 | `comments[].text` | string | yes |  |
 | `comments[].at` | number | yes |  |
 | `comments[].pending` | boolean | yes | The asking chat has not taken this comment into a turn yet. |
+| `comments[].attachments` | array of object |  | The images and PDFs attached to it (BaudeInternal#546), kept with the asks' pictures by sha. |
+| `comments[].attachments[].kind` | string | yes |  |
+| `comments[].attachments[].media_type` | string |  |  |
+| `comments[].attachments[].name` | string |  |  |
+| `comments[].attachments[].sha` | string | yes |  |
+| `comments[].attachments[].size` | integer |  |  |
 | `draft` | ChatDraft? |  | What's written in its box and not sent, as its host keeps it (draft_save's ask), told a head that may write back to it (null: nothing written yet; not there: a host that doesn't keep it, or a head that may only read it). |
 
 #### InboxButton

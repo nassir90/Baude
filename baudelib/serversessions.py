@@ -386,7 +386,8 @@ class ServerSessions:
                     extra[at:at] = rules
                 else:
                     extra += ["--allowedTools", *rules]
-                if meshtools.NAME in servers:  # (a new session it starts: asked about in any mode, Auto's too; one
+                if meshtools.NAME in servers and not self.unattended(s):  # (a new session it starts: asked about in
+                    # any mode, Auto's too, if there's a person to ask; one
                     # the person asked for let through here, as it's asked: BaudeInternal#453)
                     extra += ["--settings", json.dumps({"permissions": {"ask": [meshtools.NEW_SESSION]}})]
         if s.app_tools is not None and run["program"] == "claude":  # (a head's own tools: relays back to it, never
@@ -470,7 +471,9 @@ class ServerSessions:
                     [(multiplextools.NAME, "multiplex-tools")] if s.meta.get("bot") else []):
                 servers[name] = server(cmd)
             rules += [f"mcp__{meshtools.NAME}__{t}" for t in meshtools.SCHEMAS  # (never asked about, a Bot's or Meta's;
-                      if t not in meshtools.ASKED]                          # but those that run code here, as Bash is)
+                      if t not in meshtools.ASKED                           # but those that run code here, as Bash is;
+                      or t == "start_session" and self.unattended(s)]       # a new session: nobody to ask, a task's
+            # agent's or a session another started, as before; else asked: Do Here or New Session, #453)
             if s.meta.get("bot"):
                 rules += [f"mcp__{emissiontools.NAME}__{t}" for t in emissiontools.SCHEMAS]
                 rules += [f"mcp__{multiplextools.NAME}__{t}" for t in multiplextools.SCHEMAS]
@@ -1061,6 +1064,11 @@ class ServerSessions:
             s.proc.respond(rid, decision)
             s.used = time.time()
             self.changed()
+
+    @staticmethod
+    def unattended(s):
+        """A session nobody's there to answer as it works: a task's run's, or one another chat started."""
+        return bool(s.meta.get("spawned_by") or s.meta.get("task_run"))
 
     def ask_timer(self, s, proc, rid):
         """(lock held) A permission asked, answered as the session says (ask_default) once it's waited ask_timeout with

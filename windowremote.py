@@ -1864,10 +1864,11 @@ class WindowRemote:
             self.waiting_cards.discard(waiting)
             self.update_session_state()
             decision = ("always allowed" if always else "allowed") if behavior == "allow" else \
-                "not answered" if asking else "denied"
+                "not answered" if asking else "done here" if name == NEW_SESSION else "denied"
             if tool_use_id in self.tool_cards:
                 self.tool_cards[tool_use_id].set_decision(decision)  # keeps tool groups together
-            elif behavior != "allow":  # (allowed, it runs: nothing to say)
+            elif behavior != "allow" and decision != "done here":  # (allowed, it runs: nothing to say; Do Here:
+                # the chat goes on with it)
                 self.note(wording.say("tool_calls.denied_tool" if decision == "denied" else "tool_calls.not_answered_tool",
                                       tool=tool_label(name)))
 

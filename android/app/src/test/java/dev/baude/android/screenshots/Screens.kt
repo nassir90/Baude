@@ -889,6 +889,7 @@ abstract class Screens(private val theme: String) {
             val now = System.currentTimeMillis() / 1000.0
             val rng = java.util.Random(7)
             val state = org.json.JSONObject().put("on", true).put("line_profiler", profiler).put("line_profiling", true)
+                .put("machine", true)
                 .apply { if (memory) put("trace_memory", false) }
                 .put("profiling", org.json.JSONArray(listOf(org.json.JSONObject().put("app", "host").put("default", true)
                     .put("functions", org.json.JSONArray(listOf("baudelib.telemetry.Telemetry.sample"))))))
@@ -988,6 +989,8 @@ abstract class Screens(private val theme: String) {
                     .put("load", org.json.JSONArray(listOf(2.41, 2.10, 1.98))).put("memory_total", 17_179_869_184L)
                     .put("memory_used", 11_811_160_064L)
                     .put("swap_total", 3_221_225_472L).put("swap_used", 1_288_490_188L).put("memory_pressure", "normal")
+                    .put("disk_total", 494_332_366_848L).put("disk_used", 374_833_721_344L).put("disk_read", 3_355_443L)
+                    .put("disk_write", 1_153_433L).put("battery", 84).put("battery_charging", false) // (#549)
                     .put("memory_stall", org.json.JSONObject.NULL).put("procs", org.json.JSONArray(listOf(
                         org.json.JSONObject().put("app", "host").put("pid", 101).put("cpu", 1.4).put("rss", 148_897_792L),
                         org.json.JSONObject().put("app", "baude").put("pid", 102).put("cpu", 6.2).put("rss", 642_777_088L),

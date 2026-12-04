@@ -1964,6 +1964,13 @@ class TelemetrySample(Obj):
             it has no level (Linux).
         memory_stall (number or None): The share of the last 10 seconds, in percent, some task stalled waiting
             on memory (Linux's pressure stall information, some avg10); null where it has none.
+        disk_total (integer or None): The size of the disk the home folder is on, in bytes (#549).
+        disk_used (integer or None): What's used of it, in bytes.
+        disk_read (integer or None): Its disks' bytes read a second since the sample before (none the first
+            time, or where it can't be told).
+        disk_write (integer or None): Its disks' bytes written a second since the sample before.
+        battery (integer or None): Its battery's charge, in percent (none: no battery).
+        battery_charging (boolean or None): Whether its battery's charging (or charged, on power).
         procs (array of TelemetryProc): The host process, each app on its machine that told it telemetry (Baude,
             Record, the phone's app), and each Emission and Multiplex running there (the host finds those
             itself). Left out of a sample its processes weren't taken in.
@@ -2012,6 +2019,8 @@ class TelemetryState(Obj):
         trace_memory (boolean): Memory traced: each process's memory snapshots keep the lines that allocated
             most (off unless switched on; an older host says nothing).
         profiling (array of TelemetryProfiling): Each process's: the host's, Baude's, Record's.
+        machine (boolean): Sample the Machine: its load, memory, disks and battery sampled each minute even
+            while telemetry's off (#473).
     """
     _refs = {"profiling": "TelemetryProfiling"}
 
@@ -5449,7 +5458,7 @@ class Ops(Area):
                                              "limit": limit}, host, TelemetryReadReply)
 
     def telemetry_set(self, *, on=None, line_profiling=None, trace_memory=None, app=None, functions=None,
-                      default=None, host=None):
+                      default=None, machine=None, host=None):
         """telemetry_set (TelemetrySet): A host's telemetry switched on or off, its line profiling or memory tracing
         switched on or off, or what a process on its machine profiles named (or its defaults again), at run time:
         kept by the host, and told to its machine's apps (Info's telemetry).
@@ -5466,10 +5475,11 @@ class Ops(Area):
                 and modules by their dotted names; empty: nothing (null: as it is).
             default (boolean or None): True: what app's process profiles is its defaults again (Baude's own
                 pick, lineprofile.DEFAULTS), what was named in their place dropped.
+            machine (boolean): Sample the Machine switched on or off.
         """
         return self._call("telemetry_set", {"on": on, "line_profiling": line_profiling,
                                             "trace_memory": trace_memory, "app": app, "functions": functions,
-                                            "default": default}, host, TelemetrySetReply)
+                                            "default": default, "machine": machine}, host, TelemetrySetReply)
 
     def terminal(self, *, argv=None, cwd=None, title=None, columns=None, rows=None, attach=None, host=None):
         """terminal (Terminal): A terminal on this host (Multiplex's, baudelib.hostterminal): a program run in a pty

@@ -625,6 +625,21 @@
       ]
     }
   ],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#549, #473, paraphrased) see disk load and battery life where applicable in Telemetry; some hosts are remote so battery matters; the system load pane is cheap to compute every minute or so, so it should be toggleable separately",
+      "rule": "Telemetry's Machine (every app) says the disk the home folder's on (used of its size), its disks' reads and writes a second, and its battery (charge, charging) where it has one, beside its load and memory. Sample the Machine, a switch under Collect Telemetry (on unless switched off, kept by the host): with telemetry off, the machine alone is sampled each minute and Machine still shows; with both off, nothing is.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#549"
+        },
+        {
+          "issue": "BaudeInternal#473"
+        }
+      ]
+    }
+  ],
   "scenes": [
     "39g-telemetry",
     "39g-telemetry-foot",

@@ -598,7 +598,9 @@ fun TelemetryPage() {
         BoxedList(listOf<@Composable () -> Unit>(
             valueRow(Wording.NewSession.host, Mesh.label(hostId)),
             { SwitchRow(Wording.Telemetry.collect, null, state?.on == true, enabled = state != null) { set(Msg.TelemetrySet(on = it)) } },
-        ), "") { it() }
+        ) + listOfNotNull<@Composable () -> Unit>(state?.machine?.let { on -> { // (the machine alone, each minute: #473)
+            SwitchRow(Wording.Telemetry.sampleMachine, Wording.Telemetry.sampleMachineTip, on) { set(Msg.TelemetrySet(machine = it)) }
+        } }), "") { it() }
         if (error != null) {
             BoxedList(listOf(Msg.Error.from(error).said.orEmpty()), "") { ActionRow(it, null) }
             return@Column
@@ -620,8 +622,9 @@ fun TelemetryPage() {
                 BoxedList(u.models.orEmpty(), "") { m -> modelExpander(m, named(m.model), m.model?.let { modelSlug(it, models) })() }
             }
         }
-        if (state?.on == false) BoxedList(listOf(Wording.Telemetry.off), "") { ActionRow(it, null) }
-        metrics?.takeIf { state?.on == true }?.let { Msg.TelemetryReadReply.from(it).metrics.orEmpty().lastOrNull() }?.let { s ->
+        val machine = state?.on == true || state?.machine == true
+        if (state != null && !machine) BoxedList(listOf(Wording.Telemetry.off), "") { ActionRow(it, null) }
+        metrics?.takeIf { machine }?.let { Msg.TelemetryReadReply.from(it).metrics.orEmpty().lastOrNull() }?.let { s ->
             Heading(Wording.Telemetry.machine)
             val rows = ArrayList<@Composable () -> Unit>()
             s.load?.takeIf { it.isNotEmpty() }?.let { l ->
@@ -631,6 +634,12 @@ fun TelemetryPage() {
             s.swapTotal?.takeIf { it.toLong() > 0 }?.let { t -> rows.add(valueRow(Wording.Telemetry.swap,
                 Wording.Telemetry.memoryOf(used = saidSize(s.swapUsed?.toLong()), total = saidSize(t.toLong())))) }
             pressureSaid(s)?.let { rows.add(valueRow(Wording.Telemetry.memoryPressure, it)) }
+            s.diskTotal?.let { t -> rows.add(valueRow(Wording.Telemetry.disk, // (its disk, reads and writes, battery: #549)
+                Wording.Telemetry.memoryOf(used = saidSize(s.diskUsed?.toLong()), total = saidSize(t.toLong())))) }
+            if (s.diskRead != null && s.diskWrite != null) rows.add(valueRow(Wording.Telemetry.diskActivity,
+                Wording.Telemetry.diskRates(read = saidSize(s.diskRead.toLong()), written = saidSize(s.diskWrite.toLong()))))
+            s.battery?.let { b -> rows.add(valueRow(Wording.Telemetry.battery,
+                if (s.batteryCharging == true) Wording.Telemetry.batteryCharging(n = b.toLong()) else Wording.Telemetry.batteryLevel(n = b.toLong()))) }
             BoxedList(rows, "") { it() }
             val order = APP_NAMES.keys.toList()
             val procs = procsAt?.procs.orEmpty().filter { it.app in APP_NAMES }

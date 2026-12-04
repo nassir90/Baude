@@ -2991,6 +2991,14 @@ class MultiplexReply(Obj):
     """
 
 
+class Nested(Obj):
+    """A chat put under a Bot (nest's answer).
+
+        session (string): The session's id.
+        under (string): The Bot it's under now.
+    """
+
+
 class NotesReply(Obj):
     """notes's answer: listed {notebooks, ids}, or written {done, by}.
 
@@ -3066,6 +3074,13 @@ class Rotated(Obj):
             under the Bot); null if it was only moved onto another model, nothing said yet.
     """
     _refs = {"session": "Session", "thread": "Session"}
+
+
+class SearchChatsReply(Obj):
+    """search_chats' answer: the messages that match, the newest first.
+
+        hits (array of object):
+    """
 
 
 class SeenSet(Obj):
@@ -3411,15 +3426,15 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead, "Joined": Joined,
          "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply, "KubeRows": KubeRows,
          "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd, "LoginSaid": LoginSaid,
-         "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "NotesReply": NotesReply,
+         "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "Nested": Nested, "NotesReply": NotesReply,
          "Persisted": Persisted, "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed,
          "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
-         "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply,
-         "SignalNamesReply": SignalNamesReply, "Started": Started, "Stopped": Stopped,
-         "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer, "TaskAnswered": TaskAnswered,
-         "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply, "TaskReported": TaskReported,
-         "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted, "TasksReply": TasksReply,
-         "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
+         "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SearchChatsReply": SearchChatsReply,
+         "SeenSet": SeenSet, "SendersReply": SendersReply, "SignalNamesReply": SignalNamesReply, "Started": Started,
+         "Stopped": Stopped, "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer,
+         "TaskAnswered": TaskAnswered, "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply,
+         "TaskReported": TaskReported, "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted,
+         "TasksReply": TasksReply, "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
          "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeFileReply": ThemeFileReply,
          "ThemeRemoved": ThemeRemoved, "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply,
@@ -5003,6 +5018,15 @@ class Ops(Area):
         """
         return self._call("multiplex", {"bot": bot, "call": call}, host, MultiplexReply)
 
+    def nest(self, *, session=None, under=None, host=None):
+        """nest (Nest): A chat put under a Bot of the same host (cut and pasted in the sidebar, BaudeInternal#525):
+        that Bot's chat now, as one it started is, never on a finished chat's archive clock.
+
+            session (string): The session's id.
+            under (string): The Bot's session id it goes under.
+        """
+        return self._call("nest", {"session": session, "under": under}, host, Obj)
+
     def notes(self, *, action=None, have=None, changes=None, moved=None, host=None):
         """notes (Notes): Record's notebooks here, for another machine's Record: listed, or changed.
 
@@ -5116,6 +5140,19 @@ class Ops(Area):
                 true): it isn't told the run finished.
         """
         return self._call("run_task", {"session": session, "id": id, "inputs": inputs, "waited": waited}, host, Obj)
+
+    def search_chats(self, *, query=None, regex=None, bots=None, since=None, limit=None, host=None):
+        """search_chats (SearchChats): The chats' transcripts here searched (meshtools' search_chats): those the asker
+        may read.
+
+            query (string): The text looked for, any case; a regular expression if regex.
+            regex (boolean): query is a regular expression (this machine's own only: a member's is refused).
+            bots (boolean): Only Bots' chats.
+            since (number): An epoch: messages before it left out.
+            limit (integer): How many hits at most (20 if none).
+        """
+        return self._call("search_chats", {"query": query, "regex": regex, "bots": bots, "since": since,
+                                           "limit": limit}, host, SearchChatsReply)
 
     def seen(self, *, session=None, upto=None, host=None):
         """seen (Seen): A session seen: a head shows it on screen (its window the one in front, its chat shown; the

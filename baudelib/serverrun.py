@@ -17,7 +17,7 @@ from pathlib import Path
 
 from baudelib import (
     access, accounts, agentproxy, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
-    hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, telemetry, themes,
+    hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, telemetry, themes, transcripts,
     wire, wording, worktree,
 )
 from baudelib.serverstate import (
@@ -899,6 +899,8 @@ class ServerRunning:
             except OSError as e:
                 return reply("error", error=str(e))
             return reply("telemetry_kept")
+        if op == "search_chats":  # (meshtools' search_chats: its chats' transcripts searched here, those conn may read)
+            return self.search_chats(conn, msg, reply)
         if op in ("telemetry_read", "telemetry_set"):  # (any head's, from anywhere in the mesh: on a thread of its own)
             def tell():
                 try:
@@ -1359,6 +1361,42 @@ class ServerRunning:
                 return reply("memory", session=s.id, **mem)
         self.log(f"refused: no op {op!r} here")  # (one the schema has that no host takes here: a reply's, say)
         return conn.send(wire.refused(wire.UNSUPPORTED, req, f"no op {op!r} here"))
+
+    def search_chats(self, conn, msg, reply):
+        """search_chats: the messages of its chats here (those conn may read; Bots' only, if msg says so) that match
+        msg's query, the newest first, on a thread of its own: {hits: [{session, title, bot, offset, at, who, text}]}."""
+        query, limit = msg.get("query") or "", max(1, min(int(msg.get("limit") or 20), 200))
+        if msg.get("regex") and conn.member is not None:  # (a pattern can take for ever, holding the whole host: only
+            return reply("error", error=wording.say("host_errors.search_regex_here"))  # this machine's user's)
+        try:
+            pattern = re.compile(query if msg.get("regex") else re.escape(query), re.I)
+        except re.error as e:
+            return reply("error", error=f"query: {e}")
+        with self.lock:
+            chats = [(s, s.listing(), s.transcript()) for s in self.sessions.values()
+                     if self.access.allowed(conn, "manage_read", s) and (s.meta.get("bot") or not msg.get("bots"))]
+        chats = sorted(((s, li, p) for s, li, p in chats if p), key=lambda c: _mtime(c[2]) or 0, reverse=True)
+
+        def look():
+            try:
+                hits = searched()
+            except Exception as e:  # noqa: BLE001 (anything gone wrong: still answered)
+                return reply("error", error=f"{type(e).__name__}: {e}")
+            reply("search_chats", hits=hits[:limit])
+
+        def searched():
+            hits = []
+            match = lambda text: (m := pattern.search(text)) and m.span()  # noqa: E731
+            for s, li, path in chats:
+                if msg.get("since") and (_mtime(path) or 0) / 1e9 < msg["since"]:
+                    break  # (the rest older still)
+                for h in transcripts.search(path, match, limit, msg.get("since")):
+                    hits.append({"session": s.id, "title": li.get("title"),
+                                 **({"bot": b} if (b := (s.meta.get("bot") or {}).get("name")) else {}), **h})
+            hits.sort(key=lambda h: transcripts.ref_epoch(h.get("at")) or 0, reverse=True)
+            return hits
+        threading.Thread(target=look, daemon=True, name="search-chats").start()
+        return None
 
     def save_draft(self, conn, s, msg):
         """(lock held) draft_save of a chat's box: s's draft kept as drafts.save has it, and told every other head

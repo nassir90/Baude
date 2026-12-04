@@ -190,6 +190,7 @@
     }
   ],
   "decisions": [
+    {"said": "(BaudeInternal#471, from the owner's Inbox answer, paraphrased) filter the Inbox by Bot, host and words at its top left: the first design (a search box and Bot and Host filters), but no pills: like the existing filters, as tall as the search box, the search's own highlighting", "rule": "Baude's Inbox has a search box and Bots and Hosts filters (hostfilter's menus, quiet, as tall as the box) at its top left, narrowing its asks, Pending and Running alike; what's searched for is shaded where it's found, as the sidebar's search shades it.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#471"}]},
     {"said": "(BaudeInternal#557, paraphrased) on Running agents the model name should have its model icon to its left and not be in the host-style pill", "rule": "Every app's Running row says its model by its family's icon and name, quiet and not in a pill, and its host in the pill after it.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#557"}]},
     {"said": "(BaudeInternal#499, from the owner's Inbox answers, paraphrased) replying to Inbox items in-chat: a Reply button is the end state; not a loud \"Replying to\" UI but something muted like Discord or Slack; the bare line (option C), but without \"Replying to\": just the icon and the subject", "rule": "Every app's chat shows its own asks with a quiet Reply at the card's top right; pressed, a bare line over the chat's box (the reply sign, the ask's subject, ×) says what's sent answers that ask in words.", "decided": "2026-12-03", "source": [{"issue": "BaudeInternal#499"}]},
     {"said": "(BaudeInternal#543, from the owner's Inbox answers, paraphrased) usage alerts at 95% of a subscription's limit: an Inbox section for warnings, plus toasts; say how many chats are on it; drop \"Rotate to Home\", Dismiss should be the only button", "rule": "Every app's Inbox lists, under Warnings over Pending, each subscription at 95% or more of a whole window on a reached host, with when it resets and how many chats run on it; Dismiss is its only button and dismisses it for every app till the window resets; a new one is said once in a toast.", "decided": "2026-12-03", "source": [{"issue": "BaudeInternal#543"}]},
@@ -321,6 +322,7 @@
     {"said": "(BaudeInternal#442, from the owner's Inbox answer, paraphrased) notifications that aren't in the Inbox make no sense; finished turns as full Inbox items would be bloated: put them in Pending, with a blue indicator at the right", "rule": "Every app's Inbox lists under Pending each chat whose last turn ended and nobody's seen yet (its host reached), with the blue dot at the right, gone once it's opened and read anywhere; so what a turn's notification is about is in the Inbox too.", "decided": "2026-12-03", "source": [{"issue": "BaudeInternal#442"}]}
   ],
   "scenes": [
+    "inbox-search",
     "chat-ask-reply",
     "chat-ask-replying",
     "inbox-warnings",

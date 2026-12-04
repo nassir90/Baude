@@ -80,7 +80,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from baudelib import ed25519, models, selfupdate, wire, wording
+from baudelib import atomicfile, ed25519, models, selfupdate, wire, wording
 
 RETRY_S = (2, 10, 30, 120, 300)  # a link that's dropped, or couldn't be made, is tried again after these
 OFF_S = 30  # (one the other end's deactivated this host on: tried again this often)
@@ -984,9 +984,7 @@ class Mesh:
         path = os.path.join(self.server.state_dir, PINS)
         with self.lock:
             try:
-                with open(path + ".tmp", "w", encoding="utf-8") as f:
-                    json.dump(self.pins, f)
-                os.replace(path + ".tmp", path)
+                atomicfile.write_json(path, self.pins)
             except OSError as e:
                 self.log(f"mesh: {path}: {e}")
 
@@ -1038,11 +1036,9 @@ class Mesh:
         path = os.path.join(self.server.state_dir, LINKS)
         with self.lock:
             try:
-                with open(path + ".tmp", "w", encoding="utf-8") as f:
-                    json.dump({"links": [o.kept() for o in self.outs], "inactive": sorted(self.inactive),
-                               "found": [{"id": k, **r} for k, r in sorted(self.remembered.items())],
-                               "unlinked": sorted(self.unlinked)}, f)
-                os.replace(path + ".tmp", path)
+                atomicfile.write_json(path, {"links": [o.kept() for o in self.outs], "inactive": sorted(self.inactive),
+                                             "found": [{"id": k, **r} for k, r in sorted(self.remembered.items())],
+                                             "unlinked": sorted(self.unlinked)})
             except OSError as e:
                 self.log(f"mesh: {path}: {e}")
 
@@ -1264,11 +1260,8 @@ class Mesh:
             self.told = (eps, agents, proxy)
             path = self.endpoints_path()
             try:
-                fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump({"pid": os.getpid(), "endpoints": eps, "agents": agents, "proxy": proxy,
-                               "me": {"id": self.id, "name": self.server.me.get("name")}}, f)
-                os.replace(path + ".tmp", path)
+                atomicfile.write_json(path, {"pid": os.getpid(), "endpoints": eps, "agents": agents, "proxy": proxy,
+                                             "me": {"id": self.id, "name": self.server.me.get("name")}}, mode=0o600)
             except OSError as e:
                 self.log(f"mesh: {path}: {e}")
 

@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 
-from baudelib import detached
+from baudelib import atomicfile, detached
 
 PROFILE_SPACE = uuid.UUID("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11")  # (a profile named before ids: its name's uuid)
 DEFAULT = "Default"
@@ -49,12 +49,7 @@ def _read_profiles():
 
 
 def _write_profiles(items):
-    os.makedirs(data_home(), exist_ok=True)
-    path = os.path.join(data_home(), "profiles.json")
-    tmp = f"{path}.{os.getpid()}.{time.monotonic_ns()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"profiles": items}, f, indent=1)
-    os.replace(tmp, path)
+    atomicfile.write_json(os.path.join(data_home(), "profiles.json"), {"profiles": items}, indent=1)
 
 
 class _Changing:
@@ -151,10 +146,7 @@ def set_blocks_tracking(pid, on):
         except (OSError, ValueError, AttributeError, TypeError):
             blocked = []
         blocked = [i for i in blocked if i != pid] + ([pid] if on else [])
-        tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"blocked": blocked}, f)
-        os.replace(tmp, path)
+        atomicfile.write_json(path, {"blocked": blocked})
 
 
 def leftovers():
@@ -233,10 +225,7 @@ def open_pages(pid, urls=None, why=None, selected=0):
             return [], 0, None
     try:
         if urls:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path + ".new", "w", encoding="utf-8") as f:
-                json.dump({"urls": urls, "selected": selected, "why": why}, f)
-            os.replace(path + ".new", path)
+            atomicfile.write_json(path, {"urls": urls, "selected": selected, "why": why})
         elif os.path.exists(path):
             os.unlink(path)
     except OSError:

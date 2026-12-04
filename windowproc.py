@@ -910,7 +910,7 @@ class WindowProc:
         """The header as the main area has it: the Inbox's page or Meta's (on), titled so (title: Inbox's), without
         the chat's model, provider, effort, mode and links pickers (laid out as if gone, their own showing and hiding
         as the chat has them left alone: child-visible); else the chat's again."""
-        for w in (self.model_dd, self.provider_dd, self.effort_dd, self.mode_dd, self.signal_btn):
+        for w in (self.model_dd, self.provider_dd, self.effort_dd, self.mode_dd, self.signal_btn, self.fast_btn):
             w.set_child_visible(not on)
         if on:
             title = title or wording.say("inbox.title")

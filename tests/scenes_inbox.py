@@ -703,3 +703,20 @@ def _(app):
     at_foot(page)
     T.pump(0.6)
     return win
+
+
+@scene("inbox-bots-filter", "The Inbox's Bots filter open: drawn as the model picker is, a search, each Bot's picture, "
+                            "the ones picked first and a rule (BaudeInternal#565)", size=SIZE)
+def _(app):
+    win = base(app, keys=ORDER)
+    win.open_inbox()
+    T.pump(1.5)
+    page = next(w for w in T.walk(win) if isinstance(w, inboxview.InboxPage))
+    f = page.bots_filter()
+    first = f.items(win)[0][0] if f.items(win) else None
+    if first is not None:
+        f.pick([first])
+    f.popup()
+    T.pump(1.0)
+    win.keep = f.get_popover()
+    return win

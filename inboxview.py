@@ -1369,7 +1369,9 @@ class InboxPage(Gtk.ScrolledWindow):
             self.bots = hostfilter.HostsFilter(self.win, "inbox_bots", self.refilter, every=True, items=inbox_bots,
                                                words={"tip": wording.say("inbox.bots_tip"),
                                                       "all": wording.say("inbox.all_bots"),
-                                                      "none": wording.say("inbox.no_bots")})
+                                                      "none": wording.say("inbox.no_bots"),
+                                                      "search": wording.say("inbox.search_bots")},
+                                               faces=bot_face, adds=True)  # (as the model picker: #565)
             for c in ("flat", "dim-label", "caption"):
                 self.bots.add_css_class(c)
         return self.bots
@@ -1386,7 +1388,8 @@ class InboxPage(Gtk.ScrolledWindow):
         """Running's host filter (hostfilter's, kept as inbox_running_hosts): made once, as Running's first drawn."""
         if getattr(self, "hosts_filter", None) is None:  # (the whole Inbox's now, at its top: #471)
             import hostfilter
-            self.hosts_filter = hostfilter.HostsFilter(self.win, "inbox_running_hosts", self.refilter, every=True)
+            self.hosts_filter = hostfilter.HostsFilter(self.win, "inbox_running_hosts", self.refilter, every=True,
+                                                       adds=True)  # (a click adds a host, as the Bots': #565)
             self.hosts_filter.add_css_class("flat")
             self.hosts_filter.add_css_class("dim-label")  # (quiet beside the heading, as its own words are)
             self.hosts_filter.add_css_class("caption")
@@ -1548,6 +1551,12 @@ def inbox_bots(_win=None):
     names = {asker(a) for a in network().asks() if a.get("bot") or a.get("run")}
     names |= {chat_name(s) for s in network().sessions() if s.get("bot") and not s.get("archived")}
     return [(n, None, n) for n in sorted(n for n in names if n)]
+
+
+def bot_face(_key, _where, name):
+    """A Bot's picture at its left in the Inbox's Bots filter (its initials till it comes)."""
+    s = next((s for s in network().sessions() if s.get("bot") and chat_name(s) == name), None)
+    return avatar(remote_info(s) if s is not None else None, name, size=18)
 
 
 def host_key_of(s):

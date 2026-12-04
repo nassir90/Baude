@@ -45,10 +45,13 @@ class Threads(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def wrote(self, aid, text):
+    def wrote(self, aid, text, taken=True):
+        """The person wrote text under it; taken: its chat's been told (as deliver leaves it)."""
         ask = self.ib.asks[aid]
-        ask.setdefault("comments", []).append({"id": "c" + text, "text": text, "at": time.time(), "pending": True})
-        ask.update(status="answered", replied=1, _tell=True, answer={"button": -1, "text": text})
+        ask.setdefault("comments", []).append({"id": "c" + text, "text": text, "at": time.time(), "pending": not taken})
+        ask.update(status="answered", replied=1, answer={"button": -1, "text": text})
+        if not taken:
+            ask["_tell"] = True
 
     def test_reply_in_the_thread_and_waiting_again(self):
         self.wrote("a1", "Does 2.5 include /cart?")
@@ -79,6 +82,20 @@ class Threads(unittest.TestCase):
         self.ib.asks["a1"]["status"] = "withdrawn"
         with self.assertRaises(ValueError):
             self.ib.thread_reply(conn("s1"), {"ask": "a1", "text": "Too late"})
+
+    def test_never_over_what_they_said_since(self):
+        """Words written while its chat worked, or a press, not yet taken: the reply's refused, theirs never lost."""
+        self.wrote("a1", "Does 2.5 include /cart?")
+        self.wrote("a1", "And /about?", taken=False)
+        with self.assertRaises(ValueError):
+            self.ib.thread_reply(conn("s1"), {"ask": "a1", "text": "Yes."})
+        a = self.ib.asks["a1"]
+        self.assertTrue(a["comments"][-1]["pending"] and a["_tell"] and a["answer"]["text"] == "And /about?")
+        self.wrote("a2", "Which notes?")
+        self.ib.asks["a2"].update(answer={"button": 0, "label": "Approve"}, _tell=True)
+        with self.assertRaises(ValueError):
+            self.ib.thread_reply(conn("s2"), {"ask": "a2", "text": "The 2.5 ones."})
+        self.assertEqual(self.ib.asks["a2"]["answer"]["button"], 0)
 
     def test_a_reply_is_short(self):
         self.wrote("a1", "Long?")

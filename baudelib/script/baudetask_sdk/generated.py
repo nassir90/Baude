@@ -702,7 +702,8 @@ class InboxAsk(Obj):
         answer (InboxAnswer or None): How it was answered.
         replied (integer or None): The version the person last wrote back to in its box (inbox_say): not needing
             them again till a newer version's put (BaudeInternal#362).
-        comments (array of object): What the person wrote in this ask's bottom box, oldest first.
+        comments (array of object): The ask's thread, oldest first: what the person wrote in its bottom box, and
+            the asking chat's replies (by).
         draft (ChatDraft or None): What's written in its box and not sent, as its host keeps it (draft_save's
             ask), told a head that may write back to it (null: nothing written yet; not there: a host that
             doesn't keep it, or a head that may only read it).
@@ -4799,6 +4800,15 @@ class Ops(Area):
             comment (string):
         """
         return self._call("inbox_send_now", {"ask": ask, "comment": comment}, host, Obj)
+
+    def inbox_thread_reply(self, *, ask=None, text=None, host=None):
+        """inbox_thread_reply (InboxThreadReply): The asking chat's reply in its ask's thread, to what the person wrote
+        under it (reply_ask): the ask waits on their press again (BaudeInternal#478).
+
+            ask (string): The ask's id.
+            text (string): What it says: short text, Markdown.
+        """
+        return self._call("inbox_thread_reply", {"ask": ask, "text": text}, host, Obj)
 
     def inbox_wait(self, *, ask=None, session=None, run=None, token=None, timeout=None, host=None):
         """inbox_wait (InboxWait): An ask's answer, waited for: a task's script's (run, token), till it's answered (or

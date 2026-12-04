@@ -954,9 +954,10 @@ class Inbox:
             if ask["status"] not in ("waiting", "answered") or not any(
                     not c.get("by") for c in ask.get("comments") or []):
                 raise ValueError(wording.say("inbox.reply_nothing_written"))
+            if any(c.get("pending") for c in ask["comments"]) or ask["status"] == "answered" and \
+                    (ask.get("answer") or {}).get("button", -1) != -1:  # (words of theirs it's yet to take, or a press:
+                raise ValueError(wording.say("inbox.reply_answered_since"))  # theirs comes first, never lost to it)
             now = time.time()
-            for c in ask.get("comments") or []:  # (what it answers: taken)
-                c["pending"] = False
             ask["comments"].append({"id": str(uuid.uuid4()), "text": text[:REPLY_MAX], "at": now, "pending": False,
                                     "by": by or "?"})
             ask.update(status="waiting", answer=None, proposal=None)  # (theirs to press again)

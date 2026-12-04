@@ -71,6 +71,7 @@
     "all_bots": "All Bots",
     "no_bots": "No Bots",
     "reply_not_yours": "Only the chat that raised this ask can reply in its thread",
-    "reply_nothing_written": "Nothing's been written under this ask to reply to"
+    "reply_nothing_written": "Nothing's been written under this ask to reply to",
+    "reply_answered_since": "They've answered since: what they said comes to you next"
   }
 }

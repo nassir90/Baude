@@ -26,9 +26,10 @@ internal fun edgeSpeed(y: Float, h: Float, edge: Float, most: Float): Float = wh
 
 /** A list scrolled on by itself while text in it is selected by a long press and a drag held near its top or bottom
  * (BaudeInternal#505): Compose's selection doesn't move a list it's in. Only a press held past the long-press time before
- * it moves (a selection's): a swipe is the list's own scroll, and nothing of the gesture is consumed. scrolled: told
- * as it scrolls (the chat stops following its end). */
-fun Modifier.selectionAutoScroll(state: ScrollableState, scrolled: () -> Unit = {}): Modifier = composed {
+ * it moves (a selection's): a swipe is the list's own scroll (which goes first: it holds the list at a user's priority),
+ * and nothing of the gesture is consumed. following: told false as it starts scrolling, then whether it's at its end as
+ * it stops (a chat follows its end again from there). */
+fun Modifier.selectionAutoScroll(state: ScrollableState, following: (Boolean) -> Unit = {}): Modifier = composed {
     val scope = rememberCoroutineScope()
     pointerInput(state) {
         val edge = 56.dp.toPx()
@@ -48,19 +49,23 @@ fun Modifier.selectionAutoScroll(state: ScrollableState, scrolled: () -> Unit = 
                         if (!held && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
                         selecting = held
                     }
-                    if (selecting && job?.isActive != true && edgeSpeed(y, size.height.toFloat(), edge, most) != 0f)
+                    if (selecting && job?.isActive != true && edgeSpeed(y, size.height.toFloat(), edge, most) != 0f) {
+                        following(false)
                         job = scope.launch {
                             while (isActive) {
                                 val by = edgeSpeed(y, size.height.toFloat(), edge, most)
                                 if (by == 0f) break
                                 if (state.scrollBy(by) == 0f) break // (at its end)
-                                scrolled()
                                 withFrameNanos { } // (a step a frame)
                             }
                         }
+                    }
                 }
             } finally {
-                job?.cancel()
+                if (job != null) {
+                    job.cancel()
+                    following(!state.canScrollForward)
+                }
             }
         }
     }

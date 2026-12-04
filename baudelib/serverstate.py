@@ -448,6 +448,21 @@ class Session:
             pass
         return out
 
+    def parent_bot(self):
+        """A sub-Bot's parent Bot (bot_of's {id, name, host}): the Bot up its spawned_by chain, or its bot_of as the
+        chat that started it said it; None for a Bot of no Bot's, or a chat that isn't a Bot (BaudeInternal#451)."""
+        if not self.meta.get("bot"):
+            return None
+        seen, cur = {self.id}, self
+        while (pid := cur.meta.get("spawned_by") or "") and pid not in seen:
+            seen.add(pid)
+            cur = self.server.sessions.get(pid)
+            if cur is None:
+                break
+            if cur.meta.get("bot"):
+                return clean_bot_of({"id": cur.id, "name": cur.meta["bot"].get("name") or "Bot"}, self.server.me["id"])
+        return clean_bot_of(self.meta.get("bot_of"), self.server.me["id"])
+
     def bot_of(self):
         """The Bot this chat is of ({id, name, host}): its own, a Bot's; else the one it was started under (bot_of, as
         the chat that started it said it, or the Bot here whose it is: spawned_by); None for a chat of no Bot's or an
@@ -562,7 +577,8 @@ class Session:
                 "context": context_listing(self.meta.get("context_usage")),
                 "on_phone": self.server.phones.phone(self.id) is not None,
                 "fork_from": self.meta.get("fork_from"), "spawned_by": self.meta.get("spawned_by"),
-                "bot_of": None if self.meta.get("bot") else self.bot_of(),  # (a Bot's subchat: its Bot's Memory page)
+                "bot_of": self.parent_bot() if self.meta.get("bot") else self.bot_of(),  # (a Bot's subchat: its Bot's
+                # Memory page; a sub-Bot: its parent Bot, #451)
                 "browser": self.browser_as(),  # (whose browser its tools drive: a head's Browser page watches it)
                 "bot_child_archive_at": self.meta.get("bot_child_archive_at"),
                 "task_run": {k: v for k, v in self.meta["task_run"].items() if k in ("bot", "task", "run", "name")}

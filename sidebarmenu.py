@@ -64,7 +64,8 @@ class SidebarMenu:
                 ([(wording.say("common.stop"), "stop")] if active else []) + \
                 [(wording.say("trash.move"), "trash")]
         items.insert(1 if items[0][1] == "rename" else 0, (wording.say("sidebar.move_to_group"), None))  # (any chat's, on a host or not)
-        if can_be_bot(info) and (top or info.get("bot")):  # (a Bot lives on its chat's host: one there, only)
+        if can_be_bot(info) and (top or info.get("bot") or info.get("bot_of")):  # (a Bot lives on its chat's host:
+            # one there, only; a Bot's chat promoted is a sub-Bot, under it: #451)
             items[1:1] = [(wording.say("bot_settings.settings"), "make_bot"),
                                 (wording.say("sidebar.unbot"), "unbot")] if info.get("bot") else \
                 [(wording.say("bot_settings.promote"), "make_bot")]

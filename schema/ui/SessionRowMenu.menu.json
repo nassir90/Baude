@@ -113,6 +113,12 @@
       "rule": "A chat's menu item that makes it a Bot, its dialog's heading and its button say Promote (bot_settings.promote), on desktop and the phone; its opposite stays Demote.",
       "decided": "2026-12-04",
       "source": [{"issue": "BaudeInternal#451"}]
+    },
+    {
+      "said": "(BaudeInternal#451, paraphrased) sub-Bots: a Bot's chat promoted under it, with a name, rotation and demotion; \"Promote to sub-bot\" should just be \"Promote\"; the sub-Bot's picture shaded; no Demote on a plain chat for now",
+      "rule": "A Bot's chat (desktop and phone) offers Promote, as a top-level chat does: it becomes a sub-Bot, listed under its Bot with its picture (shaded, as a Bot's) and name at a chat row's height, its own chats under it; it has a Bot's menu (Rotate, Demote), is told its own memory and its Bot's, and is never auto-archived as a Bot's finished chat is. A plain chat has no Demote.",
+      "decided": "2026-12-04",
+      "source": [{"issue": "BaudeInternal#451"}]
     }
   ],
   "states": [

@@ -362,6 +362,8 @@ class ServerSessions:
         if s.meta.get("bot") and run["program"] in ("claude", "pi", "codex", "apple", "antigravity"):  # (who it is, and its memory, each
             mem = self.bot_memory(s)                                              # start)
             told = bot_system(s.meta["bot"]["name"], mem["path"], mem["text"])
+            if (parent := s.parent_bot()) is not None:  # (a sub-Bot: its parent Bot's memory and docs too, #451)
+                told += "\n\n" + self.child_told(parent)
         elif (bot := s.bot_of()) is not None and run["program"] in ("claude", "pi", "codex", "apple", "antigravity"):
             told = self.child_told(bot, memory=getattr(s, "remote_bot_memory", None))
         if told is not None and run["program"] in ("claude", "pi"):
@@ -1683,7 +1685,7 @@ class ServerSessions:
 
     def bot_child_finished(self, s, followed):
         """A Bot child's first finished turn starts its archive clock, unless another message follows it."""
-        if s.meta.get("spawned_by") and s.meta.get("bot_of") and not followed and \
+        if s.meta.get("spawned_by") and s.meta.get("bot_of") and not s.meta.get("bot") and not followed and \
                 not s.meta.get("bot_child_reused") and not s.meta.get("archived") and \
                 not s.meta.get("resume_at"):
             s.meta["bot_child_done"] = True

@@ -427,6 +427,9 @@ list.filter-list > row:selected { background: none; color: inherit; }
 list.filter-list > row:hover, list.filter-list > row:selected:hover { background: alpha(currentColor, 0.07); }
 /* the Inbox's or Meta's row while the main area's theirs, lit as a chat's row is while it's open (#428) */
 button.sidebar-action.current { background: alpha(@accent_bg_color, 0.16); }
+/* chats picked with Ctrl or Shift, lit as one open is; cut ones dimmed till they're pasted (#525) */
+.navigation-sidebar > row.picked { background: alpha(@accent_bg_color, 0.22); }
+.navigation-sidebar > row.cut { opacity: 0.45; }
 /* a chat picked in @'s list, lit where the left bar lists it (SessionSidebar.light_ref, #476) */
 .navigation-sidebar > row.ref-lit { background: alpha(@accent_bg_color, 0.16); }
 list.filter-list > row:focus-visible { outline-offset: -2px; }

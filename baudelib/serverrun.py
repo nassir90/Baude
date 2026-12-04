@@ -1181,6 +1181,34 @@ class ServerRunning:
                     s.proc.close_stdin()
                 self.changed()
                 return reply("cwd_set", session=s.id, cwd=cwd)
+            if op == "nest":  # (cut and pasted under a Bot of this host: its chat now, as one it started is, #525)
+                b = self.sessions.get(msg.get("under") or "")
+                if b is not None and not self.access.allowed(conn, "manage_write", b):
+                    return conn.send(self.access.refused(req, "manage_write"))
+                seen, cur = set(), b  # (not under itself, nor under a chat of its own)
+                while cur is not None and cur.id not in seen:
+                    seen.add(cur.id)
+                    cur = self.sessions.get(cur.meta.get("spawned_by") or "")
+                if b is None or not b.meta.get("bot") or s.id in seen:
+                    return reply("error", error=wording.say("host_errors.no_bot_to_nest"))
+                s.meta["spawned_by"] = b.id
+                new_of = {"id": b.id, "name": b.meta["bot"].get("name") or "Bot", "host": self.me["id"]}
+                s.meta["bot_of"] = new_of
+                kids, done = [s.id], {s.id}  # (its own chats, and theirs, the Bot's now too: not a Bot's of their own)
+                while kids:
+                    pid = kids.pop()
+                    for c in self.sessions.values():
+                        if c.meta.get("spawned_by") == pid and c.id not in done:
+                            done.add(c.id)
+                            if not c.meta.get("bot"):
+                                c.meta["bot_of"] = new_of
+                                self.save(c)
+                                kids.append(c.id)
+                self.bot_child_spoken_to(s)  # (kept as it is: not on a finished chat's clock)
+                s.meta["bot_child_reused"] = True
+                self.save(s)
+                self.changed()
+                return reply("nested", session=s.id, under=b.id)
             if op == "persist":  # (a finished Bot child kept: off its archive clock for good, as a message to it does)
                 self.bot_child_spoken_to(s)
                 self.save(s)

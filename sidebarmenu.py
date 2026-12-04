@@ -43,6 +43,16 @@ class SidebarMenu:
 
     def show_menu(self, row, x, y):
         info, sid = row.info, GLib.Variant.new_string(row.info["id"])
+        if info["id"] in self.chosen and len(self.chosen) > 1:  # (several picked: the menu's for them all, #525)
+            n, menu = len(self.chosen), Gio.Menu()
+            for label, action in ((wording.say("sidebar.archive_n", n=n), "bulk_archive"),
+                                  (wording.say("sidebar.trash_n", n=n), "bulk_trash"),
+                                  (wording.say("sidebar.cut"), "cut")):
+                item = Gio.MenuItem.new(label, None)
+                item.set_action_and_target_value(f"sb.{action}", sid)
+                menu.append_item(item)
+            self.menu = self.menu_at(menu, row, x, y)
+            return
         top = not getattr(row, "depth", 0) and not info.get("fork_parent")  # (a Bot's a top-level chat)
         menu = Gio.Menu()
         active = (info["id"] == self.win.session_id and self.win.session_state() in ("working", "waiting")) or \
@@ -84,6 +94,9 @@ class SidebarMenu:
         self.actions.lookup_action("archive").set_enabled(not active)
         self.actions.lookup_action("rotate").set_enabled(not active)
         self.actions.lookup_action("demote").set_enabled(not active)
+        if info.get("bot") and self.cut and info.get("remote") is not None and \
+                baudelib.wire.takes(info["remote"].info, "nest"):  # (chats cut: put under this Bot, #525)
+            items.insert(1, (wording.say("sidebar.paste_n", n=len(self.cut)), "paste"))
         if info.get("bot") and any(a == "make_bot" for _l, a in items):  # (a Bot's: in groups, BaudeInternal#385)
             self.menu = self.menu_at(self.bot_menu(info, sid, dict((a, l) for l, a in items if a)), row, x, y)
             return
@@ -122,6 +135,7 @@ class SidebarMenu:
                 item = Gio.MenuItem.new(label, None)
                 item.set_action_and_target_value(f"sb.{action}", sid)
                 edit.append_item(item)
+        section(["paste"])
         section(["new_session", "make_bot",
                  *([Gio.MenuItem.new_submenu(wording.say("bot_memory.edit"), edit)] if edit.get_n_items() else []),
                  "unbot"])

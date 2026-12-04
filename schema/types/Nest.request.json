@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A chat put under a Bot of the same host (cut and pasted in the sidebar, BaudeInternal#525): that Bot's chat now, as one it started is, never on a finished chat's archive clock.",
+  "properties": {
+    "op": {
+      "const": "nest",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "session": {
+      "type": "string",
+      "description": "The session's id."
+    },
+    "under": {
+      "type": "string",
+      "description": "The Bot's session id it goes under."
+    }
+  },
+  "required": [
+    "op",
+    "session",
+    "under"
+  ],
+  "additionalProperties": false
+}

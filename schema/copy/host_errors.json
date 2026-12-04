@@ -26,6 +26,7 @@
     "not_a_bot": "not a Bot",
     "background_running": "it's running something in the background: stop it, or wait for its end, first",
     "task_asking": "one of its tasks is asking it something: wait for the answer first",
+    "no_bot_to_nest": "there's no Bot here to put it under (one of its own chats can't be)",
     "nothing_to_rotate": "nothing's been said in its chat yet",
     "doc_changed": "the Bot document changed since it was read",
     "memory_changed": "the Bot changed its memory since it was read",

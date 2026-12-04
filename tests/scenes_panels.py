@@ -1844,3 +1844,27 @@ def _(app):
                                         "from memory")
 def _(app):
     return feedback_disk_full(app, "example/notes")
+
+
+@scene("57e-agent-messages", "A message between agents, the same bubble at both ends: the sender's message_chat drawn "
+                             "\"to Fern\" at the left with Fern's picture, and the message Fern got \"from Juniper\" at "
+                             "the right with Juniper's; a long one cut, Show more under it (BaudeInternal#427)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    jun, fern = NET["ids"]["Write the release notes for 2.4"], NET["ids"]["Plan the Q1 roadmap"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, jun))
+    T.wait_for(lambda: win.session_id == jun, "Juniper open")
+    text = ("Can you re-run the nightly build with profiling on and send me the slowest five steps? "
+            "Use the same flags as last week. ") * 12
+    win.render_assistant([{"type": "tool_use", "id": "m1", "name": "mcp__mesh__message_chat",
+                           "input": {"session": fern, "text": "Can you check the roadmap's Q1 dates against the "
+                                     "release calendar?", "wait": False}}])
+    win.render_tool_results([{"type": "tool_result", "tool_use_id": "m1",
+                              "content": json.dumps({"session": fern, "sent": True})}])
+    bubble = win.sender_bubble({"kind": "bot", "name": "Juniper", "session": jun, "host": NET["lab"][1].info.get("id")},
+                               text)
+    win.transcript.append(bubble)
+    T.pump(1.0)
+    return win

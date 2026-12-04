@@ -10,6 +10,7 @@
     "host_unnamed": "a host",
     "another": "another",
     "on": "{$who} on {$where}",
+    "to_who": "to {$who}",
     "through_mesh": "through the mesh",
     "local": "local",
     "task_run": "{$task} run",

@@ -586,6 +586,60 @@ class QueuedTurn(Gtk.Box):
         self.fade.set_value_to(1.0 if on else 0.0)
         self.fade.play()
 
+class AgentBubble(Gtk.Box):
+    """A message between agents, drawn the same in the chat that sends it and the one that gets it (BaudeInternal#427):
+    grey, as a message from another than you is; at its top the other's picture (a Bot's; its initials till it
+    comes) and who (the who label: "to Fern", "from Juniper", a link to that chat); its words (body) cut CUT px down,
+    Show more under them, as these run long. outgoing: the sender's, at the left, where its agent's words are; else
+    at the right, where yours are."""
+
+    CUT = 160
+
+    def __init__(self, body, outgoing=False):
+        side = Gtk.Align.START if outgoing else Gtk.Align.END
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6, halign=side,
+                         css_classes=["user-bubble", "sender-bubble", "agent-bubble"])
+        head = Gtk.Box(spacing=6, halign=side)
+        self.face = Adw.Avatar(size=18, show_initials=True, valign=Gtk.Align.CENTER, visible=False)
+        self.who = Gtk.Label(xalign=0 if outgoing else 1, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR,
+                             css_classes=["sender-from"])
+        head.append(self.face)
+        head.append(self.who)
+        self.append(head)
+        import inboxview  # (its Cut, as an ask's card has it in the Inbox's list)
+        self.more = Gtk.Button(label=wording.say("git.show_more"), css_classes=["flat"], halign=Gtk.Align.START,
+                               visible=False)
+
+        def cut_changed(cut):
+            self.more.set_visible(cut or self.clip.open)
+            self.clip.queue_draw()
+        self.clip = inboxview.Cut(body, self.CUT, cut_changed)
+
+        def toggle(*_):
+            self.clip.set_open(not self.clip.open)
+            self.more.set_label(wording.say("inbox.show_less" if self.clip.open else "git.show_more"))
+        self.more.connect("clicked", toggle)
+        self.append(self.clip)
+        self.append(self.more)
+        self.face_of = None
+
+    def set_face(self, name, info=None):
+        """The other's picture: a Bot's (info: its listing, remote_info's), else its initials (name); none: hidden."""
+        if not name:
+            self.face.set_visible(False)
+            return
+        self.face.set_text(name)
+        self.face.set_visible(True)
+        key = (info or {}).get("id")
+        if key == self.face_of:
+            return
+        self.face_of = key
+        self.face.set_custom_image(None)
+        if info is not None:
+            from sessionlist import bot_picture
+            bot_picture(info, lambda tex: tex is not None and self.face_of == key and self.face.set_custom_image(tex))
+
+
 class SenderTurn(UserTurn):
     """A message to the chat from another than you, as its host's sender store says (a Bot, another chat, a subagent's
     answer held for it): where yours are, grey as a queued one is, with who it's from at its top (the window's

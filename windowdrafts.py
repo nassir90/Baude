@@ -27,7 +27,7 @@ import meta  # noqa: E402  (Meta, the helper in the side panel: Record's too; se
 import panels  # noqa: E402
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; see widgets.py)
 import telemetryview  # noqa: E402  (its chats' activity, told to this machine's host)
-from chatparts import QueuedTurn, SenderTurn, UserTurn  # noqa: E402
+from chatparts import AgentBubble, QueuedTurn, SenderTurn, UserTurn  # noqa: E402
 from widgets import discard, load_settings, save_settings  # noqa: E402,F401
 import markdownview  # noqa: E402
 from markdownview import ARTIFACT_TITLES, GIT_SCHEME, MarkdownView  # noqa: E402,F401
@@ -43,6 +43,21 @@ from composerview import ComposerMarkdown  # noqa: E402
 import boxdraft  # noqa: E402  (a box's draft, as its host keeps it)
 from boxdraft import BoxDraft  # noqa: E402
 
+
+
+def chat_listing(sid):
+    """A chat on a host of the mesh, as it lists it, for its picture if it's a Bot (remote_info's), else None."""
+    if not sid:
+        return None
+    from sessionlist import network, remote_info
+    r = network().find(sid)
+    listed = r.sessions.get(sid) if r is not None else None
+    return remote_info({**listed, "server": r}) if listed is not None and listed.get("bot") else None
+
+
+def sender_listing(sender):
+    """Who a message is from (its host's sender store's), as chat_listing has it."""
+    return chat_listing(sender.get("session"))
 
 class WindowDrafts:
     """What each chat keeps: its draft, its model, providers, the protocol, compaction, its title,
@@ -571,9 +586,13 @@ class WindowDrafts:
         its Bot's Tasks page), if it names one; a chat a task's run started, then its run (a link to it) and how its
         turn ended: "from subagent “Why” · Deploy site run · finished"; a task's ask (uuid said) whose run waits for
         its answer, then that it does, while it does (sender_waits)."""
-        bubble = self.user_bubble(text, atts)
-        bubble.add_css_class("sender-bubble")
-        head = Gtk.Label(xalign=1, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, halign=Gtk.Align.END)
+        inner = self.user_bubble(text, atts)  # (its words, attachments, an Inbox answer's card: in an AgentBubble,
+        inner.remove_css_class("user-bubble")  # its sender's picture over them, cut if long: BaudeInternal#427)
+        inner.set_halign(Gtk.Align.FILL)
+        bubble = AgentBubble(inner)
+        head = bubble.who
+        bubble.set_face((sender.get("name") or baudelib.wire.sender_name(sender)) if sender.get("session") else None,
+                        sender_listing(sender))
         head.sender, head.said, head.waits = sender, said, None
         if sender.get("session"):
             head.connect("activate-link", lambda _l, uri: self.open_sender(sender, uri == "run") or True)
@@ -582,7 +601,6 @@ class WindowDrafts:
         if said and sender.get("run"):
             head.chat = self.session_id
             self.sender_heads = [h for h in getattr(self, "sender_heads", ()) if h.chat == self.session_id] + [head]
-        bubble.prepend(head)
         return bubble
 
     def task_asks(self):

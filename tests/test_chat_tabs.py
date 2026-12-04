@@ -31,15 +31,17 @@ class FakeMesh:
             self.tabs.remove(tab)
             self.front = self.tabs[-1] if self.tabs else None
             return {"result": {"tab": tab}}
-        if tab and tab not in self.tabs:
-            return {"result": {"error": f"no tab {tab}: tabs_context lists them"}}
+        if tab and tab not in self.tabs:  # (as a host says it: the emission op's error)
+            raise ValueError(f"no tab {tab}: tabs_context lists them")
         self.front = tab or self.front  # (an op on a tab brings it to the front, as Emission's do)
         return {"result": {"tab": self.front}}
 
 
 def chat(mesh):
     b = emissiontools.Browser.__new__(emissiontools.Browser)
+    import threading
     b.me, b.mesh, b.name, b.as_, b.tabs = "chat", mesh, "Juniper", {"id": "bot", "name": "Juniper"}, {}
+    b.tabs_lock = threading.Lock()
     return b
 
 
@@ -64,6 +66,11 @@ class Tabs(unittest.TestCase):
         self.assertNotIn("error", a.call("screenshot", {}))
         a.call("tabs_close", {"tabId": "t2"})
         self.assertEqual(a.tabs, {}, "its own closed: forgotten")
+
+
+    def test_a_run_s_tab_ids_apart_from_another_s(self):
+        import emissiongtk
+        self.assertTrue(emissiongtk.RUN.startswith("-") and len(emissiongtk.RUN) == 5)
 
 
 if __name__ == "__main__":

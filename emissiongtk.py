@@ -24,6 +24,10 @@ X_KEYS = {"Enter": "Return", "Backspace": "BackSpace", "PageUp": "Prior", "PageD
 X_MODS = {"shift": "Shift_L", "ctrl": "Control_L", "alt": "Alt_L", "cmd": "Control_L"}  # (cmd: Control, on Linux)
 
 
+
+RUN = "-" + __import__("secrets").token_hex(2)  # (this run's tab ids apart from another's: a chat remembers the tab it
+# used, and a browser started again numbers its tabs from 1 again, BaudeInternal#553)
+
 class XTest:
     """Real input on an X display (Emission's own, under xvfb-run, or the desktop's), through libXtst: the pointer
     moved, buttons and keys pressed, as the X server would have them from a mouse and keyboard."""
@@ -574,7 +578,7 @@ class Tab:
 
     def __init__(self, win, url, opener=None):
         Tab.made += 1
-        self.id, self.win = f"tab{Tab.made}", win
+        self.id, self.win = f"tab{Tab.made}{RUN}", win
         self.place = Gtk.Box(hexpand=True, vexpand=True)  # (where its page is drawn: MacWeb lays its view over it)
         self.web = win.Engine(self.place, win.profile_id, opener)
         self.painted, self.ticking = None, None  # (hosted on macOS: frames)

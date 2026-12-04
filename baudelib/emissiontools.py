@@ -116,6 +116,7 @@ class Browser:
         self.me = me
         self.mesh = meshtools.Mesh(me, socket)
         self.name = None
+        self.tabs_lock = threading.Lock()
         self.tabs = {}  # (the tab this chat last used, by host: its calls with no tabId go to it, not to whichever
         # another chat of the Bot brought to the front, #553)
         try:  # (the profile its host said it drives: a Bot's own, a named one, the chats' shared one; BaudeInternal#338)
@@ -145,7 +146,8 @@ class Browser:
         args = dict(args)
         where = self.mesh.where(args.pop("host", None))
         key = json.dumps(where, sort_keys=True)
-        mine = self.tabs.get(key)
+        with self.tabs_lock:
+            mine = self.tabs.get(key)
         injected = "tabId" in SCHEMAS[tool][1] and not args.get("tabId") and mine is not None and \
             tool not in ("tabs_close",)
         if injected:
@@ -161,15 +163,17 @@ class Browser:
                 raise
             gone = True
         if gone:  # (closed since, by another chat or by hand: the front one, as before)
-            self.tabs.pop(key, None)
+            with self.tabs_lock:
+                self.tabs.pop(key, None)
             args.pop("tabId")
             got = ask()
         result = answered(got.get("result") or {})
-        if tool == "tabs_close":
-            if args.get("tabId") == self.tabs.get(key):
-                self.tabs.pop(key, None)
-        elif tool != "tabs_context" and isinstance(result, dict) and isinstance(result.get("tabId"), str):
-            self.tabs[key] = result["tabId"]
+        with self.tabs_lock:
+            if tool == "tabs_close":
+                if args.get("tabId") == self.tabs.get(key):
+                    self.tabs.pop(key, None)
+            elif tool != "tabs_context" and isinstance(result, dict) and isinstance(result.get("tabId"), str):
+                self.tabs[key] = result["tabId"]
         if tool == "tabs_context" and args.get("sites"):
             sites = self.mesh.request(where, {"op": "emission", "bot": self.identity(),
                                               "call": {"op": "sites"}}, timeout=WAIT_S).get("result") or {}

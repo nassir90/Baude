@@ -3254,6 +3254,23 @@ def test_hosts_filter_click_picks_one_shift_adds(app):
         close(win)
 
 
+def test_untrusted_folder_said_plainly(app):
+    """Claude's stderr saying a workspace isn't trusted (its rules ignored): a plain note and Trust This Folder, not
+    the raw line (BaudeInternal#545)."""
+    win = app.window()
+    try:
+        line = ('Ignoring 1 permissions.allow entry from .claude/settings.json: this workspace has not been trusted. '
+                'Run Claude Code interactively here once and accept the trust dialog, or set projects["/w"].'
+                'hasTrustDialogAccepted: true in /nowhere/.claude.json.')
+        win.h_stderr({"type": "_stderr", "text": line})
+        pump(0.2)
+        texts = [l.get_label() for l in find(win.transcript, Gtk.Label)]
+        assert any("trust /w yet" in x for x in texts) and not any("Stderr:" in x for x in texts), texts
+        assert any(b.get_label() == "Trust This Folder" for b in find(win.transcript, Gtk.Button))
+    finally:
+        close(win)
+
+
 def test_own_session_is_not_active_elsewhere(app):
     """Back to a chat baude itself just ran: its fresh writes aren't another program's."""
     folder = os.path.join(TMP, "own")

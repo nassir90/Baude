@@ -117,6 +117,7 @@ def _tasks(msg):
 
 OPS = {  # (the rule each op is checked for, before it's taken (a function: msg's, by its fields); FOUND's as it's found)
     **dict.fromkeys(("terminal", "terminal_in", "terminal_resize", "terminal_close", "terminals", "multiplex"), "shell"),
+    "trust_folder": "shell",  # (a folder's own hooks and permission rules let in: a shell's worth, as Bash allowed is)
     "emission_watch": _watch,
     "emission_watch_say": "browser_read",
     **dict.fromkeys(("emission", "emission_serve", "emission_answer", "browser_open"), "browser_write"),

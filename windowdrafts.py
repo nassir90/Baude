@@ -1670,7 +1670,38 @@ class WindowDrafts:
 
     def h_stderr(self, msg):
         own = model_program(self.model) != "claude"  # (apple-claude and pi-claude say things there for the chat)
+        from baudelib import claudetrust
+        if not own and (said := claudetrust.untrusted(msg["text"])) is not None:
+            return self.untrusted_note(*said)
         self.note(msg["text"] if own else wording.say("chat_notes.stderr", text=msg["text"]))
+
+    def untrusted_note(self, folder, config, n):
+        """Claude ignoring a folder's permission rules as it isn't trusted (BaudeInternal#545): said plainly, Trust This
+        Folder beside it, which tells Claude to (its host's, for a host's chat), not a line telling you to edit JSON."""
+        label = self.note(wording.say("chat_notes.untrusted", folder=folder, n=n))  # (the folder named: what's trusted)
+        go = Gtk.Button(label=wording.say("chat_notes.trust"), css_classes=["flat"], halign=Gtk.Align.START)
+        sid, remote = self.session_id, self.remote
+
+        def trusted(reply=None):
+            if reply is not None and reply.get("op") == "error":
+                return self.note(reply.get("error") or "")
+            go.set_sensitive(False)
+            go.set_label(wording.say("chat_notes.trusted_next"))
+
+        def press(_b):
+            if remote is not None:
+                remote.request({"op": "trust_folder", "session": sid, "folder": folder, "config": config},
+                               lambda r: GLib.idle_add(lambda: trusted(r) and False))
+                return
+            from baudelib import claudetrust
+            try:
+                claudetrust.trust(folder, config, self.run_cwd)
+            except (ValueError, OSError) as e:
+                return self.note(str(e))
+            trusted()
+        go.connect("clicked", press)
+        self.add(go)
+        return label
 
     def h_system(self, msg):
         st = msg.get("subtype")

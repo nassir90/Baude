@@ -1130,15 +1130,28 @@ class AskCard(Gtk.Box):
         self.add_controller(touch)
         self.update(ask)
 
+    query = ""  # (the Inbox's search: shaded in the title, #471)
+
+    def draw_title(self, query=None):
+        """Its title (a stopped one's struck through), what the Inbox's searched for shaded in it as the sidebar's
+        search shades it (BaudeInternal#471)."""
+        import chatfind
+        if query is not None:
+            self.query = query
+        ask = self.ask
+        title = title_of(latest(ask)) or asker(ask)
+        if ask.get("status") == "stopped":
+            self.title_label.set_markup(f"<s>{GLib.markup_escape_text(title)}</s>")
+        else:
+            self.title_label.set_attributes(None)
+            self.title_label.set_label(title)
+        self.title.set_tooltip_text(title)
+        chatfind.shade_found(self.title_label, self.query)
+
     def update(self, ask):
         self.ask = ask
         gone = ask.get("status") == "stopped"
-        title = title_of(latest(ask)) or asker(ask)
-        if gone:
-            self.title_label.set_markup(f"<s>{GLib.markup_escape_text(title)}</s>")
-        else:
-            self.title_label.set_label(title)
-        self.title.set_tooltip_text(title)
+        self.draw_title()
         self.at.set_label(when(ask["at"]))
         self.at.set_visible(not gone)
         done = ask.get("status") in ("answered", "withdrawn")
@@ -1254,9 +1267,7 @@ class InboxPage(Gtk.ScrolledWindow):
         self.win.open_remote_soon(info)
 
     def refresh(self):
-        asks = sorted((a for a in network().asks() if self.wanted(
-            "local" if getattr(a["server"], "mine", False) else a["server"].key, asker(a) if a.get("bot") or
-            a.get("run") else None, title_of(latest(a)), latest(a).get("body"), asker(a))), key=lambda a: -a["at"])
+        asks = sorted(network().asks(), key=lambda a: -a["at"])
         keep = {(a["server"].key, a["id"]) for a in asks}
         for key in [k for k in self.cards if k not in keep]:
             card = self.cards.pop(key)
@@ -1289,14 +1300,16 @@ class InboxPage(Gtk.ScrolledWindow):
             else:
                 prev[group] = card
         q = self.search.get_text().strip()
-        import chatfind
-        for card in self.cards.values():  # (the words searched for shaded in each title, as the sidebar's are)
-            if getattr(card, "shaded", None) != q:  # (shaded afresh: the words before taken off)
-                card.title_label.set_attributes(None)
-                if q:
-                    chatfind.shade_found(card.title_label, q)
-                card.shaded = q
-        self.pending_label.set_visible(prev[self.pending_box] is not None)
+        for card in self.cards.values():  # (the filters: hidden, not made again, a card keeps what's open in it;
+            a = card.ask                   # the words searched for shaded in its title, #471)
+            card.set_visible(self.wanted("local" if getattr(a["server"], "mine", False) else a["server"].key,
+                                         asker(a) if a.get("bot") or a.get("run") else None, title_of(latest(a)),
+                                         latest(a).get("body"), asker(a)))
+            if card.query != q:
+                card.draw_title(q)
+
+        self.pending_label.set_visible(any(c.get_parent() is self.pending_box and c.get_visible()
+                                           for c in self.cards.values()))
         self.fill_dismissed(gone)
         self.fill_others()
         self.empty.set_visible(not asks and self.others.get_first_child() is None)

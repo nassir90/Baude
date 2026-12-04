@@ -683,9 +683,9 @@ def _(app):
     T.pump(1.5)
     page = next(w for w in T.walk(win) if isinstance(w, inboxview.InboxPage))
     if hasattr(page, "search"):
-        n = len(page.cards)
+        n = sum(c.get_visible() for c in page.cards.values())
         page.search.set_text("logo")
         T.pump(1.0)
-        print(f"INBOX-SEARCH cards {n} -> {len(page.cards)}; heights {page.search.get_height()} "
+        print(f"INBOX-SEARCH cards {n} -> {sum(c.get_visible() for c in page.cards.values())}; heights {page.search.get_height()} "
               f"{page.bots_filter().get_height()} {page.running_hosts().get_height()}", flush=True)
     return win

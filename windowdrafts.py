@@ -1923,7 +1923,9 @@ class WindowDrafts:
         parts = ([wording.say("status_bar.processes", n=procs)] if procs else []) + \
                 ([wording.say("status_bar.subagents", n=agents)] if agents else [])
         self.tasks_btn.set_visible(bool(running))
-        self.tasks_btn.set_label(wording.say("status_bar.running", tasks=" · ".join(parts)) if running else "")
+        said = wording.say("status_bar.running", tasks=" · ".join(parts)) if running else ""
+        self.tasks_label.set_label(said)
+        self.tasks_btn.set_tooltip_text(f"{said}\n{wording.say('status_bar.tasks')}" if said else None)
         self.tasks_btn.set_tooltip_text("\n".join(t.get("description") or t["task_id"] for t in running)
                                         + "\n" + wording.say("status_bar.open_panel"))
 

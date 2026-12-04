@@ -1596,19 +1596,10 @@ object Mesh {
     /** The message made (base64 and all, off the main thread), with the uuid it's sent by: null if there's nothing
      * in it. */
     private fun build(id: String, text: String, files: List<Picked>): JSONObject? {
-        val blocks = JSONArray()
+        val blocks = fileBlocks(files)
         val notes = StringBuilder()
-        for (f in files) {
-            when {
-                f.mime in IMAGE_TYPES -> blocks.put(JSONObject().put("type", "image").put("source", JSONObject()
-                    .put("type", "base64").put("media_type", f.mime).put("data", f.base64())))
-                f.mime == "application/pdf" -> blocks.put(JSONObject().put("type", "document").put("title", f.name)
-                    .put("source", JSONObject().put("type", "base64").put("media_type", "application/pdf")
-                        .put("data", f.base64())))
-                else -> notes.append("\n\n").append(f.name).append(":\n```\n")
-                    .append(String(f.bytes, Charsets.UTF_8)).append("\n```")
-            }
-        }
+        for (f in files) if (f.mime !in IMAGE_TYPES && f.mime != "application/pdf")
+            notes.append("\n\n").append(f.name).append(":\n```\n").append(String(f.bytes, Charsets.UTF_8)).append("\n```")
         val all = (text + notes).trim()
         if (all.isNotEmpty()) blocks.put(JSONObject().put("type", "text").put("text", all))
         if (blocks.length() == 0) return null
@@ -1848,6 +1839,17 @@ object Mesh {
 /** A file you picked to send. */
 class Picked(val name: String, val mime: String, val bytes: ByteArray) {
     fun base64(): String = Base64.getEncoder().encodeToString(bytes)
+}
+
+/** Files' content blocks as a message carries them: each image, and each PDF (a document); others aren't blocks (a
+ * chat's message gives their text; an Inbox reply leaves them out). The chat box's and the Inbox reply's (#468). */
+fun fileBlocks(files: List<Picked>): JSONArray = JSONArray().also { blocks ->
+    for (f in files) when {
+        f.mime in Mesh.IMAGE_TYPES -> blocks.put(JSONObject().put("type", "image").put("source", JSONObject()
+            .put("type", "base64").put("media_type", f.mime).put("data", f.base64())))
+        f.mime == "application/pdf" -> blocks.put(JSONObject().put("type", "document").put("title", f.name)
+            .put("source", JSONObject().put("type", "base64").put("media_type", "application/pdf").put("data", f.base64())))
+    }
 }
 
 fun JSONArray?.list(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).map { getJSONObject(it) }

@@ -567,7 +567,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
 /** A file attached in the box (attachment_widget): a picture a square thumbnail, centre-cropped, a tap on it opens the
  * viewer; any other a logo and its name (the middle left out past 22 characters); and a small × to take it off. */
 @Composable
-private fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
+internal fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
     val c = LocalBaude.current
     val px = with(LocalDensity.current) { Tokens.Composer.thumb.toPx() }.toInt()
     val key = "picked:" + System.identityHashCode(f)
@@ -603,9 +603,12 @@ private fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
 
 /** Files picked (or shared from another app) attached to the chat's message: read, and pictures made small, off the
  * main thread; why one can't be, said. */
-fun take(ctx: Context, chat: Chat, uris: List<Uri>) {
+fun take(ctx: Context, chat: Chat, uris: List<Uri>) = take(ctx, chat.files, uris, chat.preparing)
+
+/** take's, into any box's files (an Inbox reply's too, BaudeInternal#468): preparing counts those still being read. */
+fun take(ctx: Context, files: MutableList<Picked>, uris: List<Uri>, preparing: androidx.compose.runtime.MutableState<Int>? = null) {
     val main = android.os.Handler(android.os.Looper.getMainLooper())
-    chat.preparing.value += uris.size
+    preparing?.let { it.value += uris.size }
     kotlin.concurrent.thread(name = "pick", isDaemon = true) { // (read, and pictures made small, off the main thread)
         for (uri in uris) {
             val (picked, why) = try {
@@ -614,8 +617,8 @@ fun take(ctx: Context, chat: Chat, uris: List<Uri>) {
                 null to "That file couldn't be read"
             }
             main.post {
-                chat.preparing.value -= 1
-                if (picked != null) chat.files.add(picked)
+                preparing?.let { it.value -= 1 }
+                if (picked != null) files.add(picked)
                 if (why != null) toast(why, ctx = ctx)
             }
         }

@@ -837,11 +837,23 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                     LaunchedEffect(box, draft.value) { if (into.value == null) box.typed(toMarkdown(draft.value)) }
                     val live = !Inbox.chats(a) || a.status != "stopped" // (stopped: shown only with what's written, not sent)
                     if (live || draft.value.isNotBlank()) Box(Modifier.navigationBarsPadding()) {
+                        val files = remember(id) { androidx.compose.runtime.mutableStateListOf<Picked>() }
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+                            androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                            take(ctx, files, uris) // (images and PDFs with what's written, as a chat's box: #468)
+                        }
                         AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live,
-                            incoming = into) { text ->
+                            incoming = into, files = files, pick = { pick.launch(arrayOf("image/*", "application/pdf")) }) { text ->
                             box.sentNow() // (a send of its own: its host's draft emptied, nothing from before it back)
-                            Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r ->
-                                refused(r)?.let(::toast) ?: back() // (the words answer it, closed as a button's)
+                            val sent = files.toList()
+                            files.clear() // (taken off at once: a second tap doesn't send them again; back if refused)
+                            kotlin.concurrent.thread { // (read and encoded off the main thread, as a chat's send)
+                                val say = Msg.InboxSay(ask = id, text = text).json()
+                                fileBlocks(sent).takeIf { it.length() > 0 }?.let { say.put("attachments", it) }
+                                Mesh.post { Mesh.ask(host, say) { r -> // (sent from the main thread, as before)
+                                    refused(r)?.let { toast(it); files.addAll(0, sent) } ?: back() // (answered: closed as a button's)
+                                } }
                             }
                         }
                     }

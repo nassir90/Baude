@@ -123,7 +123,7 @@
       "actions": [
         {
           "by": "send",
-          "does": "What's written goes to the asking task's Bot as a message, with the ask; the Bot may propose an answer (answer_ask: shown over the buttons as a model's is, for the person to confirm, never pressing for them) or put a new version of it (revise_ask), which shows here at once. A chat's own ask: it goes to the asking chat as the person's message, with the ask; its model may put a new version (revise_ask) or withdraw it (withdraw_ask)."
+          "does": "What's written goes to the asking task's Bot as a message, with the ask; the Bot may propose an answer (answer_ask: shown over the buttons as a model's is, for the person to confirm, never pressing for them) or put a new version of it (revise_ask), which shows here at once. A chat's own ask: it goes to the asking chat as the person's message, with the ask; its model may answer it in the ask's thread (reply_ask: a question the person asked; the ask waits on their press again), put a new version (revise_ask: their words change what's proposed) or withdraw it (withdraw_ask)."
         }
       ]
     }
@@ -146,8 +146,29 @@
     }
   ],
   "decisions": [
-    {"said": "(BaudeInternal#436, paraphrased) I should be able to route inbox items to any bot anywhere in the mesh, forward with a message, the Bot taking it on; I've never used Route to, so replace it with Forward; filter the Bots as the Inbox filters, not under headings", "rule": "An ask's Forward… is Forward… on the desktop: every Bot in the mesh (picture, name, host), narrowed by a search, a message to go with it, Forward; the Bot is told the note and the ask and answers it with answer_ask (given the ask's host when it's another's), the ask then sent to it. Threads (several Bots in one ask) are their own feature, later.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#436"}]},
-    {"said": "(BaudeInternal#546, #468, paraphrased) I need to attach images (and files) in Inbox replies, pasted as in any other chat, as the models give pictures and files to me", "rule": "Every app's Inbox reply box (an ask's, and a chat's Reply) takes images and PDFs as a chat's box does (+, paste, drop), each shown over it with its ×, and sends them with what's written; its agent's given them as a chat's are.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#546"}, {"issue": "BaudeInternal#468"}]},
+    {
+      "said": "(BaudeInternal#436, paraphrased) I should be able to route inbox items to any bot anywhere in the mesh, forward with a message, the Bot taking it on; I've never used Route to, so replace it with Forward; filter the Bots as the Inbox filters, not under headings",
+      "rule": "An ask's Forward… is Forward… on the desktop: every Bot in the mesh (picture, name, host), narrowed by a search, a message to go with it, Forward; the Bot is told the note and the ask and answers it with answer_ask (given the ask's host when it's another's), the ask then sent to it. Threads (several Bots in one ask) are their own feature, later.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#436"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#546, #468, paraphrased) I need to attach images (and files) in Inbox replies, pasted as in any other chat, as the models give pictures and files to me",
+      "rule": "Every app's Inbox reply box (an ask's, and a chat's Reply) takes images and PDFs as a chat's box does (+, paste, drop), each shown over it with its ×, and sends them with what's written; its agent's given them as a chat's are.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#546"
+        },
+        {
+          "issue": "BaudeInternal#468"
+        }
+      ]
+    },
     {
       "said": "Tasks render their asks the way a person formats a message: markdown, tables that can hold images.",
       "rule": "Every app draws an ask's body as a message's Markdown, a table cell holding only a picture showing it.",
@@ -388,6 +409,16 @@
       "source": [
         {
           "issue": "BaudeInternal#450"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#478, paraphrased) asks get threads: the person asks for clarification, the agent answers there, and sends the proposal back revised once things are clear, without the Inbox becoming a playground; on the mockups: drop the agent bubbles, make it feel like a normal thread; park bringing several agents into one thread (no use case)",
+      "rule": "What the person writes under an ask goes to the asking chat as before. Its model either answers in the ask's thread (reply_ask: short Markdown text, no pictures, buttons or forms; only after the person wrote, never starting a thread; the ask waits on their press again, its version unchanged) or puts a new version (revise_ask) when their words change the proposal. A reply is drawn as a normal thread's message: the asker's name over its text, plain, no bubble and no avatar; the person's words stay as they are drawn. Only the asking chat replies; several agents in one thread is parked.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#478"
         }
       ]
     }

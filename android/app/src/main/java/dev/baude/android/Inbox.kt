@@ -203,7 +203,8 @@ object Inbox {
     var openAsk: ((String, String) -> Unit)? = null // (an ask's own screen opened: MainActivity's)
     var openChat: ((String, String) -> Unit)? = null // (a chat opened: MainActivity's, the From line's, #625)
 
-    /** An ask's comments (what the person wrote in its box, inbox.say's) not yet taken by its model (#639). */
+    /** An ask's comments (what the person wrote in its box, inbox.say's) not yet taken by its model (#639); the asking
+ * chat's replies (by) are never pending. */
     fun pending(a: Msg.InboxAsk) = a.comments.orEmpty().any { it.optBoolean("pending") }
 
     fun key(host: String, id: String?) = "$host/${id.orEmpty()}"
@@ -1621,6 +1622,14 @@ fun AskInChat(id: String) {
 @Composable
 private fun Comment(host: String, id: String, cm: JSONObject, time: Boolean = false) {
     val c = LocalBaude.current
+    cm.optString("by").ifBlank { null }?.let { by -> // (the asking chat's reply, reply_ask: a normal thread's message, #478)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(by, style = Type.bold, color = c.fg)
+            MarkdownView(cm.optString("text"))
+            if (time) Text(askWhen(cm.optDouble("at", 0.0)), style = Type.caption, color = c.dim)
+        }
+        return
+    }
     val bubble = c.accentBg.copy(alpha = 0.14f).compositeOver(c.inside)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(bubble)

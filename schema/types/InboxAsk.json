@@ -118,7 +118,7 @@
     },
     "comments": {
       "type": "array",
-      "description": "What the person wrote in this ask's bottom box, oldest first.",
+      "description": "The ask's thread, oldest first: what the person wrote in its bottom box, and the asking chat's replies (by).",
       "items": {
         "type": "object",
         "properties": {
@@ -126,6 +126,7 @@
           "text": {"type": "string"},
           "at": {"type": "number"},
           "pending": {"type": "boolean", "description": "The asking chat has not taken this comment into a turn yet."},
+          "by": {"type": "string", "description": "Who wrote it, if not the person: the asking chat's reply in the thread (its Bot's name, else its title: reply_ask, BaudeInternal#478)."},
           "attachments": {"type": "array", "description": "The images and PDFs attached to it (BaudeInternal#546), kept with the asks' pictures by sha.",
             "items": {"type": "object", "properties": {"kind": {"type": "string"}, "media_type": {"type": "string"},
               "name": {"type": "string"}, "sha": {"type": "string"}, "size": {"type": "integer"}},

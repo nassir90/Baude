@@ -41,6 +41,7 @@ VIDEO_MAX = 20_000_000  # (one short ask video)
 FRESH_S = 120  # (seconds a picture just kept is safe from save() while its ask is made)
 VERSIONS_MAX = 50  # (an ask's versions kept: the oldest go, its first kept)
 TEXT_MAX = 20_000  # (what a person writes to the asking Bot)
+REPLY_MAX = 4000  # (the asking chat's reply in an ask's thread: short text, BaudeInternal#478)
 WAIT_MAX_S = 600  # (a chat's model waiting on its ask in one call, at most)
 DONE_KEEP_S = 7 * 86400  # (a chat's ask answered or withdrawn: kept this long for its model to read, across restarts)
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
@@ -49,6 +50,7 @@ _KINDS = (  # (a picture's kind, by how its bytes begin)
     (b"GIF89a", "image/gif"))
 SCRIPT_OPS = ("inbox_raise", "inbox_withdraw", "inbox_wait")  # (a task's script's, on the host's own socket)
 OPS = ("inbox", "inbox_press", "inbox_route", "inbox_say", "inbox_dismiss", "inbox_send_now", "inbox_remove", "inbox_picture", "inbox_revise",
+       "inbox_thread_reply",
        *SCRIPT_OPS)
 
 
@@ -936,6 +938,35 @@ class Inbox:
         self.tell(ask)
         return {"ask": ask["id"], "version": n, **({"answered": before} if before else {})}
 
+    def thread_reply(self, conn, msg):
+        """The asking chat's answer to what the person wrote under its ask (its reply_ask tool, BaudeInternal#478): a
+        short text in the ask's thread, the ask waiting on their press again, as it was. Only the asking chat's own,
+        and only to words the person wrote: an agent never starts a thread."""
+        ask, s = self._find(conn, msg)
+        text = msg.get("text") if isinstance(msg.get("text"), str) else ""
+        if not text.strip():
+            raise ValueError("nothing to reply")
+        if ask.get("question") or not is_chats(ask) or conn.acting != ask["session"] or conn.task is not None:
+            raise ValueError(wording.say("inbox.reply_not_yours"))
+        with self.server.lock:
+            by = ((s.meta.get("bot") or {}).get("name") or s.listing().get("title")) if s is not None else None
+        with self.lock:
+            if ask["status"] not in ("waiting", "answered") or not any(
+                    not c.get("by") for c in ask.get("comments") or []):
+                raise ValueError(wording.say("inbox.reply_nothing_written"))
+            if any(c.get("pending") for c in ask["comments"]) or ask["status"] == "answered" and \
+                    (ask.get("answer") or {}).get("button", -1) != -1:  # (words of theirs it's yet to take, or a press:
+                raise ValueError(wording.say("inbox.reply_answered_since"))  # theirs comes first, never lost to it)
+            now = time.time()
+            ask["comments"].append({"id": str(uuid.uuid4()), "text": text[:REPLY_MAX], "at": now, "pending": False,
+                                    "by": by or "?"})
+            ask.update(status="waiting", answer=None, proposal=None)  # (theirs to press again)
+            for k in ("_tell", "_comment", "replied"):
+                ask.pop(k, None)
+        self.save()
+        self.tell(ask)
+        return {"ask": ask["id"]}
+
     def remove(self, conn, msg):
         ask, _s = self._find(conn, msg)
         with self.lock:
@@ -1310,6 +1341,7 @@ class Inbox:
             return reply(kind, **fields)
         table = {"inbox_raise": (lambda: self.raise_(conn, msg), "inbox_raised"),
                  "inbox_revise": (lambda: self.revise(conn, msg), "inbox_raised"),
+                 "inbox_thread_reply": (lambda: self.thread_reply(conn, msg), "inbox_done"),
                  "inbox_withdraw": (lambda: self.withdraw(conn, msg), "inbox_done"),
                  "inbox_wait": (lambda: self.wait(conn, msg), "inbox_answered"),
                  "inbox_press": (lambda: self.press(conn, msg), "inbox_done"),

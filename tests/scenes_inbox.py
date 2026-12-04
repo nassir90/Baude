@@ -478,6 +478,30 @@ def _(app):
     return chat_opened(app)[0]
 
 
+@scene("inbox-chat-ask-thread", "A chat's own ask with its thread: what the person asked under it, and the chat's "
+                                "reply as a normal thread's message (reply_ask: its name over its text, no bubble), "
+                                "the ask waiting on their press again (BaudeInternal#478)", size=SIZE)
+def _(app):
+    win = base(app, keys=())
+    aid = chat_ask(win)
+    ib = P.NET["lab"][0].inbox
+    with ib.lock:
+        ask, now = ib.asks[aid], time.time()
+        ask.setdefault("comments", []).extend([
+            {"id": "q1", "text": "Does the flat array keep the merges' order when two pairs tie?", "at": now,
+             "pending": False},
+            {"id": "r1", "by": CHAT, "at": now + 1, "pending": False,
+             "text": "Yes: ties go to the lower id, as before. `test_merge_ties` covers it, and the ids match the old "
+                     "tokenizer's on the whole corpus."}])
+    ib.tell(ask)
+    win.open_inbox()
+    page = win.open_ask(P.NET["lab"][1].key, aid)
+    pictures(win)
+    tall(win, page.scroll, page.view)
+    T.pump(0.5)
+    return win
+
+
 @scene("inbox-chat-stopped", "A chat's own ask whose chat was archived: struck through, its buttons off", size=SIZE)
 def _(app):
     return chat_opened(app, stop=True)[0]

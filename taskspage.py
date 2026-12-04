@@ -178,6 +178,8 @@ class TasksPage(Gtk.Box):
         self.tasks, self.task, self.runs, self.run, self.log, self.bot = [], None, [], None, [], None
         self.drawn, self.tail = None, None  # (the run drawn: (its id, how many lines, its last); the block last drawn)
         self.chats_drawn = None  # (the chats it started, as they were drawn: chats_now's)
+        self.output, self.spoke, self.output_set = None, False, None  # (its Output; whether it's said anything; Output
+        # opened or closed by hand: (the run's id, opened))
         self.wrap = load_settings().get("task_log_wrap", True) is not False  # (its output and errors wrapped)
         self.stack = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         self.append(self.stack)
@@ -518,7 +520,7 @@ class TasksPage(Gtk.Box):
         if n is None:
             while (c := self.run_body.get_first_child()) is not None:
                 self.run_body.remove(c)
-            self.tail, n, self.output = None, 0, None
+            self.tail, n, self.output, self.spoke = None, 0, None, False
         else:
             self.run_body.remove(self.run_body.get_first_child())
         self.run_body.prepend(line)
@@ -586,9 +588,9 @@ class TasksPage(Gtk.Box):
         if out is None or out.get_parent() is not self.run_body:
             out = self.output = Gtk.Expander(child=Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6),
                                              css_classes=["task-output"])
-            out.lines, out.touched = 0, False
-            out.connect("notify::expanded", lambda o, _p: setattr(o, "touched", True) if not o.folding else None)
-            out.folding = False
+            out.lines, out.folding = 0, False
+            out.connect("notify::expanded", lambda o, _p: None if o.folding else setattr(
+                self, "output_set", ((self.run or {}).get("id"), o.get_expanded())))  # (by hand: kept, redrawn too)
             self.run_body.append(out)
         return out
 
@@ -596,11 +598,12 @@ class TasksPage(Gtk.Box):
         """Output folded, as a subagent's thinking is, unless the run failed or its script said nothing (then it's
         all there is); never changed once it's been opened or closed by hand."""
         out = getattr(self, "output", None)
-        if out is None or out.touched:
+        if out is None:
             return
-        said = any(x.get("kind") == "say" for x in self.log)
+        rid, set_ = getattr(self, "output_set", None) or (None, None)
         out.folding = True
-        out.set_expanded((self.run or {}).get("status") == "failed" or not said)
+        out.set_expanded(set_ if rid == (self.run or {}).get("id") and rid is not None else
+                         (self.run or {}).get("status") == "failed" or not self.spoke)
         out.folding = False
 
     def log_line(self, x):
@@ -621,9 +624,11 @@ class TasksPage(Gtk.Box):
                 self.tail = (k, block, [text])
             out.lines += 1
             out.set_label(wording.say("tasks.output_lines", n=out.lines))
-            self.fold_output()
+            if out.lines == 1:
+                self.fold_output()
             return
         if k == "say":  # (what its script says: a message, Markdown, in order)
+            self.spoke = True
             import markdownview
             self.flow(markdownview.MarkdownView(text))
             return

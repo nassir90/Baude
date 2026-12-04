@@ -24,6 +24,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib, Gtk, Pango  # noqa: E402
 
 import meta  # noqa: E402  (Meta, the helper in the side panel: Record's too; see meta.py)
+import panels  # noqa: E402
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; see widgets.py)
 import telemetryview  # noqa: E402  (its chats' activity, told to this machine's host)
 from chatparts import QueuedTurn, SenderTurn, UserTurn  # noqa: E402
@@ -1899,6 +1900,10 @@ class WindowDrafts:
         if show:
             self.panel.show_page(page or ("agents" if any(t.get("task_type") == "local_agent"
                                                           for t in self.running_tasks()) else "processes"))
+
+    def toggle_maximised(self):
+        """The chat alone in the window (Ctrl+Shift+Enter, ☰ → Maximise): panels.toggle_maximised's."""
+        panels.toggle_maximised(self, (self.sidebar_slide, self.panel_slide))
 
     def toggle_meta(self):
         """Ctrl+M (widgets.META_KEY), from anywhere in the window: Meta shown (show_meta), or closed if it's open

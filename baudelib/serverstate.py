@@ -300,6 +300,7 @@ class Session:
         # background); and those running in the background, by call id (what runs in one outlives a turn's result)
         self.calls, self.tasks, self.agent_tasks, self.agent_calls, self.background_agents = {}, {}, {}, {}, set()
         self.doing = []  # (its turn's latest tool calls in plain words, the newest last: Running's lines, #492)
+        self.peeks = {}  # (what its turn's tools looked at, Running's pictures, #492: browser, terminal: {at, id?})
         self.outputs, self.outputs_at = set(), 0  # (the output files its transcript names, and how far it's read for them)
         self.linked, self.linked_at, self._linked_lock = set(), 0, threading.Lock()  # (file paths linked in transcript)
 
@@ -390,7 +391,7 @@ class Session:
         Returns the task_ids of background tasks and subagents that were running."""
         ended = self.running_tasks()
         self.calls, self.tasks, self.agent_tasks, self.agent_calls, self.background_agents = {}, {}, {}, {}, set()
-        self.doing = []
+        self.doing, self.peeks = [], {}
         return ended
 
     def in_background_agent(self, tool):
@@ -578,6 +579,8 @@ class Session:
                 "acting": self.acting and self.busy and not self.asks,
                 "doing": [d for d in self.doing if d["at"] >= (self.turn_began or 0)] if self.busy and not self.asks
                 else [],  # (this turn's only, while it works)
+                "peeks": sorted(k for k, v in self.peeks.items() if v["at"] >= (self.turn_began or 0))
+                if self.busy and not self.asks else [],  # (what peek can show of this turn's)
                 "context": context_listing(self.meta.get("context_usage")),
                 "on_phone": self.server.phones.phone(self.id) is not None,
                 "fork_from": self.meta.get("fork_from"), "spawned_by": self.meta.get("spawned_by"),

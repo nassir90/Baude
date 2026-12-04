@@ -43,5 +43,41 @@ class Doing(unittest.TestCase):
         self.assertEqual([d["text"] for d in s.doing], ["Read c.rs"])
 
 
+class Peeks(unittest.TestCase):
+    def test_what_its_tools_look_at_kept_and_peeked(self):
+        from unittest import mock
+        from baudelib import multiplexlink
+        from baudelib.serverrun import ServerRunning
+        s = types.SimpleNamespace(doing=[], peeks={}, busy=True, turn_began=time.time() - 5, calls={},
+                                  agent_calls={}, tasks={}, agent_tasks={}, background_agents=set())
+        ServerSessions.track(types.SimpleNamespace(), s, called("mcp__emission__navigate", {"url": "https://x"}))
+        ServerSessions.track(types.SimpleNamespace(), s, called("mcp__multiplex__read_terminal", {"terminal": "7.1"},
+                                                              cid="t2"))
+        ServerSessions.track(types.SimpleNamespace(), s, called("mcp__multiplex__read_terminal",
+                                                              {"terminal": "9.1", "host": "studio"}, cid="t3"))
+        self.assertEqual(sorted(s.peeks), ["browser", "terminal"])
+        self.assertEqual(s.peeks["terminal"]["id"], "7.1", "another host's terminal: not this host's to show")
+        screen = "\n".join(f"line {i}" for i in range(20)) + "\n\n"
+        with mock.patch.object(multiplexlink, "call", return_value={"screen": screen}) as call:
+            got = ServerRunning.peek(types.SimpleNamespace(), {"terminal": s.peeks["terminal"]}, {"id": "nobody"})
+        call.assert_called_once_with({"op": "read", "terminal": "7.1"})
+        self.assertEqual(got["terminal"], [f"line {i}" for i in range(15, 20)])
+        self.assertIsNone(got["browser"], "no Emission running: no picture, nothing started")
+        got = ServerRunning.peek(types.SimpleNamespace(), {"browser": {"at": 0}}, {"id": "nobody"})
+        self.assertEqual(got, {"browser": None, "terminal": None})
+
+    def test_shared_by_heads_asking_together(self):
+        import threading
+        from baudelib.serverrun import ServerRunning
+        calls = []
+        host = types.SimpleNamespace(lock=threading.RLock())
+        host.peek = lambda peeks, browser: calls.append(dict(peeks)) or {"browser": None, "terminal": ["x"]}
+        for _ in range(3):
+            self.assertEqual(ServerRunning.peek_cached(host, "s", {"terminal": {"id": "1.1"}}, {})["terminal"], ["x"])
+        self.assertEqual(len(calls), 1, "asked again within PEEK_FRESH_S: the last one's")
+        ServerRunning.peek_cached(host, "s", {"terminal": {"id": "1.1"}, "browser": {}}, {})
+        self.assertEqual(len(calls), 2, "asked for more than was fetched: fetched again")
+
+
 if __name__ == "__main__":
     unittest.main()

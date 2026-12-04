@@ -145,7 +145,7 @@ OPS = {  # (the rule each op is checked for, before it's taken (a function: msg'
                      "theme_save", "theme_remove", "feedback"), "access_write"),  # (the rules, and the host's own)
     "list_dir": "manage_read",  # (any folder's entries: as much as a chat's, which could list them)
     # (a chat's, or a chat's folder's: checked as it's found)
-    **dict.fromkeys(("detach", "transcript", "chat_size", "subagents", "senders", "bot_picture", "task", "task_run",
+    **dict.fromkeys(("detach", "transcript", "chat_size", "peek", "subagents", "senders", "bot_picture", "task", "task_run",
                      "task_output", "read_file", "git", "signal_names", "catalogue", "task_choices"), "manage_read"),
     "attach": _attach,
     "memory": _memory,

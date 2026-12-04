@@ -127,6 +127,11 @@
       ],
       "description": "Its Auto-fix: the pull request its host follows for it; null while it's off."
     },
+    "peeks": {
+      "type": "array",
+      "items": {"enum": ["browser", "terminal"]},
+      "description": "While it works: what its turn's tools have looked at (its browser, a terminal), which peek shows small (the Inbox's Running's pictures, BaudeInternal#492); none otherwise."
+    },
     "doing": {
       "type": "array",
       "description": "While it works: its turn's latest tool calls in plain words, the newest last (the Inbox's Running says them under its row, BaudeInternal#492); none otherwise.",

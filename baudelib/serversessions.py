@@ -994,7 +994,12 @@ class ServerSessions:
                 inp = c.get("input") if isinstance(c.get("input"), dict) else {}
                 if parent is None and isinstance(c.get("name"), str):  # (Running's lines: what it's doing, #492)
                     if not s.busy or s.doing and s.doing[-1].get("at", 0) < (s.turn_began or 0):
-                        s.doing = []  # (a turn before's: gone)
+                        s.doing, s.peeks = [], {}  # (a turn before's: gone)
+                    if c["name"].startswith("mcp__emission__"):  # (its browser, and the terminal it's at: peek's)
+                        s.peeks["browser"] = {"at": time.time()}
+                    elif c["name"].startswith("mcp__multiplex__") and isinstance(inp.get("terminal"), str) and \
+                            not inp.get("host"):
+                        s.peeks["terminal"] = {"at": time.time(), "id": inp["terminal"]}
                     s.doing = [*s.doing, {"text": toolnames.doing(c["name"], inp), "at": time.time()}][-DOING_KEEP:]
                     changed = True
                 if c.get("name") in AGENT_TOOLS:

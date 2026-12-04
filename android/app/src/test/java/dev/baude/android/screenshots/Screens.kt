@@ -1377,7 +1377,18 @@ abstract class Screens(private val theme: String) {
         Mesh.sessions["h1"] = listOf(
             Msg.Session(id = "r", title = "Speed up the tokenizer's hot loop", state = "working", said = now,
                 doing = listOf(org.json.JSONObject().put("text", "Ran cargo bench --bench tokenize").put("at", now - 20),
-                    org.json.JSONObject().put("text", "Edit fast.rs").put("at", now))))
+                    org.json.JSONObject().put("text", "Edit fast.rs").put("at", now)),
+                peeks = org.json.JSONArray().put("browser").put("terminal")))
+        val shot = java.io.ByteArrayOutputStream().also { out -> // (its browser's page, as peek gives it: a JPEG)
+            android.graphics.Bitmap.createBitmap(240, 150, android.graphics.Bitmap.Config.ARGB_8888).apply {
+                eraseColor(0xFF2F5D3A.toInt())
+                android.graphics.Canvas(this).drawRect(20f, 40f, 140f, 110f, android.graphics.Paint().apply { color = 0xFFF5EFE0.toInt() })
+            }.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+        }.toByteArray()
+        dev.baude.android.Inbox.peeked["h1/r"] = org.json.JSONObject()
+            .put("op", "peek").put("session", "r")
+            .put("browser", org.json.JSONObject().put("jpeg", android.util.Base64.encodeToString(shot, android.util.Base64.NO_WRAP)).put("w", 240).put("h", 150))
+            .put("terminal", org.json.JSONArray().put("$ cargo bench --bench tokenize").put("tokenize  time: [2.12 s 2.14 s]").put("change: -29.1%"))
         show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
         laidOut()
         screen("inbox-running-doing")

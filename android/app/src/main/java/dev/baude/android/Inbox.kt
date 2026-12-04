@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
 import java.io.File
@@ -199,6 +200,7 @@ object Inbox {
     private val fetching = HashSet<String>()
     val failed = mutableStateMapOf<String, Boolean>() // (pictures that couldn't be fetched)
     val versions = mutableStateMapOf<String, Int>() // ("host/ask": the version ⋯ → History shows, by index; none: the last)
+    val peeked = mutableStateMapOf<String, org.json.JSONObject>() // ("host/chat": peek's last answer, Running's pictures: #492)
     var shown: Pair<String, String>? = null // (the ask open, or last opened: host, ask id)
     var openAsk: ((String, String) -> Unit)? = null // (an ask's own screen opened: MainActivity's)
     var openChat: ((String, String) -> Unit)? = null // (a chat opened: MainActivity's, the From line's, #625)
@@ -670,7 +672,10 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
                                 .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) {
                                 ChatRow(item, Mesh.label(item.hostId).ifBlank { null }, runningModel(item)) { open(item.hostId, item.id) }
-                                if (item.s.state == "working") DoingLines(item.s.doing.orEmpty()) { open(item.hostId, item.id) }
+                                if (item.s.state == "working") DoingLines(item.hostId, item.id, item.s.doing.orEmpty(),
+                                    item.s.peeks?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()) {
+                                    open(item.hostId, item.id)
+                                }
                                 item.s.taskRuns.orEmpty().forEach { run -> TaskRunRow(run) { open(item.hostId, item.id) } }
                             }
                         }
@@ -710,18 +715,52 @@ private fun ChatRow(item: Item, tag: String?, model: String? = null, onClick: ()
 private fun runningModel(item: Item): String? = modelName(item.s.model, models(item.hostId))?.ifBlank { null }
 
 /** What a working chat in Running is doing, under its row (#492, inboxview.doing_row): its turn's latest tool calls
- * in plain words, the newest last and the older dimmed, a line each; tapped, the chat. */
+ * in plain words, the newest last and the older dimmed, a line each; at their right, small, what its tools look at
+ * (peek: its browser's page, its terminal's last lines), fetched again every PEEK_S while it's shown; tapped, the chat. */
 @Composable
-private fun DoingLines(doing: List<org.json.JSONObject>, onClick: () -> Unit) {
-    if (doing.isEmpty()) return
+private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject>, peeks: List<String>, onClick: () -> Unit) {
+    if (doing.isEmpty() && peeks.isEmpty()) return
+    LaunchedEffect(host, id, peeks.isEmpty()) { if (peeks.isEmpty()) Inbox.peeked.remove(Inbox.key(host, id)) } // (nothing now)
     val c = LocalBaude.current
-    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 30.dp, end = 12.dp, bottom = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        for ((i, d) in doing.withIndex())
-            Text(d.optString("text"), style = Type.caption, color = if (i < doing.lastIndex) c.dim else c.fg, maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+    val k = Inbox.key(host, id)
+    if (peeks.isNotEmpty()) LaunchedEffect(host, id) {
+        while (true) {
+            Mesh.ask(host, org.json.JSONObject().put("op", "peek").put("session", id)) { r ->
+                if (r.optString("op") == "peek") Inbox.peeked[k] = r
+            }
+            kotlinx.coroutines.delay(PEEK_S * 1000L)
+        }
+    }
+    val got = Inbox.peeked[k].takeIf { peeks.isNotEmpty() }
+    val jpeg = got?.optJSONObject("browser")?.optString("jpeg")?.ifBlank { null }
+    var page by remember(k) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(jpeg, got) { // (the last page kept till the next one's decoded: never blank between; none: gone)
+        if (got != null && jpeg == null) page = null
+        jpeg?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
+            ?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }?.let { page = it }
+    }
+    val term = got?.optJSONArray("terminal")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 30.dp, end = 12.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            for ((i, d) in doing.withIndex())
+                Text(d.optString("text"), style = Type.caption, color = if (i < doing.lastIndex) c.dim else c.fg, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        page?.let {
+            androidx.compose.foundation.Image(it, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.size(72.dp, 45.dp).clip(RoundedCornerShape(6.dp)))
+        }
+        if (term.isNotEmpty())
+            Text(term.takeLast(3).joinToString("\n"), style = Type.caption.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                fontSize = 8.sp, lineHeight = 10.sp), color = c.fg, maxLines = 3, softWrap = false,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.width(110.dp).height(45.dp).clip(RoundedCornerShape(6.dp))
+                    .background(c.fg.copy(alpha = 0.06f)).padding(4.dp))
     }
 }
+
+private const val PEEK_S = 3 // (Running's pictures: fetched again this often, as inboxview's PEEK_S)
 
 /** A Bot's task's run in Running, under the Bot's row: Task “name”, running; tapped, its Bot. */
 @Composable

@@ -29,7 +29,7 @@ import markdownview  # noqa: E402
 import pickers  # noqa: E402
 import videos  # noqa: E402
 from baudelib import providers as providerslib  # noqa: E402
-from baudelib import tokens, toolnames, wording  # noqa: E402
+from baudelib import tokens, toolnames, wire, wording  # noqa: E402
 from baudelib.client import chat_name, unseen as turn_unseen  # noqa: E402
 from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
 import widgets  # noqa: E402
@@ -41,6 +41,8 @@ CUT = 160  # (px of an ask's body shown in the Inbox's list before Show more)
 FADE = 48  # (px the cut fades over)
 PICTURE_BUTTON = 240  # (a picture button, at least, wide: as many to a row as fit, PICTURE_ROW at most)
 PICTURE_ROW = 3
+PEEK_S, PEEK_W, PEEK_H, PEEK_COLS = 3, 96, 60, 28  # (Running's pictures, #492: fetched again this often; its
+# browser's page this wide and its terminal this high, that many characters wide)
 PICTURE_TALL = 1.25  # (a picture button's picture, at most, this many times as tall as it's wide)
 PREVIEW_TALL = 88  # (a cut ask's pictures, a taste of them in a row by its Show more: this tall)
 PREVIEWS, PREVIEWS_PORTRAIT = 3, 4  # (that many of them at most: four where they're all portrait)
@@ -1301,10 +1303,92 @@ class InboxPage(Gtk.ScrolledWindow):
     def open_ask(self, ask):
         self.win.open_ask(ask["server"].key, ask["id"])
 
-    def open_chat(self, info, tasks=False):
+    def doing_row(self, s, info):
+        """What a working chat in Running is doing, under its row (BaudeInternal#492): its turn's latest tool calls in
+        plain words, the newest last and the older dimmed, a line each; at their right, small, what its tools look at
+        (peek: its browser's page, its terminal's last lines), fetched again every PEEK_S while it's shown. Opening it
+        opens the chat; its browser's picture, the chat with its Browser page."""
+        row = Gtk.ListBoxRow(activatable=True)
+        outer = Gtk.Box(spacing=8, margin_start=10 + pickers.TreeList.INDENT, margin_end=10, margin_bottom=4)
+        lines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True, valign=Gtk.Align.START,
+                        css_classes=["running-doing"])
+        doing = s.get("doing") or []
+        for i, d in enumerate(doing):
+            line = Gtk.Label(label=d.get("text") or "", xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                             css_classes=["caption"] + (["dim-label"] if i < len(doing) - 1 else []))
+            line.set_tooltip_text(d.get("text") or "")
+            lines.append(line)
+        outer.append(lines)
+        pics = Gtk.Box(spacing=6, valign=Gtk.Align.START)
+        outer.append(pics)
+        row.set_child(outer)
+        row.info = info
+        remote = s.get("server")
+        if s.get("peeks") and remote is not None and wire.takes(getattr(remote, "info", None), "peek"):
+            row.peek = (remote, s["id"], pics, info)
+            self.peek(row)
+            if getattr(self, "peeking", None) is None:
+                self.peeking = GLib.timeout_add_seconds(PEEK_S, self.peek_all)
+        return row
+
+    def peek_all(self):
+        """Every Running row with pictures fetched again, while the Inbox is shown (BaudeInternal#492)."""
+        rows = [r for r in self.others if getattr(r, "peek", None) is not None]
+        if not rows:
+            self.peeking = None
+            return False
+        if self.get_mapped():
+            for r in rows:
+                self.peek(r)
+        return True
+
+    def peek(self, row):
+        remote, sid, pics, info = row.peek
+        remote.request({"op": "peek", "session": sid}, lambda r: self.peeked(pics, info, r))
+
+    def peeked(self, pics, info, reply):
+        """peek's answer drawn at a Running row's right, small: its browser's page, its terminal's last lines; each
+        made once and changed in place as the next answer comes (never blank between)."""
+        if reply.get("op") != "peek" or pics.get_root() is None:
+            return
+        from imageviews import FixedPicture
+        from widgets import fit_size, scaled_texture, screen_scale
+        b, term = reply.get("browser") or {}, reply.get("terminal")
+        try:
+            data = base64.b64decode(b["jpeg"]) if b.get("jpeg") else None
+            tex = scaled_texture(data, PEEK_W, screen_scale(pics)) if data else None
+        except (ValueError, GLib.Error):
+            tex = None
+        pic, label = getattr(pics, "page_pic", None), getattr(pics, "term_label", None)
+        if tex is not None and pic is None:
+            pic = pics.page_pic = FixedPicture(size=fit_size(tex.get_width(), tex.get_height(), PEEK_W),
+                                               load=lambda _scale: pics.page_tex)
+            pic.add_css_class("running-peek")
+            pic.set_tooltip_text(wording.say("inbox.peek_browser"))
+            click = Gtk.GestureClick()
+            click.connect("released", lambda *_: self.open_chat(info, page="browser"))
+            pic.add_controller(click)
+            pics.prepend(pic)
+        if pic is not None:
+            pics.page_tex = tex
+            Gtk.Picture.set_paintable(pic, tex)
+            pic.set_visible(tex is not None)
+        if term and label is None:
+            label = pics.term_label = Gtk.Label(xalign=0, yalign=0, ellipsize=Pango.EllipsizeMode.END,
+                                                max_width_chars=PEEK_COLS,
+                                                css_classes=["monospace", "running-peek", "running-peek-terminal"])
+            label.set_size_request(-1, PEEK_H)
+            pics.append(label)
+        if label is not None:
+            label.set_label("\n".join((term or [])[-3:]))
+            label.set_visible(bool(term))
+
+    def open_chat(self, info, tasks=False, page=None):
+        """A chat opened from the Inbox; page: a page of its side panel beside it (a task's run: its Bot's Tasks; a
+        Running picture of its browser: Browser)."""
         self.win.show_chat()
-        if tasks:  # (a task's run: its Bot's Tasks page beside its chat)
-            self.win.show_panel(True, "tasks")
+        if tasks or page:
+            self.win.show_panel(True, "tasks" if tasks else page)
         if info["id"] == self.win.session_id:
             return
         self.win.open_remote_soon(info)
@@ -1536,8 +1620,8 @@ class InboxPage(Gtk.ScrolledWindow):
                     if (title := next((w for w in walk(row) if isinstance(w, pickers.FadeLabel)), None)) is not None:
                         chatfind.shade_found(title, q)
                 self.others.append(row)
-                if group is running and s.get("state") == "working" and s.get("doing"):  # (what it's doing: #492)
-                    self.others.append(doing_row(s["doing"], info))
+                if group is running and s.get("state") == "working" and (s.get("doing") or s.get("peeks")):
+                    self.others.append(self.doing_row(s, info))  # (what it's doing, and looks at: #492)
                 for run in s.get("task_runs") or [] if group is running else []:  # (its tasks' runs under it: #530)
                     self.others.append(task_run_row(run, row, info))
 
@@ -1619,22 +1703,6 @@ def model_tag(value, name):
     box.append(Gtk.Label(label=name, ellipsize=Pango.EllipsizeMode.END, max_width_chars=22,
                          css_classes=["dim-label", "caption"]))
     return box
-
-
-def doing_row(doing, info):
-    """What a working chat in Running is doing, under its row (BaudeInternal#492): its turn's latest tool calls in
-    plain words, the newest last and the older dimmed, each one line; opening it opens the chat, as its row does."""
-    row = Gtk.ListBoxRow(activatable=True)
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_start=10 + pickers.TreeList.INDENT,
-                  margin_end=10, margin_bottom=4, css_classes=["running-doing"])
-    for i, d in enumerate(doing):
-        line = Gtk.Label(label=d.get("text") or "", xalign=0, ellipsize=Pango.EllipsizeMode.END,
-                         css_classes=["caption"] + (["dim-label"] if i < len(doing) - 1 else []))
-        line.set_tooltip_text(d.get("text") or "")
-        box.append(line)
-    row.set_child(box)
-    row.info = info
-    return row
 
 
 def task_run_row(run, under, info):

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "peek's answer: what's there to show now (none, for what isn't running or wasn't looked at this turn).",
+  "properties": {
+    "op": {
+      "const": "peek",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "session": {
+      "type": "string",
+      "description": "The session's id."
+    },
+    "browser": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "jpeg": {
+              "type": "string",
+              "description": "Its page, as a frame of its Emission's (base64 JPEG)."
+            },
+            "w": {
+              "type": "integer"
+            },
+            "h": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "jpeg"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Its browser's page, small."
+    },
+    "terminal": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The last lines of the terminal it's at."
+    }
+  },
+  "required": [
+    "op",
+    "session",
+    "browser",
+    "terminal"
+  ],
+  "additionalProperties": false
+}

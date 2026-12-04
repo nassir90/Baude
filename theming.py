@@ -291,6 +291,9 @@ listview.file-tree treeexpander indent { -gtk-icon-size: {rows.indent}; }
 .session-sidebar .sidebar-folder.current { opacity: 1; color: @accent_color; }
 .session-sidebar .fork-title { opacity: 0.85; }
 .session-sidebar .fork-title.dim-label { opacity: 0.55; }
+/* (Running's pictures of what a working chat looks at: its browser's page, its terminal's last lines, #492) */
+.running-peek { border-radius: 6px; border: 1px solid @baude_rule; }
+.running-peek-terminal { font-size: 0.6em; padding: 4px 6px; background: @baude_raised; }
 .session-sidebar .row-tag { font-size: 0.75em; padding: 0 5px; border-radius: 4px;
   background: @baude_raised; color: alpha(@view_fg_color, 0.7); }
 .feedback-thumb { padding: 0; border-radius: 8px; border: 1px solid @baude_rule; }

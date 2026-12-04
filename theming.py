@@ -202,8 +202,6 @@ button.sort-on { background: alpha(currentColor, 0.15); }
 .reply-bar .reply-subject { font-weight: 500; opacity: 0.82; }
 .reply-bar .reply-off { min-height: 20px; min-width: 20px; padding: 0; opacity: 0.55; }
 .ask-card .ask-reply { min-height: 24px; padding: 2px 8px; opacity: 0.78; }
-.end-strip { background-image: linear-gradient(to bottom, alpha(@baude_inside, 0), @baude_inside 60%); min-height: 40px; }  /* (a chat scrolled up: "End", its newest messages, BaudeInternal#472) */
-.end-to { color: inherit; margin: 0 10px 2px 0; font-weight: 600; min-height: 22px; padding: 0 8px; }
 .summary-pin { background-color: @baude_inside; padding: 2px 0 4px; border-bottom: 1px solid @baude_rule; }  /* (over the chat's text as it scrolls under) */
 .composer-actions button { min-width: {composer.button}; min-height: {composer.button}; padding: 0; }
 .feedback-actions button { min-width: 34px; min-height: 34px; padding: 0; }

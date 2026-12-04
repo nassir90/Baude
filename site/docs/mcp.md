@@ -32,7 +32,7 @@ The Claude and Codex subscriptions a host's chats run on (every reachable host's
 
 ### `start_session`
 
-Start a new session on a host of the mesh: a chat of its own, listed in Baude's left bar as New session's chats are, not one of your own native subagents (Claude Code's Agent tool, Codex's agents), which work inside this chat. Give it one of the host's models and a task and, unless wait is false, wait for its answer. It runs as a chat there, in cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its id and its host's come back, to message it again (message_chat). Which subscription it runs on matters: subscriptions says how much of each one's limits is used; pick one with room (account). To run a command or read a file on another machine, ssh does it, sooner and for nothing. A session is for work worth a chat of its own: a feature or line of work given its own session (the person asking for one, say), a cheaper model for a cheap task, another subscription, or a host that stays up longer than this chat's.
+Start a new session on a host: a chat of its own in Baude's left bar, not one of your native subagents (Claude Code's Agent tool, Codex's agents). Do the work in this chat by default. Use a session only when the user asked for one, or for a separate line of work, a cheaper model, another subscription, or a host that stays up longer. To run a command or read a file on another machine, use ssh instead. Give it a prompt (it doesn't see this chat) and, unless wait is false, wait for its answer. It runs in cwd on that host (its home if none), in Auto mode unless you pick a lower one; permissions it needs wait for its user. Its id and host come back for message_chat. subscriptions shows which account has room (account).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -43,10 +43,10 @@ Start a new session on a host of the mesh: a chat of its own, listed in Baude's 
 | `account` | string |  | The subscription it runs on, of those that host has for its model's provider (subscriptions: an id or a name; "" for the CLI's own sign-in), in place of the one it'd take (yours, on this host; else that host's default) |
 | `cwd` | string |  | The folder on that host it works in |
 | `title` | string |  | Its title in the list |
-| `mode` | `auto` \| `acceptEdits` \| `default` \| `plan` |  | Its permission mode (default: auto; a model with no modes runs in default) |
+| `mode` | `auto` \| `acceptEdits` \| `default` \| `plan` |  | Its permission mode: auto (default), or a lower one. Never above auto; a model with no modes runs in default |
 | `wait` | boolean |  | Wait for its answer (default true) |
-| `timeout_s` | integer |  | How long to wait (default 600) |
-| `asked` | boolean |  | true only if the person asked for a new session (or a session of its own) for this; otherwise they're asked first whether to do it here, in this chat, instead |
+| `timeout_s` | integer |  | Seconds to wait (default 600, at most 3600). If it runs out the session keeps working: read_chat shows it |
+| `asked` | boolean |  | true only when the user, in their own words, asked for a new session for this. Never set it yourself to skip the question. Otherwise, with someone there to answer, they're asked first; if they pick Do Here, do the work in this chat |
 
 ### `chats`
 
@@ -59,7 +59,7 @@ The chats on a host (this one if none's given), newest first: each one's id, tit
 
 ### `bot_docs`
 
-List your Bot's docs tree, read one document, or write one; another Bot's too, by its session or name (to learn from it, or to merge two Bots). Its memory is Home.md within docs/. A Bot's subchat uses the Bot's host even when it runs elsewhere in the mesh.
+List your Bot's docs, read one document (path relative to docs/), or write one. Pass session (id or name) to use another Bot's, to learn from it or to merge two Bots. Your memory is Home.md.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -71,7 +71,7 @@ List your Bot's docs tree, read one document, or write one; another Bot's too, b
 
 ### `read_chat`
 
-What a chat on a host said last: its last messages, yours and its.
+The last messages of a chat (default 6): who said each, and the text.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -81,15 +81,15 @@ What a chat on a host said last: its last messages, yours and its.
 
 ### `message_chat`
 
-Send a message to another chat or Bot on a host, as its user would, and unless wait is false wait for its answer. Only when the user asked for this.
+Send a message to another chat or Bot. It sees it marked as from you, not from its user. Waits for its answer unless wait is false; if the wait runs out, it keeps working and read_chat shows it. Only when the user asked for this.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string | yes |  |
+| `session` | string | yes | The chat's or Bot's session id, or a Bot's name (chats lists them) |
 | `text` | string | yes | What to say, in full: it doesn't see this chat |
 | `host` | string |  | Its host's id or name; looked for if none |
 | `wait` | boolean |  | Wait for its answer (default true) |
-| `timeout_s` | integer |  |  |
+| `timeout_s` | integer |  | Seconds to wait (default 600, at most 3600) |
 
 ### `tasks`
 
@@ -134,7 +134,7 @@ Make one of your tasks, or change one (by its id; a field left out kept as it wa
 
 ### `run_task`
 
-Run one of your tasks now, its form filled with inputs (the rest by default). Your own task's run is started and given at once (wait true: waited for until it ends or asks you, as you can only answer once this turn's over); another Bot's is waited for until it ends (wait false: at once). Gives its record and log; task_run reads it again.
+Run one of your tasks now, its form filled from inputs (the rest by default). Your own task's run comes back at once, unless wait is true: then it waits until it ends or asks you (you answer once this turn's over). Another Bot's task waits until it ends, unless wait is false. Gives its record and log; task_run reads it again.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -142,7 +142,7 @@ Run one of your tasks now, its form filled with inputs (the rest by default). Yo
 | `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string | yes |  |
 | `inputs` | object |  |  |
-| `wait` | boolean |  |  |
+| `wait` | boolean |  | Wait for the run to end. Default: false for your own task, true for another Bot's |
 
 ### `task_run`
 

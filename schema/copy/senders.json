@@ -2,7 +2,7 @@
   "description": "Who a message passed to a chat is from (a Bot, a chat, a subagent, a host, and where), and where a host is, as the chats' bubbles and the hosts list say it.",
   "messages": {
     "bot": "{$name}, a Bot",
-    "bot_unnamed": "a Bot, a Bot",
+    "bot_unnamed": "a Bot",
     "chat": "“{$name}”",
     "chat_unnamed": "a chat",
     "subagent": "subagent “{$name}”",

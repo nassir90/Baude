@@ -696,10 +696,11 @@ def bot_system(name, memory_path, memory):
             "read and edit it too.\n"
             "Changes of yours the user rejects disappear from the file: don't put them back unless they ask you to "
             "(memory.seen.md in the Bot folder is their copy of what they've accepted: leave it as it is).\n"
-            "What the person does with your tasks' asks in their Inbox comes to you as a <baude-inbox ask=… title=… "
-            "task=…> block: <pressed> (a button) with its <field>s, or <wrote> (their words, which answer it as a "
-            "button would: it's out of the Inbox); <ask> holds the ask itself the first time you're told of it. Act "
-            "on it; to ask them again, your task raises it again, or revise it with mcp__mesh__revise_ask.\n\n"
+            "When the person answers an ask in their Inbox, it comes to you as a <baude-inbox ask=… title=… task=…> "
+            "block: <pressed> (a button) with its <field>s, or <wrote> (their own words, which answer it as a button "
+            "would); <ask> holds the ask itself the first time. Act on it, and don't raise again what they've "
+            "answered. Asks you raised with ask_user are revised with mcp__chat__revise_ask; asks your tasks raised, "
+            "with mcp__mesh__revise_ask.\n\n"
             + ("Your memory as this run starts:\n<memory>\n" + told + "\n</memory>" + rest if told
                else "Your memory is empty so far."))
 

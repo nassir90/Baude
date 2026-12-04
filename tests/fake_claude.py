@@ -1127,7 +1127,9 @@ def main():
             keep("user", msg["message"], **({"uuid": msg["uuid"]} if msg.get("uuid") else {}))  # (as claude: its uuid)
             turns += 1
             state["messages"] += 1
-            text = msg["message"]["content"] if isinstance(msg["message"]["content"], str) else ""
+            content = msg["message"]["content"]  # (blocks, an image's beside the words: the words read, as claude does)
+            text = content if isinstance(content, str) else " ".join(
+                b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
             # "BACKGROUND" / "SUBAGENT" scripts; "...HOLD" keeps the task running until stopped; "SUBAGENT OPEN" keeps
             # the turn going after the subagent starts, until an interrupt
             delay = None if "HOLD" in text else 0.6

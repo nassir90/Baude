@@ -207,6 +207,18 @@ def main():
     assert "<baude-inbox" in line and "<wrote>" in line, "told as one block: its words, answered"
     idle(alpha, sid)
     print("  written in the box: sent the asking chat", flush=True)
+    seen = len(log())  # (an image attached to what's written: the agent's sent it as a chat's are, #546)
+    img = {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                       "data": base64.b64encode(PNG).decode()}}
+    assert head.ask({"op": "inbox_say", "ask": aid, "text": "Like this one.", "attachments": [img]})["op"] == \
+        "inbox_done"
+    wait(lambda: any('"type": "image"' in ln for ln in log()[seen:] if "Like this one." in ln),
+         "the words and the image given the chat")
+    bad = head.ask({"op": "inbox_say", "ask": aid, "text": "x",
+                    "attachments": [{"type": "text", "text": "not a picture"}]})
+    assert bad["op"] == "error", bad
+    idle(alpha, sid)
+    print("  an image attached in the box: sent the asking chat with the words", flush=True)
 
     got = tool(head, alpha, sid, "revise_ask", {"ask": aid, "body": ASK["body"].replace("(none yet)", "dots")})
     print(f"  revise_ask: {got}", flush=True)

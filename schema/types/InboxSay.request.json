@@ -25,6 +25,13 @@
     "text": {
       "type": "string",
       "description": "What they wrote."
+    },
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "Images and PDFs attached to what's written (BaudeInternal#546): each a chat box's content block, {type: image|document, source: {type: base64, media_type, data}, title?}; at most 10, each at most 10 MB."
     }
   },
   "required": [

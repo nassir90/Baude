@@ -118,7 +118,11 @@
           "id": {"type": "string"},
           "text": {"type": "string"},
           "at": {"type": "number"},
-          "pending": {"type": "boolean", "description": "The asking chat has not taken this comment into a turn yet."}
+          "pending": {"type": "boolean", "description": "The asking chat has not taken this comment into a turn yet."},
+          "attachments": {"type": "array", "description": "The images and PDFs attached to it (BaudeInternal#546), kept with the asks' pictures by sha.",
+            "items": {"type": "object", "properties": {"kind": {"type": "string"}, "media_type": {"type": "string"},
+              "name": {"type": "string"}, "sha": {"type": "string"}, "size": {"type": "integer"}},
+              "required": ["kind", "sha"], "additionalProperties": false}}
         },
         "required": ["id", "text", "at", "pending"],
         "additionalProperties": false

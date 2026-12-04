@@ -744,3 +744,132 @@ class ChatRefCompleter(metalook.RefCompleter):
             self.forget()
             return found
         return super().handle_key(keyval, state)
+
+
+IMAGE_NAME = re.compile(r"\S+\.(?:png|jpe?g|gif|webp|heic|tiff?|bmp|svg)|[a-z][\w+.-]*://\S+", re.I)
+
+
+class AttachTray:
+    """What's attached to a box to send (Attachment's: images, PDFs, files), and the strip that shows them over it,
+    each with its ×: picked (pick), dropped or pasted (paste: copied files, or a copied image; text pasted as text),
+    as the chat's box and the Inbox's reply box both take them (BaudeInternal#546). changed(): as they change; note(
+    text): what couldn't be attached; only: the kinds it takes (None: every one)."""
+
+    def __init__(self, input_view, changed=lambda: None, note=lambda _t: None, only=None):
+        self.input, self.changed, self.note, self.only = input_view, changed, note, only
+        self.items = []
+        self.row = Gtk.Box(spacing=6)
+        self.strip = Gtk.ScrolledWindow(child=self.row, visible=False, vexpand=False,
+                                        vscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True)
+
+    def set_items(self, items):
+        self.items = list(items)
+        self.refresh()
+
+    def add(self, att):
+        if self.only is not None and att.kind not in self.only:
+            return self.note(wording.say("chat_notes.cant_attach_file", path=att.path or att.name))
+        self.items.append(att)
+        self.refresh()
+
+    def remove(self, att):
+        self.items.remove(att)
+        self.refresh()
+
+    def refresh(self):
+        self.changed()  # (an attachment begins a chat too)
+        while (c := self.row.get_first_child()) is not None:
+            self.row.remove(c)
+            widgets.discard(c)
+        for att in self.items:
+            self.row.append(attachment_widget(att, 48, self.remove))
+        self.strip.set_visible(bool(self.items))
+
+    def attach_paths(self, paths):
+        for path in paths:
+            if path and os.path.isfile(path):
+                self.add(Attachment.from_path(path))
+            elif path:
+                self.note(wording.say("chat_notes.cant_attach_file", path=path))
+
+    def attach_texture(self, texture):
+        try:
+            self.add(Attachment.from_texture(texture))
+        except (GLib.Error, ValueError) as e:
+            self.note(wording.say("chat_notes.cant_attach_image", why=str(e)))
+
+    def pick(self, parent):
+        dlg = Gtk.FileDialog(title="Attach files", modal=True)
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        for name, mimes in (("All files", None),
+                            ("Images & PDFs", ["image/*", "application/pdf"])):
+            f = Gtk.FileFilter(name=name)
+            for m in mimes or []:
+                f.add_mime_type(m)
+            if mimes is None:
+                f.add_pattern("*")
+            filters.append(f)
+        dlg.set_filters(filters)
+
+        def done(d, res):
+            try:
+                files = d.open_multiple_finish(res)
+            except GLib.Error:
+                return
+            self.attach_paths([files.get_item(i).get_path() for i in range(files.get_n_items())])
+        dlg.open_multiple(parent, None, done)
+
+    def paste(self):
+        """Copied files, or a copied image, attached. An image copied with text beside it: the image, if the text's
+        only its name or address (a browser's, Finder's: IMAGE_NAME), else the text (a spreadsheet's cells, copied
+        with a picture of them). Returns False to let text paste."""
+        clip = self.input.get_clipboard()
+        formats = clip.get_formats()
+        image = clipboard_has(formats, Gdk.Texture, ("image/",))
+
+        def got_texture(c, res):
+            try:
+                self.attach_texture(c.read_texture_finish(res))
+            except GLib.Error as e:
+                self.note(wording.say("chat_notes.paste_failed", why=e.message))
+
+        def got_text(c, res):
+            try:
+                text = c.read_text_finish(res) or ""
+            except GLib.Error as e:
+                text = None
+                if not image:
+                    self.note(wording.say("chat_notes.paste_failed", why=e.message))
+            if image and (not text or IMAGE_NAME.fullmatch(text.strip())):
+                c.read_texture_async(None, got_texture)  # (the image's own name or address: the image's meant)
+            elif text:
+                buf = self.input.get_buffer()
+                buf.begin_user_action()  # (one step to undo, as GTK's own paste)
+                buf.delete_selection(True, True)
+                buf.insert_at_cursor(text)
+                buf.end_user_action()
+                self.input.scroll_mark_onscreen(buf.get_insert())
+
+        def image_or_text():
+            if clipboard_has(formats, GObject.TYPE_STRING, ("text/plain", "text/uri-list")):
+                clip.read_text_async(None, got_text)
+            elif image:
+                clip.read_texture_async(None, got_texture)
+
+        if clipboard_has(formats, Gdk.FileList, ("text/uri-list", "x-special/gnome-copied-files")):
+            def got_files(c, res):
+                try:
+                    paths = [f.get_path() for f in c.read_value_finish(res).get_files()]
+                except GLib.Error as e:
+                    self.note(wording.say("chat_notes.paste_failed", why=e.message))
+                    return
+                if paths and all(paths):
+                    self.attach_paths(paths)
+                else:  # (web addresses, not files here: the image beside them, else the text they are)
+                    image_or_text()
+            clip.read_value_async(Gdk.FileList, GLib.PRIORITY_DEFAULT, None, got_files)
+            return True
+        if not image:
+            return False
+        image_or_text()
+        return True

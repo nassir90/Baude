@@ -196,7 +196,8 @@ def main():
     assert head.ask({"op": "inbox_say", "ask": aid, "text": "Can the line one have dots?"})["op"] == "inbox_done"
     ask = alpha.inbox.asks[aid]
     comment = ask["comments"][-1]
-    assert comment["text"] == "Can the line one have dots?" and not comment["pending"], comment
+    assert comment["text"] == "Can the line one have dots?", comment
+    wait(lambda: not comment["pending"], "the words taken by the chat (delivered after the answer: #560)")
     assert ask["status"] == "answered" and ask["answer"]["text"] == "Can the line one have dots?", ask["answer"]
     assert all(a["status"] == "answered" for a in asks(head) if a["id"] == aid), "written back to: Dismissed"
     wait(lambda: told(mark, "Can the line one have dots?"), "the person's words in the chat")

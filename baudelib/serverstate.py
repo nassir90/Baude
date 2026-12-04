@@ -543,6 +543,7 @@ class Session:
         prompt = " ".join((self.meta.get("prompt") or "").split())
         return {"id": self.id, "title": self.meta.get("title") or info.get("title") or prompt[:90] or None,
                 "cwd": self.meta.get("cwd"), "model": self.meta.get("model"), "effort": self.meta.get("effort"),
+                "fast": bool(self.meta.get("fast")),
                 "mode": self.meta.get("mode"), "group": self.meta.get("group"), "created": self.made(),
                 "said": max(info.get("said") or 0, self.meta.get("said") or 0) or self.meta.get("created"),
                 "updated": mtime or self.meta.get("created"), "size": size, "state": self.state(),

@@ -105,6 +105,8 @@ class ServerSessions:
         if tools and (conn is None or run["program"] != "claude"):
             raise ValueError("app_tools are a head's, for a claude here")
         meta = {"id": str(uuid.uuid4()), "cwd": cwd, "model": model, "effort": run["effort"], "mode": run["mode"],
+                **({"fast": True} if params.get("fast") and run["program"] == "claude" else {}),  # (Claude's fast
+                # mode: #440)
                 "group": self.group_of(params), "title": params.get("title") or None,
                 "prompt": params.get("prompt") or "", "created": time.time(), "options": options,
                 "fork_from": (src.meta.get("cli_id") or src.id) if src else None,
@@ -377,6 +379,9 @@ class ServerSessions:
                     extra[at:at] = rules
                 else:
                     extra += ["--allowedTools", *rules]
+        if s.meta.get("fast") and run["program"] == "claude" and models.fast_capable(s.meta.get("model")) and \
+                claude.has_flag(self.exe or claude.claude_exe(), "--fast-mode"):  # (Claude's fast mode, as it was
+            extra += ["--fast-mode", "on"]  # left, where its model and its claude have it: #440)
         servers, rules = self.agent_tools(s, run["program"])
         if servers:
             extra += ["--mcp-config", json.dumps({"mcpServers": servers})]
@@ -684,6 +689,10 @@ class ServerSessions:
             s.meta[key] = undo[2]
         elif sub == "apply_flag_settings" and "effortLevel" in (request.get("settings") or {}):
             s.meta["effort"] = request["settings"]["effortLevel"]
+        if sub == "apply_flag_settings" and "fastMode" in (request.get("settings") or {}) and \
+                models.model_program(s.meta.get("model")) == "claude":  # (kept: its next claude starts so too; put
+            undo = ("fast", bool(s.meta.get("fast")), bool(request["settings"]["fastMode"]))  # back if it says no,
+            s.meta["fast"] = undo[2]                                                          # #440)
         if models.model_program(s.meta.get("model")) == "codex":
             s.meta["effort"] = models.codex_effort(self.codex_models(s.meta.get("profiles", {}).get("codex", "")), s.meta["model"], s.meta.get("effort"))
         self.save(s)

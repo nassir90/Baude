@@ -628,7 +628,7 @@ class WindowProc:
         effort = (self.local_effort if model_program(self.model) == "pi" else self.effort) \
             if self.effort_dd.get_sensitive() else None
         reply = r.call({"op": "start", "draft": True, "prompt": "", "cwd": self.run_cwd, "model": self.model,
-                        "effort": effort, "mode": self.mode, "env": claudelib.claude_env(),
+                        "effort": effort, "mode": self.mode, "env": claudelib.claude_env(), **self.fast_param(),
                         "group": getattr(self, "draft_group", "")}, timeout=10)
         if reply.get("op") != "started":
             self.set_host_error(f"{THIS_MACHINE}'s host process didn't start a chat: {baudelib.wire.said(reply)}", global_=True)
@@ -665,7 +665,7 @@ class WindowProc:
         effort = (self.local_effort if model_program(self.model) == "pi" else self.effort) \
             if self.effort_dd.get_sensitive() else None
         params = {"op": "start", "cwd": self.run_cwd, "model": self.model, "effort": effort, "mode": self.mode,
-                  "env": claudelib.claude_env(), "group": ""}  # (Baude's own chats: in no group)
+                  "env": claudelib.claude_env(), "group": "", **self.fast_param()}  # (Baude's own chats: in no group)
         if self.session_id and find_session(self.session_id):
             params["adopt"], params["cwd"] = self.session_id, self.recorded_cwd()
         else:  # (a new chat: in the group it was started in, its draft not made: start_draft)

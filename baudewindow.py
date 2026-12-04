@@ -237,6 +237,11 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.mode_dd = ChoiceDropDown([], wording.say("chat_header.mode_tip"), self.on_mode_changed)
         self.effort_dd = ChoiceDropDown([], wording.say("chat_header.effort_tip"), self.on_effort_changed)
         self.effort_dd.set_sensitive(False)
+        # (Claude's fast mode, beside the model, only while it's one that has it: on_fast_toggled, BaudeInternal#440)
+        self.fast = False
+        self.fast_btn = Gtk.ToggleButton(icon_name="baude-fast-symbolic", tooltip_text=wording.say("chat_header.fast_tip"),
+                                         valign=Gtk.Align.CENTER, visible=False)
+        self.fast_btn.connect("toggled", self.on_fast_toggled)
         self.set_cwd(opts.cwd)
         self.sidebar_btn = Gtk.ToggleButton(icon_name="sidebar-show-symbolic",
                                             tooltip_text="Sessions sidebar (Ctrl+B)")
@@ -296,6 +301,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         header.pack_end(self.mode_dd)
         header.pack_end(self.effort_dd)
         header.pack_end(self.model_dd)
+        header.pack_end(self.fast_btn)
         header.pack_end(self.provider_dd)
         prefs = Gio.SimpleAction.new("settings", None)
         prefs.connect("activate", lambda *_: self.open_settings())

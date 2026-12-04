@@ -31,7 +31,8 @@
     "baudelib/accounts.py:set_switch",
     "baudelib/accounts.py:exhausted",
     "baudelib/serversessions.py:subscription_disabled",
-    "baudelib/accounts.py:set_auto_resume"
+    "baudelib/accounts.py:set_auto_resume",
+    "hostfilter.py:HostsFilter"
   ],
   "copy": [
     "subscriptions",
@@ -679,6 +680,16 @@
       "source": [
         {
           "issue": "BaudeInternal#294"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#544, paraphrased) the host selector in the subscriptions menu and other settings is finicky, especially to go to just this machine; maybe back to a shift-select UI",
+      "rule": "Every Hosts filter (Subscriptions, Dependencies, Access, the Inbox's Running: one, hostfilter.HostsFilter) picks a clicked host alone and closes; Shift or Ctrl (⌘) and a click adds or takes away one, the menu left open.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#544"
         }
       ]
     }

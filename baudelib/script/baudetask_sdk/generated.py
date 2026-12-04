@@ -3313,6 +3313,13 @@ class TranscriptReply(Obj):
     """
 
 
+class Trusted(Obj):
+    """The chat's folder trusted: Claude takes its permission rules from its next start.
+
+        session (string): The session's id.
+    """
+
+
 class Unarchived(Obj):
     """unarchive's answer.
 
@@ -3411,8 +3418,8 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
          "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeFileReply": ThemeFileReply,
          "ThemeRemoved": ThemeRemoved, "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply,
-         "TranscriptReply": TranscriptReply, "Unarchived": Unarchived, "Unlinked": Unlinked, "Updating": Updating,
-         "WaitsOnReply": WaitsOnReply}
+         "TranscriptReply": TranscriptReply, "Trusted": Trusted, "Unarchived": Unarchived, "Unlinked": Unlinked,
+         "Updating": Updating, "WaitsOnReply": WaitsOnReply}
 Obj._types.update(TYPES)
 
 
@@ -5460,6 +5467,18 @@ class Ops(Area):
         """
         return self._call("transcript", {"session": session, "offset": offset,
                                          "limit": limit}, host, TranscriptReply)
+
+    def trust_folder(self, *, session=None, folder=None, config=None, host=None):
+        """trust_folder (TrustFolder): Claude Code told to trust a chat's folder (its .claude.json's
+        projects[folder].hasTrustDialogAccepted), as its stderr asked when it ignored the folder's permission rules
+        (BaudeInternal#545): the config one of the host's Claude configs, the folder the chat's or one it's in.
+        Answered with trusted.
+
+            session (string): The chat's id.
+            folder (string): The folder to trust, as Claude named it.
+            config (string): The .claude.json Claude named, to write it in.
+        """
+        return self._call("trust_folder", {"session": session, "folder": folder, "config": config}, host, Obj)
 
     def unarchive(self, *, session=None, host=None):
         """unarchive (Unarchive): A session listed to all again.

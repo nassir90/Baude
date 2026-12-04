@@ -1420,10 +1420,14 @@ class InboxPage(Gtk.ScrolledWindow):
                                       else "done")
                 else:
                     row.dot.set_state("working" if s.get("state") == "working" else "inactive")
-                    tag = Gtk.Label(label=running_said(s), valign=Gtk.Align.CENTER, ellipsize=Pango.EllipsizeMode.END,
-                                    max_width_chars=34)  # (its model and host: what runs it, where, #519)
-                    tag.add_css_class("row-tag")
-                    before_dot(row, tag)
+                    model, host = running_said(s)  # (what runs it, where: #519; the model by its icon, #557)
+                    if model:
+                        before_dot(row, model_tag(s.get("model") or "", model))
+                    if host:
+                        tag = Gtk.Label(label=host, valign=Gtk.Align.CENTER, ellipsize=Pango.EllipsizeMode.END,
+                                        max_width_chars=20)
+                        tag.add_css_class("row-tag")
+                        before_dot(row, tag)
                 row.info = info
                 self.others.append(row)
                 for run in s.get("task_runs") or [] if group is running else []:  # (its tasks' runs under it: #530)
@@ -1479,11 +1483,21 @@ def host_key_of(s):
 
 
 def running_said(s):
-    """What a running chat runs on, as Running's rows say it: its model, then its host."""
+    """What a running chat runs on, as Running's rows say it: (its model's name, its host's)."""
     from sessionlist import THIS_MACHINE, remote_name
     r = s.get("server") or s.get("remote")
     model = providerslib.model_name(s.get("model") or "", ((r.info or {}).get("models") if r is not None else None) or ())
-    return " · ".join(x for x in (model, THIS_MACHINE if r is None or r.mine else remote_name(r)) if x)
+    return model, THIS_MACHINE if r is None or r.mine else remote_name(r)
+
+
+def model_tag(value, name):
+    """A model as a row says what runs it: its family's icon, then its name, quiet, not in a pill (BaudeInternal#557)."""
+    box = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER, css_classes=["row-model"])
+    if (icon := pickers.model_icon(value, name)) is not None:
+        box.append(Gtk.Image.new_from_icon_name(icon))
+    box.append(Gtk.Label(label=name, ellipsize=Pango.EllipsizeMode.END, max_width_chars=22,
+                         css_classes=["dim-label", "caption"]))
+    return box
 
 
 def task_run_row(run, under, info):

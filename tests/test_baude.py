@@ -3180,6 +3180,97 @@ def test_reading_place_kept_as_the_panel_opens(app):
         close(win)
 
 
+def test_maximise_the_chat_and_back(app):
+    """Maximise (Ctrl+Shift+Enter, from the box too): both bars away; again, the ones that were shown back. A bar opened
+    meanwhile: it maximises again from there (BaudeInternal#523)."""
+    win = app.window()
+    try:
+        win.show_panel(True)
+        pump(0.6)
+        was = (win.sidebar_slide.target, win.panel_slide.target)
+        assert was[1], was
+        win.activate_action("win.maximise", None)
+        pump(0.6)
+        assert not win.sidebar_slide.target and not win.panel_slide.target
+        assert win.lookup_action("maximise").get_state().get_boolean()
+        win.input.grab_focus()  # (the key from the box: maximise, not Send)
+        win.input.get_buffer().set_text("not sent")
+        sent = len(win.sent_messages()) if hasattr(win, "sent_messages") else None
+        for ctl in list(win.observe_controllers()):
+            if isinstance(ctl, Gtk.ShortcutController) and ctl.get_propagation_phase() == Gtk.PropagationPhase.CAPTURE:
+                for i in range(ctl.get_n_items()):
+                    sc = ctl.get_item(i)
+                    if sc.get_trigger().to_string() == "<Shift><Control>Return":
+                        sc.get_action().activate(Gtk.ShortcutActionFlags.EXCLUSIVE, win, None)
+        pump(0.6)
+        assert (win.sidebar_slide.target, win.panel_slide.target) == was, "back as it was"
+        assert win.input.get_buffer().get_text(*win.input.get_buffer().get_bounds(), True) == "not sent"
+        assert not win.lookup_action("maximise").get_state().get_boolean()
+        win.toggle_maximised()
+        pump(0.4)
+        win.show_panel(True)  # (a bar opened while maximised: maximised again from here)
+        pump(0.4)
+        win.toggle_maximised()
+        pump(0.4)
+        assert not win.panel_slide.target and not win.sidebar_slide.target
+    finally:
+        close(win)
+
+
+def test_hosts_filter_click_picks_one_shift_adds(app):
+    """Settings' Hosts filter (Subscriptions' too, one now): a plain click on a host picks it alone and closes the
+    menu; Shift (or Ctrl) and a click adds it, the menu left open (BaudeInternal#544)."""
+    import hostfilter
+    win = app.window()
+    try:
+        seen = []
+        f = hostfilter.HostsFilter(win, "test_hosts_pick", lambda: seen.append(1), every=True)
+        assert f.picked() == "all"
+
+        class Click:
+            def __init__(self, state):
+                self.state, self.claimed = state, False
+
+            def get_current_event_state(self):
+                return self.state
+
+            def set_state(self, s):
+                self.claimed = s == Gtk.EventSequenceState.CLAIMED
+        plain = Click(Gdk.ModifierType(0))
+        f.clicked(plain, "local")
+        assert f.picked() == ["local"] and seen, f.picked()
+        f.checks["local"].set_active(False)  # (the check toggling itself as the click's let go of: not a pick)
+        assert f.picked() == ["local"] and f.checks["local"].get_active() and not f.alone
+        shift = Click(Gdk.ModifierType.SHIFT_MASK)
+        f.clicked(shift, "local")
+        assert not f.alone and f.picked() == ["local"], "with Shift: the check's own toggle does it"
+        f.clicked(plain, "local")
+        f.alone_done()  # (no toggle came after it: the flag's gone all the same)
+        assert not f.alone
+        import subscriptionpage
+        assert subscriptionpage.hosts_here is hostfilter.hosts_here, "one list of hosts"
+    finally:
+        baude.save_settings(test_hosts_pick=None)
+        close(win)
+
+
+def test_untrusted_folder_said_plainly(app):
+    """Claude's stderr saying a workspace isn't trusted (its rules ignored): a plain note and Trust This Folder, not
+    the raw line (BaudeInternal#545)."""
+    win = app.window()
+    try:
+        line = ('Ignoring 1 permissions.allow entry from .claude/settings.json: this workspace has not been trusted. '
+                'Run Claude Code interactively here once and accept the trust dialog, or set projects["/w"].'
+                'hasTrustDialogAccepted: true in /nowhere/.claude.json.')
+        win.h_stderr({"type": "_stderr", "text": line})
+        pump(0.2)
+        texts = [l.get_label() for l in find(win.transcript, Gtk.Label)]
+        assert any("trust /w yet" in x for x in texts) and not any("Stderr:" in x for x in texts), texts
+        assert any(b.get_label() == "Trust This Folder" for b in find(win.transcript, Gtk.Button))
+    finally:
+        close(win)
+
+
 def test_own_session_is_not_active_elsewhere(app):
     """Back to a chat baude itself just ran: its fresh writes aren't another program's."""
     folder = os.path.join(TMP, "own")
@@ -3612,36 +3703,37 @@ def test_subscriptions_host_filter(app):
     """Settings → Subscriptions (BaudeInternal#318, #371): the host picked beside New session's by default; All hosts,
     or two picked, a section each, named; Group By Provider, still a section per host; ticking a host leaves the menu
     as it is (made once); the pick and the view kept."""
+    import hostfilter
     import subscriptionpage
     import widgets
     win = app.window()
     hosts = [("local", {"via": "local"}, "local"), ("lab", {"via": "ssh", "dest": "lab"}, "Lab")]
-    old = subscriptionpage.hosts_here
-    subscriptionpage.hosts_here = lambda _w: hosts
+    old = hostfilter.hosts_here, subscriptionpage.hosts_here  # (one list: the Hosts filter's, #544)
+    hostfilter.hosts_here = subscriptionpage.hosts_here = lambda _w: hosts
     widgets.save_settings(subscription_hosts=None, subscription_view=None)
     try:
         page = subscriptionpage.Page(win)
         assert [s.host for s in page.sections] == ["local"] and not page.sections[0].named
         popover = page.hosts_btn.get_popover()
-        page.checks["lab"].set_active(True)
+        page.hosts_btn.checks["lab"].set_active(True)
         assert page.hosts_btn.get_popover() is popover, "the menu made once: left open as it's ticked"
         assert [s.host for s in page.sections] == ["local", "Lab"] and page.sections[1].named
         page.by_provider.emit("clicked")
         assert [s.host for s in page.sections] == ["local", "Lab"], "a section a host, grouped by provider all the same"
-        page.every.set_active(True)
+        page.hosts_btn.every.set_active(True)
         assert page.hosts_btn.get_label() == "All hosts"
-        assert all(c.get_sensitive() for c in page.checks.values()), "All hosts locks none of them (#383)"
-        page.checks["lab"].set_active(False)
-        assert page.picked() == ["local"] and not page.every.get_active(), "unticked from all: the rest picked"
-        page.checks["lab"].set_active(True)
-        assert page.picked() == "all", "every one ticked: All hosts"
-        page.every.set_active(False)
-        assert page.picked() == [] and page.sections == [], "all, unticked: none"
-        page.every.set_active(True)
+        assert all(c.get_sensitive() for c in page.hosts_btn.checks.values()), "All hosts locks none of them (#383)"
+        page.hosts_btn.checks["lab"].set_active(False)
+        assert page.hosts_btn.picked() == ["local"] and not page.hosts_btn.every.get_active(), "unticked from all: the rest picked"
+        page.hosts_btn.checks["lab"].set_active(True)
+        assert page.hosts_btn.picked() == "all", "every one ticked: All hosts"
+        page.hosts_btn.every.set_active(False)
+        assert page.hosts_btn.picked() == [] and page.sections == [], "all, unticked: none"
+        page.hosts_btn.every.set_active(True)
         again = subscriptionpage.Page(win)
-        assert again.picked() == "all" and again.view() == "provider", "kept"
+        assert again.hosts_btn.picked() == "all" and again.view() == "provider", "kept"
     finally:
-        subscriptionpage.hosts_here = old
+        hostfilter.hosts_here, subscriptionpage.hosts_here = old
         widgets.save_settings(subscription_hosts=None, subscription_view=None)
         close(win)
 

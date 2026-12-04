@@ -162,12 +162,7 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
     val composer = remember { ComposerState() }
     var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     val caretLine = field.text.substring(0, field.selection.end.coerceIn(0, field.text.length)).count { it == '\n' }
-    val quoteIndent = with(LocalDensity.current) { Tokens.Markdown.quotePad.toSp() }
-    val look = remember(field.text, caretLine, c, quoteIndent) {
-        ComposerLook(caretLine, { false }, null, c.fg, Tokens.Color.reference, Tokens.Color.referenceTint,
-            Type.body.fontSize * Tokens.Markdown.h1.toFloat(), Type.body.fontSize * Tokens.Markdown.h2.toFloat(),
-            SpanStyle(fontFamily = CodeFont.family, fontSize = Tokens.Font.mono), quoteIndent)
-    }
+    val look = rememberComposerLook(field.text, caretLine)
     val id = FeedbackDraft.id
     Mesh.tick.value
     val up = Mesh.reached("feedback").filter { (h, _) -> Mesh.hosts.any { it.id == h } } // (a host of yours that files it)

@@ -1642,6 +1642,7 @@ ZOOM_MODS = ("<Control>", "<Meta>") if sys.platform == "darwin" else ("<Control>
 
 SETTINGS_KEY = "<Meta>comma" if sys.platform == "darwin" else "<Control>comma"  # (⌘, as a Mac app's Settings…)
 FEEDBACK_KEY = "<Meta>period" if sys.platform == "darwin" else "<Control>period"  # (Send Feedback…, over whatever's open)
+MAXIMISE_KEY = "<Control><Shift>Return <Control><Shift>KP_Enter"  # (the chat alone, and back: as terminals maximise)
 META_KEY = "<Control>m"  # (Meta shown and focused, or closed if open; Control on macOS too: ⌘M is Minimize)
 
 

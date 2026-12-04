@@ -24,6 +24,7 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib, Gtk, Pango  # noqa: E402
 
 import meta  # noqa: E402  (Meta, the helper in the side panel: Record's too; see meta.py)
+import panels  # noqa: E402
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; see widgets.py)
 import telemetryview  # noqa: E402  (its chats' activity, told to this machine's host)
 from chatparts import QueuedTurn, SenderTurn, UserTurn  # noqa: E402
@@ -1669,7 +1670,38 @@ class WindowDrafts:
 
     def h_stderr(self, msg):
         own = model_program(self.model) != "claude"  # (apple-claude and pi-claude say things there for the chat)
+        from baudelib import claudetrust
+        if not own and (said := claudetrust.untrusted(msg["text"])) is not None:
+            return self.untrusted_note(*said)
         self.note(msg["text"] if own else wording.say("chat_notes.stderr", text=msg["text"]))
+
+    def untrusted_note(self, folder, config, n):
+        """Claude ignoring a folder's permission rules as it isn't trusted (BaudeInternal#545): said plainly, Trust This
+        Folder beside it, which tells Claude to (its host's, for a host's chat), not a line telling you to edit JSON."""
+        label = self.note(wording.say("chat_notes.untrusted", folder=folder, n=n))  # (the folder named: what's trusted)
+        go = Gtk.Button(label=wording.say("chat_notes.trust"), css_classes=["flat"], halign=Gtk.Align.START)
+        sid, remote = self.session_id, self.remote
+
+        def trusted(reply=None):
+            if reply is not None and reply.get("op") == "error":
+                return self.note(reply.get("error") or "")
+            go.set_sensitive(False)
+            go.set_label(wording.say("chat_notes.trusted_next"))
+
+        def press(_b):
+            if remote is not None:
+                remote.request({"op": "trust_folder", "session": sid, "folder": folder, "config": config},
+                               lambda r: GLib.idle_add(lambda: trusted(r) and False))
+                return
+            from baudelib import claudetrust
+            try:
+                claudetrust.trust(folder, config, self.run_cwd)
+            except (ValueError, OSError) as e:
+                return self.note(str(e))
+            trusted()
+        go.connect("clicked", press)
+        self.add(go)
+        return label
 
     def h_system(self, msg):
         st = msg.get("subtype")
@@ -1899,6 +1931,10 @@ class WindowDrafts:
         if show:
             self.panel.show_page(page or ("agents" if any(t.get("task_type") == "local_agent"
                                                           for t in self.running_tasks()) else "processes"))
+
+    def toggle_maximised(self):
+        """The chat alone in the window (Ctrl+Shift+Enter, ☰ → Maximise): panels.toggle_maximised's."""
+        panels.toggle_maximised(self, (self.sidebar_slide, self.panel_slide))
 
     def toggle_meta(self):
         """Ctrl+M (widgets.META_KEY), from anywhere in the window: Meta shown (show_meta), or closed if it's open

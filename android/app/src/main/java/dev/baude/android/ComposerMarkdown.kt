@@ -1,5 +1,9 @@
 package dev.baude.android
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -568,4 +572,53 @@ class ComposerLook(
             Triple(Regex("(?<![\\w*])\\*(?!\\s)[^*\\n]+(?<!\\s)\\*(?![\\w*])"), "italic", 1),
         )
     }
+}
+
+
+/** A box's look (ComposerLook) at the chat's sizes and colours, made again as its text, caret line or what it knows
+ * change: one setup for every box that shows markdown as it reads (the chat's, Feedback's, a side page's, a Bot's
+ * docs: BaudeInternal#552). */
+@androidx.compose.runtime.Composable
+fun rememberComposerLook(text: String, caretLine: Int, known: (String) -> Boolean = { false },
+                         atSearch: IntRange? = null): ComposerLook {
+    val c = LocalBaude.current
+    val quoteIndent = with(androidx.compose.ui.platform.LocalDensity.current) { Tokens.Markdown.quotePad.toSp() }
+    return androidx.compose.runtime.remember(text, caretLine, atSearch, known, c, quoteIndent) {
+        ComposerLook(caretLine, known, atSearch, c.fg, Tokens.Color.reference, Tokens.Color.referenceTint,
+            Type.body.fontSize * Tokens.Markdown.h1.toFloat(), Type.body.fontSize * Tokens.Markdown.h2.toFloat(),
+            SpanStyle(fontFamily = CodeFont.family, fontSize = Tokens.Font.mono), quoteIndent)
+    }
+}
+
+/** Markdown edited as it reads (BaudeInternal#552: a Bot's memory and docs formatted and editable, not raw text):
+ * value, markdown, in the box styled by its look and edited by the chat's box's rules (composerEdit, composerKey);
+ * onChange given the markdown back. */
+@androidx.compose.runtime.Composable
+fun MarkdownField(value: String, onChange: (String) -> Unit, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier,
+                  enabled: Boolean = true) {
+    val c = LocalBaude.current
+    var field by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(TextFieldValue(value)) }
+    if (toMarkdown(field.text) != value) { // (changed from outside it: its host's copy, a change taken or put back)
+        val end = value.length
+        field = TextFieldValue(value, TextRange(field.selection.start.coerceAtMost(end), field.selection.end.coerceAtMost(end)))
+    }
+    val composer = androidx.compose.runtime.remember { ComposerState() }
+    val caretLine = field.text.substring(0, field.selection.end.coerceIn(0, field.text.length)).count { it == '\n' }
+    val look = rememberComposerLook(field.text, caretLine)
+    androidx.compose.foundation.text.BasicTextField(field, { now ->
+        val was = field
+        field = composerEdit(field, now, composer)
+        // (only what was written is a change: a tap moving the caret, or the box's bullets made over a "* " it was
+        // given, isn't: nothing's saved for it)
+        if (now.text != was.text && toMarkdown(field.text) != toMarkdown(was.text)) onChange(toMarkdown(field.text))
+    }, enabled = enabled, textStyle = Type.body.copy(color = c.fg), cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accentBg),
+        visualTransformation = look, modifier = modifier.onPreviewKeyEvent { e ->
+            if (e.type != androidx.compose.ui.input.key.KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            composerKey(e, field, composer)?.let { now ->
+                val was = field
+                field = now
+                if (toMarkdown(now.text) != toMarkdown(was.text)) onChange(toMarkdown(now.text))
+                true
+            } ?: false
+        })
 }

@@ -1491,3 +1491,29 @@ def _(app):
                                                    f"it: file://{folder}/index.html#L1."}])
     T.pump(0.8)
     return win
+
+
+@scene("64-chat-maximised", "Ctrl+Shift+Enter (☰ → Maximise): the chat alone, both bars slid away; again, "
+                            "back as it was", size=(1100 + SIDEBAR, 460))
+def _(app):
+    win = app.window(opts())
+    win.render_assistant([{"type": "text", "text": "The tokenizer's hot loop is 2.4× faster; the table and the chart "
+                                                   "are in bench/."}])
+    win.show_panel(True)
+    T.pump(0.8)
+    win.toggle_maximised()
+    T.pump(0.8)
+    return win
+
+
+@scene("65-untrusted-folder", "Claude ignoring a folder's permission rules as it isn't trusted: said plainly, with "
+                              "Trust This Folder", size=(1000 + SIDEBAR, 300))
+def _(app):
+    win = app.window(opts())
+    win.render_assistant([{"type": "text", "text": "I'll list the build folder."}])
+    win.h_stderr({"type": "_stderr", "text": 'Ignoring 1 permissions.allow entry from .claude/settings.json: this '
+                  'workspace has not been trusted. Run Claude Code interactively here once and accept the trust '
+                  'dialog, or set projects["/Users/you/projects/app"].hasTrustDialogAccepted: true in '
+                  '/Users/you/.config/baude/accounts/claude-0b10/.claude.json.'})
+    T.pump(0.6)
+    return win

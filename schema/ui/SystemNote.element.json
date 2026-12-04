@@ -220,7 +220,8 @@
   ],
   "scenes": [
     "51b-resumed-after-writing",
-    "51c-claude-events"
+    "51c-claude-events",
+    "65-untrusted-folder"
   ],
   "decisions": [
     {
@@ -231,6 +232,16 @@
         {
           "session": "b3845b21-55ac-4aab-a769-fb8517403c51",
           "message": "e824fbc9-b33f-4a3a-8e0c-8ebf94acd120"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#545, paraphrased) Claude's trust needs to be presented better when there are permission overrides: its stderr says to edit a .claude.json",
+      "rule": "Every app says Claude ignoring an untrusted folder's permission rules as a plain note with Trust This Folder, which trusts it in that host's own Claude config (its account's), not the raw stderr line.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#545"
         }
       ]
     }

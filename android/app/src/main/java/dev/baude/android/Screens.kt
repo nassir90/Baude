@@ -201,13 +201,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val mentionShown = if (mention != null && found!!.first.isEmpty() && " " in mention.second) { marks.at = -1; null } else mention
     val caretLine = field.text.substring(0, field.selection.end.coerceIn(0, field.text.length)).count { it == '\n' }
     val atRange = mentionShown?.let { it.first until field.selection.end }
-    val quoteIndent = with(LocalDensity.current) { Tokens.Markdown.quotePad.toSp() }
-    val look = remember(field.text, caretLine, atRange, known, c, quoteIndent) {
-        ComposerLook(caretLine, known, atRange, c.fg, Tokens.Color.reference, Tokens.Color.referenceTint,
-            Type.body.fontSize * Tokens.Markdown.h1.toFloat(), Type.body.fontSize * Tokens.Markdown.h2.toFloat(),
-            androidx.compose.ui.text.SpanStyle(fontFamily = CodeFont.family, fontSize = Tokens.Font.mono),
-            quoteIndent)
-    }
+    val look = rememberComposerLook(field.text, caretLine, known, atRange)
     var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     var fieldX by remember { mutableStateOf(0f) }
     var boxX by remember { mutableStateOf(0f) }

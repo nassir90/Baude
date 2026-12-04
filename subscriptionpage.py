@@ -138,19 +138,7 @@ class Ask:
             self.ch.close()
 
 
-def hosts_here(win):
-    """The hosts Subscriptions can show, as [(key, where, name)]: this machine's first, then each other one reached now
-    (the network's: its Remotes alive)."""
-    from sessionlist import THIS_MACHINE, network, remote_name
-    out = [("local", {"via": "local"}, THIS_MACHINE)]
-    try:
-        remotes = network().remotes()
-    except Exception:  # noqa: BLE001 (no network yet: this machine's only)
-        remotes = []
-    for r in remotes:
-        if r.state == "alive" and not r.mine and not r.phone:
-            out.append((r.key, r.where, remote_name(r)))
-    return out
+from hostfilter import hosts_here  # noqa: E402,F401  (the hosts to pick: Settings' Hosts filter's, one list)
 
 
 class Page(Adw.PreferencesPage):
@@ -179,7 +167,8 @@ class Page(Adw.PreferencesPage):
         for key, button in self.sorts.items():  # (each pressed: ascending, descending, then neither: by name)
             button.connect("clicked", lambda _b, key=key: self.set_sort(key))
             sorts.append(button)
-        self.hosts_btn = Gtk.MenuButton(valign=Gtk.Align.CENTER, tooltip_text=wording.say("subscriptions.hosts"))
+        import hostfilter  # (the Hosts filter Settings' other pages have: one, BaudeInternal#544)
+        self.hosts_btn = hostfilter.HostsFilter(self.win, "subscription_hosts", lambda: self.show_sections())
         bar = Adw.WrapBox(child_spacing=18, line_spacing=8)  # (no card round it: Group By, Sort By, then Add and the
         for said, choice in (("subscriptions.group_by", views), ("subscriptions.sort_by", sorts)):  # hosts' menu, #375;
             part = Gtk.Box(spacing=8)                     # wrapping onto another line where the window's narrow: never
@@ -209,7 +198,6 @@ class Page(Adw.PreferencesPage):
             button.connect("clicked", lambda _b, view=view: self.set_view(view))       # not grouped, #701's follow-up)
         self.sync_views()
         self.sync_sorts()
-        self.make_menu()
         self.show_sections()
 
     def view(self):
@@ -256,65 +244,9 @@ class Page(Adw.PreferencesPage):
                              if on else name)
             (button.add_css_class if on else button.remove_css_class)("sort-on")
 
-    def default_key(self):
-        """The host picked beside New session's key, as hosts_here has it (this machine's: local)."""
-        where, name = self.win.terminal_host()
-        return next((k for k, w, n in hosts_here(self.win) if w == where or n == name), "local")
-
-    def picked(self):
-        """The hosts picked, by key ("all": every one there is; [] none), the host picked beside New session till
-        any are picked."""
-        from widgets import load_settings
-        got = load_settings().get("subscription_hosts")
-        return got if got == "all" or isinstance(got, list) else [self.default_key()]
-
-    def pick(self, keys):
-        from widgets import save_settings
-        save_settings(subscription_hosts=keys)
-        self.sync_checks()
-        self.show_sections()
-
-    def make_menu(self):
-        """The filter's menu, made once (ticking leaves it open): All hosts, then a check for each host."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6,
-                      margin_start=6, margin_end=6)
-        self.every = Gtk.CheckButton(label=wording.say("subscriptions.all_hosts"))
-        self.every.connect("toggled", lambda b: not self.syncing and self.pick(
-            "all" if b.get_active() else []))  # (all, or, unticked, none: BaudeInternal#383)
-        box.append(self.every)
-        self.checks, self.syncing = {}, False
-        for key, _where, name in hosts_here(self.win):
-            check = Gtk.CheckButton(label=name)
-            check.connect("toggled", lambda b, key=key: not self.syncing and self.toggled(key, b.get_active()))
-            box.append(check)
-            self.checks[key] = check
-        self.hosts_btn.set_popover(Gtk.Popover(child=box))
-        self.sync_checks()
-
-    def toggled(self, key, on):
-        """A host ticked or unticked: from All hosts, the others stay picked (All hosts unticked); every one ticked,
-        All hosts again."""
-        picked = self.picked()
-        now = set(self.checks) if picked == "all" else set(picked)
-        now = (now | {key}) if on else (now - {key})
-        self.pick("all" if now >= set(self.checks) else sorted(now))
-
-    def sync_checks(self):
-        """The menu's checks, and the button's label, as what's picked is."""
-        picked, self.syncing = self.picked(), True
-        try:
-            self.every.set_active(picked == "all")
-            for key, check in self.checks.items():
-                check.set_active(picked == "all" or key in picked)  # (never locked: one unticked from all, the rest)
-        finally:
-            self.syncing = False
-        names = {k: n for k, _w, n in hosts_here(self.win)}
-        self.hosts_btn.set_label(wording.say("subscriptions.all_hosts") if picked == "all" else
-                                 ", ".join(names.get(k, k) for k in picked) or wording.say("subscriptions.no_hosts"))
-
     def show_sections(self):
         """A section for each host under the filter, its rows laid out by arrange."""
-        hosts, picked = hosts_here(self.win), self.picked()
+        hosts, picked = hosts_here(self.win), self.hosts_btn.picked()
         shown = hosts if picked == "all" else [h for h in hosts if h[0] in picked]
         for section in self.sections:
             section.stop_timer()
@@ -423,8 +355,8 @@ class Page(Adw.PreferencesPage):
         then that kind's own Add on that host; every section of that host read again after."""
         adders = {"claude": add_claude, "codex": add_codex, "antigravity": add_antigravity}
         hosts = hosts_here(self.win)
-        picked = self.picked()
-        first = next((k for k, _w, _n in hosts if picked == "all" or k in picked), self.default_key())
+        picked = self.hosts_btn.picked()
+        first = next((k for k, _w, _n in hosts if picked == "all" or k in picked), self.hosts_btn.default_key())
         keys = [k for k, _w, _n in hosts]
         rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
         host_row = Adw.ComboRow(title=wording.say("new_session.host"),

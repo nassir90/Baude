@@ -642,7 +642,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
                                 .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) {
-                                ChatRow(item, runningSaid(item)) { open(item.hostId, item.id) }
+                                ChatRow(item, Mesh.label(item.hostId).ifBlank { null }, runningModel(item)) { open(item.hostId, item.id) }
                                 item.s.taskRuns.orEmpty().forEach { run -> TaskRunRow(run) { open(item.hostId, item.id) } }
                             }
                         }
@@ -673,14 +673,13 @@ private fun OnCard(skin: Skin?, content: @Composable () -> Unit) {
 
 /** A chat's row as home draws it: a Bot's with its picture and name, another's its title; tag: what it asks. */
 @Composable
-private fun ChatRow(item: Item, tag: String?, onClick: () -> Unit) {
-    if (item.bot != null && !dead(item.hostId)) BotRow(item, false, tag, onClick) else SessionRow(item, emptySet(), false, tag, onClick)
+private fun ChatRow(item: Item, tag: String?, model: String? = null, onClick: () -> Unit) {
+    if (item.bot != null && !dead(item.hostId)) BotRow(item, false, tag, model, onClick)
+    else SessionRow(item, emptySet(), false, tag, model, onClick)
 }
 
-/** What a running chat runs on, as Running's rows say it (inboxview.running_said): its model, then its host. */
-private fun runningSaid(item: Item): String =
-    listOfNotNull(modelName(item.s.model, models(item.hostId))?.ifBlank { null }, Mesh.label(item.hostId).ifBlank { null })
-        .joinToString(" · ")
+/** A running chat's model's name, as Running's rows say it beside its host's (inboxview.running_said). */
+private fun runningModel(item: Item): String? = modelName(item.s.model, models(item.hostId))?.ifBlank { null }
 
 /** A Bot's task's run in Running, under the Bot's row: Task “name”, running; tapped, its Bot. */
 @Composable

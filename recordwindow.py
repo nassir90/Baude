@@ -306,6 +306,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         menu.append(markdownview.COPY_LINK, "win.copylink")
         menu.append(wording.say("window.copy_transcript"), "win.copyreport")
         view = Gio.Menu()
+        view.append(wording.say("window.maximise"), "win.maximise")  # (the page alone, and back: as Baude's, #523)
         view.append(wording.say("meta_settings.full_width"), "win.fullwidth")
         view.append(wording.say("code_view.wrap"), "win.codewrap")
         menu.append_section(None, view)
@@ -376,6 +377,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
             ((chat := chatfind.ChatFind.for_focus(self)) is not None and chat.open()) or self.find_in_code()
         widgets.first_keys(self, (("<Control>b F9", lambda: self.left_slide.toggle()),
                                   (" ".join(m + "f" for m in widgets.ZOOM_MODS), find)))
+        panels.maximise_action(self, lambda: panels.toggle_maximised(self, (self.left_slide, self.right_slide)))
         import telemetryview
         telemetryview.watch(self, "record", network())  # (its chats' activity, told to this machine's host)
         for triggers, fn in (("<Control><Alt>b", lambda: self.right_slide.toggle()),

@@ -557,7 +557,7 @@ BOTS = {"Write the release notes for 2.4": "Juniper", "Plan the Q1 roadmap": "Fe
 
 
 def lab_bots(win):
-    """Two of lab-mac's chats made Bots (Juniper and Fern), as Make Bot makes them, and the sidebar showing them; made
+    """Two of lab-mac's chats made Bots (Juniper and Fern), as Promote makes them, and the sidebar showing them; made
     chats again as the window goes, for the next scene."""
     server = NET["lab"][0]
 
@@ -582,7 +582,7 @@ def _(app):
     return win
 
 
-@scene("55w-network-make-bot", "Right-click a chat on lab-mac → Make Bot: its picture, Choose Picture, and the "
+@scene("55w-network-make-bot", "Right-click a chat on lab-mac → Promote: its picture, Choose Picture, and the "
                                "Bot's name, the chat's title to keep or type over")
 def _(app):
     win = network_window(app, None)

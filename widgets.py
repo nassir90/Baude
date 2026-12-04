@@ -17,7 +17,6 @@ import struct
 import weakref
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -39,7 +38,7 @@ import pointers  # noqa: E402
 import fontsetup  # noqa: E402  (the code font, and its size beside the prose)
 from baudelib import tokens  # noqa: E402  (the measures and colours below: schema/tokens, the Android app's too)
 from baudelib import icons  # noqa: E402  (schema/icons: every app's icons, the Android app's too)
-from baudelib import wording  # noqa: E402
+from baudelib import atomicfile, wording  # noqa: E402
 
 
 # the sizes for what's drawn here: the text's, and an icon's in px (16 at 1.0); Baude's Settings → Size sets them
@@ -382,20 +381,11 @@ def save_settings(**changes):
     written (watch_settings) never reads half of it. Made new (Baude's or Record's first save), full-width text is on."""
     fresh = {} if os.path.exists(_settings_path()) else {"full_width": True}
     settings = {**fresh, **load_settings(), **changes}
-    path, written = os.path.realpath(_settings_path()), None  # (a link to it kept a link)
+    path = os.path.realpath(_settings_path())  # (a link to it kept a link)
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path), prefix=".settings-", suffix=".json",
-                                         delete=False) as f:
-            written = f.name
-            json.dump(settings, f, indent=2)
-        os.replace(written, path)
+        atomicfile.write_json(path, settings, mode=0o600, indent=2)  # (a full disk: kept in memory, said once)
     except OSError:
-        if written is not None and os.path.exists(written):
-            try:
-                os.remove(written)
-            except OSError:
-                pass
+        pass
     if _watch["seen"] is not None:  # (this process's own change: no news to it)
         _watch["seen"].update({k: v for k, v in changes.items() if k in SHARED_SETTINGS})
 

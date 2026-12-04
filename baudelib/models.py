@@ -11,7 +11,7 @@ import re
 import shutil
 import time
 
-from baudelib import icons, wording
+from baudelib import atomicfile, icons, wording
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # (apple-claude/ and pi-claude/ are beside baudelib/)
 
@@ -598,15 +598,8 @@ def remember_window(value, tokens):
             or said_window(value) == tokens:
         return
     path = said_windows_path()
-    part = f"{path}.{os.getpid()}"  # (written whole, then put in its place: Baude and Record both keep it)
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(part, "w") as f:
-            json.dump(said_windows() | {value: tokens}, f)
-        os.replace(part, path)
-    except (OSError, TypeError, ValueError):
-        with contextlib.suppress(OSError):
-            os.remove(part)  # (none left half written)
+    with contextlib.suppress(OSError, TypeError, ValueError):  # (whole, then in its place: Baude and Record keep it)
+        atomicfile.write_json(path, said_windows() | {value: tokens})
 
 
 def launch(model, mode, effort, session_id=None, resumed=False):

@@ -611,10 +611,10 @@ class ServerRunning:
             with open(os.path.join(folder, f"capture-{n}.png"), "wb") as f:
                 f.write(png)
             lines += [f"## Capture {n}", "", f"![capture {n}](capture-{n}.png)", ""]
-        _write_text(os.path.join(folder, "feedback.md"), "\n".join(lines))
+        _write_text(os.path.join(folder, "feedback.md"), "\n".join(lines), strict=True)
         _write_json(os.path.join(folder, "captures.json"), [
             {"image": f"capture-{n}.png", "size": [width, height], "regions": regions, "text": []}
-            for n, (_, width, height, regions) in enumerate(captures, 1)])
+            for n, (_, width, height, regions) in enumerate(captures, 1)], strict=True)
         shown = fixes.upload_note_pictures(folder, repo, f"baude-note-{note}") if captures else {}
         body = (text.strip() or "(no text)")[:60000] + ("\n\n## Context\n" + "\n".join(f"- {c[:300]}" for c in context[:20]) if context
                                         else "") + "".join(f"\n\n## Capture {n}\n\n![capture {n}]({shown[n]})" if n in shown else
@@ -1752,9 +1752,9 @@ class ServerRunning:
             if "base_mtime" in base and _mtime(path) != base["base_mtime"]:
                 return {"refused": wording.say("host_errors.memory_changed"), **self.memory_now(path, seen_path)}
             os.makedirs(folder, mode=0o700, exist_ok=True)
+            _write_text(path, str(text), strict=True)  # (not kept: said, not taken for written: #537)
             if seen is not None:
-                _write_text(seen_path, str(seen))
-            _write_text(path, str(text))
+                _write_text(seen_path, str(seen), strict=True)
         self.version_docs(folder)
         return self.memory_now(path, seen_path)
 

@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from baudelib import notebooktools, wording
+from baudelib import atomicfile, notebooktools, wording
 
 LIMIT = 8 * 1024 * 1024  # (a listing's text, at most: past it, the pages' text isn't sent, said as too big)
 _LOCK = threading.Lock()  # (one write to the file at a time, here)
@@ -284,11 +284,8 @@ def _save(saved, path):
     backup(path)
     try:
         saved.setdefault("notes", "markdown")
-        with open(path + ".host.tmp", "w", encoding="utf-8") as f:
-            json.dump(saved, f, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(path + ".host.tmp", path)
+        if not atomicfile.write_json(path, saved, sync=True, indent=1):
+            return "the disk is full"
     except OSError as e:
         return f"records.json: {e}"
     return None
@@ -367,11 +364,7 @@ def _edits_read(saved):
 
 def _edits_write(edits):
     path = edits_path()
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({"edits": edits}, f, indent=1, ensure_ascii=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(path + ".tmp", path)
+    atomicfile.write_json(path, {"edits": edits}, sync=True, strict=True, indent=1, ensure_ascii=False)  # (callers say why)
 
 
 def _edits_moved(moved):

@@ -26,7 +26,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from baudelib import wording
+from baudelib import atomicfile, wording
 from baudelib.selfupdate import settings_path
 
 PROVIDERS = ("claude", "codex", "antigravity")
@@ -748,11 +748,7 @@ def note_limits(folder, key, info):
         mine = kept.get(key) if isinstance(kept.get(key), dict) else {}
         mine.update({name: {**window, "seen": now} for name, window in found.items()})
         kept[key] = mine
-        os.makedirs(folder, exist_ok=True)
-        part = f"{path}.{os.getpid()}.part"
-        with open(part, "w", encoding="utf-8") as f:
-            json.dump(kept, f)
-        os.replace(part, path)
+        atomicfile.write_json(path, kept)
     return spent
 
 
@@ -781,11 +777,7 @@ def note_quota(folder, key, limits):
             kept = {}
         now = time.time()
         kept[key] = {name: {**window, "seen": now} for name, window in found.items()}
-        os.makedirs(folder, exist_ok=True)
-        part = f"{path}.{os.getpid()}.part"
-        with open(part, "w", encoding="utf-8") as f:
-            json.dump(kept, f)
-        os.replace(part, path)
+        atomicfile.write_json(path, kept)
 
 
 def forget_seen_limits(folder, key):
@@ -803,10 +795,7 @@ def forget_seen_limits(folder, key):
         if not isinstance(kept, dict) or key not in kept:
             return
         kept.pop(key, None)
-        part = f"{path}.{os.getpid()}.part"
-        with open(part, "w", encoding="utf-8") as f:
-            json.dump(kept, f)
-        os.replace(part, path)
+        atomicfile.write_json(path, kept)
 
 
 def seen_limits(folder, key):

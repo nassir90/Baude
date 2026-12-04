@@ -25,7 +25,7 @@ import time
 import uuid
 
 from baudelib import (
-    access, accounts, antigravity, codex, deciders, desktopchats, emissionlink, hosthealth, inbox, mesh, multiplexlink, phonebrowser, models, notes, providers, usagealerts,
+    access, accounts, antigravity, atomicfile, codex, deciders, desktopchats, emissionlink, hosthealth, inbox, mesh, multiplexlink, phonebrowser, models, notes, providers, usagealerts,
     selfupdate, tasks, telemetry, toolnames, wire,
     wording,
 )
@@ -154,6 +154,7 @@ class Server(ServerRunning, ServerSessions):
         self.telemetry = telemetry.Telemetry(self.state_dir, self.me["id"], changed=self.changed, log=self.log,
                                              found=self.found_procs, commit=self.commit)  # (its machine's chat events, samples and line
         # profiles: baudelib/telemetry.py)
+        atomicfile.log = self.log  # (a full disk's failed writes said in the host's log: BaudeInternal#537)
         self.health = hosthealth.Health(self.state_dir, changed=self.changed, log=self.log)  # (its machine's: the light)
         self.usage_alerts = usagealerts.UsageAlerts(self, self.state_dir, changed=self.changed)  # (Inbox's Warnings)
         self.health.watch.append(self.usage_alerts.look)

@@ -70,6 +70,14 @@
     "memory_objects": "{$size} · {$objects} Objects",
     "memory_grew": "+{$count} · {$size}",
     "nothing_grew": "Nothing Grew in the Last 10 Minutes",
-    "memory_trim": "Asked to Trim: Level {$level}"
+    "memory_trim": "Asked to Trim: Level {$level}",
+    "sample_machine": "Sample the Machine",
+    "sample_machine_tip": "Its load, memory, disks and battery each minute, with telemetry on or off",
+    "disk": "Disk",
+    "disk_activity": "Disk Reads · Writes",
+    "disk_rates": "{$read}/s · {$written}/s",
+    "battery": "Battery",
+    "battery_level": "{$n}%",
+    "battery_charging": "{$n}% · charging"
   }
 }

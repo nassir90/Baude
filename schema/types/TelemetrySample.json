@@ -59,6 +59,48 @@
       ],
       "description": "The share of the last 10 seconds, in percent, some task stalled waiting on memory (Linux's pressure stall information, some avg10); null where it has none."
     },
+    "disk_total": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The size of the disk the home folder is on, in bytes (#549)."
+    },
+    "disk_used": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "What's used of it, in bytes."
+    },
+    "disk_read": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Its disks' bytes read a second since the sample before (none the first time, or where it can't be told)."
+    },
+    "disk_write": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Its disks' bytes written a second since the sample before."
+    },
+    "battery": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Its battery's charge, in percent (none: no battery)."
+    },
+    "battery_charging": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Whether its battery's charging (or charged, on power)."
+    },
     "procs": {
       "type": "array",
       "items": {

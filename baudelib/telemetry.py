@@ -21,6 +21,8 @@ import datetime
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -28,6 +30,7 @@ import time
 from baudelib import aim, counters, deps, errorbook, funccount, lineprofile, memsnap, uiindex, wire
 
 SAMPLE_S = 5  # (how often the machine is sampled while it's on, someone at it)
+MACHINE_S = 60  # (how often the machine alone is, while telemetry's off and Sample the Machine's on: #473)
 PROCS_S = 30  # (how often its processes are, with it)
 AWAY_SAMPLE_S, AWAY_PROCS_S = 30, 120  # (the same with nobody at the machine)
 AWAY_IDLE_S = 300  # (no input for this long: nobody's at it)
@@ -496,6 +499,67 @@ def memory():
     return out
 
 
+def _disk_bytes():
+    """(bytes read, bytes written) by this machine's disks since it started, or None if that can't be told: Linux's
+    /proc/diskstats over its whole disks (/sys/block's, loop and RAM ones left out), macOS's IOKit block drivers'."""
+    try:
+        if sys.platform == "darwin":
+            text = subprocess.run(["ioreg", "-r", "-c", "IOBlockStorageDriver", "-k", "Statistics", "-d", "1"],
+                                  capture_output=True, text=True, timeout=5).stdout
+            read = sum(int(n) for n in re.findall(r'"Bytes \(Read\)"=(\d+)', text))
+            wrote = sum(int(n) for n in re.findall(r'"Bytes \(Write\)"=(\d+)', text))
+            return (read, wrote) if text else None
+        disks = {d for d in os.listdir("/sys/block") if not d.startswith(("loop", "ram", "zram"))}
+        read = wrote = 0
+        with open("/proc/diskstats") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) > 9 and parts[2] in disks:
+                    read += int(parts[5]) * 512
+                    wrote += int(parts[9]) * 512
+        return read, wrote
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def battery():
+    """This machine's battery, as a TelemetrySample's fields: its charge (percent) and whether it's charging; both
+    None for a machine without one (or where it can't be told)."""
+    out = {"battery": None, "battery_charging": None}
+    try:
+        if sys.platform == "darwin":
+            text = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=5).stdout
+            if m := re.search(r"(\d+)%;\s*([\w ]+?);", text):
+                out.update(battery=int(m.group(1)), battery_charging=m.group(2).strip() in ("charging", "charged",
+                                                                                           "finishing charge"))
+            return out
+        for name in sorted(os.listdir("/sys/class/power_supply")):
+            base = os.path.join("/sys/class/power_supply", name)
+            try:
+                with open(os.path.join(base, "type")) as f:
+                    if f.read().strip() != "Battery":
+                        continue
+                with open(os.path.join(base, "capacity")) as f:
+                    out["battery"] = int(f.read().strip())
+                with open(os.path.join(base, "status")) as f:
+                    out["battery_charging"] = f.read().strip() in ("Charging", "Full")
+                break
+            except (OSError, ValueError):
+                continue
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return out
+
+
+def disk_space():
+    """The disk the home folder's on: its size and what's used of it (bytes), as a TelemetrySample's fields."""
+    try:
+        u = shutil.disk_usage(os.path.expanduser("~"))
+        return {"disk_total": u.total, "disk_used": u.used}
+    except OSError:
+        return {"disk_total": None, "disk_used": None}
+
+
 class Telemetry:
     """A host's telemetry (its server's: server.telemetry). changed() is told when its state changes (Info's
     telemetry, which its machine's apps follow); found() is {pid: app} of the processes on its machine that tell it
@@ -520,6 +584,8 @@ class Telemetry:
         self.on = kept.get("on") is not False  # (on unless switched off)
         self.profiling = kept.get("line_profiling") is True  # (off unless switched on: it slows what it times)
         self.tracing = kept.get("trace_memory") is True  # (memory traced: off unless switched on, as profiling)
+        self.machine = kept.get("machine") is not False  # (the machine alone sampled, telemetry off: on unless off)
+        self.disk_was = None  # (the disks' bytes read and written as last sampled, and when: their rates' from)
         self.memory = memsnap.Snapper("host")  # (the host process's own snapshots, with its processes)
         named = kept.get("named") if isinstance(kept.get("named"), dict) else {}
         self.named = {a: [f for f in named[a] if isinstance(f, str)] for a in PROFILED
@@ -535,6 +601,8 @@ class Telemetry:
 
     def start(self):
         """Sampling (and the host's own profiling) started, if it's on."""
+        if (got := _disk_bytes()) is not None:  # (its disks as it starts: the first sample's rates from there)
+            self.disk_was = (time.time(), *got)
         errorbook.install()
         self._profile_host()
         self._run()
@@ -569,10 +637,14 @@ class Telemetry:
             self._write("profiles", [{**last, "picked": picked}])
 
     def _run(self):
+        """Sampling started again as the state has it: every SAMPLE_S, its processes too, while it's on; the machine
+        alone every MACHINE_S while only Sample the Machine is; none else (a thread of its own, its own wake)."""
         with self.lock:
-            if self.on and (self.thread is None or not self.thread.is_alive()):
-                self.wake.clear()
-                self.thread = threading.Thread(target=self._sampling, daemon=True, name="telemetry")
+            self.wake.set()  # (the one before stopped: its interval's another)
+            self.wake = threading.Event()
+            if self.on or self.machine:
+                self.thread = threading.Thread(target=self._sampling, args=(self.wake,), daemon=True,
+                                               name="telemetry")
                 self.thread.start()
 
     def stop(self):
@@ -599,21 +671,23 @@ class Telemetry:
                       "picked": [] if a in self.named else list(self.picked.get(a) or []),
                       "error": self.profiler.error if a == "host" else self.errors.get(a)} for a in PROFILED]
         return {"on": self.on, "line_profiler": self.has_lp, "line_profiling": self.profiling, "profiling": profiling,
-                "trace_memory": self.tracing}
+                "trace_memory": self.tracing, "machine": self.machine}
 
     def set(self, msg):
         """telemetry_set's: on or off, line profiling on or off, and what a process profiles (named, or its
         defaults again); kept, and the state returned."""
         self.has_lp = deps.present("line_profiler")
+        sampling = (self.on, self.machine)
         if isinstance(msg.get("on"), bool) and msg["on"] != self.on:
             self.on = msg["on"]
-            if self.on:
-                self._run()
-            else:
-                self.wake.set()
+            if not self.on:
                 self.cpu.clear()
                 with self.lock:
                     self.fronts.clear()
+        if isinstance(msg.get("machine"), bool):
+            self.machine = msg["machine"]
+        if (self.on, self.machine) != sampling:
+            self._run()
         if isinstance(msg.get("line_profiling"), bool):
             self.profiling = msg["line_profiling"]
             if self.profiling:
@@ -633,7 +707,7 @@ class Telemetry:
         tmp = os.path.join(self.dir, "state.json.tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"on": self.on, "line_profiling": self.profiling, "named": self.named,
-                       "trace_memory": self.tracing}, f)
+                       "trace_memory": self.tracing, "machine": self.machine}, f)
         os.replace(tmp, os.path.join(self.dir, "state.json"))
         self.changed()
         return self.state()
@@ -859,7 +933,7 @@ class Telemetry:
                 load = [round(x, 2) for x in os.getloadavg()]
             except OSError:
                 load = None
-            return {"at": round(now, 3), "load": load, **memory()}
+            return {"at": round(now, 3), "load": load, **memory(), **self.disks(now), **battery()}
         try:
             found = {pid: app for pid, app in self.found().items() if app in PROCS}
         except Exception as e:  # noqa: BLE001 (what couldn't be found: sampled without it)
@@ -893,7 +967,19 @@ class Telemetry:
             load = [round(x, 2) for x in os.getloadavg()]
         except OSError:
             load = None
-        return {"at": round(now, 3), "load": load, **memory(), "procs": procs}
+        return {"at": round(now, 3), "load": load, **memory(), **self.disks(now), **battery(), "procs": procs}
+
+    def disks(self, now):
+        """The home folder's disk's size and use, and its disks' bytes read and written a second since the sample
+        before (None the first time), as a TelemetrySample's fields (#549)."""
+        out = {**disk_space(), "disk_read": None, "disk_write": None}
+        got = _disk_bytes()
+        if got is not None:
+            was, self.disk_was = self.disk_was, (now, *got)
+            if was is not None and now > was[0]:
+                out["disk_read"] = max(0, round((got[0] - was[1]) / (now - was[0])))
+                out["disk_write"] = max(0, round((got[1] - was[2]) / (now - was[0])))
+        return out
 
     def away(self):
         """Nobody's at this machine: no input for AWAY_IDLE_S (macOS's), or (where that can't be told) no app here
@@ -911,7 +997,14 @@ class Telemetry:
         with self.lock:
             return not self.fronts and time.monotonic() - self.told_at > AWAY_IDLE_S
 
-    def _sampling(self):
+    def _sampling(self, wake):
+        if not self.on:  # (the machine alone, each MACHINE_S, till it's switched)
+            while not wake.wait(MACHINE_S):
+                try:
+                    self._write("metrics", [self.sample(procs=False)])
+                except Exception as e:  # noqa: BLE001 (a sample gone wrong: said, and the next one taken)
+                    self.log(f"telemetry: {type(e).__name__}: {e}")
+            return
         profiled = counted_at = time.monotonic()
         procs_at = 0.0
         aimed = int(time.time() // aim.ROTATE_S)
@@ -920,7 +1013,7 @@ class Telemetry:
         now = time.time()
         for pid, (cpu_s, _rss) in proc_stats(sorted(pids)).items():
             self.cpu.setdefault(pid, (now, cpu_s))
-        while not self.wake.wait(AWAY_SAMPLE_S if (away := self.away()) else SAMPLE_S):
+        while not wake.wait(AWAY_SAMPLE_S if (away := self.away()) else SAMPLE_S):
             try:
                 if time.monotonic() - counted_at >= counters.FLUSH_S:
                     counted_at = time.monotonic()

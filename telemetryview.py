@@ -847,6 +847,10 @@ class Page(Adw.PreferencesPage):
         self.collect = Adw.SwitchRow(title=wording.say("telemetry.collect"), sensitive=False)
         self.collect.connect("notify::active", lambda *_: self.switched())
         top.add(self.collect)
+        self.sample_machine = Adw.SwitchRow(title=wording.say("telemetry.sample_machine"),  # (#473: alone, cheap)
+                                            subtitle=wording.say("telemetry.sample_machine_tip"), sensitive=False)
+        self.sample_machine.connect("notify::active", lambda *_: self.switched_machine())
+        top.add(self.sample_machine)
         self.add(top)
         self.made, self.rows = {}, {}
         for key in GROUPS:  # (made once, in their order, shown as they're answered: never taken out and put back,
@@ -866,6 +870,11 @@ class Page(Adw.PreferencesPage):
         self.ask()
 
     def tick(self):
+        if self.get_mapped() and self.state and not self.state.get("on") and self.state.get("machine") and \
+                self.ticks % (60 // REFRESH_S or 1) == 0:  # (the machine alone: sampled each minute)
+            self.read({"from": time.time() - 180, "what": ["metrics"], "limit": 5}, self.took_metrics)
+        if self.get_mapped() and self.state and not self.state.get("on"):
+            self.ticks += 1
         if self.get_mapped() and self.state and self.state.get("on"):
             now = time.time()
             self.read({"from": max(self.sampled or 0, now - 3 * REFRESH_S), "what": ["metrics"], "limit": 20},
@@ -1050,9 +1059,13 @@ class Page(Adw.PreferencesPage):
         self.taking = True
         self.collect.set_active(bool(self.state.get("on")))
         self.collect.set_sensitive(True)
+        self.sample_machine.set_active(self.state.get("machine") is not False)
+        self.sample_machine.set_sensitive("machine" in self.state)  # (an older host: it's as telemetry is)
+        self.sample_machine.set_visible("machine" in self.state)
         self.taking = False
         if not self.state.get("on"):
-            self.group("machine", None, [row(wording.say("telemetry.off"), sensitive=False)])
+            if not self.state.get("machine") or "machine" not in self.groups:
+                self.group("machine", None, [row(wording.say("telemetry.off"), sensitive=False)])
             self.drop("processes")
         self.show_profiling()
         if self.trace_row is not None:
@@ -1062,6 +1075,11 @@ class Page(Adw.PreferencesPage):
             self.trace_row.set_sensitive(bool(self.state.get("on")))
             self.trace_row.set_visible("trace_memory" in self.state)
         return False
+
+    def switched_machine(self):
+        if not self.taking:
+            self.sample_machine.set_sensitive(False)
+            self.set({"machine": self.sample_machine.get_active()})
 
     def switched(self):
         if not self.taking:
@@ -1111,7 +1129,7 @@ class Page(Adw.PreferencesPage):
         if self.failed(reply):
             return False
         self.took_state(reply)
-        if not self.state or not self.state.get("on"):
+        if not self.state or not (self.state.get("on") or self.state.get("machine")):
             return False
         samples = reply.get("metrics") or []
         if not samples:
@@ -1129,6 +1147,16 @@ class Page(Adw.PreferencesPage):
                 "telemetry.memory_of", used=said_size(s.get("swap_used")), total=said_size(s["swap_total"]))))
         if s.get("memory_pressure") or s.get("memory_stall") is not None:
             rows.append(row(wording.say("telemetry.memory_pressure"), said_pressure(s)))
+        if s.get("disk_total"):  # (the home folder's disk, and its disks' reads and writes: #549)
+            rows.append(row(wording.say("telemetry.disk"), wording.say(
+                "telemetry.memory_of", used=said_size(s.get("disk_used")), total=said_size(s["disk_total"]))))
+        if s.get("disk_read") is not None and s.get("disk_write") is not None:
+            rows.append(row(wording.say("telemetry.disk_activity"), wording.say(
+                "telemetry.disk_rates", read=said_size(s["disk_read"]), written=said_size(s["disk_write"]))))
+        if s.get("battery") is not None:
+            rows.append(row(wording.say("telemetry.battery"), wording.say(
+                "telemetry.battery_charging" if s.get("battery_charging") else "telemetry.battery_level",
+                n=s["battery"])))
         self.group("machine", wording.say("telemetry.machine"), rows)
         with_procs = [x for x in samples if "procs" in x]  # (they're taken less often than the machine)
         if not with_procs:

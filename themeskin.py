@@ -615,6 +615,8 @@ viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
 window.scene-on, window.scene-on .baude-frame, window.scene-on .baude-frame headerbar,
 window.scene-on paned.main-split, window.scene-on paned.main-split > separator,
 window.scene-on .session-sidebar, window.scene-on .side-panel {{ background: none; background-color: transparent; }}
+window.scene-on .baude-frame.over-window {{ background-color: @window_bg_color; }}
+window.scene-on .baude-frame.over-window .baude-inside {{ background-color: @view_bg_color; }}
 window.scene-on .baude-frame headerbar .title {{ color: {h_ink}; text-shadow: 0 1px 6px {h_shadow}; }}
 window.scene-on .baude-frame headerbar, window.scene-on .baude-frame headerbar > windowhandle,
 window.scene-on .baude-frame headerbar > windowhandle > box {{ background: none; box-shadow: none; border: none; }}

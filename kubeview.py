@@ -38,6 +38,7 @@ from lookupkube import (  # noqa: E402,F401  (⌘K's engine: what a folder has)
     kube_get, kube_key, kube_local, kube_removed, kube_run, kube_seconds, kube_target, kube_tool, kubeconfig_paths,
 )
 from widgets import (  # noqa: E402,F401
+    over_window,
     WorkerPool, ensure_icons, find_label, full_time, inside, load_settings, paned_grip, pretty_path, save_settings,
     insert_actions, time_tip, toast, view_bar, _scales,
 )
@@ -476,7 +477,7 @@ class KubeView(Gtk.Box):
 
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, visible=False, focusable=True)
-        self.add_css_class("baude-frame")  # (the bar and the sidebar: theming.CSS; the rest the inside, set into it)
+        over_window(self)  # (the bar and the sidebar: theming.CSS; the rest the inside, set into it)
         ensure_icons()
         self.win, self.contexts, self.context, self.server = win, [], None, None  # (the context shown, its server)
         self.removed = None  # (the context shown when it went from the kubeconfig: what the view says, till another's picked)

@@ -1581,3 +1581,50 @@ def _(app):
     T.type_and_send(win, "Look:\n```\nkubectl -n shop rollout restart deployment/orders-api && kubectl -n shop rollout status deployment/orders-api --timeout=120s\n```")
     T.pump(1.5)
     return win
+
+
+def over_scene(app, open_view):
+    """A view over the window (☰ → Kubernetes, Databases) under the sample theme package, its scene behind the window:
+    drawn whole, not see-through to the scene and the window under it (BaudeInternal#422)."""
+    import themelook
+    from baudelib import themes
+    from scenes_themes import LANTERNS
+    themelook.pick(themes.install_package(LANTERNS))
+    win = open_view(app)
+    win.connect("unrealize", lambda *_: themelook.pick(None))  # (the scenes after it: Baude's own look)
+    T.wait_for(lambda: getattr(win, "scene_backdrop", None) is not None, "the scene")
+    T.pump(1.0)
+    return win
+
+
+@scene("38e-kubernetes-theme-package", "Kubernetes over the window under a theme package with a scene (Lanterns): "
+                                       "drawn whole, the scene and the chat not showing through it (#422)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    def open_view(app):
+        win, kv = kube_window(app)
+        kv.show_namespaces(["shop", "jobs"])
+        return win
+    return over_scene(app, open_view)
+
+
+@scene("38c-schema-theme-package", "Database schemas over the window under a theme package with a scene (Lanterns): "
+                                   "drawn whole (#422)", size=(1300 + SIDEBAR, H))
+def _(app):
+    def open_view(app):
+        win = app.window(opts())
+        sv = win.schema
+        sv.set_visible(True)
+        sv.schema, sv.database, sv.focus_column = schema_sample(), "builds", None
+        sv.servers, sv.dbs = [{"container": "builds-postgres-1", "user": "postgres", "version": "18"}], \
+            {"builds-postgres-1": ["builds"]}
+        sv.syncing = True
+        sv.server_dd.set_model(Gtk.StringList.new(["builds-postgres-1 (Postgres 18)"]))
+        sv.db_dd.set_model(Gtk.StringList.new(["builds"]))
+        sv.syncing = False
+        sv.show_namespace("public")
+        T.wait_for(lambda: sv.canvas.get_width() > 0 and sv.canvas.cards, "laid out")
+        T.pump(0.3)
+        sv.canvas.fit()
+        return win
+    return over_scene(app, open_view)

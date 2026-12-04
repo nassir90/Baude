@@ -17,6 +17,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from widgets import (  # noqa: E402
+    over_window,
     ensure_icons, find_label, inside, insert_actions, load_settings, paned_grip, save_settings, time_tip, toast,
     view_bar, _scales,
 )
@@ -188,7 +189,7 @@ class DockerView(Gtk.Box):
 
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, visible=False, focusable=True)
-        self.add_css_class("baude-frame")
+        over_window(self)
         ensure_icons()
         self.win, self.contexts, self.context, self.sections = win, [], None, []
         self.page = {"title": "Running", "key": "running", "what": "running containers"}

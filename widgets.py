@@ -1333,6 +1333,15 @@ INSIDE_GAP = tokens.px("gap.inside")  # (the inside, set this far into the frame
 # window's edge)
 
 
+def over_window(widget):
+    """widget a view over the whole window (☰ → Kubernetes, Databases, Docker, Terminal): drawn as the window's frame
+    is (CSS's .baude-frame, its inside set into it), and kept so over a theme's scene, where the window's own frame is
+    see-through (.over-window: themeskin's; BaudeInternal#422). Returns it."""
+    widget.add_css_class("baude-frame")
+    widget.add_css_class("over-window")
+    return widget
+
+
 def inside(widget, start=True, end=True, under_bar=False):
     """widget made the inside of the window (the box the work's read and written in, square, set into the frame:
     CSS's .baude-inside), its edges INSIDE_GAP in (start, end: on that side; a pane beside it has its own gap), its

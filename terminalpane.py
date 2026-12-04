@@ -128,7 +128,7 @@ class TerminalView(Gtk.Box):
 
     def __init__(self, win, host):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, visible=False, focusable=True)
-        self.add_css_class("baude-frame")  # (the bar: theming.CSS; the terminals the inside, set into it)
+        widgets.over_window(self)  # (the bar: theming.CSS; the terminals the inside, set into it)
         self.win, self.window = win, None
         bar = widgets.view_bar()
         title = Gtk.Label(label=wording.say("multiplex.terminal_menu"))

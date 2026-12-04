@@ -7896,6 +7896,17 @@ def test_status_bar_dots_say_its_working(app):
         close(win)
 
 
+def test_views_over_the_window_stay_whole_over_a_scene(app):
+    """Kubernetes, Databases, Docker and Terminal cover the window: drawn as its frame is, and kept so over a theme
+    package's scene, where the window's own frame is see-through (BaudeInternal#422)."""
+    win = app.window()
+    try:
+        for view in (win.kube, win.schema, win.docker, win.terminal):
+            assert view.has_css_class("baude-frame") and view.has_css_class("over-window"), view
+    finally:
+        close(win)
+
+
 def test_status_bar_has_no_session_id(app):
     """The bar along the bottom says what's going on, the folder and what it's cost, and not the session's id. (#103)"""
     win = app.window()

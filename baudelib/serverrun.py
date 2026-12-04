@@ -1179,6 +1179,11 @@ class ServerRunning:
                     s.proc.close_stdin()
                 self.changed()
                 return reply("cwd_set", session=s.id, cwd=cwd)
+            if op == "persist":  # (a finished Bot child kept: off its archive clock for good, as a message to it does)
+                self.bot_child_spoken_to(s)
+                self.save(s)
+                self.changed()
+                return reply("persisted", session=s.id)
             if op in ("archive", "unarchive"):  # (archived: its claude stopped, and listed only if asked for)
                 if op == "archive" and s.proc is not None:
                     s.proc.stopping = True

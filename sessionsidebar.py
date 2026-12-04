@@ -1120,6 +1120,11 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             box.append(cloud)
         elif info.get("held"):
             box.append(self.held_tag())
+        if info.get("bot_child_archive_at") and r is not None and not info.get("dead"):  # (keep it: BaudeInternal#548)
+            keep = Gtk.Button(label=wording.say("sidebar.persist"), valign=Gtk.Align.CENTER,
+                              css_classes=["flat", "row-persist"], tooltip_text=wording.say("sidebar.persist_tip"))
+            keep.connect("clicked", lambda _b, remote=r, sid=info["id"]: remote.request({"op": "persist", "session": sid}))
+            box.append(keep)
         box.append(dot)
         tip = [chat_name(info) or "", info.get("cwd") or "", self.held_tip(info)]
         if r is not None:

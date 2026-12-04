@@ -3851,9 +3851,20 @@ def test_finished_bot_child_sidebar_dim(app):
     """A finished Bot child is dimmed while its archive clock runs, then looks normal when spoken to."""
     win = app.window()
     try:
+        sent = []
+        from sessionlist import local_host
+        wait_for(lambda: local_host() is not None, "this machine's host")
+        host = local_host()
+        host.request = lambda msg, cb=None: sent.append(msg)  # (not sent: what's sent, looked at)
         info = {"id": "child", "title": "Helper", "cwd": win.cwd, "bot_child_archive_at": time.time() + 600}
         row = win.sidebar.session_row(info, depth=1)
         assert row.tree_anchor.has_css_class("dim-label")
+        info["remote"] = host  # (a host's: Persist, to keep it off the clock, BaudeInternal#548)
+        row = win.sidebar.session_row(info, depth=1)
+        keep = next(b for b in walk(row) if isinstance(b, Gtk.Button) and b.has_css_class("row-persist"))
+        keep.emit("clicked")
+        assert sent == [{"op": "persist", "session": "child"}], sent
+        del info["remote"]
         info["bot_child_archive_at"] = None
         row = win.sidebar.session_row(info, depth=1)
         assert not row.tree_anchor.has_css_class("dim-label")

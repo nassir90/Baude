@@ -1432,3 +1432,26 @@ def _(app):
     win.on_send()
     T.pump(1.5)
     return win
+
+
+@scene("61-bot-child-persist", "A Bot's finished chat on its archive clock: greyed, with Persist to keep it",
+       size=(320, 120))
+def _(app):
+    import time as _t
+    from sessionlist import local_host
+    win = app.window(opts())
+    T.wait_for(lambda: local_host() is not None, "this machine's host")
+    r = local_host()
+    r.request = lambda msg, done=None: None  # (not sent to the scene's real host)
+    rows = Gtk.ListBox(css_classes=["navigation-sidebar"], selection_mode=Gtk.SelectionMode.NONE, width_request=300)
+    for i, (title, done) in enumerate((("Summarise yesterday's logs", True), ("Check the deploy", False))):
+        info = {"id": f"c{i}", "title": title, "cwd": win.cwd, "remote": r,
+                "bot_child_archive_at": _t.time() + 600 if done else None}
+        rows.append(win.sidebar.session_row(info, depth=1, last=i == 1))
+    box = Gtk.Box(css_classes=["session-sidebar", "baude-sidebar"], margin_top=12, margin_bottom=12)
+    box.append(rows)
+    shown = Gtk.Window(child=box, application=win.get_application(), default_width=320, default_height=120)
+    shown.present()
+    T.pump(0.6)
+    win.close()
+    return shown

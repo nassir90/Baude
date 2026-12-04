@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
@@ -569,7 +571,7 @@ object Meta {
 @Composable
 fun MetaScreen(back: () -> Unit, open: (String, String) -> Unit) {
     Meta.opener = open
-    Column(Modifier.fillMaxSize().background(LocalBaude.current.frame)) {
+    Column(Modifier.fillMaxSize().background(LocalBaude.current.frame).imePadding().navigationBarsPadding()) {
         Bar(Wording.MetaSettings.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
         MetaControls()
         androidx.compose.foundation.layout.Box(Modifier.weight(1f)) { MetaPage(Meta.host.value ?: Mesh.hosts.firstOrNull()?.id.orEmpty(), true) }

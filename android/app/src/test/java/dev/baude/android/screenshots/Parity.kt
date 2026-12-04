@@ -425,7 +425,8 @@ abstract class Parity(private val theme: String, private val scene: String) {
                     gitScene?.optJSONArray("pick")?.let { a -> (0 until a.length()).map { a.getString(it) } }, gitScene?.optBoolean("every") == true)
                 if (github) dev.baude.android.PullStates.put(host.getString("id"), "$home/${first.getString("folder")}", // (gh's answer, as the chat has it by now)
                     githubFixture.getString("repo"), dev.baude.android.PullStates.parse(githubFixture.getJSONArray("prs")), true)
-                show { ChatShell(host.getString("id"), first.getString("id"), back = {}, open = { _, _ -> }, feedback = {},
+                if (sc.optString("page") == "meta") show { dev.baude.android.MetaScreen({}, { _, _ -> }) } // (Meta from Home: #428)
+                else show { ChatShell(host.getString("id"), first.getString("id"), back = {}, open = { _, _ -> }, feedback = {},
                     first = sc.optString("page").ifBlank { "chat" }) }
                 gitScene?.let { g ->
                     val st = GitPages.of(host.getString("id"), first.getString("id"))

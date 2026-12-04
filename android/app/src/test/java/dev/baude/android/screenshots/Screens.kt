@@ -2415,7 +2415,7 @@ Which one leads the listing?
         laidOut()
         screen("10g-chat-mcp-names")
     }
-    @Test fun chatMeta() = chatAt("11-chat-meta", "meta")
+    @Test fun chatMeta() = render("11-chat-meta") { dev.baude.android.MetaScreen({}, { _, _ -> }) } // (Meta on its own, from Home: #428)
     @Test fun chatSubagents() = chatAt("12-chat-subagents", "agents")
     // (Meta's forms, cards in its conversation: one brought up, filled by Meta, submitted; another scrolled past,
     // pinned at the top, its long-press menu, and unpinned)
@@ -2442,7 +2442,7 @@ Which one leads the listing?
         val id = tools.forms.keys.first()
         val chat = Mesh.openChat("h1", "a")
         fill(chat)
-        show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "meta") }
+        show { dev.baude.android.MetaScreen({}, { _, _ -> }) }
         screen("100-meta-form-open")
         called("fill_form", org.json.JSONObject().put("id", id).put("values", org.json.JSONObject().put("name", "Seedlings")))
         m.chat.lines.add(Line("bot", "The form is up with the name. Press Create to make it."))
@@ -2476,7 +2476,7 @@ Which one leads the listing?
     // (the phone turned on its side: the chat, and Meta, their pickers in the bar; then side by side, the bar's
     // side panel toggle pressed: Meta, or the Subagents page, beside the chat)
     @Test @Config(qualifiers = "+land") fun landChat() = chatAt("30-land-chat", "chat")
-    @Test @Config(qualifiers = "+land") fun landMeta() = chatAt("31-land-meta", "meta")
+    @Test @Config(qualifiers = "+land") fun landMeta() = render("31-land-meta") { dev.baude.android.MetaScreen({}, { _, _ -> }) }
     @Test @Config(qualifiers = "+land") fun landSplit() = chatAt("32-land-split-meta", "chat", split = true)
     @Test @Config(qualifiers = "+land") fun landSplitAgents() = chatAt("33-land-split-subagents", "agents", split = true)
     @Test @Config(qualifiers = "+land") fun landSplitInset() { // (3-button navigation down the right edge, a camera hole at the left)

@@ -102,7 +102,7 @@ class MainActivity : ComponentActivity() {
                     "kubernetes" -> KubeScreen(now[1], ::back)
                     "docker" -> DockerScreen(now[1], ::back)
                     "terminal" -> TerminalScreen(now[1], ::back)
-                    "meta" -> MetaScreen(::back, open = { h, s -> go(listOf("chat", h, s)) })
+                    "meta" -> MetaScreen(::back, open = { h, s -> go(listOf("chat", h, s, "meta")) }) // (back: to Meta)
                     "inbox" -> InboxScreen(::back, open = { h, s -> go(listOf("chat", h, s)) }, ask = { h, id -> go(listOf("ask", h, id)) })
                     "ask" -> androidx.compose.runtime.key(now[1], now[2]) { AskScreen(now[1], now[2], ::back) }
                     "fixes" -> FixesScreen(::back, feedback = { go(listOf("feedback") + now.drop(1) + "fixes") })
@@ -225,6 +225,11 @@ class MainActivity : ComponentActivity() {
         }
         if (now[0] in OVER && now.size == 4) { // (another host's, opened over a chat: back to that chat)
             screen.value = listOf("chat", now[2], now[3])
+            return
+        }
+        if (now[0] == "chat" && now.getOrNull(3) == "meta") { // (a chat Meta opened: back to Meta)
+            Mesh.close()
+            screen.value = listOf("meta")
             return
         }
         if (now[0] == "ask") { // (an ask opened from the Inbox: back to it)

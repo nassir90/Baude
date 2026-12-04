@@ -218,7 +218,9 @@ def open_chat(app, sc):
                                        kill=lambda: None)
         win.permission_card(f"perm-{sc['ask']}", card.name, card.input, sc["ask"])
         T.pump(0.4)
-    if sc.get("page"):
+    if sc.get("page") == "meta":  # (Meta's in the main area, from its row under the Inbox: #428)
+        win.show_meta()
+    elif sc.get("page"):
         win.show_panel(True, {"signal": "refs"}.get(sc["page"], sc["page"]))
         T.pump(0.4)
         if sc.get("git") is not None:

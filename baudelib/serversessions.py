@@ -796,7 +796,10 @@ class ServerSessions:
                     return
                 s.asks[msg.get("request_id")] = msg
                 if request.get("tool_name") == "AskUserQuestion":  # (its questions in the Inbox too: #477)
-                    self.inbox.question(s, msg.get("request_id"), request.get("input") or {})
+                    try:
+                        self.inbox.question(s, msg.get("request_id"), request.get("input") or {})
+                    except (ValueError, TypeError) as e:  # (more than an ask holds, say: in its chat only)
+                        self.log(f"{s.id}: its questions not put in the Inbox: {e}")
                 self.cutting.discard(s.id)  # (asking as it stops: nobody can answer, so it stays cut, however it ends)
                 if s.meta.get("ask_timeout"):
                     self.ask_timer(s, proc, msg.get("request_id"))

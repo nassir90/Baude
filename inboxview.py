@@ -2048,9 +2048,10 @@ class AskInChat(Gtk.Box):
             elif self.card.ask != ask:
                 self.card.update(ask)
         elif self.card is not None:  # (answered: out of the Inbox)
+            gone_id = self.aid if self.question is None else (self.card.ask or {}).get("id")
             self.remove(self.card)
             self.card = None
-            if (bar := getattr(win, "reply_bar", None)) is not None and (bar.ask or {}).get("id") == self.aid:
+            if (bar := getattr(win, "reply_bar", None)) is not None and (bar.ask or {}).get("id") == gone_id:
                 bar.clear()  # (answered elsewhere while it was being replied to)
         self.done.set_visible(ask is None and self.seen)
         if self.shown is not None:

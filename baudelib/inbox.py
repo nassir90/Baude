@@ -175,7 +175,8 @@ def is_chats(ask):
 
 
 def _options(q):
-    return [o if isinstance(o, dict) else {"label": str(o)} for o in q.get("options") or [] if o]
+    opts = q.get("options") if isinstance(q.get("options"), list) else []
+    return [o if isinstance(o, dict) else {"label": str(o)} for o in opts if o]
 
 
 def question_version(inp):
@@ -187,7 +188,9 @@ def question_version(inp):
     if not qs:
         return None
     if len(qs) == 1 and not qs[0].get("multiSelect"):  # (the question's its title, not said again under it)
-        opts = _options(qs[0])
+        opts = [o for o in _options(qs[0]) if str(o.get("label") or "").strip()]
+        if not opts or len(opts) > 30:  # (nothing to press, or more than an ask's buttons: answered in its chat)
+            return None
         body = "\n".join(f"- **{o.get('label', '')}**" + (f": {o['description']}" if o.get("description") else "")
                          for o in opts) or qs[0]["question"]
         return {"title": qs[0]["question"], "body": body, "buttons": [{"label": str(o.get("label") or "?")}
@@ -216,8 +219,9 @@ def question_answers(inp, version, button, values):
     None for Skip."""
     qs = [q for q in inp.get("questions") or [] if isinstance(q, dict) and isinstance(q.get("question"), str)
           and q["question"].strip()]
-    if not version["form"]:
-        return {qs[0]["question"]: version["buttons"][button]["label"]} if qs else {}
+    if not version["form"]:  # (its option's own label, as the call gave it, not the button's as cut)
+        opts = _options(qs[0]) if qs else []
+        return {qs[0]["question"]: str(opts[button].get("label") or "")} if button < len(opts) else {}
     if button == 1:
         return None
     out = {}
@@ -865,7 +869,7 @@ class Inbox:
 
     def press(self, conn, msg):
         ask, _s = self._find(conn, msg)
-        if ask.get("question") and msg.get("as") is None:  # (the person's: its chat's call answered)
+        if ask.get("question"):  # (the person's, or a Bot's it was routed to: its chat's call answered, as one)
             return self._answer_question(ask, msg)
         by = None
         if msg.get("as") is not None:  # (a Bot's answer_ask: the asking task's Bot, or one it's been sent to)
@@ -905,6 +909,8 @@ class Inbox:
         if msg.get("run") is not None:
             ask, _held, _st = self._run_ask(msg)
             by = None
+        elif (self.asks.get(msg.get("ask")) or {}).get("question"):
+            raise ValueError("a chat's questions are its model's call's: they aren't revised")
         else:
             ask, s = self._find(conn, msg)
             by = ((s.meta.get("bot") or {}).get("name") if s is not None else None) or None
@@ -1062,6 +1068,11 @@ class Inbox:
         quiet: its asker never told (to it, it's still waiting: asker_sees)."""
         ask, _s = self._find(conn, msg)
         now, hush = time.time(), bool(msg.get("quiet"))
+        if ask.get("question"):  # (its chat's questions: declined, as Skip does; nothing to tell it after)
+            if ask["status"] != "waiting":
+                raise ValueError(wording.say("inbox.not_waiting"))
+            self.server.answer_question(ask["session"], ask["question"], None)
+            hush = True
         with self.lock:
             if ask["status"] != "waiting":
                 raise ValueError(wording.say("inbox.not_waiting"))

@@ -84,6 +84,25 @@ class QuestionAsks(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ib._answer_question(b, {"button": 0})
 
+    def test_dismissed_declines_and_tells_nothing(self):
+        a = self.asked(ONE)
+        self.ib.server.woken = threading.Event()
+        self.ib.deliver_soon = lambda: None
+        self.ib._find = lambda conn, msg: (a, None)
+        self.ib.server.tasks = types.SimpleNamespace(stores={})
+        self.ib.dismiss(None, {"ask": a["id"]})
+        self.assertEqual(self.srv.answered[-1][2], None)
+        self.assertFalse(a.get("_tell"))
+
+    def test_a_bots_answer_answers_the_call(self):
+        a = self.asked(ONE)
+        self.ib._find = lambda conn, msg: (a, None)
+        self.ib.press(None, {"ask": a["id"], "button": 0, "as": "bot-1"})
+        self.assertEqual(self.srv.answered[-1][2], {"Where should categories live?": "Org setting"})
+        self.assertFalse(a.get("_tell"))
+
+    def test_no_options_no_ask(self):
+        self.assertIsNone(inbox.question_version({"questions": [{"question": "Anything else?", "options": []}]}))
 
 if __name__ == "__main__":
     unittest.main()

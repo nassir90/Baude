@@ -241,6 +241,8 @@ def said(ask, version=None):
     return "\n".join(lines)
 
 
+SLOW_S = 1.0  # (an answer taking longer: logged with where its time went)
+
 class Inbox:
     """A host's asks: kept, told every head that may see them as they change, answered, routed and waited for."""
 
@@ -813,13 +815,16 @@ class Inbox:
 
     def say(self, conn, msg):
         """What a person wrote in an ask's box: sent the asking task's Bot as their message, the ask under it."""
+        started = time.monotonic()  # (how long each part took, logged when it's slow: BaudeInternal#560)
         ask, s = self._find(conn, msg)
         text = msg.get("text") if isinstance(msg.get("text"), str) else ""
         if not text.strip():
             raise ValueError("nothing to send")
         n = ask["versions"][-1].get("n")
         srv = self.server
+        waited = time.monotonic()
         with srv.lock:
+            waited = time.monotonic() - waited
             s = srv.sessions.get(ask["session"])
             if s is None or s.deleting:
                 raise ValueError(wording.say("host_errors.no_task"))
@@ -843,12 +848,28 @@ class Inbox:
         st = srv.tasks.stores.get(ask["session"])
         if st is not None and ask.get("run") in st.runs:
             st.log(ask["run"], "answer", text[:200])
+        saving = time.monotonic()
         self.save()
+        telling = time.monotonic()
         self.tell(ask)
+        done = time.monotonic()
+        if done - started > SLOW_S:
+            srv.log(f"inbox_say {ask['id']}: {done - started:.2f}s (the host's lock waited {waited:.2f}s, saved "
+                    f"{telling - saving:.2f}s, heads told {done - telling:.2f}s)")
         srv.woken.set()  # (told once its asker's idle: deliver)
         if not busy:
-            self.deliver()
+            self.deliver_soon()
         return {"ask": ask["id"]}
+
+    def deliver_soon(self):
+        """deliver, after the request that answered an ask's been answered: a chat started for it (the host's lock
+        held while its agent starts) doesn't hold up the person's reply (BaudeInternal#560)."""
+        def go():
+            try:
+                self.deliver()
+            except Exception as e:  # noqa: BLE001 (the watch tries again: said in the host's log, not lost)
+                self.server.log(f"inbox: delivering answers: {type(e).__name__}: {e}")
+        threading.Thread(target=go, daemon=True, name="inbox-deliver").start()
 
     def dismiss(self, conn, msg):
         """An ask the person's dismissed, unanswered: out of the Inbox's top (Dismissed), its asker told so, and that
@@ -870,7 +891,7 @@ class Inbox:
         self.save()
         self.tell(ask)
         self.server.woken.set()
-        self.deliver()
+        self.deliver_soon()
         return {"ask": ask["id"]}
 
     def delivered(self, s, ids=None, before=None):

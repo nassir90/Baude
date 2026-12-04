@@ -2998,6 +2998,13 @@ class NotesReply(Obj):
     _refs = {"notebooks": "Notebook"}
 
 
+class Persisted(Obj):
+    """A Bot's finished chat kept (persist): it won't be archived when its time's up.
+
+        session (string): The session's id.
+    """
+
+
 class QueueReply(Obj):
     """queue's answer.
 
@@ -3393,13 +3400,14 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply, "KubeRows": KubeRows,
          "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd, "LoginSaid": LoginSaid,
          "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "NotesReply": NotesReply,
-         "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed, "Relaying": Relaying,
-         "Renamed": Renamed, "RestartPending": RestartPending, "ResumeCancelled": ResumeCancelled,
-         "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply, "SignalNamesReply": SignalNamesReply,
-         "Started": Started, "Stopped": Stopped, "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer,
-         "TaskAnswered": TaskAnswered, "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply,
-         "TaskReported": TaskReported, "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted,
-         "TasksReply": TasksReply, "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
+         "Persisted": Persisted, "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed,
+         "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
+         "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply,
+         "SignalNamesReply": SignalNamesReply, "Started": Started, "Stopped": Stopped,
+         "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer, "TaskAnswered": TaskAnswered,
+         "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply, "TaskReported": TaskReported,
+         "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted, "TasksReply": TasksReply,
+         "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
          "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeFileReply": ThemeFileReply,
          "ThemeRemoved": ThemeRemoved, "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply,
@@ -4984,6 +4992,14 @@ class Ops(Area):
         """
         return self._call("notes", {"action": action, "have": have, "changes": changes,
                                     "moved": moved}, host, NotesReply)
+
+    def persist(self, *, session=None, host=None):
+        """persist (Persist): A finished chat a Bot started kept: off its archive clock for good (BaudeInternal#548),
+        as a message to it would take it off.
+
+            session (string): The session's id.
+        """
+        return self._call("persist", {"session": session}, host, Obj)
 
     def queue(self, *, session=None, add=None, drop=None, upto=None, host=None):
         """queue (QueueOp): A chat's queue changed (a change to the chat: Agent Management's write): messages added at

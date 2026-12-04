@@ -894,6 +894,16 @@
           "issue": "BaudeInternal#488"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#548, paraphrased) a chat greyed for its timeout has to be written in to bring it back; a Persist button on those rows should cancel the timeout",
+      "rule": "Every app's row for a Bot's finished chat on its archive clock (greyed) has Persist, which takes it off the clock for good, as writing in it does.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#548"
+        }
+      ]
     }
   ],
   "scenes": [
@@ -918,6 +928,7 @@
     "55f3-network-open-folder",
     "55f4-network-open-folder-typed",
     "55f5-network-open-folder-browsed",
-    "55f6-network-open-folder-opened"
+    "55f6-network-open-folder-opened",
+    "61-bot-child-persist"
   ]
 }

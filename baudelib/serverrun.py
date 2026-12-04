@@ -24,6 +24,8 @@ from baudelib.serverstate import (
     APPS, BOT_PICTURE_MAX, Conn, FRAME_KEYS, Session, _mtime, _write_json, _write_text, bot_dir, bot_folder_name, clean_bot_of, clean_env,
 )
 
+PEEK_W, PEEK_H, PEEK_WAIT_S = 240, 150, 3  # (peek's browser frame: at most this big, waited for this long)
+PEEK_LINES, PEEK_COLS = 5, 60  # (peek's terminal: its last lines, cut to this wide)
 GRACE_S = 10  # (how long a stopping host gives its agents to go, its whole stop, before it kills them: stop_procs)
 
 
@@ -479,6 +481,37 @@ class ServerRunning:
         if isinstance(trace, dict):
             err["trace"] = trace
         self.telemetry.note(err)
+
+    def peek(self, peeks, browser):
+        """What a chat's turn's tools look at now (peeks: Session.peeks', of this turn), small: its browser's page (a
+        frame of its Emission's, if that's running: never started for this) and the last lines of the terminal it's
+        at. {browser: {jpeg, w, h} or None, terminal: [lines] or None}."""
+        out = {"browser": None, "terminal": None}
+        if "browser" in peeks:
+            path = emissionlink.profile_socket(emissionlink.bot_profile_id(browser["id"]))
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                    sock.settimeout(PEEK_WAIT_S)
+                    sock.connect(path)
+                    sock.sendall((json.dumps({"op": "watch", "from_pane": False, "max_w": PEEK_W, "max_h": PEEK_H})
+                                  + "\n").encode())
+                    buffer = b""
+                    while b"\n" not in buffer and len(buffer) < 4 << 20 and (part := sock.recv(1 << 20)):
+                        buffer += part
+                said = json.loads(buffer.split(b"\n", 1)[0])
+                if isinstance(said.get("jpeg"), str):
+                    out["browser"] = {k: said[k] for k in ("jpeg", "w", "h") if k in said}
+            except (OSError, ValueError):
+                pass  # (not running, or nothing to show: no picture)
+        if "terminal" in peeks:
+            try:
+                screen = multiplexlink.call({"op": "read", "terminal": peeks["terminal"]["id"]})
+                text = screen.get("screen") if isinstance(screen.get("screen"), str) else ""
+                lines = [line.rstrip() for line in str(text).splitlines() if line.strip()]
+                out["terminal"] = [line[:PEEK_COLS] for line in lines[-PEEK_LINES:]]
+            except (OSError, ValueError):
+                pass
+        return out
 
     def emission_watch(self, conn, req, bot, msg):
         """A Bot's Emission here (started if it isn't; bot None: Emission's own window on its Default profile)
@@ -1244,6 +1277,12 @@ class ServerRunning:
                 if (have := self.senders(s)) is None:
                     return reply("error", error=wording.say("host_errors.senders_unreadable"))
                 return reply("senders", session=s.id, senders=dict(have), rev=s.meta.get("senders") or 0)
+            if op == "peek":  # (what its turn's tools look at, small, for Running's pictures: #492)
+                peeks, browser = {k: dict(v) for k, v in s.peeks.items() if v["at"] >= (s.turn_began or 0)}, \
+                    s.browser_as()
+                threading.Thread(target=lambda: reply("peek", session=s.id, **self.peek(peeks, browser)),
+                                 daemon=True, name="peek").start()
+                return None
             if op == "chat_size":  # (worked out from its transcript as it is, on a thread of its own: never kept)
                 path = s.transcript()
 

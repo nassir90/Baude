@@ -555,7 +555,8 @@ def _(app):
 
 
 @scene("inbox-running", "The Inbox's Running: each chat at a turn with its model and host, what it's doing under it "
-                       "(its latest tool calls, the older dimmed: #492), a Bot's task's run under it, and the hosts "
+                       "(its latest tool calls, the older dimmed) and what it looks at (its browser's page, its "
+                       "terminal: #492), a Bot's task's run under it, and the hosts "
                        "filter beside the heading", size=SIZE)
 def _(app):
     win = base(app, keys=())
@@ -567,13 +568,21 @@ def _(app):
         busy.busy = True
         busy.doing = [{"text": "Ran cargo bench --bench tokenize", "at": time.time() - 20},
                       {"text": "Edit fast.rs", "at": time.time()}]
+        busy.turn_began = time.time() - 60
+        busy.peeks = {"browser": {"at": time.time()}, "terminal": {"at": time.time(), "id": "1.1"}}
+        with open(os.path.join(fix(), "tea-after.png"), "rb") as f:  # (its browser's page and its terminal, as
+            page = base64.b64encode(f.read()).decode()                # peek finds them: #492)
+        server.peek = lambda _peeks, _browser: {"browser": {"jpeg": page, "w": 240, "h": 150}, "terminal": [
+            "$ cargo bench --bench tokenize", "tokenize  time: [2.12 s 2.14 s 2.17 s]",
+            "          change: -29.1% (p = 0.00 < 0.05)"]}
         server.tasks.running["run-scene"] = {"sid": bot.id, "task": "t-scene", "name": "Nightly deploy check",
                                              "proc": None, "token": "x", "stop": None, "started": time.time()}
         server.changed()
 
     def gone(*_):
         with server.lock:
-            busy.busy, busy.doing = was, []
+            busy.busy, busy.doing, busy.peeks = was, [], {}
+            del server.peek
             server.tasks.running.pop("run-scene", None)
             server.changed()
     win.connect("unrealize", gone)

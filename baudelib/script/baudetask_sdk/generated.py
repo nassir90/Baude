@@ -1289,6 +1289,9 @@ class Session(Obj):
             as it changes.
         autofix (AutofixPull or None): Its Auto-fix: the pull request its host follows for it; null while it's
             off.
+        peeks (array of 'browser' | 'terminal'): While it works: what its turn's tools have looked at (its
+            browser, a terminal), which peek shows small (the Inbox's Running's pictures, BaudeInternal#492);
+            none otherwise.
         doing (array of object): While it works: its turn's latest tool calls in plain words, the newest last
             (the Inbox's Running says them under its row, BaudeInternal#492); none otherwise.
         acting (boolean): Whether its turn is at its browser's tools (Emission's), its own or a subagent's: from
@@ -3014,6 +3017,15 @@ class NotesReply(Obj):
     _refs = {"notebooks": "Notebook"}
 
 
+class PeekReply(Obj):
+    """peek's answer: what's there to show now (none, for what isn't running or wasn't looked at this turn).
+
+        session (string): The session's id.
+        browser (any): Its browser's page, small.
+        terminal (any): The last lines of the terminal it's at.
+    """
+
+
 class Persisted(Obj):
     """A Bot's finished chat kept (persist): it won't be archived when its time's up.
 
@@ -3430,8 +3442,8 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply, "KubeRows": KubeRows,
          "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd, "LoginSaid": LoginSaid,
          "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "Nested": Nested, "NotesReply": NotesReply,
-         "Persisted": Persisted, "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed,
-         "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
+         "PeekReply": PeekReply, "Persisted": Persisted, "QueueReply": QueueReply, "Quitting": Quitting,
+         "Relayed": Relayed, "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
          "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SearchChatsReply": SearchChatsReply,
          "SeenSet": SeenSet, "SendersReply": SendersReply, "SignalNamesReply": SignalNamesReply, "Started": Started,
          "Stopped": Stopped, "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer,
@@ -5050,6 +5062,14 @@ class Ops(Area):
         """
         return self._call("notes", {"action": action, "have": have, "changes": changes,
                                     "moved": moved}, host, NotesReply)
+
+    def peek(self, *, session=None, host=None):
+        """peek (Peek): What a working chat's turn's tools look at now, small (the Inbox's Running's pictures,
+        BaudeInternal#492): its browser's page and the last lines of its terminal.
+
+            session (string): The session's id.
+        """
+        return self._call("peek", {"session": session}, host, PeekReply)
 
     def persist(self, *, session=None, host=None):
         """persist (Persist): A finished chat a Bot started kept: off its archive clock for good (BaudeInternal#548),

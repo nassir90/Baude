@@ -1953,7 +1953,8 @@ class WindowDrafts:
         if self.completer.visible():
             self.completer.hide()  # (/'s or @'s list, not left over the chat's box)
         self.refs.forget()
-        if self.main_stack.get_visible_child_name() != "meta":
+        if (shown := self.main_stack.get_visible_child_name()) != "meta":
+            self.meta_back = shown  # (where closing it goes back to: the chat's tabs as they were, or the Inbox)
             self.main_stack.set_visible_child_name("meta")
             self.inbox_header(True, meta.NAME)
         self.panel.meta.composer.grab_focus()
@@ -1970,7 +1971,10 @@ class WindowDrafts:
         meta_chat, focus = self.panel.meta, self.get_focus()
         if meta_chat.refs.visible():
             meta_chat.refs.hide()
-        self.show_chat()  # (the chat back in the main area, where Meta was)
+        if self.main_stack.get_visible_child_name() == "meta":  # (what was there before it, as it was: its tab)
+            back = getattr(self, "meta_back", "chat")
+            self.main_stack.set_visible_child_name(back)
+            self.inbox_header(back == "inbox")
         if focus is not None and not focus.is_ancestor(meta_chat):
             return
         page = self.tabs.current()

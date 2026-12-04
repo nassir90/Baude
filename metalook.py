@@ -147,17 +147,6 @@ def mark_row(row, key, mark, chat, name_label, inline=True):
         row.get_child().append(said)
 
 
-class SaidLabel(refkinds.LinkLabel):
-    """What you wrote to Meta (MetaChat._said): a LinkLabel whose logos are in the @names' colour, as a page draws
-    them, not the text's."""
-
-    COLOR = Gdk.RGBA()
-    COLOR.parse(REF_COLOR)
-
-    def get_color(self):
-        return self.COLOR
-
-
 class RefCompleter:
     """@'s list over Meta's box: what space() lists (Record's: its notebooks and pages, the folders' names, the chats;
     Baude's: its chats and its chat's names), as Baude's / is over its composer (SlashCompleter). An @ typed at a word's

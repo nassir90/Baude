@@ -105,7 +105,7 @@
     },
     {
       "name": "text",
-      "shows": "The page's Markdown, drawn as it reads in a column 820 wide (or the whole pane with Full-width text), centred. The Markdown marks are hidden except on the lines the caret or selection is on (Settings → Markup visibility: that, never, or always but a link's). Left margin 22. Drawn: # to ###### headings (largest first, bold and heavier; the fourth the text's size, the fifth and sixth smaller; the third and deeper in grey), **bold** or __bold__, *italic* or _italic_, ~~struck~~, ==marked== (yellow background), `code` (monospace, grey background), > quotes (grey italic, indented; the > is never shown, on the caret's line too, whatever Markup visibility is, and Backspace at the line's start takes the whole \"> \" off), --- rules (a line is drawn), lists with - * + drawn as • (solid, hollow ◦ a level in, then solid) and numbers 1. in a grey bold, a task's [ ] and [x] drawn as boxes ☐ and ☑, a ``` block as a card as in Baude's chat, [text](url) and bare web addresses as underlined links in the accent colour, [[Page]] and [[Page|label]] as links showing the name or label (grey italic when that page has nothing written yet), @name as a green bold chip with the logo of what it is, -- typed with space around it becoming an em dash (not in code). A passage Meta changed is tinted green until kept. Misspellings get a red squiggle and grammar errors a blue one (Settings → Check Spelling).",
+      "shows": "The page's Markdown, drawn as it reads in a column 820 wide (or the whole pane with Full-width text), centred. The Markdown marks are hidden except on the lines the caret or selection is on (Settings → Markup visibility: that, never, or always but a link's). Left margin 22. Drawn: # to ###### headings (largest first, bold and heavier; the fourth the text's size, the fifth and sixth smaller; the third and deeper in grey), **bold** or __bold__, *italic* or _italic_, ~~struck~~, ==marked== (yellow background), `code` (monospace, grey background), > quotes (a left vertical rule and dimmed upright text matching .md-quote; the > is never shown, on the caret's line too, whatever Markup visibility is, and Backspace at the line's start takes the whole \"> \" off), --- rules (a line is drawn), lists with - * + drawn as • (solid, hollow ◦ a level in, then solid) and numbers 1. in a grey bold, a task's [ ] and [x] drawn as boxes ☐ and ☑, a ``` block as a card as in Baude's chat, [text](url) and bare web addresses as underlined links in the accent colour, [[Page]] and [[Page|label]] as links showing the name or label (grey italic when that page has nothing written yet), @name as a green bold chip with the logo of what it is, -- typed with space around it becoming an em dash (not in code). A passage Meta changed is tinted green until kept. Misspellings get a red squiggle and grammar errors a blue one (Settings → Check Spelling).",
       "actions": [
         {
           "by": "click a [[link]]",
@@ -196,6 +196,16 @@
           "source": [
             {
               "issue": "BaudeInternal#129"
+            }
+          ]
+        },
+        {
+          "said": "Blockquote bars were missing in Record quotations; formatting should be homogeneous across text fields, incoming messages, and outgoing messages.",
+          "rule": "Every app draws blockquotes with the same left vertical rule, padding, and upright dimmed text (.md-quote tokens) across note editors, composers, outgoing user messages, and incoming replies.",
+          "decided": "2026-12-04",
+          "source": [
+            {
+              "issue": "BaudeInternal#547"
             }
           ]
         }

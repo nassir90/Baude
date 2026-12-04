@@ -14,6 +14,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 import lookupgit  # noqa: E402
+import markdownview  # noqa: E402
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; beside this file)
 import pickers  # noqa: E402
 import meshui  # noqa: E402  (a daemon's pending restart and what it waits for, as Baude shows them)
@@ -29,7 +30,7 @@ from recordstore import (  # noqa: E402
     full_name, host_key,
     local_remote, network, ref_text, remote_name, short_dir,
 )
-from recordui import ChatDialog, NotesNames, search_spaces  # noqa: E402
+from recordui import ChatDialog, NotesNames, ReaderNames, search_spaces  # noqa: E402
 from diaryeditor import DiaryEditor  # noqa: E402
 from recordreader import Reader  # noqa: E402
 
@@ -781,10 +782,30 @@ class RecordHosts:
         pages (what @ lists, in the notes and in the Record's box)."""
         return search_spaces(self.read_folders(), self.notes)
 
-    def names_in(self, text):
-        """The names in a text that the chat read's folder has (to link): none until they're catalogued."""
-        space = self.space()
-        return {it["surface"] for it in space.mentions(text)} if space is not None and not space.busy else set()
+    def record_names(self):
+        """The notebook and folder names for RecordChat's MarkdownView replies (ReaderNames)."""
+        space, key = self.space(), self.notes._key()
+        names = getattr(self, "_record_names", None)
+        if names is None or names.space is not space:
+            folders = self.read_folders()
+            names = self._record_names = ReaderNames(space, folders[0] if folders else None)
+            self._record_names_key = key
+        elif getattr(self, "_record_names_key", None) != key:
+            names.update()
+            self._record_names_key = key
+        return names
+
+    def as_chat_signal(self, fn):
+        """Run fn() with RecordChat's notebook/folder names in markdownview.SIGNAL (and base_dir), restoring whatever
+        Read tab's Signal was active before (mirroring Reader.as_mine)."""
+        names, folders = self.record_names(), self.read_folders()
+        was = markdownview.SIGNAL, markdownview.MarkdownView.base_dir, markdownview.MarkdownView.remote
+        markdownview.SIGNAL, markdownview.MarkdownView.base_dir, markdownview.MarkdownView.remote = (
+            names, folders[0] if folders else None, None)
+        try:
+            return fn()
+        finally:
+            markdownview.SIGNAL, markdownview.MarkdownView.base_dir, markdownview.MarkdownView.remote = was
 
     def follow(self, uri, from_chat=False):
         """A link in the chat or a reply: a name (ref:) opened where it is (open_ref); a web link opens as links do."""
@@ -822,7 +843,10 @@ class RecordHosts:
         with no pointer, at the bottom (ref_card), unless that's showing already."""
         space = self.reader.space if from_chat and self.reader is not None and self.reader.space is not None \
             else self.space()
-        if (item := space.find(name) if space is not None else None) is None:
+        item = space.find(name) if space is not None else None
+        if item is None and from_chat:
+            item = self.notes.find(name)
+        if item is None:
             return
         self._card_stay()
         if self.card is None or self.card.surface != item["surface"]:
@@ -1035,3 +1059,12 @@ class RecordHosts:
         for child in self.tabs.children():
             if isinstance(child, DiaryEditor):
                 child.github_changed()
+        names = getattr(self, "_record_names", None)
+        if names is not None:
+            names.update()
+            if getattr(self, "chat", None) is not None:
+                def relink():
+                    for w in widgets.walk(self.chat.box):
+                        if isinstance(w, markdownview.MarkdownView) and w.has_css_class("prose"):
+                            w.relink()
+                self.as_chat_signal(relink)

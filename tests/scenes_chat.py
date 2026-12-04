@@ -1455,3 +1455,24 @@ def _(app):
     T.pump(0.6)
     win.close()
     return shown
+
+
+@scene("62-reading-place-panel", "Reading partway up a chat, the bottom bar's running processes clicked: the side panel "
+                                 "opens beside it and what was being read stays at the top", size=(760 + SIDEBAR, 560))
+def _(app):
+    win = app.window(opts())
+    text = "\n\n".join(f"**Step {i}.** Checked the {w} module and its tests; nothing changed there, so it's left as it "
+                       f"was and the next one's looked at." for i, w in enumerate(
+                           ["parser", "lexer", "router", "store", "cache", "auth", "billing", "search", "ui", "api",
+                            "cli", "jobs", "mail", "export", "import", "sync", "audit", "metrics", "queue", "admin"], 1))
+    for part in ("A", "B", "C"):  # (each its own: which one's at the top shows whether the place was kept)
+        win.render_assistant([{"type": "text", "text": text.replace("**Step ", f"**Part {part}, step ")}])
+    T.pump(1.0)
+    adj = win.scroller.get_vadjustment()
+    adj.set_value(adj.get_upper() / 3)
+    T.pump(0.6)
+    win.on_tasks_changed([{"task_id": "t1", "task_type": "local_bash", "description": "npm test", "status": "running"}])
+    T.pump(0.3)
+    win.tasks_btn.emit("clicked")
+    T.pump(1.2)
+    return win

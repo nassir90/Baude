@@ -397,8 +397,9 @@ class WindowView:
             return
         top, _page = self.view_top()
         msg, b = self.item_below(top + 1) if top is not None else (None, None)
-        if msg is not None:
-            self.view_anchor = (msg, b.get_y(), self.transcript.get_width())
+        if msg is not None:  # (and how far into it the view's top is: kept as the chat's width changes and it reflows)
+            into = (top - b.get_y()) / b.get_height() if b.get_height() > 0 else 0.0
+            self.view_anchor = (msg, b.get_y(), self.transcript.get_width(), into)
 
     def hold_view_anchor(self):
         """The view moved by as much as the message noted at its top has (note_view_anchor): True if it was moved,
@@ -406,18 +407,31 @@ class WindowView:
         anchor = getattr(self, "view_anchor", None)
         if anchor is None:
             return None
-        msg, y, width = anchor
-        if self.stick_bottom or width != self.transcript.get_width() or not msg.is_ancestor(self.transcript):
+        msg, y, width, into = anchor
+        if self.stick_bottom or not msg.is_ancestor(self.transcript):
             self.view_anchor = None
             return None
         ok, b = msg.compute_bounds(self.transcript)
         if not ok:
             self.view_anchor = None
             return None
+        now = self.transcript.get_width()
+        if width != now:  # (narrower or wider, the side panel opened, the window resized: what was at the top's still
+            # there, as far into its message as it was, the message reflowed: BaudeInternal#559)
+            top, _page = self.view_top()
+            if top is None or b.get_height() <= 0:
+                self.view_anchor = None
+                return None
+            want = b.get_y() + into * b.get_height()
+            self.view_anchor = (msg, b.get_y(), now, into)
+            if abs(want - top) < 0.5:
+                return False
+            self.hold_value(self.scroller.get_vadjustment().get_value() + want - top)
+            return True
         if abs(b.get_y() - y) < 0.5:
             return False
         self.hold_value(self.scroller.get_vadjustment().get_value() + b.get_y() - y)
-        self.view_anchor = (msg, b.get_y(), width)  # (held to it till the view's laid out where it's been moved)
+        self.view_anchor = (msg, b.get_y(), width, into)  # (held to it till the view's laid out where it's been moved)
         return True
 
     def hold_toggle(self, toggle):

@@ -301,13 +301,20 @@ def select(provider, profile):
         db.execute("INSERT OR REPLACE INTO defaults VALUES (?,?)", (provider, profile))
 
 
-API_KEY = "sk-ant-api"  # (an Anthropic API key's start; a setup token's is sk-ant-oat)
+SETUP_TOKEN = "sk-ant-oat"  # (a setup token's start; any other credential is sent to claude as an API key)
+
+
+def is_api_key(token):
+    """Whether a Claude credential goes to claude as an API key: whatever isn't a setup token (Anthropic's own
+    sign-in judges the rest, so new key formats, sk-ant-usr… among them, work without a change here)."""
+    return not token.startswith(SETUP_TOKEN)
 
 
 def check_token(token):
-    """A Claude setup token or Anthropic API key as pasted, trimmed; ValueError for anything else."""
+    """A Claude setup token or Anthropic API key as pasted, trimmed; ValueError only for nothing at all (or text
+    with whitespace in it: not a key): whether Anthropic accepts it is its to say."""
     token = (token or "").strip()
-    if not token.startswith(("sk-ant-oat", API_KEY)) or any(c.isspace() for c in token):
+    if not token or any(c.isspace() for c in token):
         raise ValueError(wording.say("subscriptions.enter_token"))
     return token
 
@@ -315,7 +322,7 @@ def check_token(token):
 def check_openai_key(key):
     """An OpenAI API key as pasted, trimmed; ValueError for anything else."""
     key = (key or "").strip()
-    if not key.startswith("sk-") or len(key) < 20 or any(c.isspace() for c in key):
+    if not key or any(c.isspace() for c in key):
         raise ValueError(wording.say("subscriptions.enter_openai_key"))
     return key
 
@@ -352,7 +359,7 @@ def api_key(profile):
     except OSError:
         return False
     if a["provider"] == "claude":
-        return a["kind"] == "token" and credential.startswith(API_KEY)
+        return a["kind"] == "token" and is_api_key(credential)
     try:
         with open(os.path.join(credential, "auth.json"), encoding="utf-8") as f:
             auth = json.load(f)
@@ -600,7 +607,7 @@ def claude_launch(env, profile):
         os.write(write, token.encode())  # (far less than a pipe holds: written whole without a reader)
     finally:
         os.close(write)
-    env["CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" if token.startswith(API_KEY) else
+    env["CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" if is_api_key(token) else
         "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = str(read)
     return env, read
 

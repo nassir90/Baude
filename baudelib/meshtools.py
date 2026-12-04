@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 
-from baudelib import toolnames, wire, wording
+from baudelib import toolnames, transcripts, wire, wording
 
 NAME = "mesh"  # (its tools are mcp__mesh__hosts, ...)
 META = "Meta"  # (a head's Meta, which is no chat on a host: what its messages are from, as a phone's Meta chat is)
@@ -27,6 +27,7 @@ AGAIN_S = 2  # (tried again this often meanwhile)
 BOT = {"type": "string", "description": "A Bot's session id or name (yours if none's given): another Bot's, wherever "
                                        "in the mesh it is"}  # (BaudeInternal#435: Bots read each other's)
 BOT_HOST = {"type": "string", "description": "The Bot's host's id or name; looked for on every host if none"}
+SEARCH_LIMIT, SEARCH_MAX = 20, 200  # (search_chats' hits: by default, at most)
 SCHEMAS = {
     "hosts": ("The mesh's hosts (this one first): each one's id, name, whether it's reachable now, and the models it "
               "can run (their values are what start_session's model takes).", {}, []),
@@ -82,10 +83,25 @@ SCHEMAS = {
                  {"session": BOT, "host": BOT_HOST, "action": {"type": "string", "enum": ["list", "read", "write"]},
                   "path": {"type": "string", "description": "A path relative to the Bot's docs/"},
                   "text": {"type": "string", "description": "The document's new text for write"}}, ["action"]),
-    "read_chat": ("The last messages of a chat (default 6): who said each, and the text.",
+    "read_chat": ("The last messages of a chat (default 6), or those from a search_chats hit on: who said each, and "
+                  "the text.",
                   {"session": {"type": "string", "description": "The chat's id (chats, start_session)"},
                    "host": {"type": "string", "description": "Its host's id or name; looked for on every host if none"},
-                   "last": {"type": "integer", "description": "How many messages (default 6)"}}, ["session"]),
+                   "last": {"type": "integer", "description": "How many messages (default 6)"},
+                   "offset": {"type": "integer", "description": "A search_chats hit's offset: the messages from it on, "
+                                                                "in place of the last ones"}}, ["session"]),
+    "search_chats": ("Search the chats' transcripts, on one host or on every host in the mesh (as chats lists them, "
+                     "archived ones too): the messages that match, the newest first, each with its chat, its host, "
+                     "when, who said it and the text around the match. read_chat with a hit's offset reads on from "
+                     "it.",
+                     {"query": {"type": "string", "description": "The text to look for (any case), or a regular "
+                                                                 "expression if regex is true"},
+                      "regex": {"type": "boolean"},
+                      "host": {"type": "string", "description": "A host's id or name; every host if none"},
+                      "bots": {"type": "boolean", "description": "Only Bots' chats"},
+                      "days": {"type": "number", "description": "Only messages from the last this many days"},
+                      "limit": {"type": "integer", "description": f"How many hits at most (default {SEARCH_LIMIT})"}},
+                     ["query"]),
     "message_chat": ("Send a message to another chat or Bot. It sees it marked as from you, not from its user. Waits "
                      "for its answer unless wait is false; if the wait runs out, it keeps working and read_chat shows "
                      "it. Only when the user asked for this.",
@@ -259,12 +275,10 @@ class Mesh:
         """Each host's subscriptions (a host's, by its id or name, if a says one; else every reachable host's), with
         the models of the host each runs: [{host, host_name, subscriptions: [{id, provider, name, kind, default,
         disabled, models}]}], a host that couldn't be asked with error instead."""
-        places = [h for h in self.hosts() if h["reachable"]] if not a.get("host") else \
-            [{"id": (w := self.where(a["host"])).get("host"), "name": a["host"], "where": w}]
-        out = [{"host": h["id"], "host_name": h["name"]} for h in places]
+        places = self.places(a.get("host"))
+        out = [{"host": i, "host_name": n} for i, n, _w in places]
 
-        def look(entry, h):
-            where = h.get("where") or (self.local if h.get("here") else {"via": "mesh", "host": h["id"], **self.relay})
+        def look(entry, where):
             try:
                 ch, info = self.channel(where)
                 ch.close()
@@ -273,12 +287,24 @@ class Mesh:
                                                                                        "what": "list"})))
             except (OSError, ValueError, KeyError) as e:
                 entry["error"] = str(e)
-        threads = [threading.Thread(target=look, args=(e, h), daemon=True) for e, h in zip(out, places)]
+        threads = [threading.Thread(target=look, args=(e, p[2]), daemon=True) for e, p in zip(out, places)]
         for t in threads:
             t.start()
         for t in threads:
             t.join(30)
         return out
+
+    def places(self, host=None):
+        """[(its id, its name, where it is)] for a host (by its id or name), or for every reachable one, this one
+        first."""
+        if host:
+            where = self.where(host)
+            return [(where.get("host"), host, where)]
+        listed = self.hosts()
+        here = next((h for h in listed if h["here"]), {})
+        return [(here.get("id"), here.get("name"), self.local)] + [
+            (h["id"], h.get("name"), {"via": "mesh", "host": h["id"], **self.relay})
+            for h in listed if not h["here"] and h["reachable"]]
 
     def where(self, host):
         """Where a host is (wire.reach's), by its id or name; this one for none."""
@@ -366,10 +392,8 @@ class Mesh:
     def find(self, session, host=None, bots=False):
         """(where, its listing) for a session, on host or wherever in the mesh it is (bots: a Bot's name too, as
         chats lists it, its case aside)."""
-        places = [self.where(host)] if host else [self.local] + [
-            {"via": "mesh", "host": h["id"], **self.relay} for h in self.hosts() if not h["here"] and h["reachable"]]
         named, key = [], str(session).strip().casefold()
-        for where in places:
+        for _id, _name, where in self.places(host):
             try:
                 listed = self.sessions(where)
             except (OSError, ValueError):  # (one that's gone meanwhile: the others looked in still)
@@ -702,16 +726,45 @@ class Mesh:
 
     def read_chat(self, a):
         where, _s = self.find(a["session"], a.get("host"))
-        said = []
-        for who, text, _tool in self._records(where, a["session"]):
+        said, offset = [], a.get("offset")
+        offset = offset if isinstance(offset, int) and not isinstance(offset, bool) and offset >= 0 else None
+        for who, text, _tool in self._records(where, a["session"], offset):
             if not text.strip():
                 continue
             if said and said[-1]["who"] == who:  # (a reply in pieces, as claude writes one: one message)
                 said[-1]["text"] += "\n" + text
             else:
                 said.append({"who": who, "text": text})
-        return {"session": a["session"], "messages": [{**m, "text": cut([m["text"]])} for m in said[-max(1, int(
-            a.get("last") or 6)):]]}
+        n = max(1, int(a.get("last") or 6))
+        return {"session": a["session"], "messages": [{**m, "text": cut([m["text"]])}
+                                                      for m in (said[:n] if offset is not None else said[-n:])]}
+
+    def search_chats(self, a):
+        """search_chats: each host's own search (its op), together, the newest first."""
+        query = a.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query: the text to look for")
+        limit = max(1, min(int(a.get("limit") or SEARCH_LIMIT), SEARCH_MAX))
+        msg = {"op": "search_chats", "query": query, "regex": a.get("regex") is True, "bots": a.get("bots") is True,
+               "limit": limit}
+        if isinstance(a.get("days"), (int, float)) and not isinstance(a.get("days"), bool) and a["days"] > 0:
+            msg["since"] = time.time() - a["days"] * 86400
+        hits, missed = [], []
+
+        def one(_id, name, where):
+            try:
+                got = self.request(where, msg, timeout=120)
+            except (OSError, ValueError) as e:
+                missed.append({"host": name, "error": str(e)})
+                return
+            hits.extend({"host": name, **h} for h in got.get("hits") or [])
+        threads = [threading.Thread(target=one, args=p, daemon=True) for p in self.places(a.get("host"))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        hits.sort(key=lambda h: transcripts.ref_epoch(h.get("at")) or 0, reverse=True)
+        return {"hits": hits[:limit], **({"missed": missed} if missed else {})}
 
     def _records(self, where, session, offset=None):
         """A chat's messages, in order: [(who, text, tool)] (tool: a call of a tool's, or its result, is in it). From
@@ -728,16 +781,11 @@ class Mesh:
         out = []
         for line in data.decode("utf-8", "replace").splitlines():
             try:
-                rec = json.loads(line)
+                got = transcripts.said(json.loads(line))
             except ValueError:
                 continue
-            if not isinstance(rec, dict) or rec.get("type") not in ("user", "assistant"):
-                continue
-            content = (rec.get("message") or {}).get("content")
-            blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
-            text = content if isinstance(content, str) else "\n".join(
-                b.get("text") for b in blocks if b.get("type") == "text" and b.get("text"))
-            out.append((rec["type"], text, any(b.get("type") in ("tool_use", "tool_result") for b in blocks)))
+            if got is not None:
+                out.append(got[:3])
         return out
 
     def _chat(self, where, session, text=None, offset=0):

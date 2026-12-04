@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "The chats' transcripts here searched (meshtools' search_chats): those the asker may read.",
+  "properties": {
+    "op": {
+      "const": "search_chats",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The text looked for, any case; a regular expression if regex."
+    },
+    "regex": {
+      "type": "boolean",
+      "description": "query is a regular expression."
+    },
+    "bots": {
+      "type": "boolean",
+      "description": "Only Bots' chats."
+    },
+    "since": {
+      "type": "number",
+      "description": "An epoch: messages before it left out."
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200,
+      "description": "How many hits at most (20 if none)."
+    }
+  },
+  "required": [
+    "op",
+    "query"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "search_chats' answer: the messages that match, the newest first.",
+  "properties": {
+    "op": {
+      "const": "search_chats",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "hits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "session": {"type": "string", "description": "The chat's id."},
+          "title": {"type": ["string", "null"], "description": "Its title."},
+          "bot": {"type": "string", "description": "Its Bot's name, if it's a Bot."},
+          "offset": {"type": "integer", "description": "Where the message's line starts in its transcript, in bytes (read_chat's offset)."},
+          "at": {"type": ["string", "null"], "description": "When it was said (ISO)."},
+          "who": {"enum": ["user", "assistant"], "description": "Who said it."},
+          "text": {"type": "string", "description": "The match, with the text either side of it."}
+        },
+        "required": ["session", "offset", "who", "text"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "op",
+    "hits"
+  ],
+  "additionalProperties": false
+}

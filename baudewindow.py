@@ -430,7 +430,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         # (@'s list, as in Meta's box: the chats, and the names the chat's folder has)
         self.refs = ChatRefCompleter(lambda: self.panel.meta.names if getattr(self, "panel", None) else None,
                                      self.input, box_overlay, self.completer,
-                                     light=lambda item: self.sidebar.light_ref(item))
+                                     light=lambda item: (s := getattr(self, "sidebar", None)) and s.light_ref(item))
         composer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
                            margin_start=12, margin_end=12, margin_bottom=6)
         composer.append(self.attach_strip)

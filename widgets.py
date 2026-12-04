@@ -242,6 +242,7 @@ class PickList:
         icon = li.get_child().get_first_child()
         face = icon.get_next_sibling()
         face.set_visible(False)  # (a row's, reused: a logo, unless what it shows now has a face)
+        face.face_of = None  # (a picture still coming for what it showed before: not put in)
         icon.set_visible(True)
         name = face.get_next_sibling()
         self.bind(int(li.get_item().get_string()), icon, name, name.get_next_sibling())

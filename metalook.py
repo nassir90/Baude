@@ -232,6 +232,8 @@ class RefCompleter:
         self.picks.fit(self.anchor)
         self.picks.show(len(shown), (at or 0) if shown else None, note,
                         widgets.PickList.over(self.view, word[0], self.anchor), coming=space.busy)
+        if self.light is not None:  # (the first pick, as the list comes up, and whatever's at its place once relisted)
+            self._light()
 
     def _catalogued(self):
         space = self.space()  # (some of it in, more on its way: waited for in turn, the list up or not)

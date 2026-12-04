@@ -591,7 +591,7 @@ def _(app):
     buf.insert_at_cursor("Ask ")
     buf.insert_at_cursor("@")
     T.wait_for(lambda: win.refs.visible() and win.refs.shown, "@'s list")
-    win.refs.picks.sel.set_selected(next(i for i, it in enumerate(win.refs.shown) if it["surface"] == "Juniper"))
+    win.refs.picks.move(next(i for i, it in enumerate(win.refs.shown) if it["surface"] == "Juniper"))
     T.pump(0.8)
     return win
 

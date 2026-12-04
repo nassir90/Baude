@@ -801,7 +801,7 @@ class RecordHosts:
         names, folders = self.record_names(), self.read_folders()
         was = markdownview.SIGNAL, markdownview.MarkdownView.base_dir, markdownview.MarkdownView.remote
         markdownview.SIGNAL, markdownview.MarkdownView.base_dir, markdownview.MarkdownView.remote = (
-            names, folders[0] if folders else None, None)
+            names, folders[0] if folders else "", None)
         try:
             return fn()
         finally:

@@ -105,7 +105,7 @@
     },
     {
       "name": "text",
-      "shows": "The page's Markdown, drawn as it reads in a column 820 wide (or the whole pane with Full-width text), centred. The Markdown marks are hidden except on the lines the caret or selection is on (Settings → Markup visibility: that, never, or always but a link's). Left margin 22. Drawn: # to ###### headings (largest first, bold and heavier; the fourth the text's size, the fifth and sixth smaller; the third and deeper in grey), **bold** or __bold__, *italic* or _italic_, ~~struck~~, ==marked== (yellow background), `code` (monospace, grey background), > quotes (a left vertical rule and dimmed upright text matching .md-quote; the > is never shown, on the caret's line too, whatever Markup visibility is, and Backspace at the line's start takes the whole \"> \" off), --- rules (a line is drawn), lists with - * + drawn as • (solid, hollow ◦ a level in, then solid) and numbers 1. in a grey bold, a task's [ ] and [x] drawn as boxes ☐ and ☑, a ``` block as a card as in Baude's chat, [text](url) and bare web addresses as underlined links in the accent colour, [[Page]] and [[Page|label]] as links showing the name or label (grey italic when that page has nothing written yet), @name as a green bold chip with the logo of what it is, -- typed with space around it becoming an em dash (not in code). A passage Meta changed is tinted green until kept. Misspellings get a red squiggle and grammar errors a blue one (Settings → Check Spelling).",
+      "shows": "The page's Markdown, drawn as it reads in a column 820 wide (or the whole pane with Full-width text), centred. The Markdown marks are hidden except on the lines the caret or selection is on (Settings → Markup visibility: that, never, or always but a link's). Left margin 22. Drawn: # to ###### headings (largest first, bold and heavier; the fourth the text's size, the fifth and sixth smaller; the third and deeper in grey), **bold** or __bold__, *italic* or _italic_, ~~struck~~, ==marked== (yellow background), `code` (monospace, grey background), > quotes (a left vertical rule and dimmed upright text matching .md-quote; the > is never shown, on the caret's line too, whatever Markup visibility is, and Backspace at the line's start takes the whole \"> \" off), --- rules (a line is drawn), Markdown pipe tables (rendered as formatted tables matching Baude's chat when the caret is outside the table, switching to styled raw Markdown for editing when clicked or arrowed into, or when searched or covered by a proposed edit), lists with - * + drawn as • (solid, hollow ◦ a level in, then solid) and numbers 1. in a grey bold, a task's [ ] and [x] drawn as boxes ☐ and ☑, a ``` block as a card as in Baude's chat, [text](url) and bare web addresses as underlined links in the accent colour, [[Page]] and [[Page|label]] as links showing the name or label (grey italic when that page has nothing written yet), @name as a green bold chip with the logo of what it is, -- typed with space around it becoming an em dash (not in code). A passage Meta changed is tinted green until kept. Misspellings get a red squiggle and grammar errors a blue one (Settings → Check Spelling).",
       "actions": [
         {
           "by": "click a [[link]]",
@@ -164,11 +164,25 @@
           "does": "A link's hidden marks are never broken into: Backspace after it takes its name's last letter, Delete before it its first; with none left the link goes. A pull request's or issue's #12 goes whole."
         },
         {
+          "by": "click a formatted Markdown table",
+          "does": "Clicking a link in a cell follows it; dragging selects cell text; clicking a cell places the caret on that row's Markdown line so the table can be edited in place."
+        },
+        {
           "by": "key Ctrl+Plus / Ctrl+Minus / Ctrl+0 (Cmd on macOS)",
           "does": "Zooms the notes' text (and the chat read and Meta's conversation with it); 0 goes back to Settings' Global Scale."
         }
       ],
       "decisions": [
+        {
+          "said": "Table formatting is broken in Record; notes should recognise Markdown pipe tables since agents write them.",
+          "rule": "Every app's notes editor recognises Markdown pipe tables and renders them using the same formatted table view as chat replies when not being edited, revealing raw Markdown on click, caret entry, find match or proposed edit.",
+          "decided": "2026-12-04",
+          "source": [
+            {
+              "issue": "BaudeInternal#459"
+            }
+          ]
+        },
         {
           "said": "Record didn't follow the accent: its links were always blue.",
           "rule": "Every app draws links in notes in the accent colour, changing as soon as the accent does; never a fixed blue.",

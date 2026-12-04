@@ -744,6 +744,100 @@ def in_code(text, offset, tildes=True):
 _TABLE_RULE = re.compile(r":?-{2,}:?")
 
 
+def table_cells(line):
+    """Split a Markdown pipe-table row into cell strings, respecting `code` spans, [[wiki|labels]] and \\| escapes.
+    Returns None if line isn't a table row."""
+    s = line.strip()
+    if "|" not in s or s.startswith((">", "#")):
+        return None
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith(r"\|"):
+        s = s[:-1]
+    if not s.strip():
+        return None
+    cells, cur, i, n, ticks, wiki = [], [], 0, len(s), 0, False
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n and s[i + 1] == "|" and not ticks:
+            cur.append("|")
+            i += 2
+            continue
+        if ch == "`":
+            j = i
+            while j < n and s[j] == "`":
+                j += 1
+            run = j - i
+            if not ticks:
+                ticks = run
+            elif ticks == run:
+                ticks = 0
+            cur.append(s[i:j])
+            i = j
+            continue
+        if not ticks:
+            if s[i:i + 2] == "[[":
+                wiki = True
+                cur.append("[[")
+                i += 2
+                continue
+            if wiki and s[i:i + 2] == "]]":
+                wiki = False
+                cur.append("]]")
+                i += 2
+                continue
+            if ch == "|" and not wiki:
+                cells.append("".join(cur).strip())
+                cur = []
+                i += 1
+                continue
+        cur.append(ch)
+        i += 1
+    cells.append("".join(cur).strip())
+    return cells
+
+
+def is_table_sep(line, cells=None):
+    """Whether line is a Markdown table separator row (|---|---| or :---:|---:)."""
+    if cells is None:
+        cells = table_cells(line)
+    if not cells:
+        return False
+    s = line.strip()
+    piped = s.startswith("|") and s.endswith("|") and len(s) > 1
+    return (piped or len(cells) >= 2) and all(_TABLE_RULE.fullmatch(c) for c in cells)
+
+
+def table_spans(lines, in_block=()):
+    """Markdown pipe tables in lines outside in_block: [(first, last, row_lines, rows)].
+    A table is a header row followed by a |---| separator row and zero or more body rows; consecutive tables with no
+    blank line between them split when a new header + separator begins."""
+    out, i, n = [], 0, len(lines)
+    while i + 1 < n:
+        if i in in_block or (i + 1) in in_block:
+            i += 1
+            continue
+        head = table_cells(lines[i])
+        sep = table_cells(lines[i + 1]) if head is not None else None
+        if head is not None and not is_table_sep(lines[i], head) and sep is not None and is_table_sep(lines[i + 1], sep):
+            rows, row_lines, j = [head], [i], i + 2
+            while j < n and j not in in_block and lines[j].strip():
+                cells = table_cells(lines[j])
+                if cells is None:
+                    break
+                if j + 1 < n and (j + 1) not in in_block and not is_table_sep(lines[j], cells) and is_table_sep(lines[j + 1]):
+                    break
+                if not is_table_sep(lines[j], cells):
+                    rows.append(cells)
+                    row_lines.append(j)
+                j += 1
+            out.append((i, j - 1, row_lines, rows))
+            i = j
+            continue
+        i += 1
+    return out
+
+
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)")
 
 
@@ -806,11 +900,10 @@ def markdown_parse(md, since=None, message=None):
             code, lang = [], fence.group(1)
             continue
         stripped = line.strip()
-        if stripped.startswith("|") and stripped.endswith("|") and len(stripped) > 1:
+        if stripped.startswith("|") and stripped.endswith("|") and len(stripped) > 1 and (cells := table_cells(line)) is not None:
             if para:
                 flush()
-            cells = [c.strip() for c in stripped[1:-1].split("|")]
-            if not all(_TABLE_RULE.fullmatch(c) for c in cells):  # skip the |---| rule
+            if not is_table_sep(line, cells):  # skip the |---| rule
                 table.append(cells)
             continue
         if table:

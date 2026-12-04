@@ -94,7 +94,8 @@ class SidebarMenu:
         self.actions.lookup_action("archive").set_enabled(not active)
         self.actions.lookup_action("rotate").set_enabled(not active)
         self.actions.lookup_action("demote").set_enabled(not active)
-        if info.get("bot") and self.cut:  # (chats cut: put under this Bot, #525)
+        if info.get("bot") and self.cut and info.get("remote") is not None and \
+                baudelib.wire.takes(info["remote"].info, "nest"):  # (chats cut: put under this Bot, #525)
             items.insert(1, (wording.say("sidebar.paste_n", n=len(self.cut)), "paste"))
         if info.get("bot") and any(a == "make_bot" for _l, a in items):  # (a Bot's: in groups, BaudeInternal#385)
             self.menu = self.menu_at(self.bot_menu(info, sid, dict((a, l) for l, a in items if a)), row, x, y)

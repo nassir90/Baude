@@ -1075,6 +1075,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         mods = gesture.get_current_event_state()
         if not sid or not mods & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK |
                                   Gdk.ModifierType.SHIFT_MASK):
+            self.pick_anchor = sid  # (a Shift-click's run from here next)
             if self.chosen:
                 self.chosen = []
                 self.mark_picked()
@@ -1103,15 +1104,34 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
     def chosen_infos(self):
         return [i for i in (self.find_info(sid) for sid in self.chosen) if i is not None]
 
+    def can_act(self, info):
+        """Can a picked chat be archived or trashed now: its host there, and (to archive) not at work."""
+        r = info.get("remote")
+        return not info.get("dead") and (r is None or r.state == "alive")
+
+    def at_work(self, info):
+        from sessionlist import background_proc
+        if info["id"] == self.win.session_id and self.win.session_state() in ("working", "waiting"):
+            return True
+        return info.get("remote_state") in ("working", "waiting") or \
+            background_proc(info.get("id"), type(self.win)) is not None
+
     def archive_picked(self, _info=None):
+        """Every picked chat archived, but those at work or whose host isn't there (said, left picked)."""
+        left = []
         for info in self.chosen_infos():
+            if not self.can_act(info) or self.at_work(info):
+                left.append(info["id"])
+                continue
             self.archive(info)
-        self.chosen = []
+        self.chosen = left
         self.mark_picked()
+        if left:
+            toast(self, wording.say("sidebar.bulk_left", n=len(left)))
 
     def ask_trash_picked(self, _info=None):
-        infos = self.chosen_infos()
-        if not infos:
+        infos = [i for i in self.chosen_infos() if self.can_act(i)]  # (a host not there: left, as its menu has
+        if not infos:  # only Delete)
             return
         dlg = Adw.AlertDialog(heading=wording.say("sidebar.trash_n_heading", n=len(infos)),
                               body=wording.say("sidebar.trash_n_body"), default_response="cancel",
@@ -1144,7 +1164,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                 continue
             moved.append(info["id"])
             r.request({"op": "nest", "session": info["id"], "under": bot["id"]},
-                      lambda reply, n=chat_name(info): reply.get("op") == "error" and toast(self, wording.say(
+                      lambda reply: reply.get("op") == "error" and toast(self, wording.say(
                           "trash.host_refused", host=remote_name(r), op="nest", why=wire.said(reply))))
         self.cut = away
         self.mark_picked()

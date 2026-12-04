@@ -31,6 +31,7 @@
     "trash_n_heading": "Move {$n} chats to the Trash?",
     "trash_n_body": "They can be brought back from the Trash, as one chat moved there can.",
     "cut": "Cut",
+    "bulk_left": "{$n} of them left as they are: at work, or their host isn't there",
     "paste_n": "Paste {$n} Chats Here",
     "paste_other_host": "{$n} of the chats cut are on another host than {$bot}'s: only chats on its host can go under it",
     "unarchive": "Unarchive",

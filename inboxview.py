@@ -692,16 +692,19 @@ def forward_popover(ask, request, done=None):
         row = lst.get_selected_row()
         if row is None:
             return
-        s, here = row.s, ask["server"]
+        s, here, win = row.s, ask["server"], pop.get_root()  # (its window: said there, after it's gone)
         msg = {"op": "inbox_route", "ask": ask["id"], "bot": s["id"], **({"note": t} if (t := note.get_text().strip()) else {})}
         if s["server"] is not here:  # (another host's Bot: delivered there by this head)
             msg |= {"bot_host": (s["server"].info or {}).get("id") or s["server"].key, "bot_name": chat_name(s) or ""}
 
         def sent(reply):
-            if reply.get("deliver"):
+            if reply.get("deliver"):  # (told there: refused or gone, said, to forward it again)
+                name, where = chat_name(s) or wording.say("sidebar.bot"), remote_name(s["server"])
                 s["server"].request({"op": "input", "session": s["id"], "msg": {
                     "type": "user", "uuid": str(uuid.uuid4()),
-                    "message": {"role": "user", "content": reply["deliver"]}}})
+                    "message": {"role": "user", "content": reply["deliver"]}}},
+                    lambda r: r.get("op") == "error" and win is not None and toast(win, wording.say(
+                        "inbox.forward_failed", bot=name, host=where, why=r.get("error") or "")))
             if done is not None:
                 done(reply)
         pop.popdown()
@@ -710,6 +713,7 @@ def forward_popover(ask, request, done=None):
     lst.connect("row-activated", forward)
     pop.set_child(box)
     return pop
+
 
 class AskView(Gtk.Box):
     """One ask: from line and ⋯, its body (cut: in the Inbox's list, a few lines down with Show more), its form, a

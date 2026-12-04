@@ -104,6 +104,7 @@ class QuestionAsks(unittest.TestCase):
 
     def test_no_options_no_ask(self):
         self.assertIsNone(inbox.question_version({"questions": [{"question": "Anything else?", "options": []}]}))
+
     def test_forwarded_to_another_hosts_bot(self):
         """Forward… to a Bot on another host (BaudeInternal#436): the ask kept as sent to it, and what it's to be told
         given back for the head to deliver: the note, the ask, and its host for answer_ask."""

@@ -768,7 +768,11 @@ class Inbox:
             s = srv.sessions.get(ask["session"])
             sent = srv.sessions.get(ask.get("sent_to") or "")
             rule = "manage_write" if write else "manage_read"
-            if not srv.access.allowed(conn, rule, s) and not (sent is not None and conn.acting == sent.id):
+            forwarded = ask.get("sent_to") and msg.get("as") == ask["sent_to"] and ask.get("_sent_to_host") and \
+                ask["_sent_to_host"] in (getattr(conn, "origin", None), getattr(conn, "member", None))  # (a Bot on
+            # another host it's forwarded to, through its host: its answer, #436)
+            if not srv.access.allowed(conn, rule, s) and not (sent is not None and conn.acting == sent.id) and \
+                    not forwarded:
                 raise ValueError(wording.say("inbox.no_ask", ask=str(msg.get("ask"))))
         return ask, s
 
@@ -878,7 +882,8 @@ class Inbox:
                 raise ValueError(wording.say("inbox.no_ask", ask=ask["id"]))
             with self.server.lock:
                 b = self.server.sessions.get(msg["as"])
-                by = ((b.meta.get("bot") or {}).get("name") if b is not None else None) or "Bot"
+                by = ((b.meta.get("bot") or {}).get("name") if b is not None else None) or \
+                    (ask.get("sent_to_name") if msg["as"] == ask.get("sent_to") else None) or "Bot"
         with self.lock:
             if ask["status"] != "waiting":
                 raise ValueError(wording.say("inbox.not_waiting"))
@@ -1163,7 +1168,7 @@ class Inbox:
         """An ask forwarded to a Bot on another host: kept as sent to it (its answer_ask, with this host, answers it);
         the text it's to be told given back for the head to deliver there."""
         with self.lock:
-            ask.update(sent_to=msg["bot"], sent_to_name=msg.get("bot_name") or "Bot")
+            ask.update(sent_to=msg["bot"], sent_to_name=msg.get("bot_name") or "Bot", _sent_to_host=msg["bot_host"])
         self.save()
         self.tell(ask)
         return {"ask": ask["id"], "deliver": self._sent_text(ask, msg.get("note"), host=True)}

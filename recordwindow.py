@@ -565,16 +565,17 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.left_sizes()
 
     def show_books_tab(self, tab, unfold=True, save=True):
-        """Switch the Notebooks/Bots drawer to 'notebooks' or 'bots' (unfolding it when clicked while folded)."""
-        tab = "bots" if tab == "bots" and self.bots_tab.get_visible() else "notebooks"
-        self.books_stack.set_visible_child_name(tab)
-        (self.books_tab.add_css_class if tab == "notebooks" else self.books_tab.remove_css_class)("active")
-        (self.bots_tab.add_css_class if tab == "bots" else self.bots_tab.remove_css_class)("active")
-        self.books_plus.set_visible(tab == "notebooks")
-        if self.store.books_tab != tab:
-            self.store.books_tab = tab
-            if save:
-                self.store.save()
+        """Switch the Notebooks/Bots drawer to 'notebooks' or 'bots' (unfolding it when clicked while folded). save:
+        the person's own pick, kept; else only shown, so the one kept (Bots, say) isn't lost while there are no Bots
+        yet to show (a host's coming in after the window, or a host without any)."""
+        shown = "bots" if tab == "bots" and self.bots_tab.get_visible() else "notebooks"
+        self.books_stack.set_visible_child_name(shown)
+        (self.books_tab.add_css_class if shown == "notebooks" else self.books_tab.remove_css_class)("active")
+        (self.bots_tab.add_css_class if shown == "bots" else self.bots_tab.remove_css_class)("active")
+        self.books_plus.set_visible(shown == "notebooks")
+        if save and self.store.books_tab != shown:
+            self.store.books_tab = shown
+            self.store.save()
         if unfold and self.store.books_folded:
             self.fold_books(False)
 

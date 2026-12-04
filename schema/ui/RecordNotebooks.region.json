@@ -22,7 +22,7 @@
       "decisions": [
         {
           "said": "The stacked moving toggles in Record's Notebooks and Bots sections felt too jittery; prefer a tab-based section that can still collapse.",
-          "rule": "Every app's notebooks/Bots sidebar drawer uses one stationary collapsible header with Notebooks and Bots tabs (hiding the Bots tab when none exist) over a homogeneous-height stack so switching tabs never shifts controls under the pointer.",
+          "rule": "Record's notebooks/Bots sidebar drawer uses one stationary collapsible header with Notebooks and Bots tabs (hiding the Bots tab when none exist) over a homogeneous-height stack so switching tabs never shifts controls under the pointer.",
           "decided": "2026-12-04",
           "source": [{"issue": "BaudeInternal#551"}]
         }

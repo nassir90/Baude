@@ -37,6 +37,8 @@ from sessionlist import main_folder, remote_info  # noqa: E402
 from windowremote import MESH_CHAT_TOOLS, MeshCard  # noqa: E402
 
 
+READ_HOLD_S = 0.5  # (scrolled this lately, a reflow leaves the view where the reader put it)
+
 class WindowView:
     """A window's chat as it's shown: its parts, scrolling, the history drawn, text zoom, full width."""
 
@@ -261,6 +263,7 @@ class WindowView:
 
     def on_reader_scroll(self, *_):
         self.restore_scroll = None  # the reader is scrolling: a restart's saved place no longer applies
+        self.read_at = time.monotonic()  # (a reflow just now doesn't put their place back over it: hold_view_anchor)
         return False
 
     def on_layout(self, _clock):
@@ -397,8 +400,17 @@ class WindowView:
             return
         top, _page = self.view_top()
         msg, b = self.item_below(top + 1) if top is not None else (None, None)
-        if msg is not None:
-            self.view_anchor = (msg, b.get_y(), self.transcript.get_width())
+        if msg is not None:  # (and how far into it the view's top is: kept as the chat's width changes and it reflows)
+            self.view_anchor = (msg, b.get_y(), self.transcript.get_width(), self.into(top, b))
+
+    def into(self, top, b):
+        """How far into its message (bounds b) the view's top is, to put it back there once the chat's reflowed: a
+        fraction of it for one shorter than the view, so the same words are at the top however it wraps; in pixels,
+        as a 1-tuple, for a taller one, where a fraction would land lines away (#559)."""
+        page = self.scroller.get_height()
+        if b.get_height() <= 0:
+            return 0.0
+        return (top - b.get_y(),) if b.get_height() > page > 0 else (top - b.get_y()) / b.get_height()
 
     def hold_view_anchor(self):
         """The view moved by as much as the message noted at its top has (note_view_anchor): True if it was moved,
@@ -406,18 +418,34 @@ class WindowView:
         anchor = getattr(self, "view_anchor", None)
         if anchor is None:
             return None
-        msg, y, width = anchor
-        if self.stick_bottom or width != self.transcript.get_width() or not msg.is_ancestor(self.transcript):
+        msg, y, width, into = anchor
+        if self.stick_bottom or not msg.is_ancestor(self.transcript):
             self.view_anchor = None
             return None
         ok, b = msg.compute_bounds(self.transcript)
         if not ok:
             self.view_anchor = None
             return None
+        now = self.transcript.get_width()
+        if width != now:  # (narrower or wider, the side panel opened, the window resized: what was at the top's still
+            # there, as far into its message as it was, the message reflowed: BaudeInternal#559)
+            if time.monotonic() - getattr(self, "read_at", 0.0) < READ_HOLD_S:  # (they're scrolling meanwhile: where
+                self.view_anchor = None                                          #  they go's theirs, noted again)
+                return None
+            top, _page = self.view_top()
+            if top is None or b.get_height() <= 0:
+                self.view_anchor = None
+                return None
+            want = b.get_y() + (into * b.get_height() if isinstance(into, float) else min(into[0], b.get_height()))
+            self.view_anchor = (msg, b.get_y(), now, into)
+            if abs(want - top) < 0.5:
+                return False
+            self.hold_value(self.scroller.get_vadjustment().get_value() + want - top)
+            return True
         if abs(b.get_y() - y) < 0.5:
             return False
         self.hold_value(self.scroller.get_vadjustment().get_value() + b.get_y() - y)
-        self.view_anchor = (msg, b.get_y(), width)  # (held to it till the view's laid out where it's been moved)
+        self.view_anchor = (msg, b.get_y(), width, into)  # (held to it till the view's laid out where it's been moved)
         return True
 
     def hold_toggle(self, toggle):

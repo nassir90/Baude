@@ -3142,6 +3142,40 @@ def test_emission_page_shows_a_dialog_through_it(app):
         close(win)
 
 
+def test_reading_place_kept_as_the_panel_opens(app):
+    """Scrolled up and reading, the bottom bar's processes/agents opening the side panel (the chat narrower, its text
+    reflowed): what was at the view's top stays there, not pushed out of sight (BaudeInternal#559)."""
+    win = app.window()
+    try:
+        for i in range(30):
+            win.render_assistant([{"type": "text", "text": f"para {i}\n\n" + "words " * 60}])
+        pump(0.6)
+        adj = win.scroller.get_vadjustment()
+        adj.set_value(adj.get_upper() / 3)
+        pump(0.4)
+
+        def at_top():  # (the first message in view)
+            c = win.transcript.get_first_child()
+            while c is not None:
+                ok, b = c.compute_bounds(win.scroller)
+                if ok and b.get_y() + b.get_height() > 0:
+                    return c, b
+                c = c.get_next_sibling()
+        msg, b = at_top()
+        was = b.get_y()  # (where it is in the view: kept there, give or take the gap between messages)
+        win.on_tasks_changed([{"task_id": "t1", "task_type": "local_bash", "description": "npm test",
+                               "status": "running"}])
+        pump(0.3)
+        width = win.scroller.get_width()
+        win.tasks_btn.emit("clicked")
+        pump(1.2)
+        assert win.scroller.get_width() < width, "the panel opened beside it"
+        ok, nb = msg.compute_bounds(win.scroller)
+        assert ok and abs(nb.get_y() - was) < 40, (was, nb.get_y())
+    finally:
+        close(win)
+
+
 def test_own_session_is_not_active_elsewhere(app):
     """Back to a chat baude itself just ran: its fresh writes aren't another program's."""
     folder = os.path.join(TMP, "own")

@@ -2391,6 +2391,21 @@ Which one leads the listing?
         layOut()
         screen("10f-chat-read-only-member-menu")
     }
+    /** A message between agents, the same bubble at both ends (BaudeInternal#427): this chat's message_chat to another
+     * at the left, "to" it at its top; one it was sent "from" another at the right; a long one cut, Show more. */
+    @Test fun chatAgentMessages() {
+        val chat = Mesh.openChat("h1", "a")
+        settle()
+        chat.lines.clear()
+        val other = Mesh.sessions["h1"]?.firstOrNull { it.id != "a" }?.id ?: "b"
+        dev.baude.android.took(chat.calls, chat.lines, Line("call", org.json.JSONObject().put("id", "m1")
+            .put("name", "mcp__mesh__message_chat").put("input", org.json.JSONObject().put("session", other)
+                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?").put("wait", false)).toString()))
+        chat.calls.byId.getValue("m1").result("{\"sent\": true}", false, emptyList())
+        chat.lines.add(Line("you", "Can you re-run the nightly build with profiling on and send me the slowest five steps? ".repeat(10), "u1"))
+        chat.senders["u1"] = Msg.StoredSender(kind = "bot", name = "Juniper", host = "h1", session = other)
+        render("10h-chat-agent-messages") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
     /** MCP tools named: a ToolSearch loading the mesh's tools (its input open), a mesh tool's card, and a Slack
      * connector's tool asking to run, the host's info saying how its tools are named. */
     @Test fun chatMcpNames() {

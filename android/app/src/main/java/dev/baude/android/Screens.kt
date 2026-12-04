@@ -13,6 +13,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -872,19 +874,51 @@ fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, rev
          unacked: Boolean = false) {
     val c = LocalBaude.current
     when {
-        from != null -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Column(Modifier.padding(start = 48.dp).clip(RoundedCornerShape(Gap.bubbleRadius)).background(c.raised)
-                .padding(horizontal = Gap.bubbleH, vertical = Gap.bubbleV), horizontalAlignment = Alignment.End) {
-                FromLine(from, waits)
-                SelectionContainer {
-                    val shown = SAID_BY.replace(from.shown ?: line.text, "").trim()
-                    val reply = inboxReply(shown) // (an Inbox answer: a card, not its markup)
-                    if (reply != null) InboxReplyCard(reply, under = c.raised.compositeOver(c.inside))
-                    else Prose(shown, under = c.raised.compositeOver(c.inside))
-                }
+        from != null -> AgentBubble(false, from.session?.ifBlank { null }?.let { sid ->
+            from.host?.ifBlank { null }?.let { h -> (Mesh.connOfHost(h) ?: h).let { cid -> Mesh.session(cid, sid)
+                ?.takeIf { it.bot != null }?.let { Contact(cid, it) } } } }, from.name.takeIf { !from.session.isNullOrBlank() },
+            head = { FromLine(from, waits) }) {
+            SelectionContainer {
+                val shown = SAID_BY.replace(from.shown ?: line.text, "").trim()
+                val reply = inboxReply(shown) // (an Inbox answer: a card, not its markup)
+                if (reply != null) InboxReplyCard(reply, under = c.raised.compositeOver(c.inside))
+                else Prose(shown, under = c.raised.compositeOver(c.inside))
             }
         }
         else -> SaidLine(line, revert, unacked)
+    }
+}
+
+/** A message between agents, the same at both ends (BaudeInternal#427, as Baude's AgentBubble): grey, as a message
+ * from another than you is; at its top the other's picture (face's, a Bot's; else faceName's initials; neither: none)
+ * and who (head); its words cut CUT down, Show more under them, as they run long. outgoing: the sender's, at the left,
+ * where its agent's words are; else at the right, where yours are. */
+@Composable
+fun AgentBubble(outgoing: Boolean, face: Contact?, faceName: String?, head: @Composable () -> Unit,
+                body: @Composable () -> Unit) {
+    val c = LocalBaude.current
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) } // (kept as it scrolls away)
+    var tall by remember { mutableStateOf(false) }
+    val cut = with(androidx.compose.ui.platform.LocalDensity.current) { 160.dp.roundToPx() }
+    LaunchedEffect(face?.pictureKey) { face?.let { Mesh.picture(it) } }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (outgoing) Arrangement.Start else Arrangement.End) {
+        Column(Modifier.padding(start = if (outgoing) 0.dp else 48.dp, end = if (outgoing) 48.dp else 0.dp)
+            .clip(RoundedCornerShape(Gap.bubbleRadius)).background(c.raised)
+            .padding(horizontal = Gap.bubbleH, vertical = Gap.bubbleV),
+            horizontalAlignment = if (outgoing) Alignment.Start else Alignment.End) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (faceName != null) Avatar(faceName, face?.let { Mesh.pictures[it.pictureKey] }, size = 18.dp.icon)
+                head()
+            }
+            Box(Modifier.clipToBounds().layout { m, cons ->
+                val p = m.measure(cons.copy(maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
+                if ((p.height > cut) != tall) tall = p.height > cut
+                val h = if (!open && p.height > cut) cut else p.height
+                layout(p.width, h) { p.place(0, 0) }
+            }) { body() }
+            if (tall) Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.bold, color = c.fg,
+                modifier = Modifier.padding(top = 6.dp).clickable { open = !open })
+        }
     }
 }
 
@@ -899,7 +933,7 @@ fun FromLine(from: Msg.StoredSender, waits: Boolean = false) {
     val session = from.session?.ifBlank { null }
     val run = from.run?.ifBlank { null }
     val bot = from.bot?.ifBlank { null } ?: session
-    val link = TextLinkStyles(SpanStyle(color = c.accent, textDecoration = TextDecoration.Underline))
+    val link = TextLinkStyles(SpanStyle(color = c.dim)) // (drawn as text, a link all the same: as Baude's, #378/#427)
     val text = buildAnnotatedString {
         val who = Wording.Common.fromWho(author = senderName(from))
         if (host != null && session != null) {

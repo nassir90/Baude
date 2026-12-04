@@ -3180,6 +3180,34 @@ def test_reading_place_kept_as_the_panel_opens(app):
         close(win)
 
 
+def test_maximise_the_chat_and_back(app):
+    """Maximise the Chat (Ctrl+Shift+Enter): both bars away; again, the ones that were shown back. A bar opened
+    meanwhile: it maximises again from there (BaudeInternal#523)."""
+    win = app.window()
+    try:
+        win.show_panel(True)
+        pump(0.6)
+        was = (win.sidebar_slide.target, win.panel_slide.target)
+        assert was[1], was
+        win.activate_action("win.maximise", None)
+        pump(0.6)
+        assert not win.sidebar_slide.target and not win.panel_slide.target
+        assert win.lookup_action("maximise").get_state().get_boolean()
+        win.toggle_maximised()
+        pump(0.6)
+        assert (win.sidebar_slide.target, win.panel_slide.target) == was, "back as it was"
+        assert not win.lookup_action("maximise").get_state().get_boolean()
+        win.toggle_maximised()
+        pump(0.4)
+        win.show_panel(True)  # (a bar opened while maximised: maximised again from here)
+        pump(0.4)
+        win.toggle_maximised()
+        pump(0.4)
+        assert not win.panel_slide.target and not win.sidebar_slide.target
+    finally:
+        close(win)
+
+
 def test_own_session_is_not_active_elsewhere(app):
     """Back to a chat baude itself just ran: its fresh writes aren't another program's."""
     folder = os.path.join(TMP, "own")

@@ -1491,3 +1491,16 @@ def _(app):
                                                    f"it: file://{folder}/index.html#L1."}])
     T.pump(0.8)
     return win
+
+
+@scene("64-chat-maximised", "Ctrl+Shift+Enter (☰ → Maximise the Chat): the chat alone, both bars slid away; again, "
+                            "back as it was", size=(1100 + SIDEBAR, 460))
+def _(app):
+    win = app.window(opts())
+    win.render_assistant([{"type": "text", "text": "The tokenizer's hot loop is 2.4× faster; the table and the chart "
+                                                   "are in bench/."}])
+    win.show_panel(True)
+    T.pump(0.8)
+    win.toggle_maximised()
+    T.pump(0.8)
+    return win

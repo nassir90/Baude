@@ -1900,6 +1900,22 @@ class WindowDrafts:
             self.panel.show_page(page or ("agents" if any(t.get("task_type") == "local_agent"
                                                           for t in self.running_tasks()) else "processes"))
 
+    def toggle_maximised(self):
+        """The chat alone in the window (Ctrl+Shift+Enter, ☰ → Maximise the Chat): both bars slid away, the ones that
+        were shown remembered; again, they're back as they were. A bar opened meanwhile ends it: then this maximises
+        again, from how it is now (BaudeInternal#523)."""
+        shown = (self.sidebar_slide.target, self.panel_slide.target)
+        if self.maximised is not None and not any(shown):
+            self.sidebar_slide.set_shown(self.maximised[0])
+            self.panel_slide.set_shown(self.maximised[1])
+            self.maximised = None
+        else:
+            self.maximised = shown
+            self.sidebar_slide.set_shown(False)
+            self.panel_slide.set_shown(False)
+        if (action := self.lookup_action("maximise")) is not None:
+            action.set_state(GLib.Variant.new_boolean(self.maximised is not None))
+
     def toggle_meta(self):
         """Ctrl+M (widgets.META_KEY), from anywhere in the window: Meta shown (show_meta), or closed if it's open
         already (close_meta)."""

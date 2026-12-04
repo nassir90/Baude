@@ -18,6 +18,7 @@
     "restart_now": "Restart Now",
     "blocker_dialog": "a dialog open",
     "blocker_using": "you, using this window",
-    "read_only": "Read-only session"
+    "read_only": "Read-only session",
+    "maximise": "Maximise the Chat"
   }
 }

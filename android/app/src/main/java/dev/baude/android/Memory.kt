@@ -252,9 +252,8 @@ fun ReviewText(page: Any, seen: String, text: String, enabled: Boolean, status: 
     Column(Modifier.fillMaxSize().inside(c)) {
         if (pending.isEmpty()) {
             if (editable) {
-                BasicTextField(seen, edit, textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
-                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
-                        .padding(horizontal = Gap.chatH, vertical = Gap.chatV))
+                MarkdownField(seen, edit, modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
+                    .padding(horizontal = Gap.chatH, vertical = Gap.chatV)) // (formatted as it reads, and edited: #552)
             } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)
                 .padding(horizontal = Gap.chatH, vertical = Gap.chatV)) { Prose(text) }
         } else Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = Gap.chatH, vertical = Gap.chatV),
@@ -264,11 +263,10 @@ fun ReviewText(page: Any, seen: String, text: String, enabled: Boolean, status: 
                 val part = a.subList(from, to).joinToString("\n")
                 if (!editable) {
                     if (from < to) Prose(part)
-                } else BasicTextField(part, { now ->
+                } else androidx.compose.runtime.key(from, to) { MarkdownField(part, { now ->
                     val replacement = if (from == to && now.isEmpty()) emptyList() else now.split("\n")
                     edit((a.subList(0, from) + replacement + a.subList(to, a.size)).joinToString("\n"))
-                }, textStyle = Type.body.copy(color = c.fg), cursorBrush = SolidColor(c.accentBg),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = if (from == to) 22.dp else 0.dp))
+                }, modifier = Modifier.fillMaxWidth().heightIn(min = if (from == to) 22.dp else 0.dp)) } // (each its own)
             }
             var at = 0
             for ((k, h) in pending.withIndex()) {

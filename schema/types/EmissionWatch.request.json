@@ -30,6 +30,10 @@
     "max_h": {
       "type": "integer",
       "description": "The pane's height."
+    },
+    "lazy": {
+      "type": "boolean",
+      "description": "Not started if it isn't running and has no pages to open again (it'd be a blank page): emission_watch_end with idle instead (#484)."
     }
   },
   "required": ["op"],

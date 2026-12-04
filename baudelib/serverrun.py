@@ -550,6 +550,9 @@ class ServerRunning:
         watched for conn: its frames (as JPEG) and state, a message each (emission_frame), till either end goes
         (emission_watch_end)."""
         size = {k: int(msg[k]) for k in ("max_w", "max_h") if isinstance(msg.get(k), int)}
+        if msg.get("lazy") and bot is not None and emissionlink.idle_browser(bot["id"]):  # (it'd be a blank page:
+            conn.send({"op": "emission_watch_end", "req": req, "idle": True})  # not started for that, #484)
+            return
         try:
             if bot is None:  # (Emission's own window here, on its Default profile: ☰ → Browser elsewhere)
                 path = emissionlink.default_window(emissiontools.HOST_WAIT_S)

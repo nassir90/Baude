@@ -67,15 +67,32 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef) {
     @Volatile var size = IntSize(1080, 1600)
     val round = mutableIntStateOf(0) // (one more each watch's first state: the page fitted again for each)
     @Volatile private var fresh = false
+    @Volatile var woken = false // (started though it'd be a blank page: an address typed, #484)
+    private val later = android.os.Handler(android.os.Looper.getMainLooper())
     private var conn: Connection? = null
+
+    /** The watch asked for: lazily (not started if it'd be a blank page: its host says idle) till it's woken. */
+    @Volatile private var lazyRefused = false // (a host from before it: watched as it was)
+
+    private fun ask(c: Connection) {
+        fresh = true
+        Mesh.post { if (status.value == "idle") status.value = "connecting" }
+        c.send(Msg.EmissionWatch(req = REQ, bot = bot, maxW = size.width.coerceAtLeast(200),
+            maxH = size.height.coerceAtLeast(200)).json().apply { if (!woken && !lazyRefused) put("lazy", true) })
+    }
+
+    /** Started for what's been asked of it (an address typed), and watched as it comes up. */
+    fun wake() {
+        if (woken) return
+        woken = true
+        if (status.value == "idle") conn?.let { c -> later.postDelayed({ if (conn === c) ask(c) }, 500) }
+    }
 
     fun start() {
         conn = Mesh.watch(hostId, ::heard) { c ->
             if (c.state == "up") {
                 status.value = "connecting"
-                fresh = true
-                c.send(Msg.EmissionWatch(req = REQ, bot = bot, maxW = size.width.coerceAtLeast(200),
-                    maxH = size.height.coerceAtLeast(200)).json())
+                ask(c)
             } else if (c.state == "down" && status.value == "watching") {
                 status.value = "failed"
                 why.value = Wording.BotBrowser.cantConnect
@@ -101,8 +118,15 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef) {
         if (msg.optInt("req", -1) != REQ) return
         when (msg.optString("op")) {
             Op.EMISSION_WATCHING -> Mesh.post { status.value = "watching"; why.value = null }
-            Op.ERROR -> Mesh.post { status.value = "failed"; why.value = Msg.Error.from(msg).said.orEmpty() }
-            Op.EMISSION_WATCH_END -> Mesh.post { status.value = "stopped" }
+            Op.ERROR -> if (!woken && !lazyRefused && Msg.Error.from(msg).said.orEmpty().contains("lazy")) {
+                lazyRefused = true
+                ask(c)
+            } else Mesh.post { status.value = "failed"; why.value = Msg.Error.from(msg).said.orEmpty() }
+            Op.EMISSION_WATCH_END -> if (msg.optBoolean("idle")) Mesh.post { // (it'd be a blank page: not started,
+                status.value = "idle"                                                // looked at again in a while)
+                frame.value = null
+                later.postDelayed({ if (conn === c && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
+            } else Mesh.post { status.value = "stopped" }
             Op.EMISSION_FRAME -> {
                 val f = Msg.EmissionFrame.from(msg)
                 f.state?.let { s ->
@@ -130,6 +154,7 @@ class Watch(private val hostId: String, private val bot: Msg.BotRef) {
 
     companion object {
         const val REQ = 1 // (the watch's own: no request of the connection's is numbered so)
+        const val IDLE_MS = 5_000L // (a browser not started, as it'd be blank: looked at again this often, #484)
     }
 }
 
@@ -208,6 +233,7 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
     }
     val acting = s?.acting == true && s.state == "working"
     val on = !readOnly && !phoned && watch.status.value == "watching"
+    val idle = !readOnly && !phoned && watch.status.value == "idle" // (not started: its address starts it, #484)
     Column(Modifier.fillMaxSize()) {
         // the toolbar: back, forward, reload (stop while it loads), the address, a new tab, typing, read-only
         Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
@@ -219,8 +245,8 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
             val loading = now?.loading == true
             IconButton(if (loading) Adwaita.WindowClose else Adwaita.ViewRefresh, Wording.Browser.reload, enabled = on) {
                 call(JSONObject().put("op", "navigate").put("url", "reload")) }
-            AddressField(now?.url.orEmpty(), { call(JSONObject().put("op", "navigate").put("url", it)) },
-                Modifier.weight(1f), enabled = on)
+            AddressField(now?.url.orEmpty(), { watch.wake(); call(JSONObject().put("op", "navigate").put("url", it)) },
+                Modifier.weight(1f), enabled = on || idle)
             IconButton(Adwaita.ListAdd, Wording.Browser.newTab, enabled = on) { call(JSONObject().put("op", "new_tab").put("url", "about:blank")) }
             IconButton(Adwaita.InputKeyboard, "Type into the page", enabled = on,
                 background = if (typing) c.fg.copy(alpha = 0.10f) else null) { typing = !typing }
@@ -265,6 +291,7 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
                 when (watch.status.value) {
                     "failed" -> StatusPage(Adwaita.WebBrowser, Wording.BotBrowser.couldntOpen, watch.why.value)
                     "stopped" -> StatusPage(Adwaita.WebBrowser, Wording.BotBrowser.stopped, Wording.BotBrowser.restartsOnOpen)
+                    "idle" -> StatusPage(Adwaita.WebBrowser, Wording.BotBrowser.notStarted, Wording.BotBrowser.notStartedTip)
                     else -> StatusPage(Adwaita.WebBrowser, if (here) Wording.BotBrowser.connecting else Wording.BotBrowser.noPages)
                 }
                 return@Box

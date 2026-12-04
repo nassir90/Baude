@@ -92,11 +92,7 @@
         "inbox.forward_menu",
         "inbox.forward_tip",
         "browser.forward",
-        "inbox.forward_note_hint",
-        "inbox.route_to",
-        "inbox.route_tip",
-        "inbox.have_model_answer",
-        "inbox.send_to_bot"
+        "inbox.forward_note_hint"
       ],
       "actions": [
         {

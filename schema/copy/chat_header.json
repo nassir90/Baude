@@ -8,6 +8,7 @@
     "fast_tip": "Fast mode: faster answers, at about twice the price",
     "fast_on": "Fast mode on",
     "fast_off": "Fast mode off",
+    "fast_refused": "Fast mode wasn't switched: {$why}",
     "this_model": "This model",
     "claude_said_no": "claude said no",
     "mode_refused": "couldn't switch to {$mode}: {$why}",

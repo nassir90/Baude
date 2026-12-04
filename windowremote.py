@@ -1121,7 +1121,7 @@ class WindowRemote:
             save_settings(remote_folders={**(load_settings().get("remote_folders") or {}), r.key: folder})
         r.request({"op": "start", "prompt": "", "cwd": folder or (load_settings().get("remote_folders") or {}).get(r.key) or "~",
                    "model": model, "effort": self.effort if model else None, "mode": "auto", "group": group,
-                   **({"fast": True} if model and self.fast else {}), "draft": True, **({"env": claudelib.claude_env()} if r.mine else {})},
+                   **self.fast_param(), "draft": True, **({"env": claudelib.claude_env()} if r.mine else {})},
                   lambda reply: self.remote_started(r, reply))
 
     def remote_new_conversation(self, model):

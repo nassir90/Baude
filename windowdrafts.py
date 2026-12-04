@@ -987,24 +987,50 @@ class WindowDrafts:
         self.effort_dd.set_sensitive(bool(levels))
         self.sync_fast()
 
+    def fast_here(self):
+        """Has the picked model fast mode (its CLI says so)?"""
+        return bool(self.models_info.get(self.model_dd.value() or "", {}).get("supportsFastMode"))
+
+    def fast_param(self):
+        """start's fast, for a new chat: on, if it's on and the model has it."""
+        return {"fast": True} if self.fast and self.fast_here() else {}
+
     def sync_fast(self):
-        """The fast mode toggle: shown for a model that has it (its CLI says so), on as its chat's host keeps it."""
-        info = self.models_info.get(self.model_dd.value() or "", {})
-        listed = (self.remote.sessions.get(self.session_id) or {}) if self.remote is not None and self.session_id else {}
-        if "fast" in listed:
-            self.fast = bool(listed["fast"])
+        """The fast mode toggle: shown for a model that has it, on as the open chat's host keeps it (a chat it
+        doesn't list as fast, or none open yet: as it's toggled here, for the next new chat); a model without it, off
+        (and the chat told, if it was on)."""
+        listed = (self.remote.sessions.get(self.session_id) or {}) if self.remote is not None and self.session_id else None
+        if listed is not None and self.session_id != getattr(self, "fast_of", None):  # (another chat: its own)
+            self.fast = bool(listed.get("fast"))
+        self.fast_of = self.session_id
+        if self.fast and not self.fast_here():
+            self.set_fast(False)
         self.fast_quiet = True
         self.fast_btn.set_active(self.fast)
         self.fast_quiet = False
-        self.fast_btn.set_visible(bool(info.get("supportsFastMode")))
+        self.fast_btn.set_visible(self.fast_here())
 
     def on_fast_toggled(self, btn):
         if getattr(self, "fast_quiet", False):
             return
-        self.fast = btn.get_active()
-        if self.proc:
-            self.proc.control({"subtype": "apply_flag_settings", "settings": {"fastMode": self.fast}})
-            self.note(wording.say("chat_header.fast_on" if self.fast else "chat_header.fast_off"))
+        self.set_fast(btn.get_active(), say=True)
+
+    def set_fast(self, on, say=False):
+        """Fast mode on or off for the open chat (apply_flag_settings), and as it's listed here till its host says so;
+        refused: back as it was, and why said."""
+        was, self.fast = self.fast, on
+        if self.remote is not None and self.session_id and (listed := self.remote.sessions.get(self.session_id)):
+            listed["fast"] = on
+        if not self.proc:
+            return
+
+        def refused(error):
+            self.fast = was
+            self.sync_fast()
+            self.note(wording.say("chat_header.fast_refused", why=error))
+        self.request({"subtype": "apply_flag_settings", "settings": {"fastMode": on}},
+                     lambda _r: say and self.note(wording.say("chat_header.fast_on" if on else "chat_header.fast_off")),
+                     refused)
 
     def sync_effort(self, effort):
         if effort and effort in self.effort_dd.values:

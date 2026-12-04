@@ -379,8 +379,9 @@ class ServerSessions:
                     extra[at:at] = rules
                 else:
                     extra += ["--allowedTools", *rules]
-        if s.meta.get("fast") and run["program"] == "claude":  # (Claude's fast mode, as it was left: #440)
-            extra += ["--fast-mode", "on"]
+        if s.meta.get("fast") and run["program"] == "claude" and models.fast_capable(s.meta.get("model")) and \
+                claude.has_flag(self.exe or claude.claude_exe(), "--fast-mode"):  # (Claude's fast mode, as it was
+            extra += ["--fast-mode", "on"]  # left, where its model and its claude have it: #440)
         servers, rules = self.agent_tools(s, run["program"])
         if servers:
             extra += ["--mcp-config", json.dumps({"mcpServers": servers})]
@@ -688,8 +689,10 @@ class ServerSessions:
             s.meta[key] = undo[2]
         elif sub == "apply_flag_settings" and "effortLevel" in (request.get("settings") or {}):
             s.meta["effort"] = request["settings"]["effortLevel"]
-        if sub == "apply_flag_settings" and "fastMode" in (request.get("settings") or {}):
-            s.meta["fast"] = bool(request["settings"]["fastMode"])  # (kept: its next claude starts so too, #440)
+        if sub == "apply_flag_settings" and "fastMode" in (request.get("settings") or {}) and \
+                models.model_program(s.meta.get("model")) == "claude":  # (kept: its next claude starts so too; put
+            undo = ("fast", bool(s.meta.get("fast")), bool(request["settings"]["fastMode"]))  # back if it says no,
+            s.meta["fast"] = undo[2]                                                          # #440)
         if models.model_program(s.meta.get("model")) == "codex":
             s.meta["effort"] = models.codex_effort(self.codex_models(s.meta.get("profiles", {}).get("codex", "")), s.meta["model"], s.meta.get("effort"))
         self.save(s)

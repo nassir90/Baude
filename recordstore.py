@@ -21,7 +21,7 @@ import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos
 import refkinds  # noqa: E402
 import markdownview  # noqa: E402
 import chatparts  # noqa: E402
-from baudelib import models, wording  # noqa: E402  (what runs a model; its words, Baude's: schema/copy)
+from baudelib import fileuri, models, wording  # noqa: E402  (what runs a model; its words, Baude's: schema/copy)
 from baudelib.transcripts import (  # noqa: E402
     ref_epoch, rewind_mark, started_outside, strip_reminders, task_notification, typed_at,
 )
@@ -138,7 +138,7 @@ def md_link_page(here, uri, pages=(), docs_dir=None, aliases=()):
     is_file = uri.lower().startswith("file:")
     if re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) and not is_file:
         return None
-    raw = re.sub(r"^file://(?:localhost)?", "", uri, flags=re.I).split("#", 1)[0]
+    raw = fileuri.strip(uri).split("#", 1)[0]
     if not raw.lower().endswith(".md"):
         return None
     path = urllib.parse.unquote(raw)

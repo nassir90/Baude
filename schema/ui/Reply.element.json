@@ -176,6 +176,16 @@
           "issue": "BaudeInternal#526"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#556, paraphrased) Baude needs to understand file:// links (file:///tmp/…/index.html) and open them here, or download them from another host over the file stream that exists already",
+      "rule": "Every app reads a file:// link (file:///path, file://localhost/path, with #L12 or :12) as the path it names, in prose and in code alike, one parser for all of them (baudelib.fileuri): opened here, or fetched from a remote chat's host.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#556"
+        }
+      ]
     }
   ],
   "scenes": [
@@ -184,6 +194,7 @@
     "97-chat-selection",
     "02-turn-complete",
     "62-full-width",
-    "63-zoomed"
+    "63-zoomed",
+    "63-file-uri-links"
   ]
 }

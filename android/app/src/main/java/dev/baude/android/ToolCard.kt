@@ -92,12 +92,21 @@ fun MessageChatBubble(call: Call) {
     val host = call.input.optString("host").ifBlank { null } ?: found?.first?.let { Mesh.label(it) }
     val bits = listOfNotNull(Wording.Senders.toWho(who = name).let { if (host != null) Wording.Senders.on(who = it, where = host) else it },
         if (call.state == "running") (if (call.input.optBoolean("wait", true)) Wording.Senders.waitingAnswer else Wording.Senders.sending) else null)
+    Column(Modifier.fillMaxWidth()) { // (the bubble and, waited for, what came back under it: one item's)
     AgentBubble(true, found?.let { (h, s) -> s.takeIf { it.bot != null }?.let { Contact(h, it) } }, name.takeIf { listed?.bot != null },
         head = {
             Text(bits.joinToString(" · "), style = Type.caption, color = c.dim,
                 modifier = if (found != null) Modifier.clickable { Meta.opener(found.first, sid) } else Modifier)
         }) {
         SelectionContainer { Prose(call.input.optString("text")) }
+    }
+    // (waited for: what that chat said back, under it, as Baude's MeshCard has it)
+    val said = call.outputs.firstOrNull()?.text?.let { t ->
+        try { org.json.JSONObject(t).let { it.optString("answer").ifBlank { it.optString("said_so_far") } } } catch (_: Exception) { "" }
+    }.orEmpty()
+    if (said.isNotBlank()) SelectionContainer {
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp)) { Prose(said) }
+    }
     }
 }
 

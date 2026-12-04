@@ -897,7 +897,7 @@ fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, rev
 fun AgentBubble(outgoing: Boolean, face: Contact?, faceName: String?, head: @Composable () -> Unit,
                 body: @Composable () -> Unit) {
     val c = LocalBaude.current
-    var open by remember { mutableStateOf(false) }
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) } // (kept as it scrolls away)
     var tall by remember { mutableStateOf(false) }
     val cut = with(androidx.compose.ui.platform.LocalDensity.current) { 160.dp.roundToPx() }
     LaunchedEffect(face?.pictureKey) { face?.let { Mesh.picture(it) } }

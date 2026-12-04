@@ -32,8 +32,18 @@
   ],
   "removed": [
     {
-      "what": "The desktop's strip (Baude's chat, Record's Read, Meta, side questions)",
-      "why": "the scrollbar at the right does it (BaudeInternal#558)"
+      "name": "The desktop's End strip (Baude's chat, Record's Read, Meta, side questions)",
+      "apps": [
+        "baude",
+        "record"
+      ],
+      "why": "the scrollbar at the right does it",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#558"
+        }
+      ]
     }
   ],
   "scenes": [],

@@ -12,7 +12,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Graphene", "1.0")
-from gi.repository import Gdk, GLib, Graphene, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Graphene, Gtk, Pango  # noqa: E402
 
 import widgets  # noqa: E402
 import markdownview  # noqa: E402
@@ -63,7 +63,9 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
         # (a selection across messages, yours and its replies, as Baude's chat has one: chatfind.ChatSelection, its
         # shading in an overlay over the conversation, under the forms pinned over it)
         shaded = Gtk.Overlay(child=self.box)
-        self.scroll = panels.markdown_scroller(shaded, vexpand=True)
+        # (as wide as it's given; in Baude's main area, a chat's column: Window.apply_full_width, BaudeInternal#428)
+        self.clamp = Adw.Clamp(child=shaded, maximum_size=100_000)
+        self.scroll = panels.markdown_scroller(self.clamp, vexpand=True)
         self.text_selection = chatfind.ChatSelection(self.box, self.scroll, shaded)
         # the conversation and the box asked in, set into the column as a chat is into Baude's window (the inside:
         # widgets.inside), all of the column's height theirs (clear, or /clear, asked: cleared, submit)
@@ -104,15 +106,13 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
         self.too_small = None  # (the model whose window's too small for Meta's own instructions: Agent.first)
         foot = Gtk.Box(spacing=12)
         foot.add_css_class("meta-foot")
-        clear = Gtk.Button(label=wording.say("common.clear"), tooltip_text=wording.say("meta.clear_tip"))
-        clear.add_css_class("flat")
-        clear.connect("clicked", lambda *_: self._clear())
-        foot.append(clear)
-        copy = Gtk.Button(label=wording.say("common.copy"), tooltip_text=wording.say("meta.copy_tip"))
-        copy.add_css_class("flat")
-        copy.connect("clicked", lambda *_: self.copy_report())
-        foot.append(copy)
-        self.dots = widgets.WorkingDots()  # (after Clear: it doesn't move when they come)
+        # (Rotate, as a Bot rotates: a new conversation, this one kept (keep_past); no Copy: Send Feedback takes the
+        # conversation now, BaudeInternal#428)
+        rotate = Gtk.Button(label=wording.say("sidebar.rotate"), tooltip_text=wording.say("meta.rotate_tip"))
+        rotate.add_css_class("flat")
+        rotate.connect("clicked", lambda *_: self._clear(keep=True))
+        foot.append(rotate)
+        self.dots = widgets.WorkingDots()  # (after Rotate: it doesn't move when they come)
         foot.append(self.dots)
         self.ctx = chatparts.ContextUsage(hexpand=True, halign=Gtk.Align.END, window=lambda: window(model()))
         self.context_soon_id = None
@@ -365,12 +365,17 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
             agent.usage(lambda usage: agent is self.agent and self.show_usage(usage))
         return False
 
-    def _clear(self):
+    def keep_past(self, messages):
+        """A conversation rotated away (Rotate): kept by the app, as a Bot's past ones are."""
+
+    def _clear(self, keep=False):
         if self.reverting is not None:  # (a revert pending: the box as it was before it)
             rev, self.reverting = self.reverting, None
             self.composer.get_buffer().set_text(rev["draft"])
             self.put_held(rev["held"])
         self.close_agent()
+        if keep and self.messages():
+            self.keep_past(list(self.messages()))
         del self.messages()[:]
         self.save(now=True)
         self.render()

@@ -95,6 +95,7 @@ BAUDE_TOOLS = [
          "chats": {"type": "array", "items": {"type": "string"}}}}},
 ]
 META_KEEP = 400  # messages and actions kept in meta.json, each (the oldest go)
+PAST_KEEP = 20  # (Meta's conversations rotated away, kept: the newest)
 _META = []
 
 
@@ -111,7 +112,8 @@ def meta_store():
                 kept = json.load(f)
         except (OSError, ValueError):
             kept = {}
-        _META.append({"messages": list(kept.get("messages") or []), "actions": list(kept.get("actions") or [])})
+        _META.append({"messages": list(kept.get("messages") or []), "actions": list(kept.get("actions") or []),
+                      "past": list(kept.get("past") or [])})  # (conversations rotated away: keep_past)
     return _META[0]
 
 
@@ -119,6 +121,7 @@ def save_meta_store():
     store, path = meta_store(), meta_path()
     for key in ("messages", "actions"):
         del store[key][:-META_KEEP]
+    del store.setdefault("past", [])[:-PAST_KEEP]
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path + ".tmp", "w") as f:
@@ -331,6 +334,9 @@ class BaudeMeta(metachat.MetaChat):
     # ---- what metachat.MetaChat asks of Baude
     def messages(self):
         return meta_store()["messages"]
+
+    def keep_past(self, messages):
+        meta_store().setdefault("past", []).append({"at": time.time(), "messages": messages})
 
     def actions(self):
         return meta_store()["actions"]

@@ -190,10 +190,9 @@ class SidePanel(Gtk.Box):
         if (skin := sys.modules.get("themeskin")) is not None and skin.active():
             skin.dress_shelf(switcher)
 
-        # Meta, Baude's helper: first, its spanner
+        # Meta, Baude's helper: made here, shown in the main area from its row under the Inbox (Window.show_meta,
+        # BaudeInternal#428)
         self.meta = BaudeMeta(win)
-        page = self.stack.add_titled(self.meta, "meta", meta.NAME)
-        page.set_icon_name("baude-meta-symbolic")
         # a Bot's memory (botmemory.BotMemory): there while the open chat's a Bot
         self.memory = botmemory.BotMemory(win)
         self.memory_page = self.stack.add_titled(self.memory, "memory", wording.say("bot_memory.title"))
@@ -540,7 +539,7 @@ class SidePanel(Gtk.Box):
         shown = self.stack.get_visible_child_name()
         if not bot and shown == "tasks" or mem is None and shown == "memory" or \
                 shown == "browser" and browserpane.whose_for(info) is None:
-            self.stack.set_visible_child_name("meta")
+            self.stack.set_visible_child_name("agents")
         self.memory_page.set_visible(mem is not None)  # (a Bot's, and its subchats': the Bot's, BaudeInternal#400)
         self.browser_page.set_visible(browserpane.whose_for(info) is not None)  # (every chat on a host has one)
         self.tasks_page.set_visible(bot)

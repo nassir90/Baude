@@ -208,6 +208,8 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
     val side = if (compact) Gap.composerButton else Gap.barButton
     val pad = if (compact) ((Gap.composerButton - line) / 2).coerceAtLeast(0.dp) else 7.dp
     val lift = ((line + pad * 2 - side) / 2).coerceAtLeast(0.dp) // (the button centred on the last line, at any text size)
+    val ready = enabled && sendable && (text.isNotBlank() || !files.isNullOrEmpty())
+    Column { // (the chips over the box, whatever it's in)
     if (!files.isNullOrEmpty()) Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp)
         .horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         for (f in files.toList()) Attached(f, { files.remove(f) }) {} // (what's attached to it: the chat box's chips, #468)
@@ -224,7 +226,7 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
                         composerKey(e, field, composer)?.let { field = it; return@onPreviewKeyEvent true }
                         if (e.key == androidx.compose.ui.input.key.Key.Enter &&
                             (e.isCtrlPressed || e.isMetaPressed)) {
-                            if (enabled && field.text.isNotBlank()) {
+                            if (ready) {
                                 send(toMarkdown(field.text).trim())
                                 field = androidx.compose.ui.text.input.TextFieldValue()
                             }
@@ -235,7 +237,6 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
         if (pick != null) Box(Modifier.padding(bottom = lift)) { // (+ beside Send, as the chat box has it)
             IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = side) { pick() }
         }
-        val ready = enabled && sendable && (text.isNotBlank() || !files.isNullOrEmpty())
         Box(Modifier.padding(bottom = lift)) {
             IconButton(Adwaita.Return, sendLabel, enabled = ready, tip = sendLabel.takeIf { it != "Ask" }, tint = if (ready) c.accentFg else c.fg,
                 background = if (ready) c.accentBg else null, side = side) {
@@ -243,5 +244,6 @@ internal fun AskBox(hint: String, enabled: Boolean = true, compact: Boolean = fa
                 field = androidx.compose.ui.text.input.TextFieldValue()
             }
         }
+    }
     }
 }

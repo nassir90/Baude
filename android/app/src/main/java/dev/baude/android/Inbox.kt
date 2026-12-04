@@ -846,10 +846,14 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                         AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live,
                             incoming = into, files = files, pick = { pick.launch(arrayOf("image/*", "application/pdf")) }) { text ->
                             box.sentNow() // (a send of its own: its host's draft emptied, nothing from before it back)
-                            val say = Msg.InboxSay(ask = id, text = text).json()
-                            fileBlocks(files).takeIf { it.length() > 0 }?.let { say.put("attachments", it) }
-                            Mesh.ask(host, say) { r ->
-                                refused(r)?.let(::toast) ?: run { files.clear(); back() } // (answered: closed as a button's)
+                            val sent = files.toList()
+                            files.clear() // (taken off at once: a second tap doesn't send them again; back if refused)
+                            kotlin.concurrent.thread { // (read and encoded off the main thread, as a chat's send)
+                                val say = Msg.InboxSay(ask = id, text = text).json()
+                                fileBlocks(sent).takeIf { it.length() > 0 }?.let { say.put("attachments", it) }
+                                Mesh.post { Mesh.ask(host, say) { r -> // (sent from the main thread, as before)
+                                    refused(r)?.let { toast(it); files.addAll(0, sent) } ?: back() // (answered: closed as a button's)
+                                } }
                             }
                         }
                     }

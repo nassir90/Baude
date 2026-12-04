@@ -823,7 +823,13 @@ class Inbox:
         started = time.monotonic()  # (how long each part took, logged when it's slow: BaudeInternal#560)
         ask, s = self._find(conn, msg)
         text = msg.get("text") if isinstance(msg.get("text"), str) else ""
-        kept = [self._attachment(b) for b in (msg.get("attachments") or [])[:ATTACHMENTS_MOST]]  # (#546)
+        blocks = (msg.get("attachments") or [])[:ATTACHMENTS_MOST]  # (#546)
+        if any(isinstance(b, dict) and b.get("type") == "document" for b in blocks):
+            with self.server.lock:  # (a PDF only to a chat whose agent reads one: Claude's; Codex's and the rest's
+                asking = self.server.sessions.get(ask["session"])  # take images only, the answer stuck otherwise)
+            if asking is not None and models.model_program(asking.meta.get("model")) != "claude":
+                raise ValueError("this chat's model takes images, not PDFs")
+        kept = [self._attachment(b) for b in blocks]
         if not text.strip() and not kept:
             raise ValueError("nothing to send")
         n = ask["versions"][-1].get("n")
@@ -885,6 +891,11 @@ class Inbox:
         kind = block.get("type") if isinstance(block, dict) else None
         if kind not in ("image", "document") or not isinstance(src, dict) or src.get("type") != "base64":
             raise ValueError("only images and PDFs can be attached here")
+        mime = src.get("media_type") or ""
+        if kind == "image" and not mime.startswith("image/") or kind == "document" and mime != "application/pdf":
+            raise ValueError("only images and PDFs can be attached here")
+        if not isinstance(src.get("data"), str) or len(src["data"]) > ATTACHMENT_MAX * 4 // 3 + 4:  # (before it's
+            raise ValueError(wording.say("inbox.too_big", name=block.get("title") or kind, max=ATTACHMENT_MAX))  # read)
         try:
             data = base64.b64decode(src.get("data") or "", validate=True)
         except (ValueError, TypeError):

@@ -207,9 +207,40 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.host_note = chatparts.HostState()
         books.append(self.host_note)
         books.append(self.pages)
-        self.books_head = markdownview.group_header(book(plural=True), self.store.books_folded,
-                                               lambda: self.fold_books(not self.store.books_folded),
-                                               plus=("list-add-symbolic", f"New {book()} (Ctrl+N)", self.new_notebook))
+        # Bottom collapsible drawer with stable tabs (Notebooks | Bots when the host has Bots) so switching never
+        # shifts headers vertically under the pointer.
+        self.books_head = Gtk.Box(spacing=2)
+        self.books_head.add_css_class("sidebar-header")
+        self.books_head.add_css_class("books-tabs")
+        self.books_arrow = Gtk.Button(valign=Gtk.Align.CENTER)
+        self.books_arrow.add_css_class("flat")
+        self.books_arrow.add_css_class("folder-arrow")
+        self.books_arrow.connect("clicked", lambda *_: self.fold_books(not self.store.books_folded))
+        self.books_head.append(self.books_arrow)
+        self.books_tab = Gtk.Button(
+            child=Gtk.Label(label=book(plural=True), ellipsize=Pango.EllipsizeMode.END),
+            valign=Gtk.Align.CENTER, tooltip_text=book(plural=True))
+        self.books_tab.add_css_class("flat")
+        self.books_tab.add_css_class("books-tab")
+        self.books_tab.add_css_class("solo")
+        self.books_tab.connect("clicked", lambda *_: (
+            self.show_books_tab("notebooks") if self.bots_tab.get_visible()
+            else self.fold_books(not self.store.books_folded)))
+        self.books_head.append(self.books_tab)
+        self.bots_tab = Gtk.Button(
+            child=Gtk.Label(label=wording.say("common.bots"), ellipsize=Pango.EllipsizeMode.END),
+            valign=Gtk.Align.CENTER, tooltip_text=wording.say("common.bots"), visible=False)
+        self.bots_tab.add_css_class("flat")
+        self.bots_tab.add_css_class("books-tab")
+        self.bots_tab.connect("clicked", lambda *_: self.show_books_tab("bots"))
+        self.books_head.append(self.bots_tab)
+        self.books_head.append(Gtk.Box(hexpand=True))
+        self.books_plus = Gtk.Button(icon_name="list-add-symbolic", tooltip_text=f"New {book()} (Ctrl+N)",
+                                     valign=Gtk.Align.CENTER)
+        self.books_plus.add_css_class("flat")
+        self.books_plus.add_css_class("sidebar-plus")
+        self.books_plus.connect("clicked", lambda *_: self.new_notebook())
+        self.books_head.append(self.books_plus)
         # (the host whose notebooks are listed, by its name (this machine's local), as Baude's New session has its
         # hosts, in the window's bar right of the notebooks' toggle; kept in records.json, shown once that host's
         # there: pick_host, on_network)
@@ -238,31 +269,29 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.notebook_list.add_css_class("navigation-sidebar")
         self.notebook_list.add_css_class("notebook-sidebar")
         pickers.headed(self.books_head, self.notebook_list)  # (as a header in Baude's sessions list)
+        self.books_head.set_margin_start(max(4, self.books_head.get_margin_start() - 10))
         self.notebook_list.connect("row-selected", self._selected)
         keys = Gtk.EventControllerKey()  # (F2, as Baude's list renames a chat)
         keys.connect("key-pressed", lambda _c, kv, _k, _s: (kv == Gdk.KEY_F2 and self.rename()) or kv == Gdk.KEY_F2)
         self.notebook_list.add_controller(keys)
         self.books_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=self.notebook_list,
                                                propagate_natural_height=True)
-        self.books_reveal = Gtk.Revealer(child=self.books_scroll, transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
-                                         transition_duration=0, reveal_child=not self.store.books_folded)
-        books.append(self.books_reveal)
-        # (under them, the host's Bots' docs, a notebook each, by the Bot's picture as Baude's left bar has it: shown
-        # while there are some: fill_sidebar)
-        self.bots_head = markdownview.group_header(wording.say("common.bots"), self.store.bots_folded,
-                                                   lambda: self.fold_bots(not self.store.bots_folded))
-        self.bots_head.set_visible(False)
-        books.append(self.bots_head)
         self.bot_list = Gtk.ListBox()
         self.bot_list.add_css_class("navigation-sidebar")
         self.bot_list.add_css_class("notebook-sidebar")
-        pickers.headed(self.bots_head, self.bot_list)
+        self.bot_list.add_css_class("headed")
         self.bot_list.connect("row-selected", self._selected)
         self.bots_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=self.bot_list,
                                               propagate_natural_height=True)
-        self.bots_reveal = Gtk.Revealer(child=self.bots_scroll, transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
-                                        transition_duration=0, reveal_child=not self.store.bots_folded, visible=False)
-        books.append(self.bots_reveal)
+        # vhomogeneous keeps the Notebooks/Bots header completely stationary when switching between tabs.
+        self.books_stack = Gtk.Stack(vhomogeneous=True, transition_type=Gtk.StackTransitionType.NONE)
+        self.books_stack.add_named(self.books_scroll, "notebooks")
+        self.books_stack.add_named(self.bots_scroll, "bots")
+        self.books_reveal = Gtk.Revealer(child=self.books_stack, transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN,
+                                         transition_duration=0, reveal_child=not self.store.books_folded)
+        books.append(self.books_reveal)
+        self._sync_books_arrow()
+        self.show_books_tab(self.store.books_tab, unfold=False, save=False)
         side.set_content(books)
         # (at the foot, under a rule from the notebooks: Update, while a new version waits: update_waiting; each
         # host's pending daemon restart, toasted: show_restart)
@@ -521,33 +550,46 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.store.books_width = width
         self.store.save()
 
+    def _sync_books_arrow(self):
+        folded = self.store.books_folded
+        self.books_arrow.set_icon_name("pan-end-symbolic" if folded else "pan-down-symbolic")
+        self.books_arrow.set_tooltip_text(wording.say("common.expand") if folded else wording.say("common.collapse"))
+        (self.books_arrow.add_css_class if folded else self.books_arrow.remove_css_class)("collapsed")
+
     def fold_books(self, folded):
-        """The notebooks' list folded away (its header's arrow), or shown again; kept."""
+        """The Notebooks/Bots drawer folded away or shown again; kept."""
         self.store.books_folded = folded
         self.books_reveal.set_reveal_child(not folded)
-        self.books_head.set_collapsed(folded)
+        self._sync_books_arrow()
         self.store.save()
         self.left_sizes()
 
-    def fold_bots(self, folded):
-        """The Bots' list folded away, or shown again; kept."""
-        self.store.bots_folded = folded
-        self.bots_reveal.set_reveal_child(not folded)
-        self.bots_head.set_collapsed(folded)
-        self.store.save()
-        self.left_sizes()
+    def show_books_tab(self, tab, unfold=True, save=True):
+        """Switch the Notebooks/Bots drawer to 'notebooks' or 'bots' (unfolding it when clicked while folded). save:
+        the person's own pick, kept; else only shown, so the one kept (Bots, say) isn't lost while there are no Bots
+        yet to show (a host's coming in after the window, or a host without any)."""
+        shown = "bots" if tab == "bots" and self.bots_tab.get_visible() else "notebooks"
+        self.books_stack.set_visible_child_name(shown)
+        (self.books_tab.add_css_class if shown == "notebooks" else self.books_tab.remove_css_class)("active")
+        (self.bots_tab.add_css_class if shown == "bots" else self.bots_tab.remove_css_class)("active")
+        self.books_plus.set_visible(shown == "notebooks")
+        if save and self.store.books_tab != shown:
+            self.store.books_tab = shown
+            self.store.save()
+        if unfold and self.store.books_folded:
+            self.fold_books(False)
 
     def left_sizes(self):
-        """The left column's height shared: the pages take what's spare while they're shown, the notebooks their
-        own height, up to a few rows' (more scroll); with the pages folded, the notebooks what's spare."""
+        """The left column's height shared: the pages take what's spare while they're shown, the Notebooks/Bots
+        stack its own height up to 240 px (more scroll); with the pages folded, the stack takes what's spare."""
         if not hasattr(self, "books_scroll"):
             return
-        pages = not self.store.pages_folded
-        for scroll, reveal, folded in ((self.books_scroll, self.books_reveal, self.store.books_folded),
-                                       (self.bots_scroll, self.bots_reveal, self.store.bots_folded)):
+        pages, open_ = not self.store.pages_folded, not self.store.books_folded
+        for scroll in (self.books_scroll, self.bots_scroll):
             scroll.set_max_content_height(240 if pages else -1)
-            scroll.set_vexpand(not pages and not folded)
-            reveal.set_vexpand(not pages and not folded)
+            scroll.set_vexpand(not pages and open_)
+        self.books_stack.set_vexpand(not pages and open_)
+        self.books_reveal.set_vexpand(not pages and open_)
 
     @staticmethod
     def _sidebar_toggle():
@@ -1064,10 +1106,11 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.show_bots()
 
     def show_bots(self):
-        """The Bots' heading and list, while the host shown has any."""
+        """Show the Bots tab alongside Notebooks while the host shown has any Bots."""
         some = self.bot_list.get_row_at_index(0) is not None
-        self.bots_head.set_visible(some)
-        self.bots_reveal.set_visible(some)
+        self.bots_tab.set_visible(some)
+        (self.books_tab.remove_css_class if some else self.books_tab.add_css_class)("solo")
+        self.show_books_tab(self.store.books_tab if some else "notebooks", unfold=False, save=False)
 
     def refresh_sidebar_row(self, notebook):
         for r in self.book_rows():
@@ -1091,6 +1134,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
             return  # (the other list's row picked: this one let go of it)
         if row is not None:
             other.unselect_all()
+            self.show_books_tab("bots" if lb is self.bot_list else "notebooks", unfold=False, save=False)
             if row.host is not None:  # (this machine's: records.json's, or its Bots', whichever's picked)
                 self.switch_half(row.host)
         self._show(row.notebook if row else None)

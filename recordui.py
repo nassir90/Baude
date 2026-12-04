@@ -81,6 +81,16 @@ paned.notes-split > separator { background: none; background-image: none; box-sh
 .ref-card contents { padding: 6px 8px; }  /* (a name's card, just under the pointer: Window.ref_card) */
 .page-placeholder { font-style: italic; }
 .unknown-chip { padding: 2px 10px; border-radius: 99px; font-size: 0.9em; }
+.books-tabs { border-top: 1px solid alpha(@window_fg_color, 0.08); padding-top: 6px; padding-bottom: 2px; }
+.books-tabs button.folder-arrow { min-width: 18px; min-height: 20px; padding: 0; opacity: 0.55; }
+.books-tabs button.folder-arrow:hover { opacity: 0.9; }
+.session-sidebar button.books-tab { min-height: 22px; min-width: 0; padding: 1px 6px; border-radius: 5px;
+                                    font-size: {font.small}em; font-weight: {font.bold}; opacity: 0.55;
+                                    background: transparent; transition: none; }
+.session-sidebar button.books-tab:hover { opacity: 0.85; background: alpha(@window_fg_color, 0.06); }
+.session-sidebar button.books-tab.active { opacity: 1; background: alpha(@window_fg_color, 0.10); }
+.session-sidebar button.books-tab.solo { padding-left: 2px; background: transparent; opacity: 0.6; }
+.session-sidebar button.books-tab.solo:hover { background: transparent; opacity: 0.85; }
 """)
 
 # The zoom's sizes, a class for each (Window.apply_zoom). A class changes only what has it and what's in it; loading a

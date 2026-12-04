@@ -622,6 +622,8 @@ class ServerSessions:
                 original = (held.get("request") or {}).get("input") or {}
                 msg = {**msg, "response": {**response, "response": {**decision, "updatedInput": original}}}
             s.asks.pop(rid, None)
+            if held is not None and (held.get("request") or {}).get("tool_name") == "AskUserQuestion":
+                self.inbox.question_closed(s.id, rid, True)  # (answered in the chat: so in the Inbox)
             if s.proc is not None:
                 s.proc.send(msg)
             s.used = time.time()
@@ -793,6 +795,11 @@ class ServerSessions:
                                                          "updatedInput": request.get("input") or {}})
                     return
                 s.asks[msg.get("request_id")] = msg
+                if request.get("tool_name") == "AskUserQuestion":  # (its questions in the Inbox too: #477)
+                    try:
+                        self.inbox.question(s, msg.get("request_id"), request.get("input") or {})
+                    except (ValueError, TypeError) as e:  # (more than an ask holds, say: in its chat only)
+                        self.log(f"{s.id}: its questions not put in the Inbox: {e}")
                 self.cutting.discard(s.id)  # (asking as it stops: nobody can answer, so it stays cut, however it ends)
                 if s.meta.get("ask_timeout"):
                     self.ask_timer(s, proc, msg.get("request_id"))
@@ -894,7 +901,7 @@ class ServerSessions:
                 self.tasks.chat_over(s, msg.get("result"), "stopped" if msg.get("subtype") == "error_during_execution"
                                      else "failed" if msg.get("is_error") else "finished")  # (a task's run's: its Bot
                 # told)
-                s.asks.clear()
+                self.asks_gone(s)
                 if s.meta.get("context_usage") is not None:
                     self.save(s)
                 self.ask_context(s)
@@ -1017,6 +1024,37 @@ class ServerSessions:
             changed = bool(left)
         return changed
 
+    def asks_gone(self, s):
+        """(lock held) What a session's agent asked and wasn't answered, gone with its turn or itself: its questions'
+        asks in the Inbox stopped too."""
+        for rid, held in list(s.asks.items()):
+            if (held.get("request") or {}).get("tool_name") == "AskUserQuestion":
+                self.inbox.question_closed(s.id, rid, False)
+        s.asks.clear()
+
+    def answer_question(self, sid, rid, answers, said=None):
+        """A chat's AskUserQuestion call (waiting as permission request rid) given answers from its ask in the Inbox
+        ({question: answer}), or declined (None: Skip; said: what the person wrote instead); ValueError if it isn't
+        waiting now. Heads showing it see it go, as one answered on another head (BaudeInternal#477)."""
+        with self.lock:
+            s = self.sessions.get(sid)
+            held = s.asks.get(rid) if s is not None else None
+            if held is None or s.proc is None:
+                raise ValueError(wording.say("inbox.not_waiting"))
+            inp = (held.get("request") or {}).get("input") or {}
+            if answers is not None:
+                decision = {"behavior": "allow", "updatedInput": {**inp, "answers": answers}}
+            elif said:
+                decision = {"behavior": "deny", "message": "The user didn't pick from your questions; they wrote "
+                                                           "instead:\n\n" + said}
+            else:
+                decision = {"behavior": "deny", "message": "The user chose not to answer. Carry on without their "
+                                                           "answers, or ask in your reply."}
+            s.asks.pop(rid, None)
+            s.proc.respond(rid, decision)
+            s.used = time.time()
+            self.changed()
+
     def ask_timer(self, s, proc, rid):
         """(lock held) A permission asked, answered as the session says (ask_default) once it's waited ask_timeout with
         nobody attached to answer it (someone's there: they're given as long again; one who was, till ANSWERER_BACK_S
@@ -1030,6 +1068,8 @@ class ServerSessions:
                         time.monotonic() - getattr(s, "answerer_left", float("-inf")) < ANSWERER_BACK_S:
                     return self.ask_timer(s, proc, rid)
                 ask = s.asks.pop(rid)
+                if (ask.get("request") or {}).get("tool_name") == "AskUserQuestion":
+                    self.inbox.question_closed(s.id, rid, False)
                 allow = s.meta.get("ask_default") == "allow"
                 proc.respond(rid, {"behavior": "allow", "updatedInput": (ask.get("request") or {}).get("input") or {}}
                              if allow else {"behavior": "deny",
@@ -1186,7 +1226,7 @@ class ServerSessions:
             self.inbox.agent_gone(s)  # (a model asked to answer an ask, gone first: failed)
             s.proc, s.busy, s.acting, s.streamed = None, False, False, False
             s.acting_by.clear()
-            s.asks.clear()
+            self.asks_gone(s)
             s.rewinds.clear()  # (asked of the program gone: never answered)
             self.forget_session_commands(s, notify=bool(getattr(made[0], "restarting", False)))
             s.agents = None  # (what its subagents wrote as it went: looked at again)

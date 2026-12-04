@@ -84,6 +84,13 @@
       ],
       "description": "The Bot it's been sent to answer (its session id), till it does."
     },
+    "question": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Its chat's model's AskUserQuestion call it's for (the permission request's id), answered as it's pressed: the call's questions put as an ask (BaudeInternal#477)."
+    },
     "sent_to_name": {
       "type": [
         "string",

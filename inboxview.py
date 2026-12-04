@@ -148,12 +148,21 @@ def usage_alert_line(alert, chats=True):
     return " · ".join(words)
 
 
+def asked_here(s):
+    """A chat waiting only on its model's questions, which its host has as an ask of the Inbox (BaudeInternal#477):
+    listed as that ask, not again under Pending."""
+    asks = s.get("asks") or []
+    return bool(asks) and all(a.get("tool") == "AskUserQuestion" for a in asks) and any(
+        a.get("question") and a.get("session") == s["id"] and a.get("server") is s.get("server") and
+        a.get("status") == "waiting" for a in network().asks())
+
+
 def waiting_count():
     """How many asks and chats wait on you across the mesh."""
     from baudelib.inbox import needs_you
     return sum(needs_you(a) for a in network().asks()) + sum(
         bool(s.get("state") == "waiting" or s.get("asks") or s.get("cut")) for s in network().sessions()
-        if not s.get("archived") and not s.get("draft"))
+        if not s.get("archived") and not s.get("draft") and not asked_here(s))
 
 
 def find_ask(key, aid):
@@ -1397,7 +1406,7 @@ class InboxPage(Gtk.ScrolledWindow):
                    getattr(s.get("server"), "state", None) == "alive"]  # (a gone host's: not known to be unread now)
         shown = lambda s: self.wanted(host_key_of(s), chat_name(s) if s.get("bot") else None, chat_name(s))  # noqa: E731
         at_work = [s for s in listed if (s.get("state") == "working" or s.get("task_runs")) and s not in pending]
-        pending = [s for s in pending if shown(s)]  # (the Inbox's filters: #471)
+        pending = [s for s in pending if shown(s) and not asked_here(s)]  # (the Inbox's filters: #471)
         running = [s for s in at_work if shown(s)]  # (filtered to none: its heading stays)
         def up(s):  # (its host there now or not: rows drawn while it was gone drawn again as it's back, #376)
             return getattr(s.get("server") or s.get("remote"), "state", None)
@@ -1967,8 +1976,10 @@ class AskInChat(Gtk.Box):
     its title, its body cut, its form and buttons, live), under the call's card; once it's answered, or gone from the
     Inbox, Answered in its place. Followed while it's in the window (the network's changes)."""
 
-    def __init__(self, aid, shown=None):
+    def __init__(self, aid, shown=None, question=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["ask-in-chat"])
+        # (question: (host, chat, request id) of its model's AskUserQuestion call, whose ask its host made: #477)
+        self.question = question
         self.aid, self.card, self.seen, self.shown = aid, None, False, shown  # (shown(on): its card in the call's
         # place, or not: the call's own then, as it's out of the Inbox, answered)
         self.done = Gtk.Label(xalign=0, css_classes=["dim-label"], visible=False,
@@ -1979,6 +1990,10 @@ class AskInChat(Gtk.Box):
 
     def find(self):
         """The ask, while it waits on the person (answered, or Dismissed: the call's own card, Answered)."""
+        if self.question is not None:
+            r, sid, rid = self.question
+            return next((a for a in network().asks() if a.get("question") == rid and a.get("session") == sid and
+                         a.get("server") is r and a.get("status") == "waiting"), None)
         return next((a for a in network().asks() if a.get("id") == self.aid and a.get("status") in
                      ("waiting", "stopped")), None)
 
@@ -2024,14 +2039,19 @@ class AskInChat(Gtk.Box):
             if self.card is None:
                 self.card = AskCard(win, ask, lambda a: win.open_ask(a["server"].key, a["id"]),
                                     reply=getattr(win, "reply_to_ask", None))
-                self.cut_card(self.card)
+                if self.question is not None:  # (its model's questions: whole, their form and buttons in sight)
+                    self.card.view.no_sender = True
+                    self.card.view.draw()
+                else:
+                    self.cut_card(self.card)
                 self.prepend(self.card)
             elif self.card.ask != ask:
                 self.card.update(ask)
         elif self.card is not None:  # (answered: out of the Inbox)
+            gone_id = self.aid if self.question is None else (self.card.ask or {}).get("id")
             self.remove(self.card)
             self.card = None
-            if (bar := getattr(win, "reply_bar", None)) is not None and (bar.ask or {}).get("id") == self.aid:
+            if (bar := getattr(win, "reply_bar", None)) is not None and (bar.ask or {}).get("id") == gone_id:
                 bar.clear()  # (answered elsewhere while it was being replied to)
         self.done.set_visible(ask is None and self.seen)
         if self.shown is not None:

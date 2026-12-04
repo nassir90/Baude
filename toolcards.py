@@ -188,7 +188,7 @@ def summarize_tool(name, inp):
         if isinstance(inp.get("answers"), dict) and inp["answers"]:  # (answered: what was picked, by header)
             return " · ".join(f"{q.get('header') or q.get('question')}: {inp['answers'][q.get('question')]}"
                               for q in qs if isinstance(q, dict) and q.get("question") in inp["answers"])
-        return _first_line(str(qs[0].get("question", ""))) + (f" (+{len(qs) - 1} more)" if len(qs) > 1 else "")
+        return ""  # (asking: the questions are under it, not said again over them, #477)
     if name == ANSWER_TASK:
         return answer_line(inp)
     if name == "mcp__mesh__call_op" and isinstance(inp.get("op"), str):  # (the operation, and where: #327)

@@ -696,6 +696,8 @@ class InboxAsk(Obj):
         versions (array of InboxVersion): Every version of it, oldest first: the last is what's answered.
         proposal (InboxProposal or None): A model's answer waiting to be confirmed, if one was asked for.
         sent_to (string or None): The Bot it's been sent to answer (its session id), till it does.
+        question (string or None): Its chat's model's AskUserQuestion call it's for (the permission request's
+            id), answered as it's pressed: the call's questions put as an ask (BaudeInternal#477).
         sent_to_name (string or None): That Bot's name.
         answer (InboxAnswer or None): How it was answered.
         replied (integer or None): The version the person last wrote back to in its box (inbox_say): not needing

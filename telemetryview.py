@@ -1080,6 +1080,8 @@ class Page(Adw.PreferencesPage):
         if not self.taking:
             self.sample_machine.set_sensitive(False)
             self.set({"machine": self.sample_machine.get_active()})
+            GLib.timeout_add_seconds(3, lambda: self.read({"from": time.time() - 180, "what": ["metrics"], "limit": 5},
+                                                          self.took_metrics) and False)  # (its first sample: at once)
 
     def switched(self):
         if not self.taking:

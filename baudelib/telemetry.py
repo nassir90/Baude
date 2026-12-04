@@ -30,6 +30,7 @@ import time
 from baudelib import aim, counters, deps, errorbook, funccount, lineprofile, memsnap, uiindex, wire
 
 SAMPLE_S = 5  # (how often the machine is sampled while it's on, someone at it)
+DISK_GAP_S = 3 * 60  # (disks' rates only from a sample this recent: one older's from before sampling stopped)
 MACHINE_S = 60  # (how often the machine alone is, while telemetry's off and Sample the Machine's on: #473)
 PROCS_S = 30  # (how often its processes are, with it)
 AWAY_SAMPLE_S, AWAY_PROCS_S = 30, 120  # (the same with nobody at the machine)
@@ -509,7 +510,13 @@ def _disk_bytes():
             read = sum(int(n) for n in re.findall(r'"Bytes \(Read\)"=(\d+)', text))
             wrote = sum(int(n) for n in re.findall(r'"Bytes \(Write\)"=(\d+)', text))
             return (read, wrote) if text else None
-        disks = {d for d in os.listdir("/sys/block") if not d.startswith(("loop", "ram", "zram"))}
+        def layered(d):  # (over other disks: LVM's, RAID's, LUKS's; what's read through it is read from them too)
+            try:
+                return bool(os.listdir(os.path.join("/sys/block", d, "slaves")))
+            except OSError:
+                return False
+        disks = {d for d in os.listdir("/sys/block")
+                 if not d.startswith(("loop", "ram", "zram", "dm-", "md", "nbd", "sr")) and not layered(d)}
         read = wrote = 0
         with open("/proc/diskstats") as f:
             for line in f:
@@ -584,7 +591,8 @@ class Telemetry:
         self.on = kept.get("on") is not False  # (on unless switched off)
         self.profiling = kept.get("line_profiling") is True  # (off unless switched on: it slows what it times)
         self.tracing = kept.get("trace_memory") is True  # (memory traced: off unless switched on, as profiling)
-        self.machine = kept.get("machine") is not False  # (the machine alone sampled, telemetry off: on unless off)
+        self.machine = kept.get("machine", self.on) is not False  # (the machine alone sampled, telemetry off: as
+        # telemetry was, for a host from before it was a switch of its own)
         self.disk_was = None  # (the disks' bytes read and written as last sampled, and when: their rates' from)
         self.memory = memsnap.Snapper("host")  # (the host process's own snapshots, with its processes)
         named = kept.get("named") if isinstance(kept.get("named"), dict) else {}
@@ -643,7 +651,7 @@ class Telemetry:
             self.wake.set()  # (the one before stopped: its interval's another)
             self.wake = threading.Event()
             if self.on or self.machine:
-                self.thread = threading.Thread(target=self._sampling, args=(self.wake,), daemon=True,
+                self.thread = threading.Thread(target=self._sampling, args=(self.wake, self.on), daemon=True,
                                                name="telemetry")
                 self.thread.start()
 
@@ -976,7 +984,7 @@ class Telemetry:
         got = _disk_bytes()
         if got is not None:
             was, self.disk_was = self.disk_was, (now, *got)
-            if was is not None and now > was[0]:
+            if was is not None and 0 < now - was[0] <= DISK_GAP_S:  # (a gap longer: sampling was off, no rate)
                 out["disk_read"] = max(0, round((got[0] - was[1]) / (now - was[0])))
                 out["disk_write"] = max(0, round((got[1] - was[2]) / (now - was[0])))
         return out
@@ -997,13 +1005,14 @@ class Telemetry:
         with self.lock:
             return not self.fronts and time.monotonic() - self.told_at > AWAY_IDLE_S
 
-    def _sampling(self, wake):
-        if not self.on:  # (the machine alone, each MACHINE_S, till it's switched)
-            while not wake.wait(MACHINE_S):
+    def _sampling(self, wake, on):
+        if not on:  # (the machine alone: at once, then each MACHINE_S, till it's switched)
+            while not wake.is_set():
                 try:
                     self._write("metrics", [self.sample(procs=False)])
                 except Exception as e:  # noqa: BLE001 (a sample gone wrong: said, and the next one taken)
                     self.log(f"telemetry: {type(e).__name__}: {e}")
+                wake.wait(MACHINE_S)
             return
         profiled = counted_at = time.monotonic()
         procs_at = 0.0

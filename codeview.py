@@ -32,7 +32,7 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
-from baudelib import wording  # noqa: E402
+from baudelib import fileuri, wording  # noqa: E402
 import lookup  # noqa: E402,F401
 import widgets  # noqa: E402
 import chatfind  # noqa: E402
@@ -55,26 +55,21 @@ import widgets  # noqa: E402
 
 CODE_LIMIT = 4 * 1024 * 1024  # bigger files open in the editor instead
 REMOTE_PROBE_LIMIT = 64 * 1024  # initial chunk fetched when opening a remote file link
-_REMOTE_URI_RE = re.compile(r"(?:file://(?:localhost)?)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?$")
 
 
 def resolve_remote_uri(uri, cwd, home="/"):
     """(absolute path, line) for a link in a remote chat, or None if it is a non-file URL."""
-    if re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) and not uri.lower().startswith("file:"):
+    if (got := fileuri.split(uri)) is None:
         return None
-    m = _REMOTE_URI_RE.fullmatch(uri)
-    if not m:
-        return None
-    raw = urllib.parse.unquote(m[1])
+    written, line = got
+    raw = urllib.parse.unquote(written)
     base_home = (home or "/").rstrip("/") or "/"
     if raw == "~":
         raw = base_home
     elif raw.startswith("~/"):
         raw = base_home + raw[1:]
     base = cwd or base_home
-    path = os.path.normpath(os.path.join(base, raw))
-    line = int(m[2] or m[3]) if (m[2] or m[3]) else None
-    return path, line
+    return os.path.normpath(os.path.join(base, raw)), line
 
 
 def _say_remote_error(win, text):

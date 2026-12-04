@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.parse
 
-from baudelib import accounts, atomicfile, autofix, desktopchats, emissiontools, models, transcripts, wire
+from baudelib import accounts, atomicfile, autofix, fileuri, desktopchats, emissiontools, models, transcripts, wire
 
 
 IDLE_S = 30 * 60
@@ -693,20 +693,15 @@ _BARE_PATH_RE = re.compile(r"(?<![\w/.:~@-])("
                            r"(?:~|\.{1,2})?/(?:[\w.@+-]+/)*[\w.@+-]+"
                            r"|(?:[\w.@+-]+/)*[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,8}"
                            r")(?::\d+(?::\d+)?)?(?![\w/])")
-_SCHEME_RE = re.compile(r"[a-z][a-z0-9+.-]*:", re.I)
-_TARGET_RE = re.compile(r"(?:file://(?:localhost)?)?(.+?)(?:#L?\d+(?:-L?\d+)?|:\d+(?::\d+)?)?$")
 
 
 def _norm_candidate(raw, cwd):
     """Normalized absolute path(s) from a link target or path string raw (relative to cwd, ~ expanded)."""
-    raw = (raw or "").strip()
-    if not raw or (_SCHEME_RE.match(raw) and not raw.lower().startswith("file:")):
-        return ()
-    m = _TARGET_RE.fullmatch(raw)
-    if not m:
+    got = fileuri.split((raw or "").strip()) if (raw or "").strip() else None
+    if got is None:
         return ()
     out = []
-    for part in dict.fromkeys((m[1], urllib.parse.unquote(m[1]))):
+    for part in fileuri.spellings(got[0]):
         p = os.path.expanduser(part)
         if not os.path.isabs(p):
             if not cwd:

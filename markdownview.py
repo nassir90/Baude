@@ -23,7 +23,7 @@ from gi.repository import Adw, Gio, GLib, Gtk, Pango  # noqa: E402,F401
 
 import lookupgit  # noqa: E402
 from lookup import _CATALOGUE_TOKEN, catalogue_shaped, ref_icon, ref_key  # noqa: E402,F401
-from baudelib import wording  # noqa: E402
+from baudelib import fileuri, wording  # noqa: E402
 from widgets import IMAGE_POOL, WrapLabel, code_markup_size, discard, load_settings, save_settings  # noqa: E402
 from refkinds import (  # noqa: E402
     LinkLabel, REF_SCHEME, _REF_PLAIN, pill_code_scale, pr_pill_markup, pr_title, ref_cloud_provider, ref_icon_slot,
@@ -107,7 +107,7 @@ def _remote_exists(remote, path):
 def resolve_path(text):
     """(absolute path, line) if text names an existing file or folder, else None."""
     global _checked_since
-    m = _PATH.fullmatch(text.strip())
+    m = _PATH.fullmatch(fileuri.strip(text))  # (file:///tmp/x.html as /tmp/x.html: BaudeInternal#556)
     if not m or len(m.group(1)) < 3:
         return None
     raw, line = m.group(1), int(m.group(2)) if m.group(2) else None
@@ -139,16 +139,13 @@ def resolve_link(url):
     """(absolute path, line) for a [link](target) whose target is a file or folder, relative to the chat's folder
     (a #L12 or :12 after it is the line), else None. A link says it's a path: unlike one in prose, it needs no
     extension or folder (Dockerfile, Makefile)."""
-    if re.match(r"[a-z][a-z0-9+.-]*:(?!\d+(?::\d+)?$)", url, re.I) and not url.startswith("file:"):
+    if (got := fileuri.split(url)) is None:
         return None  # (a URL)
-    m = re.fullmatch(r"(?:file://(?:localhost)?)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?", url)
-    if not m:
-        return None
-    line = m[2] or m[3]
-    for raw in dict.fromkeys((m[1], urllib.parse.unquote(m[1]))):  # (a path as it is first: one with a % in its name)
+    written, line = got
+    for raw in fileuri.spellings(written):  # (a path as it is first: one with a % in its name)
         path = os.path.normpath(os.path.join(MarkdownView.base_dir, os.path.expanduser(raw)))
         if os.path.exists(path):
-            return path, int(line) if line else None
+            return path, line
     return None
 
 

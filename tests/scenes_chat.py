@@ -1476,3 +1476,18 @@ def _(app):
     win.tasks_btn.emit("clicked")
     T.pump(1.2)
     return win
+
+
+@scene("63-file-uri-links", "file:// links in a reply, in code and in prose, link to the file they name",
+       size=(1000 + SIDEBAR, 300))
+def _(app):
+    folder = os.path.join(T.TMP, "mockups")
+    os.makedirs(folder, exist_ok=True)
+    page = os.path.join(folder, "index.html")
+    with open(page, "w") as f:
+        f.write("<h1>Mockups</h1>\n")
+    win = app.window(opts())
+    win.render_assistant([{"type": "text", "text": f"The mockups are at `file://{page}`, and the stylesheet's beside "
+                                                   f"it: file://{folder}/index.html#L1."}])
+    T.pump(0.8)
+    return win

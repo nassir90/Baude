@@ -966,10 +966,10 @@ def test_file_links(app):
         assert markup.count(f'href="{TMP}') == 3, markup
         assert f'href="{f}:12"' in markup and "missing.py</a>" not in markup and "2.1.296</a>" not in markup
         assert 'href="https://x.io/src/app.py"' in markup, "URLs stay URLs"
-        uri = baude.MarkdownView(f"Open `file://{f}` or file://{f}#L1 (BaudeInternal#556)")
+        uri = baude.MarkdownView(f"Open `file://{f}`, `file://{f}#L2` or file://{f}#L1 (BaudeInternal#556)")
         win.transcript.append(uri)
         said = find(uri, Gtk.Label)[0].get_label()
-        assert said.count(f'href="{f}') == 2 or (f'href="{f}"' in said and f'href="file://{f}#L1"' in said), said
+        assert f'href="{f}"' in said and f'href="{f}:2"' in said and f'href="file://{f}#L1"' in said, said
         launched, opened = [], []
         orig = (subprocess.Popen, Gtk.FileLauncher.launch, shutil.which)
         subprocess.Popen = lambda cmd, **kw: launched.append(cmd)

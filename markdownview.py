@@ -107,7 +107,7 @@ def _remote_exists(remote, path):
 def resolve_path(text):
     """(absolute path, line) if text names an existing file or folder, else None."""
     global _checked_since
-    m = _PATH.fullmatch(fileuri.strip(text))  # (file:///tmp/x.html as /tmp/x.html: BaudeInternal#556)
+    m = _PATH.fullmatch(fileuri.as_path(text))  # (file:///tmp/x.html#L3 as /tmp/x.html:3: BaudeInternal#556)
     if not m or len(m.group(1)) < 3:
         return None
     raw, line = m.group(1), int(m.group(2)) if m.group(2) else None

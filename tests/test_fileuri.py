@@ -21,6 +21,11 @@ class FileUriTests(unittest.TestCase):
         self.assertEqual(fileuri.spellings("/tmp/a%20b.txt"), ["/tmp/a%20b.txt", "/tmp/a b.txt"])
         self.assertEqual(fileuri.spellings("/tmp/ab.txt"), ["/tmp/ab.txt"])
 
+    def test_as_path(self):
+        self.assertEqual(fileuri.as_path("file:///a.py#L12"), "/a.py:12")
+        self.assertEqual(fileuri.as_path("file:///a.py#L12-L20"), "/a.py:12")
+        self.assertEqual(fileuri.as_path("file:///a.py"), "/a.py")
+
     def test_strip(self):
         self.assertEqual(fileuri.strip("file:///tmp/x.html"), "/tmp/x.html")
         self.assertEqual(fileuri.strip(" /tmp/x.html "), "/tmp/x.html")

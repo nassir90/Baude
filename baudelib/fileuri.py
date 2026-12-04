@@ -10,6 +10,7 @@ _TARGET = re.compile(r"(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?")
 
 def is_web(uri):
     """Whether uri's a URL of another scheme (https:, mailto:…), not a file's: a Windows-less path never has one."""
+    uri = uri.strip()
     return bool(_SCHEME.match(uri)) and not uri.lower().startswith("file:") and \
         not re.match(r"[a-z][a-z0-9+.-]*:\d+(?::\d+)?$", uri, re.I)  # (name:12 is a path and its line)
 
@@ -17,6 +18,11 @@ def is_web(uri):
 def strip(uri):
     """uri without its file:// (or file://localhost) prefix: the path it names, as written."""
     return _PREFIX.sub("", uri.strip())
+
+
+def as_path(uri):
+    """A file link written as a path with :line after it (file:///a.py#L12 → /a.py:12), as prose names one."""
+    return re.sub(r"#L?(\d+)(?:-L?\d+)?$", r":\1", strip(uri))
 
 
 def split(uri):

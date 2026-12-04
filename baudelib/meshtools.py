@@ -70,8 +70,8 @@ SCHEMAS = {
                         "asked": {"type": "boolean",
                                   "description": "true only when the user, in their own words, asked for a new "
                                                  "session for this. Never set it yourself to skip the question. "
-                                                 "Otherwise they're asked first; if they pick Do Here, do the work "
-                                                 "in this chat"}},
+                                                 "Otherwise, with someone there to answer, they're asked first; if "
+                                                 "they pick Do Here, do the work in this chat"}},
                        ["prompt"]),
     "chats": ("The chats on a host (this one if none's given), newest first: each one's id, title, state, and its "
               "Bot's name if it's a Bot.",

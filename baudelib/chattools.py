@@ -48,7 +48,9 @@ _PICTURES = {"type": "array", "description": "Its pictures, for the body and but
              "items": {"type": "object"}}
 _ASK = {"type": "string", "description": "The ask's id (ask_user gave it)"}
 _SAME = {"type": "string", "description": "As in ask_user. Left out: unchanged"}  # (revise_ask's: not said twice, #481)
-_SAME_LIST = {"type": "array", "items": {"type": ["object", "string"]}, "description": "As in ask_user. Left out: unchanged"}
+_SAME_LIST = {"type": "array", "items": {"type": ["object", "string"]},
+              "description": "As in ask_user. Left out: unchanged"}
+_SAME_FORM = {"type": "array", "items": {"type": "object"}, "description": "As in ask_user. Left out: unchanged"}
 _WAIT = {"type": "integer", "description": f"Seconds to wait for the answer ({WAIT_MAX_S} at most; 0 or left out: "
                                           f"not at all)"}
 SCHEMAS |= {
@@ -67,7 +69,7 @@ SCHEMAS |= {
     "revise_ask": ("Put a new version of one of this chat's asks (ask_user's). Fields left out stay as they were. "
                    "The person sees it at once, with earlier versions under History. One already answered opens "
                    "again; if its answer hadn't reached you yet, it's given to you as answered.",
-                   {"ask": _ASK, "title": _SAME, "body": _SAME, "buttons": _SAME_LIST, "form": _SAME_LIST,
+                   {"ask": _ASK, "title": _SAME, "body": _SAME, "buttons": _SAME_LIST, "form": _SAME_FORM,
                     "pictures": {"type": "array", "items": {"type": "object"},
                                  "description": "As in ask_user. Given: they replace all of them"}}, ["ask"]),
     "withdraw_ask": ("Take back one of this chat's asks that's still waiting: it leaves the person's Inbox.",

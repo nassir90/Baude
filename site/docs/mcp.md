@@ -46,7 +46,7 @@ Start a new session on a host: a chat of its own in Baude's left bar, not one of
 | `mode` | `auto` \| `acceptEdits` \| `default` \| `plan` |  | Its permission mode: auto (default), or a lower one. Never above auto; a model with no modes runs in default |
 | `wait` | boolean |  | Wait for its answer (default true) |
 | `timeout_s` | integer |  | Seconds to wait (default 600, at most 3600). If it runs out the session keeps working: read_chat shows it |
-| `asked` | boolean |  | true only when the user, in their own words, asked for a new session for this. Never set it yourself to skip the question. Otherwise they're asked first; if they pick Do Here, do the work in this chat |
+| `asked` | boolean |  | true only when the user, in their own words, asked for a new session for this. Never set it yourself to skip the question. Otherwise, with someone there to answer, they're asked first; if they pick Do Here, do the work in this chat |
 
 ### `chats`
 

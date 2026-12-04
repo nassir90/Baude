@@ -305,8 +305,9 @@ class ServerSessions:
     def child_told(self, bot, memory=None):
         """What a chat a Bot started (bot: bot_of's) is told as it starts: that it's the Bot's, with the Bot's docs,
         memory, tasks and the Inbox; and the Bot's memory itself, local or fetched from the Bot's host (#339)."""
-        told = (f"You are working as a child of the Bot {bot['name']}. Its memory, if it has any, is below. "
-                "Its docs are in docs/ (mcp__mesh__bot_docs lists and reads them): read the ones relevant to "
+        told = (f"You are working as a child of the Bot {bot['name']}. Its memory is its docs' Home.md (below, "
+                "if it's given you here). Its docs are in docs/ (mcp__mesh__bot_docs lists and reads them): read "
+                "Home.md if it isn't below, and the ones relevant to "
                 "your task before you work. Its tasks are yours to create and run (mcp__mesh__set_task, "
                 "run_task). If the owner must decide something, raise it with mcp__chat__ask_user.")
         if memory is None and (home := self.sessions.get(bot["id"])) is not None and home.meta.get("bot"):

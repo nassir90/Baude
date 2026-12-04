@@ -30,32 +30,49 @@ class HostsFilter(Gtk.MenuButton):
     """The Hosts menu (key: its pick's setting): changed(), each time the hosts picked change. shown(): the hosts to
     show, [(key, where, name)]."""
 
-    def __init__(self, win, key, changed, every=False):
-        super().__init__(valign=Gtk.Align.CENTER, tooltip_text=wording.say("subscriptions.hosts"))
+    def __init__(self, win, key, changed, every=False, items=None, words=None):
+        """items(win): what's to pick, [(key, where, name)] (the hosts reached: hosts_here; the Inbox's Bots, say);
+        words: {"tip", "all", "none"}, as said of them (the hosts' by default)."""
+        self.items = items or hosts_here
+        self.words = {"tip": wording.say("subscriptions.hosts"), "all": wording.say("subscriptions.all_hosts"),
+                      "none": wording.say("subscriptions.no_hosts"), **(words or {})}
+        super().__init__(valign=Gtk.Align.CENTER, tooltip_text=self.words["tip"])
         self.win, self.key, self.changed, self.syncing = win, key, changed, False
         self.alone = False  # (a plain click just picked a host alone: the check's own toggle after it isn't a pick)
         self.every_first = every  # (nothing picked yet: All hosts, not the sidebar's host)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6, margin_start=6,
-                      margin_end=6)
-        self.every = Gtk.CheckButton(label=wording.say("subscriptions.all_hosts"))
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6,
+                           margin_start=6, margin_end=6)
+        self.every = Gtk.CheckButton(label=self.words["all"])
         self.every.connect("toggled", lambda b: not self.syncing and self.pick("all" if b.get_active() else []))
-        box.append(self.every)
+        self.box.append(self.every)
+        self.checks, self.made = {}, None
+        self.set_popover(Gtk.Popover(child=self.box))
+        self.get_popover().connect("show", lambda *_: self.fill())  # (what's there to pick now: hosts come and go)
+        self.fill()
+
+    def fill(self):
+        """A check for each thing there is to pick now (items), made again only when they've changed."""
+        items = self.items(self.win)
+        if self.made == [(k, n) for k, _w, n in items]:
+            return
+        self.made = [(k, n) for k, _w, n in items]
+        for check in self.checks.values():
+            self.box.remove(check)
         self.checks = {}
-        for k, _where, name in hosts_here(win):
+        for k, _where, name in items:
             check = Gtk.CheckButton(label=name)
             check.connect("toggled", lambda b, k=k: not self.syncing and self.toggled(k, b.get_active()))
             alone = Gtk.GestureClick(button=1, propagation_phase=Gtk.PropagationPhase.CAPTURE)  # (a plain click: it
             alone.connect("pressed", lambda g, *_a, k=k: self.clicked(g, k))                    # alone, #544)
             alone.connect("released", lambda *_a: GLib.idle_add(self.alone_done))
             check.add_controller(alone)
-            box.append(check)
+            self.box.append(check)
             self.checks[k] = check
-        self.set_popover(Gtk.Popover(child=box))
         self.sync()
 
     def default_key(self):
         where, name = self.win.terminal_host()
-        return next((k for k, w, n in hosts_here(self.win) if w == where or n == name), "local")
+        return next((k for k, w, n in self.items(self.win) if w == where or n == name), "local")
 
     def picked(self):
         from widgets import load_settings
@@ -63,7 +80,7 @@ class HostsFilter(Gtk.MenuButton):
         return got if got == "all" or isinstance(got, list) else "all" if self.every_first else [self.default_key()]
 
     def shown(self):
-        hosts, picked = hosts_here(self.win), self.picked()
+        hosts, picked = self.items(self.win), self.picked()
         return hosts if picked == "all" else [h for h in hosts if h[0] in picked]
 
     def pick(self, keys):
@@ -109,6 +126,6 @@ class HostsFilter(Gtk.MenuButton):
                 check.set_active(picked == "all" or k in picked)
         finally:
             self.syncing = False
-        names = {k: n for k, _w, n in hosts_here(self.win)}
-        self.set_label(wording.say("subscriptions.all_hosts") if picked == "all" else
-                       ", ".join(names.get(k, k) for k in picked) or wording.say("subscriptions.no_hosts"))
+        names = {k: n for k, _w, n in self.items(self.win)}
+        self.set_label(self.words["all"] if picked == "all" else
+                       ", ".join(names.get(k, k) for k in picked) or self.words["none"])

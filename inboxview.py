@@ -34,7 +34,7 @@ from baudelib.client import chat_name, unseen as turn_unseen  # noqa: E402
 from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
 import widgets  # noqa: E402
 from boxdraft import BoxDraft  # noqa: E402  (its box's draft, as its host keeps it)
-from widgets import Spinner, discard, ensure_icons, load_settings, save_settings, toast  # noqa: E402
+from widgets import Spinner, discard, ensure_icons, load_settings, save_settings, toast, walk  # noqa: E402
 
 HEAD_INSET = 18  # (px a heading's in from the cards' edge: where their text, and Pending's rows', start)
 CUT = 160  # (px of an ask's body shown in the Inbox's list before Show more)
@@ -1130,15 +1130,28 @@ class AskCard(Gtk.Box):
         self.add_controller(touch)
         self.update(ask)
 
+    query = ""  # (the Inbox's search: shaded in the title, #471)
+
+    def draw_title(self, query=None):
+        """Its title (a stopped one's struck through), what the Inbox's searched for shaded in it as the sidebar's
+        search shades it (BaudeInternal#471)."""
+        import chatfind
+        if query is not None:
+            self.query = query
+        ask = self.ask
+        title = title_of(latest(ask)) or asker(ask)
+        if ask.get("status") == "stopped":
+            self.title_label.set_markup(f"<s>{GLib.markup_escape_text(title)}</s>")
+        else:
+            self.title_label.set_attributes(None)
+            self.title_label.set_label(title)
+        self.title.set_tooltip_text(title)
+        chatfind.shade_found(self.title_label, self.query)
+
     def update(self, ask):
         self.ask = ask
         gone = ask.get("status") == "stopped"
-        title = title_of(latest(ask)) or asker(ask)
-        if gone:
-            self.title_label.set_markup(f"<s>{GLib.markup_escape_text(title)}</s>")
-        else:
-            self.title_label.set_label(title)
-        self.title.set_tooltip_text(title)
+        self.draw_title()
         self.at.set_label(when(ask["at"]))
         self.at.set_visible(not gone)
         done = ask.get("status") in ("answered", "withdrawn")
@@ -1193,6 +1206,18 @@ class InboxPage(Gtk.ScrolledWindow):
         self.win, self.cards = win, {}
         self.col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_top=18, margin_bottom=18,
                            margin_start=28, margin_end=28)
+        # (at its top left: words to find, which Bots', which hosts': its asks, Pending and Running alike, the words
+        # shaded where they're found, as the sidebar's search shades them, BaudeInternal#471)
+        bar = Gtk.Box(spacing=6, halign=Gtk.Align.START)
+        self.search = Gtk.SearchEntry(placeholder_text=wording.say("inbox.search"), width_chars=26)
+        self.search.connect("search-changed", lambda *_: self.refilter())
+        bar.append(self.search)
+        same = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL)  # (the filters as tall as the search box)
+        same.add_widget(self.search)
+        for f in (self.bots_filter(), self.running_hosts()):
+            same.add_widget(f)
+            bar.append(f)
+        self.col.append(bar)
         self.asks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (what waits on you: no heading)
         self.col.append(self.asks_box)
         self.pending_label = Gtk.Box(css_classes=["session-sidebar"], visible=False)  # (Queued: headed as the rest)
@@ -1274,7 +1299,17 @@ class InboxPage(Gtk.ScrolledWindow):
                 gone.append(card)
             else:
                 prev[group] = card
-        self.pending_label.set_visible(prev[self.pending_box] is not None)
+        q = self.search.get_text().strip()
+        for card in self.cards.values():  # (the filters: hidden, not made again, a card keeps what's open in it;
+            a = card.ask                   # the words searched for shaded in its title, #471)
+            card.set_visible(self.wanted("local" if getattr(a["server"], "mine", False) else a["server"].key,
+                                         asker(a) if a.get("bot") or a.get("run") else None, title_of(latest(a)),
+                                         latest(a).get("body"), asker(a)))
+            if card.query != q:
+                card.draw_title(q)
+
+        self.pending_label.set_visible(any(c.get_parent() is self.pending_box and c.get_visible()
+                                           for c in self.cards.values()))
         self.fill_dismissed(gone)
         self.fill_others()
         self.empty.set_visible(not asks and self.others.get_first_child() is None)
@@ -1315,9 +1350,29 @@ class InboxPage(Gtk.ScrolledWindow):
         self.dismissed_label.set_visible(bool(gone))
         self.dismissed_box.set_visible(bool(gone) and self.dismissed_open)
 
+    def bots_filter(self):
+        """Which Bots' asks and chats are shown (hostfilter's menu, its things the Bots asking or listed)."""
+        if getattr(self, "bots", None) is None:
+            import hostfilter
+            self.bots = hostfilter.HostsFilter(self.win, "inbox_bots", self.refilter, every=True, items=inbox_bots,
+                                               words={"tip": wording.say("inbox.bots_tip"),
+                                                      "all": wording.say("inbox.all_bots"),
+                                                      "none": wording.say("inbox.no_bots")})
+            for c in ("flat", "dim-label", "caption"):
+                self.bots.add_css_class(c)
+        return self.bots
+
+    def wanted(self, host, bot, *texts):
+        """Whether something's shown under the filters: its host's key, its Bot's name (None: not a Bot's), and its
+        words, any of which may have the words searched for."""
+        hosts, bots = self.running_hosts().picked(), self.bots_filter().picked()
+        q = self.search.get_text().strip().lower() if getattr(self, "search", None) is not None else ""
+        return (hosts == "all" or host in hosts) and (bots == "all" or bot in bots) and \
+            (not q or any(q in (t or "").lower() for t in texts))
+
     def running_hosts(self):
         """Running's host filter (hostfilter's, kept as inbox_running_hosts): made once, as Running's first drawn."""
-        if getattr(self, "hosts_filter", None) is None:
+        if getattr(self, "hosts_filter", None) is None:  # (the whole Inbox's now, at its top: #471)
             import hostfilter
             self.hosts_filter = hostfilter.HostsFilter(self.win, "inbox_running_hosts", self.refilter, every=True)
             self.hosts_filter.add_css_class("flat")
@@ -1327,7 +1382,7 @@ class InboxPage(Gtk.ScrolledWindow):
 
     def refilter(self):
         self.others_key = None
-        self.fill_others()
+        self.refresh()
 
     def fill_others(self):
         listed = [s for s in network().sessions() if not s.get("archived") and not s.get("draft")]
@@ -1336,17 +1391,17 @@ class InboxPage(Gtk.ScrolledWindow):
         pending = [s for s in listed if s.get("state") == "waiting" or s.get("asks") or s.get("cut") or
                    turn_unseen(s) and s.get("state") != "working" and
                    getattr(s.get("server"), "state", None) == "alive"]  # (a gone host's: not known to be unread now)
-        every = self.running_hosts().picked() == "all"
-        shown = {key for key, _where, _name in self.running_hosts().shown()}
+        shown = lambda s: self.wanted(host_key_of(s), chat_name(s) if s.get("bot") else None, chat_name(s))  # noqa: E731
         at_work = [s for s in listed if (s.get("state") == "working" or s.get("task_runs")) and s not in pending]
-        running = [s for s in at_work if every or host_key_of(s) in shown]  # (filtered to none: its heading stays)
+        pending = [s for s in pending if shown(s)]  # (the Inbox's filters: #471)
+        running = [s for s in at_work if shown(s)]  # (filtered to none: its heading stays)
         def up(s):  # (its host there now or not: rows drawn while it was gone drawn again as it's back, #376)
             return getattr(s.get("server") or s.get("remote"), "state", None)
         key = tuple((s["id"], s.get("state"), s.get("cut"), up(s), turn_unseen(s),
                      tuple((a.get("request_id"), a.get("tool"), str(a.get("input"))) for a in s.get("asks") or []))
                     for s in pending) + \
             ("|", bool(at_work)) + tuple((s["id"], up(s), s.get("state"), s.get("model"), str(s.get("task_runs")))
-                                         for s in running)
+                                         for s in running) + ("|", self.search.get_text().strip())
         alerts = usage_alerts()
         key += ("|",) + tuple((r.key, a.get("key"), a.get("window"), a.get("percent"), a.get("resets"), a.get("chats"))
                               for r, a in alerts)
@@ -1376,10 +1431,6 @@ class InboxPage(Gtk.ScrolledWindow):
             if not (group or group is running and at_work) or sidebar is None:  # (Running filtered to none: its heading,
                 continue                                                         # and its filter, still there)
             box = markdownview.group_header(heading, name in folded, lambda name=name: self.fold(name))
-            if group is running:  # (which hosts' it lists: #519)
-                if (f := self.running_hosts()).get_parent() is not None:
-                    f.get_parent().remove(f)
-                box.append(f)
             box.set_margin_top(tokens.px("rows.header-top"))
             box.set_margin_start(tokens.px("rows.header-start"))
             self.others.append(Gtk.ListBoxRow(child=box, activatable=False, selectable=False))
@@ -1429,6 +1480,10 @@ class InboxPage(Gtk.ScrolledWindow):
                         tag.add_css_class("row-tag")
                         before_dot(row, tag)
                 row.info = info
+                if q := self.search.get_text().strip():  # (the words searched for shaded, as in the sidebar)
+                    import chatfind
+                    if (title := next((w for w in walk(row) if isinstance(w, pickers.FadeLabel)), None)) is not None:
+                        chatfind.shade_found(title, q)
                 self.others.append(row)
                 for run in s.get("task_runs") or [] if group is running else []:  # (its tasks' runs under it: #530)
                     self.others.append(task_run_row(run, row, info))
@@ -1474,6 +1529,13 @@ class InboxPage(Gtk.ScrolledWindow):
         remote.request({"op": "input", "session": session["id"], "msg": {"type": "control_response",
                        "response": {"subtype": "success", "request_id": rid, "response": response}}},
                        lambda reply: toast(self, wording.say("inbox.not_waiting")) if reply.get("op") == "error" else None)
+
+
+def inbox_bots(_win=None):
+    """The Bots the Inbox can show the asks and chats of, [(name, None, name)]: those asking, and those listed."""
+    names = {asker(a) for a in network().asks() if a.get("bot") or a.get("run")}
+    names |= {chat_name(s) for s in network().sessions() if s.get("bot") and not s.get("archived")}
+    return [(n, None, n) for n in sorted(n for n in names if n)]
 
 
 def host_key_of(s):

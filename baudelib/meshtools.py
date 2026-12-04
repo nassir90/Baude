@@ -24,7 +24,9 @@ BACK_S = 120  # (a host gone from the mesh, restarting say, as a subagent's star
 # for this long to come back, and tried again)
 AGAIN_S = 2  # (tried again this often meanwhile)
 
-BOT = {"type": "string", "description": "A Bot's session id (yours if none's given)"}
+BOT = {"type": "string", "description": "A Bot's session id or name (yours if none's given): another Bot's, wherever "
+                                       "in the mesh it is"}  # (BaudeInternal#435: Bots read each other's)
+BOT_HOST = {"type": "string", "description": "The Bot's host's id or name; looked for on every host if none"}
 SCHEMAS = {
     "hosts": ("The mesh's hosts (this one first): each one's id, name, whether it's reachable now, and the models it "
               "can run (their values are what start_session's model takes).", {}, []),
@@ -73,9 +75,10 @@ SCHEMAS = {
               "Bot's name if it's a Bot.",
               {"host": {"type": "string", "description": "A host's id or name"},
                "bots": {"type": "boolean", "description": "Only Bots"}}, []),
-    "bot_docs": ("List your Bot's docs tree, read one document, or write one. Its memory is Home.md within docs/. "
-                 "A Bot's subchat uses the Bot's host even when it runs elsewhere in the mesh.",
-                 {"action": {"type": "string", "enum": ["list", "read", "write"]},
+    "bot_docs": ("List your Bot's docs tree, read one document, or write one; another Bot's too, by its session or "
+                 "name (to learn from it, or to merge two Bots). Its memory is Home.md within docs/. A Bot's subchat "
+                 "uses the Bot's host even when it runs elsewhere in the mesh.",
+                 {"session": BOT, "host": BOT_HOST, "action": {"type": "string", "enum": ["list", "read", "write"]},
                   "path": {"type": "string", "description": "A path relative to the Bot's docs/"},
                   "text": {"type": "string", "description": "The document's new text for write"}}, ["action"]),
     "read_chat": ("What a chat on a host said last: its last messages, yours and its.",
@@ -92,10 +95,10 @@ SCHEMAS = {
     "tasks": ("Your tasks (a Bot's; another Bot's, by its session): scripts your host runs, by hand or as a trigger "
               "fires (a schedule; a git push to a branch of a repo on the host), each one's triggers, form, last run "
               "and version. Their scripts call you mid-run (import baudetask: ask, fallback) when they can't decide "
-              "or fail: see task for one's script.", {"session": BOT}, []),
+              "or fail: see task for one's script.", {"session": BOT, "host": BOT_HOST}, []),
     "task": ("One of your tasks: its script, triggers, form and variables (what each's bound to, and a warning for "
              "one bound to what isn't there now), and its latest runs (when, what started each, how long, how it "
-             "ended, the version it ran).", {"session": BOT, "id": {"type": "string"}}, ["id"]),
+             "ended, the version it ran).", {"session": BOT, "host": BOT_HOST, "id": {"type": "string"}}, ["id"]),
     "set_task": ("Make one of your tasks, or change one (by its id; a field left out kept as it was, but triggers and "
                  "form, given, are given whole; variables and bindings too). A Python script imports baudetask: "
                  "baudetask.inputs (its form, filled), baudetask.payload (its trigger's event), baudetask.vars (its "
@@ -346,8 +349,9 @@ class Mesh:
         """A host's chats, archived ones too."""
         return self.request(where, {"op": "subscribe", "archived": True})["sessions"]
 
-    def find(self, session, host=None):
-        """(where, its listing) for a session, on host or wherever in the mesh it is."""
+    def find(self, session, host=None, bots=False):
+        """(where, its listing) for a session, on host or wherever in the mesh it is (bots: a Bot's name too, as
+        chats lists it, its case aside)."""
         places = [self.where(host)] if host else [self.local] + [
             {"via": "mesh", "host": h["id"], **self.relay} for h in self.hosts() if not h["here"] and h["reachable"]]
         for where in places:
@@ -358,9 +362,11 @@ class Mesh:
                     raise
                 continue
             for s in listed:
-                if s["id"] == session:
+                if s["id"] == session or bots and ((s.get("bot") or {}).get("name") or "").casefold() == \
+                        session.casefold():
                     return where, s
-        raise ValueError(f"no chat {session} {'on ' + host if host else 'in the mesh'}: chats lists them")
+        raise ValueError(f"no {'Bot' if bots else 'chat'} {session} {'on ' + host if host else 'in the mesh'}: "
+                         f"chats lists them")
 
     def channel(self, where, timeout=10):
         """(channel, info) for where, as from this chat (relay's as, or on its host's socket hello's): what's sent on
@@ -581,73 +587,74 @@ class Mesh:
             return None
         return next((s["id"] for s in listed if s.get("start_key") == key), None)
 
-    def _bot(self, a):
-        lineage = bot_lineage()
-        sid = a.get("session") or (lineage or {}).get("id") or self.me
-        if not sid:
-            raise ValueError("which Bot's? (session)")
-        return sid
-
-    def _bot_where(self, a):
-        lineage = bot_lineage()
-        if lineage and (not a.get("session") or a["session"] == lineage["id"]):
-            return self.where(lineage.get("host"))
-        if a.get("session") and a["session"] != self.me:
-            return self.find(a["session"])[0]
-        return self.local
+    def _bot_at(self, a):
+        """(where, session id) of the Bot a tool's for: a's session (an id or a Bot's name, on a's host or wherever in
+        the mesh it is), else yours (your Bot's, from its subchat: on the Bot's host)."""
+        lineage, sid = bot_lineage(), a.get("session")
+        if lineage and (not sid or sid == lineage["id"]):
+            return self.where(lineage.get("host")), lineage["id"]
+        if not sid or sid == self.me:
+            if not self.me:
+                raise ValueError("which Bot's? (session)")
+            return self.local, self.me
+        where, found = self.find(sid, a.get("host"), bots=True)
+        return where, found["id"]
 
     def bot_docs(self, a):
-        msg = {"op": "bot_docs", "session": self._bot(a), "action": a["action"]}
+        where, sid = self._bot_at(a)
+        msg = {"op": "bot_docs", "session": sid, "action": a["action"]}
         for key in ("path", "text"):
             if key in a:
                 msg[key] = a[key]
-        got = self.request(self._bot_where(a), msg)
+        got = self.request(where, msg)
         return {k: got[k] for k in ("entries", "path", "text") if k in got}
 
     def tasks(self, a):
-        return self.request(self._bot_where(a), {"op": "tasks", "session": self._bot(a)})["tasks"]
+        where, sid = self._bot_at(a)
+        return self.request(where, {"op": "tasks", "session": sid})["tasks"]
 
     def task(self, a):
-        got = self.request(self._bot_where(a), {"op": "task", "session": self._bot(a), "id": a["id"],
-                                       "script": True})
+        where, sid = self._bot_at(a)
+        got = self.request(where, {"op": "task", "session": sid, "id": a["id"], "script": True})
         return {"task": got["task"], "runs": got.get("runs") or []}
 
     def set_task(self, a):
-        sid = self._bot(a)
+        where, sid = self._bot_at(a)
         if a.get("delete"):
-            self.request(self._bot_where(a), {"op": "tasks", "session": sid, "delete": a.get("id") or ""})
+            self.request(where, {"op": "tasks", "session": sid, "delete": a.get("id") or ""})
             return {"deleted": a.get("id")}
         task = {k: a[k] for k in ("id", "name", "runtime", "script", "form", "triggers", "variables", "bindings",
                                   "notify_failure", "notify_exit", "timeout_s", "paused") if k in a}
         if a.get("id"):  # (fields left out: as they were)
-            old = self.request(self._bot_where(a), {"op": "task", "session": sid, "id": a["id"]})["task"]
+            old = self.request(where, {"op": "task", "session": sid, "id": a["id"]})["task"]
             task = {**{k: old.get(k) for k in ("name", "runtime", "form", "triggers", "variables", "bindings",
                                                "notify_failure", "notify_exit", "timeout_s", "paused")}, **task}
-        got = self.request(self._bot_where(a), {"op": "tasks", "session": sid, "set": task})
+        got = self.request(where, {"op": "tasks", "session": sid, "set": task})
         return next(t for t in got["tasks"] if t["id"] == got.get("saved"))
 
     def run_task(self, a):
-        sid = self._bot(a)
+        where, sid = self._bot_at(a)
         own = sid == self.me or (bot_lineage() or {}).get("id") == sid
-        run = self.request(self._bot_where(a), {"op": "run_task", "session": sid, "id": a["id"],
+        run = self.request(where, {"op": "run_task", "session": sid, "id": a["id"],
                                         "inputs": a.get("inputs") or {},
                                         "waited": own and a.get("wait", False) is True})["run"]
         end = time.monotonic() + WAIT_MAX_S
         while a.get("wait", not own) is True and time.monotonic() < end:
-            got = self.task_run({"session": sid, "run": run["id"]})
+            got = self.task_run({"session": sid, "host": a.get("host"), "run": run["id"]})
             if got["run"]["status"] not in ("running", "asking") or own and got["run"]["status"] == "asking":
                 return got
             time.sleep(1)
-        return self.task_run({"session": sid, "run": run["id"]})
+        return self.task_run({"session": sid, "host": a.get("host"), "run": run["id"]})
 
     def task_run(self, a):
-        got = self.request(self._bot_where(a), {"op": "task_run", "session": self._bot(a), "run": a["run"]})
+        where, sid = self._bot_at(a)
+        got = self.request(where, {"op": "task_run", "session": sid, "run": a["run"]})
         return {"run": got["run"], "log": got.get("log") or []}
 
     def answer_task(self, a):
-        msg = {"op": "answer_task", "session": self._bot(a), "run": a["run"],
-               **{k: a[k] for k in ("answer", "text") if k in a}}
-        got = self.request(self._bot_where(a), msg)
+        where, sid = self._bot_at(a)
+        msg = {"op": "answer_task", "session": sid, "run": a["run"], **{k: a[k] for k in ("answer", "text") if k in a}}
+        got = self.request(where, msg)
         return {k: got[k] for k in ("task", "run", "values", "text") if k in got}
 
     def answer_ask(self, a):

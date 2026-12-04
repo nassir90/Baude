@@ -22,6 +22,9 @@
     "failed_to_start": "Failed to start Claude: {$why}",
     "couldnt_reach": "Couldn't reach {$host}: {$why}",
     "no_trash": "No trash here; moved {$name} to {$folder}",
-    "couldnt_move": "Couldn't move {$name} away: {$why}"
+    "couldnt_move": "Couldn't move {$name} away: {$why}",
+    "untrusted": ".input {$n :number} .match $n one {{Claude doesn't trust {$folder} yet, so the permission rule its settings give is ignored.}} * {{Claude doesn't trust {$folder} yet, so the {$n} permission rules its settings give are ignored.}}",
+    "trust": "Trust This Folder",
+    "trusted_next": "Trusted: Claude takes its rules from its next start here"
   }
 }

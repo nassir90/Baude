@@ -1184,6 +1184,13 @@ class ServerRunning:
                 self.save(s)
                 self.changed()
                 return reply("persisted", session=s.id)
+            if op == "trust_folder":  # (Claude told to trust the chat's folder, its rules taken: BaudeInternal#545)
+                from baudelib import claudetrust
+                try:
+                    claudetrust.trust(msg.get("folder") or "", msg.get("config") or "", s.meta.get("cwd"))
+                except (ValueError, OSError) as e:
+                    return reply("error", error=str(e))
+                return reply("trusted", session=s.id)
             if op in ("archive", "unarchive"):  # (archived: its claude stopped, and listed only if asked for)
                 if op == "archive" and s.proc is not None:
                     s.proc.stopping = True

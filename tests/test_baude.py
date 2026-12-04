@@ -966,6 +966,10 @@ def test_file_links(app):
         assert markup.count(f'href="{TMP}') == 3, markup
         assert f'href="{f}:12"' in markup and "missing.py</a>" not in markup and "2.1.296</a>" not in markup
         assert 'href="https://x.io/src/app.py"' in markup, "URLs stay URLs"
+        uri = baude.MarkdownView(f"Open `file://{f}`, `file://{f}#L2` or file://{f}#L1 (BaudeInternal#556)")
+        win.transcript.append(uri)
+        said = find(uri, Gtk.Label)[0].get_label()
+        assert f'href="{f}"' in said and f'href="{f}:2"' in said and f'href="file://{f}#L1"' in said, said
         launched, opened = [], []
         orig = (subprocess.Popen, Gtk.FileLauncher.launch, shutil.which)
         subprocess.Popen = lambda cmd, **kw: launched.append(cmd)
@@ -3142,6 +3146,40 @@ def test_emission_page_shows_a_dialog_through_it(app):
         close(win)
 
 
+def test_reading_place_kept_as_the_panel_opens(app):
+    """Scrolled up and reading, the bottom bar's processes/agents opening the side panel (the chat narrower, its text
+    reflowed): what was at the view's top stays there, not pushed out of sight (BaudeInternal#559)."""
+    win = app.window()
+    try:
+        for i in range(30):
+            win.render_assistant([{"type": "text", "text": f"para {i}\n\n" + "words " * 60}])
+        pump(0.6)
+        adj = win.scroller.get_vadjustment()
+        adj.set_value(adj.get_upper() / 3)
+        pump(0.4)
+
+        def at_top():  # (the first message in view)
+            c = win.transcript.get_first_child()
+            while c is not None:
+                ok, b = c.compute_bounds(win.scroller)
+                if ok and b.get_y() + b.get_height() > 0:
+                    return c, b
+                c = c.get_next_sibling()
+        msg, b = at_top()
+        was = b.get_y()  # (where it is in the view: kept there, give or take the gap between messages)
+        win.on_tasks_changed([{"task_id": "t1", "task_type": "local_bash", "description": "npm test",
+                               "status": "running"}])
+        pump(0.3)
+        width = win.scroller.get_width()
+        win.tasks_btn.emit("clicked")
+        pump(1.2)
+        assert win.scroller.get_width() < width, "the panel opened beside it"
+        ok, nb = msg.compute_bounds(win.scroller)
+        assert ok and abs(nb.get_y() - was) < 40, (was, nb.get_y())
+    finally:
+        close(win)
+
+
 def test_own_session_is_not_active_elsewhere(app):
     """Back to a chat baude itself just ran: its fresh writes aren't another program's."""
     folder = os.path.join(TMP, "own")
@@ -3851,9 +3889,20 @@ def test_finished_bot_child_sidebar_dim(app):
     """A finished Bot child is dimmed while its archive clock runs, then looks normal when spoken to."""
     win = app.window()
     try:
+        sent = []
+        from sessionlist import local_host
+        wait_for(lambda: local_host() is not None, "this machine's host")
+        host = local_host()
+        host.request = lambda msg, cb=None: sent.append(msg)  # (not sent: what's sent, looked at)
         info = {"id": "child", "title": "Helper", "cwd": win.cwd, "bot_child_archive_at": time.time() + 600}
         row = win.sidebar.session_row(info, depth=1)
         assert row.tree_anchor.has_css_class("dim-label")
+        info["remote"] = host  # (a host's: Persist, to keep it off the clock, BaudeInternal#548)
+        row = win.sidebar.session_row(info, depth=1)
+        keep = next(b for b in walk(row) if isinstance(b, Gtk.Button) and b.has_css_class("row-persist"))
+        keep.emit("clicked")
+        assert sent == [{"op": "persist", "session": "child"}], sent
+        del info["remote"]
         info["bot_child_archive_at"] = None
         row = win.sidebar.session_row(info, depth=1)
         assert not row.tree_anchor.has_css_class("dim-label")

@@ -151,7 +151,7 @@ OPS = {  # (the rule each op is checked for, before it's taken (a function: msg'
     "bot_docs": _bot_docs,
     "tasks": _tasks,
     "autofix": _autofix,  # (no on: only as it is)
-    **dict.fromkeys(("input", "held", "stop", "rename", "archive", "unarchive", "delete", "set_cwd", "always_allow",
+    **dict.fromkeys(("input", "held", "stop", "rename", "archive", "unarchive", "persist", "delete", "set_cwd", "always_allow",
                      "bot", "rotate", "run_task", "task_stop", "task_bind", "answer_task", "waits_on", "seen",
                      "draft_save", "queue", "resume_cancel"), "manage_write"),
     # (seen: what every head shows of it changed, as memory's seen is a write; a draft: a write)

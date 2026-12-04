@@ -43,6 +43,8 @@
     "host_didnt_rename": "{$host} didn't rename it: {$why}",
     "desktop_group": "Desktop",
     "demote": "Demote",
-    "change_photo": "Change Photo"
+    "change_photo": "Change Photo",
+    "persist": "Persist",
+    "persist_tip": "Keep this chat: it won't be archived when its time's up"
   }
 }

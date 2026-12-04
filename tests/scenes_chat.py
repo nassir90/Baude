@@ -1432,3 +1432,62 @@ def _(app):
     win.on_send()
     T.pump(1.5)
     return win
+
+
+@scene("61-bot-child-persist", "A Bot's finished chat on its archive clock: greyed, with Persist to keep it",
+       size=(320, 120))
+def _(app):
+    import time as _t
+    from sessionlist import local_host
+    win = app.window(opts())
+    T.wait_for(lambda: local_host() is not None, "this machine's host")
+    r = local_host()
+    r.request = lambda msg, done=None: None  # (not sent to the scene's real host)
+    rows = Gtk.ListBox(css_classes=["navigation-sidebar"], selection_mode=Gtk.SelectionMode.NONE, width_request=300)
+    for i, (title, done) in enumerate((("Summarise yesterday's logs", True), ("Check the deploy", False))):
+        info = {"id": f"c{i}", "title": title, "cwd": win.cwd, "remote": r,
+                "bot_child_archive_at": _t.time() + 600 if done else None}
+        rows.append(win.sidebar.session_row(info, depth=1, last=i == 1))
+    box = Gtk.Box(css_classes=["session-sidebar", "baude-sidebar"], margin_top=12, margin_bottom=12)
+    box.append(rows)
+    shown = Gtk.Window(child=box, application=win.get_application(), default_width=320, default_height=120)
+    shown.present()
+    T.pump(0.6)
+    win.close()
+    return shown
+
+
+@scene("62-reading-place-panel", "Reading partway up a chat, the bottom bar's running processes clicked: the side panel "
+                                 "opens beside it and what was being read stays at the top", size=(760 + SIDEBAR, 560))
+def _(app):
+    win = app.window(opts())
+    text = "\n\n".join(f"**Step {i}.** Checked the {w} module and its tests; nothing changed there, so it's left as it "
+                       f"was and the next one's looked at." for i, w in enumerate(
+                           ["parser", "lexer", "router", "store", "cache", "auth", "billing", "search", "ui", "api",
+                            "cli", "jobs", "mail", "export", "import", "sync", "audit", "metrics", "queue", "admin"], 1))
+    for part in ("A", "B", "C"):  # (each its own: which one's at the top shows whether the place was kept)
+        win.render_assistant([{"type": "text", "text": text.replace("**Step ", f"**Part {part}, step ")}])
+    T.pump(1.0)
+    adj = win.scroller.get_vadjustment()
+    adj.set_value(adj.get_upper() / 3)
+    T.pump(0.6)
+    win.on_tasks_changed([{"task_id": "t1", "task_type": "local_bash", "description": "npm test", "status": "running"}])
+    T.pump(0.3)
+    win.tasks_btn.emit("clicked")
+    T.pump(1.2)
+    return win
+
+
+@scene("63-file-uri-links", "file:// links in a reply, in code and in prose, link to the file they name",
+       size=(1000 + SIDEBAR, 300))
+def _(app):
+    folder = os.path.join(T.TMP, "mockups")
+    os.makedirs(folder, exist_ok=True)
+    page = os.path.join(folder, "index.html")
+    with open(page, "w") as f:
+        f.write("<h1>Mockups</h1>\n")
+    win = app.window(opts())
+    win.render_assistant([{"type": "text", "text": f"The mockups are at `file://{page}`, and the stylesheet's beside "
+                                                   f"it: file://{folder}/index.html#L1."}])
+    T.pump(0.8)
+    return win

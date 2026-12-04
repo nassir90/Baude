@@ -398,7 +398,7 @@ fun sections(query: String): List<Section> {
 fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit = {},
          settings: () -> Unit = {}, mesh: () -> Unit = {}, changelog: () -> Unit = {}, fixes: () -> Unit = {},
          tool: (String, String) -> Unit = { _, _ -> }, subscriptions: () -> Unit = {}, inbox: () -> Unit = {},
-         note: @Composable () -> Unit = {}) {
+         meta: () -> Unit = {}, note: @Composable () -> Unit = {}) {
     val c = LocalBaude.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { HomePrefs.load(ctx) }
@@ -453,6 +453,8 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 if (said != null) toast(said) else choosing = h
             }
             InboxRow(inbox) // (right over the search: what's waiting on you, Inbox.kt)
+            SidebarAction(Adwaita.Meta, Wording.MetaSettings.title, Modifier.fillMaxWidth()) { meta() } // (Meta, under the
+            // Inbox, opened full screen: BaudeInternal#428)
             Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 SearchField(query, { query = it }, Wording.Sidebar.search, Modifier.weight(1f))

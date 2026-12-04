@@ -32,7 +32,7 @@
     {"name": "menu", "what": "The chat's main menu open (☰ on the desktop)", "inventory": ["MainMenu.menu"]},
     {"name": "settings", "what": "Settings", "inventory": ["Settings.dialog", "MetaSettings.dialog"]},
     {"name": "changelog", "what": "The changelog of the running version", "inventory": ["Changelog.dialog"]},
-    {"name": "panel-meta", "what": "The fixture chat with the side panel's Meta page", "page": "meta", "inventory": ["Meta.panel", "SidePanel.region"]},
+    {"name": "panel-meta", "what": "Meta, opened from its row under the Inbox", "page": "meta", "inventory": ["Meta.panel", "SidePanel.region"]},
     {"name": "panel-meta-reply", "what": "Meta's page with a reply: a Read card, a chat moved (its change box), a setting it changed, the changelog it showed, the changes bar", "page": "meta", "meta": "meta.json", "inventory": ["Meta.panel", "MetaSettings.dialog"]},
     {"name": "panel-meta-mesh", "what": "Meta's page with a reply that used the mesh's tools: the hosts listed, a subagent started on another host", "page": "meta", "meta": "meta-mesh.json", "inventory": ["Meta.panel"]},
     {"name": "panel-meta-start-chat", "what": "Meta's page with the form for starting a chat brought up, its prompt filled in", "page": "meta", "meta": "meta-form.json", "inventory": ["NewSessionForm.dialog", "Meta.panel"]},

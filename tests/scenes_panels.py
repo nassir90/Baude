@@ -1977,3 +1977,17 @@ def _(app):
         win.split.set_position(0)
     T.pump(0.5)
     return win
+
+
+@scene("72d-panel-browser-not-started", "A Bot's Browser page while its browser isn't running and has no pages to open "
+                                        "again: not started for a blank page, said quietly, its address there to start "
+                                        "it (BaudeInternal#484)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot, "Juniper open")
+    win.show_panel(True, "browser")
+    T.pump(4)
+    return win

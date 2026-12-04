@@ -10,6 +10,10 @@
     "req": {
       "type": ["integer", "null"],
       "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "idle": {
+      "type": "boolean",
+      "description": "Not watched, as lazy asked: it isn't running and would be a blank page."
     }
   },
   "required": ["op"],

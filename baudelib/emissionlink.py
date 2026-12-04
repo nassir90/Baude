@@ -430,6 +430,20 @@ def default_window(wait_s):
     return profile_socket(pid)
 
 
+def idle_browser(bot_id):
+    """Would a Bot's browser here only be a blank page if it were started now: no Emission has its profile, and it
+    has no pages to open again? (Its Browser page doesn't start one for that: BaudeInternal#484.)"""
+    pid = bot_profile_id(bot_id)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            s.connect(profile_socket(pid))
+        return False
+    except OSError:
+        pass
+    return not open_pages(pid)[0]
+
+
 def call_bot(bot_id, name, msg, timeout=60):
     """msg to the Emission that has bot_id's own profile here, started for it (out of sight: no window shown, its own
     display on Linux) if none has it."""

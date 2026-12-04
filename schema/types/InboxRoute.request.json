@@ -3,6 +3,9 @@
   "type": "object",
   "description": "A waiting ask handed on: model, a model of the host's asked to answer it (its answer shown for confirming: proposal); bot, a Bot sent it to answer (its answer_ask tool). Neither: a model's answer let go of.",
   "properties": {
+    "bot_host": {"type": "string", "description": "The Bot's host's id, if it's another's than the ask's: the ask kept as forwarded to it, and what it's to be told given back (deliver) for the head to send it (BaudeInternal#436)."},
+    "bot_name": {"type": "string", "description": "That Bot's name, as the ask says it's been sent to."},
+    "note": {"type": "string", "description": "The person's message with it (Forward\u2026's), told the Bot first."},
     "op": {
       "const": "inbox_route",
       "description": "What it is."

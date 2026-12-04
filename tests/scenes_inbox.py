@@ -327,7 +327,7 @@ def _(app):
     return win
 
 
-@scene("inbox-ask-route", "Route to…: have a model answer, or send it to a Bot", size=SIZE)
+@scene("inbox-ask-route", "Forward…: every Bot in the mesh, searched for, a message with it (BaudeInternal#436)", size=SIZE)
 def _(app):
     win, page = opened(app, "deploy", whole=False)
     at_foot(page)

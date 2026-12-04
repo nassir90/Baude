@@ -652,41 +652,66 @@ class Previews(Gtk.Widget):
             x += box.width + self.GAP
 
 
-def route_menu(ask, pick_model, pick_bot):
-    """Route to…'s popover: Send to a Bot (that host's Bots), then Have a model answer (the ask's host's models, as the
-    model picker names them)."""
-    r = ask["server"]
-    view = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6)
-    pop = Gtk.Popover(child=view, has_arrow=False)
+def forward_popover(ask, request, done=None):
+    """Forward…'s popover (BaudeInternal#436): every Bot in the mesh (its picture, its name, its host after it,
+    narrowed as it's searched, as the Inbox's filters are, not under headings), a message to go with it, Forward. A Bot
+    on the ask's host is sent it by that host; one on another, by this head: its host told the ask's sent to it (what
+    to tell it, its answer), then that Bot's chat sent it (input). request(msg, then): the ask's host's."""
+    import uuid
+    from sessionlist import remote_name
+    pop = Gtk.Popover(css_classes=["model-palette"])
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=6, margin_bottom=6, margin_start=6,
+                  margin_end=6, width_request=320)
+    search = Gtk.SearchEntry(placeholder_text=wording.say("inbox.search_bots"))
+    box.append(search)
+    lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["model-list"])
+    bots = sorted((s for s in network().sessions() if s.get("bot") and not s.get("archived")),
+                  key=lambda s: (chat_name(s) or "").lower())
+    for s in bots:
+        r, name = s["server"], chat_name(s) or wording.say("sidebar.bot")
+        row = Gtk.ListBoxRow()
+        line = Gtk.Box(spacing=8, margin_top=4, margin_bottom=4, margin_start=4, margin_end=8)
+        line.append(avatar(remote_info(s), name, size=24))
+        line.append(Gtk.Label(label=name, xalign=0, hexpand=True))
+        line.append(Gtk.Label(label=remote_name(r), css_classes=["dim-label", "caption"]))
+        row.set_child(line)
+        row.s, row.words = s, f"{name} {remote_name(r)}".lower()
+        lst.append(row)
+    lst.set_filter_func(lambda row: not (q := search.get_text().strip().lower()) or q in row.words)
+    search.connect("search-changed", lambda *_: lst.invalidate_filter())
+    box.append(Gtk.ScrolledWindow(child=lst, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
+                                  max_content_height=320))
+    note = Gtk.Entry(placeholder_text=wording.say("inbox.forward_note_hint"))
+    box.append(note)
+    go = Gtk.Button(label=wording.say("browser.forward"), css_classes=["suggested-action"], sensitive=False,
+                    halign=Gtk.Align.END)
+    lst.connect("row-selected", lambda _l, row: go.set_sensitive(row is not None))
+    box.append(go)
 
-    def heading(text):
-        view.append(Gtk.Label(label=text, xalign=0, css_classes=["heading", "dim-label"], margin_start=12,
-                              margin_end=12, margin_top=4, margin_bottom=2))
+    def forward(*_):
+        row = lst.get_selected_row()
+        if row is None:
+            return
+        s, here, win = row.s, ask["server"], pop.get_root()  # (its window: said there, after it's gone)
+        msg = {"op": "inbox_route", "ask": ask["id"], "bot": s["id"], **({"note": t} if (t := note.get_text().strip()) else {})}
+        if s["server"] is not here:  # (another host's Bot: delivered there by this head)
+            msg |= {"bot_host": (s["server"].info or {}).get("id") or s["server"].key, "bot_name": chat_name(s) or ""}
 
-    def item(icon, text, fn):
-        box = Gtk.Box(spacing=8)
-        box.append(icon)
-        box.append(Gtk.Label(label=text, xalign=0, css_classes=["body"]))
-        b = Gtk.Button(child=box, css_classes=["flat"])
-        b.connect("clicked", lambda *_: (pop.popdown(), fn()))
-        view.append(b)
-
-    bots = sorted((s for s in r.sessions.values() if s.get("bot") and not s.get("archived")),
-                  key=lambda s: ((s.get("bot") or {}).get("name") or "").lower())
-    if bots:  # (the Bots first: BaudeInternal#360)
-        heading(wording.say("inbox.send_to_bot"))
-        for s in bots:
-            name = (s.get("bot") or {}).get("name") or chat_name(s) or "Bot"
-            item(avatar(remote_info({**s, "server": r}), name), name, lambda s=s: pick_bot(s["id"]))
-        view.append(Gtk.Separator(margin_top=4, margin_bottom=4))
-    listed = r.info.get("models") or []
-    models = [m for m in listed if isinstance(m, dict) and isinstance(m.get("value"), str)
-              and m["value"] not in providerslib.DEFAULTS]
-    heading(wording.say("inbox.have_model_answer"))
-    for m in models[:12]:
-        name = providerslib.model_name(m["value"], listed)
-        icon = Gtk.Image(icon_name=pickers.model_icon(m["value"], name) or "baude-model-claude-symbolic")
-        item(icon, name, lambda m=m: pick_model(m["value"]))
+        def sent(reply):
+            if reply.get("deliver"):  # (told there: refused or gone, said, to forward it again)
+                name, where = chat_name(s) or wording.say("sidebar.bot"), remote_name(s["server"])
+                s["server"].request({"op": "input", "session": s["id"], "msg": {
+                    "type": "user", "uuid": str(uuid.uuid4()),
+                    "message": {"role": "user", "content": reply["deliver"]}}},
+                    lambda r: r.get("op") == "error" and win is not None and toast(win, wording.say(
+                        "inbox.forward_failed", bot=name, host=where, why=r.get("error") or "")))
+            if done is not None:
+                done(reply)
+        pop.popdown()
+        request(msg, sent)
+    go.connect("clicked", forward)
+    lst.connect("row-activated", forward)
+    pop.set_child(box)
     return pop
 
 
@@ -949,12 +974,10 @@ class AskView(Gtk.Box):
             self.pictures_row.append(grid)
         self.show_pictures()
         self.buttons_row.append(wrap)
-        route = Gtk.MenuButton(label=wording.say("inbox.route_to"), css_classes=["flat"], valign=Gtk.Align.START,
-                               tooltip_text=wording.say("inbox.route_tip"), always_show_arrow=True)
-        route.set_create_popup_func(lambda m: m.set_popover(route_menu(
-            self.ask, lambda model: self.request({"op": "inbox_route", "ask": self.ask["id"], "model": model}),
-            lambda bot: self.request({"op": "inbox_route", "ask": self.ask["id"], "bot": bot}))))
-        self.route = route
+        route = Gtk.MenuButton(label=wording.say("inbox.forward_menu"), css_classes=["flat"], valign=Gtk.Align.START,
+                               tooltip_text=wording.say("inbox.forward_tip"), always_show_arrow=True)
+        route.set_create_popup_func(lambda m: m.set_popover(forward_popover(self.ask, self.request)))
+        self.route = route  # (Forward…, in place of Route to…: #436)
         def dismissed(quiet):
             self.request({"op": "inbox_dismiss", "ask": self.ask["id"], **({"quiet": True} if quiet else {})},
                          lambda r: r.get("op") != "error" and self.concluded is not None and self.concluded())

@@ -3,6 +3,7 @@
   "type": "object",
   "description": "inbox_withdraw's, inbox_press's, inbox_route's, inbox_say's and inbox_remove's answer: done.",
   "properties": {
+    "deliver": {"type": "string", "description": "For an ask forwarded to a Bot on another host: what it's to be told, for the head to send its chat (input)."},
     "op": {
       "const": "inbox_done",
       "description": "What it is."

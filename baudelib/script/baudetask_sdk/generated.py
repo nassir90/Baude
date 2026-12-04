@@ -1255,6 +1255,7 @@ class Session(Obj):
         title (string or None): Its title: given, its agent's, or its prompt's start.
         cwd (string or None): The folder its agent runs in.
         model (string or None): Its model.
+        fast (boolean): Claude's fast mode is on for it (BaudeInternal#440).
         effort (string or None): Its effort.
         mode (string or None): Its permission mode.
         group (string or None): Its group.
@@ -2812,6 +2813,8 @@ class InboxAnswered(Obj):
 class InboxDone(Obj):
     """inbox_withdraw's, inbox_press's, inbox_route's, inbox_say's and inbox_remove's answer: done.
 
+        deliver (string): For an ask forwarded to a Bot on another host: what it's to be told, for the head to
+            send its chat (input).
         ask (string): The ask's id.
     """
 
@@ -4743,17 +4746,24 @@ class Ops(Area):
         return self._call("inbox_revise", {"ask": ask, "run": run, "token": token, "title": title, "body": body,
                                            "pictures": pictures, "buttons": buttons, "form": form}, host, Obj)
 
-    def inbox_route(self, *, ask=None, model=None, effort=None, bot=None, host=None):
+    def inbox_route(self, *, bot_host=None, bot_name=None, note=None, ask=None, model=None, effort=None, bot=None,
+                    host=None):
         """inbox_route (InboxRoute): A waiting ask handed on: model, a model of the host's asked to answer it (its
         answer shown for confirming: proposal); bot, a Bot sent it to answer (its answer_ask tool). Neither: a
         model's answer let go of.
 
+            bot_host (string): The Bot's host's id, if it's another's than the ask's: the ask kept as forwarded
+                to it, and what it's to be told given back (deliver) for the head to send it
+                (BaudeInternal#436).
+            bot_name (string): That Bot's name, as the ask says it's been sent to.
+            note (string): The person's message with it (Forward…'s), told the Bot first.
             ask (string): The ask's id.
             model (string or None): A model's value, as the host lists it.
             effort (string or None): Its effort.
             bot (string or None): A Bot's session id, on this host.
         """
-        return self._call("inbox_route", {"ask": ask, "model": model, "effort": effort, "bot": bot}, host, Obj)
+        return self._call("inbox_route", {"bot_host": bot_host, "bot_name": bot_name, "note": note, "ask": ask,
+                                          "model": model, "effort": effort, "bot": bot}, host, Obj)
 
     def inbox_say(self, *, ask=None, text=None, attachments=None, host=None):
         """inbox_say (InboxSay): What a person wrote in an ask's box, sent the asking task's Bot as a message (with the
@@ -5143,16 +5153,17 @@ class Ops(Area):
         return self._call("signal_names", {"cwd": cwd, "session": session,
                                            "cli_id": cli_id}, host, SignalNamesReply)
 
-    def start(self, *, prompt=None, cwd=None, model=None, effort=None, account=None, mode=None, group=None,
-              title=None, attach=None, answers=None, spawned_by=None, bot_of=None, task_run=None, system=None,
-              add_dirs=None, allowed_tools=None, disallowed_tools=None, fork_from=None, ask_timeout=None,
-              ask_default=None, draft=None, ephemeral=None, adopt=None, env=None, start_key=None, app_tools=None,
-              grace=None, as_meta=None, as_=None, bot=None, host=None):
+    def start(self, *, prompt=None, cwd=None, model=None, fast=None, effort=None, account=None, mode=None,
+              group=None, title=None, attach=None, answers=None, spawned_by=None, bot_of=None, task_run=None,
+              system=None, add_dirs=None, allowed_tools=None, disallowed_tools=None, fork_from=None,
+              ask_timeout=None, ask_default=None, draft=None, ephemeral=None, adopt=None, env=None, start_key=None,
+              app_tools=None, grace=None, as_meta=None, as_=None, bot=None, host=None):
         """start (Start): A new session. Its prompt is sent once it's begun.
 
             prompt (string): The first message.
             cwd (string): Its folder (default: the forked session's, else home).
             model (string or None): Its model.
+            fast (boolean): Start it in Claude's fast mode (a model that has it; BaudeInternal#440).
             effort (string or None): Its effort.
             account (string): The subscription its agent runs under, one of the host's accounts for its model's
                 provider (Claude's or Codex's: Account's id or name; "" for the CLI's own sign-in), in place of
@@ -5197,7 +5208,7 @@ class Ops(Area):
             as (string): As input's, for the prompt.
             bot (BotFields): A Bot made of it as it starts (a phone's host takes it; picture left out).
         """
-        return self._call("start", {"prompt": prompt, "cwd": cwd, "model": model, "effort": effort,
+        return self._call("start", {"prompt": prompt, "cwd": cwd, "model": model, "fast": fast, "effort": effort,
                                     "account": account, "mode": mode, "group": group, "title": title,
                                     "attach": attach, "answers": answers, "spawned_by": spawned_by,
                                     "bot_of": bot_of, "task_run": task_run, "system": system, "add_dirs": add_dirs,

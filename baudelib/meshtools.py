@@ -166,6 +166,8 @@ SCHEMAS = {
                    "task's is only proposed: the person sees your answer and confirms it. A wrong answer is refused "
                    "with what's wrong: call it again.",
                    {"ask": {"type": "string", "description": "The ask's id (its message says it)"},
+                    "host": {"type": "string", "description": "The ask's host, if its message names one (an ask "
+                                                              "forwarded to you from another host); this one if none"},
                     "button": {"type": "integer", "description": "The button's index (its message lists them)"},
                     "values": {"type": "object", "description": "The form's fields, by name: each a text, number, "
                                                                 "true or false, or one of a choice's choices"}},
@@ -677,8 +679,8 @@ class Mesh:
         return {k: got[k] for k in ("task", "run", "values", "text") if k in got}
 
     def answer_ask(self, a):
-        self.request(self.local, {"op": "inbox_press", "ask": a["ask"], "button": a["button"],
-                                  "values": a.get("values") or {}, "as": self.me})
+        self.request(self.where(a.get("host")), {"op": "inbox_press", "ask": a["ask"], "button": a["button"],
+                                                 "values": a.get("values") or {}, "as": self.me})
         return {"ask": a["ask"]}
 
     def revise_ask(self, a):

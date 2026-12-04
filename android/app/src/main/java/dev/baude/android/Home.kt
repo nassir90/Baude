@@ -925,7 +925,8 @@ private fun Modifier.pressed(at: (Offset) -> Unit, onClick: () -> Unit, onLong: 
 /** A chat's row (Baude's session_row): its title on one line, nested under its parent with its parents' lines
  * (underBot: the top one comes down from a Bot's picture), its status dot; a long-press: its menu. A host that's gone or deactivated: its title dim, and a crossed-out cloud if it's gone. */
 @Composable
-internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: String? = null, onClick: () -> Unit) {
+internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: String? = null, model: String? = null,
+                        onClick: () -> Unit) {
     val c = LocalBaude.current
     val s = item.s
     val off = off(item.hostId)
@@ -956,11 +957,24 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
                             if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
                         }
                     }.padding(horizontal = 10.dp, vertical = 8.dp))
+            model?.let { ModelTag(item.s.model.orEmpty(), it) }
             tag?.let { RowTag(it) }
             StatusDot(if (dead || off) "" else Mesh.dot(s), !dead && !off && (!s.asks.isNullOrEmpty() || Mesh.dot(s) == "waiting"))
             MarkNote(mark)
         }
         RowMenu(item, menu, pressed, height) { menu = false }
+    }
+}
+
+/** A model as a row says what runs it (inboxview.model_tag): its family's logo, then its name, quiet, not in a pill
+ * (BaudeInternal#557). */
+@Composable
+fun ModelTag(value: String, name: String) {
+    val c = LocalBaude.current
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        modelLogo(value, name)?.let { Icon(it, null, tint = c.dim, modifier = Modifier.size(14.dp)) }
+        Text(name, style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 120.dp))
     }
 }
 
@@ -971,7 +985,7 @@ private val BOT_START = Tokens.Rows.padH + Tokens.Rows.botStart
 /** A Bot's row (Baude's bot_row): its picture, its name (nothing else of its chat's), its status dot; a long-press: its
  * menu. kids: the line to the chats under it starts under its picture. */
 @Composable
-internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, onClick: () -> Unit) {
+internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, model: String? = null, onClick: () -> Unit) {
     val c = LocalBaude.current
     val contact = Contact(item.hostId, item.s)
     var menu by remember { mutableStateOf(false) }
@@ -992,6 +1006,7 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, onClick: () 
             Text(foundIn(markedName(contact.name, mark?.how, mark != null)), style = Type.bold, color = if (item.greyed) c.dim else c.fg, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             HeldTag(item.s)
+            model?.let { ModelTag(item.s.model.orEmpty(), it) }
             tag?.let { RowTag(it) }
             StatusDot(Mesh.dot(item.s), contact.asking)
             MarkNote(mark)

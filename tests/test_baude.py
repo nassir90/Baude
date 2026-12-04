@@ -3217,36 +3217,45 @@ def test_maximise_the_chat_and_back(app):
         close(win)
 
 
-def test_hosts_filter_click_picks_one_shift_adds(app):
-    """Settings' Hosts filter (Subscriptions' too, one now): a plain click on a host picks it alone and closes the
-    menu; Shift (or Ctrl) and a click adds it, the menu left open (BaudeInternal#544)."""
+def test_hosts_filter_picks_as_git_branches(app):
+    """Every hosts filter, the Inbox's Bots' too: picked as the Git page's branches are, no checks: a click picks one
+    alone and closes the menu, Shift or Ctrl (⌘) and a click adds one or takes it out, none picked is all (no All row);
+    the picked first, a rule, then the rest, as the menu opens; the search narrows them (BaudeInternal#544, #565)."""
     import hostfilter
     win = app.window()
+    items = lambda _w: [("a", None, "Ada"), ("b", None, "Bea"), ("c", None, "Cy")]  # noqa: E731
     try:
         seen = []
-        f = hostfilter.HostsFilter(win, "test_hosts_pick", lambda: seen.append(1), every=True)
-        assert f.picked() == "all"
+        f = hostfilter.HostsFilter(win, "test_hosts_pick", lambda: seen.append(1), every=True, items=items)
+        assert f.picked() == "all" and not any(r.get_active() for r in f.checks.values())
 
         class Click:
             def __init__(self, state):
-                self.state, self.claimed = state, False
+                self.state = state
 
             def get_current_event_state(self):
                 return self.state
-
-            def set_state(self, s):
-                self.claimed = s == Gtk.EventSequenceState.CLAIMED
-        plain = Click(Gdk.ModifierType(0))
-        f.clicked(plain, "local")
-        assert f.picked() == ["local"] and seen, f.picked()
-        f.checks["local"].set_active(False)  # (the check toggling itself as the click's let go of: not a pick)
-        assert f.picked() == ["local"] and f.checks["local"].get_active() and not f.alone
-        shift = Click(Gdk.ModifierType.SHIFT_MASK)
-        f.clicked(shift, "local")
-        assert not f.alone and f.picked() == ["local"], "with Shift: the check's own toggle does it"
-        f.clicked(plain, "local")
-        f.alone_done()  # (no toggle came after it: the flag's gone all the same)
+        plain, shift = Click(Gdk.ModifierType(0)), Click(Gdk.ModifierType.SHIFT_MASK)
+        f.clicked(plain, "b")
+        assert f.picked() == ["b"] and seen and f.alone and f.checks["b"].get_active()
+        f.alone_done()
         assert not f.alone
+        f.clicked(shift, "c")
+        assert f.picked() == ["b", "c"] and not f.alone
+        f.clicked(shift, "b")
+        f.clicked(shift, "c")
+        assert f.picked() == "all", f.picked()
+        f.pick(["c"])
+        f.arrange()
+        rows = [r for r in baude.walk(f.list) if isinstance(r, hostfilter.Item)]
+        assert [r.key for r in rows] == ["c", "a", "b"], [r.key for r in rows]
+        assert isinstance(f.checks["a"].get_header(), Gtk.Separator)
+        f.search.set_text("ad")
+        pump(0.5)  # (a search entry's own delay)
+        assert f.checks["a"].get_visible() and not f.checks["c"].get_visible()
+        f.search.set_text("")
+        pump(0.5)
+        assert isinstance(f.checks["a"].get_header(), Gtk.Separator), "the rule back as the search is emptied"
         import subscriptionpage
         assert subscriptionpage.hosts_here is hostfilter.hosts_here, "one list of hosts"
     finally:
@@ -3720,16 +3729,13 @@ def test_subscriptions_host_filter(app):
         assert [s.host for s in page.sections] == ["local", "Lab"] and page.sections[1].named
         page.by_provider.emit("clicked")
         assert [s.host for s in page.sections] == ["local", "Lab"], "a section a host, grouped by provider all the same"
-        page.hosts_btn.every.set_active(True)
+        page.hosts_btn.pick("all")
         assert page.hosts_btn.get_label() == "All hosts"
-        assert all(c.get_sensitive() for c in page.hosts_btn.checks.values()), "All hosts locks none of them (#383)"
-        page.hosts_btn.checks["lab"].set_active(False)
-        assert page.hosts_btn.picked() == ["local"] and not page.hosts_btn.every.get_active(), "unticked from all: the rest picked"
+        assert not any(c.get_active() for c in page.hosts_btn.checks.values()), "all: none lit (#565)"
         page.hosts_btn.checks["lab"].set_active(True)
-        assert page.hosts_btn.picked() == "all", "every one ticked: All hosts"
-        page.hosts_btn.every.set_active(False)
-        assert page.hosts_btn.picked() == [] and page.sections == [], "all, unticked: none"
-        page.hosts_btn.every.set_active(True)
+        assert page.hosts_btn.picked() == ["lab"], "one picked from all: just it"
+        page.hosts_btn.checks["lab"].set_active(False)
+        assert page.hosts_btn.picked() == "all", "none picked: all"
         again = subscriptionpage.Page(win)
         assert again.hosts_btn.picked() == "all" and again.view() == "provider", "kept"
     finally:

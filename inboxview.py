@@ -1555,7 +1555,7 @@ def inbox_bots(_win=None):
 
 def bot_face(_key, _where, name):
     """A Bot's picture at its left in the Inbox's Bots filter (its initials till it comes)."""
-    s = next((s for s in network().sessions() if s.get("bot") and chat_name(s) == name), None)
+    s = next((s for s in network().sessions() if s.get("bot") and not s.get("archived") and chat_name(s) == name), None)
     return avatar(remote_info(s) if s is not None else None, name, size=18)
 
 

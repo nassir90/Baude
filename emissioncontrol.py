@@ -244,6 +244,17 @@ def guarded(fn, answer):
     return run
 
 
+RIGHT_CLICK_JS = """const el = document.elementFromPoint(x, y) || document.body;
+const init = {bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, button: 2,
+  shiftKey: mods.includes('shift'), ctrlKey: mods.includes('ctrl'), altKey: mods.includes('alt'),
+  metaKey: mods.includes('cmd')};
+const pointer = {pointerId: 1, pointerType: 'mouse', isPrimary: true};
+el.dispatchEvent(new PointerEvent('pointerdown', {...init, ...pointer, buttons: 2}));
+el.dispatchEvent(new MouseEvent('mousedown', {...init, buttons: 2}));
+el.dispatchEvent(new MouseEvent('contextmenu', {...init, buttons: 2}));
+el.dispatchEvent(new PointerEvent('pointerup', {...init, ...pointer, buttons: 0}));
+el.dispatchEvent(new MouseEvent('mouseup', {...init, buttons: 0}));
+return true"""  # (a right click's events, in a press's order, at x, y with mods: those given before it)
 REPL_THREW = "\u2063threw"  # (what a REPL's run answers when its text throws: its error)
 REPL_RUN = """let __v;
 try { __v = await (async () => {
@@ -618,8 +629,15 @@ class Control:
         def at(x, y, covered):
             started = GLib.get_monotonic_time()
             self.pointed(msg, t, "click", x, y, count=1 if msg.get("press") else max(1, int(msg.get("count") or 1)))
-            t.web.click(x, y, msg.get("button") if msg.get("button") in ("right", "middle") else "left",
+            if msg.get("button") == "right":  # (the page's own right click, its menu included; the engine's own
+                t.web.move(x, y)                 # menu would sit unseen by whoever's driving and take the next click)
+                return self.js(t, f"const x = {json.dumps(x)}, y = {json.dumps(y)}, mods = {json.dumps(mods)};"
+                               + RIGHT_CLICK_JS, answer, lambda _v: clicked(x, y, covered, started))
+            t.web.click(x, y, "middle" if msg.get("button") == "middle" else "left",
                         max(1, int(msg.get("count") or 1)), mods, press=int(msg["press"]) if msg.get("press") else None)
+            clicked(x, y, covered, started)
+
+        def clicked(x, y, covered, started):
             if not t.web.keyed():  # (a window that isn't key: what's clicked given focus, as a click would give it)
                 t.web.run_js(PAGE_JS + f"const el = document.elementFromPoint({x}, {y});"
                              "const f = el && el.closest('input, textarea, select, [contenteditable], button, a[href],"

@@ -7,10 +7,9 @@ its own profile; the sites it's signed in to are the ones its owner signed in to
 by the agent as mcp__emission__<tool>."""
 import json
 import os
-import sys
 import threading
 
-from baudelib import meshtools, toolnames, wire
+from baudelib import mcpserver, meshtools, toolnames, wire
 
 NAME = "emission"
 HOST_WAIT_S = 85  # (the host's wait on Emission's answer: a page's load is 30 s of it at most)
@@ -304,76 +303,23 @@ def batch(browser, actions, cancelled=None):
 
 
 def serve(me=None, rfile=None, wfile=None, socket=None):
-    """The MCP server (as meshtools.serve: a message a line, each call on a thread of its own)."""
-    rfile, wfile = rfile or sys.stdin, wfile or sys.stdout
-    browser, lock = Browser(me, socket), threading.Lock()
+    """The MCP server (as meshtools.serve: a message a line, each call on a thread of its own; a cancelled call is
+    answered with nothing, a batch stopped before its next action)."""
+    browser = Browser(me, socket)
 
-    def send(msg):
-        with lock:
-            wfile.write(json.dumps(msg) + "\n")
-            wfile.flush()
-
-    cancels = {}  # (each call's being done: its id's event, set if it's cancelled)
-
-    def key(mid):
-        return json.dumps(mid, sort_keys=True)  # (any id a key: a malformed one can't end the loop)
-
-    def call(mid, name, args):
-        cancelled = cancels.setdefault(key(mid), threading.Event())
-        try:
-            if name not in SCHEMAS:
-                raise ValueError(f"no tool {name}")
-            if name == "browser_batch":
-                got, failed = batch(browser, args.get("actions"), cancelled)
-                result = {"content": got, **({"isError": True} if failed else {})}
-            else:
-                if cancelled.is_set():
-                    raise Cancelled()
-                result = {"content": content(name, browser.call(name, args))}
-        except Cancelled:
-            result = None
-        except Exception as e:  # (said to the model, which may try again)
-            result = {"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True}
-        finally:
-            cancels.pop(key(mid), None)
-        if result is not None and not cancelled.is_set():  # (a cancelled call's answered with nothing, as MCP has it)
-            send({"jsonrpc": "2.0", "id": mid, "result": result})
+    def call(name, args, cancelled):
+        if name not in SCHEMAS:
+            raise ValueError(f"no tool {name}")
+        if name == "browser_batch":
+            got, failed = batch(browser, args.get("actions"), cancelled)
+            return {"content": got, **({"isError": True} if failed else {})}
+        if cancelled.is_set():
+            raise Cancelled()
+        return {"content": content(name, browser.call(name, args))}
     listed = [{"name": n, **({"title": t} if (t := toolnames.TITLES[NAME].get(n)) else {}), "description": d,
                "inputSchema": {"type": "object", "properties": props, **({"required": req} if req else {})}}
               for n, (d, props, req) in SCHEMAS.items()]
-
-    def take(msg):
-        method, mid = msg.get("method"), msg.get("id")
-        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-        if method == "notifications/cancelled":  # (a call given up on: a batch stops before its next action, and
-            if (ev := cancels.get(key(params.get("requestId")))) is not None:  # nothing's said for it)
-                ev.set()
-            return
-        if mid is None:
-            return
-        if method == "initialize":
-            send({"jsonrpc": "2.0", "id": mid, "result": {
-                "protocolVersion": params.get("protocolVersion") or "2025-06-18",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": NAME, "title": toolnames.SERVERS[NAME], "version": "1"}}})
-        elif method == "tools/list":
-            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": listed}})
-        elif method == "tools/call":
-            args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-            cancels.setdefault(key(mid), threading.Event())
-            threading.Thread(target=call, args=(mid, params.get("name"), args), daemon=True).start()
-        else:
-            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown method"}})
-    for line in rfile:
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        try:
-            if isinstance(msg, dict):
-                take(msg)
-        except Exception:  # (a message that's wrong: said, and the next one read)
-            sys.excepthook(*sys.exc_info())
+    mcpserver.serve(NAME, toolnames.SERVERS[NAME], lambda: listed, call, rfile, wfile, threads=True)
 
 
 if __name__ == "__main__":

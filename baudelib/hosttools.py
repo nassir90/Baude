@@ -2,12 +2,12 @@
 MCP server on stdin and stdout (a JSON-RPC message a line), run on the chat's host, in the chat's folder. Each is
 called by the agent as mcp__host__<tool>, asked for first as any tool of its is."""
 import fnmatch
-import json
 import os
 import re
 import shutil
 import subprocess
-import sys
+
+from baudelib import mcpserver
 
 NAME = "host"  # (the server's name: its tools are mcp__host__Read, ...)
 TOOLS = ("Read", "Write", "Edit", "Bash", "Grep", "Glob")
@@ -156,32 +156,6 @@ def cut(text):
 
 def serve(cwd, only=None, rfile=None, wfile=None):
     """The MCP server: a message a line on rfile (stdin), its answers on wfile (stdout), till rfile ends."""
-    rfile, wfile = rfile or sys.stdin, wfile or sys.stdout
     tools = Tools(cwd, only)
-
-    def send(msg):
-        wfile.write(json.dumps(msg) + "\n")
-        wfile.flush()
-    for line in rfile:
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        method, mid = msg.get("method"), msg.get("id")
-        if mid is None:
-            continue
-        if method == "initialize":
-            result = {"protocolVersion": (msg.get("params") or {}).get("protocolVersion") or "2025-06-18",
-                      "capabilities": {"tools": {}}, "serverInfo": {"name": NAME, "title": "Host", "version": "1"}}
-        elif method == "tools/list":
-            result = {"tools": tools.listed()}
-        elif method == "tools/call":
-            p = msg.get("params") or {}
-            try:
-                result = {"content": [{"type": "text", "text": tools.call(p.get("name"), p.get("arguments") or {})}]}
-            except Exception as e:  # (said to the model, which may try again)
-                result = {"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True}
-        else:
-            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown method"}})
-            continue
-        send({"jsonrpc": "2.0", "id": mid, "result": result})
+    mcpserver.serve(NAME, "Host", tools.listed, lambda name, args, _cancel: {
+        "content": [{"type": "text", "text": tools.call(name, args)}]}, rfile, wfile)

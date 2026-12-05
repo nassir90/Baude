@@ -119,7 +119,30 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
 
         /** #rrggbb or #aarrggbb (Android's), else fallback. */
         fun color(hex: String?, fallback: Color): Color = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
+
+        /** One of options picked by key, the same every time and in every app (crc32, as the desktop's themeskin.pick):
+         * a chat's short card or tint by its id, an ask's card by its Bot's. */
+        fun <T> pick(key: String?, options: List<T>): T =
+            options[(java.util.zip.CRC32().apply { update((key ?: "").toByteArray()) }.value % options.size).toInt()]
     }
+
+    /** The tint (an index into blob.tints, at most 8 as the desktop's) a blob card's given, picked by key. */
+    fun tintOf(key: String?): Int {
+        val n = minOf(blob.optJSONArray("tints")?.length() ?: 0, 8)
+        return if (n == 0) 0 else pick(key, (0 until n).toList())
+    }
+
+    /** The cards an ask may be drawn on (themeskin.ask_cards): the group card (a postcard), then the leaf cards. */
+    val askCards: List<String> get() = (listOf(cards.optString("group", "postcard")) + leafCards)
+        .filter { it in setOf("postcard", "note", "tag", "kraft", "ticket", "airmail", "evergreen", "letter", "greeting") }
+        .distinct().ifEmpty { listOf("postcard") }
+
+    /** The card an ask's drawn on (themeskin.ask_card_for), picked by askKey, so an ask's on the same card in every
+     * app and a Bot's asks look alike. */
+    fun askCard(a: Msg.InboxAsk): String = pick(askKey(a), askCards)
+
+    /** What picks an ask's card (themeskin.ask_key): its Bot's id (the Bot's chat's), else its own. */
+    fun askKey(a: Msg.InboxAsk): String = a.session?.takeIf { (a.bot != null || a.run != null) && it.isNotEmpty() } ?: a.id.orEmpty()
 }
 
 val LocalSkin = staticCompositionLocalOf<Skin?> { null }
@@ -251,13 +274,13 @@ fun Skin.cardFor(id: String, kids: Int, bot: Boolean): String = when {
     bot -> cards.optString("bot", "greeting")
     kids >= 3 -> cards.optString("big", "letter")
     kids > 0 -> cards.optString("group", "postcard")
-    else -> leafCards.let { it[Math.floorMod(id.hashCode(), it.size)] }
+    else -> Skin.pick(id, leafCards)
 }
 
 /** One piece of a card (the rows of one card are pieces sharing its edges): top rounds its top corners and carries
  * the stamp (a postcard's) or the hole (a tag's); bottom rounds its bottom and casts its shadow. */
-fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean, seed: Int = 0): Modifier {
-    if (kind == "blob") return this.coversScene().liquid(skin, top = top, bottom = bottom, seed = seed)
+fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean, seed: Int = 0, tint: Int = seed): Modifier {
+    if (kind == "blob") return this.coversScene().liquid(skin, top = top, bottom = bottom, seed = seed, tint = tint)
     val p = skin.paperOf(kind)
     val brush = tiled(p.texture)
     val cream = kind == "postcard" || kind == "note" || kind == "ticket" || kind == "airmail" || kind == "letter"
@@ -549,16 +572,16 @@ internal fun liquidPath(w: Float, h: Float, r0: Float, amp: Float, t: Float, see
 }
 
 /** Liquid glass behind what's in it (skin.json's `blob`): see-through `fill` (top to bottom), its tint one of `tints`
- * picked by seed (else none), a soft `shadow` under it, a gloss over its top (`gloss`), a bright `rim` (strong at the
+ * picked by tint (Skin.tintOf; else by seed, or none), a soft `shadow` under it, a gloss over its top (`gloss`), a bright `rim` (strong at the
  * top) and a spark of light at its top left, its outline wobbling by `wobble` dp (with SkinClock). top/bottom: which
- * ends of a card this piece has. */
+ * ends of a card this piece has; seed: its wobble's phase. */
 fun Modifier.liquid(skin: Skin, radius: Dp? = null, top: Boolean = true, bottom: Boolean = true, seed: Int = 0,
-                    fillKey: String = "fill"): Modifier {
+                    fillKey: String = "fill", tint: Int = seed): Modifier {
     val b = skin.blob
     val fills = b.optJSONArray(fillKey)?.let { a -> (0 until a.length()).map { Skin.color(a.optString(it), Color(0xB8FFFFFF)) } }
         ?.takeIf { it.isNotEmpty() } ?: listOf(Color(0xC8FFFFFF), Color(0xA0E6F6FF))
     val tints = b.optJSONArray("tints")?.let { a -> (0 until a.length()).map { Skin.color(a.optString(it), Color.Transparent) } }.orEmpty()
-    val tint = tints.takeIf { it.isNotEmpty() }?.let { it[Math.floorMod(seed, it.size)] }
+    val tinted = tints.takeIf { it.isNotEmpty() }?.let { it[Math.floorMod(tint, it.size)] }
     val shadow = skin.c(b, "shadow", Color(0x33104A8C))
     val rim = skin.c(b, "rim", Color(0xE6FFFFFF))
     val gloss = skin.c(b, "gloss", Color(0x8CFFFFFF))
@@ -574,7 +597,7 @@ fun Modifier.liquid(skin: Skin, radius: Dp? = null, top: Boolean = true, bottom:
             translate(0f, 2.dp.toPx()) { drawPath(body, shadow) }
         }
         drawPath(body, Brush.verticalGradient(fills))
-        if (tint != null) drawPath(body, Brush.verticalGradient(listOf(tint.copy(alpha = tint.alpha * 0.5f), tint)))
+        if (tinted != null) drawPath(body, Brush.verticalGradient(listOf(tinted.copy(alpha = tinted.alpha * 0.5f), tinted)))
         clipPath(body) {
             if (top) { // (the gloss: a bright band over its top, fading down)
                 val gh = minOf(size.height * 0.5f, 30.dp.toPx())

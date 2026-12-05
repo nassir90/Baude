@@ -5,7 +5,8 @@ draws its surfaces, mapped onto the desktop's:
     card (note, tag, kraft, ticket, airmail, evergreen: picked by its id, so it keeps it); folder names as titles in
     the skin's font, white over the scene; the sidebar's top (New session, Open folder, the Inbox, the search) on
     glass;
-  - the Inbox's asks as postcards;
+  - the Inbox's asks each on a card of the skin's set (its postcard, then its short cards; a blob Inbox's, a tint of
+    its blob's), picked by its Bot's id, so a Bot's asks look alike;
   - the side panel's pages as presents on a wooden shelf (skin.json's shelf), each page's icon on a folded paper
     label on its present's front;
   - with a scene behind the window (themescene): the frame and sidebar see-through, the window's bar's words white
@@ -14,6 +15,7 @@ One CssProvider at USER priority over themelook's (its colours), and a few pictu
 cache folder (stamps, labels). None of it's made while no package with a skin is drawn."""
 import math
 import os
+import weakref
 import zlib
 
 import gi
@@ -24,6 +26,7 @@ from gi.repository import Gdk, Gtk  # noqa: E402
 PRIORITY = Gtk.STYLE_PROVIDER_PRIORITY_USER + 10
 LEAF = ["note", "tag", "kraft", "ticket", "airmail", "evergreen"]
 _state = {"provider": None, "pkg": None, "skin": None}
+_asks = weakref.WeakSet()  # (the Inbox's ask cards drawn: dressed again as the skin changes)
 
 
 def rgba(value, fallback):
@@ -127,6 +130,14 @@ def apply(pkg):
             dress_sidebar(sb)
         if (panel := getattr(win, "panel", None)) is not None and hasattr(panel, "switcher"):
             dress_shelf(panel.switcher)
+    for card in list(_asks):
+        dress_ask(card)
+
+
+def pick(key, options):
+    """One of options picked by key, the same every time and in every app (crc32, as the phone's Skin.pick): a chat's
+    short card or tint by its id, an ask's card by its Bot's."""
+    return options[zlib.crc32((key or "").encode()) % len(options)]
 
 
 # ---- the sidebar
@@ -140,8 +151,7 @@ def card_for(sk, key, kids, bot):
         return cards.get("big", "letter")
     if kids > 0:
         return cards.get("group", "postcard")
-    leaf = cards.get("leaf") or LEAF
-    return leaf[zlib.crc32((key or "").encode()) % len(leaf)]
+    return pick(key, cards.get("leaf") or LEAF)
 
 
 KINDS = LEAF + ["greeting", "postcard", "letter", "blob"]  # (the card looks drawn here; another's left as Baude's own)
@@ -214,11 +224,61 @@ def dress_sidebar(sb):
             row.add_css_class("skin-card")
             row.add_css_class(f"card-{kind}")
             if kind == "blob" and tints:  # (a tint per card, picked by its chat)
-                row.add_css_class(f"blob-tint-{zlib.crc32((info.get('id') or '').encode()) % min(len(tints), TINTS)}")
+                row.add_css_class(f"blob-tint-{pick(info.get('id'), range(min(len(tints), TINTS)))}")
             if n == 0:
                 row.add_css_class("card-top")
             if n == len(g) - 1:
                 row.add_css_class("card-bottom")
+
+
+# ---- the Inbox's asks: a card of the theme's set each, by its Bot
+
+def ask_cards(sk):
+    """The cards an ask may be drawn on under sk: the sidebar's postcard (what every ask was on), then its leaf cards,
+    those drawn here."""
+    cards = sk.get("cards") or {}
+    out = []
+    for kind in [cards.get("group", "postcard"), *(cards.get("leaf") or LEAF)]:
+        if kind in KINDS and kind != "blob" and kind not in out:
+            out.append(kind)
+    return out or ["postcard"]
+
+
+def ask_key(ask):
+    """What picks an ask's card: its Bot's id (the Bot's chat's: a task's ask, or a Bot chat's own), so a Bot's asks
+    look alike; an ask from a chat that isn't a Bot, its own id."""
+    if (ask.get("bot") or ask.get("run")) and ask.get("session"):
+        return str(ask["session"])
+    return str(ask.get("id") or "")
+
+
+def ask_card_for(sk, ask):
+    """(kind, tint): the card ask's drawn on under sk, picked by ask_key (as the phone's Skin.askCard, so an ask's on
+    one card in every app); under a blob Inbox, a blob, its tint (blob.tints) picked so. None without a skin."""
+    if sk is None:
+        return None
+    key = ask_key(ask)
+    if (sk.get("surfaces") or {}).get("inbox") == "blob" and sk.get("blob"):
+        tints = (sk.get("blob") or {}).get("tints") or []
+        return "blob", pick(key, range(min(len(tints), TINTS))) if tints else None
+    return pick(key, ask_cards(sk)), None
+
+
+ASK_CLASSES = [f"ask-look-{k}" for k in KINDS] + [f"ask-tint-{i}" for i in range(TINTS)]
+
+
+def dress_ask(card):
+    """An ask's card (inboxview.AskCard) given its look's classes (ask-look-<kind>, ask-tint-<n>), or none."""
+    _asks.add(card)
+    for c in ASK_CLASSES:
+        card.remove_css_class(c)
+    picked = ask_card_for(_state["skin"], getattr(card, "ask", None) or {})
+    if picked is None:
+        return
+    kind, tint = picked
+    card.add_css_class(f"ask-look-{kind}")
+    if tint is not None:
+        card.add_css_class(f"ask-tint-{tint}")
 
 
 # ---- the side panel's pages: a shelf of presents
@@ -516,6 +576,48 @@ def css(pkg):
 .ask-card.card button.suggested-action {{ background-color: #b81a22; color: #fff8ec; }}
 {on_paper(".ask-card.card", pc_ink)}
 """)
+        # (each ask on a card of the set, ask_card_for's; a postcard's above)
+        looks = {
+            "note": (pc_paper, pc_ink, pc_dim, f"background-image: {tex(pc_tex, 1)}; border-left: 6px solid {gold}; "
+                     "padding-left: 12px; padding-right: 16px;"),
+            "ticket": (pc_paper, pc_ink, pc_dim, f"""padding-right: 52px;
+  background-image: {_url(pics['stub'])}, {_url(pics['perforation'])}, {tex(pc_tex, 1)};
+  background-position: calc(100% - 14px) center, calc(100% - 40px) 0, 0 0;
+  background-repeat: no-repeat, repeat-y, repeat; background-size: 12px 12px, 1px 6px, auto;"""),
+            "airmail": (pc_paper, pc_ink, pc_dim, f"""background-image: {tex(pc_tex, 1)}; padding: 10px 12px 12px 12px;
+  border: 6px solid transparent; border-image: repeating-linear-gradient(-45deg, #c8261d 0, #c8261d 8px,
+    transparent 8px, transparent 16px, #2b4c9a 16px, #2b4c9a 24px, transparent 24px, transparent 32px) 6;"""),
+            "letter": (pc_paper, pc_ink, pc_dim, f"""padding-left: 32px; padding-right: 16px;
+  background-image: linear-gradient(rgba(200,38,29,0.47), rgba(200,38,29,0.47)),
+    repeating-linear-gradient(to bottom, transparent 0, transparent 21px, rgba(43,76,154,0.2) 21px,
+    rgba(43,76,154,0.2) 22px), {tex(pc_tex, 1)};
+  background-position: 20px 0, 0 6px, 0 0; background-size: 1px 100%, 100% 22px, auto;
+  background-repeat: repeat-y, repeat, repeat;"""),
+            "kraft": (kr_paper, kr_ink, kr_dim, f"background-image: {tex(kr_tex, 1)}; padding-right: 16px;"),
+            "tag": (kr_paper, kr_ink, kr_dim, f"""padding-left: 34px; padding-right: 16px;
+  background-image: {_url(pics['tag-hole'])}, {tex(kr_tex, 1)}; background-position: 4px 18px, 0 0;
+  background-repeat: no-repeat, repeat; background-size: 20px 24px, auto;"""),
+            "evergreen": (ev_paper, ev_ink, ev_dim, f"background-image: {tex(ev_tex, 1)}; padding-right: 16px; "
+                          f"outline: 1px solid {gold}; outline-offset: -6px;"),
+            "greeting": (gr_paper, gr_ink, gr_dim, f"background-image: {tex(gr_tex, 1)}; padding-right: 16px; "
+                         f"outline: 1px solid {gold}; outline-offset: -6px;"),
+        }
+        for kind, (fill, ink, dim, extra) in looks.items():
+            sel = f".ask-card.card.ask-look-{kind}"
+            dark = _luminance(_rgb_tuple(fill, (1, 1, 1, 1))) < 0.2  # (evergreen, greeting: a light button on them)
+            add(f"""
+{sel} {{ background-color: {fill}; color: {ink}; {extra} }}
+{sel} label, {sel} .heading {{ color: {ink}; }}
+{sel} .dim-label {{ color: {dim or ink}; opacity: 0.8; }}
+{sel} label link {{ color: {readable(link, fill, ink)}; }}
+{sel} button:not(.suggested-action) {{ color: {ink}; background-color: alpha({ink}, 0.10); }}
+{sel} button.suggested-action, {sel} button.suggested-action label {{
+  background-color: {gold if dark else '#b81a22'}; color: {fill if dark else '#fff8ec'}; }}
+{sel} button.suggested-action label {{ background: none; }}
+{on_paper(sel, ink)}
+""")
+            if dark:  # (on_paper's light field under a light ink: unreadable; a field of the ink's tint instead)
+                add(f"{sel} entry, {sel} spinbutton {{ background-color: alpha({ink}, 0.12); color: {ink}; }}")
     # blob: liquid glass (format 2): cards, the Inbox's asks, the search's box; orbs: the side panel's pages
     blob = sk.get("blob")
     if blob:
@@ -567,6 +669,11 @@ def css(pkg):
 {on_paper(".ask-card.card", rgba(blob.get("inboxInk"), b_ink))}
 .ask-card.card .sender-from link {{ color: inherit; }}
 """)
+            # (each ask's drop tinted as the sidebar's chats are, ask_card_for's)
+            for i, tint in enumerate((blob.get("tints") or [])[:TINTS]):
+                add(f".ask-card.card.ask-tint-{i} {{ background-image: linear-gradient(to bottom, {gloss} 0, "
+                    f"rgba(255,255,255,0) 30%), linear-gradient({rgba(tint, 'transparent')}, "
+                    f"{rgba(tint, 'transparent')}), linear-gradient(to bottom, {i0}, {i1}); }}")
     orbs = sk.get("orbs")
     if orbs:
         cols = orbs.get("colors") or ["#0a4fc0", "#2a9be8", "#9debff"]

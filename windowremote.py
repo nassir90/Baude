@@ -683,9 +683,10 @@ class WindowRemote:
         if listed and self.missing_session == self.session_id:  # (its host has it again: attached again, below)
             self.missing_session = self.missing_reason = None
         if self.proc is None and self.resume_pending and self.remote.state == "alive" and \
-                self.missing_session != self.session_id and \
+                self.missing_session != self.session_id and getattr(self, "remote_attaching", None) is None and \
                 time.monotonic() - getattr(self, "remote_tried", 0.0) > 10:
-            self.start_remote_proc()  # (its server's there again, or at last: what it asks, its models)
+            self.start_remote_proc(async_=True)  # (its server's there again, or at last: what it asks, its models;
+            # attached on a thread, as reaching a host through the mesh can take seconds the main loop can't wait)
         self.update_banner()
         self.update_session_state()
         if bool(self.cut_state()) != (getattr(self, "cut_row", None) is not None):
@@ -1361,10 +1362,10 @@ class WindowRemote:
             self.update_banner()
             return False
         if self.proc is None and self.resume_pending and self.remote.state == "alive" and \
-                self.missing_session != self.session_id and \
+                self.missing_session != self.session_id and getattr(self, "remote_attaching", None) is None and \
                 time.monotonic() - getattr(self, "remote_tried", 0.0) > 10:  # (a try waits seconds for its host, as
-            # on_network's: on the main loop)
-            self.start_remote_proc()
+            # on_network's: on a thread)
+            self.start_remote_proc(async_=True)
         return True
 
     def show_retry(self, msg):

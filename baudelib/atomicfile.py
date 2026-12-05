@@ -4,6 +4,7 @@ kept, said once (log) and remembered (full: when), so Baude goes on in memory, a
 can't be saved (BaudeInternal#537). Any other failure raises, as it did."""
 import errno
 import json
+import marshal
 import os
 import threading
 import time
@@ -57,6 +58,34 @@ def write(path, data, mode=None, sync=False, strict=False):
 def write_json(path, data, mode=None, sync=False, strict=False, **dump):
     """data as JSON (json.dumps' dump args: indent…) written to path whole: write's."""
     return write(path, json.dumps(data, **dump), mode, sync, strict)
+
+
+_fresh, _fresh_lock = {}, threading.Lock()  # (read_json_fresh's: path -> ((mtime_ns, size, inode), its marshal))
+
+
+def read_json_fresh(path, default=None):
+    """read_json's data, as a copy of its own each call, the file parsed again only once it's changed (by its
+    modification time, size and inode: a write's put in place as a new file): a file read on every redraw or network
+    change (settings.json, servers.json) costs a stat, not a read and a parse. default if it isn't there or isn't
+    JSON (a dict of its own: the caller's to change)."""
+    try:
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            stamp = (st.st_mtime_ns, st.st_size, st.st_ino)
+            with _fresh_lock:
+                kept = _fresh.get(path)
+            if kept is not None and kept[0] == stamp:
+                return marshal.loads(kept[1])
+            data = json.loads(f.read())
+    except (OSError, ValueError):
+        return default
+    try:
+        packed = marshal.dumps(data)
+    except ValueError:  # (nothing JSON gives that marshal can't: kept unpacked, read again next time)
+        return data
+    with _fresh_lock:
+        _fresh[path] = (stamp, packed)
+    return data
 
 
 def read_json(path, default=None):

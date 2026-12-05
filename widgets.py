@@ -418,7 +418,9 @@ SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader",
 
 
 def load_settings():
-    settings = atomicfile.read_json(paths.settings_path(), {})
+    """settings.json, a copy of its own (read_json_fresh: parsed again only once it's changed)."""
+    settings = atomicfile.read_json_fresh(paths.settings_path(), {})
+    settings = settings if isinstance(settings, dict) else {}
     for old, new in SETTINGS_RENAMED.items():
         if old in settings and new not in settings:
             settings[new] = settings[old]

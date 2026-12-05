@@ -413,6 +413,16 @@
       ]
     },
     {
+      "said": "(BaudeInternal#555, paraphrased) in Christmas mode, what's on cards should have the background the form fields have; the tables are basically invisible",
+      "rule": "Every app draws a Markdown table on a theme's paper (a postcard, a blob: the Inbox's asks, a chat's own ask, a tool card on paper) on the fill the paper's form fields have (an entry's light field), framed and ruled in a tint of the paper's ink, its head row a faint tint of that ink; never the theme's own rule and raised fill (themeskin.on_paper, the phone's OnPaper).",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#555"
+        }
+      ]
+    },
+    {
       "said": "(BaudeInternal#478, paraphrased) asks get threads: the person asks for clarification, the agent answers there, and sends the proposal back revised once things are clear, without the Inbox becoming a playground; on the mockups: drop the agent bubbles, make it feel like a normal thread; park bringing several agents into one thread (no use case)",
       "rule": "What the person writes under an ask goes to the asking chat as before. Its model either answers in the ask's thread (reply_ask: short Markdown text, no pictures, buttons or forms; only after the person wrote, never starting a thread; the ask waits on their press again, its version unchanged) or puts a new version (revise_ask) when their words change the proposal. A reply is drawn as a normal thread's message: the asker's name over its text, plain, no bubble and no avatar; the person's words stay as they are drawn. Only the asking chat replies; several agents in one thread is parked.",
       "decided": "2026-12-04",

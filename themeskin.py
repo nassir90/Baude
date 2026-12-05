@@ -74,14 +74,20 @@ def on_paper(card, ink):
     """CSS for what a form puts on a paper card (card: its selector): its setting rows' list drawn on the paper, a
     hairline round it, their text in the paper's ink, an entry a light field on it; not the theme's own card colour,
     dark under a dark theme, its labels in the paper's dark ink on it (BaudeInternal#450). Popovers opened from the
-    card (Choice menus, Route to…, Dismiss) stay in the theme's popover palette."""
+    card (Choice menus, Route to…, Dismiss) stay in the theme's popover palette. A Markdown table on it sits on that
+    field's fill, ruled in the ink, its head a tint of it: the theme's own rule and raised fill, light under a dark
+    theme, all but vanished on the paper (BaudeInternal#555)."""
     tint = f"alpha({ink}, 0.06)"
+    field = "rgba(255,255,255,0.55)"
     return f"""{card} list.boxed-list {{ background-color: {tint}; box-shadow: inset 0 0 0 1px alpha({ink}, 0.16); }}
 {card} list.boxed-list > row {{ background-color: transparent; color: {ink}; }}
 {card} list.boxed-list > row label {{ color: {ink}; }}
 {card} list.boxed-list > row:hover {{ background-color: alpha({ink}, 0.05); }}
-{card} entry, {card} spinbutton {{ background-color: rgba(255,255,255,0.55); color: {ink};
+{card} entry, {card} spinbutton {{ background-color: {field}; color: {ink};
   box-shadow: inset 0 0 0 1px alpha({ink}, 0.18); }}
+{card} .md-table {{ background-color: {field}; border-color: alpha({ink}, 0.18); }}
+{card} .md-table .md-head {{ background-color: alpha({ink}, 0.07); border-bottom-color: alpha({ink}, 0.18); }}
+{card} .md-table .md-cell {{ border-bottom-color: alpha({ink}, 0.09); }}
 {card} entry text, {card} spinbutton text {{ color: {ink}; }}
 {card} dropdown > button {{ color: {ink}; background-color: alpha({ink}, 0.08); }}
 {card} popover, {card} popover label, {card} popover text,

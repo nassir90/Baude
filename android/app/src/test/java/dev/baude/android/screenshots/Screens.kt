@@ -1454,6 +1454,18 @@ abstract class Screens(private val theme: String) {
         dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
     }
 
+    // (an ask with a table on its postcard, in the Inbox over the scene: the table on the paper's field fill, #555)
+    @Test @Config(qualifiers = "+h1300dp") fun tableOverScene() {
+        inboxFixture()
+        dev.baude.android.Inbox.asks["h1"] = dev.baude.android.Inbox.asks.getValue("h1").filter { it.id == "review" }
+        overScene { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        tap(dev.baude.android.Wording.Git.showMore)
+        laidOut()
+        screen("table-over-scene")
+        dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
+    }
+
     @Test @Config(qualifiers = "+h1600dp") fun homeOverScene() {
         fixtures()
         val now = System.currentTimeMillis() / 1000.0

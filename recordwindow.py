@@ -41,7 +41,7 @@ import imageviews  # noqa: E402  (a Bot's picture, shaded as Baude's left bar ha
 import sessionlist  # noqa: E402  (a Bot's picture, from its host: bot_picture)
 from baudelib import tokens  # noqa: E402  (its measures, Baude's: schema/tokens)
 from recordstore import (  # noqa: E402
-    BOT_BOOK, BOTS_HERE, HERE_HOST, HOME, _NETWORK, bot_book_name, is_bot_book, md_link_page, open_uri_link,
+    BOT_BOOK, BOTS_HERE, HERE_HOST, HOME, _NETWORK, bot_book_name, is_bot_book, is_shared_book, md_link_page, open_uri_link,
     resolve_page, Store, THIS_MACHINE, apps_place, book, file_part, full_name, install, installed,
     local_remote, network, noun, parse_citation, remote_name, restart_path, session_info, session_path, short_dir, short_page,
     uninstall,
@@ -987,8 +987,8 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
     def _row(self, t, host=None):
         row = Gtk.ListBoxRow()
         row.notebook, row.host = t, host  # (host: which half of this machine's it's in, else None: sidebar_books)
-        box = pickers.row_line(bot=is_bot_book(t))  # (a line, as a page's in the pages' list; a Bot's as Baude's)
-        if is_bot_book(t):  # (a Bot's docs: its picture first, its initials till it has one, as Baude's left bar's,
+        box = pickers.row_line(bot=is_bot_book(t) and not is_shared_book(t))  # (a line, as a page's in the pages' list; a Bot's as Baude's)
+        if is_bot_book(t) and not is_shared_book(t):  # (a Bot's docs: its picture first, its initials till it has one, as Baude's left bar's,
             row.add_css_class("bot-row")  # as tall)
             avatar = Adw.Avatar(size=tokens.px("gap.avatar"), text=bot_book_name(t), show_initials=True,
                                 valign=Gtk.Align.CENTER)
@@ -1020,7 +1020,8 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         pop.popup()
 
     def _fill_row(self, row):
-        row.name.set_text(bot_book_name(row.notebook) if is_bot_book(row.notebook) else full_name(row.notebook))
+        row.name.set_text(bot_book_name(row.notebook) if is_bot_book(row.notebook) and not is_shared_book(row.notebook)
+                          else full_name(row.notebook))
         row.name.set_attributes(None)
         chat = getattr(self, "chat", None)
         if chat is not None and (mark := chat.marks("notebook").get(row.notebook.get("id"))) is not None:
@@ -1070,11 +1071,13 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         records.json's (host HERE_HOST), and its host process's Bots' (BOTS_HERE); another's: its own, its Bots'
         among them (host None: the one shown)."""
         store = self.store
-        if self.view_key(store.host) == HERE_HOST:
-            return ([(t, HERE_HOST) for t in store.local],
-                    [(t, BOTS_HERE) for t in store.remote.get(BOTS_HERE) or () if is_bot_book(t)])
+        if self.view_key(store.host) == HERE_HOST:  # (the Shared notebook, a Bot's docs, among the notebooks: #448)
+            bots = [t for t in store.remote.get(BOTS_HERE) or () if is_bot_book(t)]
+            return ([(t, HERE_HOST) for t in store.local] + [(t, BOTS_HERE) for t in bots if is_shared_book(t)],
+                    [(t, BOTS_HERE) for t in bots if not is_shared_book(t)])
         books = store.notebooks
-        return [(t, None) for t in books if not is_bot_book(t)], [(t, None) for t in books if is_bot_book(t)]
+        return [(t, None) for t in books if not is_bot_book(t) or is_shared_book(t)], \
+            [(t, None) for t in books if is_bot_book(t) and not is_shared_book(t)]
 
     def mark_books(self):
         """The notebooks' rows as Meta's marks have them now (one it made, green, till it's kept or undone)."""

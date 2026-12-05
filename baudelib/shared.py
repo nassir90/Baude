@@ -1,0 +1,230 @@
+"""Shared: the docs and skills every agent on every host is told of (BaudeInternal#448). They're a notebook kept by a
+Bot called Librarian, on whichever host of the mesh it lives: its docs, as Record shows any Bot's. Each host keeps a
+copy of its pages (refreshed every REFRESH_S, and as the Librarian's docs here change), tells every chat it starts
+what pages there are (told), and writes each skill page out for Claude and Codex (export).
+
+A skill is a page whose text opens with a header giving its description, as a SKILL.md does:
+
+    ---
+    description: What it's for, and when to use it
+    ---
+
+It's written out as <name>/SKILL.md (name: the page's own name, in lower case with hyphens), its sub-pages (the
+folder of its name) beside it as further files, into ~/.claude/skills and Codex's skills folder. A folder this didn't
+write is left alone (a .baude-shared file marks those it did); one whose page is gone is taken away again."""
+import os
+import re
+import shutil
+import threading
+
+from baudelib import atomicfile
+
+LIBRARIAN = "Librarian"
+NOTEBOOK = "Shared"  # (the Librarian's docs as Record lists them: among the notebooks, not the Bots)
+REFRESH_S = 300
+MARK = ".baude-shared"  # (in each skill folder written: what may be written over and taken away)
+PAGES_MAX = 400  # (pages read at most: a notebook that's grown past it is listed, its last pages left out)
+TOLD_MAX = 60  # (pages named to a chat at most: the rest are listed by shared_docs)
+
+
+def is_librarian(meta):
+    """Is a session's meta the Librarian Bot's (its name, its case aside)."""
+    bot = (meta or {}).get("bot") or {}
+    return (bot.get("name") or "").strip().casefold() == LIBRARIAN.casefold()
+
+
+def header(text):
+    """(fields, the rest) of a page opening with a --- header of "key: value" lines; ({}, text) if it doesn't."""
+    if not text.startswith("---\n"):
+        return {}, text
+    end = text.find("\n---", 4)
+    if end < 0:
+        return {}, text
+    fields = {}
+    for line in text[4:end].splitlines():
+        key, sep, value = line.partition(":")
+        if sep and key.strip():
+            fields[key.strip().lower()] = value.strip().strip('"').strip("'")
+    return fields, text[end + 4:].lstrip("\n")
+
+
+def skill_name(path):
+    """A skill page's name for its folder: its page's own name in lower case, hyphens between words."""
+    stem = os.path.basename(path)[:-3] if path.endswith(".md") else os.path.basename(path)
+    return re.sub(r"[^a-z0-9]+", "-", stem.lower()).strip("-")[:64]
+
+
+def skills(pages):
+    """{name: {file: text}} of the pages that are skills: SKILL.md (its header with its name and description), and its
+    sub-pages, by their paths under its folder."""
+    out = {}
+    for path, text in sorted(pages.items()):
+        fields, body = header(text)
+        name = skill_name(path)
+        if not fields.get("description") or not name or name in out:
+            continue
+        head = f"---\nname: {name}\ndescription: {fields['description']}\n---\n\n"
+        files = {"SKILL.md": head + body}
+        under = path[:-3] + "/"
+        for sub, subtext in pages.items():
+            if sub.startswith(under):
+                files[sub[len(under):]] = subtext
+        out[name] = files
+    return out
+
+
+def targets():
+    """The skills folders written to: Claude Code's (~/.claude/skills) and Codex's (CODEX_HOME's, ~/.codex's)."""
+    home = os.path.expanduser("~")
+    codex = os.environ.get("CODEX_HOME") or os.path.join(home, ".codex")
+    return [os.path.join(home, ".claude", "skills"), os.path.join(codex, "skills")]
+
+
+def export(wanted, folders, manifest_path, log=lambda *_: None):
+    """wanted's skills written into each folder, and those written before (the manifest's) that aren't wanted taken
+    away; a folder of the same name this didn't write (no MARK) left alone. The manifest kept: {folder: [names]}."""
+    before = atomicfile.read_json(manifest_path) or {}
+    after = {}
+    for folder in folders:
+        written = []
+        for name in before.get(folder) or []:
+            where = os.path.join(folder, name)
+            if name not in wanted and os.path.isfile(os.path.join(where, MARK)):
+                shutil.rmtree(where, ignore_errors=True)
+        for name, files in wanted.items():
+            where = os.path.join(folder, name)
+            if os.path.lexists(where) and not os.path.isfile(os.path.join(where, MARK)):
+                log(f"shared: {where} is there already and isn't Shared's: left as it is")
+                continue
+            try:
+                if os.path.isdir(where):  # (its files as the page has them now: gone sub-pages taken away)
+                    shutil.rmtree(where)
+                os.makedirs(where)
+                for rel, text in files.items():
+                    path = os.path.normpath(os.path.join(where, rel))
+                    if not path.startswith(where + os.sep):
+                        continue
+                    os.makedirs(os.path.dirname(path), exist_ok=True)
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(text)
+                with open(os.path.join(where, MARK), "w") as f:
+                    f.write("Written by Baude from the Shared notebook: edit the page there, not this.\n")
+                written.append(name)
+            except OSError as e:
+                log(f"shared: couldn't write {where}: {e}")
+        after[folder] = written
+    atomicfile.write_json(manifest_path, after)
+
+
+class Shared:
+    """This host's copy of the Shared notebook (server: the Server it's in): where the Librarian is, its pages."""
+
+    def __init__(self, server):
+        self.server = server
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        self.pages, self.where, self.session = {}, None, None  # ({path: text}; the Librarian's host id and session)
+
+    def start(self):
+        threading.Thread(target=self._loop, daemon=True, name="shared").start()
+
+    def poke(self):
+        """Read again soon (the Librarian's docs here changed)."""
+        self.wake.set()
+
+    def _loop(self):
+        while not self.server.stopped.is_set():
+            try:
+                self.refresh()
+            except Exception as e:  # noqa: BLE001 (a bad page or a host gone mid-read: tried again next time)
+                self.server.log(f"shared: {e}")
+            self.wake.wait(REFRESH_S)
+            self.wake.clear()
+
+    def find(self):
+        """(host id, session id) of the Librarian: this host's first, else the first member's that has one; None."""
+        server = self.server
+        with server.lock:
+            here = next((s.id for s in server.sessions.values() if is_librarian(s.meta) and
+                         not s.meta.get("archived")), None)
+        if here is not None:
+            return server.me["id"], here
+        with server.mesh.lock:
+            members = sorted(server.mesh.hops, key=lambda m: (server.mesh.hops[m], m))  # (the nearest first)
+        for member in members:
+            if member == server.me["id"]:
+                continue
+            try:
+                listed = self._ask(member, {"op": "subscribe", "archived": False}).get("sessions") or []
+            except (OSError, ValueError):
+                continue
+            found = next((s["id"] for s in listed if s.get("bot") and
+                          (s["bot"].get("name") or "").strip().casefold() == LIBRARIAN.casefold()), None)
+            if found:
+                return member, found
+        return None
+
+    def _ask(self, member, msg, timeout=10):
+        """One request to member's host process, its answer (an error's: ValueError)."""
+        ch, _info = self.server.mesh.channel(member, timeout=timeout)
+        try:
+            ch.sock.settimeout(timeout)
+            ch.send({**msg, "req": 1})
+            while (got := ch.reply()) is not None:
+                if got.get("req") == 1:
+                    if got.get("op") == "error":
+                        raise ValueError(got.get("error") or "refused")
+                    return got
+            raise OSError("lost the connection to its host before it answered")
+        finally:
+            ch.close()
+
+    def docs(self, where, sid, action, path=None):
+        """bot_docs on the Librarian, here or on its host."""
+        msg = {"op": "bot_docs", "session": sid, "action": action, **({"path": path} if path else {})}
+        if where == self.server.me["id"]:
+            with self.server.lock:
+                s = self.server.sessions.get(sid)
+            if s is None:
+                raise ValueError("the Librarian isn't here any more")
+            return self.server.bot_docs(s, msg)
+        return self._ask(where, msg)
+
+    def refresh(self):
+        """The Librarian found, its pages read, the skills in them written out."""
+        found = self.find()
+        pages = {}
+        if found is not None:
+            where, sid = found
+            entries = [e["path"] for e in self.docs(where, sid, "list").get("entries") or []
+                       if not e.get("directory") and e["path"].endswith(".md")]
+            for path in entries[:PAGES_MAX]:
+                try:
+                    pages[path] = self.docs(where, sid, "read", path).get("text") or ""
+                except (OSError, ValueError):
+                    continue
+        with self.lock:
+            self.pages = pages
+            self.where, self.session = found if found is not None else (None, None)
+        export(skills(pages), targets(), os.path.join(self.server.state_dir, "shared-skills.json"), self.server.log)
+
+    def told(self):
+        """What every chat is told as it starts: that there are Shared docs, their pages, and how to read them; None
+        while there are none."""
+        with self.lock:
+            paths = sorted(self.pages)
+        if not paths:
+            return None
+        named = [p[:-3] for p in paths[:TOLD_MAX]]
+        more = f" (and {len(paths) - TOLD_MAX} more)" if len(paths) > TOLD_MAX else ""
+        return ("There are Shared docs, for every agent on every host, kept by the Bot Librarian. Their pages: "
+                + ", ".join(named) + more + ". Read the ones your work touches with mcp__chat__shared_docs (action "
+                "read, path e.g. \"" + paths[0] + "\"); list them with action list. Pages with a description in their "
+                "header are also your skills. To change one, tell the person: the Librarian proposes edits, they "
+                "accept them.")
+
+    def listing(self):
+        """(host id, session id, paths) as this host last read them."""
+        with self.lock:
+            return self.where, self.session, sorted(self.pages)
+

@@ -13,7 +13,7 @@ import time
 import uuid
 
 from baudelib import (
-    accounts, agentproxy, antigravity, atomicfile, autofix, chattools, claude, codex, emissiontools, errorbook, meshtools, models, multiplextools, notes, transcripts, wire, wording,
+    accounts, agentproxy, antigravity, atomicfile, autofix, chattools, claude, codex, emissiontools, errorbook, meshtools, models, multiplextools, notes, shared, transcripts, wire, wording,
     deps, desktopchats, hostlogin, hostqueue, hostresume, toolnames, worktree,
 )
 from baudelib.serverstate import (
@@ -367,6 +367,10 @@ class ServerSessions:
                 told += "\n\n" + self.child_told(parent, memory=getattr(s, "remote_bot_memory", None))
         elif (bot := s.bot_of()) is not None and run["program"] in ("claude", "pi", "codex", "apple", "antigravity"):
             told = self.child_told(bot, memory=getattr(s, "remote_bot_memory", None))
+        if run["program"] in ("claude", "pi", "codex", "antigravity") and s.app_tools is None and \
+                not s.meta.get("ephemeral") and not shared.is_librarian(s.meta) and \
+                (said := self.shared.told()):  # (every chat told of the Shared docs: BaudeInternal#448)
+            told = f"{told}\n\n{said}" if told else said
         if told is not None and run["program"] in ("claude", "pi"):
             if run["program"] == "claude" and "--append-system-prompt" in extra:  # (one: its own system with it)
                 at = extra.index("--append-system-prompt") + 1

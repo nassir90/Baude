@@ -228,9 +228,9 @@ SCHEMAS = {
                  "timeout_s": {"type": "integer", "description": "How long to wait for its answer (default 30)"}},
                 ["op"]),
 }
-ASKED = ("set_task", "run_task", "inline_task", "call_op", "start_session")  # (run code on the host, or anything: asked about as Bash
-# is, by the chat's permission mode; a session the person didn't ask for, asked about always: Do Here or New Session,
-# BaudeInternal#453)
+ASKED = ("set_task", "run_task", "inline_task", "call_op", "start_session")  # (run code on the host, or anything:
+# asked about as Bash is, by the chat's permission mode; a session the person didn't ask for, asked about always: Do
+# Here or New Session, BaudeInternal#453)
 NEW_SESSION = f"mcp__{NAME}__start_session"
 OWN_FIELDS = ("op", "req", "as", "as_meta", "as_agent")  # (what call_op sets itself, never its args)
 

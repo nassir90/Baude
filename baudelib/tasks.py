@@ -56,7 +56,7 @@ def version_of(script):
 
 
 def _id(given=None):
-    return given if isinstance(given, str) and wire.is_id(given) else uuid.uuid4().hex[:12]
+    return given if isinstance(given, str) and wire.is_id(given) and given != INLINE else uuid.uuid4().hex[:12]
 
 
 def clean_field(f):
@@ -232,8 +232,8 @@ def clean(task, old=None):
 
 def inline(given, waited):
     """A script run once (run_task's script, InlineTask) as a task that isn't kept: its name, runtime and timeout as
-    given, no form, triggers or variables; its Bot told as it ends unless it waits for it, its failure never handed to
-    it (what it's given back says it). ValueError: what's wrong with it."""
+    given, no form, triggers or variables; its Bot told as it ends however it ends unless it waits for it, its failure
+    never handed to it as a saved task's is. ValueError: what's wrong with it."""
     task, script = clean({**{k: given.get(k) for k in ("runtime", "script", "timeout_s")},
                           "name": given.get("name") or wording.say("tasks.inline_name")})
     return {**task, "id": INLINE, "notify_failure": False, "notify_exit": not waited}, script
@@ -637,15 +637,15 @@ class Tasks:
                 if s.meta.get("archived"):
                     raise ValueError(wording.say("host_errors.no_task"))
                 task, script = inline(msg, bool(msg.get("waited")))
-                with self.lock:
-                    st.put_script(task, script)
             else:
+                script = None
                 with self.lock:
                     task = st.find(msg.get("id"))
                     if task is None or s.meta.get("archived"):
                         raise ValueError(wording.say("host_errors.no_task"))
             inputs = msg.get("inputs") if isinstance(msg.get("inputs"), dict) else {}
-            run = self.start(s, task, None, "manual", {}, inputs, by=by, waited=bool(msg.get("waited")))
+            run = self.start(s, task, None, "manual", {}, inputs, by=by, waited=bool(msg.get("waited")),
+                             script=script)
             return "task_started", {"session": s.id, "run": run}
         with self.lock:
             run = st.runs.get(msg.get("run"))
@@ -726,10 +726,11 @@ class Tasks:
                 self.server.log(f"task {task['name']!r}: its variables not looked at: {e}")
 
     # ---- run
-    def start(self, s, task, trigger, kind, payload, given=None, by=None, waited=False):
+    def start(self, s, task, trigger, kind, payload, given=None, by=None, waited=False, script=None):
         """(server's lock held) A run of task begun (or, one of it running already, kept as skipped): its record.
         by: the member that ran it by hand (None: a head here, or the Bot's own tools on this host; a trigger's: the
         Bot's own starter's): what the chats it starts are judged as.
+        script: an inline run's, kept as its run is (under one hold of the lock: never swept between).
         ValueError: its form can't be filled."""
         st = self.store(s)
         fills = (trigger or {}).get("fills")
@@ -752,6 +753,8 @@ class Tasks:
                 run.update(status="skipped", ended=now, seconds=0, error=wording.say("tasks.still_running"))
                 st.put_run(run)
                 return run
+            if script is not None:
+                st.put_script(task, script)
             st.put_run(run)
             token = secrets.token_hex(16)
             self.running[run["id"]] = {"sid": s.id, "task": task["id"], "name": task["name"], "proc": None,
@@ -805,8 +808,8 @@ class Tasks:
             stopped = held.get("stop")
         hand = bool(error and not stopped and task.get("notify_failure") and task["runtime"] != "bot" and
                     not st.runs[run["id"]].get("handed"))
-        told = bool(not error and not stopped and task.get("notify_exit") and task["runtime"] != "bot" and
-                    not held.get("waited"))
+        told = bool((not error and not stopped or task["id"] == INLINE) and task.get("notify_exit") and
+                    task["runtime"] != "bot" and not held.get("waited"))
         ended = time.time()
         status = "stopped" if stopped else "failed" if error else "done"
         self._update(st, run["id"], status=status, ended=ended, seconds=round(ended - run["started"], 3), exit=code,
@@ -854,7 +857,8 @@ class Tasks:
         elif log:
             end = wording.say("tasks.finished_output",
                               text="\n".join(x["text"] for x in log[-LOG_ENDING:])[-ENDING_MAX:])
-        return "\n\n".join(p for p in (asked_head(task["name"], task["id"], st.runs[rid], "done"),
+        return "\n\n".join(p for p in (asked_head(task["name"], task["id"], st.runs[rid],  # (an inline run's: however
+                                                   st.runs[rid].get("error") or "done"),  # it ended)
                                         wording.say("tasks.finished"), end) if p)
 
     def notify(self, sid, task, rid):

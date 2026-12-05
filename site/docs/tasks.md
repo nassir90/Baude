@@ -136,7 +136,7 @@ Open a tab (on url: an address or a search) and wait for it to load. (the `tabs_
 
 ### `emission.navigate(...)`
 
-Go to url (an address, a search, or back, forward, reload) and wait for it to load. (the `navigate` tool)
+Go to url (an address, a search, or back, forward, reload) and wait for it to load. Says the new page's headings; read_page, find or get_page_text read it. (the `navigate` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
@@ -153,7 +153,7 @@ Close a tab. (the `tabs_close` tool)
 
 ### `emission.screenshot(...)`
 
-A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and get_page_text read pages for less. Its pixels are click, hover, drag, scroll and zoom's x, y. (the `screenshot` tool)
+A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and get_page_text read pages for less, and actions say what they changed. Its pixels are click, hover, drag, scroll and zoom's x, y. (the `screenshot` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
@@ -202,7 +202,7 @@ The page's text (its main part's, if it has one). (the `get_page_text` tool)
 
 ### `emission.click(...)`
 
-Click ref's element (its middle) or x, y, as a person would (x, y: the last screenshot's pixels, CSS ones before a tab's first); count 2: a double click. (the `click` tool)
+Click ref's element (its middle) or x, y, as a person would (x, y: the last screenshot's pixels, CSS ones before a tab's first); count 2: a double click. Says what changed on screen, with refs. Several steps: one browser_batch. (the `click` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
@@ -236,7 +236,7 @@ Move the mouse over ref's element or x, y (x, y: the last screenshot's pixels, C
 
 ### `emission.type(...)`
 
-Type text, key by key, into the focused field (or ref's, focused first). (the `type` tool)
+Type text, key by key, into the focused field (or ref's, focused first). Says what changed on screen, with refs. Several steps: one browser_batch. (the `type` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
@@ -247,7 +247,7 @@ Type text, key by key, into the focused field (or ref's, focused first). (the `t
 
 ### `emission.key(...)`
 
-Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home, End, PageUp, PageDown, a character, or a combination like cmd+a. (the `key` tool)
+Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home, End, PageUp, PageDown, a character, or a combination like cmd+a. Says what changed on screen, with refs. Several steps: one browser_batch. (the `key` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
@@ -270,13 +270,28 @@ Turn the mouse wheel over ref's element, x, y (x, y: the last screenshot's pixel
 
 ### `emission.form_input(...)`
 
-Set ref's field: a select's option (value or text), a checkbox or radio (true, false), or a value. (the `form_input` tool)
+Set ref's field: a select's option (value or text), a checkbox or radio (true, false), or a value. Says what changed on screen, with refs. Several steps: one browser_batch. (the `form_input` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
 | `ref` | string (required) | ref_12: from read_page, find or scroll |
 | `value` | any (required) |  |
 | `tab` | string | tabs_context's; none: the one you last used |
+
+### `emission.wait(...)`
+
+Wait seconds; or until text, a CSS selector's element or ref's shows on the page (gone: until it's gone), timeout seconds at most (10 if none, 30 at most). Says what changed meanwhile. In place of screenshots to see whether a page is ready. (the `wait` tool)
+
+| Argument | Type | What it is |
+|---|---|---|
+| `seconds` | number |  |
+| `text` | string |  |
+| `selector` | string |  |
+| `ref` | string | ref_12: from read_page, find or scroll |
+| `gone` | boolean |  |
+| `timeout` | number |  |
+| `tab` | string | tabs_context's; none: the one you last used |
+| `frame` | string | An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page |
 
 ### `emission.javascript(...)`
 

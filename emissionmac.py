@@ -18,6 +18,7 @@ from emissionpointer import (  # noqa: E402
 )
 
 
+FRAME_ELSEWHERE = "\u2063elsewhere"  # (a frame asked to run what's meant for another: its answer)
 FRAME_SEEN_JS = "if (window !== window.top) try { webkit.messageHandlers.emissionFrame.postMessage(''); } catch (e) {}"
 FRAME_PATH_JS = """const p = [];
 for (let w = window; w !== w.top; w = w.parent) {
@@ -445,6 +446,7 @@ class MacWeb:
         send(self.view, b"setUIDelegate:", delegate, types=(ctypes.c_void_p,))
         self.views[self.view] = self
         self.frames = []  # (its pages' frames as they've loaded, newest last: WKFrameInfos, kept; run_js_in_frame)
+        self.frame_at = {}  # (the one of them last found at each path)
         self.attached = self.attached_root = self.blocker = None
         self.holes, self.holes_in_view, self.hole_views = [], [], []  # (where GTK draws over it, cut out: cut_holes)
         self.holes_frame = None  # (the page's frame as its holes were cut)
@@ -1057,6 +1059,17 @@ class MacWeb:
         running body."""
         if not self.view:
             return done(None, "its tab's closed")
+        want = json.dumps(path, separators=(",", ":"))
+        last = self.frame_at.get(want)
+        if last in self.frames:  # (the frame found there last: run in at once if it's there still, else looked for)
+            def ran(text, why):
+                if why is None and text and FRAME_ELSEWHERE in text and json.loads(text) == FRAME_ELSEWHERE:
+                    self.frame_at.pop(want, None)
+                    return self.run_js_in_frame(path, body, done, page)
+                done(text, why)
+            guard = f"if (JSON.stringify((() => {{ {FRAME_PATH_JS} }})()) !== {json.dumps(want)}) " \
+                    f"return {json.dumps(FRAME_ELSEWHERE)};\n"
+            return self.run_js(guard + body, ran, page, frame=last)
         infos = list(self.frames)
         if not infos:
             return done(None, "that frame hasn't been seen loading: reload the page (navigate: reload)")
@@ -1066,13 +1079,14 @@ class MacWeb:
             if why is not None and info in self.frames:  # (gone: forgotten)
                 self.frames.remove(info)
                 macos.objc_send(info, b"release")
-            elif why is None and text == json.dumps(path, separators=(",", ":")):
+            elif why is None and text == want:
                 found.append((i, info))
             left[0] -= 1
             if not left[0]:
                 if not found:
                     return done(None, "that frame isn't there now: read_page, and try again")
-                self.run_js(body, done, page, frame=max(found, key=lambda f: f[0])[1])
+                self.frame_at[want] = info = max(found, key=lambda f: f[0])[1]
+                self.run_js(body, done, page, frame=info)
         for i, info in enumerate(infos):
             macos.objc_send(info, b"retain")  # (kept while it's asked: forgetting it meanwhile doesn't free it)
             self.run_js(FRAME_PATH_JS, lambda text, why, i=i, info=info: (
@@ -1443,7 +1457,7 @@ class MacWeb:
             send = macos.objc_send
             for info in self.frames:
                 send(info, b"release")
-            self.frames = []
+            self.frames, self.frame_at = [], {}
             self.views.pop(self.view, None)
             send(self.view, b"setNavigationDelegate:", None, types=(ctypes.c_void_p,))
             send(self.view, b"setUIDelegate:", None, types=(ctypes.c_void_p,))

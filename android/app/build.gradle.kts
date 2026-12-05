@@ -108,7 +108,8 @@ abstract class EmissionJs : DefaultTask() {
     @get:InputFile abstract val source: RegularFileProperty
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
     private val EM_SIGNATURES = linkedMapOf("ref" to "el", "get" to "id", "read" to "(root, all, max, near)",
-        "onscreen" to "()", "came" to "(before, most, max)", "find" to "(q, limit)", "centre" to "async el",
+        "onscreen" to "()", "snap" to "()", "changes" to "async (id, most, max, came)", "met" to "w",
+        "find" to "(q, limit)", "centre" to "async el",
         "line" to "(el, depth)", "editable" to "el", "setValue" to "(el, v)", "sleep" to "ms", "visible" to "el")
 
     @TaskAction

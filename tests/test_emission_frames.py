@@ -94,14 +94,15 @@ def main():
     base = f"http://127.0.0.1:{srv.server_address[1]}"
     n = [0]
 
-    def ask(op, timeout=60, **more):
+    def ask(op, **more):
+        t0 = time.monotonic()
         try:
-            got = emissionlink.call_bot(BOT, "Frames", {"op": op, **more}, timeout)
+            got = emissionlink.call_bot(BOT, "Frames", {"op": op, **more}, 60)
         except ValueError as e:  # (the op's own error: said, as an agent would be told it)
             got = {"error": str(e)}
         shown = {k: (v[:60] + "…" if isinstance(v, str) and len(v) > 60 and k == "image" else v)
                  for k, v in got.items() if k not in ("tab", "title", "url", "loading", "selected", "acted")}
-        print(f"\n## {op} {json.dumps(more)}\n{json.dumps(shown, indent=1, ensure_ascii=False)[:1800]}", flush=True)
+        print(f"\n## {op} {json.dumps(more)} ({time.monotonic() - t0:.1f} s)\n{json.dumps(shown, indent=1, ensure_ascii=False)[:1800]}", flush=True)
         return got
 
     def shot(name):
@@ -140,6 +141,9 @@ def main():
         if ring:
             ask("click", ref=ring[0])
             ask("find", query="rung", frame=ring[0].rsplit(".", 1)[0])
+            ask("wait", text="Rung", frame="#lab >> #deep")
+        ask("wait", selector="#said", frame="#lab")
+        ask("wait", selector="#nope", timeout=1, frame="#lab")
         shot("deep")
         # (another site's frame: run in it where the engine can, else said plainly)
         ask("read_page", frame="#away")
@@ -149,6 +153,7 @@ def main():
             ask("click", ref=press[0])
             ask("get_text", frame="#away")
             ask("javascript", text="[document.title, location.origin]", frame="#away")
+            ask("wait", text="Pressed away", frame="#away")
             ask("type", ref=refs_in("\n".join(ask("find", query="away field", frame="#away").get("found") or []),
                                     "Away")[0], text="hello")
         shot("away")
@@ -162,6 +167,11 @@ def main():
         ask("click", ref=name)
         shot("after")
         print(f"\nshots: {out}", flush=True)
+    except Exception:
+        for log in glob.glob(os.path.join(TMP, "**", "agent-*.log"), recursive=True):  # (what Emission said)
+            with open(log, encoding="utf-8", errors="replace") as f:
+                print(f"\n{log}:\n" + f.read()[-4000:], flush=True)
+        raise
     finally:
         try:
             emissionlink.call(emissionlink.bot_profile(BOT, None), {"op": "quit"}, 10)

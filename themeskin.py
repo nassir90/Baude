@@ -699,6 +699,8 @@ def css(pkg):
   font-size: {1.45 if title else 1.2}em; opacity: 1; color: {h_ink}; text-shadow: 0 2px 8px {h_shadow}; }}
 .session-sidebar row.skin-folder .sidebar-folder.current {{ color: {gold}; }}
 .session-sidebar row.skin-folder button {{ color: {h_ink}; -gtk-icon-shadow: 0 1px 4px {h_shadow}; }}
+window.scene-on .session-sidebar .sidebar-header button {{ text-shadow: 0 1px 4px {h_shadow};
+  -gtk-icon-shadow: 0 1px 4px {h_shadow}; }}
 .session-sidebar .skin-glass {{ background-color: {g_fill}; border: 1px solid {g_edge}; border-radius: {g_r}px;
   padding: 6px; color: white; }}
 .session-sidebar .skin-glass entry {{ background-color: rgba(255,255,255,0.1); }}
@@ -876,15 +878,18 @@ viewswitcher.skin-shelf > button:nth-child(even) label {{ transform: rotate(3deg
 viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
 """)
     # the scene behind the window: the frame see-through, the inside on glass (clear over the stage); a full-screen
-    # pane (a chat, the Inbox) on the skin's frosted pane, or clear where glass.pane is 0
+    # pane (a chat, the Inbox) on the skin's frosted pane, or clear where glass.pane is 0; the bar's words in the header
+    # ink, a field on it (Emission's address) in its own background's
     if pkg.scene:
         inbox_clear = ", window.scene-on.scene-inbox .baude-inside" if pane <= 0 else ""
         add(f"""
 window.scene-on, window.scene-on .baude-frame, window.scene-on .baude-frame headerbar,
 window.scene-on paned.main-split, window.scene-on paned.main-split > separator,
 window.scene-on .session-sidebar, window.scene-on .side-panel {{ background: none; background-color: transparent; }}
-window.scene-on .baude-frame headerbar .title {{ color: {h_ink}; text-shadow: 0 1px 6px {h_shadow}; }}
+window.scene-on .baude-frame headerbar .title, window.scene-on .baude-frame headerbar .subtitle {{ color: {h_ink};
+  text-shadow: 0 1px 6px {h_shadow}; }}
 window.scene-on .baude-frame headerbar {{ color: {h_ink}; }}
+window.scene-on .baude-frame headerbar entry {{ color: @window_fg_color; }}
 window.scene-on .baude-frame headerbar button {{ -gtk-icon-shadow: 0 1px 4px {h_shadow}; text-shadow: 0 1px 4px {h_shadow}; }}
 window.scene-on .baude-frame headerbar popover,
 window.scene-on .baude-frame headerbar popover button {{ -gtk-icon-shadow: none; text-shadow: none; }}
@@ -895,7 +900,7 @@ window.scene-on .baude-frame headerbar > windowhandle > box {{ background: none;
 window.scene-on .baude-frame headerbar .title {{ {title_font} font-size: {1.5 if title else 1.1}em; }}
 window.scene-on .baude-inside tabbar tab label {{ {title_font} font-size: {1.25 if title else 1}em; }}
 window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, {pane}); border-color: {g_edge}; }}
-window.scene-on .baude-sidebar, window.scene-on .side-panel > stack {{ background-color: alpha(@view_bg_color, {pane});
+window.scene-on .baude-sidebar, window.scene-on .side-pages {{ background-color: alpha(@view_bg_color, {pane});
   box-shadow: inset 0 0 0 1px {g_edge}; }}
 window.scene-on.scene-home .baude-inside{inbox_clear} {{ background-color: transparent; border-color: transparent; }}
 window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box,

@@ -10,9 +10,10 @@ Run through tests/screenshots.sh (headless, inside Xvfb):
 
 The themes: Default, then every theme installed on this machine's host, each light and dark. A run's host is a
 throwaway one (tests/test_baude.py's), whose themes are tests/scenes_themes.py's three, the sample package (Lanterns)
-and each --package. Baude's scenes are tests/screenshots.py's (tests/scenes_*.py), drawn in this process; Record's are
-drawn in one of its own (tests/test_record.py's throwaway env, with the same themes); the phone's are the screenshot
-rig's (android's Screens.kt, a test each), run with -PsheetTheme for each theme, where an Android SDK is set up.
+and each --package. Baude's scenes are tests/screenshots.py's (tests/scenes_*.py), drawn in this process; Record's,
+Multiplex's and Emission's each in one of its own (Record's in tests/test_record.py's throwaway env, the others' in
+throwaway()'s, with the same themes); the phone's are the screenshot rig's (android's Screens.kt, a test each), run with
+-PsheetTheme for each theme, where an Android SDK is set up.
 
 Writes, under --out (theme-sheet/): <n>-<item>.png, each item's scenes a line each and the themes side by side, every
 shot labelled "<scene> · <theme>"; the shots themselves in shots/; and index.html, showing them. The shots of the run
@@ -30,8 +31,8 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
-# The important scenes: (item, its scenes). A scene is one of tests/scenes_*.py's by name, record-<shot> (RECORD's),
-# or phone:<Screens.kt's test>:<the shot it saves>.
+# The important scenes: (item, its scenes). A scene is one of tests/scenes_*.py's by name, record-<shot>,
+# multiplex-<shot> or emission-<shot> (APP_SCENES'), or phone:<Screens.kt's test>:<the shot it saves>.
 SHEET = [
     ("A finished turn", ["02-turn-complete"]),
     ("A permission card", ["10-permission-bash"]),
@@ -46,7 +47,9 @@ SHEET = [
     ("Docker", ["38f-docker"]),
     ("Terminal", ["38f-terminal"]),
     ("The picture viewer", ["26-image-viewer"]),
-    ("Record", ["record-notebook", "record-bots"]),
+    ("Record", ["record-notebook", "record-bots", "record-files", "record-git"]),
+    ("Multiplex", ["38f-terminal-window", "multiplex-window"]),
+    ("Emission", ["72f-panel-browser-tabs", "emission-window"]),
     ("Phone", ["phone:home:01-home", "phone:chat:10-chat", "phone:inboxList:inbox-2-list",
                "phone:inboxAsk:inbox-3-ask"]),
 ]
@@ -109,6 +112,19 @@ def same_names():
     uuid.uuid4 = lambda: uuid.UUID(int=ids.getrandbits(128), version=4)
     names = tempfile._get_candidate_names()
     names._rng, names._rng_pid = random.Random(422), os.getpid()
+    seeded = tempfile.mkdtemp
+
+    def mkdtemp(suffix=None, prefix=None, dir=None):
+        """The seeded name, else (another run's folder left there under it: TMP_MAX tries only) a random one."""
+        try:
+            return seeded(suffix, prefix, dir)
+        except FileExistsError:
+            kept, names._rng = names._rng, random.Random()
+            try:
+                return seeded(suffix, prefix, dir)
+            finally:
+                names._rng = kept
+    tempfile.mkdtemp = mkdtemp
 
 
 def still():
@@ -154,79 +170,205 @@ def baude_pass(out, items, themes_wanted):
     return names, failed, themes.folder()
 
 
-# ----------------------------------------------------------------------------------------------- Record's scenes --
+# ------------------------------------------------------------------ Record's, Multiplex's and Emission's scenes --
 
-def record_pass(out, items, names, themes_from):
-    """Record's scenes of items, in a process of its own (its throwaway env isn't Baude's), the same themes copied
-    into its data."""
-    wanted = [s for _i, scenes in items for s in scenes if s.startswith("record-")]
-    if not wanted:
-        return []
-    for scene in wanted:
-        for theme, scheme in columns(names):
-            keep_previous(out, shot_name(scene, theme, scheme))
-    r = subprocess.run([sys.executable, os.path.abspath(__file__), "--record-pass", "--out", out, "--themes-from",
-                        themes_from, "--names", ",".join(names), "--scenes", ",".join(wanted)])
-    return [] if r.returncode == 0 else ["Record"]
+APPS = ("record", "multiplex", "emission")  # (an app of its own: its scenes <app>-<shot>, drawn in a process of its
+# own)
 
 
-def record_scenes(out, names, themes_from, wanted):
-    """(--record-pass) RECORD's scenes drawn in Record under each theme, light and dark."""
-    sys.path.insert(0, HERE)
-    import test_record as R
+def app_of(scene):
+    return scene.split("-")[0] if scene.split("-")[0] in APPS else None
+
+
+def apps_pass(out, items, names, themes_from):
+    """Record's, Multiplex's and Emission's scenes of items, each app in a process of its own (its throwaway env isn't
+    Baude's), the same themes copied into its data: the apps that couldn't draw one."""
+    failed = []
+    for app in APPS:
+        wanted = [s for _i, scenes in items for s in scenes if app_of(s) == app]
+        if not wanted:
+            continue
+        for scene in wanted:
+            for theme, scheme in columns(names):
+                keep_previous(out, shot_name(scene, theme, scheme))
+        r = subprocess.run([sys.executable, os.path.abspath(__file__), "--app-pass", app, "--out", out,
+                            "--themes-from", themes_from, "--names", ",".join(names), "--scenes", ",".join(wanted)])
+        if r.returncode != 0:
+            failed.append(app.capitalize())
+    return failed
+
+
+def pump(seconds=0.05):
+    from gi.repository import GLib
+    end = time.monotonic() + seconds
+    ctx = GLib.MainContext.default()
+    while time.monotonic() < end:
+        ctx.iteration(False)
+        time.sleep(0.002)
+
+
+def wait_for(cond, what, timeout=15):
+    end = time.monotonic() + timeout
+    while not cond():
+        if time.monotonic() > end:
+            raise AssertionError(f"timed out waiting for {what}")
+        pump(0.05)
+
+
+def save_shot(widget, path):
+    """widget as it's drawn now (by its window's renderer: a theme's scene too, under GL), to path."""
+    from gi.repository import Gtk
+    for _ in range(5):  # (nothing drawn yet, mid-layout: again a moment on)
+        pump(0.3)
+        snap = Gtk.Snapshot()
+        Gtk.WidgetPaintable.new(widget).snapshot(snap, widget.get_width(), widget.get_height())
+        if (node := snap.to_node()) is not None:
+            widget.get_native().get_renderer().render_texture(node, None).save_to_png(path)
+            return
+    raise RuntimeError("nothing drawn")
+
+
+def throwaway():
+    """Multiplex's and Emission's env: settings, data, sockets and the shell's HOME in a folder of the run's own
+    (test_record's is Record's, under /tmp: Emission's address shows a page's path), a fixture prompt and machine name:
+    nothing of this machine's touched, no one's names in a shot."""
+    import socket
+    import tempfile
+    socket.gethostname = lambda: "workstation"
+    tmp = os.path.realpath(tempfile.mkdtemp(prefix="theme-sheet-app-", dir="/tmp"))
+    home = os.path.join(tmp, "shop")
+    os.makedirs(home)
+    for name in ("cart.py", "pay.py", "README.md", "tests"):
+        open(os.path.join(home, name), "a").close()
+    os.environ.update({"XDG_CONFIG_HOME": os.path.join(tmp, "config"), "XDG_DATA_HOME": os.path.join(tmp, "data"),
+                       "XDG_CACHE_HOME": os.path.join(tmp, "cache"), "XDG_STATE_HOME": os.path.join(tmp, "state"),
+                       "BAUDE_RUNTIME_DIR": tempfile.mkdtemp(prefix="bd-", dir="/tmp"), "BAUDE_SSH": "false",
+                       "BAUDE_MENU_BAR": "0", "BAUDE_UPDATE": "0", "BAUDE_GH": "",
+                       "BAUDE_BINS": os.path.join(tmp, "bin"), "BAUDE_LAUNCHERS": os.path.join(tmp, "Applications"),
+                       "HOME": home, "SHELL": "/bin/sh", "ENV": "", "PS1": "demo@box ~/shop $ "})
+    return tmp
+
+
+def app_scenes(app, out, names, themes_from, wanted):
+    """(--app-pass) app's scenes (APP_SCENES') drawn in it under each theme, light and dark."""
+    sys.path.insert(0, ROOT)
+    if app == "record":
+        import test_record as R
+        made = R.App()
+        win, quit_, tmp = made.win, made.app.quit, R.TMP
+    else:
+        tmp = throwaway()
+        win, quit_ = (multiplex_window if app == "multiplex" else emission_window)(tmp)
     from baudelib import themes
     shutil.copytree(themes_from, themes.folder(), dirs_exist_ok=True)
     import themelook
-    import recordstore
     from gi.repository import Adw
-    app = R.App()
     still()
-    R.SHOTS = os.path.join(out, "shots")
-    win = app.win
     style = Adw.StyleManager.get_default()
     failed = 0
     for theme, scheme in columns(names):
         style.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT if scheme == "light" else Adw.ColorScheme.FORCE_DARK)
         themelook.pick(None if theme == "Default" else theme)
-        R.pump(0.5)
+        pump(0.5)
+        if getattr(win, "scene_backdrop", None) is not None:
+            pump(2)  # (its scene's first frames, its models loaded)
         for scene in wanted:
             try:
-                RECORD[scene](R, win, recordstore)
-                R.shot(win, shot_name(scene, theme, scheme)[:-4])
+                save_shot(APP_SCENES[scene](win) or win, os.path.join(out, "shots", shot_name(scene, theme, scheme)))
                 print(f"ok    {scene} · {theme} {scheme}")
             except Exception as e:  # noqa: BLE001 (the others go on)
                 failed += 1
                 print(f"FAIL  {scene} · {theme} {scheme}: {e!r}")
     themelook.pick(None)
-    app.app.quit()
-    shutil.rmtree(R.TMP, ignore_errors=True)
+    quit_()
+    shutil.rmtree(tmp, ignore_errors=True)
     return 1 if failed else 0
 
 
-def record_notebook(R, win, recordstore):
-    """A notebook's page: Systems for me, its chat beside it (no Bots: record_bots' taken away)."""
+def record_notebook(win):
+    """A notebook's page: Systems for me, its chat beside it (no Bots: record_bots' taken away), Meta in the right
+    bar."""
+    import recordstore
+    import test_record as R
     win.store.remote.pop(recordstore.BOTS_HERE, None)
     win.store.remote_base.pop(recordstore.BOTS_HERE, None)
     win.books_changed()
     R.select(win, "a")
     win.show_books_tab("notebooks")
-    R.pump(0.5)
+    win.right_stack.set_visible_child_name("meta")
+    pump(0.5)
 
 
-def record_bots(R, win, recordstore):
+def record_bots(win):
     """The left bar's Bots: two Bots' docs on this machine, Scout's open."""
+    import recordstore
     win.store.take(recordstore.BOTS_HERE, "local's Bots", [
         {"id": "bot:5c007000-0000-0000-0000-000000000000", "name": "Scout (Bot)",
          "pages": {"Home": "# Scout\n\nKeeps an eye on the nightly builds.\n\n- Flaky: the upload test\n"}},
         {"id": "bot:7e110000-0000-0000-0000-000000000000", "name": "Teller (Bot)", "pages": {"Home": "# Teller"}}])
     win.books_changed()
-    R.pump(0.1)
+    pump(0.1)
     win.show_books_tab("bots")
     win.select_row(win.list_rows(win.bot_list)[0])
-    R.pump(0.5)
+    pump(0.5)
 
 
-RECORD = {"record-notebook": record_notebook, "record-bots": record_bots}
+def record_right(page):
+    """A notebook's page, the right bar on page (files, git)."""
+    def shoot(win):
+        record_notebook(win)
+        win.right_stack.set_visible_child_name(page)
+        pump(1)
+    return shoot
+
+
+def multiplex_window(tmp):
+    """Multiplex's window (its own App's): a tab with a shell at the fixture prompt that's listed its folder, another
+    beside it: (the window, quit)."""
+    import multiplex
+    app = multiplex.App(None, os.environ["HOME"], None, empty=True)
+    app.register(None)
+    term = app.opener(["/bin/sh"], os.environ["HOME"], "shop", True)
+    app.opener(["/bin/sh"], os.environ["HOME"], "tests", False)
+    win = app.window
+    win.pane.tabs.set_selected_page(win.pane.tabs.get_nth_page(0))
+    win.set_default_size(900, 580)
+    wait_for(lambda: term.spawned and term.screen()["screen"].strip(), "the shell")
+    term.type("clear; ls\n")
+    pump(1)
+    return win, app.quit
+
+
+PAGE = """<!doctype html><meta charset=utf-8><title>Release notes</title>
+<body style="font-family: sans-serif; margin: 40px; max-width: 640px">
+<h1>Release notes</h1><p>Cart totals are worked out on the server now, and the pay step retries twice before it gives
+up.</p><h2>Fixed</h2><ul><li>The upload test no longer flakes on slow disks.</li><li>Ship labels print in A6.</li>
+</ul><p><a href="#more">Read the full list</a></p></body>"""
+
+
+def emission_window(tmp):
+    """Emission's window on a profile made for the sheet: two tabs, a fixture page in front: (the window, quit)."""
+    import emission
+    import emissionwindow
+    page, other = os.path.join(tmp, "notes.html"), os.path.join(tmp, "labels.html")
+    with open(page, "w") as f:
+        f.write(PAGE)
+    with open(other, "w") as f:
+        f.write("<!doctype html><meta charset=utf-8><title>Ship labels</title><h1>Ship labels</h1>")
+    app = emission.App(None, "Sheet")
+    app.register(None)
+    win = emissionwindow.Window(app, "file://" + other, "Sheet")
+    win.open("file://" + page)
+    win.set_default_size(1100, 720)
+    win.present()
+    wait_for(lambda: all(not t.last.get("loading", True) for t in win.tabs.values()), "the pages", 30)
+    pump(1)
+    return win, app.quit
+
+
+APP_SCENES = {"record-notebook": record_notebook, "record-bots": record_bots, "record-files": record_right("files"),
+              "record-git": record_right("git"), "multiplex-window": lambda win: None,
+              "emission-window": lambda win: None}
 
 
 # ------------------------------------------------------------------------------------------------ phone's scenes --
@@ -324,14 +466,14 @@ def main():
     ap.add_argument("--parts", default=",".join(PARTS),
                     help="what's done, of desktop (Baude's and Record's shots), phone (the phone's) and sheets; the "
                          "themes are the last desktop part's (another machine's, its --out copied here)")
-    ap.add_argument("--record-pass", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--app-pass", choices=APPS, help=argparse.SUPPRESS)
     ap.add_argument("--themes-from", help=argparse.SUPPRESS)
     ap.add_argument("--names", help=argparse.SUPPRESS)
     ap.add_argument("--scenes", help=argparse.SUPPRESS)
     args = ap.parse_args()
     out = os.path.abspath(args.out)
-    if args.record_pass:
-        return record_scenes(out, args.names.split(","), args.themes_from, args.scenes.split(","))
+    if args.app_pass:
+        return app_scenes(args.app_pass, out, args.names.split(","), args.themes_from, args.scenes.split(","))
     parts = args.parts.split(",")
     if not set(parts) <= set(PARTS):
         ap.error(f"--parts: of {', '.join(PARTS)}")
@@ -346,7 +488,7 @@ def main():
     if "desktop" in parts:
         names, failed, folder = baude_pass(out, items, [os.path.abspath(p) for p in args.package])
         state.update(names=names)
-        state["failed"]["desktop"] = failed + record_pass(out, items, names, folder)
+        state["failed"]["desktop"] = failed + apps_pass(out, items, names, folder)
     if "phone" in parts:
         state["failed"]["phone"] = phone_pass(out, items, state["names"])
     with open(state_file, "w") as f:

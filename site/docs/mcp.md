@@ -4442,7 +4442,7 @@ A line of a run's log.
 |---|---|---|---|
 | `pictures` | array of InboxPicture |  | A say's pictures, as they're kept with the run (task_run with pictures gives their bytes). |
 | `at` | number | yes | When. |
-| `kind` | `out` \| `err` \| `say` \| `ask` \| `answer` \| `status` \| `agent` \| `warning` | yes | What it is: the script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound variable not there as the run started. |
+| `kind` | `out` \| `err` \| `say` \| `ask` \| `answer` \| `status` \| `agent` \| `warning` | yes | What it is: the script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound variable not there as the run started, or why a say's pictures weren't kept. |
 | `text` | string | yes | What it says. |
 | `values` | object/null |  | An answer's values, from a form. |
 | `error` | boolean/null |  | An ask's: it was an error handed over. An agent's: the chat failed, or was stopped. |

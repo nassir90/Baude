@@ -1512,7 +1512,7 @@ class TaskLogLine(Obj):
         kind ('out' | 'err' | 'say' | 'ask' | 'answer' | 'status' | 'agent' | 'warning'): What it is: the
             script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state
             changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound
-            variable not there as the run started.
+            variable not there as the run started, or why a say's pictures weren't kept.
         text (string): What it says.
         values (object or None): An answer's values, from a form.
         error (boolean or None): An ask's: it was an error handed over. An agent's: the chat failed, or was

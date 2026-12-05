@@ -1870,6 +1870,60 @@ def _(app):
     return win
 
 
+AGENT_REPORT = (
+    "Build issue for the release scripts, found on the staging mirror on 2026-03-02.\n\n"
+    "Symptom: the uploader refused the nightly bundle with \"The earlier bundle was read back, but storing it for the "
+    "new build failed\" (503 upload_failed). The proxy's log: the upload got 413 Request Entity Too Large.\n\n"
+    "Cause: on the mirror, builds reach the store through the mirror's public host "
+    "(STORE_URL=http://<mirror>.example.test:8100/v2/files). That route has no body size set, so the proxy's 1 MiB "
+    "default applies. The bundle's PUT /v2/files/{id}/content was 1,150,488 bytes, so 413. The main site is not "
+    "affected: it routes uploads through the gateway, which has no body limit.\n\n"
+    "Fix: example/site#3449 (branch fern/upload-body-size) gives the route its own `maxBodySize: 50m`, "
+    "`request-buffering: \"off\"`, and read/send timeouts of \"300\", as the files host has.\n\n"
+    "Until #3449 is in a mirror's build, mirrors still have the 1 MiB cap. Hand fix on a running mirror (applied to "
+    "the staging mirror already):\n"
+    "proxyctl --context mirror-<name> -n site annotate route uploads --overwrite proxy.example.test/body-size=50m "
+    "proxy.example.test/request-buffering=off proxy.example.test/read-timeout=300 "
+    "proxy.example.test/send-timeout=300\n\n"
+    "It is lost on the next upgrade of the mirror. Worth considering: the release scripts applying it on `up` for "
+    "builds before #3449, or noting it in the mirror docs.")
+
+
+@scene("57e2-agent-message-from-chat", "A long report from another chat (no Bot: no picture), its from line as wide as "
+                                       "the bubble's room on one line (the chat zoomed till it nearly wraps): the "
+                                       "bubble in the chat's column, its from line at its top while it's cut, Show "
+                                       "more under it (BaudeInternal#571)", size=(640 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    fern, other = NET["ids"]["Plan the Q1 roadmap"], NET["ids"]["Write the release notes for 2.4"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, fern))
+    T.wait_for(lambda: win.session_id == fern, "Fern open")
+    lab = NET["lab"][1].info
+    sender = {"kind": "chat", "name": 'Check the "Nightly" bundle upload', "session": other,
+              "host": lab.get("id"), "host_name": lab.get("name") or "lab-mac"}
+    win.h_said({"uuid": "5e0d2c1a-7b3f-4a8e-9c61-0d2f4b7a9e15", "sender": sender,
+                "message": {"role": "user", "content": baude.baudelib.wire.said_by(sender, AGENT_REPORT)}})
+    T.pump(1.0)
+    turn = T.find(win, Gtk.Widget, lambda x: type(x).__name__ == "SenderTurn")[0]
+    who = turn.bubble.who
+    line = who.get_height()
+    for step in range(1, 21):  # (zoomed a step at a time till the from line wraps, then back a step)
+        win.zoom = round(1 + step * 0.05, 2)
+        win.apply_zoom()
+        T.pump(0.4)
+        if who.get_height() > line * 1.5 * win.zoom:
+            win.zoom = round(win.zoom - 0.05, 2)
+            win.apply_zoom()
+            T.pump(0.6)
+            break
+    ok, pt = turn.compute_point(win.transcript, T.widgets.Graphene.Point())
+    win.stick_bottom = False
+    win.scroller.get_vadjustment().set_value(max(0, pt.y - 20))
+    T.pump(1.0)
+    return win
+
+
 @scene("55y-network-pick-cut-paste", "Two chats picked with Ctrl (lit), right-clicked: the menu for both (Archive, Move "
                                      "to Trash, Cut); one cut and pasted under Fern: its host puts it under her "
                                      "(BaudeInternal#525)", size=(1200 + SIDEBAR, H))

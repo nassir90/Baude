@@ -155,6 +155,16 @@
               "issue": "BaudeInternal#277"
             }
           ]
+        },
+        {
+          "said": "The \"From\" header on messages inbound from other agents only appear when I click \"show more\"",
+          "rule": "Every app's message from another agent shows its from line at its top whether it's cut or not, and the bubble stays inside the chat's column at any length, sender name or text size: what cuts a long one decides only its height, never its width",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#571"
+            }
+          ]
         }
       ]
     },

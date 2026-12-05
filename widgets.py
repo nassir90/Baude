@@ -943,6 +943,14 @@ def toast(widget, text):
         root.toasts.add_toast(Adw.Toast(title=text, timeout=2))
 
 
+def copy_button(text, toast_key=None, tip="common.copy", **props):
+    """A flat Copy button: text() on the clipboard as it's clicked, then toast_key's words toasted (None: none)."""
+    button = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=wording.say(tip), css_classes=["flat"], **props)
+    button.connect("clicked", lambda b: (b.get_clipboard().set(text()),
+                                         toast_key and toast(b, wording.say(toast_key))))
+    return button
+
+
 def settings_page():
     """A page of Settings, its rows as wide as the dialog has room for, as the feedback box is (its clamp would hold them to
     about two thirds of that)."""

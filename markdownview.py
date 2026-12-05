@@ -24,7 +24,7 @@ from gi.repository import Adw, Gio, GLib, Gtk, Pango  # noqa: E402,F401
 import lookupgit  # noqa: E402
 from lookup import _CATALOGUE_TOKEN, catalogue_shaped, ref_icon, ref_key  # noqa: E402,F401
 from baudelib import fileuri, wording  # noqa: E402
-from widgets import IMAGE_POOL, WrapLabel, code_markup_size, discard, load_settings, save_settings  # noqa: E402
+from widgets import IMAGE_POOL, WrapLabel, code_markup_size, copy_button, discard, load_settings, save_settings  # noqa: E402
 from refkinds import (  # noqa: E402
     LinkLabel, REF_SCHEME, _REF_PLAIN, pill_code_scale, pr_pill_markup, pr_title, ref_cloud_provider, ref_icon_slot,
     ref_quiet,
@@ -1116,10 +1116,8 @@ class CodeBlock(Gtk.Overlay):
             tag = Gtk.Label(label=lang)
             tag.add_css_class("code-lang")
             corner.append(tag)
-        copy = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=wording.say("common.copy"))
-        copy.add_css_class("flat")
+        copy = copy_button(lambda: self.code)
         copy.add_css_class("code-copy")
-        copy.connect("clicked", lambda *_: self.get_clipboard().set(self.code))
         corner.append(copy)
         self.add_overlay(corner)
         if self.how is not None:

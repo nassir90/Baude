@@ -18,7 +18,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 from widgets import (  # noqa: E402
     over_window,
-    ensure_icons, find_label, inside, insert_actions, load_settings, paned_grip, save_settings, time_tip, toast,
+    copy_button, ensure_icons, find_label, inside, insert_actions, load_settings, paned_grip, save_settings, time_tip,
     view_bar, _scales,
 )
 from imageviews import Fade, RefreshButton  # noqa: E402
@@ -302,10 +302,7 @@ class DockerView(Gtk.Box):
         box.append(self.error_why)
         self.error_fix = Gtk.Label(selectable=True, xalign=0)
         self.error_fix.add_css_class("mono")
-        copy = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=wording.say("common.copy"))
-        copy.add_css_class("flat")
-        copy.connect("clicked", lambda *_: (self.get_clipboard().set(self.error_fix.get_label()),
-                                            toast(self.win, wording.say("kube.copied_try_again"))))
+        copy = copy_button(self.error_fix.get_label, "kube.copied_try_again")
         self.error_fix_row = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER)
         self.error_fix_row.add_css_class("kube-error-fix")
         self.error_fix_row.append(self.error_fix)

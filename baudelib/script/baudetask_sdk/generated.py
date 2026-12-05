@@ -1509,7 +1509,7 @@ class TaskLogLine(Obj):
         kind ('out' | 'err' | 'say' | 'ask' | 'answer' | 'status' | 'agent' | 'warning'): What it is: the
             script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state
             changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound
-            variable not there as the run started.
+            variable not there as the run started, or why a say's pictures weren't kept.
         text (string): What it says.
         values (object or None): An answer's values, from a form.
         error (boolean or None): An ask's: it was an error handed over. An agent's: the chat failed, or was
@@ -4097,9 +4097,10 @@ class Emission(Area):
     _tools = {"tabs_context": "tabs", "tabs_create": "open", "navigate": "navigate", "tabs_close": "close",
               "screenshot": "screenshot", "zoom": "zoom", "read_page": "read_page", "find": "find",
               "get_page_text": "text", "click": "click", "drag": "drag", "hover": "hover", "type": "type",
-              "key": "key", "scroll": "scroll", "form_input": "form_input", "javascript_tool": "javascript",
-              "read_console_messages": "console", "read_network_requests": "network", "resize_window": "resize",
-              "save_pdf": "save_pdf", "prompts": "prompts", "answer_prompt": "answer_prompt"}
+              "key": "key", "scroll": "scroll", "form_input": "form_input", "wait": "wait",
+              "javascript_tool": "javascript", "read_console_messages": "console",
+              "read_network_requests": "network", "resize_window": "resize", "save_pdf": "save_pdf",
+              "prompts": "prompts", "answer_prompt": "answer_prompt"}
     _args = {"tabId": "tab", "ref_id": "ref"}
 
 

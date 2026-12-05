@@ -28,6 +28,20 @@ class SharedSkills(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(folder, "mesh-ops")))
             self.assertTrue(os.path.isdir(os.path.join(folder, "theirs")))
 
+    def test_unreached_keeps_what_was_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            class Server:
+                state_dir, log = d, staticmethod(lambda *_: None)
+            sh = shared.Shared(Server())
+            sh.soon = lambda: None
+            sh.pages, sh.where, sh.session = {"Home.md": "x"}, None, None
+            sh.find = lambda: (None, False)  # (the mesh not linked yet)
+            sh.refresh()
+            self.assertEqual(sh.pages, {"Home.md": "x"})
+            sh.find = lambda: (None, True)  # (every member answered: there's none)
+            sh.refresh()
+            self.assertEqual(sh.pages, {})
+
 
 if __name__ == "__main__":
     unittest.main()

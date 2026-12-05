@@ -22,6 +22,8 @@ from baudelib import atomicfile
 LIBRARIAN = "Librarian"
 NOTEBOOK = "Shared"  # (the Librarian's docs as Record lists them: among the notebooks, not the Bots)
 REFRESH_S = 300
+AGAIN_S = 20  # (nothing reached: read again this soon)
+LOOK_EVERY = 6  # (the Librarian looked for again every this many refreshes, in case it's moved)
 MARK = ".baude-shared"  # (in each skill folder written: what may be written over and taken away)
 PAGES_MAX = 400  # (pages read at most: a notebook that's grown past it is listed, its last pages left out)
 TOLD_MAX = 60  # (pages named to a chat at most: the rest are listed by shared_docs)
@@ -67,10 +69,25 @@ def skills(pages):
         files = {"SKILL.md": head + body}
         under = path[:-3] + "/"
         for sub, subtext in pages.items():
-            if sub.startswith(under):
+            if sub.startswith(under) and sub[len(under):] != "SKILL.md":
                 files[sub[len(under):]] = subtext
         out[name] = files
     return out
+
+
+def unchanged(where, files):
+    """Has the folder these files, and no others (but MARK), already."""
+    try:
+        there = {os.path.relpath(os.path.join(root, f), where) for root, _d, fs in os.walk(where) for f in fs} - {MARK}
+        if there != set(files):
+            return False
+        for rel, text in files.items():
+            with open(os.path.join(where, rel), encoding="utf-8") as f:
+                if f.read() != text:
+                    return False
+        return True
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def targets():
@@ -93,13 +110,19 @@ def export(wanted, folders, manifest_path, log=lambda *_: None):
                 shutil.rmtree(where, ignore_errors=True)
         for name, files in wanted.items():
             where = os.path.join(folder, name)
-            if os.path.lexists(where) and not os.path.isfile(os.path.join(where, MARK)):
+            ours = name in (before.get(folder) or []) or os.path.isfile(os.path.join(where, MARK))
+            if os.path.lexists(where) and not ours:
                 log(f"shared: {where} is there already and isn't Shared's: left as it is")
+                continue
+            if unchanged(where, files):  # (as it is: not rewritten under an agent reading it)
+                written.append(name)
                 continue
             try:
                 if os.path.isdir(where):  # (its files as the page has them now: gone sub-pages taken away)
                     shutil.rmtree(where)
                 os.makedirs(where)
+                with open(os.path.join(where, MARK), "w") as f:  # (first: one half written is still ours to mend)
+                    f.write("Written by Baude from the Shared notebook: edit the page there, not this.\n")
                 for rel, text in files.items():
                     path = os.path.normpath(os.path.join(where, rel))
                     if not path.startswith(where + os.sep):
@@ -107,11 +130,11 @@ def export(wanted, folders, manifest_path, log=lambda *_: None):
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     with open(path, "w", encoding="utf-8") as f:
                         f.write(text)
-                with open(os.path.join(where, MARK), "w") as f:
-                    f.write("Written by Baude from the Shared notebook: edit the page there, not this.\n")
                 written.append(name)
             except OSError as e:
                 log(f"shared: couldn't write {where}: {e}")
+                if os.path.isfile(os.path.join(where, MARK)):
+                    written.append(name)  # (kept in the manifest: mended, or taken away, next time)
         after[folder] = written
     atomicfile.write_json(manifest_path, after)
 
@@ -124,6 +147,7 @@ class Shared:
         self.lock = threading.Lock()
         self.wake = threading.Event()
         self.pages, self.where, self.session = {}, None, None  # ({path: text}; the Librarian's host id and session)
+        self.refreshes = 0
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True, name="shared").start()
@@ -142,27 +166,30 @@ class Shared:
             self.wake.clear()
 
     def find(self):
-        """(host id, session id) of the Librarian: this host's first, else the first member's that has one; None."""
+        """((host id, session id) of the Librarian: this host's first, else the nearest member's that has one, or
+        None; whether that's sure: every member answered, and the mesh is linked)."""
         server = self.server
         with server.lock:
             here = next((s.id for s in server.sessions.values() if is_librarian(s.meta) and
                          not s.meta.get("archived")), None)
         if here is not None:
-            return server.me["id"], here
+            return (server.me["id"], here), True
         with server.mesh.lock:
             members = sorted(server.mesh.hops, key=lambda m: (server.mesh.hops[m], m))  # (the nearest first)
+        sure = bool(members) or not server.mesh.outs  # (no members yet, links to make: not linked yet)
         for member in members:
             if member == server.me["id"]:
                 continue
             try:
                 listed = self._ask(member, {"op": "subscribe", "archived": False}).get("sessions") or []
             except (OSError, ValueError):
+                sure = False
                 continue
-            found = next((s["id"] for s in listed if s.get("bot") and
+            found = next((s["id"] for s in listed if s.get("bot") and not s.get("archived") and
                           (s["bot"].get("name") or "").strip().casefold() == LIBRARIAN.casefold()), None)
             if found:
-                return member, found
-        return None
+                return (member, found), True
+        return None, sure
 
     def _ask(self, member, msg, timeout=10):
         """One request to member's host process, its answer (an error's: ValueError)."""
@@ -191,22 +218,52 @@ class Shared:
         return self._ask(where, msg)
 
     def refresh(self):
-        """The Librarian found, its pages read, the skills in them written out."""
-        found = self.find()
-        pages = {}
+        """The Librarian found (where it was last, else looked for again: every LOOK_EVERY refreshes too), its pages
+        read, the skills in them written out. Nothing reached (the mesh not linked yet, as the host starts; a host
+        gone a moment; a page that couldn't be read): what was read before kept, and tried again soon."""
+        self.refreshes += 1
+        found = (self.where, self.session) if self.session and self.refreshes % LOOK_EVERY else None
+        listed = None
         if found is not None:
-            where, sid = found
-            entries = [e["path"] for e in self.docs(where, sid, "list").get("entries") or []
-                       if not e.get("directory") and e["path"].endswith(".md")]
-            for path in entries[:PAGES_MAX]:
-                try:
-                    pages[path] = self.docs(where, sid, "read", path).get("text") or ""
-                except (OSError, ValueError):
-                    continue
+            try:
+                listed = self.docs(*found, "list")
+            except (OSError, ValueError):
+                found = None
+        if found is None:
+            found, sure = self.find()
+            if found is None:
+                if sure:  # (every member answered, and none has a Librarian: there are no Shared docs)
+                    self.keep({}, None)
+                else:
+                    self.soon()
+                return
+            try:
+                listed = self.docs(*found, "list")
+            except (OSError, ValueError):
+                return self.soon()
+        with self.lock:
+            before = dict(self.pages) if (self.where, self.session) == found else {}
+        pages = {}
+        entries = [e["path"] for e in listed.get("entries") or []
+                   if not e.get("directory") and e["path"].endswith(".md")]
+        for path in entries[:PAGES_MAX]:
+            try:
+                pages[path] = self.docs(*found, "read", path).get("text") or ""
+            except (OSError, ValueError):
+                if path not in before:
+                    return self.soon()
+                pages[path] = before[path]
+        self.keep(pages, found)
+
+    def keep(self, pages, found):
         with self.lock:
             self.pages = pages
             self.where, self.session = found if found is not None else (None, None)
         export(skills(pages), targets(), os.path.join(self.server.state_dir, "shared-skills.json"), self.server.log)
+
+    def soon(self):
+        """Read again in AGAIN_S, not REFRESH_S."""
+        threading.Timer(AGAIN_S, self.wake.set).start()
 
     def told(self):
         """What every chat is told as it starts: that there are Shared docs, their pages, and how to read them; None

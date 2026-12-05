@@ -530,8 +530,7 @@ class Cut(Gtk.Widget):
 
     def do_measure(self, orientation, for_size):
         if orientation == Gtk.Orientation.HORIZONTAL and not self.open:
-            for_size = -1  # (its width never what its child would need to fit all of it in the height it's cut to:
-            # thousands of px, a box at the right of a chat pushed off it, its from line with it: BaudeInternal#571)
+            for_size = -1  # (its width never depends on the height it's cut to: BaudeInternal#571)
         mn, nat, _b1, _b2 = self.child.measure(orientation, for_size)
         if orientation == Gtk.Orientation.VERTICAL and not self.open and self.hides_text(for_size):
             return min(mn, self.height), min(nat, self.height), -1, -1

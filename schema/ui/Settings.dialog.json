@@ -242,6 +242,16 @@
                   "issue": "BaudeInternal#422"
                 }
               ]
+            },
+            {
+              "said": "The Christmas and Aero themes need to be restructured to work properly for Record, Multiplex, Emission (paraphrased)",
+              "rule": "A theme package's scene and skin are drawn in Record, Multiplex and Emission by the parts Baude uses, one implementation each: the scene behind every seen window's frame and bar, the bar's words in the skin's header ink and font, a terminal's or a page's inside opaque over it, the right bar's pages on the glass Baude's side panel has; a bar or tab strip a theme doesn't colour takes the theme's window colours, light and dark. The theme sheet draws Multiplex's and Emission's windows and Record's Files and Git beside Baude's",
+              "decided": "2026-12-05",
+              "source": [
+                {
+                  "issue": "BaudeInternal#449"
+                }
+              ]
             }
           ]
         },

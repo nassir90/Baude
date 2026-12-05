@@ -133,8 +133,9 @@ class Window(Adw.ApplicationWindow):
             self.set_size_request(200, 200)
         if agent or hosted:
             self.set_content(frame)
-        else:  # (a theme that couldn't be used says so here: themelook's)
-            self.toasts = widgets.toast_log(Adw.ToastOverlay(child=frame))
+        else:  # (a theme that couldn't be used says so here: themelook's; its scene behind the frame, as Baude's)
+            import themescene
+            self.toasts = widgets.toast_log(Adw.ToastOverlay(child=themescene.window(self, frame, body)))
             self.set_content(self.toasts)
         if self.Engine is None:
             self.who.set_sensitive(False)

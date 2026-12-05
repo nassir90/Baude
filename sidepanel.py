@@ -177,6 +177,7 @@ class SidePanel(Gtk.Box):
         self.win, self.agent_rows, self.agent_boxes, self.proc_rows = win, {}, {}, {}
         # (as wide at least as the page shown, not the widest page: the panel narrows as far as that page goes)
         self.stack = Adw.ViewStack(vexpand=True, hhomogeneous=False)  # without vexpand the pages get 0px of height
+        self.stack.add_css_class("side-pages")  # (on glass over a theme's scene, as Record's right bar's: themeskin)
         switcher = Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.NARROW,
                                     margin_top=6, margin_bottom=6, halign=Gtk.Align.CENTER)
         # (its pages in a row that scrolls sideways once the panel's narrower than they are, as the phone's bottom

@@ -279,7 +279,8 @@ class TerminalWindow(Adw.ApplicationWindow):
         self.heading = Adw.WindowTitle(title="Multiplex")
         head.set_title_widget(self.heading)
         view.add_top_bar(head)
-        self.set_content(view)
+        import themescene
+        self.set_content(themescene.window(self, view, self.holder))  # (a theme's scene behind it, as Baude's)
         self.connect("close-request", self._close)
         self.picked = pane.tabs.connect("notify::selected-page", lambda *_: self.show_host())  # (its own: the
         self.show_host()  # view it came from may be gone)

@@ -1,7 +1,7 @@
-"""themescene — a theme package's scene behind a desktop window (Baude's): a Gtk.GLArea under everything in the
-window's top overlay (scenerender draws it), the window's frame, sidebar and inside made see-through over it where
-the skin says (themeskin), presents for the sidebar's chats under the tree: a click on one (where nothing of the
-window's own is) opens its chat, a drag pulls it about on its string.
+"""themescene — a theme package's scene behind a desktop window (Baude's, Record's, Multiplex's and Emission's: hook,
+window): a Gtk.GLArea under everything in the window's top overlay (scenerender draws it), the window's frame,
+sidebar and inside made see-through over it where the skin says (themeskin), presents for the sidebar's chats under
+the tree: a click on one (where nothing of the window's own is) opens its chat, a drag pulls it about on its string.
 
 It draws only while its window is shown, in front and not minimised: paused otherwise, its last frame kept. At rest
 30 frames a second, 60 while a present's held or falling; with animations off (GTK's gtk-enable-animations), a still
@@ -38,6 +38,27 @@ def apply(pkg):
             attach(win, pkg)
         else:
             detach(win)
+
+
+def hook(win, hooks):
+    """win one that can have a scene behind it (hooks: its scene_hooks, as apply has them), drawn there now if the theme
+    drawn has one (Baude's window, Record's, a window()'s)."""
+    win.scene_hooks = hooks
+    look = sys.modules.get("themelook")
+    if look is not None and (pkg := look.package()) is not None and pkg.scene:
+        attach(win, pkg)
+
+
+def window(win, frame, inside):
+    """A window of one inside under its bar (Multiplex's, Emission's): frame (its .baude-frame, the bar on it, inside
+    set into it) put in the Gtk.Overlay a theme's scene goes under, which is returned, for the window's content. Its
+    frame and bar see-through over the scene, as Baude's and Record's are; the inside (a terminal, a web page) opaque
+    over it, as Meta's is in Baude (widgets.over_scene)."""
+    import widgets
+    host = Gtk.Overlay(child=frame)
+    widgets.over_scene(inside)
+    hook(win, {"host": host, "stage": lambda: inside, "items": None, "open": None, "shot": lambda: "chat"})
+    return host
 
 
 def attach(win, pkg):

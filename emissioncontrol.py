@@ -189,24 +189,28 @@ if (!globalThis.__em) globalThis.__em = (() => {
   const LIVE = '[role=alert], [role=alertdialog], [role=dialog], dialog[open], [role=status], [aria-live=assertive]';
   const watched = () => [...new Set([...onscreen(), ...[...document.querySelectorAll(LIVE)].filter(visible)])];
   const state = el => line(el, 0).replace(/ focused$/, '');
-  let before = null;
+  const snaps = new Map();
+  const texts = () => ((document.body && document.body.innerText) || '').split('\n').map(t => t.trim()).filter(t => t);
   const snap = () => {
     // (what's on screen now, and what each says, for changes to compare with: its id said back, so a page come back
     // from the history with an old snapshot isn't compared with it)
-    const at = {els: new Map(watched().map(el => [el, state(el)])), focus: document.activeElement,
+    const at = {els: new Map(watched().map(el => [el, state(el)])), focus: document.activeElement, text: texts(),
       id: Math.random().toString(36).slice(2), quiet: performance.now()};
     at.obs = new MutationObserver(rs => {
       if (rs.some(r => r.type !== 'attributes' || r.attributeName !== 'style')) at.quiet = performance.now();
     });
     at.obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
-    before = at;
+    for (const [k, old] of snaps) if (snaps.size > 8) { old.obs.disconnect(); snaps.delete(k); }
+    snaps.set(at.id, at);
     return at.id;
   };
   const changes = async (id, most, max, came) => {
     // (what changed on screen since snap id, once the page has been still for a moment (a second at most), said in
-    // at most most lines, max characters: what appeared, changed and went, and where focus went; a page other than
+    // at most most lines, max characters: what appeared, changed and went, text the page has that it hadn't, and
+    // where focus went; a page other than
     // the one snapped, its headings; came: only what came into view, as a scroll says it)
-    const b = before;
+    const b = snaps.get(id);
+    snaps.delete(id);
     let size = 0, left = 0;
     const out = [];
     const put = (head, els) => {
@@ -219,16 +223,15 @@ if (!globalThis.__em) globalThis.__em = (() => {
       }
       if (lines.length) { out.push(head); out.push(...lines); size += head.length + 1; }
     };
-    if (!b || b.id !== id) {
+    if (!b) {
       const els = onscreen(), heads = els.filter(el => role(el) === 'heading');
       put('Headings:', heads);
       const n = els.length - heads.length;
       return ['A new page: ' + n + ' links, buttons and fields on screen (read_page lists them).', ...out].join('\n') +
         (left ? '\n(… and ' + left + ' more headings)' : '');
     }
-    before = null;
     const t0 = performance.now();
-    while (performance.now() - t0 < 1000 && performance.now() - b.quiet < 200) await sleep(50);
+    while (performance.now() - t0 < 1000 && performance.now() - b.quiet < 250) await sleep(50);
     b.obs.disconnect();
     const now = watched(), still = new Set(now);
     const appeared = now.filter(el => !b.els.has(el));
@@ -240,17 +243,36 @@ if (!globalThis.__em) globalThis.__em = (() => {
     put('Appeared:', appeared);
     put('Changed:', now.filter(el => b.els.has(el) && b.els.get(el) !== state(el)));
     put('Gone:', [...b.els.keys()].filter(el => !still.has(el)));
+    const had = new Map();  // (the page's text lines then, counted: those it has more of now are new)
+    for (const t of b.text) had.set(t, (had.get(t) || 0) + 1);
+    const said = out.join('\n'), fresh = [];
+    for (const t of texts()) {
+      if (had.get(t)) { had.set(t, had.get(t) - 1); continue; }
+      if (!said.includes(clip(t))) fresh.push(t);
+    }
+    const lines = [];
+    for (const t of fresh) {
+      const l = '- "' + clip(t, 160) + '"';
+      if (out.length + lines.length + 1 >= most || size + l.length + 6 > max) { left++; continue; }
+      lines.push(l);
+      size += l.length + 1;
+    }
+    if (lines.length) out.push('Text:', ...lines);
     const f = document.activeElement;
     if (f !== b.focus && f && f !== document.body && f !== document.documentElement) {
       out.push('Focused: ' + state(f).slice(2));
     }
-    if (!out.length) return 'Nothing on screen changed.';
+    if (!out.length) return 'Nothing on screen changed yet. (wait waits for text or an element to show.)';
     return out.join('\n') + (left ? '\n(… and ' + left + ' more: read_page lists them)' : '');
   };
   const met = w => {
     // (wait's condition: ref's element, a selector's, or text, shown on the page)
     if (w.ref) { const r = refs.get(w.ref), el = r && r.deref(); return !!el && el.isConnected && visible(el); }
-    if (w.selector) return [...document.querySelectorAll(w.selector)].some(visible);
+    if (w.selector) {
+      let found;
+      try { found = document.querySelectorAll(w.selector); } catch (e) { return 'not a CSS selector: ' + w.selector; }
+      return [...found].some(visible);
+    }
     return ((document.body && document.body.innerText) || '').toLowerCase().includes(String(w.text).toLowerCase());
   };
   const find = (q, limit) => {
@@ -989,11 +1011,12 @@ class Control:
         def waited():
             return round((GLib.get_monotonic_time() - started) / 1e6, 1)
         if want is None:
-            s = min(max(float(msg.get("seconds") or 1), 0.0), self.WAIT_MAX_S)
+            s = min(max(float(msg["seconds"] if msg.get("seconds") is not None else 1), 0.0), self.WAIT_MAX_S)
             GLib.timeout_add(int(s * 1000), guarded(lambda: answer({**self.describe(t), "waited": waited()})
                                                     and False, answer))
             return
-        timeout = min(max(float(msg.get("timeout") or self.WAIT_S), 0.0), self.WAIT_MAX_S)
+        timeout = float(msg.get("timeout") or 0)
+        timeout = min(timeout if timeout > 0 else self.WAIT_S, self.WAIT_MAX_S)
         gone = bool(msg.get("gone"))
         what = next(iter(want.values()))
 
@@ -1007,7 +1030,8 @@ class Control:
 
         def check():
             self.js(t, f"return em.met({json.dumps(want)})", lambda _e: again(),
-                    lambda met: answer({**self.describe(t), "waited": waited()}) if bool(met) != gone else again(),
+                    lambda met: answer({"error": met}) if isinstance(met, str) else
+                    answer({**self.describe(t), "waited": waited()}) if bool(met) != gone else again(),
                     failed=lambda _w: again())
         check()
 

@@ -660,7 +660,8 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         }
         check = {
             js(t, "return em.met($want)", { again() }, { met ->
-                if ((met == true) != gone) answer(describe(t).put("waited", waited())) else again()
+                if (met is String) answer(error(met))
+                else if ((met == true) != gone) answer(describe(t).put("waited", waited())) else again()
             }, failed = { again() })
         }
         check()

@@ -9,7 +9,7 @@
     },
     "task": {
       "type": "string",
-      "description": "The task's id."
+      "description": "The task's id (inline: a script run once, of no task)."
     },
     "name": {
       "type": [

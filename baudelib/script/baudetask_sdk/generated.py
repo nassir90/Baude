@@ -1522,7 +1522,7 @@ class TaskRun(Obj):
     """A task's run: what started it, what it was given, how it went (a run's record is its telemetry).
 
         id (string): Its id.
-        task (string): The task's id.
+        task (string): The task's id (inline: a script run once, of no task).
         name (string or None): The task's name as it ran.
         version (string or None): The script's version it ran.
         trigger (string or None): The trigger that fired it (its id), or null: run by hand.
@@ -5187,16 +5187,26 @@ class Ops(Area):
         return self._call("rotate", {"session": session, "model": model, "effort": effort, "demote": demote,
                                      "anyway": anyway}, host, Obj)
 
-    def run_task(self, *, session=None, id=None, inputs=None, waited=None, host=None):
-        """run_task (RunTask): One of a Bot's tasks run now, by hand.
+    def run_task(self, *, session=None, id=None, script=None, runtime=None, name=None, timeout_s=None, inputs=None,
+                 waited=None, host=None):
+        """run_task (RunTask): One of a Bot's tasks run now, by hand; or, with script, a script run once as one would
+        be (InlineTask), kept with its run and no task.
 
             session (string): The session's id.
-            id (string): The task's id.
+            id (string): The task's id (none with script).
+            script (string): A script to run once in place of a task (its runtime's): kept with its run, under
+                the task "inline".
+            runtime ('python' | 'shell' | 'bot'): The script's runtime (python if none).
+            name (string): What the script's run is called.
+            timeout_s (integer): The script's run stopped after this long (the time it waits for input not
+                counted).
             inputs (object): Its form, filled.
             waited (boolean or None): Its Bot waits for the run's end in a tool call (its own run_task, wait
                 true): it isn't told the run finished.
         """
-        return self._call("run_task", {"session": session, "id": id, "inputs": inputs, "waited": waited}, host, Obj)
+        return self._call("run_task", {"session": session, "id": id, "script": script, "runtime": runtime,
+                                       "name": name, "timeout_s": timeout_s, "inputs": inputs,
+                                       "waited": waited}, host, Obj)
 
     def search_chats(self, *, query=None, regex=None, bots=None, since=None, limit=None, host=None):
         """search_chats (SearchChats): The chats' transcripts here searched (meshtools' search_chats): those the asker

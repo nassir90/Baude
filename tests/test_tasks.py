@@ -46,7 +46,7 @@ with open(FAKE, "w") as f:
 os.chmod(FAKE, 0o755)
 os.environ["BAUDE_CLAUDE"] = FAKE
 
-from baudelib import tasks, wire  # noqa: E402
+from baudelib import meshtools, tasks, wire  # noqa: E402
 from baudelib.server import Server  # noqa: E402
 
 PY = '''import json
@@ -299,6 +299,54 @@ def agents(head, srv, sid):
     print("agents: a failure's one-shot agents nested under the Bot, kept with the run, told the Bot", flush=True)
 
 
+def inline(head, srv, rng, sid):
+    """Scripts run once (run_task's script, InlineTask), several at once of each runtime, failing or not: each ends,
+    kept as the task "inline" (no task of the Bot's made), its inputs as given; the oldest past RUNS_KEPT go, their
+    scripts with them."""
+    before = {t["id"] for t in head.ask({"op": "tasks", "session": sid})["tasks"]}
+    rids = []
+    for n in range(6):
+        runtime = rng.choice(("python", "shell", "bot"))
+        fail = rng.random() < 0.3
+        script = (f"import baudetask as task\ntask.say('once', task.inputs)\nprint('n={n}')\n" +
+                  ("raise SystemExit(3)\n" if fail else "")) if runtime == "python" else \
+            f"echo n={n} $BAUDE_IN_WHO\n" + ("exit 3\n" if fail else "") if runtime == "shell" else f"Once {n}: hi."
+        msg = {"op": "run_task", "session": sid, "script": script, "runtime": runtime, "timeout_s": 20,
+               "inputs": {"who": "Ada", "n": n, "deep": {"a": [1]}, "bad name": 1}, "waited": rng.random() < 0.5}
+        if rng.random() < 0.5:
+            msg["name"] = f"Once {n}"
+        fits("RunTask", msg)
+        got = head.ask(msg)
+        assert got["op"] == "task_started", got
+        assert got["run"]["task"] == tasks.INLINE and got["run"]["status"] == "running", got
+        assert got["run"]["inputs"] == {"who": "Ada", "n": n, "deep": '{"a": [1]}'}, got["run"]
+        rids.append((got["run"]["id"], runtime, fail, n))
+    for rid, runtime, fail, n in rids:
+        run = ended(head, sid, rid)
+        want = "failed" if fail and runtime != "bot" else "done"
+        assert run["run"]["status"] == want, run
+        if runtime != "bot":
+            assert any(f"n={n}" in x["text"] for x in run["log"]), run["log"]
+    assert {t["id"] for t in head.ask({"op": "tasks", "session": sid})["tasks"]} == before
+    said = meshtools.Mesh(me=sid, socket=srv.socket_path).inline_task(  # (the Bot's own tool: waited for)
+        {"script": "import baudetask as task\ntask.say('by the tool', task.inputs)", "inputs": {"who": "Ada"}})
+    assert said["run"]["status"] == "done" and said["run"]["task"] == tasks.INLINE, said
+    assert any(x["kind"] == "say" and "by the tool" in x["text"] for x in said["log"]), said
+    for bad in ({"script": ""}, {"script": "x", "runtime": "perl"}, {}):
+        assert head.ask({"op": "run_task", "session": sid, **bad})["op"] == "error", bad
+    with srv.lock:
+        st = srv.tasks.store(srv.sessions[sid])
+    first = rids[0][0]
+    version = st.runs[first]["version"]
+    for n in range(tasks.RUNS_KEPT):  # (past what's kept: the first gone, and its script, which nothing else ran)
+        got = head.ask({"op": "run_task", "session": sid, "script": f"echo {n}", "runtime": "shell",
+                        "waited": True})
+        ended(head, sid, got["run"]["id"])
+    assert first not in st.runs
+    assert not any(n.startswith(version) for n in os.listdir(os.path.join(st.folder, "scripts"))) or \
+        any(r.get("version") == version for r in st.runs.values())
+
+
 def bot_senders(srv, sid):
     """The Bot's sender store's senders, its own asks of its user refused on the way (so it goes on to the next)."""
     with srv.lock:
@@ -419,6 +467,7 @@ def main():
         if rng.random() < 0.3:
             assert head.ask({"op": "tasks", "session": sid, "delete": tid})["op"] == "tasks"
     heal(head, sid)
+    inline(head, srv, rng, sid)
     pushes(head, srv, sid, repo)
     agents(head, srv, sid)
     # a script's ops, refused without the run's token

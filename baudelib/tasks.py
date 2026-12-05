@@ -46,6 +46,7 @@ DAYS = (0, 1, 2, 3, 4, 5, 6)
 EXT = {"python": "py", "shell": "sh", "bot": "md"}
 SCRIPT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "script")  # (baudetask, on a script's path)
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+INLINE = "inline"  # (the task a script run once is kept under: none of the Bot's tasks, InlineTask)
 _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")
 _BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 
@@ -227,6 +228,25 @@ def clean(task, old=None):
             if t["kind"] == "schedule":
                 t["next"] = next_run(t, time.time())
     return out, script
+
+
+def inline(given, waited):
+    """A script run once (run_task's script, InlineTask) as a task that isn't kept: its name, runtime and timeout as
+    given, no form, triggers or variables; its Bot told as it ends unless it waits for it, its failure never handed to
+    it (what it's given back says it). ValueError: what's wrong with it."""
+    task, script = clean({**{k: given.get(k) for k in ("runtime", "script", "timeout_s")},
+                          "name": given.get("name") or wording.say("tasks.inline_name")})
+    return {**task, "id": INLINE, "notify_failure": False, "notify_exit": not waited}, script
+
+
+def loose(given):
+    """An inline run's inputs (it has no form to fill): each named as a form field is, a text, number or true or false
+    as given, anything else as JSON."""
+    out = {}
+    for k, v in list((given or {}).items())[:FIELDS_MAX]:
+        if isinstance(k, str) and _FIELD.fullmatch(k):
+            out[k] = v if isinstance(v, (str, int, float, bool)) else json.dumps(v)[:20000]
+    return out
 
 
 def fill(task, payload=None, fills=None, given=None):
@@ -449,6 +469,8 @@ class Store:
         if len(mine) > RUNS_KEPT:  # (the task's oldest that are over, gone)
             self.drop([r for r in sorted(mine, key=lambda r: r["started"])[:len(mine) - RUNS_KEPT]
                        if r["status"] not in ("running", "asking")])
+            if run["task"] == INLINE:  # (an inline run's script is kept by its run only)
+                self.sweep()
 
     def drop(self, runs):
         for old in runs:
@@ -463,6 +485,10 @@ class Store:
         """A deleted task's runs (but those going) and the scripts nothing kept now ran or runs, gone."""
         self.drop([r for r in list(self.runs.values())
                    if r["task"] == tid and r["status"] not in ("running", "asking")])
+        self.sweep()
+
+    def sweep(self):
+        """The scripts no task kept now runs and no run kept ran, gone."""
         used = {f"{t['version']}.{EXT[t['runtime']]}" for t in self.tasks} | \
             {r.get("version") for r in self.runs.values()}
         folder = os.path.join(self.folder, "scripts")
@@ -607,10 +633,17 @@ class Tasks:
                 return "task", {"session": s.id, "task": self.shown(st, task, script=bool(msg.get("script"))),
                                 "runs": st.latest(task["id"]), "clock": clock()}
         if op == "run_task":
-            with self.lock:
-                task = st.find(msg.get("id"))
-                if task is None or s.meta.get("archived"):
+            if msg.get("script") is not None:  # (a script run once: kept with its run, no task)
+                if s.meta.get("archived"):
                     raise ValueError(wording.say("host_errors.no_task"))
+                task, script = inline(msg, bool(msg.get("waited")))
+                with self.lock:
+                    st.put_script(task, script)
+            else:
+                with self.lock:
+                    task = st.find(msg.get("id"))
+                    if task is None or s.meta.get("archived"):
+                        raise ValueError(wording.say("host_errors.no_task"))
             inputs = msg.get("inputs") if isinstance(msg.get("inputs"), dict) else {}
             run = self.start(s, task, None, "manual", {}, inputs, by=by, waited=bool(msg.get("waited")))
             return "task_started", {"session": s.id, "run": run}
@@ -700,7 +733,7 @@ class Tasks:
         ValueError: its form can't be filled."""
         st = self.store(s)
         fills = (trigger or {}).get("fills")
-        inputs, missing = fill(task, payload, fills, given)
+        inputs, missing = (loose(given), None) if task["id"] == INLINE else fill(task, payload, fills, given)
         if missing:
             raise ValueError(wording.say("tasks.missing", fields=", ".join(missing)))
         now = time.time()
@@ -709,7 +742,7 @@ class Tasks:
                "status": "running", "started": now, "offset": clock()["offset"], "asks": 0,
                "command": command(task, st.script_path(task))}
         with self.lock:
-            if self.going(s.id, task["id"]):
+            if task["id"] != INLINE and self.going(s.id, task["id"]):  # (inline runs: as many at once as are run)
                 last = (st.latest(task["id"], 1) or [None])[0]
                 if last and last["status"] == "skipped" and last.get("kind") == kind and \
                         last.get("trigger") == run["trigger"]:  # (fired again while the same run goes, as one
@@ -831,8 +864,9 @@ class Tasks:
             st = self.stores.get(sid)
             if st is None or rid not in st.runs:
                 return
-            self.notices.setdefault(sid, {})[task["id"]] = {"run": rid, "task": task["id"], "name": task["name"],
-                                                           "text": self.finished_text(st, task, rid)}
+            key = rid if task["id"] == INLINE else task["id"]  # (each inline run's its own notice)
+            self.notices.setdefault(sid, {})[key] = {"run": rid, "task": task["id"], "name": task["name"],
+                                                     "text": self.finished_text(st, task, rid)}
         self.server.woken.set()
         self.deliver()
 
@@ -1023,7 +1057,7 @@ class Tasks:
         form = [clean_field(f) for f in msg.get("form") or []] if isinstance(msg.get("form"), list) else []
         text = str(msg.get("text") or "")
         with self.lock:
-            task = st.find(held["task"]) or {"name": "Task", "notify_failure": False}
+            task = st.find(held["task"]) or {"name": held.get("name") or "Task", "notify_failure": False}
         if msg.get("error"):
             if not task.get("notify_failure"):
                 raise ValueError(wording.say("host_errors.task_no_fallback"))

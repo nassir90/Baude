@@ -91,6 +91,17 @@ if task.inputs.get("page"):
     assert "Welcome to the SDK test page" in text, text
     if "All systems go" not in text:
         task.ask("The status line is missing. Is that expected?")
+    got = task.emission.batch([{"name": "navigate", "input": {"url": task.inputs["page"], "tabId": tab.tab}},
+                               {"name": "mcp__emission__get_page_text", "input": {"tabId": tab.tab}}])
+    assert len(got) == 2 and "Welcome" in (got[1].text or ""), got
+    try:
+        task.emission.batch([{"name": "find", "input": {"query": "Sign in", "tabId": tab.tab}},
+                             {"name": "click", "input": {"tabId": tab.tab, "ref_id": "no-such-ref"}},
+                             {"name": "tabs_context", "input": {}}])
+        raise AssertionError("a click on no element didn't fail its batch")
+    except task.Refused as e:
+        assert len(e.done) == 1 and "action 2: click" in str(e), (e, e.done)
+    step("emission batch", len(got))
     tabs = task.emission.tabs()
     task.emission.close(tab=tab.tab)
     step("emission tabs", len(tabs.tabs or []))

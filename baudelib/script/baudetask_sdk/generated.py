@@ -4031,6 +4031,14 @@ class Emission(Area):
         return self._tool("emission", {"op": "answer_prompt", "id": id, "accept": accept, "text": text,
                                        "user": user, "password": password, "files": files}, host)
 
+    _tools = {"tabs_context": "tabs", "tabs_create": "open", "navigate": "navigate", "tabs_close": "close",
+              "screenshot": "screenshot", "zoom": "zoom", "read_page": "read_page", "find": "find",
+              "get_page_text": "text", "click": "click", "drag": "drag", "hover": "hover", "type": "type",
+              "key": "key", "scroll": "scroll", "form_input": "form_input", "javascript_tool": "javascript",
+              "read_console_messages": "console", "read_network_requests": "network", "resize_window": "resize",
+              "save_pdf": "save_pdf", "prompts": "prompts", "answer_prompt": "answer_prompt"}
+    _args = {"tabId": "tab", "ref_id": "ref"}
+
 
 class Terminal(Area):
     """A Bot's terminal tools: an MCP server on stdin and stdout (as baudelib.emissiontools is), run on the Bot's host.
@@ -4110,6 +4118,10 @@ class Terminal(Area):
             terminal (string, required): list_terminals' id
         """
         return self._tool("multiplex", {"op": "close", "terminal": terminal}, host)
+
+    _tools = {"list_terminals": "list", "open_terminal": "open", "read_terminal": "read", "send_text": "type",
+              "send_keys": "keys", "wait_for": "wait", "close_terminal": "close"}
+    _args = {}
 
 
 class Ops(Area):

@@ -398,6 +398,33 @@ class Emission(generated.Emission):
         """Tab brought to the front of the Bot's browser."""
         return self._tool("emission", {"op": "select_tab", "tab": tab}, host)
 
+    def batch(self, actions, *, host=None):
+        """The browser_batch tool's: actions, [{name, input}] (each a browser tool's name and its input as that tool
+        takes it, tabId and ref_id as they are), done in order till one fails: their answers, a list. One that fails:
+        Refused, saying which, its done the answers before it."""
+        if not isinstance(actions, list) or not actions:
+            raise ValueError("batch needs actions: a list of {name, input}")
+        steps = []
+        for i, a in enumerate(actions, 1):
+            name = a.get("name") if isinstance(a, dict) else None
+            name = name.removeprefix("mcp__emission__") if isinstance(name, str) else name
+            if name not in self._tools:
+                raise ValueError(f"action {i}: no tool {name!r} (the tools: {', '.join(self._tools)})")
+            args = a.get("input", {})
+            if not isinstance(args, dict):
+                raise ValueError(f"action {i}: its input is an object of {name}'s arguments")
+            steps.append((name, {self._args.get(k, k): v for k, v in args.items() if k != "action"}))
+        done = []
+        for i, (name, args) in enumerate(steps, 1):
+            try:
+                done.append(getattr(self, self._tools[name])(**{"host": host, **args}))
+            except (Refused, TypeError) as e:
+                failed = Refused(f"action {i}: {name} failed: {e}", getattr(e, "code", None), op="emission",
+                                 host=host)
+                failed.done = done
+                raise failed from e
+        return done
+
 
 class Terminal(generated.Terminal):
     __doc__ = generated.Terminal.__doc__

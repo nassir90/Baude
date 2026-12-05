@@ -244,9 +244,30 @@ def tool(item):
         changes = item.get("changes", [])
         return "Codex file changes", {"changes": changes}, item.get("status") or ""
     if kind == "mcpToolCall":
-        return (f'mcp__{item["server"]}__{item["tool"]}', item.get("arguments") or {},
-                json.dumps(item.get("error") or item.get("result") or {}, ensure_ascii=False))
+        return f'mcp__{item["server"]}__{item["tool"]}', item.get("arguments") or {}, mcp_output(item)
     return None
+
+
+def mcp_output(item):
+    """An MCP tool call's result as its tool_result's content, as Claude Code's is: its text and pictures as blocks of
+    their own (a screenshot a picture, not its base64 in a JSON string); an error, its message."""
+    if (error := item.get("error")):
+        return error.get("message") or json.dumps(error, ensure_ascii=False) if isinstance(error, dict) else str(error)
+    result = item.get("result") if isinstance(item.get("result"), dict) else {}
+    blocks = []
+    for c in result.get("content") or []:
+        if not isinstance(c, dict):
+            continue
+        if c.get("type") == "text":
+            blocks.append({"type": "text", "text": str(c.get("text") or "")})
+        elif c.get("type") == "image" and isinstance(c.get("data"), str):
+            blocks.append({"type": "image", "source": {"type": "base64", "media_type": c.get("mimeType") or "image/png",
+                                                       "data": c["data"]}})
+        else:
+            blocks.append({"type": "text", "text": json.dumps(c, ensure_ascii=False)})
+    if blocks:
+        return blocks
+    return json.dumps(result.get("structuredContent", result), ensure_ascii=False)
 
 
 class AppServer(RpcSession):

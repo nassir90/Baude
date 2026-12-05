@@ -37,8 +37,9 @@ SCHEMAS = {
     "tabs_close": ("Close a tab.", {"tabId": TAB, "host": HOST}, ["tabId"]),
     "screenshot": ("A picture of the page, for what text can't show: layout, images, a canvas, how it looks. "
                    "read_page, find and get_page_text read pages for less, and actions say what they changed. Its "
-                   "pixels are click, hover, drag, scroll and zoom's x, y.",
-                   {"tabId": TAB, "host": HOST}, []),
+                   "pixels are click, hover, drag, scroll and zoom's x, y. width: the picture's width in pixels "
+                   f"(none: {wire.CONSTANTS['SHOT_MAX']} on its longer side); zoom shows a region at full detail.",
+                   {"width": N, "tabId": TAB, "host": HOST}, []),
     "zoom": ("The page as it is now, at full detail, in region [x0, y0, x1, y1] of the last screenshot's pixels "
              "(which x, y stay in).",
              {"region": {"type": "array", "items": N, "minItems": 4, "maxItems": 4}, "tabId": TAB, "host": HOST},
@@ -48,7 +49,9 @@ SCHEMAS = {
                   "same between reads. ref_id: only that element's part.",
                   {"tabId": TAB, "host": HOST, "filter": {"type": "string", "enum": ["interactive", "all"]},
                    "ref_id": S, "max_chars": N}, []),
-    "find": ("Elements anywhere on the page matching words (role, name, placeholder, id, link), with refs.",
+    "find": ("Elements anywhere on the page best matching a description, in any order of words (its name, label, "
+             "placeholder, id, link, and its role: textbox, field, button, link, checkbox, …), best first, with refs; "
+             "the closest if none matches every word.",
              {"query": S, "tabId": TAB, "host": HOST}, ["query"]),
     "get_page_text": ("The page's text (its main part's, if it has one).", {"tabId": TAB, "host": HOST,
                                                                             "max_chars": N}, []),
@@ -63,8 +66,9 @@ SCHEMAS = {
              ["path"]),
     "hover": (f"Move the mouse over ref's element or x, y ({SHOT}).",
               {"ref": REF, "x": N, "y": N, "tabId": TAB, "host": HOST}, []),
-    "type": (f"Type text, key by key, into the focused field (or ref's, focused first). {SAYS}",
-             {"text": S, "ref": REF, "tabId": TAB, "host": HOST}, ["text"]),
+    "type": ("Type text, key by key, into ref's field, or the field best matching query (as find matches), focused "
+             f"first; else the focused field, else the only one on screen. {SAYS}",
+             {"text": S, "ref": REF, "query": S, "tabId": TAB, "host": HOST}, ["text"]),
     "key": ("Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home, "
             f"End, PageUp, PageDown, a character, or a combination like cmd+a. {SAYS}",
             {"keys": S, "tabId": TAB, "host": HOST}, ["keys"]),

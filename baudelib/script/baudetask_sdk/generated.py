@@ -3885,14 +3885,16 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "close_tab", "tab": tab}, host)
 
-    def screenshot(self, *, tab=None, host=None):
+    def screenshot(self, *, width=None, tab=None, host=None):
         """A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and
         get_page_text read pages for less, and actions say what they changed. Its pixels are click, hover, drag,
-        scroll and zoom's x, y. (the screenshot tool)
+        scroll and zoom's x, y. width: the picture's width in pixels (none: 768 on its longer side); zoom shows a
+        region at full detail. (the screenshot tool)
 
+            width (number):
             tab (string): tabs_context's; none: the one you last used
         """
-        return self._tool("emission", {"op": "screenshot", "tab": tab}, host)
+        return self._tool("emission", {"op": "screenshot", "width": width, "tab": tab}, host)
 
     def zoom(self, *, region=None, tab=None, host=None):
         """The page as it is now, at full detail, in region [x0, y0, x1, y1] of the last screenshot's pixels (which x,
@@ -3917,7 +3919,9 @@ class Emission(Area):
                                        "max_chars": max_chars}, host)
 
     def find(self, *, query=None, tab=None, host=None):
-        """Elements anywhere on the page matching words (role, name, placeholder, id, link), with refs. (the find tool)
+        """Elements anywhere on the page best matching a description, in any order of words (its name, label,
+        placeholder, id, link, and its role: textbox, field, button, link, checkbox, …), best first, with refs; the
+        closest if none matches every word. (the find tool)
 
             query (string, required):
             tab (string): tabs_context's; none: the one you last used
@@ -3968,15 +3972,17 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "hover", "ref": ref, "x": x, "y": y, "tab": tab}, host)
 
-    def type(self, *, text=None, ref=None, tab=None, host=None):
-        """Type text, key by key, into the focused field (or ref's, focused first). Says what changed on screen, with
-        refs. Several steps: one browser_batch. (the type tool)
+    def type(self, *, text=None, ref=None, query=None, tab=None, host=None):
+        """Type text, key by key, into ref's field, or the field best matching query (as find matches), focused first;
+        else the focused field, else the only one on screen. Says what changed on screen, with refs. Several steps:
+        one browser_batch. (the type tool)
 
             text (string, required):
             ref (string): ref_12: from read_page, find or scroll
+            query (string):
             tab (string): tabs_context's; none: the one you last used
         """
-        return self._tool("emission", {"op": "type", "text": text, "ref": ref, "tab": tab}, host)
+        return self._tool("emission", {"op": "type", "text": text, "ref": ref, "query": query, "tab": tab}, host)
 
     def key(self, *, keys=None, tab=None, host=None):
         """Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home,

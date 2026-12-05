@@ -6901,7 +6901,7 @@ def test_signal(app):
         sid = "e7e7e7e7-0000-4000-8000-000000000007"
         spath = write_session(repo, sid, title="Tailed")
         os.utime(spath, (time.time() - 600,) * 2)
-        win.HISTORY_CHUNK = 1  # only the last reply is drawn: the rest are still looked up
+        win.chat.HISTORY_CHUNK = 1  # only the last reply is drawn: the rest are still looked up (the chat's own)
         win.keep_chat_signal(sid, True, True)  # (that chat has Signal on too: it's per chat)
         win.resume_session({"id": sid, "path": spath, "cwd": repo, "title": "Tailed"})
         wait_for(lambda: "Fixed it." in labels_text(win.transcript), "history drawn")

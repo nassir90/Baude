@@ -469,6 +469,8 @@ class WindowProc:
                             getattr(self, "let_go_done", False):
                         if proc is not None:
                             proc.kill()
+                        if self.remote_attaching is token:  # (its chat left meanwhile: on_network may try again)
+                            self.remote_attaching = None
                         return
                     self.remote_attaching = None
                     self.start_remote_proc(prepared=result)

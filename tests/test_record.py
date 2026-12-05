@@ -265,7 +265,8 @@ def test_baude_uses_lookup():
 
 def test_christmas_socks_shot(app):
     """A mockup's shot (BaudeInternal#462), only with BAUDE_CHRISTMAS_THEME naming a .baudetheme and --shots: the
-    right bar's Meta, Files and Git under it, each a Christmas sock on the shelf (BAUDE_RECORD_SOCKS=0: as it was)."""
+    right bar's Meta, Files and Git under it, each a Christmas sock on the shelf (BAUDE_RECORD_SHELF=baubles|tags|advent|presents: other Christmas things;
+    BAUDE_RECORD_SOCKS=0: as it was)."""
     path = os.environ.get("BAUDE_CHRISTMAS_THEME")
     if not path or not SHOTS:
         return
@@ -277,7 +278,7 @@ def test_christmas_socks_shot(app):
     try:
         wait_for(lambda: getattr(win, "scene_backdrop", None) is not None, "the scene", 30)
         pump(3)
-        tag = "before" if os.environ.get("BAUDE_RECORD_SOCKS") == "0" else "after"
+        tag = "before" if os.environ.get("BAUDE_RECORD_SOCKS") == "0" else os.environ.get("BAUDE_RECORD_SHELF") or "after"
         shot(win, f"462-{tag}")
         shot(win.right, f"462-{tag}-panel")
     finally:

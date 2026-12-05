@@ -122,9 +122,8 @@ def apply(pkg):
             dress_sidebar(sb)
         if (panel := getattr(win, "panel", None)) is not None and hasattr(panel, "switcher"):
             dress_shelf(panel.switcher)
-        if (socks := getattr(win, "right_switcher", None)) is not None and \
-                os.environ.get("BAUDE_RECORD_SOCKS", "1") != "0":  # (Record's Meta, Files and Git; 0: before #462)
-            dress_shelf(socks, "socks")
+        if (socks := getattr(win, "right_switcher", None)) is not None and (kind := record_shelf()) is not None:
+            dress_shelf(socks, kind)  # (Record's Meta, Files and Git, #462)
 
 
 # ---- the sidebar
@@ -492,6 +491,9 @@ def dress_shelf(switcher, kind="presents"):
         stack.get_pages().connect("items-changed", lambda *_: dress_shelf(switcher, kind))
     if not on:
         return
+    if kind in HUNG:
+        _dress_hung(switcher, kind)
+        return
     import themeshelf
     pkg, shelf = _state["pkg"], sk.get("shelf") or {}
     if kind == "socks" and not shelf.get("socks"):
@@ -518,6 +520,452 @@ def dress_shelf(switcher, kind="presents"):
     if _state.get(key) is None:
         _state[key] = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(switcher.get_display(), _state[key], PRIORITY + 1)
+    _state[key].load_from_string("\n".join(rules))
+
+
+# ---- Record's Meta, Files and Git as other Christmas things than socks (BaudeInternal#462, mockups behind
+# BAUDE_RECORD_SHELF): baubles hung from a pine garland, gift tags hung from a red ribbon, or an Advent calendar's
+# doors (the page picked: its door open), each drawn with cairo in the skin's colours, the page's icon put on by GSK
+# (themeshelf.emblem), its name the switcher's own label; presents: dress_shelf's own shelf of presents
+
+RECORD_SHELVES = ("socks", "baubles", "tags", "advent", "presents")
+HUNG = ("baubles", "tags", "advent")
+HUNG_V = 2  # (the drawings' version, in their cache names)
+
+
+def record_shelf():
+    """Record's switcher's kind: BAUDE_RECORD_SHELF's, else socks; None with BAUDE_RECORD_SOCKS=0 (as before #462)."""
+    if os.environ.get("BAUDE_RECORD_SOCKS", "1") == "0":
+        return None
+    kind = os.environ.get("BAUDE_RECORD_SHELF", "").strip().lower()
+    return kind if kind in RECORD_SHELVES else "socks"
+
+
+def _palette(sk):
+    pc, shelf = sk.get("postcard") or {}, sk.get("shelf") or {}
+    return {"red": _rgb_tuple(((sk.get("button") or {}).get("fill") or [None])[0] or (sk.get("greeting") or {}).get("paper"),
+                              (0.72, 0.1, 0.13, 1)),
+            "green": _rgb_tuple((sk.get("evergreen") or {}).get("paper"), (0.118, 0.275, 0.204, 1)),
+            "gold": _rgb_tuple(sk.get("gold"), (1, 0.83, 0.42, 1)),
+            "paper": _rgb_tuple(pc.get("paper"), (0.965, 0.933, 0.859, 1)),
+            "ink": _rgb_tuple(pc.get("ink"), (0.165, 0.114, 0.078, 1)),
+            "tagInk": _rgb_tuple(shelf.get("tagInk"), (0.64, 0.08, 0.11, 1)),
+            "twine": _rgb_tuple(shelf.get("twine"), (0.847, 0.753, 0.541, 1)),
+            "cream": _rgb_tuple(pc.get("stampInk"), (1, 0.914, 0.69, 1)),
+            "snow": _rgb_tuple(shelf.get("snow"), (0.95, 0.96, 1, 1))}
+
+
+def _mix(c, k):
+    """c lightened toward white (k > 0) or darkened toward black (k < 0) by |k|: (r, g, b)."""
+    return tuple(x + (1 - x) * k if k > 0 else x * (1 + k) for x in c[:3])
+
+
+def _hex(c):
+    return "#{:02x}{:02x}{:02x}".format(*(round(x * 255) for x in c[:3]))
+
+
+def _cairo_png(path, w, h, draw):
+    """draw(cr) on a w×h (logical px) picture at 2×, saved as path once: path."""
+    import cairo
+    if not os.path.exists(path):
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w * 2, h * 2)
+        cr = cairo.Context(surf)
+        cr.scale(2, 2)
+        draw(cr)
+        surf.write_to_png(path + ".new")
+        os.replace(path + ".new", path)
+    return path
+
+
+BAUBLE_W, BAUBLE_H, BAUBLE_R = 72, 70, 21
+BAUBLE_THREAD = [17, 24, 20]  # (each one's thread, from the garland's top: hung at different heights)
+TAG_W, TAG_H = 78, 88
+TAG_TURN = [-4, 3, -3]  # (each tag's swing, degrees, about its hole)
+TAG_HOLE = (39, 25)
+DOOR_W, DOOR_H = 78, 62
+DOOR = (18, 5, 46, 50)  # (the door's x, y, w, h in its picture)
+
+
+def _garland(cr, p, w=48, h=26):
+    """A tile of pine garland, its needles wrapping round so it repeats across."""
+    import random
+    rng = random.Random(462)
+    g = p["green"]
+    for shade, n, width in ((-0.5, 120, 1.6), (-0.1, 110, 1.3), (0.25, 80, 1.0)):
+        cr.set_source_rgba(*_mix(g, shade), 1)
+        cr.set_line_width(width)
+        cr.set_line_cap(1)
+        for _ in range(n):
+            x, y = rng.uniform(0, w), h / 2 + rng.uniform(-1.5, 1.5)
+            a, length = rng.uniform(0, 2 * math.pi), rng.uniform(5, 10.5)
+            for dx in (-w, 0, w):
+                cr.move_to(x + dx, y)
+                cr.line_to(x + dx + math.cos(a) * length, y + math.sin(a) * length * 0.85)
+            cr.stroke()
+    cr.set_source_rgba(*p["snow"][:3], 0.75)  # (a dusting of snow on its top)
+    for _ in range(14):
+        x, y = rng.uniform(0, w), rng.uniform(h / 2 - 7, h / 2 - 2)
+        for dx in (-w, 0, w):
+            cr.arc(x + dx, y, rng.uniform(0.5, 1.1), 0, 2 * math.pi)
+            cr.fill()
+    for x, y, c, r in ((w * 0.28, h / 2 + 2, p["red"], 2.3), (w * 0.34, h / 2 + 4, p["red"], 2.0),
+                       (w * 0.78, h / 2 - 1, p["gold"], 1.9)):  # (holly berries, a gold bead)
+        cr.set_source_rgba(*c[:3], 1)
+        cr.arc(x, y, r, 0, 2 * math.pi)
+        cr.fill()
+        cr.set_source_rgba(1, 1, 1, 0.55)
+        cr.arc(x - r * 0.35, y - r * 0.35, r * 0.35, 0, 2 * math.pi)
+        cr.fill()
+
+
+def _bauble(cr, p, k, lit):
+    import cairo
+    glass = [p["red"], p["green"], p["gold"]][k % 3]
+    cx, t = BAUBLE_W / 2, BAUBLE_THREAD[k % 3]
+    r = BAUBLE_R
+    cy = t + 5 + r - 2
+    cr.set_source_rgba(*p["gold"][:3], 0.95)  # (its thread, from the garland)
+    cr.set_line_width(0.9)
+    cr.move_to(cx, 12)
+    cr.line_to(cx, t + 1)
+    cr.stroke()
+    if lit:  # (the page picked: its bauble aglow)
+        g = cairo.RadialGradient(cx, cy, r * 0.6, cx, cy, r + 10)
+        g.add_color_stop_rgba(0, *p["gold"][:3], 0.55)
+        g.add_color_stop_rgba(1, *p["gold"][:3], 0)
+        cr.set_source(g)
+        cr.arc(cx, cy, r + 10, 0, 2 * math.pi)
+        cr.fill()
+    cr.set_source_rgba(0, 0, 0, 0.3)  # (its shadow)
+    cr.arc(cx + 1.5, cy + 2, r, 0, 2 * math.pi)
+    cr.fill()
+    g = cairo.RadialGradient(cx - r * 0.35, cy - r * 0.4, r * 0.08, cx, cy, r)
+    g.add_color_stop_rgb(0, *_mix(glass, 0.55))
+    g.add_color_stop_rgb(0.45, *glass[:3])
+    g.add_color_stop_rgb(1, *_mix(glass, -0.5))
+    cr.set_source(g)
+    cr.arc(cx, cy, r, 0, 2 * math.pi)
+    cr.fill()
+    band = p["red"] if k % 3 == 2 else p["gold"]  # (a band of dots round it, under the icon)
+    cr.set_source_rgba(*band[:3], 0.85)
+    for i in range(-5, 6):
+        a = i * 0.24
+        cr.arc(cx + math.sin(a) * r * 0.86, cy + r * 0.58 - math.cos(a) * 2.5 + abs(i) * 0.15, 0.95, 0, 2 * math.pi)
+        cr.fill()
+    cr.save()  # (its gloss)
+    cr.translate(cx - r * 0.42, cy - r * 0.48)
+    cr.rotate(-0.65)
+    cr.scale(r * 0.36, r * 0.18)
+    cr.arc(0, 0, 1, 0, 2 * math.pi)
+    cr.restore()
+    cr.set_source_rgba(1, 1, 1, 0.55)
+    cr.fill()
+    cr.set_source_rgba(1, 1, 1, 0.18)
+    cr.set_line_width(1.2)
+    cr.arc(cx, cy, r - 2, 0.15 * math.pi, 0.55 * math.pi)
+    cr.stroke()
+    g = cairo.LinearGradient(cx - 5, 0, cx + 5, 0)  # (its cap, ribbed, and the loop the thread's tied to)
+    g.add_color_stop_rgb(0, *_mix(p["gold"], -0.35))
+    g.add_color_stop_rgb(0.4, *_mix(p["gold"], 0.4))
+    g.add_color_stop_rgb(1, *_mix(p["gold"], -0.4))
+    cr.set_source(g)
+    cr.rectangle(cx - 5, t + 2, 10, 5)
+    cr.fill()
+    cr.set_source_rgba(*_mix(p["gold"], -0.5), 0.6)
+    cr.set_line_width(0.5)
+    for x in (cx - 2.5, cx, cx + 2.5):
+        cr.move_to(x, t + 2)
+        cr.line_to(x, t + 7)
+    cr.stroke()
+    cr.set_source_rgba(*p["gold"][:3], 1)
+    cr.set_line_width(0.9)
+    cr.arc(cx, t + 0.8, 1.6, 0, 2 * math.pi)
+    cr.stroke()
+    return cx, cy
+
+
+def _tag_path(cr):
+    cr.move_to(26, 16)
+    cr.line_to(52, 16)
+    cr.line_to(68, 32)
+    cr.line_to(68, 81)
+    cr.curve_to(68, 84, 67, 85, 64, 85)
+    cr.line_to(14, 85)
+    cr.curve_to(11, 85, 10, 84, 10, 81)
+    cr.line_to(10, 32)
+    cr.close_path()
+
+
+def _tag(cr, p, k, lit):
+    import cairo
+    paper, ink = [(p["paper"], p["tagInk"]), (p["green"], p["gold"]), (p["red"], p["cream"])][k % 3]
+    hx, hy = TAG_HOLE
+    cr.save()
+    cr.translate(hx, hy)
+    cr.rotate(math.radians(TAG_TURN[k % 3]))
+    cr.translate(-hx, -hy)
+    cr.save()  # (its shadow)
+    cr.translate(1.5, 2.5)
+    _tag_path(cr)
+    cr.set_source_rgba(0, 0, 0, 0.35)
+    cr.fill()
+    cr.restore()
+    if lit:  # (the page picked: a gold edge round its tag)
+        _tag_path(cr)
+        cr.set_source_rgba(*p["gold"][:3], 1)
+        cr.set_line_width(3)
+        cr.stroke()
+    _tag_path(cr)
+    g = cairo.LinearGradient(0, 16, 0, 85)
+    g.add_color_stop_rgb(0, *_mix(paper, 0.08))
+    g.add_color_stop_rgb(1, *_mix(paper, -0.1))
+    cr.set_source(g)
+    cr.fill()
+    cr.save()  # (a rule inset round it, in its ink)
+    cr.translate(39, 50.5)
+    cr.scale(0.86, 0.88)
+    cr.translate(-39, -50.5)
+    _tag_path(cr)
+    cr.restore()
+    cr.set_source_rgba(*ink[:3], 0.55)
+    cr.set_line_width(0.7)
+    cr.set_dash([2.2, 1.6])
+    cr.stroke()
+    cr.set_dash([])
+    ring = p["tagInk"] if k % 3 == 0 else p["gold"]  # (its hole, a ring round it)
+    cr.set_source_rgba(*ring[:3], 1)
+    cr.arc(hx, hy, 4.6, 0, 2 * math.pi)
+    cr.fill()
+    cr.set_operator(cairo.OPERATOR_CLEAR)
+    cr.arc(hx, hy, 2.2, 0, 2 * math.pi)
+    cr.fill()
+    cr.set_operator(cairo.OPERATOR_OVER)
+    cr.restore()
+    tw = p["twine"]  # (its twine, looped through the hole and over the ribbon, knotted on it)
+    cr.set_line_width(1.1)
+    cr.set_source_rgba(*_mix(tw, -0.3), 1)
+    cr.move_to(hx - 3.5, 7)
+    cr.curve_to(hx - 4, 14, hx - 1.5, 20, hx, hy)
+    cr.move_to(hx + 3.5, 7)
+    cr.curve_to(hx + 4, 14, hx + 1.5, 20, hx, hy)
+    cr.stroke()
+    cr.set_source_rgba(*tw[:3], 1)
+    cr.save()
+    cr.translate(hx, 7)
+    cr.scale(5, 3)
+    cr.arc(0, 0, 1, 0, 2 * math.pi)
+    cr.restore()
+    cr.fill()
+    cr.set_source_rgba(*_mix(tw, -0.4), 1)
+    cr.set_line_width(0.5)
+    cr.move_to(hx - 3, 6)
+    cr.line_to(hx + 3, 8)
+    cr.stroke()
+
+
+def _ribbon(cr, p, w=32, h=16):
+    import cairo
+    red = p["red"]
+    cr.set_source_rgba(0, 0, 0, 0.3)
+    cr.rectangle(0, 4, w, 10)
+    cr.fill()
+    g = cairo.LinearGradient(0, 2, 0, 12)
+    for at, k in ((0, -0.4), (0.25, 0), (0.45, 0.28), (0.6, 0.05), (1, -0.45)):
+        g.add_color_stop_rgb(at, *_mix(red, k))
+    cr.set_source(g)
+    cr.rectangle(0, 2, w, 10)
+    cr.fill()
+    cr.set_source_rgba(*p["gold"][:3], 0.8)  # (a gold thread along each edge)
+    cr.set_line_width(0.6)
+    for y in (3.2, 10.8):
+        cr.move_to(0, y)
+        cr.line_to(w, y)
+    cr.stroke()
+
+
+def _stars(cr, p, w=56, h=40):
+    import random
+    rng = random.Random(1225)
+    for _ in range(5):
+        cr.set_source_rgba(*p["gold"][:3], rng.uniform(0.35, 0.7))
+        _star(cr, rng.uniform(3, w - 3), rng.uniform(3, h - 3), rng.uniform(1.4, 2.6))
+    cr.set_source_rgba(*p["snow"][:3], 0.35)
+    for _ in range(8):
+        cr.arc(rng.uniform(0, w), rng.uniform(0, h), rng.uniform(0.4, 0.9), 0, 2 * math.pi)
+        cr.fill()
+
+
+def _door(cr, p, k, opened, font):
+    import cairo
+    paper, number = [(p["red"], p["gold"]), (p["paper"], p["tagInk"]), (p["gold"], p["red"])][k % 3]
+    x, y, w, h = DOOR
+    cr.set_source_rgba(0, 0, 0, 0.45)  # (its cut, round it in the board)
+    cr.set_line_width(0.8)
+    cr.set_dash([2, 1.5])
+    cr.rectangle(x - 1, y - 1, w + 2, h + 2)
+    cr.stroke()
+    cr.set_dash([])
+    if opened:  # (the page picked: the door open on its left hinge, light behind it)
+        cr.set_source_rgb(*_mix(p["green"], -0.6))
+        cr.rectangle(x, y, w, h)
+        cr.fill()
+        g = cairo.RadialGradient(x + w / 2, y + h / 2, 2, x + w / 2, y + h / 2, w * 0.7)
+        g.add_color_stop_rgba(0, *_mix(p["gold"], 0.3), 0.95)
+        g.add_color_stop_rgba(0.55, *p["gold"][:3], 0.45)
+        g.add_color_stop_rgba(1, *p["gold"][:3], 0)
+        cr.set_source(g)
+        cr.rectangle(x, y, w, h)
+        cr.fill()
+        for edge in (cairo.LinearGradient(x, 0, x + 7, 0), cairo.LinearGradient(0, y, 0, y + 6)):  # (its depth)
+            edge.add_color_stop_rgba(0, 0, 0, 0, 0.55)
+            edge.add_color_stop_rgba(1, 0, 0, 0, 0)
+            cr.set_source(edge)
+            cr.rectangle(x, y, w, h)
+            cr.fill()
+        cr.move_to(x, y)  # (the door, swung toward us: its back, plain card)
+        cr.line_to(x - 15, y - 4)
+        cr.line_to(x - 15, y + h + 4)
+        cr.line_to(x, y + h)
+        cr.close_path()
+        g = cairo.LinearGradient(x - 15, 0, x, 0)
+        g.add_color_stop_rgb(0, *_mix(p["paper"], -0.05))
+        g.add_color_stop_rgb(1, *_mix(p["paper"], -0.3))
+        cr.set_source(g)
+        cr.fill_preserve()
+        cr.set_source_rgba(*_mix(paper, -0.3), 1)
+        cr.set_line_width(0.8)
+        cr.stroke()
+        cr.set_source_rgba(*_mix(paper, 0), 1)  # (its front's edge, seen)
+        cr.move_to(x - 15, y - 4)
+        cr.line_to(x - 15, y + h + 4)
+        cr.set_line_width(1.6)
+        cr.stroke()
+        return
+    cr.set_source_rgba(0, 0, 0, 0.35)
+    cr.rectangle(x + 1, y + 1.5, w, h)
+    cr.fill()
+    g = cairo.LinearGradient(x, y, x + w, y + h)
+    g.add_color_stop_rgb(0, *_mix(paper, 0.12))
+    g.add_color_stop_rgb(1, *_mix(paper, -0.15))
+    cr.set_source(g)
+    cr.rectangle(x, y, w, h)
+    cr.fill()
+    cr.set_source_rgba(*number[:3], 0.7)  # (a rule inset round it)
+    cr.set_line_width(0.7)
+    cr.rectangle(x + 3, y + 3, w - 6, h - 6)
+    cr.stroke()
+    cr.select_font_face(font, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)  # (its number, as a calendar's)
+    cr.set_font_size(17)
+    cr.set_source_rgba(*number[:3], 1)
+    cr.move_to(x + 6, y + 18)
+    cr.show_text(str(k + 1))
+    cr.set_source_rgba(*_mix(p["gold"], -0.2), 1)  # (a knob to open it by)
+    cr.arc(x + w - 5, y + h / 2, 1.8, 0, 2 * math.pi)
+    cr.fill()
+
+
+def _dress_hung(switcher, kind):
+    """Record's switcher (skin-shelf, shelf-<kind>) as kind's Christmas things: each page's pictures (idle, and
+    picked) and the CSS that hangs them, with its name in the switcher's own label under or on each."""
+    import themeshelf
+    pkg, sk = _state["pkg"], _state["skin"]
+    p = _palette(sk)
+    stack = switcher.get_stack()
+    pages = stack.get_pages()
+    where = os.path.join(pkg.dir, ".desktop")
+    os.makedirs(where, exist_ok=True)
+    display = switcher.get_display()
+    scope = f"viewswitcher.skin-shelf.shelf-{kind}"
+    title = pkg.font("title")
+    font = f'font-family: "{title}"; font-weight: normal;' if title else "font-weight: bold;"
+    v = f"v{HUNG_V}"
+    rules = []
+
+    def put(base, layers, name):
+        return themeshelf.emblem(base, layers, os.path.join(where, name), display) or base
+
+    for i in range(pages.get_n_items()):
+        k, icon = i % 3, pages.get_item(i).get_icon_name() or ""
+        pics = []
+        for lit in (False, True):
+            tag = f"{kind}-{v}-{k}-{'lit' if lit else 'idle'}"
+            if kind == "baubles":
+                base = _cairo_png(os.path.join(where, tag + ".png"), BAUBLE_W, BAUBLE_H,
+                                  lambda cr, k=k, lit=lit: _bauble(cr, p, k, lit))
+                cy = BAUBLE_THREAD[k] + 5 + BAUBLE_R - 2
+                ink = [p["cream"], p["gold"], _mix(p["red"], -0.35)][k]
+                layers = [(icon, BAUBLE_W, cy * 2 + 1.5, 52, (0, 0, 0, 0.35), 0),
+                          (icon, BAUBLE_W, cy * 2, 52, (*ink[:3], 1), 0)]
+            elif kind == "tags":
+                base = _cairo_png(os.path.join(where, tag + ".png"), TAG_W, TAG_H,
+                                  lambda cr, k=k, lit=lit: _tag(cr, p, k, lit))
+                turn = TAG_TURN[k]
+                hx, hy = TAG_HOLE
+                a = math.radians(turn)
+                cx, cy = hx - math.sin(a) * 18, hy + math.cos(a) * 18  # (18px under the hole, swung with it)
+                ink = [p["tagInk"], p["gold"], p["cream"]][k]
+                layers = [(icon, cx * 2, cy * 2, 40, (*ink[:3], 1), turn)]
+            else:
+                base = _cairo_png(os.path.join(where, tag + ".png"), DOOR_W, DOOR_H,
+                                  lambda cr, k=k, lit=lit: _door(cr, p, k, lit, title or "serif"))
+                x, y, w, h = DOOR
+                if lit:
+                    layers = [(icon, (x + w / 2) * 2, (y + h / 2) * 2, 52, (*_mix(p["red"], -0.5), 0.6), 0),
+                              (icon, (x + w / 2) * 2 - 1.5, (y + h / 2) * 2 - 1.5, 52, (*_mix(p["gold"], -0.6), 1), 0)]
+                else:
+                    ink = [p["paper"], p["green"], _mix(p["red"], -0.3)][k]
+                    layers = [(icon, (x + w / 2 + 4) * 2, (y + h / 2 + 5) * 2, 44, (*ink[:3], 1), 0)]
+            pics.append(put(base, layers, f"{tag}-{icon or 'none'}.png"))
+        rules.append(f"{scope} > button:nth-child({i + 1}) {{ background-image: {_url(pics[0])}; }}")
+        rules.append(f"{scope} > button:nth-child({i + 1}):checked {{ background-image: {_url(pics[1])}; }}")
+        if kind == "tags":
+            ink = [p["tagInk"], p["gold"], p["cream"]][k]
+            rules.append(f"{scope} > button:nth-child({i + 1}) label {{ color: alpha({_hex(ink)}, 0.8);"
+                         f" transform: rotate({TAG_TURN[k]}deg); }}")
+            rules.append(f"{scope} > button:nth-child({i + 1}):checked label {{ color: {_hex(ink)}; }}")
+    plain = "background: none; border: none; padding: 0; transform: none; box-shadow: none;"
+    shadow = "text-shadow: 0 1px 2px rgba(0,0,0,0.85), 0 0 6px rgba(0,0,0,0.5);"
+    if kind == "baubles":
+        garland = _cairo_png(os.path.join(where, f"garland-{v}.png"), 48, 26, lambda cr: _garland(cr, p))
+        rules.insert(0, f"""
+{scope} {{ background-image: {_url(garland)}; background-position: 0 0; background-size: 48px 26px;
+  background-repeat: repeat-x; padding: 0 6px 4px; }}
+{scope} > button {{ background-position: center 0; background-size: {BAUBLE_W}px {BAUBLE_H}px; min-width: 78px;
+  padding: 0 0 2px; }}
+{scope} > button:checked {{ background-position: center 0; background-size: {BAUBLE_W}px {BAUBLE_H}px; }}
+{scope} > button image {{ -gtk-icon-size: {BAUBLE_H - 4}px; margin-bottom: 0; }}
+{scope} > button label, {scope} > button:nth-child(even) label {{ {font} {plain} {shadow} font-size: 1.1em;
+  color: alpha({_hex(p['paper'])}, 0.8); }}
+{scope} > button:checked label {{ color: {_hex(p['gold'])}; }}""")
+    elif kind == "tags":
+        ribbon = _cairo_png(os.path.join(where, f"ribbon-{v}.png"), 32, 16, lambda cr: _ribbon(cr, p))
+        rules.insert(0, f"""
+{scope} {{ background-image: {_url(ribbon)}; background-position: 0 0; background-size: 32px 16px;
+  background-repeat: repeat-x; padding: 0 6px 4px; }}
+{scope} > button {{ background-position: center 0; background-size: {TAG_W}px {TAG_H}px; min-width: 82px;
+  padding: 0; }}
+{scope} > button:checked {{ background-position: center 0; background-size: {TAG_W}px {TAG_H}px; }}
+{scope} > button image {{ -gtk-icon-size: 56px; margin-bottom: 0; }}
+{scope} > button label, {scope} > button:nth-child(even) label {{ {font} {plain} font-size: 1.1em;
+  margin-bottom: 14px; }}""")
+    else:
+        stars = _cairo_png(os.path.join(where, f"stars-{v}.png"), 56, 40, lambda cr: _stars(cr, p))
+        rules.insert(0, f"""
+{scope} {{ background-color: {_hex(p['green'])}; background-image: {_url(stars)}; background-position: 0 0;
+  background-size: 56px 40px; background-repeat: repeat; border: 1px solid alpha({_hex(p['gold'])}, 0.9);
+  border-radius: 6px; box-shadow: inset 0 0 0 3px {_hex(p['green'])}, inset 0 0 0 4px alpha({_hex(p['gold'])}, 0.45),
+  0 2px 8px rgba(0,0,0,0.55); padding: 4px 8px 4px; margin: 0 10px; }}
+{scope} > button {{ background-position: center 0; background-size: {DOOR_W}px {DOOR_H}px; min-width: 82px;
+  padding: 0 0 2px; }}
+{scope} > button:checked {{ background-position: center 0; background-size: {DOOR_W}px {DOOR_H}px; }}
+{scope} > button image {{ -gtk-icon-size: {DOOR_H - 2}px; margin-bottom: 0; }}
+{scope} > button label, {scope} > button:nth-child(even) label {{ {font} {plain} {shadow} font-size: 1.1em;
+  color: alpha({_hex(p['paper'])}, 0.8); }}
+{scope} > button:checked label {{ color: {_hex(p['gold'])}; }}""")
+    key = f"shelf-{kind}"
+    if _state.get(key) is None:
+        _state[key] = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(display, _state[key], PRIORITY + 1)
     _state[key].load_from_string("\n".join(rules))
 
 

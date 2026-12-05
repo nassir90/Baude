@@ -448,8 +448,8 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.right_switcher = Adw.ViewSwitcher(stack=self.right_stack, policy=Adw.ViewSwitcherPolicy.NARROW,
                                                margin_top=6, margin_bottom=6, halign=Gtk.Align.CENTER)
         right.add_top_bar(self.right_switcher)
-        if os.environ.get("BAUDE_RECORD_SOCKS", "1") != "0" and (skin := sys.modules.get("themeskin")) is not None:
-            skin.dress_shelf(self.right_switcher, "socks")  # (a theme's shelf: each page a Christmas sock, #462)
+        if (skin := sys.modules.get("themeskin")) is not None and (kind := skin.record_shelf()) is not None:
+            skin.dress_shelf(self.right_switcher, kind)  # (a theme's shelf: socks, baubles, tags..., #462)
         right.set_content(self.right_stack)
         right.set_size_request(340, -1)
         self.right_toggle = Gtk.ToggleButton(icon_name="sidebar-show-right-symbolic", active=True,

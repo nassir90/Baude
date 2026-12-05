@@ -150,6 +150,43 @@ def picture(present_path, face, icon_name, ink, out_path, display=None):
     return out_path
 
 
+def emblem(base_path, layers, out_path, display=None):
+    """base_path's picture with pages' icons put on it, flat (Record's baubles, tags and Advent doors, #462): each
+    layer (icon_name, cx, cy, size, (r, g, b, a), degrees turned about its centre) in the picture's pixels, drawn by
+    GSK's GL renderer as picture()'s labels and saved as out_path: out_path, or None if it couldn't be drawn."""
+    display = display or Gdk.Display.get_default()
+    try:
+        tex = Gdk.Texture.new_from_filename(base_path)
+    except Exception:  # noqa: BLE001
+        return None
+    w, h = tex.get_width(), tex.get_height()
+    snap = Gtk.Snapshot()
+    snap.append_texture(tex, Graphene.Rect().init(0, 0, w, h))
+    theme = Gtk.IconTheme.get_for_display(display)
+    for name, cx, cy, size, colour, turn in layers:
+        if not name:
+            continue
+        paintable = theme.lookup_icon(name, None, 64, 2, Gtk.TextDirection.NONE, 0)
+        snap.save()
+        snap.translate(Graphene.Point().init(cx, cy))
+        if turn:
+            snap.rotate(turn)
+        snap.translate(Graphene.Point().init(-size / 2, -size / 2))
+        paintable.snapshot_symbolic(snap, size, size, [_rgba(*colour)])
+        snap.restore()
+    renderer = Gsk.GLRenderer()
+    try:
+        renderer.realize_for_display(display)
+    except Exception:  # noqa: BLE001 (no GL: the picture alone)
+        return None
+    try:
+        png = renderer.render_texture(snap.to_node(), Graphene.Rect().init(0, 0, w, h)).save_to_png_bytes().get_data()
+    finally:
+        renderer.unrealize()
+    atomicfile.write(out_path, png, strict=True)
+    return out_path
+
+
 def _stops(pairs):
     out = []
     for offset, colour in pairs:

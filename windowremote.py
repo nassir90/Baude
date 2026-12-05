@@ -253,7 +253,7 @@ class MeshCard(ToolCard):
         elif reply.get("exited") is not None:
             bits.append(f"its claude exited ({reply['exited']})")
         elif reply.get("lost"):
-            bits.append("its host went before it answered")
+            bits.append("lost the connection to its host before it answered")
         self.title.set_markup(f"<b>{html.escape(title)}</b>")
         self.sub.set_text(" · ".join(bits))
         if self.bubble is not None:
@@ -343,7 +343,8 @@ class MeshCard(ToolCard):
         failed = is_error or isinstance(reply, dict) and isinstance(reply.get("error"), str)  # (as the tool said)
         if failed and self.bubble is not None:  # (a message that couldn't be sent: its bubble
             why = reply.get("error") if isinstance(reply, dict) else "\n".join(texts)
-            self.failure = " ".join(why.split()) or wording.say("senders.not_sent")  # as it was, why
+            why = " ".join(why.split())
+            self.failure = why[:1].upper() + why[1:] if why else wording.say("senders.not_sent")  # as it was, why
             if self.asking is not None:                                                      # under it, once: #572)
                 self.answered()
             return self.set_state("error")

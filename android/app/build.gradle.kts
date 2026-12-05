@@ -1626,5 +1626,6 @@ tasks.matching { it.name == "testDebugUnitTest" }.configureEach {
 }
 tasks.withType<Test>().configureEach {
     outputs.upToDateWhen { false }
+    systemProperty("baude.sheetTheme", providers.gradleProperty("sheetTheme").getOrElse("")) // (tests/theme_sheet.py's)
     timeout.set(Duration.ofMinutes(10)) // (a screen that never settles: stopped, not left running)
 }

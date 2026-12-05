@@ -55,6 +55,10 @@ import java.security.interfaces.ECPublicKey
 @Config(sdk = [35])
 abstract class Screens(private val theme: String) {
     private lateinit var activity: ComponentActivity
+    /** tests/theme_sheet.py's theme (./gradlew -PsheetTheme=NAME): one of workshop's themes, or the sample package, by
+     * name (Default: none), picked for every screen, its shots in build/theme-sheet/<it>/<theme>. */
+    private val sheet = System.getProperty("baude.sheetTheme").orEmpty()
+    private val shots = if (sheet.isEmpty()) "build/screenshots/$theme" else "build/theme-sheet/$sheet/$theme"
 
     @Before fun up() {
         freshCompose()
@@ -76,9 +80,33 @@ abstract class Screens(private val theme: String) {
         Settings.split.value = false
         Settings.panelWidth.value = null
         fixtures()
+        if (sheet.isNotEmpty() && sheet != "Default") sheetTheme(sheet)
+    }
+
+    /** name picked: a theme of THEMES_JSON's, or a package in the test resources' themes/ (its skin over a night-blue
+     * ground standing in for its scene, as overScene's). */
+    private fun sheetTheme(name: String) {
+        val listed = org.json.JSONArray(THEMES_JSON)
+        val colours = (0 until listed.length()).map { listed.getJSONObject(it) }.firstOrNull { it.getString("name") == name }
+        if (colours != null) {
+            Settings.theme.value = name
+            Settings.themeColours.value = Msg.Theme.from(colours)
+            return
+        }
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val file = javaClass.getResourceAsStream("/themes/$name.baudetheme") ?: error("no theme named $name")
+        val pkg = dev.baude.android.scene.ThemePackage.install(ctx, file).getOrThrow()
+        dev.baude.android.ThemeScene.active.value = pkg
+        dev.baude.android.ThemeScene.skin.value = dev.baude.android.Skin.of(pkg)
+        Settings.theme.value = pkg.name
+        Settings.themeColours.value = dev.baude.android.ThemeScene.colours(pkg)
     }
 
     @After fun down() {
+        if (sheet.isNotEmpty()) {
+            dev.baude.android.ThemeScene.active.value = null
+            dev.baude.android.ThemeScene.skin.value = null
+        }
         PhoneHost.id = ""
         dev.baude.android.HomePrefs.host.value = ""
         dev.baude.android.HomePrefs.groups.clear()
@@ -465,7 +493,7 @@ abstract class Screens(private val theme: String) {
         login.stage.value = "page"
         login.url.value = "https://claude.ai/oauth/authorize?code=true&client_id=fixture"
         laidOut()
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/05r-chat-login-card.png")
+        activity.window.decorView.captureRoboImage("$shots/05r-chat-login-card.png")
     }
 
     @Test fun subscriptionsRemove() {
@@ -1267,12 +1295,12 @@ abstract class Screens(private val theme: String) {
         Mesh.sessions["h1"] = s.map { if (it.id == "n") Msg.Session.from(it.json().put("draft", false)
             .put("title", "Tidy the changelog for 2.4").put("said", System.currentTimeMillis() / 1000.0)) else it }
         settle()
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/97-new-chat-sent.png")
+        activity.window.decorView.captureRoboImage("$shots/97-new-chat-sent.png")
         chat.draft.value = "/new" // (a new chat on workshop, in this one's folder)
         settle()
         tap("Send")
         laidOut()
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/99-slash-new.png")
+        activity.window.decorView.captureRoboImage("$shots/99-slash-new.png")
         Mesh.close()
         render("98-new-chat-listed") { HomeScreen() }
     }
@@ -1310,7 +1338,7 @@ abstract class Screens(private val theme: String) {
         how()
         settle()
         laidOut()
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/$name.png")
+        activity.window.decorView.captureRoboImage("$shots/$name.png")
     }
 
     @Test fun phone() {
@@ -2045,7 +2073,7 @@ Which one leads the listing?
             androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
             settle()
         }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/47-pictures-git.png")
+        activity.window.decorView.captureRoboImage("$shots/47-pictures-git.png")
     }
 
     /** The Git page on the chat's own branch, its pull request open (gh signed in): Auto-fix's toggle under it, off,
@@ -2816,8 +2844,8 @@ Which one leads the listing?
             v.draw(canvas)
             canvas.restore()
         }
-        java.io.File("build/screenshots/$theme").mkdirs()
-        java.io.File("build/screenshots/$theme/$name.png").outputStream().use {
+        java.io.File("$shots").mkdirs()
+        java.io.File("$shots/$name.png").outputStream().use {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
         }
     }
@@ -2866,8 +2894,8 @@ Which one leads the listing?
             d.setBounds(gap + i * (px + gap), gap, gap + i * (px + gap) + px, gap + px)
             d.draw(canvas)
         }
-        java.io.File("build/screenshots/$theme").mkdirs()
-        java.io.File("build/screenshots/$theme/42-launcher-icon.png").outputStream().use {
+        java.io.File("$shots").mkdirs()
+        java.io.File("$shots/42-launcher-icon.png").outputStream().use {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
         }
     }
@@ -2880,7 +2908,7 @@ Which one leads the listing?
         if (!split) return render(name) { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = page) }
         show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = page) }
         tap(dev.baude.android.Wording.SidePanel.toggleTip)
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/$name.png")
+        activity.window.decorView.captureRoboImage("$shots/$name.png")
     }
 
     private fun fill(chat: Chat) {
@@ -2939,10 +2967,10 @@ Which one leads the listing?
         show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}) }
         press("Keep the sync items first")
         repeat(20) { frame() } // (the buttons' fade finished)
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/40-chat-message-tapped$suffix.png")
+        activity.window.decorView.captureRoboImage("$shots/40-chat-message-tapped$suffix.png")
         press("Then tag the release")
         repeat(20) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/41-chat-queued-tapped$suffix.png")
+        activity.window.decorView.captureRoboImage("$shots/41-chat-queued-tapped$suffix.png")
     }
 
     /** A chat at a turn with two messages queued under it, another chat opened, then the first again: its queue as it
@@ -2953,7 +2981,7 @@ Which one leads the listing?
         switch(sid, "a")
         chatSoFar(Mesh.open!!)
         repeat(20) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/50-chat-queue-kept.png")
+        activity.window.decorView.captureRoboImage("$shots/50-chat-queue-kept.png")
     }
 
     /** The same, its turn then ending while the other chat's open (its host lists it idle): what was queued sent to it
@@ -2984,7 +3012,7 @@ Which one leads the listing?
             chat.lines.add(Line("bot", "On it: done."))
         }
         repeat(20) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/50b-chat-queue-sent-elsewhere.png")
+        activity.window.decorView.captureRoboImage("$shots/50b-chat-queue-sent-elsewhere.png")
     }
 
     /** A chat at a turn with two messages another head queued (its host's queue, given as it's attached): drawn under
@@ -3007,10 +3035,10 @@ Which one leads the listing?
         show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}) }
         chatSoFar(Mesh.open!!)
         repeat(20) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/50c-chat-queue-from-host.png")
+        activity.window.decorView.captureRoboImage("$shots/50c-chat-queue-from-host.png")
         Mesh.open!!.queued.firstOrNull()?.let { dev.baude.android.Queue.drop(Mesh.open!!, it) }
         repeat(20) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/50d-chat-queue-from-host-dropped.png")
+        activity.window.decorView.captureRoboImage("$shots/50d-chat-queue-from-host-dropped.png")
     }
 
     /** Chat a's conversation as its host has it: a long turn begun. */
@@ -3055,7 +3083,7 @@ Which one leads the listing?
         repeat(60) { frame() }
         Thread.sleep(1500) // (the picture read meanwhile, off the main thread)
         repeat(30) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/42-chat-opened.png")
+        activity.window.decorView.captureRoboImage("$shots/42-chat-opened.png")
     }
 
     /** The long chat scrolled up by a drag, left for the home screen, and opened again: where it was left. */
@@ -3067,7 +3095,7 @@ Which one leads the listing?
         repeat(30) { frame() }
         drag(from = 0.3f, to = 0.75f)
         drag(from = 0.3f, to = 0.75f)
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/43-chat-left.png")
+        activity.window.decorView.captureRoboImage("$shots/43-chat-left.png")
         show { HomeScreen() }
         Mesh.close()
         val again = Mesh.openChat("h1", "b")
@@ -3075,7 +3103,7 @@ Which one leads the listing?
         again.loaded.value = true
         show { ChatShell("h1", "b", back = {}, open = { _, _ -> }, feedback = {}) }
         repeat(30) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/43-chat-reopened.png")
+        activity.window.decorView.captureRoboImage("$shots/43-chat-reopened.png")
     }
 
     /** At the end, lines come in and the drag that interrupts their glide ends at the end again: a reply streaming
@@ -3096,7 +3124,7 @@ Which one leads the listing?
             text = (1..12).joinToString("\n\n") { "Streamed paragraph $it of the reply, which keeps on growing below." }
         })
         repeat(60) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/46-chat-follow-after-interrupt.png")
+        activity.window.decorView.captureRoboImage("$shots/46-chat-follow-after-interrupt.png")
     }
 
     /** The long chat scrolled up to its first lines with more of its transcript before them, the host slow to send
@@ -3133,19 +3161,19 @@ Which one leads the listing?
         repeat(60) { frame() }
         repeat(14) { drag(from = 0.25f, to = 0.85f) }
         repeat(30) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/47b-chat-earlier-reading.png")
+        activity.window.decorView.captureRoboImage("$shots/47b-chat-earlier-reading.png")
         fun earlierAsks() = asked.filter { it.first.optString("op") == "transcript" && it.first.has("limit") }
         val first = earlierAsks().size
         earlierAsks().last().second(org.json.JSONObject().put("op", "error").put("error", "not connected"))
         repeat(30) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/47c-chat-earlier-failed.png")
+        activity.window.decorView.captureRoboImage("$shots/47c-chat-earlier-failed.png")
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
         check(earlierAsks().size == first + 1) { "asked again after a failure: ${earlierAsks().size - first}" }
         val (msg, then) = earlierAsks().last()
         then(org.json.JSONObject().put("op", "transcript").put("offset", msg.optLong("offset"))
             .put("data", java.util.Base64.getEncoder().encodeToString(earlier)).put("next", earlier.size).put("size", earlier.size + 1000))
         repeat(30) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/47d-chat-earlier-read.png")
+        activity.window.decorView.captureRoboImage("$shots/47d-chat-earlier-read.png")
     }
 
     /** A code block scrolled by a finger, then what you send: the end comes into view. */
@@ -3161,7 +3189,7 @@ Which one leads the listing?
         drag(from = 0.6f, to = 0.4f)
         chat.lines.addAll((1..4).map { Line("bot", "A reply line $it, after the log.") })
         repeat(60) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/47-chat-code-scrolled-then-more.png")
+        activity.window.decorView.captureRoboImage("$shots/47-chat-code-scrolled-then-more.png")
     }
 
     /** The long chat left scrolled up, opened again while its host is down (no lines): its end, then the lines
@@ -3176,17 +3204,17 @@ Which one leads the listing?
         repeat(30) { frame() }
         drag(from = 0.3f, to = 0.75f)
         drag(from = 0.3f, to = 0.75f)
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/48-chat-left-again.png")
+        activity.window.decorView.captureRoboImage("$shots/48-chat-left-again.png")
         show { HomeScreen() }
         Mesh.close()
         val again = Mesh.openChat("h1", "b")
         again.loaded.value = true
         show { ChatShell("h1", "b", back = {}, open = { _, _ -> }, feedback = {}) }
         repeat(150) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/48b-chat-reopened-host-down.png")
+        activity.window.decorView.captureRoboImage("$shots/48b-chat-reopened-host-down.png")
         again.lines.addAll(longChat())
         repeat(30) { frame() }
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/49-chat-reopened-host-back.png")
+        activity.window.decorView.captureRoboImage("$shots/49-chat-reopened-host-back.png")
     }
 
     /** Send Feedback: the note box with its flat + icon button at the bottom right, text kept clear of it. */
@@ -3219,8 +3247,8 @@ Which one leads the listing?
             v.draw(canvas)
             canvas.drawRect(0f, (v.height - px).toFloat(), v.width.toFloat(), v.height.toFloat(),
                 android.graphics.Paint().apply { color = android.graphics.Color.rgb(120, 120, 128) })
-            java.io.File("build/screenshots/$theme").mkdirs()
-            java.io.File("build/screenshots/$theme/$name.png").outputStream().use {
+            java.io.File("$shots").mkdirs()
+            java.io.File("$shots/$name.png").outputStream().use {
                 bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
             }
         }
@@ -3329,11 +3357,11 @@ Which one leads the listing?
 
     private fun render(name: String, screen: @Composable () -> Unit) {
         show(screen)
-        activity.window.decorView.captureRoboImage("build/screenshots/$theme/$name.png")
+        activity.window.decorView.captureRoboImage("$shots/$name.png")
     }
 
     /** What's on the screen, its dialogs too. */
-    private fun screen(name: String) = captureScreenRoboImage("build/screenshots/$theme/$name.png")
+    private fun screen(name: String) = captureScreenRoboImage("$shots/$name.png")
 
     /** Every window laid out again: a menu opened with nothing else on screen changing is placed (its anchor's
      * position known) only once its window's laid out, and drawn only then. */
@@ -3358,8 +3386,8 @@ Which one leads the listing?
         val v = views.last()
         val bitmap = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)
         v.draw(android.graphics.Canvas(bitmap))
-        java.io.File("build/screenshots/$theme").mkdirs()
-        java.io.File("build/screenshots/$theme/$name.png").outputStream().use {
+        java.io.File("$shots").mkdirs()
+        java.io.File("$shots/$name.png").outputStream().use {
             bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
         }
     }
@@ -3464,7 +3492,13 @@ Which one leads the listing?
     }
 
     private fun show(screen: @Composable () -> Unit) {
-        activity.setContent { BaudeTheme { screen() } }
+        activity.setContent {
+            BaudeTheme {
+                if (sheet.isEmpty() || dev.baude.android.ThemeScene.active.value == null) screen()
+                else androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
+                    .background(androidx.compose.ui.graphics.Color(0xFF13234F))) { screen() }
+            }
+        }
         settle()
         insets?.let { i -> // (fake system bars at the sides)
             val w = androidx.core.view.WindowInsetsCompat.Builder()

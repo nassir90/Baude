@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 /screenshots/
+/theme-sheet/
 /site/node_modules/
 /site/public/
 /site/.cloudflare/

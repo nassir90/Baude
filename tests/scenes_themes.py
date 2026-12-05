@@ -66,14 +66,37 @@ def _(app):
        size=(1000 + SIDEBAR, H + 100))
 def _(app):
     import themelook
-    from baudelib import wording
     win = themed_turn(app, "Sepia")
+    theme_list(win)
+    assert themelook.shown_name() == "Sepia"
+    return win
+
+
+def theme_list(win):
+    """Settings → Theme's list opened: Default, then the host's themes (THEMES' at least)."""
+    from baudelib import wording
     dialog = win.open_settings()
     row = next(r for r in T.find(dialog, T.Adw.ComboRow) if r.get_title() == wording.say("shared_settings.theme"))
-    T.wait_for(lambda: row.get_model().get_n_items() == 1 + len(THEMES), "the host's themes", 20)
-    assert themelook.shown_name() == "Sepia"
+    T.wait_for(lambda: row.get_model().get_n_items() >= 1 + len(THEMES), "the host's themes", 20)
     row.activate()
     T.pump(0.5)
+
+
+@scene("39r-settings-general", "Settings at General: Meta's settings, the look (Accent Colour, Theme), sizes",
+       size=(1000 + SIDEBAR, H + 100))
+def _(app):
+    win = app.window(opts())
+    win.open_settings()
+    T.pump(0.5)
+    return win
+
+
+@scene("39s-settings-theme", "Settings → Theme's list open over the look drawn: Default, then the host's themes",
+       size=(1000 + SIDEBAR, H + 100))
+def _(app):
+    save_themes()
+    win = app.window(opts())
+    theme_list(win)
     return win
 
 

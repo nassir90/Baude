@@ -232,6 +232,16 @@
                   "issue": "BaudeInternal#218"
                 }
               ]
+            },
+            {
+              "said": "In the custom themes, Kubernetes, Database view are broken. [...] propose an \"important scenes\" list",
+              "rule": "Every theme installed is drawn in one fixed list of important scenes (tests/theme_sheet.py's SHEET: Baude's, Record's and the phone's) side by side with Default, light and dark, by one command (tests/screenshots.sh --themes), which marks the scenes changed since its last run; a view a theme leaves see-through or unreadable there is a bug in that view",
+              "decided": "2026-12-05",
+              "source": [
+                {
+                  "issue": "BaudeInternal#422"
+                }
+              ]
             }
           ]
         },

@@ -98,6 +98,16 @@ abstract class Screens(private val theme: String) {
 
     @Test fun home() = render("01-home") { HomeScreen() }
 
+    // (a Bot's Browser page's tabs, the Bot at its tools in the first: that tab glowing inside its edge, #483)
+    @Test fun browserPageAgentTab() = render("93y-browser-agent-tab") {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()
+            .background(dev.baude.android.LocalBaude.current.frame)) {
+            dev.baude.android.TabStrip(listOf(dev.baude.android.Shown("1", "Release notes 2.4 - Docs", false, acting = true),
+                dev.baude.android.Shown("2", "Pull requests", false), dev.baude.android.Shown("3", "Changelog", false)),
+                selected = "2", pick = {}, close = {}, autohide = true)
+        }
+    }
+
     // (a Bot's Browser page's tabs, three of them, the last loading: Emission's strip, as BrowserActivity's, #532)
     @Test fun browserPageTabs() = render("93x-browser-page-tabs") {
         androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()

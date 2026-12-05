@@ -97,11 +97,14 @@ def changed(out, name):
 # ------------------------------------------------------------------------------------------------ Baude's scenes --
 
 def same_names():
-    """The run's chat ids and temp folders the same each run (before tests/test_baude.py makes its own): a theme's
-    skin picks a chat's card by its id, and the folder's name is in the sidebar and the status bar."""
+    """The run's chat ids, temp folders and machine name the same each run (before tests/test_baude.py makes its own):
+    a theme's skin picks a chat's card by its id, the folder's name is in the sidebar and the status bar, and the
+    machine's in the terminal's bar (a fixture name, whichever machine draws it)."""
     import random
+    import socket
     import tempfile
     import uuid
+    socket.gethostname = lambda: "workstation"
     ids = random.Random(422)
     uuid.uuid4 = lambda: uuid.UUID(int=ids.getrandbits(128), version=4)
     names = tempfile._get_candidate_names()

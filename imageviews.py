@@ -21,7 +21,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
 import pointers  # noqa: E402
-from baudelib import wording  # noqa: E402
+from baudelib import paths, wording  # noqa: E402
 from widgets import (IMAGE_POOL, fit_size, image_dims, insert_actions, key_menu, scaled_texture,  # noqa: E402
                      screen_scale, toast)
 
@@ -562,8 +562,7 @@ def fetch_web_image(url, done):
 def image_cache_path(data):
     """Images that only exist in memory (pasted, or returned by a tool) are written here on
     first use, so they can be opened by other apps and shown in a folder."""
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    path = os.path.join(base, "baude", "images", hashlib.sha1(data).hexdigest()[:16] + _image_ext(data))
+    path = paths.cache_dir("baude", "images", hashlib.sha1(data).hexdigest()[:16] + _image_ext(data))
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:

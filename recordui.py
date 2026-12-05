@@ -31,6 +31,7 @@ import pointers  # noqa: E402  (the pointer's shape: beside this file)
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; beside this file)
 import panels  # noqa: E402
 from baudelib import atomicfile, tokens  # noqa: E402  (its measures, Baude's: schema/tokens)
+from baudelib import paths  # noqa: E402
 from baudelib import wording  # noqa: E402  (its words, Baude's: schema/copy)
 import baudelib.client  # noqa: E402  (the hosts, as Baude has them: another's notebooks, through its host process)
 import baudelib.hosts  # noqa: E402  (this machine's host process started again: Restart Daemon)
@@ -191,7 +192,7 @@ def search_space(folder):
 
 def backup_zip():
     """The rolling backup (Window.roll_backup), in a .local folder, on a Mac too."""
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "record", "notebooks-backup.zip")
+    return paths.data_dir("record", "notebooks-backup.zip")
 
 
 def conversation_text(notebook):

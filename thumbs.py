@@ -24,7 +24,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib  # noqa: E402
 
 import widgets  # noqa: E402
-from baudelib import atomicfile  # noqa: E402
+from baudelib import atomicfile, paths  # noqa: E402
 
 KEPT_BYTES = 48 << 20  # (textures kept, newest first, up to this many bytes of pixels)
 _kept, _kept_bytes, _lock = OrderedDict(), [0], threading.Lock()
@@ -208,7 +208,7 @@ FAIL_DIR = "baude-1"
 
 
 def cache_root():
-    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "thumbnails")
+    return paths.cache_dir("thumbnails")
 
 
 def file_uri(path):

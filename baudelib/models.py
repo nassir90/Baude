@@ -11,7 +11,7 @@ import re
 import shutil
 import time
 
-from baudelib import atomicfile, icons, wording
+from baudelib import atomicfile, icons, paths, wording
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # (apple-claude/ and pi-claude/ are beside baudelib/)
 
@@ -91,8 +91,7 @@ def mlx_models():
 def hf_hub():
     """Where huggingface_hub keeps what it downloads (its HF_HUB_CACHE, HF_HOME, XDG_CACHE_HOME)."""
     return os.environ.get("HF_HUB_CACHE") or os.path.join(
-        os.environ.get("HF_HOME") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
-                                                  "huggingface"), "hub")
+        os.environ.get("HF_HOME") or paths.cache_dir("huggingface"), "hub")
 
 
 _DIRS = {"at": None, "list": []}
@@ -564,7 +563,7 @@ SAID_WINDOWS = {"at": None, "windows": {}}
 
 
 def said_windows_path():
-    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "baude", "windows.json")
+    return paths.cache_dir("baude", "windows.json")
 
 
 def said_windows():

@@ -37,6 +37,7 @@ from sessionlist import (  # noqa: E402
     HERE_HOST, THIS_MACHINE, bot_picture, chat_group, chat_groups, host_key, is_desktop, last_used, made_groups,
     network, remote_info, remote_name, remote_path,
 )
+from baudelib import paths  # noqa: E402
 
 
 # ------------------------------------------------------------- side panel --
@@ -100,7 +101,7 @@ _META = []
 
 
 def meta_path():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "meta.json")
+    return paths.data_dir("baude", "meta.json")
 
 
 def meta_store():
@@ -131,7 +132,7 @@ def save_meta_store():
 def meta_trash():
     """Where Meta's delete_chats puts transcripts: Baude's own trash folder (Move to Trash's, where there's no
     system trash), a folder each."""
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "trash")
+    return paths.data_dir("baude", "trash")
 
 
 def all_chats(sidebar):

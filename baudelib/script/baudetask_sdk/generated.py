@@ -1422,6 +1422,8 @@ class Tab(Obj):
         title (string): Its title.
         url (string): Its address.
         loading (boolean): Loading.
+        acted (boolean): Is it the tab an agent last acted in (its tools' last call): marked while the agent's
+            at Emission's tools (BaudeInternal#483).
         selected (boolean): In front.
         prompts (array of object): What it's waiting on an answer to.
     """
@@ -3999,6 +4001,15 @@ class Emission(Area):
             tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "resize", "width": width, "height": height, "tab": tab}, host)
+
+    def save_pdf(self, *, path=None, tab=None, host=None):
+        """Save the page as a PDF file on the browser's host (its text kept as text); says where. path: a file or a
+        folder there (none: Downloads, named after the page). An existing file isn't replaced. (the save_pdf tool)
+
+            path (string):
+            tab (string): tabs_context's; none: the one you last used
+        """
+        return self._tool("emission", {"op": "save_pdf", "path": path, "tab": tab}, host)
 
     def prompts(self, *, host=None):
         """What pages wait on you to answer: an alert, confirm or prompt, a site's sign-in box, files to upload. (the

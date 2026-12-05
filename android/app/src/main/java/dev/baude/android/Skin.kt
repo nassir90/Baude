@@ -137,15 +137,20 @@ fun TextStyle.overScene(skin: Skin?): TextStyle = if (skin == null) this else co
     color = Skin.color(skin.header.optString("ink"), Color.White),
     shadow = Shadow(Skin.color(skin.header.optString("shadow"), Color(0x73000000)), Offset(0f, 2f), 12f))
 
+/** The fill a form's fields have on the paper what's drawn is on (its boxed list's card), or null: on no paper. A
+ * Markdown table there sits on it, as the desktop's (themeskin.on_paper; BaudeInternal#555). */
+val LocalPaperField = staticCompositionLocalOf<Color?> { null }
+
 /** Content drawn on a paper: the app's colours made the paper's ink, and its grounds (a panel's, a view's) the paper
  * itself, so what's in it reads and draws no ground of its own over the paper. */
 @Composable
 fun OnPaper(ink: Color, paper: Color = Color.Transparent, content: @Composable () -> Unit) {
     val c = LocalBaude.current
     val accent = (LocalSkin.current?.accent ?: Color(0xFFA3141C)).let { if (paper.alpha > 0f) readable(it, paper, ink) else it }
-    CompositionLocalProvider(LocalBaude provides c.copy(fg = ink, rule = ink.copy(alpha = 0.18f), card = ink.copy(alpha = 0.06f),
+    val field = ink.copy(alpha = 0.06f)
+    CompositionLocalProvider(LocalBaude provides c.copy(fg = ink, rule = ink.copy(alpha = 0.18f), card = field,
         raised = ink.copy(alpha = 0.07f), accent = accent, inside = paper, frame = paper, window = paper,
-        dark = false), content = content)
+        dark = false), LocalPaperField provides field, content = content)
 }
 
 /** fg (a link's, the accent) as it reads on bg (a card's paper): itself if it's ratio:1 against it (WCAG's for text),

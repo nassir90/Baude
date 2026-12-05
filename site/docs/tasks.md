@@ -315,6 +315,15 @@ Make the page's viewport width by height CSS pixels. (the `resize_window` tool)
 | `height` | number (required) |  |
 | `tab` | string | tabs_context's; none: the one you last used |
 
+### `emission.save_pdf(...)`
+
+Save the page as a PDF file on the browser's host (its text kept as text); says where. path: a file or a folder there (none: Downloads, named after the page). An existing file isn't replaced. (the `save_pdf` tool)
+
+| Argument | Type | What it is |
+|---|---|---|
+| `path` | string |  |
+| `tab` | string | tabs_context's; none: the one you last used |
+
 ### `emission.prompts(...)`
 
 What pages wait on you to answer: an alert, confirm or prompt, a site's sign-in box, files to upload. (the `prompts` tool)

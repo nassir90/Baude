@@ -31,7 +31,7 @@ private val widthCache = android.util.LruCache<List<Any?>, Dp>(2048)
 /** A markdown table as Baude draws one (md-table): a frame with a ruled grid, its first row the head (bold, raised).
  * Short columns are as wide as their text; the long ones (a cell over 40 characters) share what's left of the
  * column and wrap, within the bubble or column it's in, never under 12 characters; wider than that even so, it
- * scrolls sideways. */
+ * scrolls sideways. On a theme's paper it sits on the fill the paper's form fields have (LocalPaperField). */
 @Composable
 fun MarkdownTable(rows: List<List<String>>, color: Color, under: Color) {
     val c = LocalBaude.current
@@ -57,7 +57,7 @@ fun MarkdownTable(rows: List<List<String>>, color: Color, under: Color) {
         val shortSum = (0 until columns).filter { it !in long }.sumOf { widths[it].value.toDouble() }.dp
         val share = if (long.isEmpty()) 0.dp else (available - 4.dp - shortSum) / long.size - 26.dp
         val shape = RoundedCornerShape(Tokens.Markdown.tableRadius)
-        Box(Modifier.clip(shape).border(1.dp, c.rule, shape)) {
+        Box(Modifier.clip(shape).background(LocalPaperField.current ?: Color.Transparent).border(1.dp, c.rule, shape)) {
             Column(Modifier.horizontalScroll(rememberScrollState())) {
                 cells.forEachIndexed { r, row ->
                     val head = r == 0

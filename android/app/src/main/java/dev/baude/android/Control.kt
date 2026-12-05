@@ -162,7 +162,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         "drag" to ::opDrag, "hover" to ::opHover, "type" to ::opType, "key" to ::opKey, "scroll" to ::opScroll,
         "console" to ::opConsole, "network" to ::opNetwork, "resize" to ::opResize, "form_input" to ::opFormInput,
         "prompts" to ::opPrompts, "answer_prompt" to ::opAnswerPrompt, "sites" to ::opSites,
-        "copy" to ::opCopy, "paste" to ::opPaste)
+        "copy" to ::opCopy, "paste" to ::opPaste, "save_pdf" to ::opSavePdf)
 
     fun run(op: String, msg: JSONObject, answer: (JSONObject) -> Unit) {
         val fn = OPS[op] ?: return answer(error("no such request: $op"))
@@ -282,6 +282,26 @@ class Control(private val b: Browser, private val pageJs: String, private val re
             scales[t.id] = scale
             answer(describe(t).put("image", image).put("mime", "image/jpeg").put("width", pw).put("height", ph)
                 .put("note", "x and y for click, scroll and zoom are this picture's pixels"))
+        }
+    }
+
+    /** The page as a PDF, in pages, made by its WebView's own printing: in the answer (data, base64), for its Bot's
+     * host to write where the tools' save_pdf writes one (phonebrowser.Phones.pdf_here); nothing kept here. */
+    private fun opSavePdf(msg: JSONObject, answer: (JSONObject) -> Unit) {
+        val t = tab(msg)
+        val file = java.io.File.createTempFile("emission-", ".pdf", t.web.context.cacheDir)
+        android.print.PdfWriter.write(t.web.createPrintDocumentAdapter(t.title.ifEmpty { "page" }), file) { why ->
+            main.post {
+                try {
+                    if (why != null || file.length() == 0L) answer(error("no PDF: ${why ?: "the PDF came out empty"}"))
+                    else answer(describe(t).put("bytes", file.length())
+                        .put("data", Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)))
+                } catch (e: Exception) {
+                    answer(error("no PDF: ${said(e)}"))
+                } finally {
+                    file.delete()
+                }
+            }
         }
     }
 

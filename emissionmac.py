@@ -1061,6 +1061,38 @@ class MacWeb:
         send(self.view, b"takeSnapshotWithConfiguration:completionHandler:", None,
              Blocks.once(got, types=(ctypes.c_void_p, ctypes.c_void_p)), types=(ctypes.c_void_p, ctypes.c_void_p))
 
+    def pdf(self, path, done):
+        """The page written to path as a PDF: done(None) or done(why not). WebKit's createPDF: the whole page, its
+        text kept as text, on one page as long as it is."""
+        send = macos.objc_send
+        if not self.view:
+            return done("its tab's closed")
+
+        def got(data, error):
+            try:
+                if not data:
+                    why = self._text(send(error, b"localizedDescription")) if error else "no PDF"
+                    GLib.idle_add(lambda: done(why) and False)
+                    return
+                made = ctypes.string_at(send(data, b"bytes"), send(data, b"length", ret=ctypes.c_ulong))
+            except Exception as e:  # (said, as a PDF that couldn't be made)
+                why = f"{type(e).__name__}: {e}"
+                GLib.idle_add(lambda: done(why) and False)
+                return
+
+            def write():
+                try:
+                    with open(path, "wb") as f:
+                        f.write(made)
+                except OSError as e:
+                    done(e.strerror or str(e))
+                    return False
+                done(None)
+                return False
+            GLib.idle_add(write)
+        send(self.view, b"createPDFWithConfiguration:completionHandler:", None,
+             Blocks.once(got, types=(ctypes.c_void_p, ctypes.c_void_p)), types=(ctypes.c_void_p, ctypes.c_void_p))
+
     cg = None
 
     @classmethod

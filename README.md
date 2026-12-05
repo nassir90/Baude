@@ -220,8 +220,9 @@ own, not one computer tool): tabs_context, tabs_create, tabs_close, navigate, re
 with refs; read_page lists what's on screen and a screen above and below), get_page_text, screenshot (1024 px on its
 long side at most) and zoom (a region of it at full detail), click, hover, drag, type, key, scroll (which says what
 came into view), form_input, javascript_tool, read_console_messages, read_network_requests, resize_window,
-browser_batch (several of them in one call), and prompts and answer_prompt for what a page asks (an alert, a confirm,
-a site's sign-in, files to upload). Clicks and keys are real input: the pointer is moved to a place and pressed, and
+save_pdf (the page as a PDF on its host; Save as PDF… in Emission's menu does the same), browser_batch (several of
+them in one call), and prompts and answer_prompt for what a page asks (an alert, a confirm, a site's sign-in, files to
+upload). Clicks and keys are real input: the pointer is moved to a place and pressed, and
 keys go one at a time. A Bot only ever reaches its own profile, never yours or another Bot's.
 
 To sign a Bot in to a site, open its profile from Emission's profile menu (its Emission steps aside) and sign in

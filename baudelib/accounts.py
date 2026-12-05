@@ -711,13 +711,32 @@ SEEN_FILE = "usage_seen.json"  # (in the host's state folder: each subscription'
 _seen_guard = threading.Lock()
 
 
+def _seen_file(folder):
+    """SEEN_FILE as it is: {usage key: {window: {percent, resets, seen}}}, {} if there's none."""
+    kept = atomicfile.read_json(os.path.join(folder, SEEN_FILE))
+    return kept if isinstance(kept, dict) else {}
+
+
+def _update_seen(folder, key, change):
+    """key's windows in SEEN_FILE made change(them) ({} if it has none), or taken out if that's None."""
+    with _seen_guard:
+        kept = _seen_file(folder)
+        mine = change(kept.get(key) if isinstance(kept.get(key), dict) else {})
+        if mine is None and key not in kept:
+            return
+        if mine is None:
+            kept.pop(key)
+        else:
+            kept[key] = mine
+        atomicfile.write_json(os.path.join(folder, SEEN_FILE), kept)
+
+
 def note_limits(folder, key, info):
     """A claude chat's rate_limit_event (its rate_limit_info: the limits its last request's answer said, utilization a
     fraction and resetsAt in seconds since 1970) kept for usage key key in folder (the host's state folder), each
     window's (five_hour, seven_day…) latest with when it was seen, for seen_limits. Overage isn't kept. Whether it
     says the subscription's exhausted: the request refused as a whole (status rejected, but not at a model's own limit), or
     extra usage billed (overage). A window's own status or utilization doesn't say it."""
-    import json
     if not isinstance(info, dict):
         return False
     kind = info.get("rateLimitType")
@@ -735,27 +754,14 @@ def note_limits(folder, key, info):
                                     **({"resets": _reset_time(resets)} if _reset_time(resets) is not None else {})})
     if not found:
         return spent
-    path = os.path.join(folder, SEEN_FILE)
-    with _seen_guard:
-        try:
-            with open(path, encoding="utf-8") as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            kept = {}
-        if not isinstance(kept, dict):
-            kept = {}
-        now = time.time()
-        mine = kept.get(key) if isinstance(kept.get(key), dict) else {}
-        mine.update({name: {**window, "seen": now} for name, window in found.items()})
-        kept[key] = mine
-        atomicfile.write_json(path, kept)
+    now = time.time()
+    _update_seen(folder, key, lambda mine: {**mine, **{name: {**w, "seen": now} for name, w in found.items()}})
     return spent
 
 
 def note_quota(folder, key, limits):
     """Persist a subscription's latest quota snapshot ([(name, percent, resets)]) in SEEN_FILE so transient read
     failures can still show the last known limits with an ``as_of`` timestamp."""
-    import json
     if not folder or not limits:
         return
     found = {}
@@ -766,48 +772,21 @@ def note_quota(folder, key, limits):
                               not isinstance(resets, bool) else {})}
     if not found:
         return
-    path = os.path.join(folder, SEEN_FILE)
-    with _seen_guard:
-        try:
-            with open(path, encoding="utf-8") as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            kept = {}
-        if not isinstance(kept, dict):
-            kept = {}
-        now = time.time()
-        kept[key] = {name: {**window, "seen": now} for name, window in found.items()}
-        atomicfile.write_json(path, kept)
+    now = time.time()
+    _update_seen(folder, key, lambda _mine: {name: {**window, "seen": now} for name, window in found.items()})
 
 
 def forget_seen_limits(folder, key):
     """Drop persisted last-seen limits for ``key`` (e.g. after re-signing in as another account)."""
-    import json
-    if not folder:
-        return
-    path = os.path.join(folder, SEEN_FILE)
-    with _seen_guard:
-        try:
-            with open(path, encoding="utf-8") as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            return
-        if not isinstance(kept, dict) or key not in kept:
-            return
-        kept.pop(key, None)
-        atomicfile.write_json(path, kept)
+    if folder:
+        _update_seen(folder, key, lambda _mine: None)
 
 
 def seen_limits(folder, key):
     """A subscription's limits as its chats' turns last said them (note_limits), [(key, percent, resets)] in
     _plan_usage's shape, and when the latest of them was seen (seconds since 1970); None where none were. A window
     that has reset since reads 0, with no reset time."""
-    import json
-    try:
-        with open(os.path.join(folder, SEEN_FILE), encoding="utf-8") as f:
-            mine = json.load(f).get(key)
-    except (OSError, ValueError, AttributeError):
-        return None
+    mine = _seen_file(folder).get(key)
     if not isinstance(mine, dict) or not mine:
         return None
     now, limits = time.time(), []

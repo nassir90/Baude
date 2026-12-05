@@ -59,6 +59,11 @@ a host's sessions) to Baude's trash, where undo finds them; a host's session you
 the list is grouped (by folder, by the day each chat was made, or by the day it was last used) is the setting \
 group_by.
 
+The main area is in panes: the chat's, always, and beside it any Multiplex terminals and Emission browsers the user \
+wants, in rows and columns. layout says how they're laid out now; set_layout lays them out, as the user asks ("a \
+terminal on the right", "two browsers side by side"). Do what's asked at once rather than asking first: the user says what \
+to change after, and undo puts the last layout back.
+
 """ + wording.say("inbox.meta_prompt")
 
 BAUDE_TOOLS = [
@@ -94,7 +99,38 @@ BAUDE_TOOLS = [
      "trash, and undo brings them back. Not a host's session, nor the chat open.",
      "inputSchema": {"type": "object", "required": ["chats"], "properties": {
          "chats": {"type": "array", "items": {"type": "string"}}}}},
+    {"name": "layout", "description": "The main area's panes as they're laid out now (each by its id, with its kind, "
+     "title and host), and the hosts a new pane can be on.",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "set_layout", "description": "Lay out the main area's panes: a tree of {\"row\": [node, …], \"sizes\": "
+     "[weight, …]} (side by side, left to right), {\"column\": [node, …], \"sizes\": […]} (top to bottom), "
+     "{\"pane\": id} (one open now, kept as it is) and {\"kind\": \"terminal\" or \"browser\", \"host\": a "
+     "host's name} (a new Multiplex terminal, or that host's Emission; host left out: this machine). The chat's pane "
+     "must stay in; panes left out close. sizes are optional (equal shares).",
+     "inputSchema": {"type": "object", "required": ["layout"], "properties": {"layout": {"type": "object"}}}},
 ]
+def revivable(spec):
+    """A layout kept to be laid out again (undo, redo): each pane by its id, and its kind and host, to open again by
+    if it's been closed since."""
+    if "pane" in spec:
+        return {k: spec[k] for k in ("pane", "kind", "host") if k in spec}
+    axis = "row" if "row" in spec else "column"
+    return {axis: [revivable(c) for c in spec[axis]], **({"sizes": spec["sizes"]} if "sizes" in spec else {})}
+
+
+def revived(spec, open_ids, chat):
+    """A kept layout (revivable) as set_layout takes it now (open_ids: {id: kind}): a pane that's been closed since,
+    opened again; the chat's, the chat's pane now (chat: its id, which a restart changes)."""
+    if "pane" in spec:
+        if spec.get("kind") == "chat":
+            return {"pane": chat}
+        if open_ids.get(spec["pane"]) == spec.get("kind"):  # (the same pane: a restart numbers them again)
+            return {"pane": spec["pane"]}
+        return {"kind": spec["kind"], **({"host": spec["host"]} if spec.get("host") else {})}
+    axis = "row" if "row" in spec else "column"
+    return {axis: [revived(c, open_ids, chat) for c in spec[axis]], **({"sizes": spec["sizes"]} if "sizes" in spec else {})}
+
+
 META_KEEP = 400  # messages and actions kept in meta.json, each (the oldest go)
 PAST_KEEP = 20  # (Meta's conversations rotated away, kept: the newest)
 _META = []
@@ -374,7 +410,26 @@ class BaudeMeta(metachat.MetaChat):
                 "rename_group": self.rename_group, "delete_group": self.delete_group, "show_groups": self.show_groups,
                 "archive_chats": lambda t, a: self.archive_chats(t, a, True),
                 "unarchive_chats": lambda t, a: self.archive_chats(t, a, False), "delete_chats": self.delete_chats,
-                "read_ask": self.read_ask, "fill_ask": self.fill_ask}
+                "read_ask": self.read_ask, "fill_ask": self.fill_ask, "layout": self.layout,
+                "set_layout": self.set_layout}
+
+    # ---- the main area's panes (tiling.Tiles)
+    def layout(self, turn, args):
+        tiles = self.win.tiles
+        return {"text": json.dumps({"layout": tiles.layout(), "focused": tiles.current.id,
+                                    "hosts": [n for _k, n in tiles.hosts()]})}
+
+    def set_layout(self, turn, args):
+        spec = args.get("layout")
+        if not isinstance(spec, dict):
+            raise ValueError("layout: a row, a column or a pane (see set_layout).")
+        tiles = self.win.tiles
+        before = tiles.set_layout(spec)
+        after = tiles.layout()
+        n = len(tiles.tiles())
+        a = self.act(turn, wording.say("meta_chats.laid_out", n=n), "layout", {"layout": revivable(before)},
+                     {"layout": revivable(after)})
+        return {"text": json.dumps({"layout": after, "action": a["id"]})}
 
     # ---- the Inbox
     def _selected_ask(self):
@@ -807,6 +862,9 @@ class BaudeMeta(metachat.MetaChat):
                         with contextlib.suppress(OSError):
                             os.rmdir(folder)
             sidebar.refresh()
+        elif kind == "layout":
+            tiles = self.win.tiles
+            tiles.set_layout(revived(data["layout"], {t.id: t.kind for t in tiles.tiles()}, tiles.chat.id))
         else:
             raise ValueError(f"No such action: {kind}")
 

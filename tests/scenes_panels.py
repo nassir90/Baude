@@ -2345,3 +2345,169 @@ def _(app):
         {"tab": "3", "title": "Changelog", "url": "https://example.com/changelog"}]})
     T.pump(1)
     return win
+
+
+# ---- the main area in panes, and Meta shell (BaudeInternal#574)
+def _tiles_chat(win):
+    win.render_assistant([{"type": "text", "text": "The gallery lays pictures out in rows of three on the desktop and "
+                                                   "in two columns on the phone, from the same Pictures model."}])
+
+
+@scene("98-tiles-terminal", "The main area in panes: the chat, and a Multiplex terminal on the right, its bar over "
+                            "it; the pane with the keys outlined", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id}, {"kind": "terminal"}], "sizes": [3, 2]})
+    T.pump(1.5)
+    return win
+
+
+@scene("98b-tiles-browser", "The chat and this machine's Emission side by side", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id}, {"kind": "browser"}]})
+    T.pump(1.5)
+    return win
+
+
+@scene("98c-tiles-column", "Rows and columns: the chat on the left, two terminals one over the other on the right",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id},
+                                  {"column": [{"kind": "terminal"}, {"kind": "terminal"}]}]})
+    T.pump(1.5)
+    return win
+
+
+@scene("98d-meta-shell", "Ctrl+/: Meta shell, one line under the main area, as wide as it, a request typed",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.shell.open()
+    win.panel.meta.composer.get_buffer().set_text("put a terminal on the right")
+    T.pump(0.8)
+    return win
+
+
+@scene("98e-meta-shell-working", "Meta shell asked: what was asked stays, greyed, the bar along its top running while "
+                                 "Meta works", size=(1200 + SIDEBAR, H))
+def _(app):
+    import baudemeta
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.shell.open()
+    baudemeta.meta_store()["messages"].append({"role": "user", "text": "put a terminal on the right",
+                                               "t": time.time()})
+    win.panel.meta.render()
+    win.panel.meta._busy(True)
+    T.pump(0.8)
+    return win
+
+
+@scene("98f-meta-shell-done", "Meta acted: Meta shell's gone, the terminal on the right", size=(1200 + SIDEBAR, H))
+def _(app):
+    import baudemeta
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.shell.open()
+    meta = win.panel.meta
+    baudemeta.meta_store()["messages"].append({"role": "user", "text": "put a terminal on the right",
+                                               "t": time.time()})
+    meta._busy(True)
+    turn = {"actions": [], "items": []}
+    meta.set_layout(turn, {"layout": {"row": [{"pane": win.tiles.chat.id}, {"kind": "terminal"}], "sizes": [3, 2]}})
+    baudemeta.meta_store()["messages"].append({"role": "meta", "text": "Opened a terminal on the right.",
+                                               "actions": list(turn["actions"]), "t": time.time()})
+    meta.render()
+    meta._busy(False)
+    T.pump(1.2)
+    return win
+
+
+@scene("98g-meta-shell-form", "Meta brought up a form (add a host): it's over Meta shell's box, to fill, or to change "
+                              "by asking again", size=(1200 + SIDEBAR, H))
+def _(app):
+    import baudemeta
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.shell.open()
+    meta = win.panel.meta
+    baudemeta.meta_store()["messages"].append({"role": "user", "text": "add my build box as a host",
+                                               "t": time.time()})
+    meta._busy(True)
+    item = {"kind": "tool", "id": "t1", "name": "open_form", "input": {"form": "add_host"}, "state": "done",
+            "shown": [], "actions": []}
+    turn = {"items": [item], "shown": [], "actions": [], "at": item}
+    meta.open_form(turn, {"form": "add_host"})
+    meta.form_slot(turn["shown"][-1])
+    baudemeta.meta_store()["messages"].append({"role": "meta", "text": "Here's the form.", "t": time.time(),
+                                               "items": [item]})
+    meta.render()
+    meta._busy(False)
+    T.pump(1.2)
+    return win
+
+
+@scene("98h-tiles-undo-redo", "Meta's layout undone (the chat alone again), then done again (the two terminals "
+                              "opened again on the right)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    meta = win.panel.meta
+    turn = {"actions": [], "items": []}
+    meta.set_layout(turn, {"layout": {"row": [{"pane": win.tiles.chat.id},
+                                              {"column": [{"kind": "terminal"}, {"kind": "terminal"}]}]}})
+    T.pump(0.5)
+    a = next(x for x in meta.actions() if x["id"] == turn["actions"][-1])
+    meta.apply_app("layout", a["undo"])
+    T.pump(0.3)
+    assert len(win.tiles.tiles()) == 1, win.tiles.layout()
+    meta.apply_app("layout", a["redo"])
+    T.pump(1.2)
+    assert len(win.tiles.tiles()) == 3, win.tiles.layout()
+    return win
+
+
+@scene("98i-meta-shell-answer", "Meta only answered (no change, no form): its answer in a line over Meta shell's box",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    import baudemeta
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.shell.open()
+    meta = win.panel.meta
+    baudemeta.meta_store()["messages"].append({"role": "user", "text": "which hosts can a pane be on?",
+                                               "t": time.time()})
+    meta._busy(True)
+    meta._busy(False)  # (as Meta's done: before the reply's kept)
+    baudemeta.meta_store()["messages"].append({"role": "meta", "text": "Just this machine (local): no other host "
+                                               "is added yet.", "t": time.time()})
+    meta.render()
+    T.pump(1)
+    assert win.shell.echo.get_visible(), "no answer shown"
+    return win
+
+
+@scene("98j-tiles-bad-layout", "A layout Meta got wrong (sizes that don't match): refused, the panes as they were",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id}, {"kind": "terminal"}]})
+    T.pump(0.5)
+    for bad in ({"row": [{"pane": win.tiles.chat.id}, {"kind": "terminal"}], "sizes": [1]},
+                {"row": []}, {"column": [{"pane": win.tiles.chat.id}, {"nope": 1}]}):
+        try:
+            win.tiles.set_layout(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"took {bad}")
+        assert len(win.tiles.tiles()) == 2 and win.tiles.chat.get_root() is win, win.tiles.layout()
+    T.pump(0.8)
+    return win

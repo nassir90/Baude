@@ -53,6 +53,7 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
         theming.watch_settings(settings_changed)
         CHATS.add(self)
         self.win, self.ask, self.agent = win, None, None
+        self.busy_listeners = []  # (told as a turn starts and ends: busy(True / False); Meta shell's bar)
         self.logins, self.signed_in_after = {}, False  # (a failed reply's sign-in card, by the reply; signed in mid-turn)
         self.live_widget, self.asking = None, []  # (the reply coming; the reads it asks to make)
         self.reverting = None  # (a message of yours being reverted, not sent yet: {msg, draft}: revert_to)
@@ -675,7 +676,9 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
         slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         slot.add_css_class("meta-ui")
         widget = entry["widget"]
-        if widget.get_parent() is self.pins:
+        if getattr(widget, "held_elsewhere", False):  # (over Meta shell's box: back here as it's let go)
+            pass
+        elif widget.get_parent() is self.pins:
             slot.set_size_request(-1, widget.get_height())
         else:
             if (parent := widget.get_parent()) is not None:
@@ -863,6 +866,8 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
         want = None
         for e in self.forms_open.values():
             slot, spec = e["slot"], e["spec"]
+            if getattr(e["widget"], "held_elsewhere", False):  # (over Meta shell's box)
+                continue
             if slot is None or slot.get_root() is None or spec.get("state", "open") != "open" or \
                     not spec.get("pinned", True) or e["form"] is None:
                 continue

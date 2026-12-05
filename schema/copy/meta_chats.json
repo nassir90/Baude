@@ -14,6 +14,7 @@
     "unarchived": "Unarchived {$chats}",
     "moved_note": "→ {$group}",
     "archived_note": "archived",
-    "back_note": "back"
+    "back_note": "back",
+    "laid_out": "Laid out {$n} panes"
   }
 }

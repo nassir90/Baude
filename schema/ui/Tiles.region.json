@@ -1,0 +1,77 @@
+{
+  "description": "The main area in panes (tiling.Tiles): the chat's pane, always there and never closed, and beside it Multiplex terminals and a host's Emission, in rows and columns of any depth, laid out by Meta (layout, set_layout). With one pane the window is as it always was.",
+  "apps": [
+    "baude"
+  ],
+  "opens": [
+    "Meta's set_layout (Meta shell or Meta's page): \"put a terminal on the right\", \"two browsers side by side\""
+  ],
+  "code": [
+    "tiling.py:Tiles",
+    "tiling.py:Tile",
+    "tiling.py:Tiles.set_layout",
+    "tiling.py:edges",
+    "baudemeta.py:BaudeMeta.set_layout",
+    "baudemeta.py:revived"
+  ],
+  "copy": [
+    "tiles"
+  ],
+  "parts": [
+    {
+      "name": "pane bar",
+      "shows": "While there's more than one pane, a bar over each: its icon, its title (the chat's name; Terminal; Browser and its page's title), its host dimmed, and × (not on the chat's). The pane with the keys is outlined inside its edge in the accent.",
+      "actions": [
+        {
+          "by": "click ×",
+          "does": "Closes the pane; the panes beside it take its room"
+        },
+        {
+          "by": "drag the gap between panes",
+          "does": "Resizes them"
+        },
+        {
+          "by": "Undo on Meta's change",
+          "does": "The layout before it, closed panes opened again"
+        }
+      ],
+      "decisions": [
+        {
+          "said": "I want Baude to have native tiling; Meta shell can organise panes for you (spawn a multiplex terminal on the right; open two browsers in a chat|browser|chat layout; organise every running subagent in a grid).",
+          "rule": "Baude's main area tiles into panes, and Meta lays them out on request.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#574"
+            }
+          ]
+        },
+        {
+          "said": "Bordering needs to be way more elegant: single-width borders between the top and bottom terminals, double width on the left side of the terminals.",
+          "rule": "Every gap between panes, and between a pane and the frame, is the same one inside gap, with no rule drawn in it.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#574"
+            }
+          ]
+        },
+        {
+          "said": "Every chat should be a full chat. You need to read and componentise the chat UI so that it can be multi replicated.",
+          "rule": "A chat in any pane is a full chat (its own transcript, box, status line and session), not a read-only view: the chat UI is a component a window holds several of.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#574"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "scenes": [
+    "98-tiles-terminal",
+    "98b-tiles-browser",
+    "98c-tiles-column"
+  ]
+}

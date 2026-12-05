@@ -71,6 +71,10 @@
           "does": "Meta shown and focused in the side panel, or closed if already shown there"
         },
         {
+          "by": "key Ctrl+/",
+          "does": "Meta shell: Meta's box in a line under the main area (MetaShell); again, or Esc, puts it back"
+        },
+        {
           "by": "key F2 (on a focused sidebar row)",
           "does": "Rename that chat"
         }

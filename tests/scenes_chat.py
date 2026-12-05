@@ -12,6 +12,7 @@ import time
 
 import test_baude as T  # noqa: E402  (sets up the throwaway env: fake claude, temp config dirs)
 from test_baude import Gdk, Gtk, baude  # noqa: E402
+import imageviews  # noqa: E402
 
 from scenelib import (
     H, HERE, SIDEBAR, age, ask_permission, opts, png_bytes, scene, sidebar_row, sidebar_sessions, tool_with_output,
@@ -263,8 +264,8 @@ def _(app):
     pic = read_image_card(win)
     rect = Gdk.Rectangle()
     rect.x, rect.y, rect.width, rect.height = 120, 80, 1, 1
-    pic.image_menu.set_pointing_to(rect)
-    pic.image_menu.popup()
+    imageviews.image_menu(pic).set_pointing_to(rect)
+    imageviews.image_menu(pic).popup()
     return win
 
 

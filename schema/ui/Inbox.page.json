@@ -19,7 +19,10 @@
     "inboxview.py:InboxRow",
     "baudelib/inbox.py:Inbox",
     "Inbox.kt:InboxScreen",
-    "baudelib/chattools.py"
+    "baudelib/chattools.py",
+    "inboxview.py:Gallery",
+    "inboxview.py:GalleryTile",
+    "Inbox.kt:Gallery"
   ],
   "copy": [
     "usage_alerts",
@@ -146,6 +149,11 @@
           "does": "Opens that chat."
         }
       ]
+    },
+    {
+      "name": "Pictures",
+      "shows": "Asks · Pictures at the Inbox's top right, after its search and filters (the phone: a bar of two halves under its search), kept for next time. Pictures: every picture of each ask's latest version, of the asks the search and filters leave, newest first, under a heading for each day as the sidebar's (Today, Yesterday, Oct 20, Older); each cropped to 16:10, rounded, its ask's title under it (bold, one line), then who asked · when (dim). The picture opens large; the words open the ask. Desktop: as many to a row as fit, 240px at least, four at most; phone: two to a row. None: \"No pictures in the Inbox yet\" (searched: no matches).",
+      "decided": "2026-12-05"
     }
   ],
   "states": [

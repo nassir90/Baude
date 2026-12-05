@@ -92,7 +92,7 @@
     },
     {
       "name": "tab strip",
-      "shows": "Shown only while the Bot's browser has more than one tab: a horizontally scrolling row (no scrollbar, 6 px margins) of linked pairs, each a flat toggle with the tab's title (28 characters, ellipsised; the address if there is no title; 'New tab' if neither; tooltip is the address) and a small flat close (x) button (tooltip 'Close tab'). The selected tab's toggle is active.",
+      "shows": "Shown only while the Bot's browser has more than one tab: the same borderless Adw.TabBar (desktop) / TabStrip (phone) as Emission's own window, with no fine vertical separator lines or tab outline borders; each tab shows its title (or address, or 'New tab'), loading spinner, and close (x) button on the active pill.",
       "copy": [
         "bot_browser.close_tab",
         "browser.new_tab"
@@ -378,12 +378,32 @@
       ]
     },
     {
+      "said": "(BaudeInternal#532, paraphrased) Remove the fine lines and weird styling from Emission's top tabs",
+      "rule": "Emission top tab bars (standalone Emission, disembodied BrowserWindow, the embedded Browser side panel, and Android BrowserPage/BrowserActivity) share one clean borderless tab strip style: no fine vertical separator lines between tabs, no 1dp outline borders around tabs, and no headerbar shade line under the strip on the frame.",
+      "decided": "2026-12-03",
+      "source": [
+        {
+          "issue": "BaudeInternal#532"
+        }
+      ]
+    },
+    {
       "said": "(BaudeInternal#479, paraphrased) opening Send Feedback hides Emission's tabs",
       "rule": "On macOS, an app's native browser page stays shown while a dialog is open over it: only the dialog's sheet is cut out of the page (and the page takes no clicks till it's closed), as a toast is, not the whole page hidden.",
       "decided": "2026-12-03",
       "source": [
         {
           "issue": "BaudeInternal#479"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#531, paraphrased) watching a Bot's browser from the phone, it gets into a state where taps on the page stop working",
+      "rule": "A right click made from elsewhere (a long-press on the phone, a right click on a streamed page) or by a Bot's click tool gives the page its own right click (mousedown, contextmenu and mouseup at that point, so a site's own menu opens), never the engine's native context menu, which nobody driving from elsewhere sees and which would swallow the next click.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#531"
         }
       ]
     },

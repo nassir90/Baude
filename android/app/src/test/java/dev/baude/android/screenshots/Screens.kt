@@ -98,6 +98,19 @@ abstract class Screens(private val theme: String) {
 
     @Test fun home() = render("01-home") { HomeScreen() }
 
+    // (a Bot's Browser page's tabs, three of them, the last loading: Emission's strip, as BrowserActivity's, #532)
+    @Test fun browserPageTabs() = render("93x-browser-page-tabs") {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()
+            .background(dev.baude.android.LocalBaude.current.frame)) {
+            dev.baude.android.TabStrip(listOf(dev.baude.android.Shown("1", "Release notes 2.4 - Docs", false),
+                dev.baude.android.Shown("2", "Pull requests", false), dev.baude.android.Shown("3", "Changelog", true)),
+                selected = "1", pick = {}, close = {}, autohide = true)
+        }
+    }
+
+    // (the Shared docs with no Librarian in the mesh: why, and the button that makes one, BaudeInternal#448)
+    @Test fun sharedNone() = render("shared-none") { dev.baude.android.SharedScreen({}) }
+
     /** A Bot's turn ended and a chat's too, not seen on any head of the mesh yet (their hosts list ended, not seen):
      * each row's dot done (blue); then seen on another head: no dot. */
     @Test fun homeTurnUnseen() = render("01-home-turn-unseen") { turnsEnded(seen = false); HomeScreen() }
@@ -1354,6 +1367,16 @@ abstract class Screens(private val theme: String) {
         show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
         laidOut()
         screen("inbox-2-list")
+    }
+
+    // (the Inbox's Pictures: every picture in its asks, two to a row, under a heading for each day, BaudeInternal#491)
+    @Test @Config(qualifiers = "+h1600dp") fun inboxPictures() {
+        inboxFixture()
+        dev.baude.android.HomePrefs.inboxPictures.value = true
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-pictures")
+        dev.baude.android.HomePrefs.inboxPictures.value = false
     }
 
     @Test fun inboxWaiting() {

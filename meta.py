@@ -2,7 +2,7 @@
 
 Meta is a Claude Code session (`claude -p` speaking stream-json, baudelib's ClaudeProc, as Baude runs its chats), on
 Haiku unless Settings → Meta says another. It reads with Claude Code's own Read, Grep and Glob, and acts with the app's
-tools, which come in on a Unix socket of the app's (ToolSocket) through a relay Claude Code runs as an MCP server (RELAY).
+tools, which come in on a Unix socket of the app's (ToolSocket) through a relay Claude Code runs as an MCP server (mcpserver.relay).
 On Claude's models it also runs commands, edits files and looks things up on the web (COMMAND_TOOLS), in Claude Code's
 Auto mode, unless Settings → Meta → Run commands is off; other models only read (runs_commands):
 

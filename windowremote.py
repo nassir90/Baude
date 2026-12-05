@@ -530,6 +530,8 @@ class WindowRemote:
         if self.busy and self.proc is not None:
             self.detach_proc()  # (the turn goes on: detach_proc)
         self.clear_transcript(keep_box=carry)
+        self.let_go_proc()  # (the chat before's: its draft, queue and messages not taken as this one's till it's
+        # attached, BaudeInternal#564)
         self.switching_chat = True
         cwd = info.get("cwd")
         if baudelib.client.is_here(r.info) and cwd and os.path.isdir(cwd):

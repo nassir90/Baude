@@ -5,10 +5,8 @@ Record's Kubernetes view has open in pods. The terminal glows round its edges wh
 the agent as mcp__multiplex__<tool>."""
 import json
 import os
-import sys
-import threading
 
-from baudelib import meshtools, toolnames
+from baudelib import mcpserver, meshtools, toolnames
 
 NAME = "multiplex"
 WAIT_S = 160  # (a request's answer waited for this long: a wait's longest, Multiplex's start, and then some)
@@ -86,61 +84,16 @@ def content(result):
 def serve(me=None, rfile=None, wfile=None, socket=None):
     """The MCP server (as emissiontools.serve: a message a line, each call on a thread of its own; a cancelled call
     answered with nothing)."""
-    rfile, wfile = rfile or sys.stdin, wfile or sys.stdout
-    terms, lock, cancelled = Terminals(me, socket), threading.Lock(), set()
+    terms = Terminals(me, socket)
 
-    def send(msg):
-        with lock:
-            wfile.write(json.dumps(msg) + "\n")
-            wfile.flush()
-
-    def key(mid):
-        return json.dumps(mid, sort_keys=True)
-
-    def call(mid, name, args):
-        try:
-            if name not in SCHEMAS:
-                raise ValueError(f"no tool {name}")
-            result = {"content": content(terms.call(name, args))}
-        except Exception as e:  # (said to the model, which may try again)
-            result = {"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True}
-        if key(mid) not in cancelled:
-            send({"jsonrpc": "2.0", "id": mid, "result": result})
-        cancelled.discard(key(mid))
+    def call(name, args, _cancel):
+        if name not in SCHEMAS:
+            raise ValueError(f"no tool {name}")
+        return {"content": content(terms.call(name, args))}
     listed = [{"name": n, "description": d, "inputSchema": {"type": "object", "properties": props,
                                                             **({"required": req} if req else {})}}
               for n, (d, props, req) in SCHEMAS.items()]
-
-    def take(msg):
-        method, mid = msg.get("method"), msg.get("id")
-        params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
-        if method == "notifications/cancelled":
-            cancelled.add(key(params.get("requestId")))
-            return
-        if mid is None:
-            return
-        if method == "initialize":
-            send({"jsonrpc": "2.0", "id": mid, "result": {
-                "protocolVersion": params.get("protocolVersion") or "2025-06-18",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": NAME, "title": toolnames.SERVERS[NAME], "version": "1"}}})
-        elif method == "tools/list":
-            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": listed}})
-        elif method == "tools/call":
-            args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
-            threading.Thread(target=call, args=(mid, params.get("name"), args), daemon=True).start()
-        else:
-            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown method"}})
-    for line in rfile:
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        try:
-            if isinstance(msg, dict):
-                take(msg)
-        except Exception:  # (a message that's wrong: said, and the next one read)
-            sys.excepthook(*sys.exc_info())
+    mcpserver.serve(NAME, toolnames.SERVERS[NAME], lambda: listed, call, rfile, wfile, threads=True)
 
 
 if __name__ == "__main__":

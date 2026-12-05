@@ -91,6 +91,7 @@ object HomePrefs {
     val groups = mutableStateListOf<String>()
     val noGroups = mutableStateOf(false) // (every group unchecked: none listed)
     val inboxOpen = mutableStateOf(false) // (the Inbox's Dismissed, folded till it's opened)
+    val inboxPictures = mutableStateOf(false) // (the Inbox showing its Pictures, not its asks: BaudeInternal#491)
     val host = mutableStateOf("") // (the host kept: its connection id; "" or "all" from before: none)
     val hostName = mutableStateOf("") // (its name as it was last said, for when it's no longer listed)
     val hidden = androidx.compose.runtime.mutableStateMapOf<String, JSONObject>() // ("host/session": {updated, dead, at} when it was deleted)
@@ -116,6 +117,7 @@ object HomePrefs {
         groups.addAll(p.getStringSet("groups", emptySet()).orEmpty())
         noGroups.value = groups.isEmpty() && p.getBoolean("no_groups", false)
         inboxOpen.value = p.getBoolean("inbox_dismissed_open", false)
+        inboxPictures.value = p.getBoolean("inbox_pictures", false)
         host.value = p.getString("host", "") ?: ""
         hostName.value = p.getString("host_name", "") ?: ""
         val gone = JSONObject(p.getString("hidden", "{}") ?: "{}")
@@ -128,7 +130,7 @@ object HomePrefs {
     fun save() {
         ctx?.getSharedPreferences("home", Context.MODE_PRIVATE)?.edit()?.putString("by", by.value)
             ?.putStringSet("collapsed", collapsed.toSet())?.putStringSet("groups", groups.toSet())?.putBoolean("no_groups", noGroups.value)
-            ?.putBoolean("inbox_dismissed_open", inboxOpen.value)
+            ?.putBoolean("inbox_dismissed_open", inboxOpen.value)?.putBoolean("inbox_pictures", inboxPictures.value)
             ?.putString("host", host.value)?.putString("host_name", hostName.value)
             ?.putString("hidden", JSONObject(hidden.toMap()).toString())?.putStringSet("made", made.toSet())
             ?.putString("chat_groups", org.json.JSONObject(chatGroups.toMap()).toString())?.apply()
@@ -398,7 +400,7 @@ fun sections(query: String): List<Section> {
 fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit = {},
          settings: () -> Unit = {}, mesh: () -> Unit = {}, changelog: () -> Unit = {}, fixes: () -> Unit = {},
          tool: (String, String) -> Unit = { _, _ -> }, subscriptions: () -> Unit = {}, inbox: () -> Unit = {},
-         meta: () -> Unit = {}, note: @Composable () -> Unit = {}) {
+         meta: () -> Unit = {}, shared: () -> Unit = {}, note: @Composable () -> Unit = {}) {
     val c = LocalBaude.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { HomePrefs.load(ctx) }
@@ -455,6 +457,8 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
             InboxRow(inbox) // (right over the search: what's waiting on you, Inbox.kt)
             SidebarAction(Adwaita.Meta, Wording.MetaSettings.title, Modifier.fillMaxWidth()) { meta() } // (Meta, under the
             // Inbox, opened full screen: BaudeInternal#428)
+            SidebarAction(Adwaita.TextXGeneric, Wording.SharedDocs.title, Modifier.fillMaxWidth()) { shared() } // (the
+            // Shared docs, the Librarian's, under Meta: BaudeInternal#448)
             Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 SearchField(query, { query = it }, Wording.Sidebar.search, Modifier.weight(1f))

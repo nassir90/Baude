@@ -8,6 +8,7 @@ import sys
 import time
 from macos import full_redraws, window_frame
 from baudelib.transcripts import find_session
+from baudelib import paths  # noqa: E402
 from baudelib import providers as providerslib  # noqa: E402  (where the models besides Claude's run: their providers)
 from baudelib import tokens  # noqa: E402  (Baude's measures: schema/tokens, the Android app's too)
 from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
@@ -36,7 +37,7 @@ import meshui  # noqa: E402
 from composerview import Composer  # noqa: E402,F401
 from pickers import ChoiceDropDown  # noqa: E402  (a dropdown over (value, label): Record's hosts too)
 from widgets import (  # noqa: E402,F401
-    SCALE_MAX, SCALE_MIN, SETTINGS_KEY, scale_setting, zoom_keys, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP, _settings_path,
+    SCALE_MAX, SCALE_MIN, SETTINGS_KEY, scale_setting, zoom_keys, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP,
     load_settings, paned_grip, save_settings, themed_icon,
 )
 from imageviews import Fade  # noqa: E402,F401
@@ -215,7 +216,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.models_info = {}      # model value -> initialize's model entry
         self.effort = None
         self.local_effort = "off"  # (a model on this Mac that thinks: its own level, Claude's effort apart; none at first)
-        if not os.path.exists(_settings_path()):  # a new installation: full-width text from the start (save_settings)
+        if not os.path.exists(paths.settings_path()):  # a new installation: full-width text from the start (save_settings)
             save_settings()
         self.settings = load_settings()
         self.zoom = min(ZOOM_MAX, max(ZOOM_MIN, float(load_settings().get("zoom", 1.0))))
@@ -526,6 +527,10 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         root.append(statusbar)
         self.panel = SidePanel(self)
         self.main_stack.add_named(self.panel.meta, "meta")  # (Meta, in the main area as the Inbox is: show_meta)
+        import shareddocs
+        self.shared_page = shareddocs.SharedPage(self)  # (the Shared docs, from their row under Meta: show_shared, #448)
+        self.main_stack.add_named(self.shared_page, "shared")
+        widgets.inside(self.shared_page, under_bar=True)
         widgets.inside(self.panel.meta.talk, under_bar=True)  # (set in as the chat's and the Inbox's are: no gap at
         # its start, the sidebar's rule was drawn over it, BaudeInternal#567)
         self.apply_full_width(bool(self.settings.get("full_width")))  # (its column as the chat's)

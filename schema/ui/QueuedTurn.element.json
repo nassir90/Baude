@@ -178,7 +178,8 @@
   ],
   "scenes": [
     "46-queue-kept",
-    "46b-queue-sent-elsewhere"
+    "46b-queue-sent-elsewhere",
+    "46c-queue-while-opening"
   ],
   "decisions": [
     {
@@ -198,6 +199,16 @@
       "source": [
         {
           "issue": "BaudeInternal#296"
+        }
+      ]
+    },
+    {
+      "said": "Sometimes, instead of my queued messages becoming visible, they just disappear; when I interrupt the agent, they all send (paraphrased)",
+      "rule": "Every app queues a message in the chat that's open, on that chat's own connection only: a chat opened while another's connection is still attached lets the other go first, so nothing queued, drafted or said in the open chat is read from or sent to the chat before it, and a message queued before the open chat's connection is up stays under it and goes to its host's queue once it is.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#564"
         }
       ]
     }

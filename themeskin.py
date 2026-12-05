@@ -626,7 +626,8 @@ window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, {pane})
 window.scene-on .baude-sidebar, window.scene-on .side-panel > stack {{ background-color: alpha(@view_bg_color, {pane});
   box-shadow: inset 0 0 0 1px {g_edge}; }}
 window.scene-on.scene-home .baude-inside{inbox_clear} {{ background-color: transparent; border-color: transparent; }}
-window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box {{ background: none;
+window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box,
+window.scene-on .baude-frame tabbar, window.scene-on .baude-frame tabbar .box {{ background: none;
   box-shadow: none; }}
 window.scene-on.scene-home .composer-box {{ background-color: {g_fill}; box-shadow: 0 0 0 1px {g_edge}; }}
 window.scene-on.scene-home .composer-head, window.scene-on.scene-home .composer-box textview,

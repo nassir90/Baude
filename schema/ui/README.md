@@ -331,3 +331,9 @@ An entry or a part may carry:
   across the codebase (2026-11-30, paraphrased), and for Tab to work in Move to Trash as well (2026-12-02,
   paraphrased). Source: `[{"issue": "BaudeInternal#294"}, {"issue": "BaudeInternal#429"},
   {"issue": "BaudeInternal#524"}]`.
+- **A mesh's churn doesn't resend every chat.** Every host tells the heads subscribed to it of a change to what it is
+  alone (its mesh, its health, its telemetry, an update) without its chats, and only if what it is differs from what it
+  said last; it sends its chats only when they've changed. Every app (Baude, Record, the phone) keeps a host's chats as
+  it had them when a host's message leaves them out. The owner found linking slow at scale, and one host extremely
+  slow (2026-12-01, paraphrased); every app in the mesh was being sent all of a host's chats again on each change
+  anywhere in it. Source: `[{"issue": "BaudeInternal#475"}]`.

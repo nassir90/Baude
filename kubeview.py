@@ -8,7 +8,6 @@ import html
 import itertools
 import json
 import math
-import os
 import re
 import shutil
 import socket
@@ -35,7 +34,8 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk
 import lookup  # noqa: E402,F401
 from lookupkube import (  # noqa: E402,F401  (⌘K's engine: what a folder has)
     KUBE_BROKEN_TRIES, _km, _ks, kube_config_broken, kube_contexts, kube_contexts_watch, kube_fault, kube_fmt_age,
-    kube_get, kube_key, kube_local, kube_removed, kube_run, kube_seconds, kube_target, kube_tool, kubeconfig_paths,
+    kube_get, kube_key, kube_local, kube_removed, kube_run, kube_seconds, kube_target, kube_tool, kube_watch_events,
+    kubeconfig_paths, read_text,
 )
 from widgets import (  # noqa: E402,F401
     over_window,
@@ -83,126 +83,59 @@ from kubedata import (  # noqa: E402,F401  (the data the view shows, with no GTK
 from kubedata import kube_cell_tone, kube_delete, kube_secret_yaml  # noqa: E402,F401
 
 
-class KubeLogTail:
-    """kubectl logs (args), followed: what it writes read on a thread of its own and handed to on_text(tail, text) on
-    the main thread in batches, however fast lines come; on_end(tail, exit code) once it exits by itself. stop()
-    ends it: kubectl is terminated (killed if it lingers) and reaped, and nothing more is handed on."""
-    BATCH_MS = 100
+class KubeProc:
+    """kubectl (args), run: what it writes read on a thread of its own (parse: a read's text as the items it holds) and
+    handed to on_items(proc, [item]) on the main thread BATCH_MS's worth at a time, however fast it comes; on_end(proc,
+    exit code, what it wrote to stderr) once it exits by itself. stop() ends it: kubectl is terminated (killed if it
+    lingers) and reaped, and nothing more is handed on."""
+    BATCH_MS, STDERR, NAME = 100, subprocess.PIPE, "baude-kube"
 
-    def __init__(self, args, on_text, on_end):
-        self.on_text, self.on_end, self.args = on_text, on_end, args
-        self.pending, self.lock, self.scheduled, self.stopped = [], threading.Lock(), False, False
-        self.proc = subprocess.Popen([kube_tool("kubectl"), *args], stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-        threading.Thread(target=self._read, daemon=True, name="baude-kube-logs").start()
-
-    def _read(self):
-        import codecs
-        decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
-        fd = self.proc.stdout.fileno()
-        while True:
-            try:
-                chunk = os.read(fd, 65536)
-            except OSError:
-                chunk = b""
-            if not chunk:
-                break
-            with self.lock:
-                self.pending.append(decode(chunk))
-                if not self.scheduled:
-                    self.scheduled = True
-                    GLib.timeout_add(self.BATCH_MS, self._flush)
-        self.proc.stdout.close()
-        code = self.proc.wait()
-        GLib.idle_add(self._ended, code)
-
-    def _flush(self):
-        with self.lock:
-            text, self.pending, self.scheduled = "".join(self.pending), [], False
-        if text and not self.stopped:
-            self.on_text(self, text)
-        return False
-
-    def _ended(self, code):
-        self._flush()  # (what came last, before saying it ended)
-        if not self.stopped:
-            self.stopped = True
-            self.on_end(self, code)
-        return False
-
-    def stop(self):
-        self.stopped = True
-        if self.proc.poll() is None:
-            try:
-                self.proc.terminate()
-            except OSError:
-                pass
-            GLib.timeout_add(3000, lambda: (self.proc.poll() is None and self.proc.kill()) and False)
-
-
-class KubeWatch:
-    """A kind's objects, watched as Freelens watches them (its KubeObjectStore): kubectl lists them and then watches
-    from that list's version (`get --watch --output-watch-events -o json`, so nothing falls between the two), and the
-    events it writes are handed to on_events(watch, [event]) on the main thread a second's worth at a time, however
-    fast they come (Freelens' eventsBuffer, flushed after 1000 ms). on_end(watch, exit code, all kubectl wrote) once
-    it exits by itself (the API server ends a watch after a while: it's started again). stop() ends it."""
-    BATCH_MS = 1000
-
-    def __init__(self, args, on_events, on_end):
-        self.on_events, self.on_end, self.args = on_events, on_end, args
+    def __init__(self, args, on_items, on_end):
+        self.on_items, self.on_end, self.args = on_items, on_end, args
         self.pending, self.lock, self.scheduled, self.stopped, self.seen = [], threading.Lock(), False, False, 0
-        if (fault := kube_fault("kubectl")) is not None:  # (BAUDE_KUBE_FAULT: it fails as kubectl would)
+        if (fault := self.fault()) is not None:
             self.proc = None
             GLib.idle_add(self._ended, 1, fault)
             return
-        self.proc = subprocess.Popen([kube_tool("kubectl"), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        self.proc = subprocess.Popen([kube_tool("kubectl"), *args], stdout=subprocess.PIPE, stderr=self.STDERR,
                                      stdin=subprocess.DEVNULL)
-        threading.Thread(target=self._read, daemon=True, name="baude-kube-watch").start()
+        threading.Thread(target=self._read, daemon=True, name=self.NAME).start()
+
+    def fault(self):
+        """What kubectl fails with instead of running (BAUDE_KUBE_FAULT), or None."""
+        return None
+
+    def parse(self, text):
+        return [text]
 
     def _read(self):
-        import codecs
-        decode, parse = codecs.getincrementaldecoder("utf-8")(errors="replace").decode, json.JSONDecoder().raw_decode
-        fd, buf = self.proc.stdout.fileno(), ""
-        while True:
-            try:
-                chunk = os.read(fd, 65536)
-            except OSError:
-                chunk = b""
-            if not chunk:
-                break
-            buf += decode(chunk)
-            events = []
-            while True:  # (kubectl writes each event as indented JSON: one can straddle two reads)
-                buf = buf.lstrip()
-                try:
-                    event, end = parse(buf)
-                except ValueError:
-                    break
-                buf = buf[end:]
-                if isinstance(event, dict) and event.get("type"):
-                    events.append(event)
-            if events:
-                with self.lock:
-                    self.pending += events
-                    if not self.scheduled:
-                        self.scheduled = True
-                        GLib.timeout_add(self.BATCH_MS, self._flush)
+        read_text(self.proc.stdout.fileno(), self._got)
         self.proc.stdout.close()
-        said = (self.proc.stderr.read() or b"").decode(errors="replace").strip()
-        self.proc.stderr.close()
+        said = ""
+        if self.proc.stderr is not None:
+            said = (self.proc.stderr.read() or b"").decode(errors="replace").strip()
+            self.proc.stderr.close()
         code = self.proc.wait()
         GLib.idle_add(self._ended, code, said)
 
+    def _got(self, text):
+        if items := self.parse(text):
+            with self.lock:
+                self.pending += items
+                if not self.scheduled:
+                    self.scheduled = True
+                    GLib.timeout_add(self.BATCH_MS, self._flush)
+
     def _flush(self):
         with self.lock:
-            events, self.pending, self.scheduled = self.pending, [], False
-        if events and not self.stopped:
-            self.seen += len(events)
-            self.on_events(self, events)
+            items, self.pending, self.scheduled = self.pending, [], False
+        if items and not self.stopped:
+            self.seen += len(items)
+            self.on_items(self, items)
         return False
 
     def _ended(self, code, said):
-        self._flush()
+        self._flush()  # (what came last, before saying it ended)
         if not self.stopped:
             self.stopped = True
             self.on_end(self, code, said)
@@ -216,6 +149,35 @@ class KubeWatch:
             except OSError:
                 pass
             GLib.timeout_add(3000, lambda: (self.proc.poll() is None and self.proc.kill()) and False)
+
+
+class KubeLogTail(KubeProc):
+    """kubectl logs (args), followed: its text handed to on_text(tail, text) (what it writes to stderr among it, so
+    on_end's said is empty)."""
+    STDERR, NAME = subprocess.STDOUT, "baude-kube-logs"
+
+    def __init__(self, args, on_text, on_end):
+        super().__init__(args, lambda tail, texts: on_text(tail, "".join(texts)), on_end)
+
+
+class KubeWatch(KubeProc):
+    """A kind's objects, watched as Freelens watches them (its KubeObjectStore): kubectl lists them and then watches
+    from that list's version (`get --watch --output-watch-events -o json`, so nothing falls between the two), and the
+    events it writes are handed to on_items(watch, [event]) a second's worth at a time, however fast they come
+    (Freelens' eventsBuffer, flushed after 1000 ms). It exits by itself after a while (the API server ends a watch:
+    it's started again)."""
+    BATCH_MS, NAME = 1000, "baude-kube-watch"
+
+    def __init__(self, args, on_items, on_end):
+        self.buf = ""
+        super().__init__(args, on_items, on_end)
+
+    def fault(self):
+        return kube_fault("kubectl")  # (BAUDE_KUBE_FAULT: it fails as kubectl would)
+
+    def parse(self, text):
+        events, self.buf = kube_watch_events(self.buf + text)
+        return events
 
 
 class KubeRow(GObject.Object):

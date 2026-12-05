@@ -48,7 +48,7 @@ STALE_S = ROUND_TIMEOUT_S + 5 * 60  # (a round said to be running for longer tha
 # (all it has: nothing that runs anything or goes out. None pre-approved, as a bare rule would approve every path: edits
 # in its folder are acceptEdits', and asking for anything outside it, with nobody to ask, is refused)
 TOOLS = ("Read", "Edit", "Write", "Glob", "Grep")
-from baudelib import deps  # noqa: E402
+from baudelib import deps, paths  # noqa: E402
 from baudelib.claude import HOST_SESSION_ENV, claude_exe  # noqa: E402  (what claude_env leaves out: baudelib's, and so ours)
 # (no prompt: no terminal, no password asked of a terminal or a window; as update.py's)
 GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never", "GCM_INTERACTIVE": "never"}
@@ -505,7 +505,7 @@ def reply(repo, item, text, claude=None):
 # ---------------------------------------------------------------- this machine's --
 
 def fixes_home():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "fixes")
+    return paths.data_dir("baude", "fixes")
 
 
 def list_path():

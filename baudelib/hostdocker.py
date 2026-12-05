@@ -5,7 +5,6 @@ stopped, restarted or removed, and an image, a volume or a network removed (star
 first before a remove); a container's or a Compose project's log followed, on a connection of its own (follow). The
 docker CLI does it all, with --format json, and is only ever given the arguments these build. No GTK."""
 import calendar
-import codecs
 import json
 import os
 import re
@@ -20,8 +19,8 @@ if ROOT not in sys.path:  # (as hostkube has it: the modules at the root)
     sys.path.insert(0, ROOT)
 
 import lookup  # noqa: E402
-from lookupkube import kube_fmt_age  # noqa: E402
-from baudelib import deps, wording  # noqa: E402
+from lookupkube import kube_fmt_age, read_text  # noqa: E402
+from baudelib import deps, paths, wording  # noqa: E402
 
 BATCH_S = 0.1  # (a log's lines are sent this often at most)
 LOG_TAIL = 1000  # (a log's last lines, then followed)
@@ -213,11 +212,6 @@ def _bytes(text):
     return float(m.group(1)) * 1000 ** "BKMGTP".index((m.group(2) or "B")[0].upper())
 
 
-def _home(path):
-    home = os.path.expanduser("~").rstrip("/")
-    return "~" + path[len(home):] if home and path.startswith(home + "/") else path
-
-
 def _labels(text):
     """docker's labels ("a=b,c=d") as a dict."""
     if isinstance(text, dict):
@@ -337,7 +331,7 @@ def _compose(args):
         name, status = p.get("Name") or "", p.get("Status") or ""
         running = "running" in status
         tone = "ok" if running and "(" in status and "," not in status else "warn" if running else ""
-        files = ", ".join(_home(f.strip()) for f in (p.get("ConfigFiles") or "").split(",") if f.strip())
+        files = ", ".join(paths.tilde(f.strip()) for f in (p.get("ConfigFiles") or "").split(",") if f.strip())
         rows.append(_row(name, name, cols, [(name, name, "", ""), (status, status, tone, ""), (files, files, "", "")],
                          ("stop", "restart", "remove") if running else ("start", "remove"), logs=True, running=running))
     return cols, rows
@@ -563,20 +557,11 @@ def follow(server, conn, msg):
         proc.terminate()
     pending, lock, done = [], threading.Lock(), threading.Event()
 
-    def read():
-        decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
-        fd = proc.stdout.fileno()
-        while True:
-            try:
-                chunk = os.read(fd, 65536)
-            except OSError:
-                chunk = b""
-            if not chunk:
-                break
-            with lock:
-                pending.append(decode(chunk))
-        done.set()
-    threading.Thread(target=read, daemon=True, name="docker-logs-read").start()
+    def got(text):
+        with lock:
+            pending.append(text)
+    threading.Thread(target=lambda: (read_text(proc.stdout.fileno(), got), done.set()), daemon=True,
+                     name="docker-logs-read").start()
     while True:
         finished = done.wait(BATCH_S)
         with lock:

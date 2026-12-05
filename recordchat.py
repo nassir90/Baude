@@ -14,6 +14,7 @@ from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 import pointers  # noqa: E402  (the pointer's shape: beside this file)
 import theming  # noqa: E402
 from baudelib import wording  # noqa: E402  (its words, Baude's: schema/copy)
+from baudelib import paths  # noqa: E402
 from baudelib import meshtools  # noqa: E402  (META: who Meta's edits are by)
 import meta  # noqa: E402  (Meta, the helper in the right bar: Baude's too, beside this file)
 import metalook  # noqa: E402
@@ -143,7 +144,7 @@ class RecordChat(RecordTools, metachat.MetaChat):
         out["backup_all"] = meta.Setting(
             "backup_all", backup, lambda: win.store.backup_all,
             lambda v: win.change_action_state("backupall", GLib.Variant.new_boolean(v)),
-            lambda: theming.settings_switch(backup, backup_zip().replace(os.path.expanduser("~"), "~", 1),
+            lambda: theming.settings_switch(backup, paths.tilde(backup_zip()),
                                             "win.backupall"), bool)
 
         return out

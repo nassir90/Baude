@@ -53,7 +53,6 @@
     "demote": "Demote",
     "change_photo": "Change Photo",
     "persist": "Persist",
-    "persist_tip": "Keep this chat: it won't be archived when its time's up",
     "groups_tip": "Which groups' chats are listed",
     "all_groups": "All groups",
     "no_groups": "No groups",

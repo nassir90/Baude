@@ -567,8 +567,10 @@ def _draw_stamp(cr, stamp, ink, paper, postmark, postmarked):
         cr.stroke()
 
 
-SOCK_W, SOCK_H = 100, 130
-SOCK_PLATE = [(26, 7), (70, 7), (70, 47), (26, 47)]  # (the cuff's square, where the page's label goes)
+SOCK_WIDE = 1.5  # (drawn this much wider than tall-proportioned socks: the owner found them too narrow, #462)
+SOCK_W, SOCK_H = round(100 * SOCK_WIDE), 130
+SOCK_PLATE = [(26 * SOCK_WIDE, 7), (70 * SOCK_WIDE, 7), (70 * SOCK_WIDE, 47), (26 * SOCK_WIDE, 47)]  # (the cuff's
+# square, where the page's label goes)
 
 
 def _socks(pkg):
@@ -597,13 +599,13 @@ def _socks(pkg):
 
     paths = []
     for n, (fill, cuff, stripe, patch) in enumerate(designs):
-        path = os.path.join(where, f"sock-{n}.png")
+        path = os.path.join(where, f"sock-wide-{n}.png")
         paths.append(path)
         if os.path.exists(path):
             continue
         surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, SOCK_W * 2, SOCK_H * 2)
         cr = cairo.Context(surf)
-        cr.scale(2, 2)
+        cr.scale(2 * SOCK_WIDE, 2)  # (drawn on a 100-wide grid, stretched)
         cr.save()  # (its shadow on the shelf)
         cr.translate(2, 3)
         body(cr)
@@ -618,7 +620,7 @@ def _socks(pkg):
         if stripe is not None:
             cr.set_source_rgba(*stripe[:3], 1)
             for y in range(50, 128, 14):
-                cr.rectangle(0, y, SOCK_W, 6)
+                cr.rectangle(0, y, 100, 6)
             cr.fill()
         if patch is not None:  # (a heel and a toe)
             cr.set_source_rgba(*patch[:3], 1)

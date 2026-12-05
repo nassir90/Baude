@@ -389,7 +389,11 @@ class FixedPicture(Gtk.Picture):
         if self.pending:
             scale = screen_scale(self)
             self.pending, self.loaded_scale = False, scale
-            Gtk.Picture.set_paintable(self, self.factory(scale))
+            try:
+                tex = self.factory(scale)
+            except GLib.Error:  # (its bytes gone: shown empty, as one that can't be decoded is)
+                tex = None
+            Gtk.Picture.set_paintable(self, tex)
 
     def get_paintable(self):
         self.ensure()
@@ -492,6 +496,7 @@ def image_widget(data, max_edge=480, path=None, name=None, url=None):
     pic = FixedPicture(size=fit_size(*dims, max_edge), load=None)
     pic.add_css_class("md-image")
     acts = make_image_interactive(pic, data, path, name, url)
+    acts.spillable = True
     held = weakref.ref(acts)  # (the bytes as its actions have them now, in memory or spilled: not held here too)
     me = weakref.ref(pic)  # (made in a part that's never shown, a long chat's far chunk: spilled too)
     GLib.timeout_add_seconds(SPILL_AFTER_S, lambda: FixedPicture._spill_hidden(me) and False)
@@ -601,6 +606,16 @@ SPILL_AFTER_S = 5  # (a picture hidden this long, not disposed (a chat switched 
 CACHE_KEEP_S = 14 * 86400  # (the image cache's files not used for this long are taken away: prune_image_cache)
 
 
+SPILLED = {}  # (cache file -> how many live pictures of this process keep their bytes in it)
+
+
+def _unspilled(path):
+    if SPILLED.get(path, 0) <= 1:
+        SPILLED.pop(path, None)
+    else:
+        SPILLED[path] -= 1
+
+
 def prune_image_cache(now=None):
     """The image cache's files that haven't been used for CACHE_KEEP_S taken away (run off the main thread, once a
     start): what spill and the Open… actions wrote there doesn't grow for ever."""
@@ -611,6 +626,8 @@ def prune_image_cache(now=None):
         return
     for name in names:
         full = os.path.join(folder, name)
+        if full in SPILLED:  # (a picture of this process's keeps its bytes there)
+            continue
         try:
             if os.stat(full).st_mtime < cut:
                 os.remove(full)
@@ -653,6 +670,7 @@ class ImageActions:
     def __init__(self, widget, data, path=None, name=None, url=None):
         self.widget, self.name, self.url = widget, name, url
         self._bytes, self.spilled, self.spilling = data, None, False  # (spill's: the cache file they're kept in)
+        self.spillable = False  # (image_widget's own: nothing else holds its bytes. An attachment's are its own)
         self.path = path if path and os.path.isfile(path) else None
         self.full, self.no_original, self.looking = None, False, False  # (the lightbox's: Lightbox.show_current)
 
@@ -664,7 +682,9 @@ class ImageActions:
             return data if data is not None else self._bytes
         try:
             with open(spilled, "rb") as f:
-                return f.read()
+                data = f.read()
+            os.utime(spilled)  # (used now: prune_image_cache keeps it)
+            return data
         except OSError:
             return b""
 
@@ -677,7 +697,7 @@ class ImageActions:
         read again when they're wanted: written off the main thread, let go of once they're there. Kept in memory if
         they can't be written."""
         data = self._bytes
-        if data is None or self.spilling or len(data) < SPILL_MIN:
+        if data is None or self.spilling or not self.spillable or len(data) < SPILL_MIN:
             return
         self.spilling = True
 
@@ -695,6 +715,8 @@ class ImageActions:
             if path is not None and self._bytes is data:  # (not set again meanwhile)
                 self.spilled = path
                 self._bytes = None
+                SPILLED[path] = SPILLED.get(path, 0) + 1
+                weakref.finalize(self, _unspilled, path)
             return False
         IMAGE_POOL.submit(work)
 
@@ -870,7 +892,13 @@ def image_menu(widget):
     menu.append(wording.say("images.open_in_folder"), "img.folder")
     popover = widget.image_menu_made = key_menu(menu, has_arrow=False)
     set_popover(popover, widget)  # (let go of as widget's disposed: widgets.discard)
+    widget.connect("destroy", _unparent_menu)  # (and as it's destroyed, by whatever takes it out)
     return popover
+
+
+def _unparent_menu(widget):
+    if (popover := getattr(widget, "image_menu_made", None)) is not None and popover.get_parent() is widget:
+        popover.unparent()
 
 
 def _image_pressed(gesture, _n, x, y):

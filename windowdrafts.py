@@ -591,8 +591,9 @@ class WindowDrafts:
         inner.set_halign(Gtk.Align.FILL)
         bubble = AgentBubble(inner)
         head = bubble.who
-        bubble.set_face((sender.get("name") or baudelib.wire.sender_name(sender)) if sender.get("session") else None,
-                        sender_listing(sender))
+        bot = sender.get("kind") == "bot"  # (a Bot's picture; a chat, a subagent, the Inbox: none, #568 #570)
+        bubble.set_face((sender.get("name") or baudelib.wire.sender_name(sender)) if bot and sender.get("session")
+                        else None, sender_listing(sender) if bot else None)
         head.sender, head.said, head.waits = sender, said, None
         if sender.get("session"):
             head.connect("activate-link", lambda _l, uri: self.open_sender(sender, uri == "run") or True)

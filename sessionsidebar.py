@@ -211,7 +211,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                          ("rename", self.ask_rename), ("archive", self.archive), ("unarchive", self.unarchive),
                          ("trash", self.ask_trash), ("hide", self.hide_remote), ("stop", self.stop_remote),
                          ("make_bot", self.ask_bot), ("unbot", self.unbot), ("rotate", self.rotate), ("demote", self.demote),
-                         ("access", self.ask_access), ("new_session", self.new_agent_session)):
+                         ("access", self.ask_access), ("new_session", self.new_agent_session),
+                         ("persist", self.persist)):
             act = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
             act.connect("activate", lambda _a, v, fn=fn: fn(self.find_info(v.get_string())))
             actions.add_action(act)
@@ -464,6 +465,11 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         if (r := next((r for r in network().remotes() if host_key(r) == key), None)) is not None:
             network().deactivate(r, off)
             toast(self, wording.say("hosts.now_deactivated" if off else "hosts.now_activated", host=remote_name(r)))
+
+    def persist(self, info):
+        """A Bot's finished chat kept: off its archive clock (its menu's Persist: BaudeInternal#548, #566)."""
+        if info is not None and info.get("remote") is not None:
+            info["remote"].request({"op": "persist", "session": info["id"]})
 
     def group_menu(self, key, check, x, y):
         """Right-click a group (the groups' menu): Rename Group…, Delete Group. No group and Desktop (Claude Desktop's chats,
@@ -1282,11 +1288,6 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             box.append(cloud)
         elif info.get("held"):
             box.append(self.held_tag())
-        if info.get("bot_child_archive_at") and r is not None and not info.get("dead"):  # (keep it: BaudeInternal#548)
-            keep = Gtk.Button(label=wording.say("sidebar.persist"), valign=Gtk.Align.CENTER,
-                              css_classes=["flat", "row-persist"], tooltip_text=wording.say("sidebar.persist_tip"))
-            keep.connect("clicked", lambda _b, remote=r, sid=info["id"]: remote.request({"op": "persist", "session": sid}))
-            box.append(keep)
         box.append(dot)
         tip = [chat_name(info) or "", info.get("cwd") or "", self.held_tip(info)]
         if r is not None:

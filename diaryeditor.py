@@ -531,7 +531,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         if past_bottom <= 0 and past_top <= 0:
             return
         by = past_bottom if past_bottom > 0 else -past_top
-        most = adj.get_upper() - adj.get_page_size()
+        most = widgets.scroll_end(adj)
         to = min(max(adj.get_value() + by, 0), most)
         if it is None and adj.get_value() + by > most and self.follow_tries < self.FOLLOW_TRIES:
             self.follow_soon(again=True)  # (the page isn't its new height yet: its bottom margin has room for the caret's)
@@ -1300,7 +1300,7 @@ class DiaryEditor(DiaryFind, Gtk.Box, FindInText):
         past_top = margin - at.y
         by = -past_top if past_top > 0 else min(past_bottom, -past_top) if past_bottom > 0 else 0
         if by:
-            adj.set_value(min(max(adj.get_value() + by, 0), adj.get_upper() - adj.get_page_size()))
+            adj.set_value(min(max(adj.get_value() + by, 0), widgets.scroll_end(adj)))
 
     def decide(self, p, accept):
         """Accept: what's proposed put in the page in its passage's place, as one edit (undone at once with ⌘Z), where

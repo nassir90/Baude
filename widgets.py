@@ -954,6 +954,21 @@ def settings_page():
     return page
 
 
+def scroll_end(adj):
+    """The furthest an adjustment scrolls: its upper less its page."""
+    return adj.get_upper() - adj.get_page_size()
+
+
+def from_end(adj):
+    """How far an adjustment is from its end: what's below (or right of) the view."""
+    return scroll_end(adj) - adj.get_value()
+
+
+def at_end(adj, slack=1):
+    """Whether an adjustment is scrolled to its end, to within slack px."""
+    return from_end(adj) <= slack
+
+
 def paned_rule(paned):
     """The rule between a paned's children."""
     ends = (paned.get_start_child(), paned.get_end_child())

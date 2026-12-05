@@ -395,8 +395,12 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         val t = tab(msg)
         val q = msg.optString("query")
         require(q.isNotBlank()) { "find needs a query" }
-        js(t, "return em.find(${JSONObject.quote(q)}, ${msg.optInt("limit", 0).takeIf { it > 0 } ?: 20})", answer,
-            { found -> answer(describe(t).put("found", found ?: JSONArray())) })
+        js(t, "return em.find(${JSONObject.quote(q)}, ${msg.optInt("limit", 0).takeIf { it > 0 } ?: 10})", answer, { got ->
+            val o = got as JSONObject
+            answer(describe(t).put("found", o.optJSONArray("found") ?: JSONArray()).apply {
+                if (o.optBoolean("partly")) put("note", "nothing matches every word: the closest")
+            })
+        })
     }
 
     private fun opGetText(msg: JSONObject, answer: (JSONObject) -> Unit) {
@@ -540,8 +544,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
 
     private fun opType(msg: JSONObject, answer: (JSONObject) -> Unit) {
         val t = tab(msg)
-        val ref = msg.optString("ref").takeIf { it.isNotEmpty() }
-        val focus = if (ref != null) "em.get(${JSONObject.quote(ref)}).focus();" else ""
+        fun arg(k: String) = msg.optString(k).takeIf { it.isNotEmpty() }?.let { JSONObject.quote(it) } ?: "null"
         val left = ArrayDeque(msg.optString("text").toList())
         fun readBack() = js(t, "const el = em.typed;" +
             "if (!el || !el.isConnected) return null;" +
@@ -558,9 +561,10 @@ class Control(private val b: Browser, private val pageJs: String, private val re
                     "return true", answer, { main.postDelayed({ nextChar() }, TYPE_GAP_MS) })
             main.postDelayed({ nextChar() }, TYPE_GAP_MS)
         }
-        js(t, focus + "const el = document.activeElement;" +
-            "if (!em.editable(el) && !${msg.optBoolean("anywhere")}) throw new Error('nothing to type into is focused: " +
-            "click the field, or give its ref'); em.typed = em.editable(el) ? el : null; return true", answer, { nextChar() })
+        if (msg.optBoolean("anywhere")) // (the Browser page's own keys: wherever the page has them)
+            return js(t, "const el = document.activeElement; em.typed = em.editable(el) ? el : null; return true", answer,
+                { nextChar() })
+        js(t, "em.typed = em.aim(${arg("ref")}, ${arg("query")}); return true", answer, { nextChar() })
     }
 
     private fun opKey(msg: JSONObject, answer: (JSONObject) -> Unit) {

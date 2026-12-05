@@ -474,6 +474,16 @@
           "issue": "BaudeInternal#512"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#512, paraphrased) the browser tools should be based on online research into the most efficient browser-use protocol",
+      "rule": "A Bot's browser find matches a description, not one exact substring: its words in any order, against an element's name, label, placeholder, id and link, with role words (textbox, field, button, link, checkbox, …) choosing the role, a typo forgiven; best first, and the closest when nothing matches every word, never an empty answer while something partly matches. type takes a ref or a query (as find matches) and focuses the field itself, else types into the focused field, else the only field on screen, else says which fields it could be. Every app's browser (desktop and phone) answers the same.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#512"
+        }
+      ]
     }
   ]
 }

@@ -18,6 +18,8 @@ import tempfile
 import threading
 import time
 
+from baudelib import paths
+
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 SOURCE = os.path.join(ROOT, "tools", "notifier", "main.swift")
 SIGN = os.path.join(ROOT, "tools", "macos-sign.sh")
@@ -28,7 +30,7 @@ LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/Launc
 
 
 def folder():
-    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "baude", "notifier")
+    return paths.state_dir("baude", "notifier")
 
 
 def bundle(name):

@@ -45,6 +45,7 @@ from markdownview import on_label_link, sel_label  # noqa: E402,F401
 from widgets import empty_label  # noqa: E402
 import pointers  # noqa: E402
 from baudelib import tokens  # noqa: E402  (a diff's green and red: schema/tokens)
+from baudelib import paths  # noqa: E402
 from baudelib import deps, wire, wording  # noqa: E402
 import gitread  # noqa: E402
 from gitread import (  # noqa: E402,F401  (what's read, with no GTK: a host answers with it too)
@@ -146,7 +147,7 @@ AVATAR_POOL = WorkerPool(2)     # (their own: a page of new authors doesn't hold
 
 
 def avatar_folder():
-    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "baude", "avatars")
+    return paths.cache_dir("baude", "avatars")
 
 
 def avatar_file(*key):

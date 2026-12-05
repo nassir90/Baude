@@ -1245,9 +1245,8 @@ def projects_dirs():
 def desktop_sessions_dir():
     """Where the Claude desktop app keeps its Code tab's chats: a JSON file each (local_*.json), under its account's
     folders."""
-    base = (os.path.expanduser("~/Library/Application Support") if sys.platform == "darwin"
-            else os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"))
-    return os.path.join(base, "Claude", "claude-code-sessions")
+    from baudelib import desktopchats
+    return os.path.join(desktopchats.claude_desktop_dir(), "claude-code-sessions")
 
 
 _REPLACED = {}  # (a desktop chat's file: (its mtime, its size, the transcripts it left behind))

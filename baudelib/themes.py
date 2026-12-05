@@ -34,7 +34,7 @@ import sys
 import hashlib
 import zipfile
 
-from baudelib import tokens
+from baudelib import paths, tokens
 
 GROUPS = ("libadwaita", "baude")  # (what a theme's colours may set)
 CONTEXTS = ("light", "dark")
@@ -48,7 +48,7 @@ ALPHA = re.compile(r"alpha\(\{([\w.-]+)\}, ([\d.]+)\)")  # (a colour made of ano
 
 
 def folder():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "themes")
+    return paths.data_dir("baude", "themes")
 
 
 def check_name(name):

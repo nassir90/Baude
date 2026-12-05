@@ -19,9 +19,9 @@ from refkinds import (  # noqa: E402,F401
     KUBE_KINDS, _REF_METHODS, _REF_PLAIN, ref_hashlike, ref_kind, ref_kube, ref_quiet, ref_symbolish,
 )
 from markdownview import resolve_path  # noqa: E402,F401
-from pickers import _data_home  # noqa: E402,F401
 from kubeview import KUBE_PODS, KUBE_SECTIONS  # noqa: E402,F401
 from schemaview import PG_CACHE, _FORGOTTEN, _LOCATING, db_locate  # noqa: E402,F401
+from baudelib import paths  # noqa: E402
 
 
 REF_TOOL_KINDS = ("tool", "subagent", "skill")  # (looked up in memory, never kept from an earlier run)
@@ -360,7 +360,7 @@ SUBAGENTS_BUILT_IN = {"general-purpose": "researches, searches and runs multi-st
 
 
 def tool_dir():
-    return os.path.join(_data_home(), "baude", "tool-schemas")
+    return paths.data_dir("baude", "tool-schemas")
 
 
 # (MACOS_DESKTOP_CLAUDE, claude_exe and claude_version: baudelib.claude)

@@ -8,7 +8,7 @@ import shutil
 import sys
 import zipfile
 
-from baudelib import themes
+from baudelib import paths, themes
 
 TOTAL_MAX = 200 * 1024 * 1024  # (unpacked, at most)
 FORMAT = 2  # (the newest package format the desktop draws, as the phone's ThemePackage.FORMAT: 1, the first; 2,
@@ -18,7 +18,7 @@ _fonts = {}  # (a font file's path: the family Pango knows it by, once it's been
 
 
 def cache_root():
-    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "baude", "theme-packages")
+    return paths.cache_dir("baude", "theme-packages")
 
 
 class ThemePackage:

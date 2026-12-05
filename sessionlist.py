@@ -15,6 +15,7 @@ from baudelib.transcripts import _pack_keys, _scan_line, _scan_state, _unpack_ke
     ref_epoch, scan_session
 import baudelib.client  # noqa: E402  (servers on the network and their sessions: see baudelib/client.py)
 from baudelib import desktopchats  # noqa: E402  (Claude Desktop's own list of its chats: Baude's and a host's)
+from baudelib import paths  # noqa: E402
 from baudelib.desktopchats import (  # noqa: E402,F401
     _DESKTOP_KEYS, _desktop_cache, claude_desktop_dir, desktop_link, desktop_parents, desktop_used,
 )
@@ -338,8 +339,7 @@ _INFO_CACHE_VERSION = 6  # (4: record ids as packed record_keys; 5: cost-state's
 
 
 def _info_cache_path():
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, "baude", "sessions.json")
+    return paths.cache_dir("baude", "sessions.json")
 
 
 def _load_info_cache():

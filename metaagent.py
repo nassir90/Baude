@@ -1,6 +1,6 @@
 """metaagent — Meta's session and its tools: the prompts it's given (SYSTEM), the tools it has (SHARED_TOOLS,
 SETUP_TOOLS) and the reports some of them answer with, the Unix socket they come in on (ToolSocket) through the
-relay Claude Code runs as Meta's MCP server (RELAY), and the session itself (Agent, on MetaProc or MetaProxiedProc).
+relay Claude Code runs as Meta's MCP server (mcpserver.relay), and the session itself (Agent, on MetaProc or MetaProxiedProc).
 """
 import json
 import os
@@ -14,7 +14,7 @@ import uuid
 from gi.repository import GLib  # noqa: E402
 
 import chatparts  # noqa: E402
-from baudelib import agentproxy, codex, deps, meshtools, modelfiles, wire, wording  # noqa: E402
+from baudelib import agentproxy, codex, deps, mcpserver, meshtools, modelfiles, wire, wording  # noqa: E402
 from baudelib import models as modelslib  # noqa: E402
 from baudelib import providers as providerslib  # noqa: E402
 from baudelib.claude import ClaudeProc  # noqa: E402
@@ -299,63 +299,10 @@ RUN_PYTHON = {"name": "run_python", "description": "Run up to 10 lines of Python
               "instructions). Returns what's printed and the last expression's value.",
               "inputSchema": {"type": "object", "required": ["code"], "properties": {"code": {"type": "string"}}}}
 
-# the relay Claude Code starts as Meta's MCP server (python -c, nothing written): stdio JSON-RPC in, the app's socket
-# out (ToolSocket), a call a line, with the agent it's for (its token: the app's windows each have one)
-RELAY = r'''import json, socket, sys
-
-sock, token = sys.argv[1], sys.argv[2]
-
-
-def call(tool, args):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.connect(sock)
-    s.sendall((json.dumps({"tool": tool, "args": args, "agent": token}) + "\n").encode())
-    data = b""
-    while not data.endswith(b"\n"):
-        chunk = s.recv(1 << 16)
-        if not chunk:
-            break
-        data += chunk
-    s.close()
-    return json.loads(data or b"{}")
-
-
-def send(msg):
-    sys.stdout.write(json.dumps(msg) + "\n")
-    sys.stdout.flush()
-
-
-for line in sys.stdin:
-    try:
-        msg = json.loads(line)
-    except ValueError:
-        continue
-    method, mid = msg.get("method"), msg.get("id")
-    if mid is None:
-        continue
-    try:
-        if method == "initialize":
-            result = {"protocolVersion": (msg.get("params") or {}).get("protocolVersion") or "2025-06-18",
-                      "capabilities": {"tools": {}}, "serverInfo": {"name": "meta", "title": "Meta", "version": "1"}}
-        elif method == "tools/list":
-            result = {"tools": call("_tools", {}).get("tools", [])}
-        elif method == "tools/call":
-            p = msg.get("params") or {}
-            res = call(p.get("name"), p.get("arguments") or {})
-            result = {"content": [{"type": "text", "text": res.get("error") or res.get("text") or json.dumps(res)}],
-                      "isError": bool(res.get("error"))}
-        else:
-            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown method"}})
-            continue
-        send({"jsonrpc": "2.0", "id": mid, "result": result})
-    except Exception as e:
-        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": "Meta: " + str(e)}})
-'''
-
 
 class ToolSocket:
     """Where Meta's tools come in: a Unix socket of the app's, its owner's only, that the relay Claude Code runs as
-    Meta's MCP server (RELAY) talks to, a call a line, each with its agent's token. A call's answered on the main loop
+    Meta's MCP server (mcpserver.relay) talks to, a call a line, each with its agent's token. A call's answered on the main loop
     (the agent's handler(tool, args) -> {"text", "data"?} or {"error"}), its thread waiting for that."""
 
     _one = []
@@ -524,7 +471,8 @@ class Agent:
         # (its own tools, through the relay; and the mesh's, through this user's host process, from Meta, as a phone's is:
         # not on Apple's on-device models, whose small window they'd crowd, and which name a tool as its server does)
         mesh = self.program != "apple"
-        relay = {"mcpServers": {"meta": {"command": sys.executable, "args": ["-I", "-c", RELAY, sock.path, self.token]},
+        relay = {"mcpServers": {"meta": {"command": sys.executable, "args": ["-I", mcpserver.__file__, "meta", "Meta",
+                                                                         "text", sock.path, self.token]},
                                 **({MESH: {"command": sys.executable, "args": [agentproxy.HEADLESS, "mesh-tools", "--as-meta",
                                                     "--socket", wire.socket_path()]}} if mesh else {})}}
         args = ["--system-prompt", system, "--tools", ",".join(READ_TOOLS + (COMMAND_TOOLS if commands else ())),

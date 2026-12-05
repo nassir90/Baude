@@ -21,6 +21,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from baudelib import atomicfile
+
 REGISTRY = "registry.ollama.ai"
 CHUNK = 64 << 10  # (a message's worth: mesh.CHUNK)
 MANIFEST_TYPE = "application/vnd.docker.distribution.manifest.v2+json"
@@ -180,10 +182,8 @@ def _named(d, ns, model, digest):
     """Whether a manifest of the model's (any tag of it) in Ollama's folder d names the blob."""
     root = os.path.join(d, "manifests", REGISTRY, ns, model)
     for tag in os.listdir(root) if os.path.isdir(root) else []:
-        try:
-            with open(os.path.join(root, tag), encoding="utf-8") as f:
-                m = json.load(f)
-        except (OSError, ValueError):
+        m = atomicfile.read_json(os.path.join(root, tag))
+        if m is None:
             continue
         if any(x.get("digest") == digest for x in [m.get("config") or {}, *(m.get("layers") or [])]):
             return True

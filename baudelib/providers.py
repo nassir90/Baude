@@ -27,7 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from baudelib import models as modelslib, wire, wording
+from baudelib import atomicfile, models as modelslib, wire, wording
 from baudelib.selfupdate import settings_path
 
 OLLAMA_PORT = 11434
@@ -257,12 +257,8 @@ def rank(pid):
 # ---- settings.json's
 
 def settings():
-    try:
-        with open(settings_path()) as f:
-            out = json.load(f)
-        return out if isinstance(out, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    out = atomicfile.read_json(settings_path())
+    return out if isinstance(out, dict) else {}
 
 
 def endpoints(st=None):

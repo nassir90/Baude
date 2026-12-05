@@ -27,7 +27,7 @@ import urllib.parse
 import uuid
 from http.client import HTTPConnection, HTTPException, InvalidURL
 
-from baudelib import accounts, antigravity, deps, hostlogin, hostresume, wording
+from baudelib import accounts, antigravity, atomicfile, deps, hostlogin, hostresume, wording
 from baudelib.claude import claude_env, claude_exe
 from baudelib.hostlogin import ESCAPES, NO_BROWSER, auth_status, signed_in_as
 
@@ -239,11 +239,7 @@ def _limits(limits):
 def _signed_in_home(location):
     """An existing CODEX_HOME here, signed in with ChatGPT and keeping its credentials in a file: its real path."""
     directory = os.path.realpath(os.path.expanduser(location.strip()))
-    try:
-        with open(os.path.join(directory, "auth.json"), encoding="utf-8") as f:
-            auth = json.load(f)
-    except (OSError, ValueError):
-        auth = None
+    auth = atomicfile.read_json(os.path.join(directory, "auth.json"))
     if (not isinstance(auth, dict) or auth.get("auth_mode") not in (None, "chatgpt")
             or not isinstance(auth.get("tokens"), dict) or not auth["tokens"].get("access_token")):
         raise ValueError(wording.say("subscriptions.not_chatgpt"))

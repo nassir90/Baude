@@ -1257,11 +1257,8 @@ def replaced_transcripts():
             continue
         known = _REPLACED.get(f)
         if known is None or known[:2] != (st.st_mtime, st.st_size):
-            try:
-                with open(f, encoding="utf-8") as fh:
-                    ids = json.load(fh).get("priorCliSessionIds") or []
-            except (OSError, ValueError, AttributeError):
-                ids = []
+            kept = atomicfile.read_json(f)
+            ids = (kept.get("priorCliSessionIds") or []) if isinstance(kept, dict) else []
             known = _REPLACED[f] = (st.st_mtime, st.st_size, frozenset(i for i in ids if isinstance(i, str)))
         out |= known[2]
     return out

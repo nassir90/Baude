@@ -522,12 +522,8 @@ def save_list(repo, data):
 
 def last_list():
     """What was last read: {items, can_write, repo, read (a time)}; None if nothing has been, or it can't be read."""
-    try:
-        with open(list_path(), encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) and isinstance(data.get("items"), list) else None
-    except (OSError, ValueError):
-        return None
+    data = atomicfile.read_json(list_path())
+    return data if isinstance(data, dict) and isinstance(data.get("items"), list) else None
 
 
 def fix_dir(number):
@@ -539,12 +535,8 @@ def machine():
 
 
 def read_state(number):
-    try:
-        with open(os.path.join(fix_dir(number), "fix.json"), encoding="utf-8") as f:
-            state = json.load(f)
-        return state if isinstance(state, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    state = atomicfile.read_json(os.path.join(fix_dir(number), "fix.json"))
+    return state if isinstance(state, dict) else {}
 
 
 def write_state(number, **changes):
@@ -653,11 +645,7 @@ def shoot(checkout, scene, out):
 
 def wanted_shots(src):
     """What the fix's claude said to show: [{scene, label}], at most MAX_SHOTS."""
-    try:
-        with open(os.path.join(src, SHOTS_FILE), encoding="utf-8") as f:
-            wanted = json.load(f)
-    except (OSError, ValueError):
-        return []
+    wanted = atomicfile.read_json(os.path.join(src, SHOTS_FILE))
     return [{"scene": w["scene"], "label": str(w.get("label") or w["scene"])}
             for w in wanted if isinstance(w, dict) and re.fullmatch(r"[\w.-]+", str(w.get("scene") or ""))
             ][:MAX_SHOTS] if isinstance(wanted, list) else []

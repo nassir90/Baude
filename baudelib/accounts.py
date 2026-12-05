@@ -360,11 +360,7 @@ def api_key(profile):
         return False
     if a["provider"] == "claude":
         return a["kind"] == "token" and is_api_key(credential)
-    try:
-        with open(os.path.join(credential, "auth.json"), encoding="utf-8") as f:
-            auth = json.load(f)
-    except (OSError, ValueError):
-        return False
+    auth = atomicfile.read_json(os.path.join(credential, "auth.json"))
     return isinstance(auth, dict) and (auth.get("auth_mode") == "apikey" or
                                        bool(auth.get("OPENAI_API_KEY")) and not auth.get("tokens"))
 
@@ -495,11 +491,8 @@ def _own_settings(folder):
     config = os.path.join(folder, ".claude.json")
     if os.path.lexists(config):
         return
-    try:
-        with open(_host_claude_json(), encoding="utf-8") as f:
-            servers = json.load(f).get("mcpServers")
-    except (OSError, ValueError, AttributeError):
-        return
+    kept = atomicfile.read_json(_host_claude_json())
+    servers = kept.get("mcpServers") if isinstance(kept, dict) else None
     if isinstance(servers, dict) and servers:
         try:
             with os.fdopen(os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:

@@ -2,10 +2,9 @@
 it): each entry's classes (`file.py:Class` in its code), each part's copy keys and literal texts, each entry's kind.
 No GTK."""
 import glob
-import json
 import os
 
-from baudelib import wire
+from baudelib import atomicfile, wire
 
 _INDEX = {}
 
@@ -29,10 +28,8 @@ def index():
             parts(entity, p.get("parts"))
     for path in sorted(glob.glob(os.path.join(wire.SCHEMA_DIR, "ui", "*.json"))):
         entity = os.path.basename(path)[:-5]
-        try:
-            with open(path, encoding="utf-8") as f:
-                entry = json.load(f)
-        except (OSError, ValueError):
+        entry = atomicfile.read_json(path)
+        if entry is None:
             continue
         kinds[entity] = entity.rsplit(".", 1)[-1]
         for ref in entry.get("code") or []:

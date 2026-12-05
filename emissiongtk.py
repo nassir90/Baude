@@ -363,6 +363,7 @@ class GtkWeb:
             return False  # (a load stopped, or handed to a download: no failure)
         errorbook.note("page_load", f"{error.domain}", error.message, key=f"{error.domain}:{error.code}",
                        code=error.code)
+        self.failure = url  # (what failed: not where its tab's been, in its history, #533)
         view.load_alternate_html(failure_page(url, error.message), url, None)
         return True
 
@@ -709,15 +710,41 @@ class Chrome:
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self.offer_key)
         self.entry.add_controller(keys)
+        self.leaving = None
         focus = Gtk.EventControllerFocus()
-        focus.connect("leave", lambda *_: GLib.timeout_add(150, lambda: self.drop.popdown() and False))
+        focus.connect("leave", lambda *_: self.left())
+        focus.connect("enter", lambda *_: self.stay())
         self.entry.add_controller(focus)
+        self.hovered = False
+        hover = Gtk.EventControllerMotion()
+        hover.connect("enter", lambda *_: setattr(self, "hovered", True))
+        hover.connect("leave", lambda *_: setattr(self, "hovered", False))
+        self.offers.add_controller(hover)
+
+    def left(self):
+        """The address bar left: what's offered goes a moment on, unless the pointer's on it (a click on one)."""
+        self.stay()
+
+        def go():
+            self.leaving = None
+            if not self.hovered:
+                self.drop.popdown()
+            return False
+        self.leaving = GLib.timeout_add(150, go)
+
+    def stay(self):
+        if self.leaving is not None:
+            GLib.source_remove(self.leaving)
+            self.leaving = None
 
     def offer(self):
         """What's been to before that has what's typed, under the address bar (none: it goes)."""
         if self.showing or self.suggest is None or not typing_address(self.entry):
             return self.drop.popdown()
-        got = self.suggest(self.entry.get_text())
+        try:
+            got = self.suggest(self.entry.get_text())
+        except Exception:  # noqa: BLE001 (its history not to be read now: nothing offered, typing goes on)
+            got = []
         while (row := self.offers.get_first_child()) is not None:
             self.offers.remove(row)
         for item in got:

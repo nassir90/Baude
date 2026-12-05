@@ -8,6 +8,7 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
+WAIT_S = 0.2  # (another process writing it: waited for this long at most, then let be)
 KEPT = 5000  # (pages kept a profile: the least frecent go past it)
 SHOWN = 8  # (what the address bar offers at most)
 # (Firefox's frecency buckets: a visit's weight by how many days ago the last one was)
@@ -29,9 +30,15 @@ class History:
     def _open(self):
         if self.db is None:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            self.db = sqlite3.connect(self.path)
-            self.db.execute("CREATE TABLE IF NOT EXISTS pages (url TEXT PRIMARY KEY, title TEXT, visits INTEGER, "
-                            "last REAL)")
+            db = sqlite3.connect(self.path, timeout=WAIT_S)  # (another Emission of the profile's writing: not waited
+            try:                                              # for long, on the window's thread)
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE IF NOT EXISTS pages (url TEXT PRIMARY KEY, title TEXT, visits INTEGER, "
+                           "last REAL)")
+            except sqlite3.Error:
+                db.close()
+                raise
+            self.db = db
         return self.db
 
     def note(self, url, title="", when=None, visit=True):
@@ -60,8 +67,11 @@ class History:
             return []
         now = time.time() if now is None else now
         like = "%" + typed.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-        rows = self._open().execute("SELECT url, title, visits, last FROM pages WHERE lower(url) LIKE ? ESCAPE '\\' "
-                                    "OR lower(title) LIKE ? ESCAPE '\\'", (like, like)).fetchall()
+        try:
+            rows = self._open().execute("SELECT url, title, visits, last FROM pages WHERE lower(url) LIKE ? ESCAPE '\\' "
+                                        "OR lower(title) LIKE ? ESCAPE '\\'", (like, like)).fetchall()
+        except sqlite3.Error:  # (being written by another just now: nothing offered this once)
+            return []
         rows.sort(key=lambda r: (not site_begins(r[0], typed), -frecency(r[2], r[3], now)))
         return [{"url": r[0], "title": r[1] or ""} for r in rows[:n]]
 
@@ -83,3 +93,12 @@ def site_begins(url, typed):
     bare = url.split("://", 1)[-1].lower()
     return host.startswith(typed) or host.removeprefix("www.").startswith(typed) or bare.startswith(typed) or \
         bare.removeprefix("www.").startswith(typed)
+
+
+def forget(folder, pid):
+    """A profile's history gone with it (removed)."""
+    for end in ("", "-wal", "-shm", "-journal"):
+        try:
+            os.unlink(path_for(folder, pid) + end)
+        except OSError:
+            pass

@@ -1137,8 +1137,8 @@ class MacWeb:
         macos.objc_send(self.view, b"mouseMoved:", self._event(5, x, y), types=(ctypes.c_void_p,))
 
     def click(self, x, y, button="left", count=1, mods=(), press=None):
-        """A real click at (x, y): pointer moved there, pressed, released (count times, as a double click is; press:
-        one press only, its click count that)."""
+        """A real click at (x, y), the left button's or the middle's: pointer moved there, pressed, released (count
+        times, as a double click is; press: one press only, its click count that)."""
         flags = sum(MAC_MODS[m] for m in mods)
         down, up, dsel, usel = (25, 26, b"otherMouseDown:", b"otherMouseUp:") if button == "middle" else \
             (1, 2, b"mouseDown:", b"mouseUp:")

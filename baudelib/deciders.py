@@ -116,11 +116,7 @@ class Deciders:
         self.path = os.path.join(state_dir, FILE)
         self.lock = threading.Lock()
         self.status = {}  # (id -> {reachable, model, error, at})
-        try:
-            with open(self.path, encoding="utf-8") as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            kept = []
+        kept = atomicfile.read_json(self.path, [])
         self.kept = []
         for e in kept if isinstance(kept, list) else []:
             url = clean_url(e.get("url")) if isinstance(e, dict) else None

@@ -108,11 +108,7 @@ def meta_store():
     """Baude's conversation with Meta: its messages and its actions (the journal undo works from), one for the app,
     every window's, kept in Baude's data folder's meta.json."""
     if not _META:
-        try:
-            with open(meta_path()) as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            kept = {}
+        kept = atomicfile.read_json(meta_path(), {})
         _META.append({"messages": list(kept.get("messages") or []), "actions": list(kept.get("actions") or []),
                       "past": list(kept.get("past") or [])})  # (conversations rotated away: keep_past)
     return _META[0]

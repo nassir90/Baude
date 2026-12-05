@@ -12,10 +12,12 @@ this Python, {managed} --break-system-packages where it's externally managed (PE
 page; a check has none), "no_display" (true: only a host with no display needs it), "of" (a check: the key
 of the program it's a check of, which it's left out without, and listed after), "ready" (the copy key said of it when
 it's there: deps.installed if none; given n, the count its probe found, where it takes one), "installed" and "start"
-(ways and commands: one installed and not running, Ollama, is given its start command in place of its install's)}.
+(ways and commands: one installed and not running, Ollama, is given its start command in place of its install's),
+"repair"? ({platform: command}: one installed whose library doesn't load, given in place of its install's)}.
 A way is {"env": VAR, "decides": true?} (the program VAR names, if it's set and runnable; decides: VAR set, even
 empty, is the only answer, as BAUDE_GH is gh's), {"which": name, "not": path?} (on PATH, but not path: macOS's
-/usr/bin/git, a stub until the Command Line Tools are in), {"gi": namespace, "version": v} (a GObject typelib),
+/usr/bin/git, a stub until the Command Line Tools are in), {"gi": namespace, "version": v, "type"?: name} (a GObject
+typelib; type: and its library loads, that type with it),
 {"python": module} (a module this Python can import), {"glob": pattern} (a runnable file there), {"run": argv} (a command that succeeds) or {"probe": name} (PROBES': a
 count, None for not ready).
 
@@ -134,14 +136,47 @@ def _found(way):
         return PROBES[way["probe"]]()
     if "gi" in way:
         try:
-            import gi
-            return way["version"] in gi.Repository.get_default().enumerate_versions(way["gi"])
+            if way["version"] not in typelib_versions(way["gi"]):
+                return False
+            return "type" not in way or gi_loads(way["gi"], way["version"], way["type"])
         except (ImportError, AttributeError):
             return False
     if "python" in way:
         return _importable(way["python"])
     if "run" in way:
         return _ran(way["run"])
+    return False
+
+
+def typelib_versions(namespace):
+    """The versions of a GObject typelib there are here."""
+    import gi
+    return gi.Repository.get_default().enumerate_versions(namespace)
+
+
+def gi_loads(namespace, version, type_name):
+    """Does a typelib's library load, its type_name with it? Its typelib can be there while its library can't be
+    loaded (one it links to upgraded under it: Homebrew's vte3 after simdutf, BaudeInternal#563), its types then void.
+    Looked up in GObject's repository: nothing it draws with (GTK) is loaded for it."""
+    try:
+        import gi
+        repo = gi.Repository.get_default()
+        repo.require(namespace, version, 0)
+        found = repo.find_by_name(namespace, type_name)
+        return found is not None and found.get_g_type().name != "void"
+    except Exception:  # noqa: BLE001 (GLib's error, any: it doesn't load)
+        return False
+
+
+def broken(key):
+    """Is it installed (its typelib's there) but not loading? Its repair is said for it then, not its install."""
+    for way in TABLE[key]["detect"].get(SYSTEM) or ():
+        if "gi" in way and "type" in way:
+            try:
+                if way["version"] in typelib_versions(way["gi"]) and not gi_loads(way["gi"], way["version"], way["type"]):
+                    return True
+            except (ImportError, AttributeError):
+                return False
     return False
 
 
@@ -231,6 +266,8 @@ def info(key, here=None):
     try:
         there, n = _state(key) if here is None or key in hidden() else (here, None)
         fix = d["install"].get(platform())
+        if not there and d.get("repair") and broken(key):  # (there, but not loading: upgraded, as it's fixed)
+            fix = d["repair"].get(platform()) or fix
         if not there and d.get("start") and _finds(d.get("installed", {}).get(SYSTEM)) is not None:
             fix = d["start"].get(platform())  # (installed, not running: started)
     except Exception:  # noqa: BLE001 (one probe gone wrong is its row's "couldn't check", not the answer's error)

@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-from baudelib import telemetry
+from baudelib import atomicfile, telemetry
 
 LOOK_S = 15
 DISK_LOW = 1 << 30  # (bytes free where the host keeps its state, below which: disk pressure)
@@ -58,11 +58,8 @@ class Health:
             pass
 
     def beat(self):
-        path = os.path.join(self.state_dir, BEAT)
         try:
-            with open(path + ".tmp", "w") as f:
-                json.dump({"pid": os.getpid(), "at": time.time()}, f)
-            os.replace(path + ".tmp", path)
+            atomicfile.write_json(os.path.join(self.state_dir, BEAT), {"pid": os.getpid(), "at": time.time()})
         except OSError:  # (a full disk, say: disk pressure says so)
             pass
 

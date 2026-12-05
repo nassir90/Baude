@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 
-from baudelib import aim, counters, deps, errorbook, funccount, lineprofile, memsnap, uiindex, wire
+from baudelib import aim, atomicfile, counters, deps, errorbook, funccount, lineprofile, memsnap, uiindex, wire
 
 SAMPLE_S = 5  # (how often the machine is sampled while it's on, someone at it)
 DISK_GAP_S = 3 * 60  # (disks' rates only from a sample this recent: one older's from before sampling stopped)
@@ -583,11 +583,7 @@ class Telemetry:
         self.pruned = None  # (the day files were last pruned)
         self.profiler = lineprofile.Profiler("host")
         self.has_lp = deps.present("line_profiler")  # (looked for again as it's switched or read)
-        try:
-            with open(os.path.join(self.dir, "state.json"), encoding="utf-8") as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            kept = {}
+        kept = atomicfile.read_json(os.path.join(self.dir, "state.json"), {})
         self.on = kept.get("on") is not False  # (on unless switched off)
         self.profiling = kept.get("line_profiling") is True  # (off unless switched on: it slows what it times)
         self.tracing = kept.get("trace_memory") is True  # (memory traced: off unless switched on, as profiling)
@@ -712,11 +708,9 @@ class Telemetry:
             self.errors.pop(app, None)
         self._profile_host()
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
-        tmp = os.path.join(self.dir, "state.json.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"on": self.on, "line_profiling": self.profiling, "named": self.named,
-                       "trace_memory": self.tracing, "machine": self.machine}, f)
-        os.replace(tmp, os.path.join(self.dir, "state.json"))
+        atomicfile.write_json(os.path.join(self.dir, "state.json"), {
+            "on": self.on, "line_profiling": self.profiling, "named": self.named, "trace_memory": self.tracing,
+            "machine": self.machine})
         self.changed()
         return self.state()
 
@@ -833,11 +827,8 @@ class Telemetry:
     def _errors(self):
         """(errors_lock held) What's kept, read the first time."""
         if self.errs is None:
-            try:
-                with open(os.path.join(self.dir, "errors.json"), encoding="utf-8") as f:
-                    kept = json.load(f).get("errors")
-            except (OSError, ValueError, AttributeError):
-                kept = None
+            kept = atomicfile.read_json(os.path.join(self.dir, "errors.json"))
+            kept = kept.get("errors") if isinstance(kept, dict) else None
             self.errs = {f"{e['app']}:{e['fingerprint']}": e for e in kept or []
                          if isinstance(e, dict) and isinstance(e.get("fingerprint"), str) and e.get("app")}
         return self.errs
@@ -864,10 +855,8 @@ class Telemetry:
             self._cap_errors()
             try:
                 os.makedirs(self.dir, mode=0o700, exist_ok=True)
-                tmp = os.path.join(self.dir, "errors.json.tmp")
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump({"errors": list(self.errs.values())}, f, separators=(",", ":"))
-                os.replace(tmp, os.path.join(self.dir, "errors.json"))
+                atomicfile.write_json(os.path.join(self.dir, "errors.json"), {"errors": list(self.errs.values())},
+                                      separators=(",", ":"))
             except OSError as e:
                 self.log(f"telemetry: errors not written: {e}")
 
@@ -1201,10 +1190,7 @@ def roll_file(path, kind, span):
     if not rows or all((r.get("span") or 0) >= span for r in rows):
         return
     rolled = {"metrics": roll_samples, "memory": memsnap.roll}.get(kind, roll_counts)(rows, span)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rolled))
-    os.replace(tmp, path)
+    atomicfile.write(path, "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rolled))
 
 
 def tail_since(path, start, block=1 << 16):

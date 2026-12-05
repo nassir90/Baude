@@ -9,7 +9,6 @@ panels.py; the large view in lightbox.py; a chat's selection and ⌘F in chatfin
 pickers.py; the CSS, the theme and the accent in theming.py; the mesh's dialogs in meshui.py.
 """
 import glob
-import json
 import math
 import os
 import re
@@ -380,11 +379,7 @@ SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader",
 
 
 def load_settings():
-    try:
-        with open(_settings_path()) as f:
-            settings = json.load(f)
-    except (OSError, ValueError):
-        return {}
+    settings = atomicfile.read_json(_settings_path(), {})
     for old, new in SETTINGS_RENAMED.items():
         if old in settings and new not in settings:
             settings[new] = settings[old]

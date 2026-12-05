@@ -3,9 +3,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 
-from baudelib import wording
+from baudelib import atomicfile, wording
 
 MEMORY = "Home.md"  # (a Bot's memory: its docs' Home, the page every Record notebook has: recordstore.HOME)
 OLD_MEMORY = "memory.md"  # (where it was till then: folded into Home as it's next seen, fold_memory)
@@ -34,18 +33,7 @@ def text_at(path):
 def write_doc(path, text):
     if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Bot doc text must be at most 1 MiB")
-    replace_text(path, text)
-
-
-def replace_text(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
-                                     prefix=".doc-", delete=False) as f:
-        f.write(text)
-    try:
-        os.replace(f.name, path)
-    finally:
-        Path(f.name).unlink(missing_ok=True)
+    atomicfile.write(path, text, mode=0o600, strict=True)
 
 
 def fold_memory(old, home):
@@ -55,17 +43,17 @@ def fold_memory(old, home):
         return False
     text, kept = old.read_text(encoding="utf-8"), text_at(home) or ""
     if kept.strip() and text.strip() and kept.strip() != text.strip():
-        replace_text(home, text.rstrip("\n") + "\n\n" + kept)
+        atomicfile.write(home, text.rstrip("\n") + "\n\n" + kept, mode=0o600, strict=True)
     elif not kept.strip():
-        replace_text(home, text)
+        atomicfile.write(home, text, mode=0o600, strict=True)
     old.unlink()
     snapshot = home.parent.parent / "docs.seen.json"  # (Home's reviewed against memory.seen.md now, as the memory was)
     try:
         with snapshot.open(encoding="utf-8") as f:
             seen = json.load(f)
         if not snapshot.is_symlink() and (MEMORY in seen or OLD_MEMORY in seen):
-            replace_text(snapshot, json.dumps({k: v for k, v in seen.items() if k not in (MEMORY, OLD_MEMORY)},
-                                              ensure_ascii=False))
+            atomicfile.write_json(snapshot, {k: v for k, v in seen.items() if k not in (MEMORY, OLD_MEMORY)},
+                                  mode=0o600, strict=True, ensure_ascii=False)
     except (FileNotFoundError, ValueError):
         pass
     return True
@@ -115,7 +103,7 @@ class Review:
         self.moved_from = set(self.moves.values())
 
     def save(self):
-        replace_text(self.snapshot, json.dumps(self.seen, ensure_ascii=False))
+        atomicfile.write_json(self.snapshot, self.seen, mode=0o600, strict=True, ensure_ascii=False)
 
     def changes(self):
         out = {}

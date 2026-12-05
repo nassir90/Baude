@@ -13,12 +13,12 @@ import time
 import uuid
 
 from baudelib import (
-    accounts, agentproxy, antigravity, autofix, chattools, claude, codex, emissiontools, errorbook, meshtools, models, multiplextools, notes, transcripts, wire, wording,
+    accounts, agentproxy, antigravity, atomicfile, autofix, chattools, claude, codex, emissiontools, errorbook, meshtools, models, multiplextools, notes, transcripts, wire, wording,
     deps, desktopchats, hostlogin, hostqueue, hostresume, toolnames, worktree,
 )
 from baudelib.serverstate import (
     AGENT_TOOLS, CATALOGUE_LIMIT, CATALOGUE_WAIT_S, CHECK_SOCKET_S, CLAUDE_OPTIONS, COMMAND_TOOLS, CONTEXT_EVERY_S,
-    FILE_LIMIT, GRACE_MOST, RENAME_S, SETTINGS, Session, TAKEN, TRANSCRIPT_CHUNK, _said, _what, _write_json, bot_dir, bot_system,
+    FILE_LIMIT, GRACE_MOST, RENAME_S, SETTINGS, Session, TAKEN, TRANSCRIPT_CHUNK, _said, _what, bot_dir, bot_system,
     clean_bot_of, clean_env, context_kept, context_listing, note_acting,
 )
 
@@ -756,7 +756,7 @@ class ServerSessions:
                         if models.model_program(s.meta.get("model")) == "claude":  # (the latest: info's, for a head's
                             self.me["init"] = {k: v for k, v in s.meta["init"].items()  # pickers before its own)
                                                if k in ("commands", "models", "output_style", "available_output_styles")}
-                            _write_json(os.path.join(self.state_dir, "server.json"), self.me)
+                            atomicfile.write_json(os.path.join(self.state_dir, "server.json"), self.me, indent=1)
                         r = {**r, "response": self.init(s.meta["init"], fresh=True)}
                         self.ask_context(s)
                     for conn, theirs in s.waiting_init:
@@ -856,7 +856,7 @@ class ServerSessions:
                                   if isinstance(m, dict) and isinstance(m.get("name"), str) and m["name"])})
                 if named != (self.me.get("mcp_servers") or []):
                     self.me["mcp_servers"] = named
-                    _write_json(os.path.join(self.state_dir, "server.json"), self.me)
+                    atomicfile.write_json(os.path.join(self.state_dir, "server.json"), self.me, indent=1)
                     self.changed()
             if kind == "system" and subtype == "init" and not isinstance(proc, codex.CodexProc) \
                     and msg.get("session_id") and msg["session_id"] != (s.meta.get("cli_id") or s.id):
@@ -1188,7 +1188,7 @@ class ServerSessions:
         if s.meta.get("ephemeral") or s.deleted or s.deleting:
             return
         if senders or os.path.exists(self.senders_path(s.id)):
-            _write_json(self.senders_path(s.id), senders)
+            atomicfile.write_json(self.senders_path(s.id), senders, indent=1)
         s.meta["senders"] = (s.meta.get("senders") or 0) + 1
         self.save(s)
         self.changed()

@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.parse
 
-from baudelib import accounts, atomicfile, autofix, fileuri, desktopchats, emissiontools, models, paths, transcripts, wire
+from baudelib import accounts, atomicfile, autofix, desktopchats, emissiontools, fileuri, models, paths, transcripts, wire
 
 
 IDLE_S = 30 * 60
@@ -78,11 +78,7 @@ def kept_sessions(state_dir=None):
     folder = os.path.join(state_dir or state_home(), "sessions")
     out = []
     for entry in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
-        try:
-            with open(os.path.join(folder, entry), encoding="utf-8") as f:
-                meta = json.load(f)
-        except (OSError, ValueError):
-            continue
+        meta = atomicfile.read_json(os.path.join(folder, entry))
         if isinstance(meta, dict) and wire.is_id(meta.get("id")):
             out.append(meta)
     return out
@@ -92,13 +88,9 @@ def kept_session(sid, state_dir=None):
     """The settings this machine's host process keeps for a session (kept_sessions), by its id or claude's (cli_id),
     or None: not one of its own."""
     if wire.is_id(sid or ""):
-        try:
-            with open(os.path.join(state_dir or state_home(), "sessions", f"{sid}.json"), encoding="utf-8") as f:
-                meta = json.load(f)
-            if isinstance(meta, dict) and meta.get("id") == sid:
-                return meta
-        except (OSError, ValueError):
-            pass
+        meta = atomicfile.read_json(os.path.join(state_dir or state_home(), "sessions", f"{sid}.json"))
+        if isinstance(meta, dict) and meta.get("id") == sid:
+            return meta
     return next((m for m in kept_sessions(state_dir) if sid and m.get("cli_id") == sid), None)
 
 
@@ -178,21 +170,6 @@ def trash(path):
                     f"DeletionDate={datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}\n")
     shutil.move(path, target)
     return target
-
-
-def _write_json(path, data, strict=False):
-    """data written to path whole (atomicfile: a full disk's said, not raised, what's in memory going on; strict:
-    raised, for a caller that must say it wasn't kept)."""
-    return atomicfile.write_json(path, data, strict=strict, indent=1)
-
-
-def _read_json(path):
-    """A JSON file's data, or None if it isn't there or isn't JSON."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
 
 
 class Conn:
@@ -786,11 +763,6 @@ def _mtime(path):
         return os.stat(path).st_mtime_ns
     except FileNotFoundError:
         return None
-
-
-def _write_text(path, text, strict=False):
-    """A file's text replaced whole (written beside it, then moved over it: never half there; strict: _write_json's)."""
-    return atomicfile.write(path, text, strict=strict)
 
 
 class AlreadyRunning(OSError):

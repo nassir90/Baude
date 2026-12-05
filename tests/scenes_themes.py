@@ -177,3 +177,67 @@ def _(app):
     win.completer.refresh()
     T.pump(0.8)
     return win
+
+
+# ---- the large Bot cards under the Christmas package (BaudeInternal#455): each Bot's paper, trim and ornament picked
+# by its id. The package is the site's (BAUDE_CHRISTMAS_THEME: its .baudetheme), kept off the repo; a night-blue
+# ground stands in for its scene
+
+XMAS_BOTS = [  # (Bots and chats as the other scenes have them: 61b-sub-bot, 57*, the phone's)
+    ("Juniper", "logo-a", ["Summarise yesterday's logs", "Tidy the changelog"]),
+    ("Release QA", "logo-b", ["Check 2.5's install on the Pi", "Re-run the smoke tests"]),
+    ("Fern", "app-2", ["Fix the flaky upload"]),
+    ("Helper", "logo-c", ["Look into the flaky test", "Write the changelog"]),
+    ("Moss", "app-3", []),
+]
+
+
+@scene("39r-xmas-bots", "The large Bot cards under Christmas: each Bot on its own paper, trim and ornament, picked by "
+       "its id", size=(340, 536))
+def _(app):
+    import types
+    import uuid
+    from gi.repository import Gdk, Gtk
+    import inbox_fixture
+    import sessionlist
+    import themelook
+    import themeskin
+    from baudelib import themes
+    from sessionlist import local_host
+    themelook.pick(themes.install_package(os.environ["BAUDE_CHRISTMAS_THEME"]))
+    win = app.window(opts())
+    T.wait_for(lambda: local_host() is not None, "this machine's host")
+    r = local_host()
+    r.request = lambda msg, done=None: None  # (not sent to the scene's real host)
+    pics = os.path.join(T.TMP, "xmas-pictures")
+    os.makedirs(pics, exist_ok=True)
+    draw = {"logo-a": inbox_fixture.logo_a, "logo-b": inbox_fixture.logo_b, "logo-c": inbox_fixture.logo_c,
+            "app-2": lambda p: inbox_fixture.app_screen(p, "Your cup", "#d9472b", 3),
+            "app-3": lambda p: inbox_fixture.app_screen(p, "Rewards", "#1f9d63", 4)}
+    rows = Gtk.ListBox(css_classes=["navigation-sidebar"], selection_mode=Gtk.SelectionMode.NONE, width_request=320,
+                       valign=Gtk.Align.START)
+    for name, pic, kids in XMAS_BOTS:
+        bid = str(uuid.uuid5(uuid.NAMESPACE_URL, "baude-bot/" + name))
+        path = os.path.join(pics, pic + ".png")
+        if not os.path.exists(path):
+            draw[pic](path)
+        sessionlist.BOT_PICTURES[(bid, pic)] = Gdk.Texture.new_from_filename(path)
+        info = {"id": bid, "title": name, "bot": {"name": name, "picture": pic}, "cwd": win.cwd, "remote": r}
+        rows.append(win.sidebar.session_row(info, depth=0, last=not kids))
+        for i, title in enumerate(kids):
+            rows.append(win.sidebar.session_row({"id": f"{bid}-{i}", "title": title, "cwd": win.cwd, "remote": r},
+                                                depth=1, last=i == len(kids) - 1))
+    box = Gtk.Box(css_classes=["session-sidebar", "baude-sidebar"], margin_top=4, margin_bottom=0)
+    box.append(rows)
+    ground = Gtk.Box(css_classes=["xmas-ground"])
+    ground.append(box)
+    css = Gtk.CssProvider()
+    css.load_from_string(".xmas-ground { background-image: linear-gradient(#0b1530, #13234f 60%, #1d2f5e); }")
+    Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css, 900)
+    themeskin.dress_sidebar(types.SimpleNamespace(list=rows))
+    shown = Gtk.Window(child=ground, application=win.get_application(), default_width=340, default_height=536)
+    win.close()
+    shown.present()
+    T.pump(0.8)
+    shown.connect("unrealize", lambda *_: themelook.pick(None))
+    return shown

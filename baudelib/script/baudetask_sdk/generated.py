@@ -1422,6 +1422,8 @@ class Tab(Obj):
         title (string): Its title.
         url (string): Its address.
         loading (boolean): Loading.
+        acted (boolean): Is it the tab an agent last acted in (its tools' last call): marked while the agent's
+            at Emission's tools (BaudeInternal#483).
         selected (boolean): In front.
         prompts (array of object): What it's waiting on an answer to.
     """

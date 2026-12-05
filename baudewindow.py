@@ -175,51 +175,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
 
     def __init__(self, app, opts):
         super().__init__(application=app, title="Baude", default_width=900, default_height=800)
-        self.cwd = self.run_cwd = None  # set through set_cwd() once the header button exists
-        self.proc = None
-        self.session_id = opts.resume
-        self.remote = None  # the open chat's server, when it's a session on the network (open_remote)
-        self.remote_syncing = {}  # (server key, session id) -> the fetch of its transcript under way (sync_remote)
-        self.busy = False
-        self.total_cost = 0.0
-        self.always_allowed = {}  # (a chat's session id, None for a new one till it has one: the tools always allowed
-        # in it, here and on its host)
-        self.host_allowed = {}  # (a chat's session id: the tools its host said it allows always, as it was attached)
-        self.chat_sent, self.listed_begun = False, None  # (the sidebar lists the open chat once it's begun)
-        self.pending = {}          # control request id -> (callback(response), refused(error) or None) (request)
-        self.tasks = {}            # background task id -> latest info (commands and subagents)
-        self.waiting_cards = set()  # permission prompts not answered yet
-        self.background = {}  # session id -> the claude of a chat left mid-turn, going on with it (detach_proc)
-        self.left_remote = {}  # session id -> [its Remote, its state as last listed]: a network chat left mid-turn
-        self.desktop_chat = False  # (the chat's Claude Desktop's: its claude runs here, not in the host process)
-        # a past session opens read-only: its file is shown (and tailed) but no claude touches it
-        # until you send a message (even resuming without a message writes to the file)
-        self.resume_pending = False
-        self.view_path = None
-        self.tail = livefeed.Tail(self.tail_lines)  # the viewed transcript, followed as it's written
-        self.resumed_note = False   # a viewed session's history is shown: mark where you took it up
-        self.own_mtimes = {}        # transcript path -> its mtime when baude's own claude let go of it
-        self.turn_finished = False
-        self.artifacts = {}        # artifact url -> info (title, icon, version, ...)
-        self.signal, self.ref_checkout = None, None     # the chat folder's Signal while it's on
-        self.ref_surfaces = {}     # names the replies shown here mentioned, in order (the Signal page)
-        self.reply_views = []      # Claude's replies drawn here (relinked as Signal learns their names)
+        # the chat it opens with: its state now, its widgets once the window's bar is made (ChatView.build)
+        chatview.ChatView(self, opts.resume, opts.model)
         self.pointer = (0.0, 0.0)  # where the pointer is (a Signal popover points at the link clicked)
-        self.render_target = None  # where add() puts top-level widgets (None: the transcript)
-        self.orphan_results = {}   # tool_use_id -> result whose call isn't drawn yet
-        self.history = None        # a loaded session's items not drawn yet (HistoryIndex)
-        self.chunk_slots = None    # the places of its earlier chunks not drawn yet (make_chunk_slots)
-        self.reverting = None      # a revert not sent yet: {turn, hidden, draft, asked} (revert_to)
-        self.send_after_result = None  # (a revert made mid-turn: what's in the box sent once the turn's ended: reverted)
-        self.interrupting = None   # (proc, timer): an interrupt asked of it, its turn not over yet (interrupt)
-        self.estimated_per = 0     # the px per item they're sized by (estimate_slots)
-        self.history_refs = None   # its replies Signal's being given, a few at a time (queue_history_refs)
-        self.history_path = None   # its transcript (subagents live in <it without .jsonl>/subagents/)
-        self.sub_tails = {}        # agent id -> how far its transcript has been read
-        ARTIFACT_TITLES.clear()    # titles belong to the conversation in this window
-        self.models_info = {}      # model value -> initialize's model entry
-        self.effort = None
-        self.local_effort = "off"  # (a model on this Mac that thinks: its own level, Claude's effort apart; none at first)
         if not os.path.exists(paths.settings_path()):  # a new installation: full-width text from the start (save_settings)
             save_settings()
         self.settings = load_settings()
@@ -228,13 +186,10 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.zoom_css = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(self.get_display(), self.zoom_css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 1)
-        self.reset_stream_state()
 
         # header
         header = Adw.HeaderBar()
         # None = let the CLI decide (settings / account default); shown once it reports back
-        self.model = None if opts.model in (None, "default") else opts.model
-        self.mode = "auto"  # until you pick another mode
         self.model_dd = pickers.ModelPicker([], wording.say("common.model"), self.on_model_changed)
         # (left of it: where the chat's model runs, each provider that has it by host: sync_providers)
         self.provider_dd = HostPicker(wording.say("chat_header.provider_tip"), self.on_provider_changed, 24)
@@ -243,7 +198,6 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.effort_dd = ChoiceDropDown([], wording.say("chat_header.effort_tip"), self.on_effort_changed)
         self.effort_dd.set_sensitive(False)
         # (Claude's fast mode, beside the model, only while it's one that has it: on_fast_toggled, BaudeInternal#440)
-        self.fast = False
         self.fast_btn = Gtk.ToggleButton(icon_name="baude-fast-symbolic", tooltip_text=wording.say("chat_header.fast_tip"),
                                          valign=Gtk.Align.CENTER, visible=False)
         self.fast_btn.connect("toggled", self.on_fast_toggled)
@@ -370,7 +324,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
 
         # the chat: its conversation, its box, its status line, its banner and its tabs (chatview.ChatView), the first
         # pane of the main area's
-        chatview.ChatView(self)
+        self.chat.build()
         # (the chat's pane, the first of the main area's (tiling.Tiles): the inside, set into the frame the bar, the
         # sessions and the panel are, as every pane is)
         self.tiles = tiling.Tiles(self, self.tabs, lambda: self.sidebar.new_hosts(),

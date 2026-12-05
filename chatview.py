@@ -1,10 +1,12 @@
 """chatview — a chat as Baude's window shows it (BaudeInternal#574): its conversation and what's waiting under it, the
-box it's written in, the status line, its banner and find bar, and its tabs (the chat pinned first, code opened from
-it after). A window holds it in a pane of its main area (tiling.Tiles).
+box it's written in, the status line, its banner and find bar, its tabs (the chat pinned first, code opened from it
+after), and all it does: its session, its claude, its drafts, its Signal (the chat mixins: WindowView, WindowProc,
+WindowDrafts, WindowSignal, WindowRemote, CompactMarks). A window holds it in a pane of its main area (tiling.Tiles).
 
-What the chat does and the rest of its state are still the window's (WindowView, WindowProc, WindowDrafts,
-WindowSignal, WindowRemote), which reaches these widgets as its own: CHAT, the names BaudeWindow forwards to its
-chat (forward_chat)."""
+The window and its chat reach each other's things as their own (forward_chat): what's the chat's (CHAT_STATE, the
+chat mixins' methods), asked of the window, is its chat's (win.chat); what's the window's (WIN_STATE, WIN_METHODS:
+its bars, its side panel, its zoom, the Inbox, the pointer), asked of the chat, is its window's. Anything else either
+hasn't, it looks for in the other."""
 import collections
 import time
 
@@ -24,16 +26,145 @@ from baudelib import tokens, wording  # noqa: E402
 from chatinput import AttachTray, ChatRefCompleter, SlashCompleter  # noqa: E402
 from composerview import Composer  # noqa: E402
 from imageviews import Fade  # noqa: E402
+from markdownview import ARTIFACT_TITLES  # noqa: E402
 from sessionlist import THIS_MACHINE  # noqa: E402
+from sidequestion import CompactMarks  # noqa: E402
+from windowdrafts import WindowDrafts  # noqa: E402
+from windowproc import WindowProc  # noqa: E402
+from windowremote import WindowRemote  # noqa: E402
+from windowsignal import WindowSignal  # noqa: E402
+from windowview import WindowView  # noqa: E402
+
+MIXINS = (WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemote, CompactMarks)
+
+# what's the chat's, kept on it (each set somewhere in the chat mixins, or as it's made)
+CHAT_STATE = frozenset((
+    "DRAFTS", "PLACES", "QUEUE_SEEN", "_box_draft", "above_changed", "account_to", "accounts_retry", "acted_at",
+    "activity_at", "agent_draft", "agent_send_pending", "agent_start_attempt", "agent_starting", "alike_keys",
+    "always_allowed", "archived", "artifacts", "attach_btn", "attach_said", "attach_strip", "attachments",
+    "background", "banner", "banner_dots", "banner_kind", "banner_timer", "blocks", "box_draft", "busy", "carry_box",
+    "chat_column", "chat_fade", "chat_find", "chat_sent", "chunk_slots", "clamp", "claude_model", "claude_models",
+    "code_page", "compact_kept", "compact_mark", "completer", "composer", "composer_box", "composer_md",
+    "context_listed", "context_soon", "cost_label", "ctx_bar", "ctx_box", "ctx_label", "cull_at", "cut_continuing",
+    "cut_pending", "cut_row", "cwd", "desktop_chat", "dots_timer", "draft_group", "draft_head", "draft_timer",
+    "draft_wanted", "drawn_uuids", "drop_running", "drop_session", "drop_timer", "earlier_btn", "earlier_spin",
+    "earlier_spin_y", "effort", "end_heard", "enter_id", "estimate_tick", "estimated_per", "exhausted",
+    "exhausted_timer", "fast", "fast_of", "fast_quiet", "fill_frame_at", "fill_held", "fill_jobs", "fill_reveal",
+    "fill_sweeping", "fill_tick", "fill_top", "folder_dialog", "folder_parts", "follow", "gone_tree", "hd",
+    "held_after_revert", "held_turns", "history", "history_box", "history_final", "history_path", "history_refs",
+    "host_allowed", "host_error", "host_label", "hq", "idle_look", "init_info", "input", "interrupting",
+    "keep_place", "keyed_at", "left_remote", "let_go_done", "listed_begun", "local_effort", "locked", "login_asked",
+    "login_card", "login_why", "looked_in", "lsp_dialog", "mesh_cards", "missing_reason", "missing_session", "mode",
+    "model", "model_names", "model_shown", "models_info", "move_after_turn", "moved_at", "opening_remote",
+    "orphan_results", "outgrown", "own_mtimes", "pending", "place_at", "proc", "provider_index", "providers_seen",
+    "queue_box", "queue_upto", "queued", "read_at", "read_only", "ref_checkout", "ref_dialog", "ref_questions",
+    "ref_surfaces", "refs", "remaking", "remote", "remote_attaching", "remote_cwd", "remote_opened",
+    "remote_syncing", "remote_tried", "render_job", "render_target", "reply_bar", "reply_views",
+    "restart_after_turn", "restore_scroll", "resume_pending", "resume_reason", "resume_row", "resume_shown",
+    "resumed_note", "retaken", "retrying", "reverting", "rotating", "run_cwd", "said_last", "scroll_glide",
+    "scroller", "seen_told", "send_after_result", "send_btn", "send_said", "sender_heads", "session_id",
+    "session_title", "shown_rotated", "shown_subscription_off", "signal", "slack", "status", "status_extra",
+    "still_timer", "stop_left", "streamed_ids", "sub_tails", "swapping_draft", "switching_chat", "tabs", "tail",
+    "task_lines", "tasks", "tasks_btn", "tasks_label", "text_selection", "thumb_held", "toggle_held", "tool_cards",
+    "tool_parent", "total_cost", "transcript", "tray", "turn_finished", "turn_sent", "unacked", "view_anchor",
+    "view_path", "waiting_cards", "working_dots",
+))
+# what's the window's, kept on it (set as it's made, or by WIN_METHODS)
+WIN_STATE = frozenset((
+    "add_server_dialog", "chat", "db_prefetched", "dialog", "docker", "effort_dd", "fast_btn", "feedback_draft",
+    "header_bar", "health_light", "hover_soon", "hovered", "inbox_selected", "inbox_tabs", "kube", "lightbox",
+    "main_column", "main_menu", "main_stack", "meta_back", "meta_from", "mode_dd", "model_dd", "outer", "panel",
+    "panel_btn", "panel_slide", "panel_width", "pointer", "poll_source", "provider_dd", "repaint", "repaint_wait",
+    "scene_hooks", "schema", "settings", "shared_page", "shell", "sidebar", "sidebar_btn", "sidebar_slide",
+    "signal_btn", "signal_pending", "signal_run", "signal_run_handler", "signal_show", "signal_show_handler",
+    "split", "split_save", "stick_bottom", "terminal", "tiles", "title_label", "toasts", "zoom", "zoom_css",
+    "zoom_default", "zoom_job", "zoom_timer", "zoom_toast", "zoom_wheel",
+))
+# the chat mixins' methods that are the window's own: its zoom, its side panel and Meta, the Inbox, the pointer, its
+# hosts' forms
+WIN_METHODS = frozenset((
+    "_focus_moved", "apply_full_width", "apply_zoom", "apply_zoom_keeping_place", "ask_add_host",
+    "check_host_version", "check_hover", "close_meta", "github_folders", "go_up", "group_form", "hold_zoom_place",
+    "host_form", "hover_link", "inbox_header", "keep_place_through_restyle", "local_server", "note_zoom_place",
+    "on_ctrl_scroll", "on_fullwidth_toggled", "on_launcher_toggled", "on_pointer", "open_ask", "open_fixes",
+    "open_inbox", "pane_moving", "panel_closed_by_drag", "place_split", "pointer_left", "pointer_rect",
+    "providers_found", "refresh_inbox", "reopen_tab", "restart_host", "see_blocker", "selected_ask", "set_zoom",
+    "show_chat", "show_meta", "show_panel", "show_restart_blockers", "show_sessions", "show_shared",
+    "show_zoom_toast", "shown_tabs", "signal_menu", "spawn_form", "split_dragged", "toggle_maximised", "toggle_meta",
+    "wait_host_gone", "zoom_code", "zoom_code_scroll", "zoom_frame", "zoom_schema", "zoom_show", "zoom_units",
+))
 
 
-class ChatView(Gtk.Box):
-    """A chat's column (see the module), win's: the window it's in."""
+class ChatView(*MIXINS, Gtk.Box):
+    """A chat (see the module), win's: the window it's in. resume: its session's id, if it's one there is; model:
+    the model it's asked to start on."""
 
-    def __init__(self, win):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL)
+    def __init__(self, win, resume=None, model=None):
+        Gtk.Box.__init__(self, orientation=Gtk.Orientation.VERTICAL)
         self.win = win
-        win.chat = self  # (its widgets the window's to reach as they're made: forward_chat)
+        win.chat = self
+        self.cwd = self.run_cwd = None  # set through set_cwd() once the header button exists
+        self.proc = None
+        self.session_id = resume
+        self.remote = None  # the open chat's server, when it's a session on the network (open_remote)
+        self.remote_syncing = {}  # (server key, session id) -> the fetch of its transcript under way (sync_remote)
+        self.busy = False
+        self.total_cost = 0.0
+        self.always_allowed = {}  # (a chat's session id, None for a new one till it has one: the tools always allowed
+        # in it, here and on its host)
+        self.host_allowed = {}  # (a chat's session id: the tools its host said it allows always, as it was attached)
+        self.chat_sent, self.listed_begun = False, None  # (the sidebar lists the open chat once it's begun)
+        self.pending = {}          # control request id -> (callback(response), refused(error) or None) (request)
+        self.tasks = {}            # background task id -> latest info (commands and subagents)
+        self.waiting_cards = set()  # permission prompts not answered yet
+        self.background = {}  # session id -> the claude of a chat left mid-turn, going on with it (detach_proc)
+        self.left_remote = {}  # session id -> [its Remote, its state as last listed]: a network chat left mid-turn
+        self.desktop_chat = False  # (the chat's Claude Desktop's: its claude runs here, not in the host process)
+        # a past session opens read-only: its file is shown (and tailed) but no claude touches it
+        # until you send a message (even resuming without a message writes to the file)
+        self.resume_pending = False
+        self.view_path = None
+        self.tail = livefeed.Tail(self.tail_lines)  # the viewed transcript, followed as it's written
+        self.resumed_note = False   # a viewed session's history is shown: mark where you took it up
+        self.own_mtimes = {}        # transcript path -> its mtime when baude's own claude let go of it
+        self.turn_finished = False
+        self.artifacts = {}        # artifact url -> info (title, icon, version, ...)
+        self.signal, self.ref_checkout = None, None     # the chat folder's Signal while it's on
+        self.ref_surfaces = {}     # names the replies shown here mentioned, in order (the Signal page)
+        self.reply_views = []      # Claude's replies drawn here (relinked as Signal learns their names)
+        self.render_target = None  # where add() puts top-level widgets (None: the transcript)
+        self.orphan_results = {}   # tool_use_id -> result whose call isn't drawn yet
+        self.history = None        # a loaded session's items not drawn yet (HistoryIndex)
+        self.chunk_slots = None    # the places of its earlier chunks not drawn yet (make_chunk_slots)
+        self.reverting = None      # a revert not sent yet: {turn, hidden, draft, asked} (revert_to)
+        self.send_after_result = None  # (a revert made mid-turn: what's in the box sent once the turn's ended: reverted)
+        self.interrupting = None   # (proc, timer): an interrupt asked of it, its turn not over yet (interrupt)
+        self.estimated_per = 0     # the px per item they're sized by (estimate_slots)
+        self.history_refs = None   # its replies Signal's being given, a few at a time (queue_history_refs)
+        self.history_path = None   # its transcript (subagents live in <it without .jsonl>/subagents/)
+        self.sub_tails = {}        # agent id -> how far its transcript has been read
+        ARTIFACT_TITLES.clear()    # titles belong to the conversation in this window
+        self.models_info = {}      # model value -> initialize's model entry
+        self.effort = None
+        self.local_effort = "off"  # (a model on this Mac that thinks: its own level, Claude's effort apart; none at first)
+        self.model = None if model in (None, "default") else model
+        self.mode = "auto"  # until you pick another mode
+        self.fast = False
+        self.reset_stream_state()
+
+    def __getattr__(self, name):
+        """What isn't the chat's: its window's."""
+        win = self.__dict__.get("win")
+        if win is None or name.startswith("__") or name in CHAT_STATE:
+            raise AttributeError(name)
+        try:
+            return object.__getattribute__(win, name)
+        except AttributeError:
+            raise AttributeError(name) from None
+
+    def build(self):
+        """Its widgets: its conversation, its box, its status line, its banner and its tabs."""
+        win = self.win
         # transcript
         chat_h, chat_v = tokens.px("gap.chat-h"), tokens.px("gap.chat-v")
         self.transcript = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,
@@ -57,26 +188,26 @@ class ChatView(Gtk.Box):
         self.restore_scroll = None  # (distance from the bottom, until) after a restart
         self.toggle_held = self.slack = None  # (a toggle clicked in the chat, till it's done sliding: hold_toggle)
         vadj = self.scroller.get_vadjustment()
-        vadj.connect("value-changed", win.on_scrolled)
+        vadj.connect("value-changed", self.on_scrolled)
         wheel = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
         wheel.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
-        wheel.connect("scroll", win.on_reader_scroll)
+        wheel.connect("scroll", self.on_reader_scroll)
         self.scroller.add_controller(wheel)
         # (its own scrolling and glide, each a step from where the view is: GTK's glide undid the view's moving by a
         # chunk of history drawn above it, mid-glide)
-        self.scroll_glide = panels.ScrollGlide(self.scroller, lambda: bool(win.history and win.history.more),
-                                                rested=win.chat_still, moved=win.reader_moved)
+        self.scroll_glide = panels.ScrollGlide(self.scroller, lambda: bool(self.history and self.history.more),
+                                                rested=self.chat_still, moved=self.reader_moved)
         # (the reader's other ways of moving it, as against GTK clamping it, the view held, or the end followed: the
         # scrollbar while it's held, the keys while they're pressed and a moment after, as GTK eases to where they go)
         self.thumb_held, self.keyed_at = False, 0.0
         thumb = Gtk.EventControllerLegacy(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-        thumb.connect("event", win.on_scrollbar_event)
+        thumb.connect("event", self.on_scrollbar_event)
         self.scroller.get_vscrollbar().add_controller(thumb)
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", lambda *_: setattr(self, "keyed_at", time.monotonic()) or False)
         self.scroller.add_controller(keys)
-        self.connect("realize", lambda *_: (self.get_frame_clock().connect_after("layout", win.on_layout),
-                                             self.get_frame_clock().connect_after("layout", win.place_earlier_spin)))
+        self.connect("realize", lambda *_: (self.get_frame_clock().connect_after("layout", self.on_layout),
+                                             self.get_frame_clock().connect_after("layout", self.place_earlier_spin)))
         # (while it's scrolled: see reader_moved; the earlier chunks drawn a little a frame: see fill_frame)
         self.moved_at, self.still_timer, self.cull_at = 0.0, None, None
         self.fill_jobs, self.fill_tick, self.fill_reveal, self.estimate_tick = collections.deque(), None, 1, None
@@ -87,21 +218,21 @@ class ChatView(Gtk.Box):
         self.attach_btn = Gtk.Button(icon_name="list-add-symbolic",
                                      tooltip_text=wording.say("attachments.attach_tip"))
         self.attach_btn.add_css_class("flat")
-        self.attach_btn.connect("clicked", win.on_pick_attachments)
+        self.attach_btn.connect("clicked", self.on_pick_attachments)
         box_overlay = self.composer_box = Composer(
             buttons=[self.attach_btn],
             send_tip=f"Send ({composerview.SEND_KEY})\nNew line: Enter\n"
                      "@: a chat, a file, a pull request…")
         self.input, self.composer_md, self.send_btn = box_overlay.input, box_overlay.markdown, box_overlay.send
-        self.input.get_buffer().connect("changed", lambda *_: win.draft_changed())
+        self.input.get_buffer().connect("changed", lambda *_: self.draft_changed())
         keys = Gtk.EventControllerKey()
-        keys.connect("key-pressed", win.on_key)
+        keys.connect("key-pressed", self.on_key)
         self.input.add_controller(keys)
-        self.input.connect("paste-clipboard", win.on_paste)  # (⌘V, Ctrl+V, Shift+Insert, the menu's Paste)
-        self.send_btn.connect("clicked", lambda *_: win.interrupt() if win.busy else win.on_send())
+        self.input.connect("paste-clipboard", self.on_paste)  # (⌘V, Ctrl+V, Shift+Insert, the menu's Paste)
+        self.send_btn.connect("clicked", lambda *_: self.interrupt() if self.busy else self.on_send())
         # (the stop button, at a turn: stops it, a revert pending or not; Enter queues what's written: on_send)
         # (what's attached to it: chatinput.AttachTray's, as the Inbox's reply box has, BaudeInternal#546)
-        self.tray = AttachTray(self.input, changed=lambda: win.draft_changed(), note=lambda t: win.note(t))
+        self.tray = AttachTray(self.input, changed=lambda: self.draft_changed(), note=lambda t: self.note(t))
         self.attach_strip = self.tray.strip
         self.completer = SlashCompleter(self.input, box_overlay)
         # (@'s list, as in Meta's box: the chats, and the names the chat's folder has)
@@ -117,10 +248,10 @@ class ChatView(Gtk.Box):
         composer.append(box_overlay)
         # (☰ → Read-only session hides it, as does the chat being archived or another program having it: show_composer)
         self.composer, self.read_only, self.locked, self.archived = composer, False, False, False
-        win.set_send_button(busy=False)
+        self.set_send_button(busy=False)
 
         self.status = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, hexpand=True)
-        ctx = self.ctx_box = chatparts.ContextUsage(window=win.shown_window)  # (Meta's too)
+        ctx = self.ctx_box = chatparts.ContextUsage(window=self.shown_window)  # (Meta's too)
         self.ctx_label, self.ctx_bar = ctx.label, ctx.bar
         statusbar = Gtk.Box(spacing=12)
         statusbar.add_css_class("statusbar")
@@ -148,7 +279,7 @@ class ChatView(Gtk.Box):
         # (a press in it: the chat's under the pointer again at once, before the chat's own controllers hear it, so a
         # selection dragged from there finds its labels, and a click after this one lands where it's made)
         press = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
-        press.connect("pressed", lambda *_: win.chat_still())
+        press.connect("pressed", lambda *_: self.chat_still())
         root.add_controller(press)
         self.chat_fade = Fade(root)  # it fades lighter while the chat is swapped (switch_to)
         # the main area's tabs (panels.MainTabs, Record's too): the chat, pinned first, and code clicked in it, each
@@ -162,14 +293,14 @@ class ChatView(Gtk.Box):
         self.banner.connect("button-clicked", win._banner_action)
         root.append(self.banner)
         self.chat_find = chatfind.ChatFind(self.transcript, self.scroller, pane=root)  # (⌘F / Ctrl+F: find_in_chat)
-        self.chat_find.undrawn, self.chat_find.beyond = win.find_undrawn, win.find_beyond
-        self.chat_find.drawn = lambda: None if win.history is None else (
-            win.history.shown, sum(len(job.items) + len(job.hidden) for job in self.fill_jobs))
+        self.chat_find.undrawn, self.chat_find.beyond = self.find_undrawn, self.find_beyond
+        self.chat_find.drawn = lambda: None if self.history is None else (
+            self.history.shown, sum(len(job.items) + len(job.hidden) for job in self.fill_jobs))
         root.append(self.chat_find.wrap())
         # (over the part of the chat in view that's still to come above, while it's read or drawn: place_earlier_spin)
         self.earlier_spin, self.earlier_spin_y = widgets.Spinner(can_target=False, visible=False), None
         self.scroller.get_parent().add_overlay(self.earlier_spin)
-        self.scroller.get_parent().connect("get-child-position", win.earlier_spin_position)
+        self.scroller.get_parent().connect("get-child-position", self.earlier_spin_position)
         root.append(composer)
         # (more said than the model's window holds: said over the box, its send button off, till a bigger model or a
         # new chat)
@@ -186,98 +317,60 @@ class ChatView(Gtk.Box):
         root.append(statusbar)
 
 
-class ChatAttr:
-    """A BaudeWindow attribute that's its chat's (CHAT): read and set on win.chat."""
+class ToChat:
+    """A window's attribute that's its chat's: read and set on win.chat (a method: its chat's, bound to it)."""
 
-    def __init__(self, name):
-        self.name = name
+    def __init__(self, name, plain=None):
+        self.name, self.plain = name, plain
 
     def __get__(self, win, _owner=None):
         if win is None:
-            return self
+            return self.plain if self.plain is not None else self
         return getattr(win.chat, self.name)
 
     def __set__(self, win, value):
         setattr(win.chat, self.name, value)
 
 
-CHAT = (
-        "above_changed",
-        "archived",
-        "attach_btn",
-        "attach_said",
-        "attach_strip",
-        "banner",
-        "banner_dots",
-        "banner_kind",
-        "banner_timer",
-        "chat_column",
-        "chat_fade",
-        "chat_find",
-        "clamp",
-        "completer",
-        "composer",
-        "composer_box",
-        "composer_md",
-        "cost_label",
-        "ctx_bar",
-        "ctx_box",
-        "ctx_label",
-        "cull_at",
-        "drop_running",
-        "drop_session",
-        "drop_timer",
-        "earlier_spin",
-        "earlier_spin_y",
-        "estimate_tick",
-        "exhausted",
-        "fill_held",
-        "fill_jobs",
-        "fill_reveal",
-        "fill_sweeping",
-        "fill_tick",
-        "follow",
-        "host_error",
-        "host_label",
-        "input",
-        "keyed_at",
-        "locked",
-        "looked_in",
-        "missing_reason",
-        "missing_session",
-        "moved_at",
-        "outgrown",
-        "place_at",
-        "queue_box",
-        "queue_upto",
-        "queued",
-        "read_only",
-        "refs",
-        "reply_bar",
-        "restore_scroll",
-        "resume_reason",
-        "retaken",
-        "retrying",
-        "scroll_glide",
-        "scroller",
-        "send_btn",
-        "slack",
-        "status",
-        "still_timer",
-        "tabs",
-        "tasks_btn",
-        "tasks_label",
-        "text_selection",
-        "thumb_held",
-        "toggle_held",
-        "transcript",
-        "tray",
-        "working_dots",
-)
+class ToWin:
+    """A chat's attribute that's its window's: read and set on chat.win (a method: the window's, bound to it)."""
+
+    def __init__(self, name):
+        self.name = name
+
+    def __get__(self, chat, _owner=None):
+        if chat is None:
+            return self
+        return getattr(chat.win, self.name)
+
+    def __set__(self, chat, value):
+        setattr(chat.win, self.name, value)
+
+
+def window_getattr(win, name):
+    """What isn't the window's: its chat's."""
+    chat = win.__dict__.get("chat")
+    if chat is None or name.startswith("__") or name in WIN_STATE:
+        raise AttributeError(name)
+    try:
+        return object.__getattribute__(chat, name)
+    except AttributeError:
+        raise AttributeError(name) from None
 
 
 def forward_chat(cls):
-    """cls (BaudeWindow) reaching its chat's widgets as its own, by the names CHAT lists."""
-    for name in CHAT:
-        setattr(cls, name, ChatAttr(name))
+    """cls (BaudeWindow, whose bases are the chat mixins too) and ChatView reaching each other's things as their own
+    (see the module)."""
+    own = set(vars(cls))
+    for name in CHAT_STATE - own:
+        setattr(cls, name, ToChat(name))
+    for mixin in MIXINS:
+        for name, value in vars(mixin).items():
+            if name.startswith("__") or name in own or name in WIN_METHODS or name in CHAT_STATE:
+                continue
+            if callable(value) and not isinstance(value, (staticmethod, classmethod)):
+                setattr(cls, name, ToChat(name, value))
+    for name in WIN_STATE | WIN_METHODS:
+        setattr(ChatView, name, ToWin(name))
+    cls.__getattr__ = window_getattr
     return cls

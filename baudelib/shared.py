@@ -207,15 +207,31 @@ class Shared:
             ch.close()
 
     def docs(self, where, sid, action, path=None):
-        """bot_docs on the Librarian, here or on its host."""
-        msg = {"op": "bot_docs", "session": sid, "action": action, **({"path": path} if path else {})}
+        """bot_docs on the Librarian, on its host; here, its files read as they are (bot_docs would version them with
+        git each time, which a write's git may be doing at the same moment)."""
         if where == self.server.me["id"]:
-            with self.server.lock:
-                s = self.server.sessions.get(sid)
-            if s is None:
-                raise ValueError("the Librarian isn't here any more")
-            return self.server.bot_docs(s, msg)
-        return self._ask(where, msg)
+            return self._local(sid, action, path)
+        return self._ask(where, {"op": "bot_docs", "session": sid, "action": action, **({"path": path} if path else {})})
+
+    def _local(self, sid, action, path):
+        from baudelib import docsreview
+        from baudelib.serverstate import bot_dir
+        with self.server.lock:
+            s = self.server.sessions.get(sid)
+            meta = dict(s.meta) if s is not None else None
+        if meta is None or not meta.get("bot"):
+            raise ValueError("the Librarian isn't here any more")
+        docs = os.path.join(bot_dir(self.server.state_dir, meta), "docs")
+        if action == "list":
+            entries = []
+            for root, dirs, files in os.walk(docs, followlinks=False):
+                dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+                for name in sorted(files):
+                    full = os.path.join(root, name)
+                    if not os.path.islink(full):
+                        entries.append({"path": os.path.relpath(full, docs).replace(os.sep, "/"), "directory": False})
+            return {"entries": entries}
+        return {"path": path, "text": docsreview.doc_path(docs, path).read_text(encoding="utf-8")}
 
     def refresh(self):
         """The Librarian found (where it was last, else looked for again: every LOOK_EVERY refreshes too), its pages

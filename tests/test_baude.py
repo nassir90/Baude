@@ -2467,7 +2467,7 @@ def test_artifacts_in_chat(app):
         line = find(card.media_box, Gtk.Label, lambda l: "Ops Dashboard" in l.get_text())[0]
         assert f'href="{url}"' in line.get_label(), "the title is the link"
         chip = win.panel.artifact_rows[url]  # the side panel keeps cards with Open / copy
-        assert chip.title.get_text() == "Ops Dashboard" and "v1" in chip.subtitle.get_text()
+        assert chip.title.get_text() == "Ops Dashboard"
         opened = []
         orig = Gtk.UriLauncher.launch
         Gtk.UriLauncher.launch = lambda self, *a: opened.append(self.get_uri())

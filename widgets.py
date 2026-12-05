@@ -1603,14 +1603,9 @@ def keep_times(widget):
 
 def pretty_path(path):
     """A folder as people say it: the home folder is ~ and what's in it starts with ~/."""
-    home = os.path.expanduser("~").rstrip("/")
-    if not path:
-        return path
-    if path.rstrip("/") == home:
+    if path and path.rstrip("/") == os.path.expanduser("~").rstrip("/"):
         return HOME_NAME
-    if path.startswith(home + "/"):
-        return "~" + path[len(home):]
-    return path
+    return paths.tilde(path)
 
 
 FIND_RGB = (0xF6, 0xD3, 0x2D)  # what Find matches are highlighted with in labels and the schema's cards: Adwaita's yellow 3

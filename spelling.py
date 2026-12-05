@@ -406,19 +406,19 @@ def backend():
 
 
 def about():
-    """What checks, said for Settings ("Starting…" till it's made: when_made says when)."""
+    """What's missing for it to check, said for Settings, or None when it checks as it should (or isn't made yet:
+    when_made says when)."""
     w = worker()
     checker = w.checker
     if not w.made.is_set():
-        return "Starting…"
+        return None
     if sys.platform == "darwin":
-        return "Spelling and grammar, as macOS checks them" if checker else "macOS's spell checker couldn't be loaded"
+        return None if checker else "macOS's spell checker couldn't be loaded"
     if checker is None:
         return "Needs Enchant 2 and a dictionary (libenchant-2, hunspell-en-us) for spelling, harper-ls for grammar"
     if checker.spelling is None:
         return "Grammar with Harper; spelling needs Enchant 2 and a dictionary (libenchant-2, hunspell-en-us)"
-    return "Spelling with Enchant, grammar with Harper" if checker.grammar else \
-        "Spelling with Enchant; grammar needs harper-ls"
+    return None if checker.grammar else "Spelling with Enchant; grammar needs harper-ls"
 
 
 def when_made(fn):

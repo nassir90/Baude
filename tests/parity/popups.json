@@ -35,7 +35,7 @@
     {"name": "pop-chat-image-menu", "what": "A picture in a chat long-pressed", "where": "Chat, long-press a picture", "kind": "menu", "as": "chat-x", "steps": [["toEnd"], ["holdImage"]], "transcript": "pictures.jsonl"},
     {"name": "pop-image-viewer", "what": "A picture opened in the large view", "where": "Chat, tap a picture", "kind": "pane (full screen)", "as": "chat-image-viewer", "measure": {"pane": "Image", "wide": true}, "transcript": "tool-states.jsonl", "lightbox": true},
     {"name": "pop-meta-model-picker", "what": "Meta page's model picker (pane)", "where": "Meta page, model name", "kind": "pane", "as": "panel-x", "steps": [["code", "meshModels"], ["tap", "Model"]], "measure": {"pane": "Claude"}, "page": "meta"},
-    {"name": "pop-meta-effort", "what": "Meta page's effort picker", "where": "Meta page, effort", "kind": "dropdown", "as": "panel-x", "steps": [["code", "metaOpus"], ["tap", "How hard Meta thinks"]], "page": "meta"},
+    {"name": "pop-meta-effort", "what": "Meta page's effort picker", "where": "Meta page, effort", "kind": "dropdown", "as": "panel-x", "steps": [["code", "metaOpus"], ["tap", "Effort"]], "page": "meta"},
     {"name": "pop-meta-trash-confirm", "what": "A Meta reply's Move to Trash button pressed", "where": "A Meta reply's Move to Trash… button", "kind": "dialog", "as": "custom", "steps": [["tap", "Move to Trash…"]]},
     {"name": "pop-settings-appearance", "what": "Settings → Appearance", "where": "Settings → Appearance", "kind": "dropdown", "as": "settings", "steps": [["tap", "Appearance"]]},
     {"name": "pop-settings-accent", "what": "Settings → Accent Colour", "where": "Settings → Accent Colour", "kind": "dropdown", "as": "settings", "steps": [["tap", "Accent Colour"]]},

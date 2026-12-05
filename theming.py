@@ -40,8 +40,7 @@ _following = weakref.WeakSet()  # (Settings rows up that show a shared setting: 
 
 def notifications_row():
     """Settings → Notifications (Baude's and Record's, the one setting)."""
-    row = Adw.SwitchRow(title=wording.say("shared_settings.notifications"), active=notifications_on(),
-                        subtitle=wording.say("shared_settings.notifications_subtitle"))
+    row = Adw.SwitchRow(title=wording.say("shared_settings.notifications"), active=notifications_on())
     row.connect("notify::active", lambda r, _p: r.syncing or save_settings(notify=r.get_active()))
     return follow_setting(row, "notify", lambda v: row.set_active(v is not False))
 

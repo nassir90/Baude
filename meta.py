@@ -875,9 +875,8 @@ def model_row(chat):
     """Settings → Meta → Intelligence: the model Meta thinks with, from its next message: Claude's, then every
     other in the mesh (listed_models; where it runs: provider_row), in a search box's list with each family's icon
     (pickers.ModelPicker). Its sync() lists them as they are now (sync_rows)."""
-    row = Adw.ActionRow(title=wording.say("meta_settings.intelligence"),
-                        subtitle=wording.say("meta_settings.intelligence_detail"))
-    picker = pickers.ModelPicker([], wording.say("meta_settings.intelligence_detail"), lambda v: model_picked(chat, v))
+    row = Adw.ActionRow(title=wording.say("meta_settings.intelligence"))
+    picker = pickers.ModelPicker([], wording.say("meta_settings.intelligence"), lambda v: model_picked(chat, v))
     picker.set_valign(Gtk.Align.CENTER)
     picker.add_css_class("flat")
     row.add_suffix(picker)
@@ -903,8 +902,7 @@ def provider_row(chat):
     """Settings → Meta → Provider: where Meta's model runs, each provider that has it (alike: the same model on another
     host, or served another way), by host: this machine's (local) first. Picking another moves Meta's model there,
     from its next message. Greyed and off with one; gone on Claude's (claude runs where it is: no provider of its)."""
-    row = Adw.ActionRow(title=wording.say("meta_settings.provider"),
-                        subtitle=wording.say("meta_settings.provider_detail"))
+    row = Adw.ActionRow(title=wording.say("meta_settings.provider"))
     same = {}  # (each provider that has Meta's model: its copy there)
     picker = pickers.HostPicker(wording.say("meta_settings.provider_picker"), lambda pid: model_picked(chat, same[pid])
                                 if pid in same and same[pid] != model() else sync_rows())
@@ -952,8 +950,7 @@ def effort_row(chat):
         row.set_selected(state["values"].index(effort()))
         state["syncing"] = False
         row.set_sensitive(bool(levels))
-        row.set_subtitle(wording.say("meta_settings.effort_detail") if levels else
-                         wording.say("meta_settings.no_effort", model=model_name()))
+        row.set_subtitle("" if levels else wording.say("meta_settings.no_effort", model=model_name()))
 
     def picked(r, _p):
         if not state["syncing"] and r.get_selected() < len(state["values"]):
@@ -969,9 +966,8 @@ def effort_row(chat):
 
 def code_mode_row(chat):
     """Settings → Meta → Code mode: Meta acts by writing a few lines of Python (run_python), from its next message."""
-    row = Adw.SwitchRow(title=wording.say("meta_settings.code_mode"),
-                        subtitle=wording.say("meta_settings.code_mode_detail", n=CODE_LINES),
-                        active=code_mode())
+    row = Adw.SwitchRow(title=wording.say("meta_settings.code_mode"), active=code_mode(),
+                        tooltip_text=wording.say("meta_settings.code_mode_detail", n=CODE_LINES))
     row.connect("notify::active", lambda r, _p: r.syncing or (widgets.save_settings(meta_code_mode=r.get_active()),
                                                               chat is not None and chat.model_changed()))
     return theming.follow_setting(row, "meta_code_mode", lambda v: row.set_active(bool(v)))
@@ -991,9 +987,8 @@ def commands_row(chat):
         row.set_active(takes and commands_on())  # (off, greyed, on a model that only reads: the setting kept)
         row.syncing = was
         row.set_sensitive(takes)
-        row.set_subtitle((wording.say("meta_settings.asks_each", note=auto_mode_note()) if auto_mode_note() else
-                          wording.say("meta_settings.run_commands_detail")) if takes else
-                         wording.say("meta_settings.only_reads", model=model_name()))
+        row.set_subtitle((wording.say("meta_settings.asks_each", note=auto_mode_note()) if auto_mode_note() else "")
+                         if takes else wording.say("meta_settings.only_reads", model=model_name()))
     row.sync = sync
     theming.follow_setting(row, "meta_commands", lambda _v: sync())
     sync()

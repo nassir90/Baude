@@ -94,7 +94,7 @@ class Settings(Adw.PreferencesDialog):
         self.version_row = update.version_row()
         group.add(self.version_row)
         spell = theming.settings_switch("Check Spelling", spelling.about(), "win.spellcheck")
-        spelling.when_made(lambda: spell.set_subtitle(spelling.about()))  # (said once it's known)
+        spelling.when_made(lambda: spell.set_subtitle(spelling.about() or ""))  # (said once it's known)
         group.add(spell)
         group.add(theming.settings_switch("Include glossary and chats in backup",
                                           paths.tilde(backup_zip()),

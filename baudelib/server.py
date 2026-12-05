@@ -490,7 +490,7 @@ class Server(ServerRunning, ServerSessions):
         paths = [path, path[:-len(".jsonl")] if path and path.endswith(".jsonl") else None,
                  bot_dir(self.state_dir, s.meta),  # (a Bot's, or a chat's that was one: its memory and its picture)
                  self.senders_path(s.id)]  # (who its messages were from, with them)
-        pi = os.path.expanduser("~/.local/share/baude/pi/sessions")  # (pi-claude's own: its session's, its id in its
+        pi = models.pi_dir("sessions")  # (pi-claude's own: its session's, its id in its
         if program == "pi" and os.path.isdir(pi):                    # name, as pi has it: <when>_<id>.jsonl)
             paths += [os.path.join(pi, n) for n in sorted(os.listdir(pi)) if any(i in n for i in names)]
         went = []

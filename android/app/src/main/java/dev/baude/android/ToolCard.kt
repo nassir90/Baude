@@ -91,7 +91,8 @@ fun MessageChatBubble(call: Call) {
     val name = listed?.bot?.name?.ifBlank { null } ?: listed?.title?.ifBlank { null } ?: Wording.Senders.chatUnnamed
     val host = call.input.optString("host").ifBlank { null } ?: found?.first?.let { Mesh.label(it) }
     val bits = listOfNotNull(Wording.Senders.toWho(who = name).let { if (host != null) Wording.Senders.on(who = it, where = host) else it },
-        if (call.state == "running") (if (call.input.optBoolean("wait", true)) Wording.Senders.waitingAnswer else Wording.Senders.sending) else null)
+        if (call.state == "running") (if (call.input.optBoolean("wait", true)) Wording.Senders.waitingAnswer else Wording.Senders.sending)
+        else if (call.state == "error") Wording.Senders.notSent else null) // (couldn't be sent: why under it, #572)
     Column(Modifier.fillMaxWidth()) { // (the bubble and, waited for, what came back under it: one item's)
     AgentBubble(true, found?.let { (h, s) -> s.takeIf { it.bot != null }?.let { Contact(h, it) } }, name.takeIf { listed?.bot != null },
         head = {
@@ -100,6 +101,9 @@ fun MessageChatBubble(call: Call) {
         }) {
         SelectionContainer { Prose(call.input.optString("text")) }
     }
+    if (call.state == "error") Text(call.outputs.firstOrNull()?.text?.trim()?.split(Regex("\\s+"))?.joinToString(" ")
+        ?.ifBlank { null } ?: Wording.Senders.notSent, style = Type.caption, color = c.error,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp))
     // (waited for: what that chat said back, under it, as Baude's MeshCard has it)
     val said = call.outputs.firstOrNull()?.text?.let { t ->
         try { org.json.JSONObject(t).let { it.optString("answer").ifBlank { it.optString("said_so_far") } } } catch (_: Exception) { "" }
@@ -119,7 +123,7 @@ fun ToolCard(call: Call, ask: Ask?, answer: @Composable (Ask) -> Unit, view: ((C
              background: ((Call) -> Unit)? = null) {
     call.askId?.let { id -> Mesh.tick.value; if (inInbox(id)) return AskInChat(id) } // (the ask it made in its place,
     // while it's in the Inbox: drawn as a call is)
-    if (call.name == "mcp__mesh__message_chat" && ask == null && call.state != "error" && call.state != "interrupted")
+    if (call.name == "mcp__mesh__message_chat" && ask == null && call.state != "interrupted")
         return MessageChatBubble(call) // (a message to another chat: as that chat draws it, BaudeInternal#427)
     val outer = LocalBaude.current
     val state = call.state

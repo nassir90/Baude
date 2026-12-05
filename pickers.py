@@ -3,7 +3,6 @@ press_opens_dropdowns), the model, host and kubeconfig context pickers, tree lis
 label that fades where it's cut (FadeLabel), and ⌘K's palette (RefPalette).
 """
 import math
-import os
 import re
 import sys
 
@@ -1100,10 +1099,6 @@ class FadeLabel(Gtk.Label):
             if shift:
                 s.restore()
         snapshot_faded(snapshot, draw, width, height, at_start=rtl)
-
-
-def _data_home():
-    return os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
 
 
 # the glossary's search: ⌘K on macOS (GTK calls Command Meta there), Ctrl+K elsewhere, as editors have it

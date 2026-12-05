@@ -146,9 +146,11 @@ CSS = tokens.css("""
 .baude-frame { background-color: @baude_frame; box-shadow: none; }
 /* Emission and app tab bars: no fine vertical separator lines between tabs, and no headerbar shade/fill on the frame */
 tabbar tabbox > separator { background: none; opacity: 0; }
-/* (the tab a Bot's acting in, ringed in the accent as the page's edges glow: BaudeInternal#483, the "ring" mockup) */
-.tab-agent-ring tabbar tab.needs-attention { box-shadow: inset 0 0 6px 1px alpha(@accent_color, 0.55), inset 0 0 0 1px alpha(@accent_color, 0.35); background-image: none; }
-.tab-agent-ring tabbar tab.needs-attention > * { background-image: none; }
+/* (the tab a Bot's acting in, glowing in the accent as the page's edges do, no underline: BaudeInternal#483) */
+.tab-agent-inset tabbar tab.needs-attention, .tab-agent-outset tabbar tab.needs-attention { background-image: none; }
+.tab-agent-inset tabbar tab.needs-attention > indicator, .tab-agent-outset tabbar tab.needs-attention > indicator { opacity: 0; }
+.tab-agent-inset tabbar tab.needs-attention { box-shadow: inset 0 0 6px 1px alpha(@accent_color, 0.55), inset 0 0 0 1px alpha(@accent_color, 0.35); }
+.tab-agent-outset tabbar tab.needs-attention { margin: 4px 5px; box-shadow: 0 0 7px 2px alpha(@accent_color, 0.5), 0 0 0 1px alpha(@accent_color, 0.45); }  /* (in from its slot: the tab bar clips what's drawn past it) */
 tabbar.inline .box, .baude-frame tabbar .box, .side-panel tabbar .box { background-color: transparent; box-shadow: none; }
 /* (square; its edge a border, inside it: a ring outside it was clipped where it meets the bar above) */
 .baude-inside { background-color: @baude_inside; border: 1px solid @baude_rule; }

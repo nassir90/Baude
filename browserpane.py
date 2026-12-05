@@ -1522,8 +1522,9 @@ class BrowserPane(Gtk.Box):
         """The tab the Bot's at its tools in, marked (BaudeInternal#483): attention, libadwaita's own glow under it;
         face, the Bot's picture at its start; ring, the accent round the whole tab, as the page's edges glow."""
         style = self.TAB_AGENT
-        (self.add_css_class if style == "ring" else self.remove_css_class)("tab-agent-ring")
-        page.set_needs_attention(on and style in ("attention", "ring"))
+        for kind in ("inset", "outset"):
+            (self.add_css_class if style == kind else self.remove_css_class)(f"tab-agent-{kind}")
+        page.set_needs_attention(on and style in ("attention", "inset", "outset"))
         if style == "face":
             if on and getattr(page, "face_icon", None) is None:
                 page.face_icon = initials_texture(self.name or "Bot")

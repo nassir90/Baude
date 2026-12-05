@@ -3,7 +3,6 @@ what you said, the reply as it comes, and the asks it makes on the way (a read t
 """
 import html
 import json
-import os
 import re
 import threading
 import time
@@ -22,7 +21,7 @@ import widgets  # noqa: E402
 import refkinds  # noqa: E402
 import markdownview  # noqa: E402
 import chatparts  # noqa: E402
-from baudelib import toolnames, wording  # noqa: E402
+from baudelib import paths, toolnames, wording  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
 from meta import (  # noqa: E402
     CODE_LINES, COMMAND_TOOLS, EDIT_TOOLS, NAME, READ_TOOLS, REF_COLOR, REF_RE, api_doc, auto_mode_note, available,
@@ -627,7 +626,6 @@ class MetaCards:
     def ask_permission(self, agent, rid, name, inp):
         """A read outside its folders, not of anything referenced, or a command Auto mode held back: the user's asked,
         as Baude asks in its Manual mode, Allow or Deny."""
-        home = lambda v: str(v or "").replace(os.path.expanduser("~"), "~", 1)  # noqa: E731
         code = None
         if name == "Bash":
             why = str(inp.get("description") or "").strip().rstrip(".")
@@ -635,7 +633,7 @@ class MetaCards:
                 wording.say("meta_asks.run")
             code = trimmed(str(inp.get("command") or ""), 600)
         elif name in EDIT_TOOLS:
-            path = home(inp.get("file_path"))
+            path = paths.tilde(str(inp.get("file_path") or ""))
             text = wording.say("meta_asks.edit", path=path) if name == "Edit" else \
                 wording.say("meta_asks.write", path=path)
             code = trimmed(str(inp.get("content") or ""), 600) if name == "Write" else trimmed("\n".join(
@@ -646,7 +644,7 @@ class MetaCards:
         elif name == "WebSearch":
             text = wording.say("meta_asks.search_web", query=inp.get("query") or "")
         else:
-            path = home(inp.get("file_path") or inp.get("path") or inp.get("pattern") or inp.get("glob"))
+            path = paths.tilde(str(inp.get("file_path") or inp.get("path") or inp.get("pattern") or inp.get("glob") or ""))
             text = wording.say("meta_asks.read", path=path) if name == "Read" else \
                 wording.say("meta_asks.grep", path=path) if name == "Grep" else \
                 wording.say("meta_asks.glob", path=path) if name == "Glob" else \

@@ -25,10 +25,28 @@ class Host:
         return None if self.remote is None else repr(sorted(wire.place(self.where).items()))
 
     def ask(self, op, msg, done):
-        """A request of the host process there: done(reply) on the main thread; an error's reply is {"error": why}."""
+        """A request of the host process there (another one's Remote, or this machine's own, over its socket):
+        done(reply) on the main thread; an error's reply is {"error": why}."""
         def got(r):
             done({"error": wire.said(r) or wording.say("host_status.no_answer")} if r.get("op") == "error" else r)
-        self.remote.request({"op": op, **{k: v for k, v in msg.items() if v is not None}}, got)
+        msg = {"op": op, **{k: v for k, v in msg.items() if v is not None}}
+        if self.remote is not None:
+            return self.remote.request(msg, got)
+
+        def run():
+            try:
+                ch, _info = wire.reach(self.where, timeout=10)
+                try:
+                    ch.send({**msg, "req": 1})
+                    while (r := ch.reply()) is not None and r.get("req") != 1:
+                        pass
+                finally:
+                    ch.close()
+            except (OSError, ValueError) as e:
+                r = {"op": "error", "error": str(e)}
+            r = r or {"op": "error", "error": wording.say("host_status.no_answer")}
+            GLib.idle_add(lambda: got(r) and False)
+        threading.Thread(target=run, daemon=True, name=op).start()
 
 
 def picked(win):
@@ -39,16 +57,17 @@ def picked(win):
 
 
 class Follow:
-    """A kube_follow on a host, on a connection of its own (the host ends its kubectl when that goes): on_text(f, text)
-    as a log's lines come, on_rows(f, reply) as a watched list changes, on_contexts(f, reply) as the kubeconfig's
-    contexts do, on_end(f, code, said, removed) once it ends by itself (removed: its context went from the kubeconfig);
-    all on the main thread. stop() ends it: nothing more is handed on."""
+    """A kube_follow (op "kube") or docker_follow (op "docker") on a host, on a connection of its own (the host ends
+    its kubectl or docker when that goes): on_text(f, text) as a log's lines come, on_rows(f, reply) as a watched list
+    changes, on_contexts(f, reply) as the kubeconfig's contexts do, on_end(f, code, said, removed) once it ends by
+    itself (removed: its context went from the kubeconfig); all on the main thread. stop() ends it: nothing more is
+    handed on."""
     REQ = 1
 
-    def __init__(self, where, msg, on_end, on_text=None, on_rows=None, on_contexts=None):
+    def __init__(self, where, msg, on_end, on_text=None, on_rows=None, on_contexts=None, op="kube"):
         self.on_end, self.on_text, self.on_rows, self.on_contexts = on_end, on_text, on_rows, on_contexts
-        self.ch, self.stopped, self.seen = None, False, 0
-        threading.Thread(target=self._run, args=(where, msg), daemon=True, name="kube-follow").start()
+        self.ch, self.stopped, self.seen, self.op = None, False, 0, op
+        threading.Thread(target=self._run, args=(where, msg), daemon=True, name=f"{op}-follow").start()
 
     def _run(self, where, msg):
         try:
@@ -61,20 +80,20 @@ class Follow:
             ch.close()
             return
         ch.keep_alive()
-        ch.send({"op": "kube_follow", "req": self.REQ, **{k: v for k, v in msg.items() if v is not None}})
+        ch.send({"op": f"{self.op}_follow", "req": self.REQ, **{k: v for k, v in msg.items() if v is not None}})
         end = (1, wording.say("host_status.connection_dropped"), False)
         try:
             for r in ch:
                 if r.get("req") != self.REQ:
                     continue
                 op = r.get("op")
-                if op == "kube_text" and self.on_text is not None:
+                if op == f"{self.op}_text" and self.on_text is not None:
                     GLib.idle_add(self._hand, self.on_text, r.get("text") or "")
                 elif op == "kube_rows" and self.on_rows is not None:
                     GLib.idle_add(self._hand, self.on_rows, r)
                 elif op == "kube_contexts" and self.on_contexts is not None:
                     GLib.idle_add(self._hand, self.on_contexts, r)
-                elif op == "kube_end":
+                elif op == f"{self.op}_end":
                     end = (r.get("code") or 0, r.get("said") or "", bool(r.get("removed")))
                     break
                 elif op == "error":

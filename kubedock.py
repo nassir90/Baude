@@ -256,17 +256,11 @@ class ShellTab(DockTab):
     def start(self):
         """kubectl exec -it in the container picked: bash if it has it, else sh. The one before is ended first. Only
         while its cluster is still in the kubeconfig (as it was shown: its server too), and only on that server."""
-        import multiplexterm
         self.stop()
         i = self.container.get_selected()
         if not 0 <= i < len(self.containers):
             return
-        if (dep := multiplexterm.missing()) is not None:  # (what the shell shows instead: VTE, and how it's installed)
-            import depsview
-            if self.slot.get_first_child() is None:
-                missing = depsview.Missing()
-                missing.show(dep, "multiplex.terminal_menu")
-                self.slot.append(missing)
+        if self.show_missing():
             return
         self.starting = token = object()
 
@@ -278,6 +272,18 @@ class ShellTab(DockTab):
                 return self.gone()
             self._open(i)
         self.still_there(checked)
+
+    def show_missing(self):
+        """Whether VTE (the app's own library) isn't here: what the shell shows instead, and how it's installed."""
+        import multiplexterm
+        if (dep := multiplexterm.missing()) is None:
+            return False
+        if self.slot.get_first_child() is None:
+            import depsview
+            missing = depsview.Missing()
+            missing.show(dep, "multiplex.terminal_menu")
+            self.slot.append(missing)
+        return True
 
     def _open(self, i):
         import multiplexterm

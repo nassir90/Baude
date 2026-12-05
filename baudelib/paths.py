@@ -1,5 +1,5 @@
 """The XDG base folders, with parts joined on: $XDG_<KIND>_HOME, or the spec's default where that's unset or empty;
-and a home folder said as ~ (tilde).
+and a home folder said as ~ (tilde) and back (untilde).
 Read each call, so a test that points one elsewhere is followed. No GTK."""
 import os
 
@@ -29,4 +29,11 @@ def tilde(path, home=None):
     home = (os.path.expanduser("~") if home is None else home).rstrip("/")
     if home and path and (path == home or path.startswith(home + "/")):
         return "~" + path[len(home):]
+    return path
+
+
+def untilde(path, home=None):
+    """tilde's reverse: a leading ~ as the home folder (this machine's, else home: another's)."""
+    if path == "~" or path.startswith("~/"):
+        return ((os.path.expanduser("~") if home is None else home).rstrip("/") + path[1:]) or "/"
     return path

@@ -268,6 +268,7 @@ class TerminalWindow(Adw.ApplicationWindow):
                 self.set_icon_name(multiplex.APP_ID)
         self.pane, self.back = pane, back
         self.holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.holder.add_css_class("skin-tabs")  # (a theme's art for its tabs: themeskin's)
         self.holder.append(pane)
         widgets.inside(self.holder, under_bar=True)
         view = Adw.ToolbarView(content=self.holder)

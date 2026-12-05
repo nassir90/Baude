@@ -250,7 +250,17 @@
               "source": [
                 {
                   "issue": "BaudeInternal#449"
+                },
+            {
+              "said": "Picked from the mockups of Blender renders: Christmas's address bar A (an oak mantel under snow), its tabs A (gift tags on twine, the picked one cream, the others kraft); Aero's address bar A (a blue glass capsule with bubbles), its tabs A (glass pills, the picked one blue, the others clear); the gift tag's string is cut off at the left (paraphrased)",
+              "rule": "Under a theme package whose skin has address and tabs art (Christmas's, Aero's), Emission's address bar and the tabs of Emission's and Multiplex's windows are drawn on it: each piece rendered as a real 3D object in Blender (Cycles, AgX) and cut into 3-slice art, its ends drawn as rendered at 1x and 2x and its middle repeated to any width, never stretched; the picked tab on its own art, the words in the skin's ink. Christmas: the address bar an oak mantel with snow and holly, a cream label for the address; the tabs gift tags on twine, the picked one cream, the others kraft, the whole string and eyelet in the picture. Aero: the address bar a blue glass capsule with bubbles off its ends; the tabs glass pills, the picked one blue, the others clear. One implementation (themeskin) for all three windows; a skin without the art leaves them in the theme's colours",
+              "decided": "2026-12-05",
+              "source": [
+                {
+                  "issue": "BaudeInternal#449"
                 }
+              ]
+            }
               ]
             }
           ]

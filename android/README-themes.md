@@ -183,6 +183,13 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   the frame.
 - `accent`: the accent of what's drawn on its cards (Christmas's red if none); `fonts.titleScale`: how much bigger
   titles are in the title font than the app's (1.18 if none).
+- `address` and `tabs` (the desktop's): Emission's address bar and the tabs of Emission's and Multiplex's windows on
+  3-slice art: `art` (a picture at 1x; `art2x` at 2x) whose left and right `slice` (pixels at 1x) are its ends,
+  drawn as they are, and whose middle repeats to the widget's width; `middle` (`middle2x`) is that middle's opaque
+  part alone, laid under it to close a join drawn off a whole pixel. `height` is the widget's, `padding` (top, right,
+  bottom, left) puts its words on the art's field, in `ink`; `tabs` gives the picked tab its own `selected`
+  (`selected2x`, `selectedMiddle`, `selectedMiddle2x`) and `selectedInk`. Without `art`, they're drawn as the theme's
+  colours have them.
 
 ## How it behaves on the phone
 
@@ -232,7 +239,8 @@ The package is unpacked once into `$XDG_CACHE_HOME/baude/theme-packages/<sha256>
   (`gtk-enable-animations`) a still frame, drawn again only when something changes.
 - **The skin** (`themeskin.py`): the sidebar's chats as `cards` (a top-level chat and its sub-chats one card, in a
   row each), folder names in the `title` font, the sidebar's top on `glass`, the Inbox's asks on the `cards`' set (by their Bot), the
-  side panel's pages as the `shelf`'s presents. One CSS provider over the theme's colours; the few small pictures it
+  side panel's pages as the `shelf`'s presents, Emission's address bar and Emission's and Multiplex's tabs on the
+  `address` and `tabs` art. One CSS provider over the theme's colours; the few small pictures it
   needs (stamps, labels) are drawn into the package's cache folder.
 - **Off**: with no package picked, or one without a scene, none of it's loaded: no GLArea, no GL, no ticks, none of
   these modules imported. Picking another theme deletes every GL object the scene made.

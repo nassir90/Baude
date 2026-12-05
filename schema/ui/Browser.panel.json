@@ -377,7 +377,7 @@
   "decisions": [
     {
       "said": "(BaudeInternal#512, paraphrased) the browser tools should be based on online research into the most efficient browser-use protocol",
-      "rule": "A Bot's browser screenshot is 768 px on its longer side unless the agent asks for a width (zoom gives a region at full detail), and reaches every agent as a picture: a Codex chat's transcript keeps an MCP tool's pictures as pictures, never as base64 text. Every app's browser (desktop and phone) answers the same.",
+      "rule": "A Bot's browser screenshot is 768 px on its longer side unless the agent asks for a width (zoom gives a region at full detail), and is sent as an MCP image block; a Codex chat's transcript (what its chat shows, and what reads it later) keeps an MCP tool's pictures as pictures, never as base64 text. Every app's browser (desktop and phone) answers the same.",
       "decided": "2026-12-05",
       "source": [
         {

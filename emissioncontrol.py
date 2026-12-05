@@ -630,6 +630,9 @@ class Control:
     def op_get_text(self, msg, answer):
         t = self.tab(msg)
         cap = int(msg.get("max_chars") or 50000)
+        if (pdf := getattr(t.web, "pdf_text", lambda _cap: None)(cap)) is not None:  # (a PDF in Emission's viewer:
+            return self.js(t, pdf, answer, lambda text: answer(  # its text, every page)
+                {**self.describe(t), "text": text}), page=True)
         self.js(t, f"const el = document.querySelector('main, article, [role=main]') || document.body;"
                    f"const t = (el.innerText || ''); return t.length > {cap} ? t.slice(0, {cap}) + "
                    f"'\\n(… ' + (t.length - {cap}) + ' more characters)' : t", answer,

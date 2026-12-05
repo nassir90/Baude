@@ -15,6 +15,7 @@ from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from baudelib import errorbook, wording  # noqa: E402  (its words, Baude's browser's: schema/copy)
 from baudelib.emissionlink import blocks_tracking, data_home, note_leftover  # noqa
 from emissioncore import CONSOLE_JS, address, download_path, failure_page, for_bots, once  # noqa: E402
+import emissionpdf  # noqa: E402  (PDFs shown in Emission's own PDF.js viewer)
 from emissionmac import MacWeb  # noqa: E402
 
 
@@ -142,7 +143,7 @@ class GtkWeb:
         window.opener)."""
         from gi.repository import WebKit
         self.WebKit = WebKit
-        self.window = self.popup = self.closed = None
+        self.window = self.popup = self.closed = self.pdf = None
         if opener is not None:
             self.view = WebKit.WebView(related_view=opener, hexpand=True, vexpand=True)
         else:
@@ -154,6 +155,8 @@ class GtkWeb:
         self.view.connect("script-dialog", self.script_dialog)
         self.view.connect("authenticate", self.authenticate)
         self.view.connect("run-file-chooser", self.file_chooser)
+        self.view.connect("decide-policy", self.decide)
+        emissionpdf.registered(self.view.get_context())
         self.held = []  # (what WebKit waits on an answer to, kept till it's given)
         if opener is None and for_bots(profile):
             self.view.get_user_content_manager().add_script(WebKit.UserScript.new(  # (the page's console kept)
@@ -336,8 +339,44 @@ class GtkWeb:
             wipe()
         net.get_website_data_manager().clear(WebKit.WebsiteDataTypes.ALL, 0, None, cleared)
 
+    def decide(self, view, decision, kind):
+        """A PDF the page itself is (its main frame's response): handed to a download, kept for the viewer, which is
+        put in its place under the PDF's address as its load stops (failed), as a failure page is: going back, forward
+        or reloading to it leaves the tab's history as it was (emissionpdf)."""
+        T = self.WebKit.PolicyDecisionType
+        if kind == T.NAVIGATION_ACTION:
+            action = decision.get_navigation_action()
+            url = action.get_request().get_uri()
+            if action.get_navigation_type() != self.WebKit.NavigationType.RELOAD or not emissionpdf.showing(view) \
+                    or url != view.get_uri():
+                return False
+            decision.ignore()  # (the viewer reloaded: WebKit's reload would add to the tab's history, so its PDF's
+            token = emissionpdf.expect(view, url)  # fetched again instead, and opened in it)
+            view.download_uri(url)
+            self.run_js(emissionpdf.reopen_js(token), lambda *_: None, page=True)
+            return True
+        if kind != T.RESPONSE or not decision.is_main_frame_main_resource():
+            return False
+        response = decision.get_response()
+        if not emissionpdf.is_pdf(response):
+            return False
+        self.pdf = (response.get_uri(), emissionpdf.expect(view, response.get_uri(), emissionpdf.file_name(response)))
+        decision.download()
+        return True
+
+    def pdf_text(self, cap):
+        """A body (run in the page's own world) giving the PDF's text, if its page is the PDF viewer; or None."""
+        return emissionpdf.text_js(cap) if self.view is not None and emissionpdf.showing(self.view) else None
+
     @classmethod
     def download_started(cls, _session, download):
+        if (token := emissionpdf.claim(download)) is not None:
+            download.set_allow_overwrite(True)
+            download.connect("decide-destination", lambda d, _name: (
+                d.set_destination(emissionpdf.destination(token)), True)[1])
+            download.connect("failed", lambda _d, error: emissionpdf.finished(token, error.message))
+            download.connect("finished", lambda _d: emissionpdf.finished(token))
+            return
         state = {"path": None, "why": None}
 
         def destination(d, name):
@@ -358,6 +397,11 @@ class GtkWeb:
 
     def failed(self, view, _event, url, error):
         W = self.WebKit
+        pdf, self.pdf = self.pdf, None
+        if pdf is not None and pdf[0] == url and pdf[1] in emissionpdf.docs and error.matches(
+                W.PolicyError.quark(), W.PolicyError.FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE):
+            view.load_alternate_html(emissionpdf.page(pdf[1]), url, emissionpdf.VIEWER)
+            return True
         if error.matches(W.NetworkError.quark(), W.NetworkError.CANCELLED) or error.matches(
                 W.PolicyError.quark(), W.PolicyError.FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE):
             return False  # (a load stopped, or handed to a download: no failure)
@@ -582,6 +626,7 @@ class GtkWeb:
         if view is None:
             return
         self.views.pop(view, None)
+        emissionpdf.dropped(view)
         self.window = self.popup = self.closed = None
 
         def gone():

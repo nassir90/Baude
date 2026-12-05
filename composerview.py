@@ -13,7 +13,7 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
 from baudelib import tokens, wire, wording  # noqa: E402
-from widgets import code_scale, ensure_icons, tab_step  # noqa: E402
+from widgets import code_scale, ensure_icons, scroll_end, tab_step  # noqa: E402
 from markdownview import BULLET, INDENT_STEP, MarkdownView, SUB_BULLET, _ITEM, bullet_for, fence_spans  # noqa: E402
 
 
@@ -871,7 +871,7 @@ class Composer(Gtk.Overlay):
     def _scrollbar(self):
         self.scrollbar_soon = None
         adj = self.scroll.get_vadjustment()
-        want = Gtk.PolicyType.AUTOMATIC if adj.get_upper() > adj.get_page_size() + 0.5 else Gtk.PolicyType.EXTERNAL
+        want = Gtk.PolicyType.AUTOMATIC if scroll_end(adj) > 0.5 else Gtk.PolicyType.EXTERNAL
         if self.scroll.get_policy()[1] != want:
             self.scroll.set_policy(Gtk.PolicyType.NEVER, want)
         return GLib.SOURCE_REMOVE
@@ -953,7 +953,7 @@ def pass_edge_scroll(scroll):
 
     def on_scroll(ctl, _dx, dy):
         adj = scroll.get_vadjustment()
-        value, top, end = adj.get_value(), adj.get_lower(), adj.get_upper() - adj.get_page_size()
+        value, top, end = adj.get_value(), adj.get_lower(), scroll_end(adj)
         if not (dy < 0 and value <= top or dy > 0 and value >= end - 0.5 or end <= top):
             return False  # (its own to scroll)
         outer = scroll.get_parent()
@@ -963,7 +963,7 @@ def pass_edge_scroll(scroll):
             return False
         oadj = outer.get_vadjustment()
         step = dy if ctl.get_unit() == Gdk.ScrollUnit.SURFACE else dy * oadj.get_page_size() ** (2 / 3)
-        oadj.set_value(min(max(oadj.get_value() + step, oadj.get_lower()), oadj.get_upper() - oadj.get_page_size()))
+        oadj.set_value(min(max(oadj.get_value() + step, oadj.get_lower()), scroll_end(oadj)))
         return True
 
     ctl.connect("scroll", on_scroll)

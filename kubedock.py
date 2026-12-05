@@ -17,7 +17,7 @@ from codeview import CodeView  # noqa: E402
 from kubedata import KUBE_LOG_LINES, KUBE_LOG_TAIL  # noqa: E402
 from lookupkube import kube_config_broken, kube_removed, kube_target, kube_tool  # noqa: E402
 from pickers import ellipsize_dropdown  # noqa: E402
-from widgets import INSIDE_GAP, inside, load_settings, save_settings  # noqa: E402
+from widgets import INSIDE_GAP, inside, load_settings, save_settings, scroll_end  # noqa: E402
 
 SHELL = ["sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"]
 
@@ -225,12 +225,12 @@ class LogsTab(DockTab):
         self.syncing = was
         if on:
             adj = self.logs.scroll.get_vadjustment()
-            adj.set_value(adj.get_upper() - adj.get_page_size())
+            adj.set_value(scroll_end(adj))
 
     def _moved(self, adj):
         """More lines, another size, the view moved: while following, back to the end (unless it's you dragging the
         scrollbar away from it); not following, the end reached again follows again."""
-        end = adj.get_upper() - adj.get_page_size()
+        end = scroll_end(adj)
         if adj.get_value() >= end - 2:
             if not self.following:
                 self.follow_logs(True)

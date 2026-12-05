@@ -784,7 +784,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             "cut": bool(self.busy and self.remote is None and self.proc is not None),  # (Baude's claude: cut here)
             "remote": self.remote.key if self.remote is not None else None,  # (a network session's server)
             "at_bottom": self.stick_bottom,
-            "from_bottom": adj.get_upper() - adj.get_page_size() - adj.get_value(),
+            "from_bottom": widgets.from_end(adj),
             "chunk": None if self.stick_bottom else self.view_chunk(),  # (open_at)
             "draft": widgets.typed_text(self.input), "caret": widgets.caret_of(self.input), "draft_dirty": dirty,
             "btw_draft": widgets.typed_text(self.panel.btw_ask.input),  # (a side question typed, not yet asked)

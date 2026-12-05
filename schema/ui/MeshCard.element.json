@@ -35,7 +35,7 @@
         },
         {
           "name": "subtitle",
-          "shows": "Caption size, dimmed, ellipsized, parts joined by \" · \": \"Session on <host>\" (or \"Session\") then the model's display name if known; or \"Messaged on <host>\" (or \"Messaged\"). Then at most one of: \"interrupted\", \"the wait ran out\", \"denied\", \"waiting for an answer\", \"still working\" / \"stopped waiting for it\", \"its claude exited (<code>)\", \"its host went before it answered\".",
+          "shows": "Caption size, dimmed, ellipsized, parts joined by \" · \": \"Session on <host>\" (or \"Session\") then the model's display name if known; or \"Messaged on <host>\" (or \"Messaged\"). Then at most one of: \"interrupted\", \"the wait ran out\", \"denied\", \"waiting for an answer\", \"still working\" / \"stopped waiting for it\", \"its claude exited (<code>)\", \"lost the connection to its host before it answered\".",
           "text": [
             "Session on",
             "Messaged on",
@@ -46,7 +46,7 @@
             "still working",
             "stopped waiting for it",
             "its claude exited",
-            "its host went before it answered"
+            "lost the connection to its host before it answered"
           ]
         },
         {

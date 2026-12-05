@@ -9,7 +9,7 @@ import subprocess
 import threading
 import time
 
-from baudelib import accounts, wording
+from baudelib import accounts, atomicfile, wording
 from baudelib.rpcsession import RpcSession
 from baudelib.models import CODEX_MODE_VALUES, codex_effort, codex_mode
 
@@ -383,13 +383,9 @@ def rate_limits(exe, env=None, timeout=20, profile=""):
     path = os.path.join(home, "auth.json")
 
     def credentials():
-        try:
-            with open(path, encoding="utf-8") as f:
-                auth = json.load(f)
-        except (OSError, ValueError) as exc:
-            if profile:
-                raise accounts.SignedOut(wording.say("subscriptions.codex_signed_out")) from exc
-            return None
+        auth = atomicfile.read_json(path)
+        if auth is None and profile:
+            raise accounts.SignedOut(wording.say("subscriptions.codex_signed_out"))
         if not isinstance(auth, dict):
             return None
         if auth.get("auth_mode") == "apikey" or auth.get("OPENAI_API_KEY") and not auth.get("tokens"):

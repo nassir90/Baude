@@ -22,7 +22,7 @@ import os
 import re
 import threading
 
-from baudelib import wire, wording
+from baudelib import atomicfile, wire, wording
 
 RULES = tuple(wire.DEFS["AccessRules"]["properties"])
 SIDES = ("_read", "_write")
@@ -304,8 +304,7 @@ class Access:
         self.server = server
         self.path = os.path.join(server.state_dir, FILE)
         self.lock = threading.Lock()
-        from baudelib.serverstate import _read_json
-        whole = _read_json(self.path)
+        whole = atomicfile.read_json(self.path)
         kept = whole.get("rules") if isinstance(whole, dict) and isinstance(whole.get("rules"), dict) else {}
         try:  # (its groups of hosts, which its rules can name: BaudeInternal#319)
             self.groups = clean_groups(whole.get("groups") or {}) if isinstance(whole, dict) else {}
@@ -419,9 +418,8 @@ class Access:
     def _keep(self):
         """(lock held) The rules and groups written: ValueError if they can't be (a full disk), not kept quietly
         in memory only to be lost (BaudeInternal#537)."""
-        from baudelib.serverstate import _write_json
         try:
-            _write_json(self.path, {"rules": self.rules, "groups": self.groups}, strict=True)
+            atomicfile.write_json(self.path, {"rules": self.rules, "groups": self.groups}, strict=True, indent=1)
         except OSError as e:
             raise ValueError(f"{os.path.basename(self.path)}: {e.strerror or e}") from None
 

@@ -381,7 +381,7 @@ class Mesh:
                     if r.get("op") == "error":
                         raise ValueError(wire.said(r))
                     return r
-            raise OSError("the host went before it answered")
+            raise OSError("lost the connection to the host before it answered")
         finally:
             done.set()
             ch.close()
@@ -533,7 +533,7 @@ class Mesh:
                 ch.send({"op": "attach", "session": session, "live": True, "answers": False, "req": 1})
                 got = ch.reply()
             except OSError as e:
-                return None, f"its host went, and wasn't back in time: {e}"
+                return None, f"lost the connection to its host, and it didn't come back in time: {e}"
             if got and got.get("op") == "attached":
                 ch.keep_alive()
                 return ch, got
@@ -542,7 +542,7 @@ class Mesh:
             if error and "host process is stopping" not in error:
                 return None, error
             if time.monotonic() + AGAIN_S > end:
-                return None, "its host went, and wasn't back in time"
+                return None, "lost the connection to its host, and it didn't come back in time"
             time.sleep(AGAIN_S)
 
     def waiting(self, host, session, kind, text, offset, end, done=False, title=None):
@@ -622,7 +622,7 @@ class Mesh:
                 raise ValueError(wire.said(r) or "the host didn't take it")
             dropped |= r is None  # (gone before it answered: started there, or not)
             if time.monotonic() + AGAIN_S > end:
-                raise OSError(f"its host went as the subagent was started, and wasn't back within {BACK_S} s")
+                raise OSError(f"lost the connection to its host while the subagent was starting, and it didn't come back within {BACK_S} s")
             time.sleep(AGAIN_S)
 
     def _started(self, where, key):

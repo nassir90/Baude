@@ -670,11 +670,7 @@ def own_key(folder):
     except (OSError, ValueError):
         pass
     secret = ed25519.new_secret()
-    os.makedirs(folder, exist_ok=True)
-    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(secret.hex())
-    os.replace(path + ".tmp", path)
+    atomicfile.write(path, secret.hex(), mode=0o600, strict=True)
     return secret
 
 
@@ -711,21 +707,14 @@ class Mesh:
         threading.Thread(target=self._count, daemon=True, name="mesh-versions").start()
         self.secret = own_key(server.state_dir)  # (this member's key: what it signs its tunnels' opens with)
         self.key = base64.b64encode(ed25519.public(self.secret)).decode()
-        try:
-            with open(os.path.join(server.state_dir, PINS), encoding="utf-8") as f:
-                pins = json.load(f)
-        except (OSError, ValueError):
-            pins = {}
+        pins = atomicfile.read_json(os.path.join(server.state_dir, PINS), {})
         self.pins = {k: v for k, v in (pins if isinstance(pins, dict) else {}).items() if wire.is_id(k) and is_key(v)}
         self.nonces = {}  # (the opens' nonces seen lately, and when: one seen again is closed)
         self.records[self.id] = {"rec": self.mine(), "got": time.time()}
-        try:
-            with open(os.path.join(server.state_dir, LINKS), encoding="utf-8") as f:
-                saved = json.load(f)
-            kept, off, found, unlinked = (v if isinstance(v := saved.get(k), list) else []
-                                          for k in ("links", "inactive", "found", "unlinked"))
-        except (OSError, ValueError, AttributeError):
-            kept, off, found, unlinked = [], [], [], []
+        saved = atomicfile.read_json(os.path.join(server.state_dir, LINKS))
+        saved = saved if isinstance(saved, dict) else {}
+        kept, off, found, unlinked = (v if isinstance(v := saved.get(k), list) else []
+                                      for k in ("links", "inactive", "found", "unlinked"))
         self.inactive = {x for x in off if wire.is_id(x)}  # (members deactivated here: deactivate)
         self.unlinked = {x for x in unlinked if wire.is_id(x)}  # (members unlinked here: not linked to straight)
         self.remembered = {}  # (member id -> {name, names, seen}: those linked to straight, Found's)

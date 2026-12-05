@@ -34,7 +34,7 @@ import sys
 import hashlib
 import zipfile
 
-from baudelib import tokens
+from baudelib import atomicfile, paths, tokens
 
 GROUPS = ("libadwaita", "baude")  # (what a theme's colours may set)
 CONTEXTS = ("light", "dark")
@@ -48,7 +48,7 @@ ALPHA = re.compile(r"alpha\(\{([\w.-]+)\}, ([\d.]+)\)")  # (a colour made of ano
 
 
 def folder():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "themes")
+    return paths.data_dir("baude", "themes")
 
 
 def check_name(name):
@@ -267,10 +267,8 @@ def install_package(path):
     with zipfile.ZipFile(path) as z:
         if "tokens.json" in z.namelist():
             colours(json.loads(z.read("tokens.json")))
-    where = os.path.join(folder(), name)
-    os.makedirs(where, exist_ok=True)
-    shutil.copyfile(path, os.path.join(where, PACKAGE_FILE + ".new"))
-    os.replace(os.path.join(where, PACKAGE_FILE + ".new"), os.path.join(where, PACKAGE_FILE))
+    with open(path, "rb") as f:
+        atomicfile.write(os.path.join(folder(), name, PACKAGE_FILE), f.read(), strict=True)
     return name
 
 
@@ -434,9 +432,7 @@ def save(name, css=None, tokens_doc=None):
             if os.path.exists(path):
                 os.remove(path)
             continue
-        with open(path + ".new", "w", encoding="utf-8") as fh:
-            fh.write(data)
-        os.replace(path + ".new", path)
+        atomicfile.write(path, data, strict=True)
     return before
 
 

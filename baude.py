@@ -32,6 +32,7 @@ import baudelib.client  # noqa: E402  (servers on the network and their sessions
 import baudelib.hosts  # noqa: E402  (this machine's host process, started when it's wanted: see baudelib/hosts.py)
 import baudelib.emissionlink  # noqa: E402  (each Emission running here, told to quit: Quit Baude)
 from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
+from baudelib import paths  # noqa: E402
 
 
 def macos_fonts():
@@ -342,8 +343,7 @@ class BaudeApp(Adw.Application):
 
 
 def debug_report_path():
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, "baude", f"debug-{os.getpid()}.txt")
+    return paths.cache_dir("baude", f"debug-{os.getpid()}.txt")
 
 
 def window_state(win):

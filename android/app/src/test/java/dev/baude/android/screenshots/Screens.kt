@@ -2462,6 +2462,19 @@ Which one leads the listing?
         chat.senders["u1"] = Msg.StoredSender(kind = "bot", name = "Juniper", host = "h1", session = other)
         render("10h-chat-agent-messages") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
     }
+    /** A message to another chat that couldn't be sent (#572): its bubble as ever, "couldn't send" on its line, why
+     * under it, once, in the error colour; not a red card naming the chat again. */
+    @Test fun chatAgentMessageFailed() {
+        val chat = Mesh.openChat("h1", "a")
+        settle()
+        chat.lines.clear()
+        val other = Mesh.sessions["h1"]?.firstOrNull { it.id != "a" }?.id ?: "b"
+        dev.baude.android.took(chat.calls, chat.lines, Line("call", org.json.JSONObject().put("id", "m2")
+            .put("name", "mcp__mesh__message_chat").put("input", org.json.JSONObject().put("session", other)
+                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?")).toString()))
+        chat.calls.byId.getValue("m2").result("lost the connection to the host before it answered", true, emptyList())
+        render("10i-chat-agent-message-failed") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
     /** MCP tools named: a ToolSearch loading the mesh's tools (its input open), a mesh tool's card, and a Slack
      * connector's tool asking to run, the host's info saying how its tools are named. */
     @Test fun chatMcpNames() {

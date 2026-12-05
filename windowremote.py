@@ -13,6 +13,7 @@ import time
 import urllib.parse
 from baudelib.claude import claude_env, claude_exe, MODELS, spent_since
 from baudelib import deps  # noqa: E402  (what a program run here needs: claude for /logout)
+from baudelib import paths  # noqa: E402
 from baudelib import claude as claudelib  # (its ClaudeProc: Baude's is it, on the GTK main loop)
 from baudelib.transcripts import find_session, history_items, session_file
 import baudelib.client  # noqa: E402  (servers on the network and their sessions: see baudelib/client.py)
@@ -253,13 +254,23 @@ class MeshCard(ToolCard):
         elif reply.get("exited") is not None:
             bits.append(f"its claude exited ({reply['exited']})")
         elif reply.get("lost"):
-            bits.append("its host went before it answered")
+            bits.append("lost the connection to its host before it answered")
         self.title.set_markup(f"<b>{html.escape(title)}</b>")
         self.sub.set_text(" · ".join(bits))
         if self.bubble is not None:
-            plain = self.state != "error" and self.asking is None  # (failed, or asked about: its card's frame and
-            (self.frame.remove_css_class if plain else self.frame.add_css_class)("tool-card")  # line back, its
-            self.head.set_visible(not plain)  # error or its buttons in it, as any call's)
+            plain = self.asking is None  # (asked about: its card's frame and line back, its buttons in it, as any
+            (self.frame.remove_css_class if plain else self.frame.add_css_class)("tool-card")  # call's; failed: the
+            self.head.set_visible(not plain)  # bubble alone, why under it, BaudeInternal#572)
+            failure = getattr(self, "failure", None)
+            if failure is not None:
+                bits.append(wording.say("senders.not_sent"))
+                if getattr(self, "failure_label", None) is None:
+                    self.failure_label = Gtk.Label(label=failure, xalign=0, wrap=True, selectable=True,
+                                                   wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["error", "caption"],
+                                                   margin_start=4)
+                    self.frame.append(self.failure_label)
+                self.failure_label.set_label(failure)
+                self.remove_css_class("error")  # (its words as they were: only why it failed in the error colour)
             if self.state == "running":
                 bits.append(wording.say("senders.waiting_answer") if self.input.get("wait", True) is not False
                             else wording.say("senders.sending"))
@@ -330,6 +341,13 @@ class MeshCard(ToolCard):
             reply = None if is_error else json.loads("\n".join(texts))
         except ValueError:
             reply = None
+        failed = is_error or isinstance(reply, dict) and isinstance(reply.get("error"), str)  # (as the tool said)
+        if failed and self.bubble is not None:  # (a message that couldn't be sent: its bubble
+            why = reply.get("error") if isinstance(reply, dict) else "\n".join(texts)
+            self.failure = " ".join(str(why).split()) or wording.say("senders.not_sent")  # as it was, why
+            if self.asking is not None:                                                      # under it, once: #572)
+                self.answered()
+            return self.set_state("error")
         if not isinstance(reply, dict):  # (refused, or failed: as the tool said it, under Error)
             return super().set_result(content, is_error)
         if self.asking is not None:
@@ -763,7 +781,7 @@ class WindowRemote:
 
         def full():  # (the path typed, absolute: ~ the host's home)
             t = entry.get_text().strip() or "~"
-            return home.rstrip("/") + t[1:] if t == "~" or t.startswith("~/") else t
+            return paths.untilde(t, home)
 
         def put(path):  # (a folder gone into: its path, with a / to list what's in it)
             entry.set_text(path.rstrip("/") + "/" if path.rstrip("/") else "/")

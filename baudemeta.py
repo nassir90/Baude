@@ -14,7 +14,7 @@ import uuid
 
 import lookup
 from baudelib.claude import claude_exe
-from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
+from baudelib import atomicfile, wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 from lookup import CATALOGUE_TTL
 
 import gi
@@ -37,6 +37,7 @@ from sessionlist import (  # noqa: E402
     HERE_HOST, THIS_MACHINE, bot_picture, chat_group, chat_groups, host_key, is_desktop, last_used, made_groups,
     network, remote_info, remote_name, remote_path,
 )
+from baudelib import paths  # noqa: E402
 
 
 # ------------------------------------------------------------- side panel --
@@ -100,18 +101,14 @@ _META = []
 
 
 def meta_path():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "meta.json")
+    return paths.data_dir("baude", "meta.json")
 
 
 def meta_store():
     """Baude's conversation with Meta: its messages and its actions (the journal undo works from), one for the app,
     every window's, kept in Baude's data folder's meta.json."""
     if not _META:
-        try:
-            with open(meta_path()) as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            kept = {}
+        kept = atomicfile.read_json(meta_path(), {})
         _META.append({"messages": list(kept.get("messages") or []), "actions": list(kept.get("actions") or []),
                       "past": list(kept.get("past") or [])})  # (conversations rotated away: keep_past)
     return _META[0]
@@ -123,10 +120,7 @@ def save_meta_store():
         del store[key][:-META_KEEP]
     del store.setdefault("past", [])[:-PAST_KEEP]
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path + ".tmp", "w") as f:
-            json.dump(store, f, ensure_ascii=False)
-        os.replace(path + ".tmp", path)
+        atomicfile.write_json(path, store, ensure_ascii=False)
     except OSError as e:
         print(f"baude: Meta's conversation not kept: {e}", file=sys.stderr)
 
@@ -134,7 +128,7 @@ def save_meta_store():
 def meta_trash():
     """Where Meta's delete_chats puts transcripts: Baude's own trash folder (Move to Trash's, where there's no
     system trash), a folder each."""
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "trash")
+    return paths.data_dir("baude", "trash")
 
 
 def all_chats(sidebar):

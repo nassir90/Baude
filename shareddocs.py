@@ -17,7 +17,11 @@ def librarian():
     """The Librarian's listing, as the network lists it (this machine's first), or None."""
     found = [s for s in network().sessions() if (s.get("bot") or {}).get("name", "").strip().casefold() ==
              shared.LIBRARIAN.casefold() and not s.get("archived")]
-    found.sort(key=lambda s: not getattr(s.get("server"), "mine", False))
+    def near(s):  # (as the host's Shared.find has it: this machine's, then a reached host's, nearest first)
+        r = s.get("server")
+        return (not getattr(r, "mine", False), getattr(r, "state", "") != "alive",
+                ((getattr(r, "mesh", None) or {}).get("hops") or 99), getattr(r, "key", ""))
+    found.sort(key=near)
     return found[0] if found else None
 
 
@@ -68,11 +72,21 @@ class SharedPage(Gtk.Stack):
             r.request({"op": "bot", "session": sid, "bot": {"name": shared.LIBRARIAN, "picture": None}}, made)
 
         def made(reply):
-            self.make.set_sensitive(True)
             if reply.get("op") == "error":
                 return self.failed(wire.said(reply))
-            GLib.timeout_add(600, lambda: self.show() and False)  # (listed as a Bot once its host says so)
+            self.waiting = 0
+            GLib.timeout_add(500, self.listed)  # (shown once its host lists it a Bot; the button off till then)
         r.request({"op": "start", "prompt": "", "cwd": "~", "mode": "auto"}, started)
+
+    def listed(self):
+        """The Librarian made: shown once the network lists it (its button off meanwhile, 30 s at most)."""
+        self.waiting += 1
+        if librarian() is not None or self.waiting > 60:
+            self.make.set_sensitive(True)
+            if self.get_mapped():
+                self.show()
+            return False
+        return True
 
     def failed(self, why):
         self.make.set_sensitive(True)

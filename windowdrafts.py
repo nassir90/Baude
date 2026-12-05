@@ -2032,6 +2032,9 @@ class WindowDrafts:
         cover = self.capture_cover()
         if cover is not None:
             cover.close()
+        if self.completer.visible():
+            self.completer.hide()
+        self.refs.forget()
         if self.main_stack.get_visible_child_name() != "shared":
             self.main_stack.set_visible_child_name("shared")
             self.inbox_header(True, wording.say("shared_docs.title"))
@@ -2052,7 +2055,7 @@ class WindowDrafts:
         if self.main_stack.get_visible_child_name() == "meta":  # (what was there before it, as it was: its tab)
             back = getattr(self, "meta_back", "chat")
             self.main_stack.set_visible_child_name(back)
-            self.inbox_header(back == "inbox")
+            self.inbox_header(back in ("inbox", "shared"), wording.say("shared_docs.title") if back == "shared" else None)
         if focus is not None and not focus.is_ancestor(meta_chat):
             return
         page = self.tabs.current()

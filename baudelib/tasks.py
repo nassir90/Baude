@@ -874,7 +874,7 @@ class Tasks:
         by: the member that ran it by hand (None: a head here, or the Bot's own tools on this host; a trigger's: the
         Bot's own starter's): what the chats it starts are judged as.
         script: an inline run's, kept as its run is (under one hold of the lock: never swept between). stop_on: this
-        run's patterns (run_task's), watched as well as its task's.
+        run's texts (run_task's), watched as well as its task's.
         ValueError: its form can't be filled."""
         st = self.store(s)
         fills = (trigger or {}).get("fills")
@@ -886,8 +886,9 @@ class Tasks:
                "trigger": (trigger or {}).get("id"), "kind": kind, "payload": payload or None, "inputs": inputs,
                "status": "running", "started": now, "offset": clock()["offset"], "asks": 0,
                "command": command(task, st.script_path(task))}
-        texts = list(dict.fromkeys(p for p in [*(task.get("stop_on") or []), *(stop_on or [])]
-                                   if isinstance(p, str) and p))  # (a tasks.json's, written by hand: texts only)
+        kept = task.get("stop_on") or []
+        kept = [kept] if isinstance(kept, str) else kept  # (a tasks.json's, written by hand: one text, or texts only)
+        texts = list(dict.fromkeys(p for p in [*kept, *(stop_on or [])] if isinstance(p, str) and p))
         if texts:
             run["stop_on"] = texts
         with self.lock:

@@ -14,7 +14,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, GObject, Gio, Graphene, Gtk  # noqa: E402
 
-from baudelib import inbox, wording  # noqa: E402
+from baudelib import imagehead, wording  # noqa: E402
 from imageviews import ImageActions, image_cache_path, make_image_interactive, toast  # noqa: E402
 
 FPS = 30  # (its frames decoded at this rate, whatever the clip's own: ffmpeg's fps filter evens them out)
@@ -62,11 +62,11 @@ class Frames(GObject.Object, Gdk.Paintable):
 class Video:
     """One of an ask's clips, played while something showing it holds it (hold/release: its widget while it's mapped,
     the large view while it's the one shown), from the start each time; its last frame kept as it stops. size: (width,
-    height) as it's shown, from its bytes (inbox.mp4_size), 16:9 if they don't say."""
+    height) as it's shown, from its bytes (imagehead.mp4_size), 16:9 if they don't say."""
 
     def __init__(self, data):
         self.data, self.holds, self.gen, self.proc, self.pending = data, 0, 0, None, None
-        self.size = inbox.mp4_size(data) or (1280, 720)
+        self.size = imagehead.mp4_size(data) or (1280, 720)
         if native():
             stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(data))
             self.paintable = Gtk.MediaFile.new_for_input_stream(stream)

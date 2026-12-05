@@ -3522,6 +3522,7 @@ Obj._types.update(TYPES)
 
 
 CLI_DEFAULT = "CLI default"  # (a subscription that's its CLI's own sign-in, as every app names it: schema/copy)
+BATCH_MAX = 25  # (a batch's actions at most, as browser_batch takes: schema's constants)
 
 
 class Kube(Area):

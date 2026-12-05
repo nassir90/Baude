@@ -32,7 +32,7 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
-from baudelib import fileuri, paths, wording  # noqa: E402
+from baudelib import fileuri, imagehead, paths, wording  # noqa: E402
 import lookup  # noqa: E402,F401
 import widgets  # noqa: E402
 import chatfind  # noqa: E402
@@ -1091,7 +1091,7 @@ class FilesPage(Gtk.Box):
                 if thumbs.wanted(node.path):
                     try:
                         with open(node.path, "rb") as f:
-                            dims = widgets.image_dims(f.read(65536))
+                            dims = imagehead.size_of(f.read(65536))
                         if dims and dims[0] and dims[1]:
                             shape = max(0.25, min(4.0, dims[0] / dims[1]))
                     except OSError:

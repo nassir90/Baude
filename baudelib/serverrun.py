@@ -17,7 +17,7 @@ from pathlib import Path
 
 from baudelib import (
     access, accounts, agentproxy, atomicfile, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
-    hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, shared, telemetry, themes, transcripts,
+    hostlogin, hostqueue, hostresume, imagehead, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, shared, telemetry, themes, transcripts,
     wire, wording, worktree,
 )
 from baudelib.serverstate import (
@@ -655,7 +655,7 @@ class ServerRunning:
                 png = base64.b64decode(cap["png"], validate=True)
             except (ValueError, base64.binascii.Error):
                 raise ValueError("feedback capture isn't base64") from None
-            if len(png) > wire.CONSTANTS["IMAGE_BYTES_MAX"] or not png.startswith(b"\x89PNG\r\n\x1a\n"):
+            if len(png) > wire.CONSTANTS["IMAGE_BYTES_MAX"] or imagehead.mime_of(png) != "image/png":
                 raise ValueError("feedback capture isn't a PNG within the image limit")
             width, height = cap.get("width"), cap.get("height")
             if not all(isinstance(v, int) and not isinstance(v, bool) and 0 < v <= 10000 for v in (width, height)):

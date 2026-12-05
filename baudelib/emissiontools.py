@@ -227,7 +227,7 @@ def content(tool, result):
     what a scroll brought into view or an action changed, as text of their own)."""
     if tool in ("screenshot", "zoom") and result.get("image"):
         image = result.pop("image")
-        return [{"type": "image", "data": image, "mimeType": result.pop("mime", "image/jpeg")},
+        return [mcpserver.image(image, result.pop("mime", "image/jpeg")),
                 {"type": "text", "text": json.dumps(result, ensure_ascii=False)}]
     text = result.pop("page", None) or result.pop("text", None) if tool in ("read_page", "get_page_text") else None
     if tool == "scroll":

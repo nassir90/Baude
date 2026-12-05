@@ -29,6 +29,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -242,17 +244,64 @@ private fun DrawScope.star(c: Offset, r: Float, color: Color) {
 /** Home's cards over a scene, by what's in them (skin.json's `cards`): a Bot on a `bot` card (a greeting card); a
  * chat with sub-chats on a `group` card (a postcard), or a `big` one (a ruled letter) with three or more; a chat on
  * its own on a short card of one of the `leaf` looks, picked by its id so it keeps it. */
-fun Skin.cardFor(id: String, kids: Int, bot: Boolean): String = when {
-    bot -> cards.optString("bot", "greeting")
+fun Skin.cardFor(id: String, kids: Int, bot: Boolean, picture: ImageBitmap? = null): String = when {
+    bot -> botLook(id, picture) ?: cards.optString("bot", "greeting")
     kids >= 3 -> cards.optString("big", "letter")
     kids > 0 -> cards.optString("group", "postcard")
     else -> leafCards.let { it[Math.floorMod(id.hashCode(), it.size)] }
 }
 
+/** BaudeInternal#455 (a mockup): a Bot's own card, with BAUDE_BOT_CARD_VARIETY (or [BotCards.variety]) a: its paper,
+ * trim and ornament picked from the skin's set (cards.botLooks, else [BotCards.LOOKS]) by its id's CRC-32, as the
+ * desktop's themeskin.bot_look picks them; b: the same, its trim and ornament in its picture's dominant colour. As a
+ * kind, "bot:paper:trim:ornament:accent" (accent "" for the theme's own). */
+object BotCards {
+    var variety: String? = System.getenv("BAUDE_BOT_CARD_VARIETY")?.lowercase()?.takeIf { it == "a" || it == "b" }
+    val LOOKS = mapOf("paper" to listOf("greeting", "evergreen", "postcard", "kraft"), "trim" to listOf("rule", "ribbon", "stamp"),
+        "ornament" to listOf("bauble", "holly", "star", "none"))
+
+    /** A picture's dominant colour: its pixels in coarse bins, each weighted by how coloured it is, the heaviest's mean,
+     * kept mid-dark and saturated enough to read as a trim (themeskin.dominant's). */
+    fun dominant(picture: ImageBitmap): Color? {
+        val px = picture.toPixelMap()
+        val bins = HashMap<Int, FloatArray>()
+        val step = maxOf(1, minOf(px.width, px.height) / 32)
+        for (y in 0 until px.height step step) for (x in 0 until px.width step step) {
+            val c = px[x, y]
+            if (c.alpha < 0.5f) continue
+            val hsl = FloatArray(3)
+            androidx.core.graphics.ColorUtils.colorToHSL(android.graphics.Color.rgb((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt()), hsl)
+            val w = 0.05f + hsl[1] * (1 - Math.abs(2 * hsl[2] - 1))
+            val k = (c.red * 6).toInt() * 49 + (c.green * 6).toInt() * 7 + (c.blue * 6).toInt()
+            val a = bins.getOrPut(k) { FloatArray(4) }
+            a[0] += w; a[1] += c.red * w; a[2] += c.green * w; a[3] += c.blue * w
+        }
+        val best = bins.values.maxByOrNull { it[0] } ?: return null
+        val hsl = FloatArray(3)
+        androidx.core.graphics.ColorUtils.colorToHSL(android.graphics.Color.rgb((best[1] / best[0] * 255).toInt(),
+            (best[2] / best[0] * 255).toInt(), (best[3] / best[0] * 255).toInt()), hsl)
+        hsl[2] = hsl[2].coerceIn(0.3f, 0.5f); hsl[1] = maxOf(hsl[1], 0.45f)
+        return Color(androidx.core.graphics.ColorUtils.HSLToColor(hsl))
+    }
+}
+
+fun Skin.botLook(id: String, picture: ImageBitmap?): String? {
+    val v = BotCards.variety ?: return null
+    val own = cards.optJSONObject("botLooks")
+    var h = java.util.zip.CRC32().apply { update(id.toByteArray()) }.value
+    val parts = listOf("paper", "trim", "ornament").map { part ->
+        val set = own?.optJSONArray(part)?.let { a -> (0 until a.length()).map { a.getString(it) } }?.ifEmpty { null } ?: BotCards.LOOKS.getValue(part)
+        set[(h % set.size).toInt()].also { h /= set.size }
+    }
+    val accent = if (v == "b") picture?.let(BotCards::dominant)?.let { "%08x".format(it.toArgb()) }.orEmpty() else ""
+    return "bot:" + parts.joinToString(":") + ":" + accent
+}
+
 /** One piece of a card (the rows of one card are pieces sharing its edges): top rounds its top corners and carries
  * the stamp (a postcard's) or the hole (a tag's); bottom rounds its bottom and casts its shadow. */
-fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean, seed: Int = 0): Modifier {
+fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean, seed: Int = 0, plain: Boolean = false): Modifier {
     if (kind == "blob") return this.coversScene().liquid(skin, top = top, bottom = bottom, seed = seed)
+    if (kind.startsWith("bot:")) return botPiece(skin, kind.split(":"), top, bottom)
     val p = skin.paperOf(kind)
     val brush = tiled(p.texture)
     val cream = kind == "postcard" || kind == "note" || kind == "ticket" || kind == "airmail" || kind == "letter"
@@ -272,7 +321,7 @@ fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean, 
         val body = shape(0f)
         drawPath(body, p.paper)
         if (brush != null) drawPath(body, brush, alpha = if (cream) 0.55f else if (kind == "kraft" || kind == "tag") 0.9f else 0.25f)
-        when (kind) {
+        if (!plain) when (kind) {
             "postcard" -> {
                 val pad = 8.dp.toPx()
                 val sw = 24.dp.toPx(); val sh = sw * 1.18f
@@ -333,8 +382,87 @@ fun Modifier.cardPiece(skin: Skin, kind: String, top: Boolean, bottom: Boolean, 
     }
 }
 
+/** A Bot's own card's piece (BotCards): its paper, plain, then its trim and, on its top piece, its ornament. */
+private fun Modifier.botPiece(skin: Skin, look: List<String>, top: Boolean, bottom: Boolean): Modifier {
+    val (paper, trim, orn) = Triple(look[1], look[2], look[3])
+    val accent = look.getOrNull(4)?.ifEmpty { null }?.let { Color(it.toLong(16).toInt()) }
+    val red = skin.c(skin.postcard.o, "stamp", Color(0xFFC8261D))
+    val dark = paper == "greeting" || paper == "evergreen"
+    val trimColor = accent ?: if (dark && trim == "ribbon") skin.gold else red
+    val ornColor = accent ?: if (dark) skin.gold else red
+    val stampInk = skin.c(skin.postcard.o, "stampInk", Color(0xFFFFE9B0))
+    val divider = skin.c(skin.postcard.o, "divider", Color(0x473C1E5A))
+    return cardPiece(skin, paper, top, bottom, plain = true).drawBehind {
+        val w = size.width; val h = size.height
+        when (trim) {
+            "rule" -> {
+                val i = 4.dp.toPx(); val sw = 1.dp.toPx(); val gold = skin.gold.copy(alpha = 0.85f)
+                drawLine(gold, Offset(i, if (top) i else 0f), Offset(i, if (bottom) h - i else h), sw)
+                drawLine(gold, Offset(w - i, if (top) i else 0f), Offset(w - i, if (bottom) h - i else h), sw)
+                if (top) drawLine(gold, Offset(i, i), Offset(w - i, i), sw)
+                if (bottom) drawLine(gold, Offset(i, h - i), Offset(w - i, h - i), sw)
+            }
+            "ribbon" -> {
+                val x = w - 22.dp.toPx(); val bw = 9.dp.toPx()
+                drawRect(Color(0x40000000), Offset(x - 1, 0f), Size(bw + 2, h))
+                drawRect(trimColor, Offset(x, 0f), Size(bw, h))
+                if (top) { // (a bow: two loops, two tails, a knot)
+                    val c = Offset(x + bw / 2, 9.dp.toPx())
+                    val dk = Color(trimColor.red * 0.7f, trimColor.green * 0.7f, trimColor.blue * 0.7f)
+                    for (side in listOf(-1f, 1f)) {
+                        val loop = Path().apply {
+                            moveTo(c.x, c.y)
+                            cubicTo(c.x + side * 6.dp.toPx(), c.y - 9.dp.toPx(), c.x + side * 17.dp.toPx(), c.y - 8.dp.toPx(), c.x + side * 15.dp.toPx(), c.y)
+                            cubicTo(c.x + side * 14.dp.toPx(), c.y + 6.dp.toPx(), c.x + side * 6.dp.toPx(), c.y + 5.dp.toPx(), c.x, c.y)
+                        }
+                        drawPath(loop, trimColor)
+                        drawPath(loop, dk, style = Stroke(0.8.dp.toPx()))
+                        drawPath(Path().apply { moveTo(c.x, c.y + 1.dp.toPx()); lineTo(c.x + side * 7.dp.toPx(), c.y + 16.dp.toPx())
+                            lineTo(c.x + side * 3.dp.toPx(), c.y + 14.dp.toPx()); lineTo(c.x + side * 1.dp.toPx(), c.y + 16.dp.toPx()); close() }, trimColor)
+                    }
+                    drawCircle(dk, 3.2.dp.toPx(), c)
+                }
+            }
+            "stamp" -> {
+                val pad = 8.dp.toPx(); val sw = 24.dp.toPx(); val sh = sw * 1.18f; val x0 = w - pad - sw
+                drawLine(divider, Offset(x0 - 10.dp.toPx(), if (top) pad else 0f), Offset(x0 - 10.dp.toPx(), if (bottom) h - pad else h), 1.dp.toPx())
+                if (top) {
+                    val at = Offset(x0, pad)
+                    drawRect(Color.White.copy(alpha = 0.9f), at - Offset(3.dp.toPx(), 3.dp.toPx()), Size(sw + 6.dp.toPx(), sh + 6.dp.toPx()))
+                    drawRect(trimColor, at, Size(sw, sh))
+                    star(Offset(at.x + sw / 2, at.y + sh / 2), sw * 0.26f, stampInk)
+                }
+            }
+        }
+        if (top) {
+            val x = w - 54.dp.toPx()
+            when (orn) {
+                "bauble" -> {
+                    drawLine(skin.gold, Offset(x, 0f), Offset(x, 10.dp.toPx()), 0.8.dp.toPx())
+                    drawRect(skin.gold, Offset(x - 2.5.dp.toPx(), 9.dp.toPx()), Size(5.dp.toPx(), 3.5.dp.toPx()))
+                    val c = Offset(x, 21.5.dp.toPx())
+                    drawCircle(Brush.radialGradient(listOf(androidx.compose.ui.graphics.lerp(ornColor, Color.White, 0.45f),
+                        Color(ornColor.red * 0.6f, ornColor.green * 0.6f, ornColor.blue * 0.6f)),
+                        c - Offset(2.5.dp.toPx(), 4.5.dp.toPx()), 10.dp.toPx()), 8.dp.toPx(), c)
+                }
+                "holly" -> {
+                    val leaf = Color(0xFF1F6B38)
+                    for ((dx, turn) in listOf(-4f to -28f, 4f to 28f)) rotate(turn, Offset(x + dx.dp.toPx(), 12.dp.toPx())) {
+                        drawOval(leaf, Offset(x + dx.dp.toPx() - 7.dp.toPx(), 9.dp.toPx()), Size(14.dp.toPx(), 6.dp.toPx()))
+                    }
+                    for ((bx, by) in listOf(-1.5f to 15f, 1.5f to 15f, 0f to 17.5f)) {
+                        drawCircle(ornColor, 2.4.dp.toPx(), Offset(x + bx.dp.toPx(), by.dp.toPx()))
+                        drawCircle(Color.White.copy(alpha = 0.6f), 0.7.dp.toPx(), Offset(x + (bx - 0.8f).dp.toPx(), (by - 0.8f).dp.toPx()))
+                    }
+                }
+                "star" -> star(Offset(x, 14.dp.toPx()), 9.5.dp.toPx(), ornColor)
+            }
+        }
+    }
+}
+
 /** The ink and paper of a card's kind, for what's drawn on it (OnPaper). */
-fun Skin.paperOf(kind: String): Skin.Paper = when (kind) {
+fun Skin.paperOf(kind: String): Skin.Paper = if (kind.startsWith("bot:")) paperOf(kind.split(":")[1]) else when (kind) {
     "kraft", "tag" -> kraft
     "evergreen" -> evergreen
     "greeting" -> greeting

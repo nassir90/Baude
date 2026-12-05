@@ -122,6 +122,9 @@ def apply(pkg):
             dress_sidebar(sb)
         if (panel := getattr(win, "panel", None)) is not None and hasattr(panel, "switcher"):
             dress_shelf(panel.switcher)
+        if (socks := getattr(win, "right_switcher", None)) is not None and \
+                os.environ.get("BAUDE_RECORD_SOCKS", "1") != "0":  # (Record's Meta, Files and Git; 0: before #462)
+            dress_shelf(socks, "socks")
 
 
 # ---- the sidebar
@@ -143,6 +146,250 @@ KINDS = LEAF + ["greeting", "postcard", "letter", "blob"]  # (the card looks dra
 TINTS = 8  # (a blob card's tints, at most: skin.json's blob.tints)
 CARD_CLASSES = ["skin-card", "card-top", "card-bottom", "skin-folder", "skin-glass", "skin-blob"] + \
     [f"card-{k}" for k in KINDS] + [f"blob-tint-{i}" for i in range(TINTS)]
+
+
+# ---- a Bot's own card (BaudeInternal#455, a mockup behind BAUDE_BOT_CARD_VARIETY). a: its paper, trim and ornament
+# picked from the skin's set (cards.botLooks, else BOT_LOOKS) by a stable hash of its id, so it keeps them; b: the
+# same, its trim and ornament in its picture's dominant colour
+
+BOT_LOOKS = {"paper": ["greeting", "evergreen", "postcard", "kraft"], "trim": ["rule", "ribbon", "stamp"],
+             "ornament": ["bauble", "holly", "star", "none"]}
+
+
+def cards_bot(sk):
+    return (sk.get("cards") or {}).get("bot", "greeting")
+
+
+def variety():
+    v = os.environ.get("BAUDE_BOT_CARD_VARIETY", "").strip().lower()
+    return v if v in ("a", "b") else None
+
+
+def bot_look(sk, info):
+    """A Bot's card look ({paper, trim, ornament, accent, cls}) by a stable hash of its id, or None (variety off)."""
+    v = variety()
+    if v is None:
+        return None
+    looks = {**BOT_LOOKS, **((sk.get("cards") or {}).get("botLooks") or {})}
+    h = zlib.crc32((info.get("id") or "").encode())
+    pick = {}
+    for part in ("paper", "trim", "ornament"):
+        pick[part] = looks[part][h % len(looks[part])]
+        h //= len(looks[part])
+    pick["accent"] = picture_accent(info) if v == "b" else None
+    pick["cls"] = f"botcard-{pick['paper']}-{pick['trim']}-{pick['ornament']}-{(pick['accent'] or 'theme').lstrip('#')}"
+    _state.setdefault("bot_looks", {})[pick["cls"]] = pick
+    return pick
+
+
+def picture_accent(info):
+    """The dominant colour of a Bot's picture (as kept once fetched: sessionlist.BOT_PICTURES), #rrggbb; else None."""
+    import sessionlist
+    tex = sessionlist.BOT_PICTURES.get((info.get("id"), (info.get("bot") or {}).get("picture")))
+    return dominant(tex) if tex is not None else None
+
+
+def dominant(tex):
+    """A texture's dominant colour: its pixels in coarse bins, each weighted by how coloured it is (greys, near-white
+    and near-black count for little), the heaviest bin's mean, kept mid-dark and saturated enough to read as a trim."""
+    import colorsys
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf
+    loader = GdkPixbuf.PixbufLoader.new_with_type("png")
+    loader.write(tex.save_to_png_bytes().get_data())
+    loader.close()
+    pb = loader.get_pixbuf().scale_simple(32, 32, GdkPixbuf.InterpType.BILINEAR)
+    px, n, stride = pb.get_pixels(), pb.get_n_channels(), pb.get_rowstride()
+    bins = {}
+    for y in range(32):
+        for x in range(32):
+            i = y * stride + x * n
+            if n == 4 and px[i + 3] < 128:
+                continue
+            r, g, b = px[i] / 255, px[i + 1] / 255, px[i + 2] / 255
+            _h, li, sat = colorsys.rgb_to_hls(r, g, b)
+            w = 0.05 + sat * (1 - abs(2 * li - 1))
+            acc = bins.setdefault((int(r * 6), int(g * 6), int(b * 6)), [0, 0, 0, 0])
+            acc[0] += w
+            acc[1] += r * w
+            acc[2] += g * w
+            acc[3] += b * w
+    if not bins:
+        return None
+    w, r, g, b = max(bins.values(), key=lambda a: a[0])
+    h, li, sat = colorsys.rgb_to_hls(r / w, g / w, b / w)
+    r, g, b = colorsys.hls_to_rgb(h, min(max(li, 0.3), 0.5), max(sat, 0.45))
+    return "#{:02x}{:02x}{:02x}".format(*(round(c * 255) for c in (r, g, b)))
+
+
+def _bot_rules():
+    """Each Bot look in use, as CSS over its paper's card (a provider over the skin's)."""
+    looks, pkg, display = _state.get("bot_looks") or {}, _state["pkg"], Gdk.Display.get_default()
+    if not looks or pkg is None or display is None:
+        return
+    if _state.get("bots") is None:
+        _state["bots"] = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(display, _state["bots"], PRIORITY + 1)
+    _state["bots"].load_from_string("\n".join(bot_css(pkg, look) for look in looks.values()))
+
+
+def bot_css(pkg, look):
+    """A Bot look's card pieces: its trim (a gold rule inset round it, a ribbon down it with a bow on top, or a stamp
+    and a perforated rule) and its ornament (a bauble hung from its top, a sprig of holly, a star) over its paper."""
+    sk = pkg.skin or {}
+    R = ".session-sidebar list.navigation-sidebar > row"
+    paper, trim, orn = look["paper"], look["trim"], look["ornament"]
+    pc = sk.get("postcard") or {}
+    gold_hex, red_hex = sk.get("gold") or "#ffd36b", pc.get("stamp") or "#c8261d"
+    dark = paper in ("greeting", "evergreen")
+    accent = look["accent"] or (gold_hex if dark and trim == "ribbon" else red_hex)
+    orn_colour = look["accent"] or (gold_hex if dark else red_hex)
+    pics = _bot_pictures(pkg, accent, orn_colour)
+    texture = pkg.file((sk.get(paper if paper in ("greeting", "evergreen", "kraft") else "postcard") or {}).get("texture"))
+    gold, acc = rgba(gold_hex, "rgb(255,211,107)"), rgba(accent, "rgb(200,38,29)")
+    tex_size = "auto"
+    if texture:  # (its own size, said: "auto" among the other layers' sizes ran past the card under GSK's cairo)
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf
+        _fmt, tw, th = GdkPixbuf.Pixbuf.get_file_info(texture)
+        tex_size = f"{tw}px {th}px" if tw and th else "auto"
+
+    def layers(top, bottom):
+        out = []
+        if orn != "none" and top:
+            out.append((_url(pics[orn]), {"bauble": "calc(100% - 46px) 0", "holly": "calc(100% - 44px) 4px",
+                                          "star": "calc(100% - 46px) 6px"}[orn],
+                        {"bauble": "18px 32px", "holly": "24px 20px", "star": "20px 20px"}[orn], "no-repeat"))
+        if trim == "stamp":
+            if top:
+                out.append((_url(pics["stamp"]), "calc(100% - 4px) 2px", "34px 34px", "no-repeat"))
+            out.append((_url(pics["perforation"]), "calc(100% - 40px) 0", "1px 6px", "repeat-y"))
+        elif trim == "ribbon":
+            if top:
+                out.append((_url(pics["bow"]), "calc(100% - 4px) 0", "38px 26px", "no-repeat"))
+            out.append((f"linear-gradient(to right, rgba(0,0,0,0.25) 0, rgba(0,0,0,0.25) 1px, {acc} 1px, {acc} 9px, "
+                        f"rgba(0,0,0,0.25) 9px)", "calc(100% - 18px) 0", "10px 100%", "no-repeat"))
+        else:  # (rule)
+            line = f"linear-gradient({gold}, {gold})"
+            y0 = "4px" if top else "0"
+            h = ("calc(100% - 8px)" if top else "calc(100% - 4px)") if bottom else "100%"
+            out += [(line, f"4px {y0}", f"1px {h}", "no-repeat"), (line, f"calc(100% - 4px) {y0}", f"1px {h}", "no-repeat")]
+            if top:
+                out.append((line, "4px 4px", "calc(100% - 8px) 1px", "no-repeat"))
+            if bottom:
+                out.append((line, "4px calc(100% - 4px)", "calc(100% - 8px) 1px", "no-repeat"))
+        if texture:
+            out.append((_url(texture), "0 0", tex_size, "repeat"))
+        return out
+
+    rules = []
+    for sel, top, bottom in (("", False, False), (".card-top", True, False), (".card-bottom", False, True),
+                             (".card-top.card-bottom", True, True)):
+        ls = layers(top, bottom)
+        rules.append(f"{R}.{look['cls']}{sel} {{ padding-right: 66px;"
+                     f" background-image: {', '.join(x[0] for x in ls) or 'none'};"
+                     f" background-position: {', '.join(x[1] for x in ls) or '0 0'};"
+                     f" background-size: {', '.join(x[2] for x in ls) or 'auto'};"
+                     f" background-repeat: {', '.join(x[3] for x in ls) or 'repeat'}; }}")
+    return "\n".join(rules)
+
+
+def _bot_pictures(pkg, accent, orn_colour):
+    """The trim's and ornament's pictures in these colours, drawn once into the package's cache folder: {name: path}."""
+    import cairo
+    sk = pkg.skin or {}
+    pc = sk.get("postcard") or {}
+    where = os.path.join(pkg.dir, ".desktop")
+    os.makedirs(where, exist_ok=True)
+    a, o = _rgb_tuple(accent, (0.78, 0.15, 0.11, 1)), _rgb_tuple(orn_colour, (1, 0.83, 0.42, 1))
+    gold = _rgb_tuple(sk.get("gold"), (1, 0.83, 0.42, 1))
+    out = {"perforation": _pictures(pkg)["perforation"]}
+
+    def make(name, w, h, draw):
+        path = os.path.join(where, name + ".png")
+        if not os.path.exists(path):
+            surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w * 2, h * 2)
+            cr = cairo.Context(surf)
+            cr.scale(2, 2)
+            draw(cr)
+            surf.write_to_png(path + ".new")
+            os.replace(path + ".new", path)
+        return path
+
+    ta, to = accent.lstrip("#"), orn_colour.lstrip("#")
+    out["stamp"] = make(f"botstamp-{ta}", 34, 34, lambda cr: _draw_stamp(
+        cr, a, _rgb_tuple(pc.get("stampInk"), (1, 0.91, 0.69, 1)), _rgb_tuple(pc.get("paper"), (0.96, 0.93, 0.86, 1)),
+        _rgb_tuple(pc.get("postmark"), (0.16, 0.16, 0.63, 0.4)), True))
+
+    def bow(cr):
+        dk = tuple(c * 0.7 for c in a[:3])
+        for side in (-1, 1):  # (two loops and two tails, a knot over them)
+            cr.move_to(19, 9)
+            cr.curve_to(19 + side * 6, 0, 19 + side * 17, 1, 19 + side * 15, 9)
+            cr.curve_to(19 + side * 14, 15, 19 + side * 6, 14, 19, 9)
+            cr.set_source_rgba(*a[:3], 1)
+            cr.fill_preserve()
+            cr.set_source_rgba(*dk, 1)
+            cr.set_line_width(0.8)
+            cr.stroke()
+            cr.move_to(19, 10)
+            cr.line_to(19 + side * 7, 25)
+            cr.line_to(19 + side * 3, 23)
+            cr.line_to(19 + side * 1, 25)
+            cr.close_path()
+            cr.set_source_rgba(*a[:3], 1)
+            cr.fill()
+        cr.arc(19, 9.5, 3.2, 0, 2 * math.pi)
+        cr.set_source_rgba(*dk, 1)
+        cr.fill()
+    out["bow"] = make(f"bow-{ta}", 38, 26, bow)
+
+    def bauble(cr):
+        cr.set_source_rgba(*gold[:3], 0.9)
+        cr.set_line_width(0.8)
+        cr.move_to(9, 0)
+        cr.line_to(9, 10)
+        cr.stroke()
+        cr.rectangle(6.5, 9, 5, 3.5)
+        cr.fill()
+        g = cairo.RadialGradient(6.5, 17, 1, 9, 21, 9)
+        g.add_color_stop_rgba(0, min(o[0] + 0.45, 1), min(o[1] + 0.45, 1), min(o[2] + 0.45, 1), 1)
+        g.add_color_stop_rgba(1, o[0] * 0.6, o[1] * 0.6, o[2] * 0.6, 1)
+        cr.arc(9, 21.5, 8, 0, 2 * math.pi)
+        cr.set_source(g)
+        cr.fill()
+    out["bauble"] = make(f"bauble-{to}", 18, 32, bauble)
+
+    def holly(cr):
+        cr.set_source_rgba(0.12, 0.42, 0.22, 1)
+        for cx, cy, turn in ((8, 9, -0.5), (16, 9, 0.5)):
+            cr.save()
+            cr.translate(cx, cy)
+            cr.rotate(turn)
+            cr.move_to(-7, 0)
+            for k in range(4):  # (a holly leaf's points)
+                cr.curve_to(-6 + k * 3.5, -4, -4.5 + k * 3.5, -1.5, -3.5 + k * 3.5, -3)
+            for k in range(4):
+                cr.curve_to(6 - k * 3.5, 4, 4.5 - k * 3.5, 1.5, 3.5 - k * 3.5, 3)
+            cr.close_path()
+            cr.fill()
+            cr.restore()
+        for bx, by in ((10.5, 13), (13.5, 13), (12, 15.5)):
+            cr.set_source_rgba(*o[:3], 1)
+            cr.arc(bx, by, 2.4, 0, 2 * math.pi)
+            cr.fill()
+            cr.set_source_rgba(1, 1, 1, 0.6)
+            cr.arc(bx - 0.8, by - 0.8, 0.7, 0, 2 * math.pi)
+            cr.fill()
+    out["holly"] = make(f"holly-{to}", 24, 20, holly)
+
+    def star(cr):
+        cr.set_source_rgba(*o[:3], 1)
+        _star(cr, 10, 10.5, 9.5)
+        cr.set_source_rgba(1, 1, 1, 0.35)
+        _star(cr, 9, 9, 3)
+    out["star"] = make(f"star-{to}", 20, 20, star)
+    return out
 
 
 def dress_sidebar(sb):
@@ -170,7 +417,7 @@ def dress_sidebar(sb):
         rows.append(row)
         i += 1
     for row in rows:
-        for c in CARD_CLASSES:
+        for c in CARD_CLASSES + [c for c in row.get_css_classes() if c.startswith("botcard-")]:
             row.remove_css_class(c)
     if sk is None:
         return
@@ -205,7 +452,12 @@ def dress_sidebar(sb):
         if kind not in KINDS or kind == "blob" and not sk.get("blob"):
             continue
         tints = (sk.get("blob") or {}).get("tints") or []
+        look = bot_look(sk, info) if bool(info.get("bot")) and not info.get("dead") and kind == cards_bot(sk) else None
+        if look is not None:  # (BAUDE_BOT_CARD_VARIETY: the Bot's own paper, trim and ornament, #455)
+            kind = look["paper"]
         for n, row in enumerate(g):
+            if look is not None:
+                row.add_css_class(look["cls"])
             row.add_css_class("skin-card")
             row.add_css_class(f"card-{kind}")
             if kind == "blob" and tints:  # (a tint per card, picked by its chat)
@@ -214,32 +466,42 @@ def dress_sidebar(sb):
                 row.add_css_class("card-top")
             if n == len(g) - 1:
                 row.add_css_class("card-bottom")
+    _bot_rules()
 
 
 # ---- the side panel's pages: a shelf of presents
 
-def dress_shelf(switcher):
+def dress_shelf(switcher, kind="presents"):
     """The side panel's switcher as the skin's shelf: each page a present (shelf.presents, in turn) with its icon on a
-    folded paper label on its front, in perspective (themeshelf), its name on a gift tag; or Baude's own again."""
+    folded paper label on its front, in perspective (themeshelf), its name on a gift tag; or Baude's own again.
+    kind "socks" (Record's Meta, Files and Git, BaudeInternal#462): each a Christmas sock instead, shelf.socks and
+    shelf.sockFaces if the skin has them, else socks drawn in its colours (_socks), the label on each one's cuff."""
     sk = _state["skin"]
     look = ((sk or {}).get("surfaces") or {}).get("bottomBar") if sk is not None else None
     orbs = look == "orbs" and bool(sk.get("orbs"))
     on = not orbs and sk is not None and bool((sk.get("shelf") or {}).get("presents"))
     (switcher.add_css_class if on else switcher.remove_css_class)("skin-shelf")
     (switcher.add_css_class if orbs else switcher.remove_css_class)("skin-orbs")
+    (switcher.add_css_class if on and kind != "presents" else switcher.remove_css_class)(f"shelf-{kind}")
     switcher.set_halign(Gtk.Align.FILL if on else Gtk.Align.CENTER)  # (the board the panel's width; the pages centred)
     stack = switcher.get_stack()
     if stack is None:
         return
     if not getattr(switcher, "shelf_watched", False):  # (pages added later: their presents too)
         switcher.shelf_watched = True
-        stack.get_pages().connect("items-changed", lambda *_: dress_shelf(switcher))
+        stack.get_pages().connect("items-changed", lambda *_: dress_shelf(switcher, kind))
     if not on:
         return
     import themeshelf
     pkg, shelf = _state["pkg"], sk.get("shelf") or {}
-    presents = [pkg.file(p) for p in shelf.get("presents") or []]
-    faces = shelf.get("faces") or []
+    if kind == "socks" and not shelf.get("socks"):
+        presents, faces = _socks(pkg)
+    else:
+        presents = [pkg.file(p) for p in shelf.get(kind) or []]
+        faces = shelf.get("faces" if kind == "presents" else "sockFaces") or []
+    if not presents:
+        return
+    scope = "viewswitcher.skin-shelf" + ("" if kind == "presents" else f".shelf-{kind}")
     ink = _rgb_tuple(shelf.get("tagInk"), (0.64, 0.08, 0.11, 1))[:3]
     where = os.path.join(pkg.dir, ".desktop")
     rules, pages = [], stack.get_pages()
@@ -248,17 +510,148 @@ def dress_shelf(switcher):
         if not presents[k]:
             continue
         icon = pages.get_item(i).get_icon_name() or ""
-        out = os.path.join(where, f"present-{k}-{icon or 'none'}.png")
+        out = os.path.join(where, f"{kind[:-1]}-{k}-{icon or 'none'}.png")
         pic = themeshelf.picture(presents[k], faces[k] if k < len(faces) else None, icon, ink, out,
                                  switcher.get_display()) or presents[k]
-        rules.append(f"viewswitcher.skin-shelf > button:nth-child({i + 1}) {{ background-image: {_url(pic)}; }}")
-    if _state.get("shelf") is None:
-        _state["shelf"] = Gtk.CssProvider()
-        Gtk.StyleContext.add_provider_for_display(switcher.get_display(), _state["shelf"], PRIORITY + 1)
-    _state["shelf"].load_from_string("\n".join(rules))
+        rules.append(f"{scope} > button:nth-child({i + 1}) {{ background-image: {_url(pic)}; }}")
+    key = "shelf" if kind == "presents" else f"shelf-{kind}"
+    if _state.get(key) is None:
+        _state[key] = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(switcher.get_display(), _state[key], PRIORITY + 1)
+    _state[key].load_from_string("\n".join(rules))
 
 
 # ---- pictures, drawn once into the package's cache folder
+
+def _star(cr, cx, cy, r):
+    for i in range(10):
+        a = -math.pi / 2 + i * math.pi / 5
+        rr = r if i % 2 == 0 else r * 0.42
+        (cr.move_to if i == 0 else cr.line_to)(cx + math.cos(a) * rr, cy + math.sin(a) * rr)
+    cr.close_path()
+    cr.fill()
+
+
+def _draw_stamp(cr, stamp, ink, paper, postmark, postmarked):
+    x, y, sw, sh = 6, 4, 22, 26
+    cr.set_source_rgba(1, 1, 1, 0.92)
+    cr.rectangle(x - 3, y - 3, sw + 6, sh + 6)
+    cr.fill()
+    cr.set_source_rgba(*stamp)
+    cr.rectangle(x, y, sw, sh)
+    cr.fill()
+    cr.set_source_rgba(*paper)
+    step, hole = 4.5, 1.5
+    t = x - 3 + step / 2
+    while t < x + sw + 3:
+        for yy in (y - 3, y + sh + 3):
+            cr.arc(t, yy, hole, 0, 2 * math.pi)
+            cr.fill()
+        t += step
+    t = y - 3 + step / 2
+    while t < y + sh + 3:
+        for xx in (x - 3, x + sw + 3):
+            cr.arc(xx, t, hole, 0, 2 * math.pi)
+            cr.fill()
+        t += step
+    cr.set_source_rgba(*ink)
+    _star(cr, x + sw / 2, y + sh / 2, sw * 0.26)
+    if postmarked:
+        cx, cy, r = x - 1, y + sh * 0.72, 10
+        cr.set_source_rgba(*postmark)
+        cr.set_line_width(1.4)
+        cr.arc(cx, cy, r, 0, 2 * math.pi)
+        cr.stroke()
+        cr.set_line_width(0.9)
+        cr.arc(cx, cy, r * 0.72, 0, 2 * math.pi)
+        cr.stroke()
+
+
+SOCK_W, SOCK_H = 100, 130
+SOCK_PLATE = [(26, 7), (70, 7), (70, 47), (26, 47)]  # (the cuff's square, where the page's label goes)
+
+
+def _socks(pkg):
+    """Christmas socks for a shelf whose skin brings none (BaudeInternal#462): four, each its own in the skin's
+    colours (a body, a cuff, stripes or a heel and toe), drawn once: ([path], [face]) as shelf.presents and faces."""
+    import cairo
+    sk = pkg.skin or {}
+    red = _rgb_tuple(((sk.get("button") or {}).get("fill") or [None])[0], (0.72, 0.1, 0.13, 1))
+    green = _rgb_tuple((sk.get("evergreen") or {}).get("paper"), (0.12, 0.27, 0.2, 1))
+    cream = _rgb_tuple((sk.get("postcard") or {}).get("paper"), (0.96, 0.93, 0.86, 1))
+    snow = _rgb_tuple((sk.get("shelf") or {}).get("snow"), (0.95, 0.96, 1, 1))
+    gold = _rgb_tuple(sk.get("gold"), (1, 0.83, 0.42, 1))
+    designs = [(red, snow, None, snow), (green, snow, red, None), (cream, red, green, red), (red, gold, snow, None)]
+    where = os.path.join(pkg.dir, ".desktop")
+    os.makedirs(where, exist_ok=True)
+
+    def body(cr):
+        cr.move_to(28, 40)
+        cr.line_to(28, 92)
+        cr.curve_to(28, 114, 42, 124, 60, 124)
+        cr.line_to(80, 124)
+        cr.curve_to(98, 124, 99, 98, 82, 96)
+        cr.line_to(68, 92)
+        cr.line_to(68, 40)
+        cr.close_path()
+
+    paths = []
+    for n, (fill, cuff, stripe, patch) in enumerate(designs):
+        path = os.path.join(where, f"sock-{n}.png")
+        paths.append(path)
+        if os.path.exists(path):
+            continue
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, SOCK_W * 2, SOCK_H * 2)
+        cr = cairo.Context(surf)
+        cr.scale(2, 2)
+        cr.save()  # (its shadow on the shelf)
+        cr.translate(2, 3)
+        body(cr)
+        cr.set_source_rgba(0, 0, 0, 0.3)
+        cr.fill()
+        cr.restore()
+        body(cr)
+        cr.set_source_rgba(*fill[:3], 1)
+        cr.fill_preserve()
+        cr.save()
+        cr.clip()
+        if stripe is not None:
+            cr.set_source_rgba(*stripe[:3], 1)
+            for y in range(50, 128, 14):
+                cr.rectangle(0, y, SOCK_W, 6)
+            cr.fill()
+        if patch is not None:  # (a heel and a toe)
+            cr.set_source_rgba(*patch[:3], 1)
+            cr.arc(32, 120, 16, 0, 2 * math.pi)
+            cr.fill()
+            cr.arc(92, 112, 14, 0, 2 * math.pi)
+            cr.fill()
+        g = cairo.LinearGradient(28, 0, 98, 0)  # (rounded: lit from the left)
+        g.add_color_stop_rgba(0, 1, 1, 1, 0.18)
+        g.add_color_stop_rgba(0.5, 1, 1, 1, 0)
+        g.add_color_stop_rgba(1, 0, 0, 0, 0.22)
+        cr.set_source(g)
+        cr.paint()
+        cr.restore()
+        cr.set_source_rgba(*cuff[:3], 1)  # (the cuff: fluffy, its edges in bumps)
+        cr.rectangle(22, 6, 52, 42)
+        cr.fill()
+        for x in range(22, 76, 8):
+            cr.arc(x + 4, 6, 4.5, 0, 2 * math.pi)
+            cr.arc(x + 4, 48, 4.5, 0, 2 * math.pi)
+            cr.fill()
+        cr.set_source_rgba(0, 0, 0, 0.12)
+        cr.rectangle(22, 44, 52, 4)
+        cr.fill()
+        cr.set_source_rgba(*gold[:3], 1)  # (its loop, to hang it by)
+        cr.set_line_width(2)
+        cr.arc(28, 2, 5, math.pi * 0.2, math.pi * 1.1)
+        cr.stroke()
+        surf.write_to_png(path + ".new")
+        os.replace(path + ".new", path)
+    face = {"plate": [[x / SOCK_W, y / SOCK_H] for x, y in SOCK_PLATE], "out": [-0.01, 0.02]}
+    return paths, [face] * len(paths)
+
 
 def _pictures(pkg):
     """{name: path}: the small pictures the CSS puts on cards (2× their size in px), drawn if they aren't yet."""
@@ -284,47 +677,8 @@ def _pictures(pkg):
     paper = _rgb_tuple(pc.get("paper"), (0.96, 0.93, 0.86, 1))
     postmark = _rgb_tuple(pc.get("postmark"), (0.16, 0.16, 0.63, 0.4))
 
-    def star(cr, cx, cy, r):
-        for i in range(10):
-            a = -math.pi / 2 + i * math.pi / 5
-            rr = r if i % 2 == 0 else r * 0.42
-            (cr.move_to if i == 0 else cr.line_to)(cx + math.cos(a) * rr, cy + math.sin(a) * rr)
-        cr.close_path()
-        cr.fill()
-
     def draw_stamp(cr, postmarked):
-        x, y, sw, sh = 6, 4, 22, 26
-        cr.set_source_rgba(1, 1, 1, 0.92)
-        cr.rectangle(x - 3, y - 3, sw + 6, sh + 6)
-        cr.fill()
-        cr.set_source_rgba(*stamp)
-        cr.rectangle(x, y, sw, sh)
-        cr.fill()
-        cr.set_source_rgba(*paper)
-        step, hole = 4.5, 1.5
-        t = x - 3 + step / 2
-        while t < x + sw + 3:
-            for yy in (y - 3, y + sh + 3):
-                cr.arc(t, yy, hole, 0, 2 * math.pi)
-                cr.fill()
-            t += step
-        t = y - 3 + step / 2
-        while t < y + sh + 3:
-            for xx in (x - 3, x + sw + 3):
-                cr.arc(xx, t, hole, 0, 2 * math.pi)
-                cr.fill()
-            t += step
-        cr.set_source_rgba(*ink)
-        star(cr, x + sw / 2, y + sh / 2, sw * 0.26)
-        if postmarked:
-            cx, cy, r = x - 1, y + sh * 0.72, 10
-            cr.set_source_rgba(*postmark)
-            cr.set_line_width(1.4)
-            cr.arc(cx, cy, r, 0, 2 * math.pi)
-            cr.stroke()
-            cr.set_line_width(0.9)
-            cr.arc(cx, cy, r * 0.72, 0, 2 * math.pi)
-            cr.stroke()
+        _draw_stamp(cr, stamp, ink, paper, postmark, postmarked)
     make("stamp", 34, 34, lambda cr: draw_stamp(cr, False))
     make("stamp-postmarked", 34, 34, lambda cr: draw_stamp(cr, True))
 

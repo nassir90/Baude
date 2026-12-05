@@ -512,14 +512,14 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                             val head = rows[starts[i]]
                             val kidsOf = (starts[i] + 1 until rows.size).takeWhile { starts[it] == starts[i] }.count()
                             val group = isBot(head) || kidsOf > 0
-                            val drawn = skin.cardFor(head.id, kidsOf, isBot(head))
+                            val drawn = skin.cardFor(head.id, kidsOf, isBot(head), Mesh.pictures[Contact(head.hostId, head.s).pictureKey])
                             val kind = whole?.get(head.id) ?: drawn
                             val paper = skin.paperOf(kind)
                             val stamp = kind == "postcard"
                             val stub = kind == "ticket"
                             Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(top = if (first) (if (group) 10.dp else 6.dp) else 0.dp)
                                 .cardPiece(skin, kind, first, last, head.id.hashCode())
-                                .padding(start = if (kind == "tag") 22.dp else if (kind == "letter") 14.dp else if (kind == "blob") 10.dp else 6.dp, end = if (stamp) 42.dp else if (stub) 38.dp else 4.dp,
+                                .padding(start = if (kind == "tag") 22.dp else if (kind == "letter") 14.dp else if (kind == "blob") 10.dp else 6.dp, end = if (kind.startsWith("bot:")) 64.dp else if (stamp) 42.dp else if (stub) 38.dp else 4.dp,
                                     top = if (first) (if (group) 8.dp else 1.dp) else 0.dp,
                                     bottom = if (last) (if (group) 8.dp else 1.dp) else 0.dp)) {
                                 OnPaper(paper.ink, paper.paper) {

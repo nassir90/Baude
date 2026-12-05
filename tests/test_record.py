@@ -263,6 +263,27 @@ def test_baude_uses_lookup():
 
 # ---------------------------------------------------------------- the window
 
+def test_christmas_socks_shot(app):
+    """A mockup's shot (BaudeInternal#462), only with BAUDE_CHRISTMAS_THEME naming a .baudetheme and --shots: the
+    right bar's Meta, Files and Git under it, each a Christmas sock on the shelf (BAUDE_RECORD_SOCKS=0: as it was)."""
+    path = os.environ.get("BAUDE_CHRISTMAS_THEME")
+    if not path or not SHOTS:
+        return
+    import themelook
+    from baudelib import themes
+    win = app.win
+    win.right_slide.set_shown(True)
+    themelook.pick(themes.install_package(path))
+    try:
+        wait_for(lambda: getattr(win, "scene_backdrop", None) is not None, "the scene", 30)
+        pump(3)
+        tag = "before" if os.environ.get("BAUDE_RECORD_SOCKS") == "0" else "after"
+        shot(win, f"462-{tag}")
+        shot(win.right, f"462-{tag}-panel")
+    finally:
+        themelook.pick(None)
+
+
 def test_bot_docs_under_bots(app):
     """The left bar: the host picked's notebooks, then its Bots' docs under Bots, a row each by the Bot's picture (its
     initials till it has one) and name; this machine's Bots' under this machine, not a host of their own in the

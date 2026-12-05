@@ -1469,6 +1469,50 @@ abstract class Screens(private val theme: String) {
         dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
     }
 
+    // (BaudeInternal#455, a mockup: Home's Bot cards under Christmas's skin (its cards and papers; the textures and
+    // scene left out), as they are and with BotCards.variety a and b)
+    private fun christmasBots(variety: String?, name: String) {
+        fixtures()
+        val now = System.currentTimeMillis() / 1000.0
+        fun bot(id: String, name: String, ago: Double) = Msg.Session(id = id, title = name, cwd = "/home/dev/garden", updated = now - ago,
+            said = now - ago, created = now - ago - 6000, state = "idle", model = "opus", mode = "default", bot = Msg.BotListing(name = name))
+        fun kid(id: String, title: String, by: String, ago: Double) = Msg.Session(id = id, title = title, cwd = "/home/dev/garden",
+            spawnedBy = by, updated = now - ago, said = now - ago, created = now - ago - 60, state = "idle")
+        val bots = listOf(bot("j", "Juniper", 30.0), bot("q", "Release QA", 60.0), bot("f", "Fern", 90.0), bot("h", "Helper", 120.0), bot("m", "Moss", 150.0))
+        Mesh.sessions["h1"] = bots + listOf(kid("j1", "Summarise yesterday's logs", "j", 40.0), kid("j2", "Tidy the changelog", "j", 50.0),
+            kid("q1", "Check 2.5's install on the Pi", "q", 70.0), kid("q2", "Re-run the smoke tests", "q", 80.0),
+            kid("f1", "Fix the flaky upload", "f", 100.0), kid("h1k", "Look into the flaky test", "h", 130.0), kid("h2k", "Write the changelog", "h", 140.0))
+        Mesh.pictures["h1/j/null"] = Pictures.portrait(0xFFFFFFFF.toInt(), 0xFFC68B59.toInt(), 0xFF8DE6B1.toInt(), 0xFF5A3A22.toInt())
+        Mesh.pictures["h1/q/null"] = Pictures.identicon(7, 0xFF4B7BEC.toInt())
+        Mesh.pictures["h1/f/null"] = Pictures.portrait(0xFF1D1D20.toInt(), 0xFFE0B48A.toInt(), 0xFFD9472B.toInt(), 0xFF141414.toInt())
+        Mesh.pictures["h1/h/null"] = Pictures.identicon(11, 0xFF8A3FD1.toInt())
+        Mesh.pictures["h1/m/null"] = Pictures.identicon(3, 0xFF1F9D63.toInt())
+        dev.baude.android.BotCards.variety = variety
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val pkg = dev.baude.android.scene.ThemePackage.install(ctx, javaClass.getResourceAsStream("/themes/Lanterns.baudetheme")!!).getOrThrow()
+        dev.baude.android.ThemeScene.active.value = pkg
+        dev.baude.android.Settings.theme.value = pkg.name
+        val skin = dev.baude.android.Skin(pkg, org.json.JSONObject("""{"ink": "#f6f1e6", "gold": "#ffd36b",
+            "postcard": {"paper": "#f6eedb", "ink": "#2a1d14", "dim": "#7a6a58", "stamp": "#c8261d", "stampInk": "#ffe9b0", "radius": 4},
+            "kraft": {"paper": "#c4a074", "ink": "#3a2614", "dim": "#6b5034", "twine": "#e3c99a", "radius": 3},
+            "surfaces": {"bot": "postcard", "folder": "kraft", "inbox": "foil", "toolCard": "postcard"},
+            "cards": {"bot": "greeting", "group": "postcard", "big": "letter", "leaf": ["note", "tag", "kraft", "ticket", "airmail", "evergreen"]}}"""))
+        show {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
+                .then(androidx.compose.ui.Modifier.background(androidx.compose.ui.graphics.Color(0xFF13234F)))) {
+                androidx.compose.runtime.CompositionLocalProvider(dev.baude.android.LocalSkin provides skin) { HomeScreen() }
+            }
+        }
+        laidOut()
+        screen(name)
+        dev.baude.android.BotCards.variety = null
+        dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
+    }
+
+    @Test @Config(qualifiers = "+h2100dp") fun christmasBotsBefore() = christmasBots(null, "455-phone-before")
+    @Test @Config(qualifiers = "+h2100dp") fun christmasBotsA() = christmasBots("a", "455-phone-a")
+    @Test @Config(qualifiers = "+h2100dp") fun christmasBotsB() = christmasBots("b", "455-phone-b")
+
     // (BaudeInternal#399: Dismissed folded till it's opened, then a heading for each day)
     private fun dismissedFixture() {
         inboxFixture()

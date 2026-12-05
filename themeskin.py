@@ -1,8 +1,8 @@
 """themeskin — a theme package's skin (skin.json, android/README-themes.md) drawn by the desktop apps, as the phone
 draws its surfaces, mapped onto the desktop's:
-  - the sidebar's chats as cards by what's in them (skin.json's cards): a Bot on a greeting card, a chat with sub-chats
-    on a postcard (its sub-chats down the one card), three or more on a ruled letter, a chat on its own on a short
-    card (note, tag, kraft, ticket, airmail, evergreen: picked by its id, so it keeps it); folder names as titles in
+  - the sidebar's chats as cards by what's in them (skin.json's cards): a Bot on its own paper, trim and ornament
+    (picked by its id), a chat with sub-chats on a postcard (its sub-chats down the one card), three or more on a
+    ruled letter, a chat on its own on a short card (note, tag, kraft, ticket, airmail, evergreen: picked by its id, so it keeps it); folder names as titles in
     the skin's font, white over the scene; the sidebar's top (New session, Open folder, the Inbox, the search) on
     glass;
   - the Inbox's asks each on a card of the skin's set (its postcard, then its short cards; a blob Inbox's, a tint of
@@ -154,10 +154,30 @@ def card_for(sk, key, kids, bot):
     return pick(key, cards.get("leaf") or LEAF)
 
 
+# (a Bot's own card: its paper, trim and ornament, one of these picked by its id, so it keeps them, as the phone's
+# Skin.botLook; the trim a gold rule inset round it, a ribbon down it with a bow on top, or a stamp past a perforated
+# rule; the ornament a bauble hung from its top, a sprig of holly or a star, in the skin's gold or red)
+BOT_PAPERS = ["greeting", "evergreen", "postcard", "kraft"]
+BOT_TRIMS = ["rule", "ribbon", "stamp"]
+BOT_ORNAMENTS = ["bauble", "holly", "star", "none"]
+BOT_LOOKS = [(paper, trim, orn) for orn in BOT_ORNAMENTS for trim in BOT_TRIMS for paper in BOT_PAPERS]
+
+
+def bot_look(sk, key):
+    """(paper, trim, ornament) a Bot's card is drawn with under sk, picked by its id; None where sk's Bots aren't on
+    paper (a blob's liquid glass)."""
+    bot = (sk.get("cards") or {}).get("bot", "greeting")
+    return pick(key, BOT_LOOKS) if bot in KINDS and bot != "blob" else None
+
+
+def bot_class(look):
+    return "botcard-" + "-".join(look)
+
+
 KINDS = LEAF + ["greeting", "postcard", "letter", "blob"]  # (the card looks drawn here; another's left as Baude's own)
 TINTS = 8  # (a blob card's tints, at most: skin.json's blob.tints)
 CARD_CLASSES = ["skin-card", "card-top", "card-bottom", "skin-folder", "skin-glass", "skin-blob"] + \
-    [f"card-{k}" for k in KINDS] + [f"blob-tint-{i}" for i in range(TINTS)]
+    [f"card-{k}" for k in KINDS] + [f"blob-tint-{i}" for i in range(TINTS)] + [bot_class(look) for look in BOT_LOOKS]
 
 
 def dress_sidebar(sb):
@@ -211,16 +231,22 @@ def dress_sidebar(sb):
             continue
         head = g[0]
         info = head.info or {}
-        kind = card_for(sk, info.get("id") or "", len(g) - 1, bool(info.get("bot")) and not info.get("dead"))
+        bot = bool(info.get("bot")) and not info.get("dead")
+        kind = card_for(sk, info.get("id") or "", len(g) - 1, bot)
+        look = bot_look(sk, info.get("id") or "") if bot else None
         if searching:
-            kind = kept.get(info.get("id") or "", kind)
+            kind, look = kept.get(info.get("id") or "", (kind, look))
         else:
             for row in g:
-                kept[(getattr(row, "info", None) or {}).get("id") or ""] = kind
+                kept[(getattr(row, "info", None) or {}).get("id") or ""] = (kind, look)
+        if look is not None:  # (a Bot: on its own paper, with its own trim and ornament)
+            kind = look[0]
         if kind not in KINDS or kind == "blob" and not sk.get("blob"):
             continue
         tints = (sk.get("blob") or {}).get("tints") or []
         for n, row in enumerate(g):
+            if look is not None:
+                row.add_css_class(bot_class(look))
             row.add_css_class("skin-card")
             row.add_css_class(f"card-{kind}")
             if kind == "blob" and tints:  # (a tint per card, picked by its chat)
@@ -325,6 +351,15 @@ def dress_shelf(switcher):
 
 # ---- pictures, drawn once into the package's cache folder
 
+def _star(cr, cx, cy, r):
+    for i in range(10):
+        a = -math.pi / 2 + i * math.pi / 5
+        rr = r if i % 2 == 0 else r * 0.42
+        (cr.move_to if i == 0 else cr.line_to)(cx + math.cos(a) * rr, cy + math.sin(a) * rr)
+    cr.close_path()
+    cr.fill()
+
+
 def _pictures(pkg):
     """{name: path}: the small pictures the CSS puts on cards (2× their size in px), drawn if they aren't yet."""
     import cairo
@@ -349,14 +384,6 @@ def _pictures(pkg):
     paper = _rgb_tuple(pc.get("paper"), (0.96, 0.93, 0.86, 1))
     postmark = _rgb_tuple(pc.get("postmark"), (0.16, 0.16, 0.63, 0.4))
 
-    def star(cr, cx, cy, r):
-        for i in range(10):
-            a = -math.pi / 2 + i * math.pi / 5
-            rr = r if i % 2 == 0 else r * 0.42
-            (cr.move_to if i == 0 else cr.line_to)(cx + math.cos(a) * rr, cy + math.sin(a) * rr)
-        cr.close_path()
-        cr.fill()
-
     def draw_stamp(cr, postmarked):
         x, y, sw, sh = 6, 4, 22, 26
         cr.set_source_rgba(1, 1, 1, 0.92)
@@ -380,7 +407,7 @@ def _pictures(pkg):
                 cr.fill()
             t += step
         cr.set_source_rgba(*ink)
-        star(cr, x + sw / 2, y + sh / 2, sw * 0.26)
+        _star(cr, x + sw / 2, y + sh / 2, sw * 0.26)
         if postmarked:
             cx, cy, r = x - 1, y + sh * 0.72, 10
             cr.set_source_rgba(*postmark)
@@ -421,7 +448,130 @@ def _pictures(pkg):
         cr.arc(5, 5, 3.5, 0, 2 * math.pi)
         cr.fill()
     make("stub", 10, 10, draw_stub)
+
+    gold = _rgb_tuple(sk.get("gold"), (1, 0.83, 0.42, 1))
+    for tone, a in (("gold", gold), ("red", stamp)):  # (a Bot card's bow and ornament, in either: bot_css)
+        dk = tuple(c * 0.7 for c in a[:3])
+
+        def bow(cr, a=a, dk=dk):
+            for side in (-1, 1):  # (two loops and two tails, a knot over them)
+                cr.move_to(19, 9)
+                cr.curve_to(19 + side * 6, 0, 19 + side * 17, 1, 19 + side * 15, 9)
+                cr.curve_to(19 + side * 14, 15, 19 + side * 6, 14, 19, 9)
+                cr.set_source_rgba(*a[:3], 1)
+                cr.fill_preserve()
+                cr.set_source_rgba(*dk, 1)
+                cr.set_line_width(0.8)
+                cr.stroke()
+                cr.move_to(19, 10)
+                cr.line_to(19 + side * 7, 25)
+                cr.line_to(19 + side * 3, 23)
+                cr.line_to(19 + side * 1, 25)
+                cr.close_path()
+                cr.set_source_rgba(*a[:3], 1)
+                cr.fill()
+            cr.arc(19, 9.5, 3.2, 0, 2 * math.pi)
+            cr.set_source_rgba(*dk, 1)
+            cr.fill()
+        make(f"bow-{tone}", 38, 26, bow)
+
+        def bauble(cr, o=a):
+            cr.set_source_rgba(*gold[:3], 0.9)
+            cr.set_line_width(0.8)
+            cr.move_to(9, 0)
+            cr.line_to(9, 10)
+            cr.stroke()
+            cr.rectangle(6.5, 9, 5, 3.5)
+            cr.fill()
+            g = cairo.RadialGradient(6.5, 17, 1, 9, 21, 9)
+            g.add_color_stop_rgba(0, min(o[0] + 0.45, 1), min(o[1] + 0.45, 1), min(o[2] + 0.45, 1), 1)
+            g.add_color_stop_rgba(1, o[0] * 0.6, o[1] * 0.6, o[2] * 0.6, 1)
+            cr.arc(9, 21.5, 8, 0, 2 * math.pi)
+            cr.set_source(g)
+            cr.fill()
+        make(f"bauble-{tone}", 18, 32, bauble)
+
+        def holly(cr, o=a):
+            cr.set_source_rgba(0.12, 0.42, 0.22, 1)
+            for cx, cy, turn in ((8, 9, -0.5), (16, 9, 0.5)):
+                cr.save()
+                cr.translate(cx, cy)
+                cr.rotate(turn)
+                cr.move_to(-7, 0)
+                for k in range(4):  # (a holly leaf's points)
+                    cr.curve_to(-6 + k * 3.5, -4, -4.5 + k * 3.5, -1.5, -3.5 + k * 3.5, -3)
+                for k in range(4):
+                    cr.curve_to(6 - k * 3.5, 4, 4.5 - k * 3.5, 1.5, 3.5 - k * 3.5, 3)
+                cr.close_path()
+                cr.fill()
+                cr.restore()
+            for bx, by in ((10.5, 13), (13.5, 13), (12, 15.5)):
+                cr.set_source_rgba(*o[:3], 1)
+                cr.arc(bx, by, 2.4, 0, 2 * math.pi)
+                cr.fill()
+                cr.set_source_rgba(1, 1, 1, 0.6)
+                cr.arc(bx - 0.8, by - 0.8, 0.7, 0, 2 * math.pi)
+                cr.fill()
+        make(f"holly-{tone}", 24, 20, holly)
+
+        def star(cr, o=a):
+            cr.set_source_rgba(*o[:3], 1)
+            _star(cr, 10, 10.5, 9.5)
+            cr.set_source_rgba(1, 1, 1, 0.35)
+            _star(cr, 9, 9, 3)
+        make(f"star-{tone}", 20, 20, star)
     return out
+
+
+def bot_css(sk, pics, look, textures):
+    """A Bot look's card (bot_look's (paper, trim, ornament)): its trim and, on its top piece, its ornament over its
+    paper's texture (textures: {paper: path or None}), gold on the dark papers and the stamp's red on the light."""
+    R = ".session-sidebar list.navigation-sidebar > row"
+    paper, trim, orn = look
+    tone = "gold" if paper in ("greeting", "evergreen") else "red"
+    gold = rgba(sk.get("gold"), "rgb(255,211,107)")
+    ribbon = gold if tone == "gold" else rgba((sk.get("postcard") or {}).get("stamp"), "rgb(200,38,29)")
+    texture = textures.get(paper)
+
+    def layers(top, bottom):
+        out = []
+        if orn != "none" and top:
+            out.append((_url(pics[f"{orn}-{tone}"]), {"bauble": "calc(100% - 46px) 0", "holly": "calc(100% - 44px) 4px",
+                                                     "star": "calc(100% - 46px) 6px"}[orn],
+                        {"bauble": "18px 32px", "holly": "24px 20px", "star": "20px 20px"}[orn], "no-repeat"))
+        if trim == "stamp":
+            if top:
+                out.append((_url(pics["stamp-postmarked"]), "calc(100% - 4px) 2px", "34px 34px", "no-repeat"))
+            out.append((_url(pics["perforation"]), "calc(100% - 40px) 0", "1px 6px", "repeat-y"))
+        elif trim == "ribbon":
+            if top:
+                out.append((_url(pics[f"bow-{tone}"]), "calc(100% - 4px) 0", "38px 26px", "no-repeat"))
+            out.append((f"linear-gradient(to right, rgba(0,0,0,0.25) 0, rgba(0,0,0,0.25) 1px, {ribbon} 1px, "
+                        f"{ribbon} 9px, rgba(0,0,0,0.25) 9px)", "calc(100% - 18px) 0", "10px 100%", "no-repeat"))
+        else:  # (rule)
+            line = f"linear-gradient({gold}, {gold})"
+            y0 = "4px" if top else "0"
+            h = ("calc(100% - 8px)" if top else "calc(100% - 4px)") if bottom else "100%"
+            out += [(line, f"4px {y0}", f"1px {h}", "no-repeat"),
+                    (line, f"calc(100% - 4px) {y0}", f"1px {h}", "no-repeat")]
+            if top:
+                out.append((line, "4px 4px", "calc(100% - 8px) 1px", "no-repeat"))
+            if bottom:
+                out.append((line, "4px calc(100% - 4px)", "calc(100% - 8px) 1px", "no-repeat"))
+        if texture:
+            out.append((_url(texture), "0 0", "auto", "repeat"))
+        return out
+
+    rules = []
+    for sel, top, bottom in (("", False, False), (".card-top", True, False), (".card-bottom", False, True),
+                             (".card-top.card-bottom", True, True)):
+        ls = layers(top, bottom)
+        rules.append(f"{R}.skin-card.{bot_class(look)}{sel} {{ padding-right: 66px;"
+                     f" background-image: {', '.join(x[0] for x in ls)};"
+                     f" background-position: {', '.join(x[1] for x in ls)};"
+                     f" background-size: {', '.join(x[2] for x in ls)};"
+                     f" background-repeat: {', '.join(x[3] for x in ls)}; }}")
+    return "\n".join(rules)
 
 
 def _url(path):
@@ -536,6 +686,9 @@ def css(pkg):
   background-position: 4px 4px, calc(100% - 4px) 4px, 4px 4px, 4px calc(100% - 4px);
   background-size: 1px calc(100% - 8px), 1px calc(100% - 8px), calc(100% - 8px) 1px, calc(100% - 8px) 1px; }}
 """)
+    # a Bot's card: its own paper, trim and ornament (bot_look's)
+    textures = {"greeting": gr_tex, "evergreen": ev_tex, "postcard": pc_tex, "kraft": kr_tex}
+    add("\n".join(bot_css(sk, pics, look, textures) for look in BOT_LOOKS))
     # folder names: titles in the skin's font, white, a shadow
     add(f"""
 {R}.skin-folder {{ background: none; box-shadow: none; margin-top: 10px; }}

@@ -952,8 +952,7 @@ fun FromLine(from: Msg.StoredSender, waits: Boolean = false) {
             else append(Wording.Senders.taskRun(task = task))
         }
         when (from.over) {
-            "finished" -> Wording.TaskNotes.finished
-            "stopped" -> Wording.TaskNotes.stopped
+            "stopped" -> Wording.TaskNotes.stopped // (finishing's the usual end: not said)
             "failed" -> Wording.TaskNotes.failed
             else -> null
         }?.let { append(" · "); append(it) }

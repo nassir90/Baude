@@ -1387,8 +1387,9 @@ private fun FromRow(host: String, a: Msg.InboxAsk, all: List<Msg.InboxVersion>, 
             else -> null
         }
         // (what's at its end follows it on the line, wrapping under it where the phone's too narrow for both)
-        Text((if (Inbox.chats(a)) Wording.Inbox.fromChat(chat = Inbox.asker(host, a), host = Mesh.label(host))
-            else Wording.Inbox.fromTask(task = a.taskName.orEmpty(), host = Mesh.label(host))) + (end?.let { " · $it" } ?: ""),
+        // (who: its face says it's from them; then where: inboxview.from_line)
+        val who = if (Inbox.chats(a)) Inbox.asker(host, a) else Wording.InboxReply.task(task = a.taskName.orEmpty())
+        Text(Wording.Senders.on(who = who, where = Mesh.label(host)) + (end?.let { " · $it" } ?: ""),
             style = Type.caption, color = c.dim, maxLines = 3, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).clickable(enabled = !a.session.isNullOrBlank()) { // (the asking chat, a
                 Inbox.openChat?.invoke(host, a.session.orEmpty()) })                         // task's Bot: #625)

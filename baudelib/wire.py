@@ -1115,11 +1115,12 @@ def sender_run(sender):
 
 
 def sender_about(sender):
-    """What a from line says after who it's from, for a chat a task's run started: ["<task> run", "finished"]."""
+    """What a from line says after who it's from, for a chat a task's run started: ["<task> run", "failed"] (how it
+    ended only when it didn't simply finish: finishing's the usual end)."""
     out = []
     if sender.get("task_name") and sender.get("run"):
         out.append(wording.say("senders.task_run", task=sender["task_name"]))
-    if sender.get("over") in SENDER_OVER:
+    if sender.get("over") in SENDER_OVER and sender["over"] != "finished":
         out.append(wording.say(f"task_notes.{sender['over']}"))
     return out
 

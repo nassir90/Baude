@@ -227,17 +227,18 @@ class MeshCard(ToolCard):
         self.mark.set_opacity(1 if self.asking is None else 0)  # (waiting on you: the border says so; its place kept)
         r = listed["server"] if listed is not None else None
         host = self.reply.get("host_name") or (remote_name(r) if r is not None else None) or self.input.get("host")
+        lead = [host] if host else []  # (what it is: its icon and title say)
         if self.base in STARTS_SESSION:
             title = (listed or {}).get("title") or self.task_title() or "Session"
             model = self.input.get("model") or (listed or {}).get("model")
             slug = providerslib.model_slug(model, r.info.get("models") or [] if r is not None else []) if model else None
             if model:
                 model = providerslib.model_name(model, r.info.get("models") or [] if r is not None else [])
-            bits = [f"Session on {host}" if host else "Session"] + ([model] if model else [])
+            bits = lead + ([model] if model else [])
         else:
             bot = ((listed or {}).get("bot") or {}).get("name")
             title = bot or (listed or {}).get("title") or f"Chat {str(self.input.get('session') or '')[:8]}".strip()
-            bits = [f"Messaged on {host}" if host else "Messaged"]
+            bits = list(lead)
         reply = self.reply
         if self.state == "interrupted" or reply.get("interrupted"):  # (its own turn, or the subagent's, cut short)
             bits.append("interrupted")
@@ -276,7 +277,7 @@ class MeshCard(ToolCard):
                             else wording.say("senders.sending"))
             to = wording.say("senders.to_who", who=f'<a href="chat">{html.escape(title)}</a>')
             self.bubble.who.set_markup(" · ".join([wording.say("senders.on", who=to, where=html.escape(host)) if host else to] +
-                                                  [html.escape(b) for b in bits[1:]]))
+                                                  [html.escape(b) for b in bits[len(lead):]]))
             listed_bot = (listed or {}).get("bot")
             self.bubble.set_face(title if listed_bot else None, remote_info(listed) if listed_bot else None)
             said = str(self.input.get("text") or "")

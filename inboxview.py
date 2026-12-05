@@ -190,10 +190,10 @@ def asker(ask):
 
 
 def from_line(ask):
-    """An ask's from line: "from Task “<task>” on <host>", or a chat's own "from <chat> on <host>"."""
-    if ask.get("run"):
-        return wording.say("inbox.from_task", task=ask.get("task_name") or "", host=ask["server"].label)
-    return wording.say("inbox.from_chat", chat=asker(ask), host=ask["server"].label)
+    """An ask's from line: "Task “<task>” on <host>", or a chat's own "<chat> on <host>" (its face says it's from
+    them)."""
+    who = wording.say("inbox_reply.task", task=ask.get("task_name") or "") if ask.get("run") else asker(ask)
+    return wording.say("senders.on", who=who, where=ask["server"].label)
 
 
 def previewed(v):

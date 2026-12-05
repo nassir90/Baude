@@ -136,14 +136,11 @@ fun AddressField(url: String, go: (String) -> Unit, modifier: Modifier = Modifie
     }
 }
 
-/** One tab shown in TabStrip (used by both BrowserActivity and BrowserPage). */
-data class TabItem(val id: String, val label: String, val loading: Boolean = false)
-
 /** The tabs' strip (Adw.TabBar's: clean borderless pills, each as wide as the others and at least TAB_MIN, scrolled
  * sideways once they don't fit; active tab filled with a close button, optional loading progress bar along the foot). */
 @Composable
 fun TabStrip(
-    tabs: List<TabItem>,
+    tabs: List<Shown>,
     selected: String?,
     pick: (String) -> Unit,
     close: (String) -> Unit,
@@ -189,7 +186,7 @@ fun TabStrip(
 
 @Composable
 fun TabStrip(b: Browser, pick: (String) -> Unit, close: (String) -> Unit) = TabStrip(
-    tabs = b.strip.map { TabItem(it.id, it.label, it.loading) },
+    tabs = b.strip,
     selected = b.selected.value,
     pick = pick,
     close = close,

@@ -1993,6 +1993,45 @@ def _(app):
     return win
 
 
+@scene("72f-panel-browser-tabs", "A Bot's Browser page with three tabs open: Emission's tab strip under its bar, no "
+                                 "lines between the tabs or round them (BaudeInternal#532)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot, "Juniper open")
+    win.show_panel(True, "browser")
+    T.pump(1)
+    win.panel.browser.set_state({"tabs": [
+        {"tab": "1", "title": "Release notes 2.4 - Docs", "url": "https://docs.example.com/2.4", "selected": True},
+        {"tab": "2", "title": "Pull requests", "url": "https://example.com/pulls"},
+        {"tab": "3", "title": "Changelog", "url": "https://example.com/changelog", "loading": True}]})
+    T.pump(1)
+    return win
+
+
+@scene("72g-emission-tabs", "Emission's window bars with three tabs: its tab strip with no lines between the tabs "
+                            "(BaudeInternal#532)", size=(1000, 520))
+def _(app):
+    import emissiongtk
+    from gi.repository import Adw, Gtk
+    win = app.window(opts())
+    chrome = emissiongtk.Chrome("Juniper")
+    view = Adw.TabView()
+    for title in ("Release notes 2.4 - Docs", "Pull requests", "Changelog"):
+        view.append(Gtk.Box(css_classes=["view"])).set_title(title)
+    view.set_vexpand(True)
+    chrome.tab_bar.set_view(view)
+    box = Adw.ToolbarView(content=view, css_classes=["baude-frame"])  # (as Emission's window frames them)
+    box.add_top_bar(chrome.head)
+    box.add_top_bar(chrome.strip)
+    win.main_stack.add_named(box, "mock-532")
+    win.main_stack.set_visible_child_name("mock-532")
+    T.pump(1.5)
+    return win
+
+
 @scene("72e-browser-address-history", "Emission's address bar, something typed: what the browser's been to that has it, "
                                       "under it (its site that begins with it first, then the most and most lately "
                                       "visited), Up and Down to pick, Enter to go (BaudeInternal#533)", size=(1000, 520))

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -257,7 +256,7 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
         val tabs = state?.tabs.orEmpty()
         TabStrip(
             tabs = tabs.map { t ->
-                TabItem(t.tab.orEmpty(), t.title.orEmpty().ifBlank { t.url.orEmpty() }.ifBlank { Wording.Browser.newTab }, t.loading == true)
+                Shown(t.tab.orEmpty(), t.title.orEmpty().ifBlank { t.url.orEmpty() }.ifBlank { Wording.Browser.untitledTab }, t.loading == true)
             },
             selected = tab,
             pick = { call(JSONObject().put("op", "select_tab").put("tab", it)) },

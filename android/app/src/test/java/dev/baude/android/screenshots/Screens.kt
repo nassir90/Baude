@@ -98,6 +98,16 @@ abstract class Screens(private val theme: String) {
 
     @Test fun home() = render("01-home") { HomeScreen() }
 
+    // (a Bot's Browser page's tabs, three of them, the last loading: Emission's strip, as BrowserActivity's, #532)
+    @Test fun browserPageTabs() = render("93x-browser-page-tabs") {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()
+            .background(dev.baude.android.LocalBaude.current.frame)) {
+            dev.baude.android.TabStrip(listOf(dev.baude.android.Shown("1", "Release notes 2.4 - Docs", false),
+                dev.baude.android.Shown("2", "Pull requests", false), dev.baude.android.Shown("3", "Changelog", true)),
+                selected = "1", pick = {}, close = {}, autohide = true)
+        }
+    }
+
     /** A Bot's turn ended and a chat's too, not seen on any head of the mesh yet (their hosts list ended, not seen):
      * each row's dot done (blue); then seen on another head: no dot. */
     @Test fun homeTurnUnseen() = render("01-home-turn-unseen") { turnsEnded(seen = false); HomeScreen() }

@@ -32,7 +32,7 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
-from baudelib import fileuri, wording  # noqa: E402
+from baudelib import fileuri, paths, wording  # noqa: E402
 import lookup  # noqa: E402,F401
 import widgets  # noqa: E402
 import chatfind  # noqa: E402
@@ -63,13 +63,7 @@ def resolve_remote_uri(uri, cwd, home="/"):
         return None
     written, line = got
     raw = urllib.parse.unquote(written)
-    base_home = (home or "/").rstrip("/") or "/"
-    if raw == "~":
-        raw = base_home
-    elif raw.startswith("~/"):
-        raw = base_home + raw[1:]
-    base = cwd or base_home
-    return os.path.normpath(os.path.join(base, raw)), line
+    return os.path.normpath(os.path.join(cwd or home or "/", paths.untilde(raw, home or "/"))), line
 
 
 def _say_remote_error(win, text):

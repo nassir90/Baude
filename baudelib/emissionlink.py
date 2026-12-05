@@ -293,7 +293,7 @@ def call(pid, msg, timeout=60):
                 break
             raw += part
     if not raw:
-        raise OSError("Emission went before it answered")
+        raise OSError("lost the connection to the browser before it answered")
     got = json.loads(raw)
     if not isinstance(got, dict):
         raise ValueError("Emission's answer wasn't one")

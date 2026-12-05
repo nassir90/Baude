@@ -7,7 +7,7 @@
     "still_working": "It was still working when the wait ran out.",
     "exited": "Its claude exited ({$code}).",
     "exited_plain": "Its claude exited.",
-    "lost": "Its host went before it answered.",
+    "lost": "Lost the connection to its host before it answered.",
     "nothing": "It answered with nothing."
   }
 }

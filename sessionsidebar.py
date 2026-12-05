@@ -1292,7 +1292,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         tip = [chat_name(info) or "", info.get("cwd") or "", self.held_tip(info)]
         if r is not None:
             gone = ", deactivated" if info.get("off") else \
-                f", gone from the network since {time_ago(r.seen)}" if info.get("dead") and r.seen else ""
+                f", not reachable since {time_ago(r.seen)}" if info.get("dead") and r.seen else ""
             tip.append(f"On {remote_name(r)} ({r.host}){gone}")
         if group := chat_group(info, self.assigned):
             tip.append(f"Group {group}")

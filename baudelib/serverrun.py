@@ -2025,8 +2025,7 @@ class ServerRunning:
                         except (OSError, UnicodeDecodeError):
                             continue
             out.append({"id": self.BOT_BOOK + sid, "name": f"{name} (Bot)", "pages": pages})
-        where, _sid, _paths = self.shared.listing()
-        if where in (None, self.me["id"]):  # (the Shared notebook, where it's kept or none is: #448)
+        if self.shared.here():  # (the Shared notebook, where it's kept, or none is yet: #448)
             local = {"Home.md": self.shared._local("read", "Home.md")["text"]}
             for e in self.shared._local("list")["entries"]:
                 local[e["path"]] = self.shared._local("read", e["path"])["text"]

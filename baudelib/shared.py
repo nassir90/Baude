@@ -161,6 +161,7 @@ class Shared:
         self.wake = threading.Event()
         self.pages, self.where, self.session = {}, None, None  # ({path: text}; the host that keeps it, and SESSION)
         self.refreshes, self.reading = 0, threading.Lock()
+        self.none_anywhere = False  # (every member answered and none has pages: this host's may start it)
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True, name="shared").start()
@@ -261,6 +262,7 @@ class Shared:
             found, sure = self.find()
             if found is None:
                 if sure:  # (every member answered, and none has pages: there are no Shared docs)
+                    self.none_anywhere = True
                     self.keep({}, None)
                 else:
                     self.soon()
@@ -284,6 +286,8 @@ class Shared:
         self.keep(pages, found)
 
     def keep(self, pages, found):
+        if found is not None:
+            self.none_anywhere = False
         with self.lock:
             self.pages = pages
             self.where, self.session = found if found is not None else (None, None)
@@ -307,6 +311,11 @@ class Shared:
                 "read, path e.g. \"" + paths[0] + "\"); list them with action list. Pages with a description in their "
                 "header are also your skills. To change one, write it with action write: it's proposed to the person, who "
                 "accepts or rejects it.")
+
+    def here(self):
+        """Is this host's own the Shared notebook to show and write in: it keeps it, or it's sure none has pages."""
+        with self.lock:
+            return self.where == self.server.me["id"] or self.where is None and self.none_anywhere
 
     def listing(self):
         """(host id that keeps it, SESSION, paths) as this host last read them."""

@@ -251,12 +251,12 @@ __PAGE__
 return em;
 })(__w, __w, __w.document, __w.getComputedStyle.bind(__w), __w.ShadowRoot, __w.Element, __w.HTMLInputElement,
   __w.HTMLTextAreaElement, __w.HTMLSelectElement, __w.Event);
-let __em = em, __w = window, __x = 0, __y = 0;
+let __fem = em, __w = window, __x = 0, __y = 0;
 const __path = [];
 for (let k = 0; k < __names.length; k++) {
   const p = __names[k], d = __w.document;
   let f = null;
-  if (/^ref_[\w.]+$/.test(p)) f = __em.get(p);
+  if (/^ref_[\w.]+$/.test(p)) f = __fem.get(p);
   else try { f = d.querySelector(p); } catch (e) { throw new Error(JSON.stringify(p) + " isn't a CSS selector or a ref"); }
   if (!f) throw new Error('no frame ' + p + ' on the page now: read_page lists the frames');
   if (!/^I?FRAME$/.test(f.tagName)) throw new Error(p + ' is a ' + f.tagName.toLowerCase() + ', not a frame (an iframe)');
@@ -266,7 +266,7 @@ for (let k = 0; k < __names.length; k++) {
   let i = 0;
   while (i < __w.frames.length && __w.frames[i] !== f.contentWindow) i++;
   __path.push(i);
-  const r = __em.ref(f);
+  const r = __fem.ref(f);
   let inner = null;
   try { inner = f.contentDocument; } catch (e) { inner = null; }
   if (!inner) {
@@ -276,14 +276,14 @@ for (let k = 0; k < __names.length; k++) {
     return {"⁣cross": {frame: p, ref: r, origin, path: __path, off: [__x, __y], rest: __names.slice(k + 1)}};
   }
   __w = f.contentWindow;
-  __em = __mk(__w, r);
+  __fem = __mk(__w, r);
 }
 if (__PATHONLY__) return {"⁣at": __path};
 const __g = k => { try { const v = __w[k]; return typeof v === 'function' ? v.bind(__w) : v; } catch (e) { return undefined; } };
 const __got = await (async (em, window, self, document, location, history, localStorage, sessionStorage, frames, parent,
     performance, getComputedStyle, getSelection, scrollTo, scrollBy, innerWidth, innerHeight, scrollX, scrollY) => {
 __BODY__
-})(__em, __w, __w, __w.document, __g('location'), __g('history'), __g('localStorage'), __g('sessionStorage'),
+})(__fem, __w, __w, __w.document, __g('location'), __g('history'), __g('localStorage'), __g('sessionStorage'),
   __g('frames'), __g('parent'), __g('performance'), __g('getComputedStyle'), __g('getSelection'), __g('scrollTo'),
   __g('scrollBy'), __w.innerWidth, __w.innerHeight, __w.scrollX, __w.scrollY);
 return {"⁣in": __got === undefined ? null : __got, off: [__x, __y]};"""  # (body run in a frame of the page:

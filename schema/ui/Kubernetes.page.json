@@ -533,7 +533,7 @@
     },
     {
       "name": "dock",
-      "shows": "Docks under the table and the YAML, the width of both, with a draggable divider (opens at about half the height, at least 140 px tall; the table keeps the rest), while it has a tab. A strip on the frame, its grey (the bars' and the sidebar's), of a tab per pod's logs or shell in a pod, any number of each, in the order opened: each tab its icon (logs, or a terminal), \"<pod> · <namespace>\" (truncated in the middle) and a small round × (tooltip \"Close\"); the picked tab drawn in the inside's colour, its top corners rounded, joined to what's under it. The picked tab's controls at the strip's end; under the strip, inside, its log or terminal.",
+      "shows": "Docks under the table and the YAML, the width of both, with a draggable divider (opens at about half the height, at least 140 px tall; the table keeps the rest), while it has a tab. A strip on the frame, its grey (the bars' and the sidebar's), of a tab per pod's logs or shell in a pod, any number of each, in the order opened: each tab its icon (logs, or a terminal), \"<pod> · <namespace>\" (truncated in the middle) and a small round × (tooltip \"Close\"), the whole tab lit under the pointer, its × included; the picked tab drawn in the inside's colour, its top corners rounded, joined to what's under it. The picked tab's controls at the strip's end; under the strip, inside, its log or terminal.",
       "copy": [
         "common.close"
       ],
@@ -571,6 +571,16 @@
             {
               "session": "b3845b21-55ac-4aab-a769-fb8517403c51",
               "message": "db222fe8-4a2e-4506-a536-bdef40c1c741"
+            }
+          ]
+        },
+        {
+          "said": "(BaudeInternal#482, paraphrased) Hovering a tab lights the side next to its × but not the × side",
+          "rule": "Every app's dock tab (Kubernetes' and Docker's) lights as one under the pointer, its × included, as libadwaita's tabs do: its name has no hover fill of its own",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#482"
             }
           ]
         }

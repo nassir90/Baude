@@ -2016,7 +2016,9 @@ class WindowDrafts:
 
     def show_meta(self):
         """Meta in the main area, as the Inbox's page is (its row under the Inbox lit: SessionSidebar.main_shown),
-        and the focus in Meta's box (BaudeInternal#428)."""
+        and the focus in Meta's box (BaudeInternal#428); down in Meta shell's drawer, put back first."""
+        if (shell := getattr(self, "shell", None)) is not None:
+            shell.put_back()
         cover = self.capture_cover()  # (the large image, the Kubernetes or the database view: over Meta too)
         if cover is not None:
             cover.close()

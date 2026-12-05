@@ -610,6 +610,8 @@ class MetaCards:
         """A turn running or not: the box's stop button, and the working dots in the foot."""
         self.writing.set_busy(busy)
         self.dots.set_working(busy)
+        for fn in list(self.busy_listeners):
+            fn(busy)
 
     def _live(self, turn):
         if not turn["items"]:

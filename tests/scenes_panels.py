@@ -1991,3 +1991,36 @@ def _(app):
     win.show_panel(True, "browser")
     T.pump(4)
     return win
+
+
+@scene("72e-browser-address-history", "Emission's address bar, something typed: what the browser's been to that has it, "
+                                      "under it (its site that begins with it first, then the most and most lately "
+                                      "visited), Up and Down to pick, Enter to go (BaudeInternal#533)", size=(1000, 520))
+def _(app):
+    import tempfile
+    import time
+    import emissiongtk
+    import emissionhistory
+    from gi.repository import Gtk
+    win = app.window(opts())
+    h = emissionhistory.History(tempfile.mkdtemp(), "p")
+    now = time.time()
+    for url, title, n, ago in (("https://github.com/nassir90/Baude/pulls", "Pull requests · nassir90/Baude", 6, 1),
+                               ("https://github.com/", "GitHub", 12, 0),
+                               ("https://docs.github.com/en/actions", "GitHub Actions documentation", 2, 10),
+                               ("https://news.ycombinator.com/item?id=4242", "Show HN: a gitless wiki", 1, 40)):
+        for _ in range(n):
+            h.note(url, title, now - ago * 86400)
+    chrome = emissiongtk.Chrome("Juniper")
+    chrome.suggest = h.suggest
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.append(chrome.head)
+    box.append(Gtk.Box(vexpand=True, css_classes=["view"]))
+    win.main_stack.add_named(box, "mock-533")
+    win.main_stack.set_visible_child_name("mock-533")
+    T.pump(0.5)
+    chrome.entry.grab_focus()
+    chrome.entry.set_text("git")
+    chrome.entry.set_position(-1)
+    T.pump(0.8)
+    return win

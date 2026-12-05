@@ -949,6 +949,17 @@ class BrowserPane(Gtk.Box):
         self.append(widgets.inside(over, start=False))  # (set into the frame, as the panel's other panes are)
         self.append(self.said)
 
+    def suggest_address(self, typed):
+        """What the Bot's browser has been to that has typed (emissionhistory), where it keeps its history here."""
+        if self.sid is None or self.remote is None or not getattr(self.remote, "mine", False):
+            return []
+        import emissionhistory
+        h = emissionhistory.History(emissionlink.data_home(), emissionlink.bot_profile_id(self.sid))
+        try:
+            return h.suggest(typed)
+        finally:
+            h.close()
+
     def submit_address(self, entry):
         url = entry.get_text().strip()
         if not url:
@@ -986,6 +997,7 @@ class BrowserPane(Gtk.Box):
         self.address.connect("activate", self.submit_address)
         self.new.connect("clicked", lambda *_: self.ask({"op": "new_tab", "url": "about:blank"}))
         chrome.who.set_sensitive(False)  # (the Bot's own profile: shown, not changed here)
+        chrome.suggest = self.suggest_address  # (its history, where its browser's on this machine: #533)
         chrome.bar.pack_end(self.read_only)
         chrome.bar.pack_end(self.native)
         self.mirror, self.mirrored, self.syncing = Adw.TabView(visible=False), {}, False  # (mirrored: tab id: page)

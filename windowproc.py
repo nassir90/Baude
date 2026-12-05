@@ -683,12 +683,19 @@ class WindowProc:
         self.sidebar.fill()
         return True
 
+    def let_go_proc(self, proc=None):
+        """A claude let go of here (the open chat's, proc None): killed, a host's going on there, and nothing more it
+        says taken."""
+        if proc is None:
+            proc, self.proc = self.proc, None
+        if proc is not None:
+            proc.on_msg, proc.on_exit = (lambda *_: False), (lambda *_: None)
+            proc.kill()
+
     def restart_proc(self, resume=True, remote_async=False):
         self.remote_attaching = None  # an older chat's attach cannot take over this one
         if self.proc:
-            p, self.proc = self.proc, None
-            p.on_exit = lambda *_: None
-            p.kill()
+            self.let_go_proc()
             self.remember_own_writes()
         if not resume:
             self.session_id, self.desktop_chat = None, False  # (a new conversation: Baude's, the host process's)
@@ -723,9 +730,7 @@ class WindowProc:
         if self.remote is not None:  # (a host's session: its turn goes on there, attached or not: let go of here)
             if self.session_id:  # (what it does there said as it's listed: watch_left_remote)
                 self.left_remote[self.session_id] = [self.remote, "working"]
-            p, self.proc = self.proc, None
-            p.on_msg, p.on_exit = (lambda *_: False), (lambda *_: None)
-            p.kill()
+            self.let_go_proc()
             self.waiting_cards.clear()
             self.set_busy(False)
             return
@@ -786,18 +791,14 @@ class WindowProc:
         transcript's."""
         if self.background.get(getattr(proc, "key", None)) is proc:
             del self.background[proc.key]
-        proc.on_msg, proc.on_exit = (lambda *_: False), (lambda *_: None)
-        proc.kill()
+        self.let_go_proc(proc)
         own_writes(proc, exiting=True)
         self.sidebar.restate()
 
     def attach_proc(self, p):
         """A chat's claude, left mid-turn (detach_proc), this window's again: what it did meanwhile is in the history
         just drawn, what it does next comes as it's done, and what it asked meanwhile is asked here."""
-        if self.proc:
-            old, self.proc = self.proc, None
-            old.on_exit = lambda *_: None
-            old.kill()
+        self.let_go_proc()
         self.resume_pending, self.view_path, self.resumed_note = False, None, False
         self.tail.stop()
         self.update_banner()

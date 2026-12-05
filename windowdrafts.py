@@ -257,9 +257,12 @@ class WindowDrafts:
 
     def reattached_draft(self):
         """(the open chat attached again: its host back, say) What's been typed since its host last took it saved to
-        it; else what it has, if it's had a write since. Its queue as its host has it."""
+        it; else what it has, if it's had a write since. Its queue as its host has it, and what was queued here
+        meanwhile added to it."""
         if isinstance(self.proc, baudelib.client.RemoteProc):
             self.host_queue_in(self.proc.queue)
+            for t in [t for t in self.queued if t.hosted is False]:
+                self.queue_to_host(t)
             self.box_draft.reattached(self.proc.draft)
 
     def put_host_text(self, text):

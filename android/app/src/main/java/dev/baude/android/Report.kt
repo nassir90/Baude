@@ -113,10 +113,7 @@ fun compactText(meta: JSONObject?): String {
     if (pre != null && pre > 0) parts.add(if (post != null && post > 0)
         Wording.Compaction.tokensBeforeAfter(pre = fmtTokens(pre.toInt()), post = fmtTokens(post.toInt()))
         else Wording.Compaction.tokensBefore(pre = fmtTokens(pre.toInt())))
-    if (took != null && took >= 1000) {
-        val secs = Math.round(took / 1000.0)
-        parts.add(if (secs >= 60) Wording.Time.minutesSeconds(minutes = (secs / 60).toString(), seconds = (secs % 60).toString()) else Wording.Time.seconds(seconds = secs.toString()))
-    }
+    if (took != null && took >= 1000) parts.add(span(took / 1000.0))
     return parts.joinToString(" · ")
 }
 

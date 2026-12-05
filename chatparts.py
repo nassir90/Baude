@@ -288,9 +288,7 @@ def compact_text(meta):
                      if isinstance(post, int) and post > 0 else
                      wording.say("compaction.tokens_before", pre=fmt_tokens(pre)))
     if isinstance(took, (int, float)) and took >= 1000:
-        secs = round(took / 1000)
-        parts.append(wording.say("time.minutes_seconds", minutes=secs // 60, seconds=secs % 60) if secs >= 60 else
-                     wording.say("time.seconds", seconds=secs))
+        parts.append(wording.span(took / 1000))
     return " · ".join(parts)
 
 

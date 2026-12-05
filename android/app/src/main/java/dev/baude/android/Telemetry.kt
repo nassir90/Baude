@@ -302,17 +302,8 @@ private fun pickedSaid(k: Msg.TelemetryPick): String {
     val secs = String.format(Locale.ROOT, "%.1f", k.seconds?.toDouble() ?: 0.0)
     val from = k.from?.toDouble()
     val to = k.to?.toDouble()
-    return if (from != null && to != null) Wording.Telemetry.pickedWindow(seconds = secs, span = saidSpan(to - from), ago = ago(to.toLong()))
+    return if (from != null && to != null) Wording.Telemetry.pickedWindow(seconds = secs, span = span(to - from), ago = ago(to.toLong()))
     else Wording.Telemetry.pickedBy(seconds = secs)
-}
-
-private fun saidSpan(seconds: Double): String {
-    val s = seconds.toLong()
-    return when {
-        s >= 3600 -> Wording.Time.hoursMinutes(hours = s / 3600, minutes = s % 3600 / 60)
-        s >= 60 -> Wording.Time.minutesSeconds(minutes = s / 60, seconds = s % 60)
-        else -> Wording.Time.seconds(seconds = s)
-    }
 }
 
 /** A count (telemetryview.count_row): its process's logo, its name, how many times (and a screen's time in front;
@@ -324,7 +315,7 @@ private fun CountRow(c: Msg.TelemetryCount, slow: Boolean) {
     val secs = c.seconds?.toDouble() ?: 0.0
     val values = listOfNotNull(
         if (slow) Wording.Telemetry.averageMs(ms = String.format(Locale.ROOT, "%.1f", 1000 * secs / maxOf(1L, n)))
-        else if (c.kind == "screen" && secs > 0) saidSpan(secs) else null,
+        else if (c.kind == "screen" && secs > 0) span(secs) else null,
         Wording.Telemetry.errorTimes(count = n))
     ActionRow(countTitle(c), null, titleLines = 3,
         prefix = { Icon(APP_LOGOS[c.app] ?: Adwaita.AppBaude, null, tint = k.fg, modifier = Modifier.size(16.dp.icon)) },
@@ -340,11 +331,11 @@ private val LINK_SHOWN = setOf("down", "failed", "up") // (what the device did i
  * which host, and how it went (its place, how long it was up, the tries, what the device was doing, the error). */
 internal fun linkSaid(r: Msg.TelemetryLink): Pair<String, String> {
     val name = r.name ?: r.host ?: "–"
-    val title = if (r.kind == "up") Wording.Telemetry.linkUp(name = name, down = saidSpan(r.downSeconds?.toDouble() ?: 0.0))
+    val title = if (r.kind == "up") Wording.Telemetry.linkUp(name = name, down = span(r.downSeconds?.toDouble() ?: 0.0))
     else if (r.kind == "down") Wording.Telemetry.linkDown(name = name, reason = r.reason ?: "–")
     else Wording.Telemetry.linkFailed(name = name, reason = r.reason ?: "–")
     val bits = listOf(r.place,
-        r.upSeconds?.takeIf { r.kind == "down" }?.let { Wording.Telemetry.linkWasUp(span = saidSpan(it.toDouble())) },
+        r.upSeconds?.takeIf { r.kind == "down" }?.let { Wording.Telemetry.linkWasUp(span = span(it.toDouble())) },
         r.attempts?.toLong()?.takeIf { r.kind != "down" && it > 0 }?.let { Wording.Telemetry.linkTries(count = it) },
         r.cause, r.error?.take(80)?.ifEmpty { null })
     return title to bits.filterNotNull().joinToString(" · ")

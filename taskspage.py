@@ -81,11 +81,6 @@ def ran_at(run, clock=None, short=False):
     return stamp(run.get("started"), {"offset": offset} if isinstance(offset, int) else clock, short)
 
 
-def took(seconds):
-    s = int(round(seconds or 0))
-    return wording.say("tasks.seconds", n=s) if s < 60 else wording.say("tasks.minutes_took", m=s // 60, s=s % 60)
-
-
 def status_icon(run):
     """A run's state, as an icon (a spinner while it's running, an hourglass in the warning colour while it waits
     for input; nothing for none)."""
@@ -499,7 +494,7 @@ class TasksPage(Gtk.Box):
         facts = [r.get("error") or wording.say("tasks.status", status=r["status"]),
                  wording.say(kind.get(r.get("kind"), "tasks.by_hand"))]
         if r.get("ended"):
-            facts.append(took(r.get("seconds")))
+            facts.append(wording.span(r.get("seconds")))
         facts.append(r.get("version") or "")
         line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         said = Gtk.Box(spacing=6)

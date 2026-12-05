@@ -526,6 +526,8 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         root.append(statusbar)
         self.panel = SidePanel(self)
         self.main_stack.add_named(self.panel.meta, "meta")  # (Meta, in the main area as the Inbox is: show_meta)
+        widgets.inside(self.panel.meta.talk, under_bar=True)  # (set in as the chat's and the Inbox's are: no gap at
+        # its start, the sidebar's rule was drawn over it, BaudeInternal#567)
         self.apply_full_width(bool(self.settings.get("full_width")))  # (its column as the chat's)
         self.main_stack.connect("notify::visible-child", lambda *_: self.sidebar.main_shown(
             self.main_stack.get_visible_child_name()) if getattr(self, "sidebar", None) is not None else None)

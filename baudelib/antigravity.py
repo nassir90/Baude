@@ -4,19 +4,15 @@ ACP is newline-delimited JSON-RPC over stdio.  This adapter deliberately leaves
 file and terminal capabilities with agy; Baude only handles its permission
 requests and renders its events.  Sign in with ``agy acp --login`` first.
 """
-from collections import deque
 import hashlib
-import itertools
 import json
 import os
 import re
-import signal
-import subprocess
 import threading
 import time
 import uuid
 
-from baudelib.claude import ClaudeProc
+from baudelib.rpcsession import RpcSession
 from baudelib.models import ANTIGRAVITY_NATIVE, antigravity_choices, antigravity_exe
 from baudelib import accounts, toolnames
 
@@ -321,18 +317,19 @@ def mcp_servers(servers):
     return out
 
 
-class AntigravityProc(ClaudeProc):
+class AntigravityProc(RpcSession):
     """Translate ACP notifications and RPC responses to Baude's Claude-shaped host events. What agy says with no
     session/prompt going (it wakes its model itself as a background command it ran ends, a turn already over) is a turn
     of its own (own_turn), over once agy's quiet for OWN_TURN_QUIET_S, so nothing shows it working after it's
     stopped (BaudeInternal#414)."""
 
     OWN_TURN_QUIET_S = 3
+    NAME = "Antigravity"
+    WIRE = {"jsonrpc": "2.0"}
 
     def __init__(self, on_msg, on_exit, cwd, model, resume=None, env=None, exe=None, mode="default",
                  on_models=None, instructions=None, profile="", home=None, servers=None, allowed_tools=()):
         self.on_msg, self.on_exit = on_msg, on_exit
-        self.dispatch = lambda fn: fn()
         self.cwd, self.model, self.mode = cwd, model, mode
         self.on_models = on_models
         self.instructions = instructions
@@ -340,11 +337,6 @@ class AntigravityProc(ClaudeProc):
         self.servers = mcp_servers(servers)
         self.allowed_tools = set(allowed_tools or ())
         self.init_rid = "antigravity-initialize"
-        self.req_ids = itertools.count(1)
-        self.pending = {}
-        self.asks = {}
-        self.inputs = deque()
-        self.lock = threading.RLock()
         self.thread = None
         self.turn = False
         self.own_turn = None  # (a turn agy started itself: its quiet timer, while it's going)
@@ -353,12 +345,10 @@ class AntigravityProc(ClaudeProc):
         self.turn_cancelled = False
         self.split = False  # (a steer sent: what agy says next is a message of its own, after it)
         self.stopping = False
-        self.last_text = ""
         self.text_parts = []
         self.text_id = None
         self.thought_parts = []
         self.tools = {}
-        self.context_usage = {}
         self.started_at = 0
         self.resume = resume
         self.config = []
@@ -366,86 +356,23 @@ class AntigravityProc(ClaudeProc):
         home = os.path.realpath(os.path.expanduser(home)) if home else resolve_home(profile)
         args, child_env = launch_spec(exe, home=home, env=env)
         self.subagents = Subagents(self, brain_dir(home))  # (agy's subagents, followed in its own records: #341)
-        self.p = subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.PIPE, text=True, bufsize=1, start_new_session=True,
-                                  env=child_env)
-        threading.Thread(target=self._read_acp, daemon=True).start()
-        threading.Thread(target=self._read_errors, daemon=True).start()
+        super().__init__(args, cwd, child_env)
         self.rpc("initialize", {"protocolVersion": 1,
                                 "clientCapabilities": {"fs": {"readTextFile": False,
                                                                 "writeTextFile": False}, "terminal": False},
                                 "clientInfo": {"name": "baude", "title": "Baude", "version": "1"}},
-                 self._initialized, self._failed)
+                 self._initialized, self.fail)
 
-    def emit(self, kind, **fields):
-        self.dispatch(lambda: self.on_msg(self, {"type": kind, **fields}))
-
-    def reply(self, rid, result=None, error=None):
-        response = {"request_id": rid, "subtype": "error" if error else "success"}
-        response["error" if error else "response"] = error if error else result or {}
-        self.emit("control_response", response=response)
-
-    def write(self, message):
-        with self.lock:
-            try:
-                self.p.stdin.write(json.dumps({"jsonrpc": "2.0", **message}, ensure_ascii=False) + "\n")
-                self.p.stdin.flush()
-            except (BrokenPipeError, OSError, ValueError):
-                pass
-
-    def rpc(self, method, params, success, failure):
-        rid = next(self.req_ids)
-        with self.lock:
-            self.pending[rid] = (success, failure)
-        self.write({"id": rid, "method": method, "params": params})
-        return rid
-
-    def _read_acp(self):
-        for line in self.p.stdout:
-            try:
-                message = json.loads(line)
-            except ValueError:
-                if line.strip():
-                    self.emit("_stderr", text=line.strip())
-                continue
-            if not isinstance(message, dict):
-                continue
-            try:
-                if "method" in message:
-                    self.event(message)
-                elif "id" in message:
-                    with self.lock:
-                        callback = self.pending.pop(message["id"], None)
-                    if callback:
-                        if "error" in message:
-                            error = message["error"] if isinstance(message["error"], dict) else {}
-                            callback[1](error.get("message") or "Antigravity request failed")
-                        else:
-                            callback[0](message.get("result") or {})
-            except (KeyError, TypeError, ValueError) as exc:
-                self._failed(f"Invalid Antigravity ACP response: {exc}")
-                break
-        code = self.p.wait()
-        self.dispatch(lambda: self.on_exit(code))
-
-    def _read_errors(self):
-        for line in self.p.stderr:
-            if line.strip():
-                self.emit("_stderr", text=line.strip())
-
-    def _failed(self, error):
+    def fail(self, error):
         self._flush_thought()
-        self.reply(self.init_rid, error=error)
-        self.result(error)
-        self.stopping = True
-        self.kill()
+        super().fail(error)
 
     def _initialized(self, result):
         if result.get("protocolVersion") != 1:
-            return self._failed("Antigravity does not support ACP v1")
+            return self.fail("Antigravity does not support ACP v1")
         version = (result.get("agentInfo") or {}).get("version")
         if not supported_version(version):
-            return self._failed(f"Antigravity {version} cannot serve Baude; update agy to 1.5.1 or later")
+            return self.fail(f"Antigravity {version} cannot serve Baude; update agy to 1.5.1 or later")
         caps = result.get("agentCapabilities") or {}
         params = {"cwd": self.cwd, "mcpServers": list(self.servers)}
         if self.instructions:
@@ -463,23 +390,23 @@ class AntigravityProc(ClaudeProc):
             elif caps.get("loadSession"):
                 method = "session/load"
             else:
-                return self._failed("Antigravity cannot resume this session")
+                return self.fail("Antigravity cannot resume this session")
 
             def unknown(_error):  # (a session this agy has never seen or has dropped: a new one, the message still sent)
                 self.resume = None
-                self.rpc("session/new", fresh, self._opened, self._failed)
+                self.rpc("session/new", fresh, self._opened, self.fail)
             return self.rpc(method, params, self._opened, unknown)
-        self.rpc("session/new", params, self._opened, self._failed)
+        self.rpc("session/new", params, self._opened, self.fail)
 
     def _opened(self, result):
         self.thread = result.get("sessionId") or self.resume
         if not self.thread:
-            return self._failed("Antigravity did not return a session ID")
+            return self.fail("Antigravity did not return a session ID")
         self._set_config(result.get("configOptions") or [])
         modes = result.get("modes") or {}
         self.available_modes = modes.get("availableModes") or []
         if (why := self._unoffered(self.mode)) is not None:
-            return self._failed(why)
+            return self.fail(why)
         def ready():
             self.emit("system", subtype="init", session_id=self.thread, model=self.model)
             self.reply(self.init_rid, {"current_permission_mode": self.mode, "commands": [],
@@ -488,7 +415,7 @@ class AntigravityProc(ClaudeProc):
         native = ANTIGRAVITY_NATIVE[self.mode]
         if native != (modes.get("currentModeId") or "default"):  # (agy opens and resumes each session in Default)
             self.rpc("session/set_mode", {"sessionId": self.thread, "modeId": native},
-                     lambda _result: self._select_model(ready), self._failed)
+                     lambda _result: self._select_model(ready), self.fail)
         else:
             self._select_model(ready)
 
@@ -508,7 +435,7 @@ class AntigravityProc(ClaudeProc):
             self.on_models(choices)
 
     def _select_model(self, done, failed=None):
-        failed = failed or self._failed
+        failed = failed or self.fail
         wanted = self.model.removeprefix("antigravity/")
         if wanted == "default":
             return done()
@@ -593,10 +520,7 @@ class AntigravityProc(ClaudeProc):
         self.finish(error, interrupted=interrupted)
 
     def result(self, error=None, interrupted=False):
-        self.emit("result", subtype="error_during_execution" if interrupted else "error" if error else "success",
-                  result=error or self.last_text, is_error=bool(error), num_turns=1,
-                  duration_ms=int((time.monotonic() - self.started_at) * 1000) if self.started_at else 0,
-                  usage={})
+        super().result(error, interrupted, int((time.monotonic() - self.started_at) * 1000) if self.started_at else 0)
 
     def _said_unprompted(self, kind, update):
         """agy said something: with no turn going, one of its own begun (a call's end alone isn't: its result's the
@@ -724,8 +648,7 @@ class AntigravityProc(ClaudeProc):
         name, _inp = normalize_tool(tool)
         return name in self.allowed_tools
 
-    def event(self, message):
-        method, params = message.get("method"), message.get("params") or {}
+    def event(self, method, rid, params):
         if method == "session/update":
             if params.get("sessionId") != self.thread:
                 return
@@ -751,8 +674,7 @@ class AntigravityProc(ClaudeProc):
                                                     update.get("size"), cost.get("amount"), cost.get("currency"))
                 except OSError as exc:
                     self.emit("_stderr", text=f"Antigravity usage could not be saved: {exc}")
-        elif method == "session/request_permission" and "id" in message:
-            rid = message["id"]
+        elif method == "session/request_permission" and rid is not None:
             tool = params.get("toolCall") or {}
             options = params.get("options") or []
             if self.mode == "bypassPermissions" or self._auto_allowed(tool):
@@ -766,36 +688,29 @@ class AntigravityProc(ClaudeProc):
             name, inp = normalize_tool(tool)
             self.emit("control_request", request_id=rid, request={"subtype": "can_use_tool",
                       "tool_name": name, "input": inp, "tool_use_id": tool.get("toolCallId")})
-        elif "id" in message:
-            self.write({"id": message["id"], "error": {"code": -32601, "message": "Method not supported"}})
+        else:
+            super().event(method, rid, params)
 
-    def send(self, msg):
-        kind = msg.get("type")
-        if kind == "user":
-            with self.lock:  # (the turn's prompts checked and the steer sent at once: it can't end in between)
-                if self.turn and self.prompts:
-                    return self.steer(msg)
-                self.inputs.append(msg)
-            self.advance()
-        elif kind == "control_response":
-            answer = msg.get("response") or {}
-            rid = answer.get("request_id")
-            options = self.asks.pop(rid, [])
-            allowed = (answer.get("response") or {}).get("behavior") == "allow"
-            choice = next((o for o in options if o.get("kind") in
-                           (("allow_once", "allow_always") if allowed else ("reject_once", "reject_always"))), None)
-            outcome = {"outcome": "selected", "optionId": choice["optionId"]} if choice else {"outcome": "cancelled"}
-            self.write({"id": rid, "result": {"outcome": outcome}})
-        elif kind == "control_request":
-            self.request(msg.get("request_id"), msg.get("request") or {})
+    def steered(self, msg):  # (the turn's prompts checked and the steer sent at once: it can't end in between)
+        if self.turn and self.prompts:
+            self.steer(msg)
+            return True
+        return False
 
-    def request(self, rid, request):
-        subtype = request.get("subtype")
+    def decide(self, rid, allowed):
+        options = self.asks.pop(rid, [])
+        choice = next((o for o in options if o.get("kind") in
+                       (("allow_once", "allow_always") if allowed else ("reject_once", "reject_always"))), None)
+        outcome = {"outcome": "selected", "optionId": choice["optionId"]} if choice else {"outcome": "cancelled"}
+        self.write({"id": rid, "result": {"outcome": outcome}})
+
+    def answer(self, rid, subtype, request):
         if subtype == "interrupt":
             if self.own_turn is not None:  # (agy's own: no prompt to cancel, so over now)
                 self.write({"method": "session/cancel", "params": {"sessionId": self.thread}})
                 self.reply(rid, {"running": True})
-                return self._own_turn_quiet(interrupted=True)
+                self._own_turn_quiet(interrupted=True)
+                return True
             if self.turn:
                 with self.lock:
                     open_asks, self.asks = list(self.asks), {}
@@ -803,24 +718,22 @@ class AntigravityProc(ClaudeProc):
                     self.write({"id": ask, "result": {"outcome": {"outcome": "cancelled"}}})
                 self.write({"method": "session/cancel", "params": {"sessionId": self.thread}})
             self.reply(rid, {"running": self.turn})
-        elif subtype == "get_context_usage":
-            self.reply(rid, self.context_usage)
-        elif subtype == "get_settings":
-            self.reply(rid, {"applied": {"model": self.model, "effort": None}})
         elif subtype == "set_model" and str(request.get("model", "")).startswith("antigravity/"):
             self.model = request["model"]
             self._select_model(lambda: self.reply(rid), lambda error: self.reply(rid, error=error))
         elif subtype == "set_permission_mode":
             wanted = request.get("mode") or "default"
             if self._unoffered(wanted) is not None:
-                return self.reply(rid, error="Antigravity does not support that permission mode")
+                self.reply(rid, error="Antigravity does not support that permission mode")
+                return True
             self.rpc("session/set_mode", {"sessionId": self.thread, "modeId": ANTIGRAVITY_NATIVE[wanted]},
                      lambda _result: (setattr(self, "mode", wanted), self.reply(rid)),
                      lambda error: self.reply(rid, error=error))
         elif subtype == "apply_flag_settings":
             self.reply(rid)
         else:
-            self.reply(rid, error=f"Antigravity backend does not support {subtype}")
+            return False
+        return True
 
     def kill(self):
         self.stopping = True

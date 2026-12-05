@@ -2146,8 +2146,8 @@ def _(app):
     return win
 
 
-@scene("72h-agent-tab", "A Bot's Browser page with three tabs, the Bot acting in the first: that tab marked "
-                        "(BaudeInternal#483)", size=(1200 + SIDEBAR, H))
+@scene("72h-agent-tab", "A Bot's Browser page with three tabs, the Bot at its tools in the first: that tab glowing "
+                        "inside its edge in the accent, no underline (BaudeInternal#483)", size=(1200 + SIDEBAR, H))
 def _(app):
     win = network_window(app, None)
     lab_bots(win)

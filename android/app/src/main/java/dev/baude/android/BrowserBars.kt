@@ -35,6 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -163,6 +165,7 @@ fun TabStrip(
                 Row(
                     Modifier.width(wide).then(strip.item(i)).height(Gap.barButton).clip(RoundedCornerShape(8.dp))
                         .then(if (front) Modifier.background(c.fg.copy(alpha = 0.1f)) else Modifier)
+                        .then(if (t.acting) Modifier.agentGlow(c.accentBg) else Modifier)
                         .clickable(enabled = enabled) { pick(t.id) }.padding(start = 8.dp, end = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -193,6 +196,20 @@ fun TabStrip(b: Browser, pick: (String) -> Unit, close: (String) -> Unit) = TabS
     loading = b.loading.value,
     progress = b.progress.value,
 )
+
+/** The tab a Bot's at its tools in: a glow inside its edge in the accent, as the page's edges glow (theming's
+ * .tab-agent-glow, BaudeInternal#483): a faint line at the edge and a few softer ones in from it. */
+private fun Modifier.agentGlow(accent: Color) = drawWithContent {
+    drawContent()
+    val r = 8.dp.toPx()
+    for ((i, a) in listOf(0.6f, 0.32f, 0.16f, 0.07f).withIndex()) {
+        val inset = i * 1.5.dp.toPx() + 0.5.dp.toPx()
+        drawRoundRect(accent.copy(alpha = a), topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+            size = androidx.compose.ui.geometry.Size(size.width - inset * 2, size.height - inset * 2),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(maxOf(0f, r - inset)),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(1.5.dp.toPx()))
+    }
+}
 
 private val TAB_MIN = 120.dp // (a tab's least width, as Adw.TabBar's)
 

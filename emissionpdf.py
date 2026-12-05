@@ -128,7 +128,8 @@ def page(token):
     itself (no history of its own: the tab's address stays the PDF's; no saved preferences, no scripts in PDFs)."""
     d = docs[token]
     options = {"defaultUrl": doc_url(token), "disableHistory": True, "disablePreferences": True,
-               "enableScripting": False,   "disableRange": True, "disableStream": True, "localeProperties": {"lang": "en-US"}}
+               "enableScripting": False, "disableRange": True, "disableStream": True,
+               "localeProperties": {"lang": "en-US"}}
     setup = ("<script>document.addEventListener('webviewerloaded', () => {"
              f"const o = {json.dumps(options)};"
              "for (const k in o) PDFViewerApplicationOptions.set(k, o[k]);});</script>")

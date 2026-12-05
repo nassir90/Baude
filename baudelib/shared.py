@@ -25,7 +25,7 @@ from baudelib import atomicfile
 SESSION = "shared"  # (what bot_docs and memory are asked for it by, in place of a Bot's session)
 NOTEBOOK = "Shared"  # (its name, as Record and Baude list it)
 REFRESH_S = 300
-AGAIN_S = 20  # (nothing reached: read again this soon)
+AGAIN_S = 20  # (nothing reached: read again this soon, then twice as long each time it isn't, up to REFRESH_S)
 LOOK_EVERY = 6  # (the host that keeps it looked for again every this many refreshes)
 MARK = ".baude-shared"  # (in each skill folder written: what may be written over and taken away)
 PAGES_MAX = 400  # (pages read at most: a notebook that's grown past it is listed, its last pages left out)
@@ -46,6 +46,12 @@ def has_pages(entries, home=""):
     """Has a Shared notebook anything in it: a page besides Home, or Home with words in it."""
     return any(e["path"] != "Home.md" for e in entries if not e.get("directory") and e["path"].endswith(".md")) or \
         bool(home.strip())
+
+
+def old_host(error):
+    """Is an error answer to bot_docs on SESSION a host's that has no Shared notebook at all (code from before it:
+    "no session shared"), not a failure of one that may keep it?"""
+    return str(error).startswith("no session")
 
 
 def header(text):
@@ -161,6 +167,7 @@ class Shared:
         self.wake = threading.Event()
         self.pages, self.where, self.session = {}, None, None  # ({path: text}; the host that keeps it, and SESSION)
         self.refreshes, self.reading = 0, threading.Lock()
+        self.misses = 0  # (refreshes in a row that reached too little: soon's wait doubles with each)
         self.none_anywhere = False  # (every member answered and none has pages: this host's may start it)
 
     def start(self):
@@ -168,6 +175,7 @@ class Shared:
 
     def poke(self):
         """Read again soon (the notebook here was written)."""
+        self.misses = 0
         self.wake.set()
 
     def _loop(self):
@@ -181,7 +189,9 @@ class Shared:
 
     def find(self):
         """((host id, SESSION) of the host that keeps the Shared notebook: this one if its own has pages, else the
-        nearest member's that has; None if none has; whether that's sure: every member answered)."""
+        nearest member's that has; None if none has; whether that's sure: every member answered). A member that
+        answers that it has no session SESSION (one on code from before the Shared notebook: old_host) has answered:
+        it has none to give. One that can't be reached, or answers another error, leaves it unsure."""
         server = self.server
         if has_pages(self._local("list")["entries"], self._local("read", "Home.md")["text"]):
             return (server.me["id"], SESSION), True
@@ -191,29 +201,45 @@ class Shared:
         for member in members:
             if member == server.me["id"]:
                 continue
-            try:
-                listed = self._ask(member, {"op": "bot_docs", "session": SESSION, "action": "list"}).get("entries") or []
-                home = self._ask(member, {"op": "bot_docs", "session": SESSION, "action": "read",
-                                          "path": "Home.md"}).get("text") or ""
-            except (OSError, ValueError):
+            try:  # (both on one connection: one tunnel through the mesh, not one a request)
+                listed, home = self._ask_all(member, [{"op": "bot_docs", "session": SESSION, "action": "list"},
+                                                      {"op": "bot_docs", "session": SESSION, "action": "read",
+                                                       "path": "Home.md"}])
+            except OSError:
                 sure = False
                 continue
-            if has_pages(listed, home):
+            if isinstance(listed, ValueError):
+                if old_host(listed):  # (it answered: no Shared notebook there)
+                    continue
+                sure = False  # (any other error, a git failure say: it may keep one, asked again soon)
+                continue
+            if has_pages(listed.get("entries") or [], "" if isinstance(home, ValueError) else home.get("text") or ""):
                 return (member, SESSION), True
         return None, sure
 
     def _ask(self, member, msg, timeout=10):
         """One request to member's host process, its answer (an error's: ValueError)."""
+        got = self._ask_all(member, [msg], timeout)[0]
+        if isinstance(got, ValueError):
+            raise got
+        return got
+
+    def _ask_all(self, member, msgs, timeout=10):
+        """Requests to member's host process, sent in turn on one connection: their answers, in order (an error's a
+        ValueError in its place). OSError if it can't be reached, or the connection's lost before they're answered."""
         ch, _info = self.server.mesh.channel(member, timeout=timeout)
         try:
             ch.sock.settimeout(timeout)
-            ch.send({**msg, "req": 1})
-            while (got := ch.reply()) is not None:
-                if got.get("req") == 1:
-                    if got.get("op") == "error":
-                        raise ValueError(got.get("error") or "refused")
-                    return got
-            raise OSError("lost the connection to its host before it answered")
+            out = []
+            for n, msg in enumerate(msgs, 1):
+                ch.send({**msg, "req": n})
+                while True:
+                    if (got := ch.reply()) is None:
+                        raise OSError("lost the connection to its host before it answered")
+                    if got.get("req") == n:
+                        break
+                out.append(ValueError(got.get("error") or "refused") if got.get("op") == "error" else got)
+            return out
         finally:
             ch.close()
 
@@ -223,6 +249,20 @@ class Shared:
         if where == self.server.me["id"]:
             return self._local(action, path)
         return self._ask(where, {"op": "bot_docs", "session": sid, "action": action, **({"path": path} if path else {})})
+
+    def read_pages(self, where, sid, paths):
+        """{path: its text, or a ValueError/OSError for one that couldn't be read} of the pages paths, on the host
+        that keeps it: another's on one connection (not one a page). OSError if that host can't be reached at all."""
+        if where == self.server.me["id"]:
+            out = {}
+            for p in paths:
+                try:
+                    out[p] = self._local("read", p).get("text") or ""
+                except (OSError, ValueError) as e:  # (a page that can't be read: what was read before kept)
+                    out[p] = e
+            return out
+        got = self._ask_all(where, [{"op": "bot_docs", "session": sid, "action": "read", "path": p} for p in paths])
+        return {p: g if isinstance(g, ValueError) else g.get("text") or "" for p, g in zip(paths, got)}
 
     def _local(self, action, path=None):
         from baudelib import docsreview
@@ -276,16 +316,20 @@ class Shared:
         pages = {}
         entries = [e["path"] for e in listed.get("entries") or []
                    if not e.get("directory") and e["path"].endswith(".md")]
-        for path in entries[:PAGES_MAX]:
-            try:
-                pages[path] = self.docs(*found, "read", path).get("text") or ""
-            except (OSError, ValueError):
+        try:
+            read = self.read_pages(*found, entries[:PAGES_MAX])
+        except OSError:
+            return self.soon()
+        for path, text in read.items():
+            if isinstance(text, Exception):
                 if path not in before:
                     return self.soon()
-                pages[path] = before[path]
+                text = before[path]
+            pages[path] = text
         self.keep(pages, found)
 
     def keep(self, pages, found):
+        self.misses = 0
         if found is not None:
             self.none_anywhere = False
         with self.lock:
@@ -294,8 +338,12 @@ class Shared:
         export(skills(pages), targets(), os.path.join(self.server.state_dir, "shared-skills.json"), self.server.log)
 
     def soon(self):
-        """Read again in AGAIN_S, not REFRESH_S."""
-        threading.Timer(AGAIN_S, self.wake.set).start()
+        """Read again sooner than REFRESH_S: AGAIN_S, then twice as long each time in a row it reaches too little
+        (a member out of reach for hours isn't asked after every twenty seconds by every host)."""
+        wait = min(REFRESH_S, AGAIN_S * 2 ** min(self.misses, 8))
+        self.misses += 1
+        if wait < REFRESH_S:
+            threading.Timer(wait, self.wake.set).start()
 
     def told(self):
         """What every chat is told as it starts: that there are Shared docs, their pages, and how to read them; None

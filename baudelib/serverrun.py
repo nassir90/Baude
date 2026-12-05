@@ -31,6 +31,27 @@ PEEK_LINES, PEEK_COLS = 5, 60  # (peek's terminal: its last lines, cut to this w
 GRACE_S = 10  # (how long a stopping host gives its agents to go, its whole stop, before it kills them: stop_procs)
 
 
+_VERSIONED = {}  # (a Bot folder -> docs_stamp of its docs as version_docs last kept them)
+
+
+def docs_stamp(folder):
+    """What a Bot folder's docs are now, cheaply: each file's path, size and modification time (the folders' too, so a
+    page taken away shows); None if docs can't be walked."""
+    docs = os.path.join(folder, "docs")
+    if not os.path.isdir(docs):
+        return None
+    found = []
+    try:
+        for root, dirs, files in os.walk(docs, followlinks=False):
+            dirs.sort()
+            for name in [""] + sorted(files):
+                st = os.lstat(os.path.join(root, name))
+                found.append((root, name, st.st_size, st.st_mtime_ns))
+    except OSError:
+        return None
+    return tuple(found)
+
+
 def catalogued_kube(item):
     """Is a catalogue's item of a cluster's (a Kubernetes object, a context, a workload)?"""
     return item.get("kind") == "k8s" or item.get("icon") == "k8s"
@@ -1983,10 +2004,16 @@ class ServerRunning:
 
     @staticmethod
     def version_docs(folder):
-        """Keep docs in the Bot folder's Git history, including edits made with an agent's file tools."""
+        """Keep docs in the Bot folder's Git history, including edits made with an agent's file tools. Git's run only
+        when the docs folder isn't as it was when it was last kept (docs_stamp): reading docs, as the Shared notebook's
+        hosts and every Memory page do, doesn't run git add and git diff each time."""
+        stamp = docs_stamp(folder) if os.path.isdir(os.path.join(folder, ".git")) else None
+        if stamp is not None and _VERSIONED.get(folder) == stamp:
+            return
         try:
             if not os.path.isdir(os.path.join(folder, ".git")):
                 subprocess.run(["git", "-C", folder, "init", "-q"], check=True, capture_output=True)
+                stamp = docs_stamp(folder)
             subprocess.run(["git", "-C", folder, "add", "-A", "--", "docs"], check=True, capture_output=True)
             changed = subprocess.run(["git", "-C", folder, "diff", "--cached", "--quiet", "--", "docs"],
                                      capture_output=True)
@@ -1998,6 +2025,8 @@ class ServerRunning:
                 raise OSError(changed.stderr.decode(errors="replace"))
         except subprocess.CalledProcessError as e:
             raise OSError(e.stderr.decode(errors="replace") or str(e)) from e
+        if stamp is not None:
+            _VERSIONED[folder] = stamp
 
     BOT_BOOK = "bot:"  # (a Bot's docs as a notebook of this host's, for Record: its id, then the Bot's session's)
 

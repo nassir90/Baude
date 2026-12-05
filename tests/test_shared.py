@@ -48,8 +48,8 @@ if __name__ == "__main__":
 
 
 class SharedOnAHost(unittest.TestCase):
-    def test_librarian_docs_told_listed_and_exported(self):
-        """A host with a Librarian: its docs Record's Shared notebook, every chat told their pages, its skill pages
+    def test_notebook_told_listed_and_exported(self):
+        """A host's Shared notebook (no Bot): Record's Shared notebook, every chat told its pages, its skill pages
         written out (into a HOME of the test's own)."""
         import threading
         from unittest import mock
@@ -73,12 +73,9 @@ class SharedOnAHost(unittest.TestCase):
                         return got
                 self.fail("host closed")
             try:
-                cwd = os.path.join(tmp, "work")
-                os.mkdir(cwd)
-                sid = ask(op="start", prompt="", cwd=cwd, draft=True)["session"]["id"]
-                ask(op="bot", session=sid, bot={"name": "Librarian"})
-                ask(op="bot_docs", session=sid, action="write", path="Deploying.md", text="# Deploying")
-                ask(op="bot_docs", session=sid, action="write", path="Skills/Release notes.md",
+                self.assertIsNone(srv.shared.told())
+                ask(op="bot_docs", session=shared.SESSION, action="write", path="Deploying.md", text="# Deploying")
+                ask(op="bot_docs", session=shared.SESSION, action="write", path="Skills/Release notes.md",
                     text="---\ndescription: Write the release notes\n---\nHow.")
                 srv.shared.refresh()
                 told = srv.shared.told()
@@ -87,8 +84,9 @@ class SharedOnAHost(unittest.TestCase):
                 for folder in (os.path.join(tmp, ".claude", "skills"), os.path.join(tmp, "codex", "skills")):
                     with open(os.path.join(folder, "release-notes", "SKILL.md")) as f:
                         self.assertIn("description: Write the release notes", f.read())
-                book = next(b for b in ask(op="notes")["notebooks"] if b["id"] == "bot:" + sid)
+                book = next(b for b in ask(op="notes")["notebooks"] if b["id"] == "bot:" + shared.SESSION)
                 self.assertEqual(book["name"], shared.NOTEBOOK)
+                self.assertIn("Deploying", book["pages"])
             finally:
                 ch.close()
                 srv.shutdown()

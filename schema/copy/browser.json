@@ -12,6 +12,8 @@
     "password": "Password",
     "sign_in": "{$host} asks to sign in",
     "sign_in_realm": "{$host} asks to sign in (“{$realm}”)",
-    "a_site": "A site"
+    "a_site": "A site",
+    "save_pdf": "Save as PDF…",
+    "couldnt_save_pdf": "Couldn't save {$name}: {$why}"
   }
 }

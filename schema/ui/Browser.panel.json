@@ -18,7 +18,10 @@
     "browserpane.py:BrowserWindow",
     "browserpane.py:Here",
     "browserpane.py:Stream",
-    "sidepanel.py:SidePanel.bot_changed"
+    "sidepanel.py:SidePanel.bot_changed",
+    "browserpane.py:BrowserPane.ask_pdf",
+    "emissionwindow.py:Window.ask_pdf",
+    "emissioncontrol.py:Control.save_pdf"
   ],
   "copy": [
     "bot_browser",
@@ -162,6 +165,16 @@
         }
       ],
       "decisions": [
+    {
+      "said": "(BaudeInternal#483, from the owner's Inbox answers, paraphrased) besides the glow round an agent-active page, mark the tabs agents are working in; of three mockups, the glow, without the underline; inset rather than outset",
+      "rule": "Every app's browser tab strip makes the tab a Bot last acted in glow inside its edge in the accent while the Bot's at the browser's tools, with no underline; the tab keeps its size.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#483"
+        }
+      ]
+    },
         {
           "said": "On macOS, grabbing Baude's title bar while a site is open in Emission kills the site; resizing Emission in its own window also seems to kill and restart it.",
           "rule": "Every app that embeds a native web view in its own window keeps the page drawn above the window's own drawing at all times: moving, resizing, maximizing or un-maximizing the window, by any means, never hides the page, reloads it or restarts it. This holds for the Browser page in the side panel, the browser in its own window, and Emission's own window.",
@@ -251,9 +264,10 @@
     },
     {
       "name": "Its own window",
-      "shows": "Moving the browser out puts the same pages and tabs, nothing reloaded, in a window titled '<page title or address> — <Bot name>' (an Emission window, 1180 by 820 the first time and after that where that Bot's (or host's) last one was left, with Emission's own bar: back, forward, reload, address, new tab, the Bot's profile name greyed, plus Restart as Native and Read-only at the end, and Emission's tab bar). The side panel page then shows only the dim title text 'Currently disembodied' with the bar reduced to the Move to Its Own Window toggle (now 'Put Back in the Side Panel'); the address, back, forward, reload, new tab, host picker and Read-only (the window has its own lock) are hidden, and so are the tab strip, prompt cards and message line. Closing the window, or toggling back, puts the browser back in the panel. Browsers that were out when Baude last ran come out again at start, shown behind the main window. Such a window is closed with the Baude window it came from. Keys in the window: Ctrl/Cmd+T new tab, Ctrl/Cmd+W close the tab, Ctrl/Cmd+L focus the address, Ctrl/Cmd+R reload.",
+      "shows": "Moving the browser out puts the same pages and tabs, nothing reloaded, in a window titled '<page title or address> — <Bot name>' (an Emission window, 1180 by 820 the first time and after that where that Bot's (or host's) last one was left, with Emission's own bar: back, forward, reload, address, new tab, the Bot's profile name greyed, Emission's menu (a menu icon: Save as PDF…), plus Restart as Native and Read-only at the end, and Emission's tab bar). The side panel page then shows only the dim title text 'Currently disembodied' with the bar reduced to the Move to Its Own Window toggle (now 'Put Back in the Side Panel'); the address, back, forward, reload, new tab, host picker and Read-only (the window has its own lock) are hidden, and so are the tab strip, prompt cards and message line. Closing the window, or toggling back, puts the browser back in the panel. Browsers that were out when Baude last ran come out again at start, shown behind the main window. Such a window is closed with the Baude window it came from. Keys in the window: Ctrl/Cmd+T new tab, Ctrl/Cmd+W close the tab, Ctrl/Cmd+L focus the address, Ctrl/Cmd+R reload.",
       "text": [
-        "Currently disembodied"
+        "Currently disembodied",
+        "Save as PDF…"
       ],
       "phone": {
         "does": "The browser fills the screen",
@@ -276,6 +290,10 @@
         {
           "by": "key Ctrl+R / Cmd+R (in the window)",
           "does": "reload"
+        },
+        {
+          "by": "menu icon → Save as PDF… (in the window)",
+          "does": "a save dialog (Downloads, the page's title as the name); the Bot's browser makes the PDF where it runs and it is written where chosen; 'Saved <name>' (or 'Couldn't save <name>: <why>') on the message line. Greyed while read-only"
         }
       ],
       "decisions": [
@@ -286,6 +304,16 @@
           "source": [
             {
               "issue": "BaudeInternal#306"
+            }
+          ]
+        },
+        {
+          "said": "Emission, Baude's browser, should export pages as PDF natively if it can (paraphrased)",
+          "rule": "Every app's browser saves the page in front as a PDF made by its own page engine (WebKitGTK prints it to a file in pages; macOS's WKWebView makes it as one long page): Save as PDF… in the browser's menu (Emission's window and a Bot's browser window) asks where with a save dialog, and a Bot's save_pdf tool writes it on the browser's host (a path or folder, else Downloads named after the page; never over an existing file) and answers with its path; a Bot's browser on the phone makes it with the WebView's own printing, in pages, and its host writes it there the same way. Both go through one code path, the same on every engine",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#480"
             }
           ]
         }
@@ -414,6 +442,16 @@
       "source": [
         {
           "issue": "BaudeInternal#430"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#485, paraphrased) Emission should have an embedded PDF viewer, perhaps PDF.js bundled with Emission",
+      "rule": "Every app's browser shows a PDF it goes to (sent as a PDF, or as a download named .pdf) in a PDF viewer in the same tab, never a download or a blank page: its address stays the PDF's, so back, forward and reload work as on any page. On Linux (WebKitGTK, whose own viewer, where it's built in, is a frame a Bot's tools can't read) that viewer is the browser's own bundled PDF.js, which fetches nothing from the network itself, and a Bot's get_page_text reads the PDF's text, every page; macOS's WebKit keeps its own viewer.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#485"
         }
       ]
     }

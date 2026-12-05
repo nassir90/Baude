@@ -432,8 +432,8 @@ def is_bot_book(notebook):
 
 
 def is_shared_book(notebook):
-    """Is a notebook the Shared one (the Librarian Bot's docs, BaudeInternal#448): listed among the notebooks."""
-    return is_bot_book(notebook) and full_name(notebook) == shared.NOTEBOOK
+    """Is a notebook the Shared one (the host's Shared docs, BaudeInternal#448): listed among the notebooks."""
+    return str(notebook.get("id") or "") == BOT_BOOK + shared.SESSION
 
 
 def bot_book_name(notebook):

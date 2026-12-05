@@ -82,6 +82,9 @@ SCHEMAS = {
                               {"tabId": TAB, "host": HOST, "urlPattern": S, "limit": N, "clear": B}, []),
     "resize_window": ("Make the page's viewport width by height CSS pixels.",
                       {"width": N, "height": N, "tabId": TAB, "host": HOST}, ["width", "height"]),
+    "save_pdf": ("Save the page as a PDF file on the browser's host (its text kept as text); says where. path: a "
+                 "file or a folder there (none: Downloads, named after the page). An existing file isn't replaced.",
+                 {"path": S, "tabId": TAB, "host": HOST}, []),
     "prompts": ("What pages wait on you to answer: an alert, confirm or prompt, a site's sign-in box, files to "
                 "upload.", {"host": HOST}, []),
     "answer_prompt": ("Answer prompt id: accept (false: Cancel), text for a prompt, user and password for a sign-in, "
@@ -99,13 +102,13 @@ OPS = {"tabs_context": "tabs", "tabs_create": "new_tab", "navigate": "navigate",
        "get_page_text": "get_text", "click": "click", "hover": "hover", "drag": "drag", "type": "type", "key": "key",
        "scroll": "scroll", "form_input": "form_input", "javascript_tool": "javascript",
        "read_console_messages": "console", "read_network_requests": "network", "resize_window": "resize",
-       "prompts": "prompts", "answer_prompt": "answer_prompt"}  # (each tool's op: the ops keep their own names)
+       "save_pdf": "save_pdf", "prompts": "prompts", "answer_prompt": "answer_prompt"}  # (each tool's op: the ops keep their own names)
 ARGS = {"tabId": "tab", "ref_id": "ref"}  # (the tools' arguments, named as Claude in Chrome's: the ops' names for them)
 NAMING_TABS = ("tabs", "prompts")  # (an answer's lists whose entries name a tab: tabId there, as at its top)
 HOST_OPS = {*OPS.values(), "sites", "select_tab", "copy", "paste"}  # (what a host passes on to a Bot's Emission: its
 # tools' requests, and a Browser page's copy and paste, nothing else)
 PANE_OPS = {"tabs", "navigate", "new_tab", "close_tab", "select_tab", "click", "hover", "drag", "type", "key", "scroll",
-            "answer_prompt", "copy", "paste"}  # (what a Browser pane does with someone's own Emission window it watches: ☰ → Browser elsewhere)
+            "answer_prompt", "copy", "paste", "save_pdf"}  # (what a Browser pane does with someone's own Emission window it watches: ☰ → Browser elsewhere)
 
 
 class Browser:

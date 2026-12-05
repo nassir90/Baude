@@ -87,7 +87,7 @@
     },
     {
       "name": "Forward…",
-      "shows": "A flat menu button; its popover every Bot in the mesh (its picture, its name, its host after it), narrowed by a search over their names and hosts (no headings), a message to go with it (Add a message (optional)) and Forward (desktop and phone alike).",
+      "shows": "A flat menu button; its popover every Bot in the mesh (its picture, its name, its host after it), narrowed by a search over their names and hosts (every word typed matched; no headings), a message to go with it (Add a message (optional)) and Forward (desktop and phone alike). On desktop it is the model picker's palette: the first Bot shown is lit as it opens, ↑ ↓ move the light, Enter forwards to the lit Bot (with the message as typed).",
       "copy": [
         "inbox.forward_menu",
         "inbox.search_bots",
@@ -99,7 +99,7 @@
       ],
       "actions": [
         {
-          "by": "pick a Bot, Forward",
+          "by": "pick a Bot, Forward (desktop: or Enter on the lit Bot)",
           "does": "The ask is sent to that Bot with the message: its host tells it, if it's the ask's, else this app does, the ask's host keeping it as sent to that Bot. It answers with its answer_ask tool (given the ask's host when that's another's), the one way a Bot's answer takes effect without the person pressing; the ask stays, \"Sent to <Bot>\", till it does. A model's answer (inbox_route's model) is no longer offered here."
         }
       ]

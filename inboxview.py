@@ -8,7 +8,6 @@ row: PictureGrid, AskView.picture_button) and Route to…, a model's answer to c
 """
 import base64
 import collections
-import datetime
 import hashlib
 import os
 import re
@@ -34,7 +33,7 @@ from baudelib.client import chat_name, unseen as turn_unseen  # noqa: E402
 from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
 import widgets  # noqa: E402
 from boxdraft import BoxDraft  # noqa: E402  (its box's draft, as its host keeps it)
-from widgets import Spinner, discard, ensure_icons, load_settings, save_settings, toast, walk  # noqa: E402
+from widgets import Spinner, clock_when, discard, ensure_icons, load_settings, save_settings, toast, walk  # noqa: E402
 
 HEAD_INSET = 18  # (px a heading's in from the cards' edge: where their text, and Pending's rows', start)
 CUT = 160  # (px of an ask's body shown in the Inbox's list before Show more)
@@ -96,17 +95,6 @@ button.ask-suggested {{ outline: 2px solid alpha(@accent_color, 0.8); outline-of
     p = Gtk.CssProvider()
     p.load_from_string("\n".join(rules))
     Gtk.StyleContext.add_provider_for_display(display, p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
-
-
-def when(t):
-    """When an ask came, as the list says it: 09:12 today, Mon 09:12 this week, else 3 Nov."""
-    at = datetime.datetime.fromtimestamp(t)
-    now = datetime.datetime.now()
-    if at.date() == now.date():
-        return at.strftime("%H:%M")
-    if (now.date() - at.date()).days < 7:
-        return at.strftime("%a %H:%M")
-    return f"{at.day} {at.strftime('%b')}"
 
 
 def latest(ask):
@@ -673,12 +661,10 @@ def forward_popover(ask, request, done=None):
     to tell it, its answer), then that Bot's chat sent it (input). request(msg, then): the ask's host's."""
     import uuid
     from sessionlist import remote_name
-    pop = Gtk.Popover(css_classes=["model-palette"])
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=6, margin_bottom=6, margin_start=6,
-                  margin_end=6, width_request=320)
-    search = Gtk.SearchEntry(placeholder_text=wording.say("inbox.search_bots"))
-    box.append(search)
-    lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["model-list"])
+    pop = pickers.Palette(wording.say("inbox.search_bots"), lambda row: row.words, lambda _row: forward(),
+                          max_content_height=320)
+    box, lst = pop.box, pop.list
+    box.set_size_request(320, -1)
     bots = sorted((s for s in network().sessions() if s.get("bot") and not s.get("archived")),
                   key=lambda s: (chat_name(s) or "").lower())
     for s in bots:
@@ -691,10 +677,6 @@ def forward_popover(ask, request, done=None):
         row.set_child(line)
         row.s, row.words = s, f"{name} {remote_name(r)}".lower()
         lst.append(row)
-    lst.set_filter_func(lambda row: not (q := search.get_text().strip().lower()) or q in row.words)
-    search.connect("search-changed", lambda *_: lst.invalidate_filter())
-    box.append(Gtk.ScrolledWindow(child=lst, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
-                                  max_content_height=320))
     note = Gtk.Entry(placeholder_text=wording.say("inbox.forward_note_hint"))
     box.append(note)
     go = Gtk.Button(label=wording.say("browser.forward"), css_classes=["suggested-action"], sensitive=False,
@@ -724,8 +706,6 @@ def forward_popover(ask, request, done=None):
         pop.popdown()
         request(msg, sent)
     go.connect("clicked", forward)
-    lst.connect("row-activated", forward)
-    pop.set_child(box)
     return pop
 
 
@@ -856,10 +836,7 @@ class AskView(Gtk.Box):
         menu, hist = Gio.Menu(), Gio.Menu()
         for n in range(len(self.ask["versions"]), 0, -1):
             v = self.ask["versions"][n - 1]
-            when_ = datetime.datetime.fromtimestamp(v["at"])
-            day = wording.say("sidebar.today").lower() if when_.date() == datetime.date.today() else \
-                when_.strftime("%a")
-            item = Gio.MenuItem.new(wording.say("inbox.version_at", n=str(n), when=f"{day} {when_:%H:%M}"), None)
+            item = Gio.MenuItem.new(wording.say("inbox.version_at", n=str(n), when=clock_when(v["at"])), None)
             item.set_action_and_target_value("ask.version", GLib.Variant.new_string(str(n)))
             hist.append_item(item)
         if not getattr(self, "threaded", False):  # (an ask's own tab: its versions a thread above or below it)
@@ -1197,7 +1174,7 @@ class AskCard(Gtk.Box):
         self.ask = ask
         gone = ask.get("status") == "stopped"
         self.draw_title()
-        self.at.set_label(when(ask["at"]))
+        self.at.set_label(clock_when(ask["at"]))
         self.at.set_visible(not gone)
         done = ask.get("status") in ("answered", "withdrawn")
         if done:
@@ -2083,7 +2060,7 @@ class AskPage(Gtk.Box):
         for _at, kind, it in sorted(items, key=lambda x: x[0]):
             if kind == "comment":
                 bubble = comment_item(it, spacing=2)
-                bubble.append(Gtk.Label(label=when(it.get("at") or 0), xalign=0 if it.get("by") else 1,
+                bubble.append(Gtk.Label(label=clock_when(it.get("at") or 0), xalign=0 if it.get("by") else 1,
                                         css_classes=["dim-label", "caption"]))
                 self.thread.append(bubble)
             else:
@@ -2103,7 +2080,7 @@ class AskPage(Gtk.Box):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["ask-thread-item"])
         head = Gtk.Box(spacing=8)
         head.append(Gtk.Label(label=wording.say("inbox.version_n", n=str(n)), css_classes=["heading"]))
-        head.append(Gtk.Label(label=when(v["at"]), css_classes=["dim-label", "caption"], hexpand=True, xalign=0))
+        head.append(Gtk.Label(label=clock_when(v["at"]), css_classes=["dim-label", "caption"], hexpand=True, xalign=0))
         box.append(head)
         if mode == "changes" and n > 1:
             box.append(botmemory.review(self.win, ask["versions"][n - 2]["body"], v["body"]))

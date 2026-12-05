@@ -93,12 +93,6 @@ fun hostWhen(t: Double?, offset: Int, short: Boolean = false): String {
     return SimpleDateFormat(pattern, Locale.ENGLISH).apply { timeZone = zone }.format(at)
 }
 
-/** How long a run took: '12 s', '3 min 4 s'. */
-fun tookText(seconds: Double): String {
-    val s = Math.round(seconds).toInt()
-    return if (s < 60) Wording.Tasks.seconds(n = s) else Wording.Tasks.minutesTook(m = s / 60, s = s % 60)
-}
-
 private fun typeWord(type: String?) = when (type) {
     "number" -> Wording.Tasks.number
     "bool" -> Wording.Tasks.yesNo
@@ -557,7 +551,7 @@ private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, tas
             horizontalArrangement = Arrangement.spacedBy(6.dp)) { // (its state's icon first, as Baude's run page has it)
             RunState(r.status)
             Text(listOfNotNull(r.error?.ifBlank { null } ?: Wording.Tasks.status(status = r.status.orEmpty()), kindWord(r.kind),
-                r.seconds?.let { tookText(it.toDouble()) }, r.version)
+                r.seconds?.let { span(it.toDouble()) }, r.version)
                 .joinToString(" · "),
                 style = Type.caption, color = c.dim)
         }

@@ -3,7 +3,6 @@ header's colour (a warning sign while there's something to look at, the recent-n
 list: Memory pressure, Disk pressure, OOM Killed with its time, the memory the host and its agents take; then Recent,
 the notices the app's shown lately (widgets.TOAST_LOG), each with its button still working, to go back to (where a
 note was filed, say)."""
-import time
 
 import gi
 
@@ -102,7 +101,7 @@ def item_row(item):
                                                                       free=wording.format_bytes(item.get("free"), "memory"))
     else:
         at = item.get("at")
-        title = wording.say("health.oom", time=time.strftime("%H:%M", time.localtime(at)) if at else "")
+        title = wording.say("health.oom", time=widgets.clock_when(at) if at else "")
     row = Adw.ActionRow(title=title, subtitle=sub or "", use_markup=False)
     row.add_prefix(Gtk.Image.new_from_icon_name("drive-harddisk-symbolic" if kind == "disk" else "dialog-warning-symbolic"))
     return row
@@ -110,9 +109,7 @@ def item_row(item):
 
 def notice_row(when, words, toast, pop):
     """A notice in Recent: its words, when, and its button (Copy, Open…) still working."""
-    today = time.localtime(when)[:3] == time.localtime()[:3]
-    row = Adw.ActionRow(title=words, subtitle=time.strftime("%H:%M" if today else "%-d %b, %H:%M", time.localtime(when)),
-                        use_markup=False)
+    row = Adw.ActionRow(title=words, subtitle=widgets.clock_when(when), use_markup=False)
     row.set_title_lines(3)
     label = toast.get_button_label()
     if label:

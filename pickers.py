@@ -267,11 +267,97 @@ def model_icon(value, label=""):
     return f"baude-model-{key}-symbolic"
 
 
+class Palette(Gtk.Popover):
+    """A command palette: a search box over a list of rows (put in .list; more under it in .box). Typing narrows them
+    (every word typed, in haystack(row)), ↑ ↓ move, Enter or a click picks one (closed, then on_pick(row)), Esc closes.
+    As it opens the row whose .value is picked() is lit, Enter's (none: the first), and the search has the keys (hidden:
+    that row). none: what an empty list says."""
+
+    def __init__(self, placeholder, haystack, on_pick, picked=lambda: None, none=None, **scroll):
+        super().__init__(css_classes=["model-palette"])
+        self.haystack, self.on_pick, self.picked = haystack, on_pick, picked
+        self.box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.search = Gtk.SearchEntry(placeholder_text=placeholder)
+        self.search.connect("search-changed", lambda *_: self.narrow())
+        self.search.connect("activate", lambda *_: self.choose(self.list.get_selected_row()))
+        self.search.connect("stop-search", lambda *_: self.popdown())
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._key)
+        self.search.add_controller(keys)
+        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE, css_classes=["model-list"])
+        self.list.set_filter_func(self.shown)
+        self.list.connect("row-activated", lambda _l, row: self.choose(row))
+        if none is not None:
+            self.list.set_placeholder(Gtk.Label(label=none, css_classes=["dim-label"], margin_top=12,
+                                                margin_bottom=12))
+        self.scroll = Gtk.ScrolledWindow(child=self.list, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                         propagate_natural_height=True, **{"max_content_height": 420, **scroll})
+        self.box.append(self.search)
+        self.box.append(self.scroll)
+        self.set_child(self.box)
+        self.connect("show", lambda *_: self.opened())
+
+    def rows(self):
+        i = 0
+        while (row := self.list.get_row_at_index(i)) is not None:
+            yield row
+            i += 1
+
+    def shown(self, row):
+        return all(w in self.haystack(row) for w in self.search.get_text().lower().split())
+
+    def narrow(self):
+        self.list.invalidate_filter()
+        self.list.invalidate_headers()
+        self.list.select_row(next((r for r in self.rows() if self.shown(r)), None))
+
+    def opened(self):
+        self.search.set_text("")
+        self.narrow()
+        want = self.picked()
+        now = next((r for r in self.rows() if r.value == want), None) if want is not None else None
+        if now is not None:
+            self.list.select_row(now)
+            GLib.idle_add(lambda: (now.get_parent() is not None and self.reveal(now), False)[1])  # (laid out by then)
+        if self.search.get_visible():
+            self.search.grab_focus()
+        elif now is not None:
+            GLib.idle_add(lambda: (now.get_parent() is not None and now.grab_focus(), False)[1])
+
+    def _key(self, _c, keyval, _code, _state):
+        if keyval not in (Gdk.KEY_Down, Gdk.KEY_Up):
+            return False
+        shown = [r for r in self.rows() if self.shown(r)]
+        if not shown:
+            return True
+        now = self.list.get_selected_row()
+        i = shown.index(now) if now in shown else -1
+        row = shown[max(0, min(len(shown) - 1, i + (1 if keyval == Gdk.KEY_Down else -1)))]
+        self.list.select_row(row)
+        self.reveal(row)
+        return True
+
+    def reveal(self, row):
+        """row scrolled into view (the list's own scroll as it is, if it's in view already)."""
+        adj, (ok, rect) = self.scroll.get_vadjustment(), row.compute_bounds(self.list)
+        if ok:
+            y, h = rect.get_y(), rect.get_height()
+            if y < adj.get_value():
+                adj.set_value(y)
+            elif y + h > adj.get_value() + adj.get_page_size():
+                adj.set_value(y + h - adj.get_page_size())
+
+    def choose(self, row):
+        if row is None or not self.shown(row):
+            return
+        self.popdown()
+        self.on_pick(row)
+
+
 class ModelPicker(Gtk.MenuButton):
-    """A model picker as a command palette: a search box over the models, each with its family's icon, listed under
-    its family's name in the order first given. Typing narrows them (every word, in the name, the value or the
-    family's), ↑ ↓ move, Enter picks, Esc closes. ChoiceDropDown's interface: on_pick(value) for the user's picks only,
-    not set_choices() or select()."""
+    """A model picker as a command palette (Palette): the models, each with its family's icon, listed under its
+    family's name in the order first given; searched in the name, the value or the family's. ChoiceDropDown's
+    interface: on_pick(value) for the user's picks only, not set_choices() or select()."""
 
     def __init__(self, choices, tooltip, on_pick, chars=30):
         super().__init__(tooltip_text=tooltip, always_show_arrow=True, css_classes=["choice", "model-picker"])
@@ -283,29 +369,11 @@ class ModelPicker(Gtk.MenuButton):
         face.append(self.face_icon)
         face.append(self.shown)
         self.set_child(face)
-        pop = Gtk.Popover(css_classes=["model-palette"])
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.search = Gtk.SearchEntry(placeholder_text=wording.say("model_picker.search"))
-        self.search.connect("search-changed", lambda *_: self._filter())
-        self.search.connect("activate", lambda *_: self._activate(self.list.get_selected_row()))
-        self.search.connect("stop-search", lambda *_: self.popdown())
-        keys = Gtk.EventControllerKey()
-        keys.connect("key-pressed", self._key)
-        self.search.add_controller(keys)
-        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE, css_classes=["model-list"])
-        self.list.set_filter_func(self._shown)
+        self.palette = Palette(wording.say("model_picker.search"), lambda row: row.said, self._picked,
+                               lambda: self.picked, wording.say("model_picker.none"), min_content_width=280)
+        self.list = self.palette.list
         self.list.set_header_func(self._header)
-        self.list.connect("row-activated", lambda _l, row: self._activate(row))
-        self.none = Gtk.Label(label=wording.say("model_picker.none"), css_classes=["dim-label"], margin_top=12,
-                              margin_bottom=12)
-        self.list.set_placeholder(self.none)
-        self.scroll = Gtk.ScrolledWindow(child=self.list, hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                         propagate_natural_height=True, max_content_height=420, min_content_width=280)
-        box.append(self.search)
-        box.append(self.scroll)
-        pop.set_child(box)
-        pop.connect("show", lambda *_: self._opened())
-        self.set_popover(pop)
+        self.set_popover(self.palette)
         self.set_choices(choices)
 
     def set_choices(self, choices, slugs=None):
@@ -345,7 +413,7 @@ class ModelPicker(Gtk.MenuButton):
         icon = model_icon(value, self.labels.get(value, "")) if value is not None else None
         self.face_icon.set_from_icon_name(icon)
         self.face_icon.set_visible(icon is not None)
-        for row in self._rows():
+        for row in self.palette.rows():
             row.check.set_opacity(1 if row.value == value else 0)
 
     def value(self):
@@ -359,58 +427,13 @@ class ModelPicker(Gtk.MenuButton):
         slug = self.slugs.get(value, value)
         return slug if slug != lbl else lbl if len(lbl) > 40 else None
 
-    def _rows(self):
-        i = 0
-        while (row := self.list.get_row_at_index(i)) is not None:
-            yield row
-            i += 1
-
-    def _shown(self, row):
-        return all(w in row.said for w in self.search.get_text().lower().split())
-
     def _header(self, row, before):
         if before is None or before.family != row.family:  # (its family's name over its first model; filtered: shown's)
             row.set_header(Gtk.Label(label=row.family, xalign=0, css_classes=["model-family", "dim-label"]))
         else:
             row.set_header(None)
 
-    def _filter(self):
-        self.list.invalidate_filter()
-        self.list.invalidate_headers()
-        first = next((r for r in self._rows() if r.get_child_visible() and self._shown(r)), None)
-        self.list.select_row(first)
-
-    def _opened(self):
-        self.search.set_text("")
-        self._filter()
-        now = next((r for r in self._rows() if r.value == self.picked), None)
-        if now is not None:  # (the picked one lit, Enter's; typing narrows from the first)
-            self.list.select_row(now)
-        self.search.grab_focus()
-
-    def _key(self, _c, keyval, _code, _state):
-        if keyval not in (Gdk.KEY_Down, Gdk.KEY_Up):
-            return False
-        shown = [r for r in self._rows() if self._shown(r)]
-        if not shown:
-            return True
-        now = self.list.get_selected_row()
-        i = shown.index(now) if now in shown else -1
-        row = shown[max(0, min(len(shown) - 1, i + (1 if keyval == Gdk.KEY_Down else -1)))]
-        self.list.select_row(row)
-        adj, (ok, rect) = self.scroll.get_vadjustment(), row.compute_bounds(self.list)
-        if ok:  # (kept in view)
-            y, h = rect.get_y(), rect.get_height()
-            if y < adj.get_value():
-                adj.set_value(y)
-            elif y + h > adj.get_value() + adj.get_page_size():
-                adj.set_value(y + h - adj.get_page_size())
-        return True
-
-    def _activate(self, row):
-        if row is None or not self._shown(row):
-            return
-        self.popdown()
+    def _picked(self, row):
         if row.value != self.picked:
             self.select(row.value)
             if not self.quiet:
@@ -437,41 +460,25 @@ def context_groups(names):
 
 class ContextPicker(Gtk.MenuButton):
     """A kubeconfig context picker: its face the context picked (or "Choose a context", dim, when none is); a list of
-    the contexts by name, the picked one ticked. Past CONTEXTS_SEARCHED of them, a search over them (every word typed
-    in the name) and their groups' names over them (context_groups). set_contexts() puts in and takes out only the rows
-    that changed, so a list open as tools add and delete clusters doesn't flicker or lose its place. on_pick(name)
-    for the user's picks only."""
+    the contexts by name (a Palette), the picked one ticked. Past CONTEXTS_SEARCHED of them, a search over them (every
+    word typed in the name) and their groups' names over them (context_groups). set_contexts() puts in and takes out
+    only the rows that changed, so a list open as tools add and delete clusters doesn't flicker or lose its place.
+    on_pick(name) for the user's picks only."""
 
     def __init__(self, tooltip, on_pick, chars=32):
         super().__init__(tooltip_text=tooltip, always_show_arrow=True, css_classes=["choice", "model-picker"])
         self.on_pick, self.picked, self.rows, self.groups = on_pick, None, {}, {}
         self.shown = Gtk.Label(ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=chars)
         self.set_child(self.shown)
-        pop = Gtk.Popover(css_classes=["model-palette"])
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.search = Gtk.SearchEntry(placeholder_text=wording.say("kube.find_context"), visible=False)
-        self.search.connect("search-changed", lambda *_: self._filter())
-        self.search.connect("activate", lambda *_: self._activate(self.list.get_selected_row()))
-        self.search.connect("stop-search", lambda *_: self.popdown())
-        keys = Gtk.EventControllerKey()
-        keys.connect("key-pressed", self._key)
-        self.search.add_controller(keys)
-        self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.BROWSE, css_classes=["model-list"])
+        self.palette = Palette(wording.say("kube.find_context"), lambda row: row.value.lower(), self._picked,
+                               lambda: self.picked, wording.say("kube.no_context_match"),
+                               propagate_natural_width=True, min_content_width=200)
+        self.palette.search.set_visible(False)
+        self.list = self.palette.list
         self.list.set_sort_func(lambda a, b: (context_order(a.value) > context_order(b.value)) -
                                 (context_order(a.value) < context_order(b.value)))
-        self.list.set_filter_func(self._shown)
         self.list.set_header_func(self._header)
-        self.list.connect("row-activated", lambda _l, row: self._activate(row))
-        self.list.set_placeholder(Gtk.Label(label=wording.say("kube.no_context_match"), css_classes=["dim-label"],
-                                            margin_top=12, margin_bottom=12))
-        self.scroll = Gtk.ScrolledWindow(child=self.list, hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                         propagate_natural_height=True, propagate_natural_width=True,
-                                         max_content_height=420, min_content_width=200)
-        box.append(self.search)
-        box.append(self.scroll)
-        pop.set_child(box)
-        pop.connect("show", lambda *_: self._opened())
-        self.set_popover(pop)
+        self.set_popover(self.palette)
         self.select(None)
 
     def set_contexts(self, names):
@@ -495,9 +502,9 @@ class ContextPicker(Gtk.MenuButton):
             self.list.append(row)
         many = len(names) > CONTEXTS_SEARCHED
         self.groups = context_groups(names) if many else {}
-        self.search.set_visible(many)
-        if not many and self.search.get_text():
-            self.search.set_text("")
+        self.palette.search.set_visible(many)
+        if not many and self.palette.search.get_text():
+            self.palette.search.set_text("")
         self.list.invalidate_headers()
         self.list.invalidate_filter()
 
@@ -517,9 +524,6 @@ class ContextPicker(Gtk.MenuButton):
         """The contexts listed, in the list's order."""
         return sorted(self.rows, key=context_order)
 
-    def _shown(self, row):
-        return all(w in row.value.lower() for w in self.search.get_text().lower().split())
-
     def _header(self, row, before):
         group = self.groups.get(row.value, "")
         if group and (before is None or self.groups.get(before.value, "") != group):
@@ -529,48 +533,7 @@ class ContextPicker(Gtk.MenuButton):
         else:
             row.set_header(None)
 
-    def _filter(self):
-        self.list.invalidate_filter()
-        self.list.invalidate_headers()
-        first = next((r for r in self._rows() if self._shown(r)), None)
-        self.list.select_row(first)
-
-    def _rows(self):
-        return [self.rows[n] for n in self.names()]
-
-    def _opened(self):
-        self.search.set_text("")
-        self._filter()
-        now = self.rows.get(self.picked)
-        if now is not None:
-            self.list.select_row(now)
-            GLib.idle_add(lambda: (now.get_parent() is not None and now.grab_focus(), False)[1])
-        if self.search.get_visible():
-            self.search.grab_focus()
-
-    def _key(self, _c, keyval, _code, _state):
-        if keyval not in (Gdk.KEY_Down, Gdk.KEY_Up):
-            return False
-        shown = [r for r in self._rows() if self._shown(r)]
-        if not shown:
-            return True
-        now = self.list.get_selected_row()
-        i = shown.index(now) if now in shown else -1
-        row = shown[max(0, min(len(shown) - 1, i + (1 if keyval == Gdk.KEY_Down else -1)))]
-        self.list.select_row(row)
-        adj, (ok, rect) = self.scroll.get_vadjustment(), row.compute_bounds(self.list)
-        if ok:  # (kept in view)
-            y, h = rect.get_y(), rect.get_height()
-            if y < adj.get_value():
-                adj.set_value(y)
-            elif y + h > adj.get_value() + adj.get_page_size():
-                adj.set_value(y + h - adj.get_page_size())
-        return True
-
-    def _activate(self, row):
-        if row is None or not self._shown(row):
-            return
-        self.popdown()
+    def _picked(self, row):
         if row.value != self.picked:
             self.select(row.value)
             self.on_pick(row.value)

@@ -42,7 +42,7 @@ def kind_icon(kind):
     return {"schedule": "alarm-symbolic", "git_push": branch_icon()}.get(kind)
 
 
-def when(t):
+def trigger_said(t):
     """What fires a trigger, said: every 2 hours; weekdays at 09:00; push to main in ~/site."""
     if t.get("kind") == "git_push":
         return wording.say("tasks.push_to", branch=t.get("branch") or "", repo=paths.tilde(t.get("repo") or ""))
@@ -79,11 +79,6 @@ def ran_at(run, clock=None, short=False):
     """When a run started, as its host's clock had it then (its own offset), else as it has it now."""
     offset = run.get("offset")
     return stamp(run.get("started"), {"offset": offset} if isinstance(offset, int) else clock, short)
-
-
-def took(seconds):
-    s = int(round(seconds or 0))
-    return wording.say("tasks.seconds", n=s) if s < 60 else wording.say("tasks.minutes_took", m=s // 60, s=s % 60)
 
 
 def status_icon(run):
@@ -410,7 +405,7 @@ class TasksPage(Gtk.Box):
         else:
             lb = self.listbox(g)
             for tr in t["triggers"]:
-                row = Adw.ActionRow(title=GLib.markup_escape_text(when(tr)))
+                row = Adw.ActionRow(title=GLib.markup_escape_text(trigger_said(tr)))
                 row.add_prefix(Gtk.Image(icon_name=kind_icon(tr["kind"])))
                 if tr.get("error"):
                     warn = Gtk.Image(icon_name="dialog-warning-symbolic", tooltip_text=tr["error"])
@@ -499,7 +494,7 @@ class TasksPage(Gtk.Box):
         facts = [r.get("error") or wording.say("tasks.status", status=r["status"]),
                  wording.say(kind.get(r.get("kind"), "tasks.by_hand"))]
         if r.get("ended"):
-            facts.append(took(r.get("seconds")))
+            facts.append(wording.span(r.get("seconds")))
         facts.append(r.get("version") or "")
         line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         said = Gtk.Box(spacing=6)

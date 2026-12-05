@@ -76,6 +76,7 @@
     "missing": "fill in {$fields}",
     "still_running": "skipped: its last run is still going",
     "inline_name": "Inline script",
+    "pictures_max": "a run keeps {$n} pictures at most",
     "still_running_n": "skipped {$n} times: its last run is still going",
     "bot_failed": "its Bot couldn't answer",
     "finished": "This is for your information; nothing is asked of you.",

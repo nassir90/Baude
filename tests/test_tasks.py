@@ -72,6 +72,18 @@ echo "to stderr" >&2
 '''
 
 
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+                    "0000000d49444154789c63000100000500010d0a2db40000000049454e44ae426082")
+PICTURED = f'''import base64
+import baudetask as task
+shot = {{"image": base64.b64encode({PNG!r}).decode(), "mime": "image/png", "width": 1, "height": 1}}
+task.say("by the tool", task.inputs, pictures=shot)
+for n in range(9):
+    task.say("more", pictures={{"same.png": {PNG!r}}})
+task.say("last", pictures=[shot])
+'''
+
+
 class Head:
     """A head on the host's socket: one request at a time, events set aside."""
 
@@ -328,10 +340,22 @@ def inline(head, srv, rng, sid):
         if runtime != "bot":
             assert any(f"n={n}" in x["text"] for x in run["log"]), run["log"]
     assert {t["id"] for t in head.ask({"op": "tasks", "session": sid})["tasks"]} == before
-    said = meshtools.Mesh(me=sid, socket=srv.socket_path).inline_task(  # (the Bot's own tool: waited for)
-        {"script": "import baudetask as task\ntask.say('by the tool', task.inputs)", "inputs": {"who": "Ada"}})
+    said = meshtools.Mesh(me=sid, socket=srv.socket_path).inline_task(  # (the Bot's own tool: waited for; what it
+        {"script": PICTURED, "inputs": {"who": "Ada"}})                # said with pictures, given back as them)
     assert said["run"]["status"] == "done" and said["run"]["task"] == tasks.INLINE, said
     assert any(x["kind"] == "say" and "by the tool" in x["text"] for x in said["log"]), said
+    shown = said[meshtools.IMAGES]
+    assert len(shown) == tasks.PICTURES_GIVEN and shown[-1]["mime"] == "image/png", [p["name"] for p in shown]
+    assert len({p["name"] for p in shown}) == len(shown), shown
+    for line in said["log"]:
+        fits("TaskLogLine", line)
+    with srv.lock:
+        st = srv.tasks.store(srv.sessions[sid])
+    pictured = said["run"]["id"]
+    assert os.path.isdir(st.pictures_dir(pictured))
+    big = head.ask({"op": "run_task", "session": sid, "waited": True, "script": "import baudetask as t\n"
+                    f"t.say('too many', pictures=[{PNG!r}] * {tasks.PICTURES_KEPT + 1})"})
+    assert ended(head, sid, big["run"]["id"])["run"]["status"] == "failed"
     for bad in ({"script": ""}, {"script": "x", "runtime": "perl"}, {}):
         assert head.ask({"op": "run_task", "session": sid, **bad})["op"] == "error", bad
     with srv.lock:
@@ -342,7 +366,7 @@ def inline(head, srv, rng, sid):
         got = head.ask({"op": "run_task", "session": sid, "script": f"echo {n}", "runtime": "shell",
                         "waited": True})
         ended(head, sid, got["run"]["id"])
-    assert first not in st.runs
+    assert first not in st.runs and pictured not in st.runs and not os.path.exists(st.pictures_dir(pictured))
     assert not any(n.startswith(version) for n in os.listdir(os.path.join(st.folder, "scripts"))) or \
         any(r.get("version") == version for r in st.runs.values())
 

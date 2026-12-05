@@ -152,13 +152,16 @@ def _stand_in(form):
             if f.get("type") == "bool" else "" for f in form}
 
 
-def say(*parts):
-    """A line in the run's log (printed, outside a task)."""
+def say(*parts, pictures=None):
+    """A line in the run's log (printed, outside a task). pictures: as inbox's, or what emission.screenshot or zoom
+    answered: kept with the line, and given back with the run's record (the latest of them), so whoever ran it sees
+    them (inline_task, run_task, task_run)."""
     text = " ".join(str(p) for p in parts)
     if not run:
-        print(text, flush=True)
+        print(text, *(f"[picture {p['name']}]" for p in _pictures(pictures or ())), flush=True)
         return
-    _w().request({"op": "task_report", "run": run, "token": os.environ.get("BAUDE_TASK_TOKEN", ""), "say": text})
+    _w().request({"op": "task_report", "run": run, "token": os.environ.get("BAUDE_TASK_TOKEN", ""), "say": text,
+                  **({"pictures": _pictures(pictures)} if pictures else {})})
 
 
 def ask(text, form=None, error=False):
@@ -190,16 +193,31 @@ class Unanswered(Refused):
 
 
 def _pictures(pictures):
-    """inbox's pictures ({name: a path or bytes}, or paths, each named by its file's name) as the wire has them."""
+    """Pictures ({name: a path, bytes or a screenshot}, or a list of them, a path named by its file's name; a
+    screenshot: what emission.screenshot or zoom answered, or one alone) as the wire has them."""
     import base64
-    items = pictures.items() if isinstance(pictures, dict) else ((os.path.basename(str(p)), p) for p in pictures)
+    if isinstance(pictures, dict) and "image" in pictures:
+        pictures = [pictures]
+    items = pictures.items() if isinstance(pictures, dict) else \
+        ((f"picture-{i}.{_ext(p)}" if _shot(p) else os.path.basename(str(p)), p) for i, p in enumerate(pictures, 1))
     out = []
     for name, p in items:
+        if _shot(p):
+            out.append({"name": str(name), "data": p["image"]})
+            continue
         if not isinstance(p, (bytes, bytearray)):
             with open(os.path.expanduser(str(p)), "rb") as f:
                 p = f.read()
         out.append({"name": str(name), "data": base64.b64encode(bytes(p)).decode()})
     return out
+
+
+def _shot(p):
+    return isinstance(p, dict) and isinstance(p.get("image"), str)
+
+
+def _ext(p):
+    return {"image/png": "png", "image/webp": "webp"}.get(p.get("mime"), "jpg")
 
 
 def _buttons(buttons):

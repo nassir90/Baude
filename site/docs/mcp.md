@@ -160,7 +160,7 @@ Run one of your tasks now, its form filled from inputs (the rest by default). Yo
 
 ### `inline_task`
 
-Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one): the same baudetask module and SDK (from baudetask_sdk import emission, terminal, chats, sessions, ops, kube, docker, db: everything your own tools reach, your browser and terminals included), its inputs as baudetask.inputs, its asks put to you. It waits until the run ends or asks you (you answer once this turn's over), unless wait is false: then you're told as it ends. Gives its record and log; task_run reads it again. Kept in your runs as the task "inline".
+Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one): the same baudetask module and SDK (from baudetask_sdk import emission, terminal, chats, sessions, ops, kube, docker, db: everything your own tools reach, your browser and terminals included), its inputs as baudetask.inputs, its asks put to you. say(text, pictures=) (paths, bytes, or what emission.screenshot answered) comes back to you as images. For waits and fixed sequences, not where you'd look between steps. It waits until the run ends or asks you (you answer once this turn's over), unless wait is false: then you're told as it ends. Gives its record, log and the latest pictures it said; task_run reads it again. Kept in your runs as the task "inline".
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -1526,6 +1526,7 @@ A running script's line in its run's log (on the host's own socket, with its run
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPictureData |  | Pictures with what it says (say(pictures=)): kept with the run, given back with its record. |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `run` | string | yes | Its run's id (BAUDE_TASK_RUN). |
 | `token` | string | yes | Its run's token (BAUDE_TASK_TOKEN). |
@@ -1537,6 +1538,7 @@ One of a Bot's tasks' runs and its log.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | boolean/null |  | Give the latest of the run's say() pictures' bytes too (the Bot's tools ask; the apps don't). |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `run` | string | yes | The run's id. |
@@ -2707,6 +2709,7 @@ task_run's and task_stop's answer.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPictureData |  | The latest of the run's say() pictures, oldest first, if task_run asked for them. |
 | `session` | string | yes | The session's id. |
 | `run` | TaskRun | yes | The run. |
 | `log` | array of TaskLogLine |  | Its log (its last 2000 lines). |
@@ -4431,6 +4434,7 @@ A line of a run's log.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPicture |  | A say's pictures, as they're kept with the run (task_run with pictures gives their bytes). |
 | `at` | number | yes | When. |
 | `kind` | `out` \| `err` \| `say` \| `ask` \| `answer` \| `status` \| `agent` \| `warning` | yes | What it is: the script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound variable not there as the run started. |
 | `text` | string | yes | What it says. |

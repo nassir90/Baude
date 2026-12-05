@@ -8,6 +8,7 @@ Kept in the Bot's folder on its host (serverstate.bot_dir), tasks/: tasks.json (
 scripts/<version>.<ext> (every version of each script, by the first 12 hex of its SHA-256), runs/<id>.json and
 runs/<id>.log (JSON lines: TaskLogLine), the latest RUNS_KEPT of them. A Bot's routines (what tasks were) are moved
 over as its tasks are first read: each a bot task, its prompt the script, its schedule a trigger. No GTK."""
+import base64
 import datetime
 import hashlib
 import json
@@ -16,6 +17,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -31,6 +33,7 @@ TYPES = tuple(wire.DEFS["TaskField"]["properties"]["type"]["enum"])
 TASKS_MAX, FIELDS_MAX, TRIGGERS_MAX = 50, 30, 10
 SCRIPT_MAX = 256 * 1024
 RUNS_KEPT, RUNS_SHOWN, LOG_SHOWN = 100, 50, 2000
+PICTURES_KEPT, PICTURES_GIVEN = 50, 8  # (a run's say() pictures kept, at most; given back with its record, the latest)
 CHATS_KEPT = 50  # (the chats a run started, kept in its record: the latest)
 LOG_MAX = 4 * 1024 * 1024  # (a run's log, at most: what's written after, dropped)
 TIMEOUT_S, TIMEOUT_MAX = 3600, 24 * 3600
@@ -480,6 +483,43 @@ class Store:
                     os.unlink(os.path.join(self.folder, "runs", f"{old['id']}.{ext}"))
                 except OSError:
                     pass
+            shutil.rmtree(self.pictures_dir(old["id"]), ignore_errors=True)
+
+    def pictures_dir(self, rid):
+        return os.path.join(self.folder, "runs", f"{rid}.pictures")
+
+    def keep_pictures(self, rid, given):
+        """A say()'s pictures (InboxPictureData) checked and kept with its run, each named apart from the run's
+        others: their listings (InboxPicture). ValueError: one this can't show, or past PICTURES_KEPT."""
+        from baudelib import inbox
+        folder = self.pictures_dir(rid)
+        have = set(os.listdir(folder)) if os.path.isdir(folder) else set()
+        if not isinstance(given, list) or len(have) + len(given) > PICTURES_KEPT:
+            raise ValueError(wording.say("tasks.pictures_max", n=PICTURES_KEPT))
+        out = []
+        for p in given:
+            listed, data = inbox.picture(p)
+            name, n = listed["name"], 1
+            while name in have:
+                n += 1
+                name = f"{n}-{listed['name']}"
+            have.add(name)
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            atomicfile.write(os.path.join(folder, name), data, strict=True)
+            out.append({**listed, "name": name})
+        return out
+
+    def pictures(self, rid, limit=PICTURES_GIVEN):
+        """The latest of a run's say() pictures, oldest first, with their bytes (InboxPictureData)."""
+        listed = [p for x in self.read_log(rid) for p in x.get("pictures") or ()][-limit:]
+        out = []
+        for p in listed:
+            try:
+                with open(os.path.join(self.pictures_dir(rid), p["name"]), "rb") as f:
+                    out.append({"name": p["name"], "mime": p.get("mime"), "data": base64.b64encode(f.read()).decode()})
+            except OSError:
+                continue
+        return out
 
     def forget(self, tid):
         """A deleted task's runs (but those going) and the scripts nothing kept now ran or runs, gone."""
@@ -654,7 +694,8 @@ class Tasks:
             if op == "task_stop":
                 self.stop(run["id"], wording.say("task_notes.stopped"))
             return "task_run", {"session": s.id, "run": dict(st.runs[run["id"]]), "log": st.read_log(run["id"]),
-                                "bot": (s.meta.get("bot") or {}).get("name")}
+                                "bot": (s.meta.get("bot") or {}).get("name"),
+                                **({"pictures": st.pictures(run["id"])} if msg.get("pictures") else {})}
 
     # ---- its variables
     def bind(self, s, msg):
@@ -1049,7 +1090,8 @@ class Tasks:
         got = self.held(msg)
         if got is None:
             raise ValueError(wording.say("host_errors.no_run"))
-        got[1].log(msg["run"], "say", msg.get("say") or "")
+        shown = got[1].keep_pictures(msg["run"], msg["pictures"]) if msg.get("pictures") else None
+        got[1].log(msg["run"], "say", msg.get("say") or "", pictures=shown)
 
     def script_ask(self, msg):
         """task_ask's answer (text, values), once its Bot's answered it with its answer_task tool: ValueError if it

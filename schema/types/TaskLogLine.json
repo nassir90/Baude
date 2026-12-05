@@ -3,6 +3,13 @@
   "type": "object",
   "description": "A line of a run's log.",
   "properties": {
+    "pictures": {
+      "type": "array",
+      "items": {
+        "$ref": "InboxPicture.json"
+      },
+      "description": "A say's pictures, as they're kept with the run (task_run with pictures gives their bytes)."
+    },
     "at": {
       "type": "number",
       "description": "When."

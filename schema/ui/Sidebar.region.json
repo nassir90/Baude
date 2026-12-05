@@ -36,7 +36,9 @@
     "baudelib/hostfiles.py:list_dir",
     "Home.kt:OpenFolder",
     "inboxview.py:InboxRow",
-    "Inbox.kt:InboxRow"
+    "Inbox.kt:InboxRow",
+    "shareddocs.py:SharedPage",
+    "sessionsidebar.py:SessionSidebar"
   ],
   "copy": [
     "sidebar",
@@ -49,7 +51,8 @@
     "meta",
     "asks",
     "update_bar",
-    "inbox"
+    "inbox",
+    "shared_docs"
   ],
   "phone": {
     "does": "The session list is the phone's home screen; opening a session replaces it, back returns to it",
@@ -181,6 +184,33 @@
           "source": [
             {
               "issue": "BaudeInternal#295"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Shared row",
+      "shows": "Right under Meta, drawn as Meta is: a page icon and \"Shared\". Tooltip: the Shared docs, kept by the Bot Librarian. Lit while its page is shown.",
+      "copy": [
+        "shared_docs.title",
+        "shared_docs.row_tip"
+      ],
+      "actions": [
+        {
+          "by": "click",
+          "does": "Opens the Shared docs in the main area, as Meta is: the Librarian's docs (wherever in the mesh it lives) as a Bot's Memory page shows a Bot's, its list of pages beside the page, read again as it's opened. With no Librarian in the mesh: \"No Bot called Librarian in the mesh yet\" and Make the Librarian Here, which starts a chat on this machine's host, in its home folder, and makes it the Bot Librarian."
+        }
+      ],
+      "decided": "2026-12-05",
+      "decisions": [
+        {
+          "said": "(BaudeInternal#448, from the owner's Inbox answer, paraphrased) build shared docs and skills as the v4 mockups: a Record notebook \"Shared\" kept by a Bot (Librarian) that proposes edits, shown in Record's Notebooks and embedded in Baude under Meta; skills as annotated pages written out for Claude and Codex; every chat told the page list",
+          "rule": "Baude has a Shared row under Meta opening the Librarian Bot's docs; Record lists them as the Shared notebook among its notebooks; every chat is told their pages and has shared_docs; skill pages are written out as SKILL.md folders.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#448"
             }
           ]
         }

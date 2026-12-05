@@ -174,7 +174,7 @@ class RefIcon(Gtk.Widget):
 class RefRow(Gtk.Box):
     """One name as every list of them shows it: the @ list (PickList), ⌘K (pickers.RefPalette) and a Signal link's
     places (refpopovers.RefPopover) alike. Its logo (RefIcon), or its face in the logo's place (a Bot's picture, its
-    initials till it has one: #476), its name (a Bot's in bold, as the left bar has it), and a dim line, "kind ·
+    initials till it has one: #476), its name (plain: a Bot's picture already says it's a Bot), and a dim line, "kind ·
     where" (where left out when it only says the kind again); what was typed lit in both, as Find lights it. Fainter
     for a place's older version. The full name, or line, under the pointer when it's cut; over its relative time, the
     time in full. Rows are a fixed height, set in their list (.ref-list)."""
@@ -193,7 +193,6 @@ class RefRow(Gtk.Box):
         self.face.set_visible(False)
         self.face.face_of = None  # (a picture still coming for what it showed before: not put in)
         self.icon.set_visible(True)
-        self.name.remove_css_class("heading")
         self.set_opacity(1.0)
         for label in (self.name, self.about):
             label.set_attributes(None)
@@ -214,7 +213,6 @@ class RefRow(Gtk.Box):
             self.face.set_visible(True)
             self.icon.set_visible(False)
             item["face"](self.face)
-            self.name.add_css_class("heading")
         words = [w for w in words if w]
         find_label(self.name, name, words, letters=True)
         if item["surface"] != name or len(name) > 36:

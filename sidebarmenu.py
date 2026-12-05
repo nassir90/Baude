@@ -91,7 +91,8 @@ class SidebarMenu:
         if info.get("remote") is not None and not info.get("dead") and info["remote"].state == "alive" and \
                 info.get("taken_up") is not False:  # (who in the mesh may manage it; a Claude Desktop chat only listed:
             items.insert(len(items) - 1, (wording.say("access.title"), "access"))  # the host's rule)
-        if info.get("bot_child_archive_at") and info.get("remote") is not None and not info.get("dead"):
+        if info.get("bot_child_archive_at") and info.get("remote") is not None and not info.get("dead") and \
+                not info.get("off") and info["remote"].state == "alive":  # (its host there to keep it)
             at = next((i for i, (_l, a) in enumerate(items) if a in ("archive", "unarchive")), len(items))
             items.insert(at, (wording.say("sidebar.persist"), "persist"))  # (kept off its archive clock: #548, #566)
         self.actions.lookup_action("archive").set_enabled(not active)

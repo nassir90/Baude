@@ -120,8 +120,8 @@ def fixture_changelog():
 def pick_header(win, s):
     """The chat's model, effort and mode as the session has them, picked in the window's pickers as a user would."""
     T.wait_for(lambda: s["model"] in win.model_dd.values, "its models")
-    row = next(r for r in win.model_dd._rows() if r.value == s["model"])
-    win.model_dd._activate(row)
+    row = next(r for r in win.model_dd.palette.rows() if r.value == s["model"])
+    win.model_dd.palette.choose(row)
     T.pump(0.5)
     for dd, value in ((win.effort_dd, s["effort"]), (win.mode_dd, s["mode"])):
         T.wait_for(lambda dd=dd, value=value: value in dd.values, f"the {value} pick")

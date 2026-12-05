@@ -1,7 +1,7 @@
 """emissioncore — what Emission's parts share, no page engine in it: its constants, the socket each profile's
 requests come in on (ProfileSocket), what's typed in the address bar as a URL (address), the commit it started at
 (STARTED), whether this is an agent's Emission (AGENT), what a page that couldn't be opened shows, where a download
-goes and where a page's PDF does, and the script every page of a Bot's is given for its console (CONSOLE_JS).
+goes, and the script every page of a Bot's is given for its console (CONSOLE_JS).
 """
 import html
 import ipaddress
@@ -14,7 +14,7 @@ import urllib.parse
 import macos  # noqa: E402  (no GTK: before it's loaded)
 from gi.repository import GLib  # noqa: E402
 from baudelib import selfupdate  # noqa: E402
-from baudelib.emissionlink import profile_socket, profiles  # noqa
+from baudelib.emissionlink import downloads_folder, pdf_name, pdf_path, profile_socket, profiles  # noqa
 
 
 APP_ID = "dev.baude.Emission"
@@ -157,10 +157,6 @@ def once(fn):
     return run
 
 
-def downloads_folder():
-    return GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) or os.path.expanduser("~/Downloads")
-
-
 def download_path(suggested):
     """Where a download goes: the Downloads folder, under the name the site gave (its last part only), made unique."""
     name = os.path.basename((suggested or "").replace("\\", "/")).strip().lstrip(".") or "download"
@@ -171,35 +167,6 @@ def download_path(suggested):
     while os.path.exists(path):
         path, n = os.path.join(folder, f"{stem} ({n}){ext}"), n + 1
     return path
-
-
-def pdf_name(title, url):
-    """A page's PDF's file name: its title (else its site, else "page"), with what a file name can't have taken out."""
-    name = " ".join("".join(c if c.isprintable() and c not in '/\\:*?"<>|' else " " for c in title or "").split())
-    if not name:
-        name = (urllib.parse.urlsplit(url or "").hostname or "").removeprefix("www.")
-    return (name.lstrip(".")[:120].strip() or "page") + ".pdf"
-
-
-def pdf_path(asked, title, url):
-    """Where a page's PDF goes for the tools: asked, a file (.pdf added if it hasn't it; never one that's there
-    already: ValueError) or a folder (ending in /, or one that's there), ~ home, a relative one in Downloads; in a
-    folder, or with none asked, Downloads, it's named after the page (pdf_name), made unique."""
-    asked = os.path.expanduser(str(asked or ""))
-    path = os.path.join(downloads_folder(), asked)  # (an absolute one as it is)
-    if not asked or asked.endswith(("/", os.sep)) or os.path.isdir(path):
-        path = os.path.join(path, pdf_name(title, url))
-        stem, ext = os.path.splitext(path)
-        n = 2
-        while os.path.exists(path):
-            path, n = f"{stem} ({n}){ext}", n + 1
-    else:
-        if not path.lower().endswith(".pdf"):
-            path += ".pdf"
-        if os.path.exists(path):
-            raise ValueError(f"{path} is there already: give another path")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    return os.path.abspath(path)
 
 
 # ------------------------------------------------------------------- macOS --

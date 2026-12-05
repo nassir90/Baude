@@ -309,7 +309,7 @@
         },
         {
           "said": "Emission, Baude's browser, should export pages as PDF natively if it can (paraphrased)",
-          "rule": "Every app's browser saves the page in front as a PDF made by its own page engine (WebKitGTK prints it to a file in pages; macOS's WKWebView makes it as one long page): Save as PDF… in the browser's menu (Emission's window and a Bot's browser window) asks where with a save dialog, and a Bot's save_pdf tool writes it on the browser's host (a path or folder, else Downloads named after the page; never over an existing file) and answers with its path. Both go through one code path, the same on every engine",
+          "rule": "Every app's browser saves the page in front as a PDF made by its own page engine (WebKitGTK prints it to a file in pages; macOS's WKWebView makes it as one long page): Save as PDF… in the browser's menu (Emission's window and a Bot's browser window) asks where with a save dialog, and a Bot's save_pdf tool writes it on the browser's host (a path or folder, else Downloads named after the page; never over an existing file) and answers with its path; a Bot's browser on the phone makes it with the WebView's own printing, in pages, and its host writes it there the same way. Both go through one code path, the same on every engine",
           "decided": "2026-12-05",
           "source": [
             {

@@ -319,6 +319,7 @@ class Palette(Gtk.Popover):
         now = next((r for r in self.rows() if r.value == want), None) if want is not None else None
         if now is not None:
             self.list.select_row(now)
+            GLib.idle_add(lambda: (now.get_parent() is not None and self.reveal(now), False)[1])  # (laid out by then)
         if self.search.get_visible():
             self.search.grab_focus()
         elif now is not None:
@@ -334,14 +335,18 @@ class Palette(Gtk.Popover):
         i = shown.index(now) if now in shown else -1
         row = shown[max(0, min(len(shown) - 1, i + (1 if keyval == Gdk.KEY_Down else -1)))]
         self.list.select_row(row)
+        self.reveal(row)
+        return True
+
+    def reveal(self, row):
+        """row scrolled into view (the list's own scroll as it is, if it's in view already)."""
         adj, (ok, rect) = self.scroll.get_vadjustment(), row.compute_bounds(self.list)
-        if ok:  # (kept in view)
+        if ok:
             y, h = rect.get_y(), rect.get_height()
             if y < adj.get_value():
                 adj.set_value(y)
             elif y + h > adj.get_value() + adj.get_page_size():
                 adj.set_value(y + h - adj.get_page_size())
-        return True
 
     def choose(self, row):
         if row is None or not self.shown(row):

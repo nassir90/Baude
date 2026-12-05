@@ -884,6 +884,10 @@ window.scene-on, window.scene-on .baude-frame, window.scene-on .baude-frame head
 window.scene-on paned.main-split, window.scene-on paned.main-split > separator,
 window.scene-on .session-sidebar, window.scene-on .side-panel {{ background: none; background-color: transparent; }}
 window.scene-on .baude-frame headerbar .title {{ color: {h_ink}; text-shadow: 0 1px 6px {h_shadow}; }}
+window.scene-on .baude-frame headerbar {{ color: {h_ink}; }}
+window.scene-on .baude-frame headerbar button {{ -gtk-icon-shadow: 0 1px 4px {h_shadow}; text-shadow: 0 1px 4px {h_shadow}; }}
+window.scene-on .baude-frame headerbar popover,
+window.scene-on .baude-frame headerbar popover button {{ -gtk-icon-shadow: none; text-shadow: none; }}
 window.scene-on viewswitcher.skin-switcher:not(.skin-shelf):not(.skin-orbs) > button {{ color: {h_ink};
   -gtk-icon-shadow: 0 1px 4px {h_shadow}; }}
 window.scene-on .baude-frame headerbar, window.scene-on .baude-frame headerbar > windowhandle,

@@ -897,6 +897,13 @@ internal fun dayLabel(n: Long, today: LocalDate = LocalDate.now()): String = whe
  * there. */
 @Composable
 private fun Header(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle: () -> Unit) {
+    // (over a theme's scene: its arrow and + in the header's ink, as its name)
+    if (LocalOverScene.current) OnScene(LocalSkin.current) { HeaderIn(sec, folded, plus, toggle) }
+    else HeaderIn(sec, folded, plus, toggle)
+}
+
+@Composable
+private fun HeaderIn(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle: () -> Unit) {
     val c = LocalBaude.current
     // (where the desktop's is, in a row of its list: the row's space and padding over it, its padding and the header's
     // margin before it)

@@ -246,8 +246,14 @@ def is_downloaded(repo):
     return os.path.isdir(os.path.join(hf_hub(), "models--" + repo.replace("/", "--")))
 
 
+def pi_dir(*parts):
+    """Where pi is installed (npm, in it) and where pi-claude keeps pi's logs, its MLX server's keeper and pi's sessions
+    (sessions/, a chat's those whose names have its id in them: pi's <when>_<id>.jsonl), parts joined on."""
+    return paths.data_dir("baude", "pi", *parts)
+
+
 def pi_path():
-    return os.environ.get("BAUDE_PI") or os.path.expanduser("~/.local/share/baude/pi/node_modules/.bin/pi")
+    return os.environ.get("BAUDE_PI") or pi_dir("node_modules", ".bin", "pi")
 
 
 def mlx_server():

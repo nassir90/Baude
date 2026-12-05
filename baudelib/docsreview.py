@@ -33,7 +33,7 @@ def text_at(path):
 def write_doc(path, text):
     if not isinstance(text, str) or len(text.encode("utf-8")) > MAX_BYTES:
         raise ValueError("Bot doc text must be at most 1 MiB")
-    atomicfile.write(path, text, strict=True)
+    atomicfile.write(path, text, mode=0o600, strict=True)
 
 
 def fold_memory(old, home):
@@ -43,9 +43,9 @@ def fold_memory(old, home):
         return False
     text, kept = old.read_text(encoding="utf-8"), text_at(home) or ""
     if kept.strip() and text.strip() and kept.strip() != text.strip():
-        atomicfile.write(home, text.rstrip("\n") + "\n\n" + kept, strict=True)
+        atomicfile.write(home, text.rstrip("\n") + "\n\n" + kept, mode=0o600, strict=True)
     elif not kept.strip():
-        atomicfile.write(home, text, strict=True)
+        atomicfile.write(home, text, mode=0o600, strict=True)
     old.unlink()
     snapshot = home.parent.parent / "docs.seen.json"  # (Home's reviewed against memory.seen.md now, as the memory was)
     try:
@@ -53,7 +53,7 @@ def fold_memory(old, home):
             seen = json.load(f)
         if not snapshot.is_symlink() and (MEMORY in seen or OLD_MEMORY in seen):
             atomicfile.write_json(snapshot, {k: v for k, v in seen.items() if k not in (MEMORY, OLD_MEMORY)},
-                                  strict=True, ensure_ascii=False)
+                                  mode=0o600, strict=True, ensure_ascii=False)
     except (FileNotFoundError, ValueError):
         pass
     return True
@@ -103,7 +103,7 @@ class Review:
         self.moved_from = set(self.moves.values())
 
     def save(self):
-        atomicfile.write_json(self.snapshot, self.seen, strict=True, ensure_ascii=False)
+        atomicfile.write_json(self.snapshot, self.seen, mode=0o600, strict=True, ensure_ascii=False)
 
     def changes(self):
         out = {}

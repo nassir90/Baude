@@ -875,8 +875,8 @@ def model_row(chat):
     """Settings → Meta → Intelligence: the model Meta thinks with, from its next message: Claude's, then every
     other in the mesh (listed_models; where it runs: provider_row), in a search box's list with each family's icon
     (pickers.ModelPicker). Its sync() lists them as they are now (sync_rows)."""
-    row = Adw.ActionRow(title=wording.say("meta_settings.intelligence"))
-    picker = pickers.ModelPicker([], wording.say("meta_settings.intelligence"), lambda v: model_picked(chat, v))
+    row = Adw.ActionRow(title=wording.say("common.model"))
+    picker = pickers.ModelPicker([], wording.say("common.model"), lambda v: model_picked(chat, v))
     picker.set_valign(Gtk.Align.CENTER)
     picker.add_css_class("flat")
     row.add_suffix(picker)
@@ -1060,7 +1060,7 @@ def shared_settings(win, chat, app, zoom_default):
                 lambda: bool((a := win.lookup_action("fullwidth")) and a.get_state().get_boolean()), wide,
                 lambda: theming.settings_switch(wording.say("meta_settings.full_width"), None, "win.fullwidth"), bool),
         Setting("auto_update", wording.say("updates.auto_restart"), update.enabled, auto, update.settings_row, bool),
-        Setting("meta_model", wording.say("meta_settings.intelligence"), model_value, lambda v: model_picked(chat, v),
+        Setting("meta_model", wording.say("common.model"), model_value, lambda v: model_picked(chat, v),
                 lambda: model_row(chat),
                 lambda: [m[0] for m in models()], note=f"{NAME}'s own model, from its next message"),
         Setting("meta_effort", wording.say("meta_settings.effort"), lambda: effort() or "default",

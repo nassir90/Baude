@@ -120,7 +120,7 @@ object MetaSet {
                 saved { Settings.meteredUpdates.value = v as Boolean }
                 if (v as Boolean) Update.check(Mesh.app, force = true)
             }, row = { f, x -> MeteredRow(f, x) }),
-        "meta_model" to MetaSetting("meta_model", { Wording.MetaSettings.intelligence }, {
+        "meta_model" to MetaSetting("meta_model", { Wording.Common.model }, {
             val h = metaHost()
             val wanted = Settings.metaModel.value ?: "haiku"
             metaEntry(wanted, metaModels(h), h)?.value ?: wanted

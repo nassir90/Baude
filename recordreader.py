@@ -534,9 +534,7 @@ class Reader(Gtk.Box):
         self.spawned = False  # (read as a chat a Bot started: bot_started, as it was when its reading began)
         self.waiting = None
         self.stack = Gtk.Stack(vexpand=True)
-        self.empty = Adw.StatusPage(icon_name="baude-claude-symbolic", title="No chat open",
-                                    description="Open a Claude Code chat to read it here: @ one in your notes, find "
-                                                "it with ⌘K, or Open in Record in Baude.")
+        self.empty = Adw.StatusPage(icon_name="baude-claude-symbolic", title="No chat open")
         btn = Gtk.Button(label="Open a chat…", halign=Gtk.Align.CENTER)
         btn.add_css_class("pill")
         btn.add_css_class("suggested-action")

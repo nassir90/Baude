@@ -390,11 +390,8 @@ def summary_fold(text, owner):
     head = Gtk.Label(label=wording.say("compaction.summary"))
     head.add_css_class("sysnote")
     body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_start=18, margin_bottom=6)
-    if tools:
-        used = Gtk.Label(label=wording.say("compaction.tools_before", count=len(tools)), xalign=0, selectable=True,
-                         tooltip_text=", ".join(tools))
-        used.add_css_class("sysnote")
-        body.append(used)
+    if tools:  # (the tools it had used: under the pointer on its heading)
+        head.set_tooltip_text(", ".join(tools))
     body.append(MarkdownView(text))
     fold = Gtk.Expander(label_widget=head, child=body)
 

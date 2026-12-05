@@ -1524,8 +1524,7 @@ class KubeView(ResourceView):
         self.home_history = [h for h in history if h["at"] >= edge]
         self.home.show({**summary, "history": self.home_history})
         self.table_stack.set_visible_child_name("home")
-        self.metrics_note = wording.say("kube.metrics", seconds=KUBE_REFRESH_S) if summary.get("metrics") else \
-            wording.say("kube.no_metrics")
+        self.metrics_note = "" if summary.get("metrics") else wording.say("kube.no_metrics")  # (only when it's missing)
         self.update_status()
         self.fade.done()
         return False
@@ -1699,8 +1698,7 @@ class KubeView(ResourceView):
         self.watch_page(gen, page)
         if page is KUBE_PODS or page["resource"] == "nodes":
             got = ctx["metrics"] if page is KUBE_PODS else ctx["node_metrics"]
-            self.metrics_note = wording.say("kube.metrics", seconds=KUBE_REFRESH_S) if got is not None \
-                else wording.say("kube.no_metrics")
+            self.metrics_note = "" if got is not None else wording.say("kube.no_metrics")
         else:
             self.metrics_note = ""
         self.update_status()

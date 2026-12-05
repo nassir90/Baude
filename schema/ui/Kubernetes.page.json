@@ -688,12 +688,11 @@
     },
     {
       "name": "status line",
-      "shows": "A single dim line under the table, truncated at the end, of parts joined with \" · \": a note first while it's fresh (a delete's result, an owner not found; 30 seconds), the count (\"7 pods\", or \"3 pods of 7\" when the filter or namespaces hide some), \"In <namespaces>\" folded into the count when namespaces are chosen (\"3 pods of 7 in shop, jobs\") and the metrics note (\"CPU and memory from the metrics API, every 10 s\", or \"no metrics API on this cluster (CPU and memory N/A)\"; Pods and Nodes only). The same line says progress: \"Connecting to <context>…\", \"Reading <kinds> on <context>…\", \"Finding <kind>/<name>…\", and, when a watch can't be kept, \"can't watch <kinds> (<why>): read every <n> s instead\". On Home: a fresh note, then the metrics note, nothing else.",
+      "shows": "A single dim line under the table, truncated at the end, of parts joined with \" · \": a note first while it's fresh (a delete's result, an owner not found; 30 seconds), the count (\"7 pods\", or \"3 pods of 7\" when the filter or namespaces hide some), \"In <namespaces>\" folded into the count when namespaces are chosen (\"3 pods of 7 in shop, jobs\") and, only when the cluster has none, \"no metrics API on this cluster (CPU and memory N/A)\" (Pods and Nodes only). The same line says progress: \"Connecting to <context>…\", \"Reading <kinds> on <context>…\", \"Finding <kind>/<name>…\", and, when a watch can't be kept, \"can't watch <kinds> (<why>): read every <n> s instead\". On Home: a fresh note, then the metrics note, nothing else.",
       "copy": [
         "kube.count",
         "kube.count_of",
         "kube.in_namespaces",
-        "kube.metrics",
         "kube.no_metrics",
         "kube.connecting",
         "kube.reading",
@@ -889,7 +888,8 @@
           "issue": "BaudeInternal#182"
         }
       ]
-    }
+    },
+    {"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app leaves out lines that explain how something works or what is plain from the screen: the Kubernetes foot's metrics note (only \"no metrics API\" when it's missing), a compaction's \"Tools used before\" count (the names on its heading's tooltip), a backgrounded call's \"running in background\" (its spinner and the status bar say it), Send Feedback's hint past \"Drag over what you mean\", a Bot's browser on a phone as just \"Shown on a phone\", the share banner's sentence (just \"Share\"), Record's empty-page pitches, and Emission's history rows' full address (its domain; the address in the tooltip).", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}
   ],
   "scenes": [
     "39a-missing-kubectl",

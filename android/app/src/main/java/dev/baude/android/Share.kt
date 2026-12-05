@@ -271,7 +271,7 @@ fun ShareBanner(cancel: () -> Unit) {
     val c = LocalBaude.current
     Row(Modifier.fillMaxWidth().background(c.fg.copy(alpha = 0.08f)).padding(start = 12.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text("Choose a Bot or session to send this to", style = Type.caption, color = c.fg.copy(alpha = c.fg.alpha * 0.75f),
+        Text(Wording.FileView.share, style = Type.caption, color = c.fg.copy(alpha = c.fg.alpha * 0.75f),
             modifier = Modifier.weight(1f).padding(vertical = 8.dp))
         IconButton(Adwaita.WindowClose, Wording.Common.cancel, onClick = cancel)
     }

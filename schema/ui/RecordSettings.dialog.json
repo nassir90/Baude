@@ -104,16 +104,17 @@
       "parts": [
         {
           "name": "Intelligence",
-          "shows": "Row \"Intelligence\" (no subtitle), a flat model picker at the right (a search box and a list with each family's icon: Claude's models first, then every other in the mesh). Taken from Meta's next message.",
+          "shows": "Row \"Model\" (no subtitle), a flat model picker at the right (a search box and a list with each family's icon: Claude's models first, then every other in the mesh). Taken from Meta's next message.",
           "copy": [
-            "meta_settings.intelligence"
+            "common.model"
           ],
           "actions": [
             {
               "by": "pick a model",
               "does": "Meta thinks with it from its next message; the Provider and Effort rows follow."
             }
-          ]
+          ],
+          "decisions": [{"said": "Why are you removing stuff like what host is running instead of useless crap like: \"Inteligence: The model meta thinks as\" and replacing that shit with just \"Model\", going through a round about way jsut to shove in a subtext?", "rule": "Every app names a setting plainly in its title so it needs no subtitle: Meta's model row is \"Model\", not \"Intelligence\" with a line explaining it.", "decided": "2026-12-05", "source": [{"session": "2e0c8852-3da1-4e6f-8d96-ffb6307007bc", "message": "d57d02dc-de24-4e10-88a3-f9cc2ba1140b"}]}]
         },
         {
           "name": "Provider",

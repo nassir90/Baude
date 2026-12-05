@@ -55,10 +55,11 @@
     }
   ],
   "states": [
-    {"name": "no chat", "shows": "A status page: Claude icon, title \"No chat open\", text \"Open a Claude Code chat to read it here: @ one in your notes, find it with ⌘K, or Open in Record in Baude.\" and a pill button \"Open a chat…\" (opens the Open a Chat dialog).",
-     "text": ["No chat open", "Open a Claude Code chat to read it here: @ one in your notes, find it with ⌘K, or Open in Record in Baude.", "Open a chat…"]},
+    {"name": "no chat", "shows": "A status page: Claude icon, title \"No chat open\" and a pill button \"Open a chat…\" (opens the Open a Chat dialog).",
+     "text": ["No chat open", "Open a chat…"]},
     {"name": "tab", "shows": "Claude icon, the chat's title, tooltip \"{title} · {folder}\"; right-click: Copy Link (the transcript's path) and Rename… (RecordTabMenu). Which chats are open is kept for the next start."},
     {"name": "another notebook opened", "shows": "The same chat read on from where it is; its names and its red marks are the new notebook's."}
   ],
-  "scenes": []
+  "scenes": [],
+  "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app leaves out lines that explain how something works or what is plain from the screen: the Kubernetes foot's metrics note (only \"no metrics API\" when it's missing), a compaction's \"Tools used before\" count (the names on its heading's tooltip), a backgrounded call's \"running in background\" (its spinner and the status bar say it), Send Feedback's hint past \"Drag over what you mean\", a Bot's browser on a phone as just \"Shown on a phone\", the share banner's sentence (just \"Share\"), Record's empty-page pitches, and Emission's history rows' full address (its domain; the address in the tooltip).", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
 }

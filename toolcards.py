@@ -750,9 +750,7 @@ class ToolCard(Gtk.Box):
     def refresh_header(self):
         s = summarize_tool(self.name, self.input)
         extra = []
-        if self.state == "background":
-            extra.append(wording.say("tool_calls.running_in_background"))
-        elif self.state == "interrupted":
+        if self.state == "interrupted":
             extra.append(wording.say("meta.interrupted"))
         if self.decision == "denied":
             extra.append(wording.say("tool_calls.denied"))

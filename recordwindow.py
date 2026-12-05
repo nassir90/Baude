@@ -459,9 +459,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         head.pack_end(menu_btn)
         head.pack_end(self.right_toggle)
         self.content_stack = Gtk.Stack()
-        none = Adw.StatusPage(icon_name="system-users-symbolic", title=f"Make a {book()}",
-                              description=f"A {book()} is your notes on a subject; {meta.NAME}, in the right bar, "
-                                          "reads them and AI prose with you, and organises them.")
+        none = Adw.StatusPage(icon_name="system-users-symbolic", title=f"Make a {book()}")
         b = Gtk.Button(label=f"New {book()}", halign=Gtk.Align.CENTER)
         b.add_css_class("pill")
         b.add_css_class("suggested-action")

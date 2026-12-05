@@ -185,9 +185,6 @@ private fun SummaryFold(summary: String, key: String) {
         if (open) {
             val (text, tools) = remember(summary) { summaryTools(summary) }
             Column(Modifier.padding(start = Tokens.Compact.indent, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (tools.isNotEmpty()) SelectionContainer {
-                    Text(Wording.Compaction.toolsBefore(count = tools.size), style = Type.caption, color = c.dim)
-                }
                 Prose(text)
             }
         }

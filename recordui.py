@@ -511,7 +511,7 @@ class ChatNames(lookup.SearchSpace):
                  "kind": "chat", "at": c["used"],
                  "ago": (ago := widgets.time_ago(c["used"])),  # (under the pointer: widgets.time_tip)
                  "where": (where := short_dir(c["cwd"]) if c["cwd"] else wording.say("chats.no_folder")),
-                 "summary": f"{where} · {ago}",
+                 "summary": f"{widgets.folder_leaf(where)} · {ago}", "tip": where,
                  "path": c["path"], "line": None, "entry": None, "faint": False} for c in self.chats]
 
     def items(self):

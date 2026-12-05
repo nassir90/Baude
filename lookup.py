@@ -237,7 +237,7 @@ class Ref:
         if self.status == "not_found":
             return f"Not found: {self.reason}"
         if self.status == "stale":
-            return wording.say("lookup.stale")
+            return f"Stale: {(t := wording.say('lookup.stale'))[:1].lower()}{t[1:]}"
         if d.get("plain"):
             return wording.say("lookup.plain")
         if self.status == "ambiguous":
@@ -254,8 +254,7 @@ class Ref:
         if self.kind == "env":
             c = self.counts()
             parts = [f"{c[r]} {r}" for r in ("secret source", "set", "read") if c.get(r)]
-            return wording.say("lookup.env_var_counts", counts=", ".join(parts)) if parts else \
-                wording.say("lookup.env_var_mentioned")
+            return ", ".join(parts) if parts else wording.say("lookup.env_var_mentioned")
         if self.kind == "tool":
             n = len(d.get("input") or [])
             name = d.get("tool") or self.canonical
@@ -277,6 +276,18 @@ class Ref:
                 return wording.say("lookup.located_on", role=loc["role"].capitalize(), where=where, rev=loc["rev"])
             return wording.say("lookup.located", role=loc["role"].capitalize(), where=where)
         return self.canonical
+
+    def line(self):
+        """Its dim line in a list of names (Signal's, ⌘K, the @ list): summary() less what the row's icon says
+        already: a file by the folder it's in (nothing at the top), one not found by why, a stale one by what
+        changed."""
+        if self.status == "not_found":
+            return self.reason[:1].upper() + self.reason[1:]
+        if self.status == "stale":
+            return wording.say("lookup.stale")
+        if self.kind == "file" and self.status == "resolved" and not self.data.get("plain"):
+            return os.path.dirname(self.canonical.rstrip("/"))
+        return self.summary()
 
 
 # What makes a folder a package a language server starts in (pyright's, typescript-language-server's): a chat's folder
@@ -1072,7 +1083,7 @@ def items(source):
         at = next((l for l in ref.locations if l.get("path")), None)
         out.append({"surface": ref.surface, "canonical": ref.canonical or "", "faint": False,
                     "icon": ref_icon(ref.kind, ref.data, [l["role"] for l in ref.locations]),
-                    "what": REF_KINDS.get(ref.kind, (ref.kind,))[0], "summary": ref.summary(), "kind": ref.kind,
+                    "what": REF_KINDS.get(ref.kind, (ref.kind,))[0], "summary": ref.line(), "kind": ref.kind,
                     "path": os.path.join(root, at["path"]) if at else None, "line": at.get("line") if at else None,
                     "entry": None})
     for name, e in list(source.catalogue.items()):
@@ -1086,8 +1097,10 @@ def items(source):
         # (a file's path, or the manifest a Kubernetes object is in; not where a workload runs)
         path = where if e["kind"] == "file" and where and not re.fullmatch(r"\d+ files", where) or \
             e["kind"] == "k8s" and "/" in where and not what.endswith(" running") else None
+        # (a file by the folder it's in: its logo says it's a file, and its name is beside it)
+        place = os.path.dirname(where) if path and e["kind"] == "file" else where
         out.append({"surface": name, "canonical": "", "faint": False, "icon": icon, "what": what,
-                    "summary": (where or what) + more, "kind": e["kind"], "line": None,
+                    "summary": (place + more).removeprefix(" · "), "kind": e["kind"], "line": None,
                     "path": os.path.join(root, path) if path else None, "entry": e})
     out += map(dict, github)  # (a copy each: what uses them adds to them, as Baude's open)
     return out

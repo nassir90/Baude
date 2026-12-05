@@ -303,6 +303,16 @@ fun refStatusText(r: Msg.SignalRef): String = when (r.status) {
     else -> r.summary.orEmpty().let { it + if (it.endsWith(".") || it.endsWith(")")) "" else "." }
 }
 
+/** lookup.Ref.line: a name's dim line in a list, its summary less what the row's icon says already: a file by the
+ * folder it's in (nothing at the top), one not found by why, a stale one by what changed. */
+fun refLine(r: Msg.SignalRef): String = when {
+    r.status == NOT_FOUND -> r.reason.orEmpty().replaceFirstChar { it.uppercase() }
+    r.status == STALE -> Wording.Lookup.stale
+    r.kind == "file" && r.status == RESOLVED && !r.found.optBoolean("plain") ->
+        r.canonical.orEmpty().trimEnd('/').substringBeforeLast('/', "")
+    else -> r.summary.orEmpty()
+}
+
 private val WORKLOADS = setOf("Deployment", "StatefulSet", "DaemonSet", "Rollout", "CronJob", "Job", "ReplicaSet", "Pod")
 
 /** refpopovers.ref_run_names: the names a link's thing could be running under in a cluster. */

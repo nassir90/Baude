@@ -160,7 +160,7 @@ def what_it_is(item, space):
     """An item of lookup's, said briefly: "Database table, relay (pg-1)", "File, src/jobs.py", "Chat, ~/shop · 2h ago",
     "Page, Garden"."""
     if item.get("kind") == "chat":
-        return f"Chat, {item['summary']}"
+        return f"Chat, {item.get('tip') or item['summary']} · {item.get('ago') or ''}".removesuffix(" · ")
     if item.get("kind") in ("page", "notebook"):
         return f"{item['what']}, {item['summary']}"
     root = item.get("root") or space.root  # (its own folder's, of several: Spaces)

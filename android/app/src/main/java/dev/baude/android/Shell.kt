@@ -368,7 +368,8 @@ fun BottomBar(pages: List<Page>, current: Int, modifier: Modifier = Modifier, pi
     if (skin != null) { ShelfBar(skin, pages, current, modifier, pick); return }
     LocalSkin.current?.takeIf { it.look("bottomBar") == "orbs" }?.let { OrbBar(it, pages, current, modifier, pick); return }
     val strip = rememberStrip(current)
-    val over = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null } // (the scene behind it: on the skin's panel)
+    val over = LocalSkin.current?.takeIf { c.frame.alpha == 0f && ThemeScene.active.value?.scene != null } // (the
+    // scene behind it, the page's frame clear over it: on the skin's panel)
     Box(modifier.fillMaxWidth().background(if (over != null) androidx.compose.ui.graphics.Color.Transparent else c.frame)
         .navigationBarsPadding(), contentAlignment = Alignment.Center) {
         OnPanel(over, "bottomBar") {

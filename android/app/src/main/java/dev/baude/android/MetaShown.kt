@@ -318,7 +318,7 @@ fun MetaChangelog() {
     val shown: List<Change?> = if (all || list.size <= 5) list else list.take(5) + null
     MetaBoxed(shown) { ch ->
         if (ch == null) ButtonRow(Wording.Meta.showMore(n = list.size - 5)) { all = true }
-        else ChangeRow(ch.subject, Wording.Changelog.row(made = madeWhen(ch.made), commit = ch.short))
+        else ChangeRow(ch.subject, madeWhen(ch.made))
     }
 }
 

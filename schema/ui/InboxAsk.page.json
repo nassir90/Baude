@@ -35,7 +35,7 @@
         "inbox.chat_stopped",
         "inbox.sent_to"
       ],
-      "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app names a host beside what's on it (the Inbox's from lines and Running chips, the Kubernetes, Docker, Terminal and Databases bars, a session's or a message's card, a message's from line) only when there's more than one host: one shared check (hostfilter.several_hosts, the phone's Mesh.several). A card names another host only, never this one, and no line says \"Session\", \"Messaged\", \"from\" before its avatar, or that a task's run \"finished\".", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
+      "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app names a host beside what's on it (the Inbox's from lines and Running chips, the Kubernetes, Docker and Databases bars (not the Terminal's), a session's or a message's card, a message's from line) only when there's more than one host: one shared check (hostfilter.several_hosts, the phone's Mesh.several). A card names another host only, never this one, and no line says \"Session\", \"Messaged\", \"from\" before its avatar, or that a task's run \"finished\".", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
     },
     {
       "name": "⋯ menu",

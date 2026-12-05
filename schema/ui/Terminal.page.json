@@ -164,5 +164,5 @@
     "38f-terminal",
     "38f-terminal-window"
   ],
-  "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app names a host beside what's on it (the Inbox's from lines and Running chips, the Kubernetes, Docker, Terminal and Databases bars, a session's or a message's card, a message's from line) only when there's more than one host: one shared check (hostfilter.several_hosts, the phone's Mesh.several). A card names another host only, never this one, and no line says \"Session\", \"Messaged\", \"from\" before its avatar, or that a task's run \"finished\".", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
+  "decisions": [{"said": "? host declaration on a terminal is actually useful ?", "rule": "Every app's Terminal bar names the host the shown terminal runs on, even when there's only one host: which machine a shell is on always matters. It doesn't ask hostfilter.several_hosts.", "decided": "2026-12-05", "source": [{"session": "2e0c8852-3da1-4e6f-8d96-ffb6307007bc", "message": "88ac2318-6c8e-42b3-8881-f9d40e17f7ff"}]}]
 }

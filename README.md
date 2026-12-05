@@ -217,8 +217,9 @@ starts Emission for it out of sight (no window on screen, no Dock icon; on Linux
 it goes after half an hour unused. Where a tool does what one of Claude in Chrome's does, it has that tool's name, and
 its arguments' names where they mean the same (the tab tools without its _mcp; the mouse and keys as tools of their
 own, not one computer tool): tabs_context, tabs_create, tabs_close, navigate, read_page and find (the page's elements,
-with refs; read_page lists what's on screen and a screen above and below), get_page_text, screenshot (1024 px on its
-long side at most) and zoom (a region of it at full detail), click, hover, drag, type, key, scroll (which says what
+with refs; find ranks them against a description, words in any order; read_page lists what's on screen and a screen above and below), get_page_text, screenshot (1024 px on its
+long side at most) and zoom (a region of it at full detail), click, hover, drag, type (into a field by ref or
+description, focused for it), key, scroll (which says what
 came into view), form_input, javascript_tool, read_console_messages, read_network_requests, resize_window,
 save_pdf (the page as a PDF on its host; Save as PDF… in Emission's menu does the same), browser_batch (several of
 them in one call), and prompts and answer_prompt for what a page asks (an alert, a confirm, a site's sign-in, files to

@@ -3902,7 +3902,9 @@ class Emission(Area):
                                        "max_chars": max_chars}, host)
 
     def find(self, *, query=None, tab=None, host=None):
-        """Elements anywhere on the page matching words (role, name, placeholder, id, link), with refs. (the find tool)
+        """Elements anywhere on the page best matching a description, in any order of words (its name, label,
+        placeholder, id, link, and its role: textbox, field, button, link, checkbox, …), best first, with refs; the
+        closest if none matches every word. (the find tool)
 
             query (string, required):
             tab (string): tabs_context's; none: the one you last used
@@ -3952,14 +3954,16 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "hover", "ref": ref, "x": x, "y": y, "tab": tab}, host)
 
-    def type(self, *, text=None, ref=None, tab=None, host=None):
-        """Type text, key by key, into the focused field (or ref's, focused first). (the type tool)
+    def type(self, *, text=None, ref=None, query=None, tab=None, host=None):
+        """Type text, key by key, into ref's field, or the field best matching query (as find matches), focused first;
+        else the focused field, else the only one on screen. (the type tool)
 
             text (string, required):
             ref (string): ref_12: from read_page, find or scroll
+            query (string):
             tab (string): tabs_context's; none: the one you last used
         """
-        return self._tool("emission", {"op": "type", "text": text, "ref": ref, "tab": tab}, host)
+        return self._tool("emission", {"op": "type", "text": text, "ref": ref, "query": query, "tab": tab}, host)
 
     def key(self, *, keys=None, tab=None, host=None):
         """Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home,

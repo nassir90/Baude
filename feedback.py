@@ -646,10 +646,7 @@ def found_issue(folder, repo):
 
 
 def _keep_issue(folder, url, number, repo):
-    tmp = os.path.join(folder, "issue.json.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"url": url, "number": number, "repo": repo}, f)
-    os.replace(tmp, os.path.join(folder, "issue.json"))
+    atomicfile.write_json(os.path.join(folder, "issue.json"), {"url": url, "number": number, "repo": repo}, strict=True)
     return url
 
 

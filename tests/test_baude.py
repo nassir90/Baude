@@ -12638,10 +12638,8 @@ def test_ref_palette(app):
                  for i in range(pal.store.get_n_items())}
         pump(0.3)
         drawn = [w.icon for w in find(pal.table, baude.RefIcon)]
-        assert {"file", "env", "git", "k8s"} <= set(drawn), f"the logos drawn in the Name column: {drawn}"
-        assert isinstance(pal.table, Gtk.ColumnView) and pal.table.get_columns().get_n_items() == 3, \
-            "a table, as the Kubernetes view's (not pills)"
-        assert not pal.table.get_first_child().get_visible(), "no headings"
+        assert {"file", "env", "git", "k8s"} <= set(drawn), f"the logos drawn in its rows: {drawn}"
+        assert find(pal.table, baude.widgets.RefRow), "the @ list's rows (widgets.RefRow)"
         assert logos["baude.py"] == "file" and logos["BAUDE_CLAUDE"] == "env" and logos["staging"] == "git" and \
             logos["web-7d9f"] == "k8s"
         pal.entry.set_text("bau")

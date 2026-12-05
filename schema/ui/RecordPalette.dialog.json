@@ -17,7 +17,7 @@
   "parts": [
     {
       "name": "search box and table",
-      "shows": "A search box; under it a table with the columns Name (with the logo its links have), Kind and Where, best match first, up to 400 rows, as you type (each word, in any order). A notebook and a page name show Kind notebook or page and the notebook it is in; a chat its folder (\"no folder\" with none). The catalogue is made afresh if it is old; the table follows, a part at a time, with dots at the bottom left until it is all in."
+      "shows": "A search box; under it the @ list's rows (widgets.RefRow: the logo, the name, a dim \"<kind> · <where>\" line), best match first, up to 400, as you type (each word, in any order), what was typed lit. A notebook and a page name show Kind notebook or page and the notebook it is in; a chat its folder (\"no folder\" with none). The catalogue is made afresh if it is old; the list follows, a part at a time, with dots at the bottom left until it is all in."
     },
     {
       "name": "picking",

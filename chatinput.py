@@ -682,8 +682,9 @@ class SlashCompleter:
         self.picks.show(n, at or 0, wording.say("meta.found", n=n) if n else wording.say("meta.nothing_found"),
                         widgets.PickList.over(self.view, word[0], self.anchor))
 
-    def _bind(self, i, icon, name, about):
+    def _bind(self, i, row):
         c = self.matches[i]
+        icon, name, about = row.icon, row.name, row.about
         icon.icon = "claude" if c.get("builtin") else "cli"
         name.set_text("/" + c["name"])
         desc = (c.get("description") or "").strip()

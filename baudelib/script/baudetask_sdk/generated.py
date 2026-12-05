@@ -3904,7 +3904,7 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "zoom", "region": region, "tab": tab}, host)
 
-    def read_page(self, *, tab=None, filter=None, ref=None, max_chars=None, host=None):
+    def read_page(self, *, tab=None, filter=None, ref=None, max_chars=None, frame=None, host=None):
         """How to read a page: its elements on screen and a screen above and below (links, buttons, fields, headings;
         filter all: the rest, text too), each with its role, name and ref; refs stay the same between reads. ref_id:
         only that element's part. (the read_page tool)
@@ -3913,27 +3913,33 @@ class Emission(Area):
             filter ('interactive' | 'all'):
             ref (string):
             max_chars (number):
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
         return self._tool("emission", {"op": "read_page", "tab": tab, "filter": filter, "ref": ref,
-                                       "max_chars": max_chars}, host)
+                                       "max_chars": max_chars, "frame": frame}, host)
 
-    def find(self, *, query=None, tab=None, host=None):
+    def find(self, *, query=None, tab=None, frame=None, host=None):
         """Elements anywhere on the page best matching a description, in any order of words (its name, label,
         placeholder, id, link, and its role: textbox, field, button, link, checkbox, …), best first, with refs; the
         closest if none matches every word. (the find tool)
 
             query (string, required):
             tab (string): tabs_context's; none: the one you last used
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
-        return self._tool("emission", {"op": "find", "query": query, "tab": tab}, host)
+        return self._tool("emission", {"op": "find", "query": query, "tab": tab, "frame": frame}, host)
 
-    def text(self, *, tab=None, max_chars=None, host=None):
+    def text(self, *, tab=None, max_chars=None, frame=None, host=None):
         """The page's text (its main part's, if it has one). (the get_page_text tool)
 
             tab (string): tabs_context's; none: the one you last used
             max_chars (number):
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
-        return self._tool("emission", {"op": "get_text", "tab": tab, "max_chars": max_chars}, host)
+        return self._tool("emission", {"op": "get_text", "tab": tab, "max_chars": max_chars, "frame": frame}, host)
 
     def click(self, *, ref=None, x=None, y=None, tab=None, button=None, count=None, modifiers=None, host=None):
         """Click ref's element (its middle) or x, y, as a person would (x, y: the last screenshot's pixels, CSS ones
@@ -3971,7 +3977,7 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "hover", "ref": ref, "x": x, "y": y, "tab": tab}, host)
 
-    def type(self, *, text=None, ref=None, query=None, tab=None, host=None):
+    def type(self, *, text=None, ref=None, query=None, tab=None, frame=None, host=None):
         """Type text, key by key, into ref's field, or the field best matching query (as find matches), focused first;
         else the focused field, else the only one on screen. Says what changed on screen, with refs. Several steps:
         one browser_batch. (the type tool)
@@ -3980,8 +3986,11 @@ class Emission(Area):
             ref (string): ref_12: from read_page, find or scroll
             query (string):
             tab (string): tabs_context's; none: the one you last used
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
-        return self._tool("emission", {"op": "type", "text": text, "ref": ref, "query": query, "tab": tab}, host)
+        return self._tool("emission", {"op": "type", "text": text, "ref": ref, "query": query, "tab": tab,
+                                       "frame": frame}, host)
 
     def key(self, *, keys=None, tab=None, host=None):
         """Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home,
@@ -3993,7 +4002,7 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "key", "keys": keys, "tab": tab}, host)
 
-    def scroll(self, *, dy=None, dx=None, ref=None, x=None, y=None, tab=None, host=None):
+    def scroll(self, *, dy=None, dx=None, ref=None, x=None, y=None, tab=None, frame=None, host=None):
         """Turn the mouse wheel over ref's element, x, y (x, y: the last screenshot's pixels, CSS ones before a tab's
         first) or the middle, by dy, dx CSS pixels (dy 600 if none; up is negative). Says what came into view, with
         refs. (the scroll tool)
@@ -4004,9 +4013,11 @@ class Emission(Area):
             x (number):
             y (number):
             tab (string): tabs_context's; none: the one you last used
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
-        return self._tool("emission", {"op": "scroll", "dy": dy, "dx": dx, "ref": ref, "x": x, "y": y,
-                                       "tab": tab}, host)
+        return self._tool("emission", {"op": "scroll", "dy": dy, "dx": dx, "ref": ref, "x": x, "y": y, "tab": tab,
+                                       "frame": frame}, host)
 
     def form_input(self, *, ref=None, value=None, tab=None, host=None):
         """Set ref's field: a select's option (value or text), a checkbox or radio (true, false), or a value. Says what
@@ -4019,7 +4030,7 @@ class Emission(Area):
         return self._tool("emission", {"op": "form_input", "ref": ref, "value": value, "tab": tab}, host)
 
     def wait(self, *, seconds=None, text=None, selector=None, ref=None, gone=None, timeout=None, tab=None,
-             host=None):
+             frame=None, host=None):
         """Wait seconds; or until text, a CSS selector's element or ref's shows on the page (gone: until it's gone),
         timeout seconds at most (10 if none, 30 at most). Says what changed meanwhile. In place of screenshots to
         see whether a page is ready. (the wait tool)
@@ -4031,19 +4042,23 @@ class Emission(Area):
             gone (boolean):
             timeout (number):
             tab (string): tabs_context's; none: the one you last used
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
         return self._tool("emission", {"op": "wait", "seconds": seconds, "text": text, "selector": selector,
-                                       "ref": ref, "gone": gone, "timeout": timeout,
-                                       "tab": tab}, host, waited(timeout))
+                                       "ref": ref, "gone": gone, "timeout": timeout, "tab": tab,
+                                       "frame": frame}, host, waited(timeout))
 
-    def javascript(self, *, text=None, tab=None, host=None):
+    def javascript(self, *, text=None, tab=None, frame=None, host=None):
         """Run text in the page as a REPL does: top-level await works, and the last expression's value comes back (no
         return needed). Its coordinates are CSS pixels, not the screenshot's. (the javascript_tool tool)
 
             text (string, required):
             tab (string): tabs_context's; none: the one you last used
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
-        return self._tool("emission", {"op": "javascript", "text": text, "tab": tab}, host)
+        return self._tool("emission", {"op": "javascript", "text": text, "tab": tab, "frame": frame}, host)
 
     def console(self, *, tab=None, pattern=None, onlyErrors=None, limit=None, clear=None, host=None):
         """The page's console messages and errors, newest last: pattern, a regex they match; onlyErrors; clear: forget

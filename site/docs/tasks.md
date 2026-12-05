@@ -180,6 +180,7 @@ How to read a page: its elements on screen and a screen above and below (links, 
 | `filter` | 'interactive' \| 'all' |  |
 | `ref` | string |  |
 | `max_chars` | number |  |
+| `frame` | string | An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page |
 
 ### `emission.find(...)`
 
@@ -189,6 +190,7 @@ Elements anywhere on the page best matching a description, in any order of words
 |---|---|---|
 | `query` | string (required) |  |
 | `tab` | string | tabs_context's; none: the one you last used |
+| `frame` | string | An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page |
 
 ### `emission.text(...)`
 
@@ -198,6 +200,7 @@ The page's text (its main part's, if it has one). (the `get_page_text` tool)
 |---|---|---|
 | `tab` | string | tabs_context's; none: the one you last used |
 | `max_chars` | number |  |
+| `frame` | string | An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page |
 
 ### `emission.click(...)`
 
@@ -243,6 +246,7 @@ Type text, key by key, into ref's field, or the field best matching query (as fi
 | `ref` | string | ref_12: from read_page, find or scroll |
 | `query` | string |  |
 | `tab` | string | tabs_context's; none: the one you last used |
+| `frame` | string | An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page |
 
 ### `emission.key(...)`
 
@@ -265,6 +269,7 @@ Turn the mouse wheel over ref's element, x, y (x, y: the last screenshot's pixel
 | `x` | number |  |
 | `y` | number |  |
 | `tab` | string | tabs_context's; none: the one you last used |
+| `frame` | string | An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page |
 
 ### `emission.form_input(...)`
 
@@ -289,6 +294,7 @@ Wait seconds; or until text, a CSS selector's element or ref's shows on the page
 | `gone` | boolean |  |
 | `timeout` | number |  |
 | `tab` | string | tabs_context's; none: the one you last used |
+| `frame` | string | An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page |
 
 ### `emission.javascript(...)`
 
@@ -298,6 +304,7 @@ Run text in the page as a REPL does: top-level await works, and the last express
 |---|---|---|
 | `text` | string (required) |  |
 | `tab` | string | tabs_context's; none: the one you last used |
+| `frame` | string | An iframe to work in: its ref, or a CSS selector; one inside another: outer >> inner. none: the page |
 
 ### `emission.console(...)`
 

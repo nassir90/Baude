@@ -20,6 +20,8 @@ TAB = {"type": "string", "description": "tabs_context's; none: the one you last 
 # the Bot's may be using the one in front, #553)
 HOST = {"type": "string", "description": "A mesh host (mcp__mesh__hosts); none: this one"}
 REF = {"type": "string", "description": "ref_12: from read_page, find or scroll"}
+FRAME = {"type": "string", "description": "An iframe to work in: its ref, or a CSS selector; one inside another: "
+         "outer >> inner. none: the page"}  # (a ref from inside a frame names its frame itself: ref_5.3)
 SHOT = "x, y: the last screenshot's pixels, CSS ones before a tab's first"  # (said where a tool takes them)
 SAYS = "Says what changed on screen, with refs. Several steps: one browser_batch."  # (an action's, said in its tool's
 # description: no screenshot needed after it)
@@ -48,13 +50,13 @@ SCHEMAS = {
                   "fields, headings; filter all: the rest, text too), each with its role, name and ref; refs stay the "
                   "same between reads. ref_id: only that element's part.",
                   {"tabId": TAB, "host": HOST, "filter": {"type": "string", "enum": ["interactive", "all"]},
-                   "ref_id": S, "max_chars": N}, []),
+                   "ref_id": S, "max_chars": N, "frame": FRAME}, []),
     "find": ("Elements anywhere on the page best matching a description, in any order of words (its name, label, "
              "placeholder, id, link, and its role: textbox, field, button, link, checkbox, …), best first, with refs; "
              "the closest if none matches every word.",
-             {"query": S, "tabId": TAB, "host": HOST}, ["query"]),
+             {"query": S, "tabId": TAB, "host": HOST, "frame": FRAME}, ["query"]),
     "get_page_text": ("The page's text (its main part's, if it has one).", {"tabId": TAB, "host": HOST,
-                                                                            "max_chars": N}, []),
+                                                                            "max_chars": N, "frame": FRAME}, []),
     "click": (f"Click ref's element (its middle) or x, y, as a person would ({SHOT}); count 2: a double click. "
               f"{SAYS}",
               {"ref": REF, "x": N, "y": N, "tabId": TAB, "host": HOST,
@@ -68,24 +70,24 @@ SCHEMAS = {
               {"ref": REF, "x": N, "y": N, "tabId": TAB, "host": HOST}, []),
     "type": ("Type text, key by key, into ref's field, or the field best matching query (as find matches), focused "
              f"first; else the focused field, else the only one on screen. {SAYS}",
-             {"text": S, "ref": REF, "query": S, "tabId": TAB, "host": HOST}, ["text"]),
+             {"text": S, "ref": REF, "query": S, "tabId": TAB, "host": HOST, "frame": FRAME}, ["text"]),
     "key": ("Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home, "
             f"End, PageUp, PageDown, a character, or a combination like cmd+a. {SAYS}",
             {"keys": S, "tabId": TAB, "host": HOST}, ["keys"]),
     "scroll": (f"Turn the mouse wheel over ref's element, x, y ({SHOT}) or the middle, by dy, dx CSS pixels (dy "
                "600 if none; up is negative). Says what came into view, with refs.",
-               {"dy": N, "dx": N, "ref": REF, "x": N, "y": N, "tabId": TAB, "host": HOST}, []),
+               {"dy": N, "dx": N, "ref": REF, "x": N, "y": N, "tabId": TAB, "host": HOST, "frame": FRAME}, []),
     "form_input": ("Set ref's field: a select's option (value or text), a checkbox or radio (true, false), or a "
                    f"value. {SAYS}", {"ref": REF, "value": {}, "tabId": TAB, "host": HOST}, ["ref", "value"]),
     "wait": ("Wait seconds; or until text, a CSS selector's element or ref's shows on the page (gone: until it's "
              "gone), timeout seconds at most (10 if none, 30 at most). Says what changed meanwhile. In place of "
              "screenshots to see whether a page is ready.",
              {"seconds": N, "text": S, "selector": S, "ref": REF, "gone": B, "timeout": N, "tabId": TAB,
-              "host": HOST}, []),
+              "host": HOST, "frame": FRAME}, []),
     "javascript_tool": ("Run text in the page as a REPL does: top-level await works, and the last expression's value "
                         "comes back (no return needed). Its coordinates are CSS pixels, not the screenshot's.",
                         {"action": {"type": "string", "enum": ["javascript_exec"]}, "text": S, "tabId": TAB,
-                         "host": HOST}, ["text"]),
+                         "host": HOST, "frame": FRAME}, ["text"]),
     "read_console_messages": ("The page's console messages and errors, newest last: pattern, a regex they match; "
                               "onlyErrors; clear: forget them after.",
                               {"tabId": TAB, "host": HOST, "pattern": S, "onlyErrors": B, "limit": N, "clear": B},

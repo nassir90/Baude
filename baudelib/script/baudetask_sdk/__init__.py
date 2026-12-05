@@ -4,6 +4,7 @@ schema (generated.py: don't change it there); this is the hand-written glue over
 answers, which carry where they're from so they can be passed back (kube.logs(pod)), and what's more than one request
 (hosts, models, a session on another host, a command run in a terminal). Nothing here but Python's own library."""
 import base64
+import inspect
 import re
 import threading
 import time
@@ -413,14 +414,17 @@ class Emission(generated.Emission):
             args = a.get("input", {})
             if not isinstance(args, dict):
                 raise ValueError(f"action {i}: its input is an object of {name}'s arguments")
-            steps.append((name, {self._args.get(k, k): v for k, v in args.items() if k != "action"}))
+            method = getattr(self, self._tools[name])
+            takes = inspect.signature(method).parameters  # (what the tool doesn't take, left out, as a model's batch does)
+            steps.append((name, method, {k: v for k, v in ((self._args.get(k, k), v) for k, v in args.items())
+                                         if k in takes}))
         done = []
-        for i, (name, args) in enumerate(steps, 1):
+        for i, (name, method, args) in enumerate(steps, 1):
             try:
-                done.append(getattr(self, self._tools[name])(**{"host": host, **args}))
-            except (Refused, TypeError) as e:
-                failed = Refused(f"action {i}: {name} failed: {e}", getattr(e, "code", None), op="emission",
-                                 host=host)
+                done.append(method(**{"host": host, **args}))
+            except (Refused, OSError) as e:  # (refused, or the host out of reach or out of time)
+                failed = Refused(f"action {i}: {name} failed: {e}", getattr(e, "code", None), getattr(e, "rule", None),
+                                 op="emission", host=host)
                 failed.done = done
                 raise failed from e
         return done

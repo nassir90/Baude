@@ -21,7 +21,7 @@ if ROOT not in sys.path:  # (as server.catalogue has it: the modules at the root
 import kubedata as kd  # noqa: E402
 import lookup  # noqa: E402
 import lookupkube  # noqa: E402
-from baudelib import deps, wording  # noqa: E402
+from baudelib import deps, paths, wording  # noqa: E402
 
 PAGES = {p["resource"]: p for _title, pages in kd.KUBE_SECTIONS for p in pages}
 _CUSTOM = {}  # (context, definition) -> the page its objects have
@@ -51,11 +51,6 @@ def _forget_history(key):
 
 
 lookupkube.KUBE_FORGET.append(_forget_history)
-
-
-def _home(path):
-    home = os.path.expanduser("~").rstrip("/")
-    return "~" + path[len(home):] if home and path.startswith(home + "/") else path
 
 
 def _fault(said, context):
@@ -117,7 +112,7 @@ def _metrics(page, ctx):
 
 def _contexts(contexts=None):
     contexts = [c for c in (lookupkube.kube_contexts() if contexts is None else contexts) if not c.get("cluster_only")]
-    where = ", ".join(_home(p) for p in lookupkube.kubeconfig_paths()) or wording.say("kube.no_kubeconfig")
+    where = ", ".join(paths.tilde(p) for p in lookupkube.kubeconfig_paths()) or wording.say("kube.no_kubeconfig")
     return {"contexts": [{"name": c["name"], "server": c.get("server") or "", "current": bool(c.get("current")),
                           "local": bool(lookupkube.kube_local(c.get("server")))} for c in contexts], "where": where}
 

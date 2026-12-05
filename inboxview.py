@@ -661,12 +661,10 @@ def forward_popover(ask, request, done=None):
     to tell it, its answer), then that Bot's chat sent it (input). request(msg, then): the ask's host's."""
     import uuid
     from sessionlist import remote_name
-    pop = Gtk.Popover(css_classes=["model-palette"])
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=6, margin_bottom=6, margin_start=6,
-                  margin_end=6, width_request=320)
-    search = Gtk.SearchEntry(placeholder_text=wording.say("inbox.search_bots"))
-    box.append(search)
-    lst = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["model-list"])
+    pop = pickers.Palette(wording.say("inbox.search_bots"), lambda row: row.words, lambda _row: forward(),
+                          max_content_height=320)
+    box, lst = pop.box, pop.list
+    box.set_size_request(320, -1)
     bots = sorted((s for s in network().sessions() if s.get("bot") and not s.get("archived")),
                   key=lambda s: (chat_name(s) or "").lower())
     for s in bots:
@@ -679,10 +677,6 @@ def forward_popover(ask, request, done=None):
         row.set_child(line)
         row.s, row.words = s, f"{name} {remote_name(r)}".lower()
         lst.append(row)
-    lst.set_filter_func(lambda row: not (q := search.get_text().strip().lower()) or q in row.words)
-    search.connect("search-changed", lambda *_: lst.invalidate_filter())
-    box.append(Gtk.ScrolledWindow(child=lst, hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
-                                  max_content_height=320))
     note = Gtk.Entry(placeholder_text=wording.say("inbox.forward_note_hint"))
     box.append(note)
     go = Gtk.Button(label=wording.say("browser.forward"), css_classes=["suggested-action"], sensitive=False,
@@ -712,8 +706,6 @@ def forward_popover(ask, request, done=None):
         pop.popdown()
         request(msg, sent)
     go.connect("clicked", forward)
-    lst.connect("row-activated", forward)
-    pop.set_child(box)
     return pop
 
 

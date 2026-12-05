@@ -69,9 +69,10 @@ def users():
     return n
 
 
-def join(user=None, said=None):
+def join(user=None, said=None, cancelled=None):
     """Count a user in (user: its mark within this process; None for the process itself), start the server if it
-    isn't running (said(text) told so), and wait till it answers. RuntimeError, saying why, if it can't."""
+    isn't running (said(text) told so), and wait till it answers. RuntimeError, saying why, if it can't (or once
+    cancelled() says whoever it's for has gone)."""
     if not modelslib.mlx_server():
         raise RuntimeError("mlx_vlm.server isn't installed (uv tool install mlx-vlm)")
     with run_lock():
@@ -92,6 +93,8 @@ def join(user=None, said=None):
             opener.open(base_url() + "/models", timeout=2).read()
             return
         except OSError:
+            if cancelled and cancelled():
+                raise RuntimeError("the request was cancelled while the MLX server started") from None
             if not pid_alive(pid):
                 raise RuntimeError(f"the MLX server stopped (see {paths.tilde(log_path())})") from None
             time.sleep(0.25)

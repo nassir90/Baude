@@ -1524,9 +1524,16 @@ class Mesh:
         user = None
         if p.get("kind") == "mlx" and method == "POST":  # (its one server, started for a request to it if no chat
             # here has: it stops once it's idle. A look, GET, doesn't start it)
-            user = f"mesh{secrets.token_hex(6)}"
             try:
-                mlxserver.join(user)
+                want = json.loads(body or b"{}").get("model")
+            except (ValueError, AttributeError):
+                want = None
+            if want not in {m.get("id") for m in p.get("models") or []}:  # (only a model it has told the mesh of)
+                return reply("error", error=f"{p['name']} on {self.server.me['name']} has no model {want!r}")
+            user = f"mesh{secrets.token_hex(6)}"
+            gone = lambda: getattr(getattr(conn, "channel", None), "closed", False)  # noqa: E731
+            try:
+                mlxserver.join(user, cancelled=gone)
             except (RuntimeError, OSError) as e:
                 mlxserver.leave(user)
                 return reply("error", error=f"{p['name']} on {self.server.me['name']}: {e}")

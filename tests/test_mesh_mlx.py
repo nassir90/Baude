@@ -44,7 +44,7 @@ class Users:
     now, ever, fail = set(), [], None
 
     @staticmethod
-    def join(user=None, said=None):
+    def join(user=None, said=None, cancelled=None):
         Users.ever.append(user)
         Users.now.add(user)
         if Users.fail:
@@ -94,11 +94,12 @@ class InferTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.mlx = {"id": "mlx", "kind": "mlx", "name": "MLX",
-                    "base_url": f"http://127.0.0.1:{self.httpd.server_address[1]}/v1", "models": []}
+                    "base_url": f"http://127.0.0.1:{self.httpd.server_address[1]}/v1",
+                    "models": [{"value": "mlx-qwen3-4b", "id": "mlx-community/Qwen3-4B-4bit"}]}
 
-    def infer(self, method="POST"):
+    def infer(self, method="POST", model="mlx-community/Qwen3-4B-4bit"):
         conn = Conn()
-        body = base64.b64encode(json.dumps({"model": "mlx-community/Qwen3-4B-4bit"}).encode()).decode()
+        body = base64.b64encode(json.dumps({"model": model}).encode()).decode()
         mesh.Mesh._infer(here(self.mlx), conn, {"req": 1, "provider": "mlx", "method": method,
                                                 "path": "/chat/completions", "body": body,
                                                 "headers": {"Content-Type": "application/json"}})
@@ -120,6 +121,11 @@ class InferTest(unittest.TestCase):
         self.assertIn(Users.fail, sent[0]["error"])
         self.assertEqual(Users.now, set())
         self.assertEqual(Gate.asked, [])
+
+    def test_a_model_it_hasnt_told_of_doesnt_start_the_server(self):
+        sent = self.infer(model="mlx-community/Something-Else")
+        self.assertEqual([m["op"] for m in sent], ["error"])
+        self.assertEqual((Users.ever, Gate.asked), ([], []))
 
     def test_a_look_doesnt_start_the_server(self):
         self.infer("GET")

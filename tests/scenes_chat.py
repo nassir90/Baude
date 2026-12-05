@@ -1446,7 +1446,7 @@ def _(app):
     return win
 
 
-@scene("61-bot-child-persist", "A Bot's finished chat on its archive clock: greyed, with Persist to keep it",
+@scene("61-bot-child-persist", "A Bot's finished chat on its archive clock: greyed (Persist, to keep it, in its menu: #566)",
        size=(320, 120))
 def _(app):
     import time as _t

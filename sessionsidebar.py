@@ -138,7 +138,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                                        lambda: self.win.show_meta())
         self.meta_row.set_margin_top(2)
         top.append(self.meta_row)
-        # (under it: the Shared docs, the Librarian's notebook every agent's told of, as Meta is: BaudeInternal#448)
+        # (under it: the Shared docs, the notebook every agent's told of, as Meta is: BaudeInternal#448)
         self.shared_row = sidebar_action("text-x-generic-symbolic", wording.say("shared_docs.title"),
                                          wording.say("shared_docs.row_tip"), lambda: self.win.show_shared())
         self.shared_row.set_margin_top(2)

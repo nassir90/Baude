@@ -1356,6 +1356,16 @@ abstract class Screens(private val theme: String) {
         screen("inbox-2-list")
     }
 
+    // (the Inbox's Pictures: every picture in its asks, two to a row, under a heading for each day, BaudeInternal#491)
+    @Test @Config(qualifiers = "+h1600dp") fun inboxPictures() {
+        inboxFixture()
+        dev.baude.android.HomePrefs.inboxPictures.value = true
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-pictures")
+        dev.baude.android.HomePrefs.inboxPictures.value = false
+    }
+
     @Test fun inboxWaiting() {
         inboxFixture()
         dev.baude.android.Inbox.clear()

@@ -27,8 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from baudelib import atomicfile, models as modelslib, wire, wording
-from baudelib.selfupdate import settings_path
+from baudelib import atomicfile, models as modelslib, paths, wire, wording
 
 OLLAMA_PORT = 11434
 MAX_AGE = 15  # (seconds what's found is kept before it's looked for again)
@@ -257,7 +256,7 @@ def rank(pid):
 # ---- settings.json's
 
 def settings():
-    out = atomicfile.read_json(settings_path())
+    out = atomicfile.read_json(paths.settings_path())
     return out if isinstance(out, dict) else {}
 
 

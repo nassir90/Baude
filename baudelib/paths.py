@@ -1,5 +1,5 @@
 """The XDG base folders, with parts joined on: $XDG_<KIND>_HOME, or the spec's default where that's unset or empty;
-and a home folder said as ~ (tilde) and back (untilde).
+Baude's and Record's settings file (settings_path); and a home folder said as ~ (tilde) and back (untilde).
 Read each call, so a test that points one elsewhere is followed. No GTK."""
 import os
 
@@ -22,6 +22,11 @@ def data_dir(*parts):
 
 def state_dir(*parts):
     return _base("XDG_STATE_HOME", "~/.local/state", parts)
+
+
+def settings_path():
+    """settings.json, which Baude and Record share (widgets.load_settings, and what reads it without GTK)."""
+    return config_dir("baude", "settings.json")
 
 
 def tilde(path, home=None):

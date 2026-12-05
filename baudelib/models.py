@@ -51,14 +51,13 @@ _ADDED = {"at": None, "list": []}
 
 def mlx_added():
     """The MLX models settings.json adds (mlx_models), as models.json has them: read again only once it's changed."""
-    from baudelib.selfupdate import settings_path
     try:
-        st = os.stat(settings_path())
+        st = os.stat(paths.settings_path())
         at = (st.st_mtime_ns, st.st_size, st.st_ino)  # (a write and its undo can share a coarse timestamp)
     except OSError:
         at = None
     if at != _ADDED["at"]:
-        kept = atomicfile.read_json(settings_path())
+        kept = atomicfile.read_json(paths.settings_path())
         found = (kept.get("mlx_models") or []) if isinstance(kept, dict) else []
         own = {m["value"] for m in MLX_OWN}
         _ADDED.update(at=at, list=[m | {"displayName": m["displayName"].removesuffix(" (MLX)") or m["displayName"]}
@@ -94,14 +93,13 @@ def mlx_dirs():
     """The folders besides the Hugging Face cache where MLX models are looked for: LM Studio's (~/.lmstudio/models, its
     older ~/.cache/lm-studio/models, LMSTUDIO_MODELS_DIR), then settings.json's mlx_dirs (each a model's folder, or one
     holding them, two levels down at most)."""
-    from baudelib.selfupdate import settings_path
     try:
-        st = os.stat(settings_path())
+        st = os.stat(paths.settings_path())
         at = (st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
         at = None
     if at != _DIRS["at"]:
-        kept = atomicfile.read_json(settings_path())
+        kept = atomicfile.read_json(paths.settings_path())
         extra = kept.get("mlx_dirs") if isinstance(kept, dict) else None
         _DIRS.update(at=at, list=[os.path.expanduser(d) for d in extra if isinstance(d, str) and d.strip()]
                      if isinstance(extra, list) else [])

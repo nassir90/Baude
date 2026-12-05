@@ -2904,11 +2904,11 @@ A chat's queue changed by another head (queue), or by its host as it sends it: t
 
 #### `sessions` (Sessions)
 
-Its sessions (newest first; a side question's never), and what it is: subscribe's answer, then again on every change.
+Its sessions (newest first; a side question's never), and what it is: subscribe's answer, then again on every change. One that's of a change to what it is alone leaves its sessions out: they're as it said them last.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `sessions` | array of Session |  | Its sessions. |
+| `sessions` | array of Session |  | Its sessions; left out when they haven't changed since it said them last. |
 | `server` | Info |  | What it is. |
 
 #### `stopping` (Stopping)

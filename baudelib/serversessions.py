@@ -1607,6 +1607,13 @@ class ServerSessions:
         self.dirty = True
         self.woken.set()
 
+    def info_changed(self):
+        """(lock held) Every subscriber gets its info as it is now, if that's other than what they were told last (soon,
+        as with changed), its sessions left out: a mesh of many members changes often, a host's sessions can be
+        thousands, and every head in the mesh would be sent them all again each time."""
+        self.info_dirty = True
+        self.woken.set()
+
     def _watch(self):
         """While someone's attached, twice a second: transcripts that grew are read (what's listed comes from them),
         their subagents' files looked at, and subscribers hear what changed, or a ping. Idle claudes are stopped. While
@@ -1793,7 +1800,7 @@ class ServerSessions:
                         out["ids"] = list(out.get("ids") or []) + [b["id"] for b in books]
                 if (seen := notes.edits_stamp()) != self.edits_seen:  # (the info's edits said anew, if they changed)
                     with self.lock:
-                        self.edits_seen, self.dirty = seen, True
+                        self.edits_seen, self.info_dirty = seen, True
                 reply(kind, **out)
             except Exception as e:  # noqa: BLE001 (said to the Record that asked)
                 reply("error", error=f"{type(e).__name__}: {e}")
@@ -1806,7 +1813,7 @@ class ServerSessions:
             self.notes_file = written
             if (seen := notes.stamp() + ":" + written[1]) != self.notes_seen:
                 with self.lock:
-                    self.notes_seen, self.dirty = seen, True
+                    self.notes_seen, self.info_dirty = seen, True
         with self.lock:
             self.archive_bot_children()
             hostqueue.send_ready(self)  # (queues that waited for their subscription: sent, now it's back)
@@ -1824,16 +1831,24 @@ class ServerSessions:
                     s.used = time.time()
             if self.conns:  # (Claude Desktop's list read again, for its heads: every desktopchats.LOOK_S)
                 self.dirty |= self.desktop.look()
-            send, self.dirty = self.dirty, False
+            send, about, self.dirty, self.info_dirty = self.dirty, self.info_dirty, False, False
             conns = list(self.conns)
-        if send:
-            every, info = self.heads_listing(archived=True), self.info()
-            shown = [x for x in every if not x["archived"]]
-            with self.lock:  # (each told only the chats it may manage: access)
-                told = [(c, self.shown_to(c, every if c.archived else shown)) for c in conns if c.subscribed]
-            for c, listing in told:
-                c.send({"op": "sessions", "sessions": listing, "server": info})
-            self.on_change()
+        if send or about:
+            info = self.info()
+            if send:
+                every = self.heads_listing(archived=True)
+                shown = [x for x in every if not x["archived"]]
+                with self.lock:  # (each told only the chats it may manage: access)
+                    told = [(c, self.shown_to(c, every if c.archived else shown)) for c in conns if c.subscribed]
+                for c, listing in told:
+                    c.send({"op": "sessions", "sessions": listing, "server": info})
+            elif info != self.told_info:  # (its info alone: the sessions as they were last told)
+                for c in conns:
+                    if c.subscribed:
+                        c.send({"op": "sessions", "server": info})
+            self.told_info = info
+            if send:
+                self.on_change()
         if time.monotonic() - pinged >= wire.PING_S:  # (every connection: a client takes silence for gone)
             pinged = time.monotonic()
             for c in conns:

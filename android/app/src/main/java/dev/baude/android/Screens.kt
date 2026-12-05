@@ -877,7 +877,8 @@ fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, rev
     when {
         from != null -> AgentBubble(false, from.session?.ifBlank { null }?.let { sid ->
             from.host?.ifBlank { null }?.let { h -> (Mesh.connOfHost(h) ?: h).let { cid -> Mesh.session(cid, sid)
-                ?.takeIf { it.bot != null }?.let { Contact(cid, it) } } } }, from.name.takeIf { !from.session.isNullOrBlank() },
+                ?.takeIf { it.bot != null }?.let { Contact(cid, it) } } } },
+            from.name.takeIf { !from.session.isNullOrBlank() && from.kind == "bot" }, // (a Bot's only: #568 #570)
             head = { FromLine(from, waits) }) {
             SelectionContainer {
                 val shown = SAID_BY.replace(from.shown ?: line.text, "").trim()

@@ -18,7 +18,10 @@
     "browserpane.py:BrowserWindow",
     "browserpane.py:Here",
     "browserpane.py:Stream",
-    "sidepanel.py:SidePanel.bot_changed"
+    "sidepanel.py:SidePanel.bot_changed",
+    "browserpane.py:BrowserPane.ask_pdf",
+    "emissionwindow.py:Window.ask_pdf",
+    "emissioncontrol.py:Control.save_pdf"
   ],
   "copy": [
     "bot_browser",
@@ -251,9 +254,10 @@
     },
     {
       "name": "Its own window",
-      "shows": "Moving the browser out puts the same pages and tabs, nothing reloaded, in a window titled '<page title or address> — <Bot name>' (an Emission window, 1180 by 820 the first time and after that where that Bot's (or host's) last one was left, with Emission's own bar: back, forward, reload, address, new tab, the Bot's profile name greyed, plus Restart as Native and Read-only at the end, and Emission's tab bar). The side panel page then shows only the dim title text 'Currently disembodied' with the bar reduced to the Move to Its Own Window toggle (now 'Put Back in the Side Panel'); the address, back, forward, reload, new tab, host picker and Read-only (the window has its own lock) are hidden, and so are the tab strip, prompt cards and message line. Closing the window, or toggling back, puts the browser back in the panel. Browsers that were out when Baude last ran come out again at start, shown behind the main window. Such a window is closed with the Baude window it came from. Keys in the window: Ctrl/Cmd+T new tab, Ctrl/Cmd+W close the tab, Ctrl/Cmd+L focus the address, Ctrl/Cmd+R reload.",
+      "shows": "Moving the browser out puts the same pages and tabs, nothing reloaded, in a window titled '<page title or address> — <Bot name>' (an Emission window, 1180 by 820 the first time and after that where that Bot's (or host's) last one was left, with Emission's own bar: back, forward, reload, address, new tab, the Bot's profile name greyed, Emission's menu (a menu icon: Save as PDF…), plus Restart as Native and Read-only at the end, and Emission's tab bar). The side panel page then shows only the dim title text 'Currently disembodied' with the bar reduced to the Move to Its Own Window toggle (now 'Put Back in the Side Panel'); the address, back, forward, reload, new tab, host picker and Read-only (the window has its own lock) are hidden, and so are the tab strip, prompt cards and message line. Closing the window, or toggling back, puts the browser back in the panel. Browsers that were out when Baude last ran come out again at start, shown behind the main window. Such a window is closed with the Baude window it came from. Keys in the window: Ctrl/Cmd+T new tab, Ctrl/Cmd+W close the tab, Ctrl/Cmd+L focus the address, Ctrl/Cmd+R reload.",
       "text": [
-        "Currently disembodied"
+        "Currently disembodied",
+        "Save as PDF…"
       ],
       "phone": {
         "does": "The browser fills the screen",
@@ -276,6 +280,10 @@
         {
           "by": "key Ctrl+R / Cmd+R (in the window)",
           "does": "reload"
+        },
+        {
+          "by": "menu icon → Save as PDF… (in the window)",
+          "does": "a save dialog (Downloads, the page's title as the name); the Bot's browser makes the PDF where it runs and it is written where chosen; 'Saved <name>' (or 'Couldn't save <name>: <why>') on the message line. Greyed while read-only"
         }
       ],
       "decisions": [
@@ -286,6 +294,16 @@
           "source": [
             {
               "issue": "BaudeInternal#306"
+            }
+          ]
+        },
+        {
+          "said": "Emission, Baude's browser, should export pages as PDF natively if it can (paraphrased)",
+          "rule": "Every app's browser saves the page in front as a PDF made by its own page engine (WebKitGTK prints it to a file in pages; macOS's WKWebView makes it as one long page): Save as PDF… in the browser's menu (Emission's window and a Bot's browser window) asks where with a save dialog, and a Bot's save_pdf tool writes it on the browser's host (a path or folder, else Downloads named after the page; never over an existing file) and answers with its path. Both go through one code path, the same on every engine",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#480"
             }
           ]
         }

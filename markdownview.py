@@ -23,7 +23,7 @@ from gi.repository import Adw, Gio, GLib, Gtk, Pango  # noqa: E402,F401
 
 import lookupgit  # noqa: E402
 from lookup import _CATALOGUE_TOKEN, catalogue_shaped, ref_icon, ref_key  # noqa: E402,F401
-from baudelib import fileuri, wording  # noqa: E402
+from baudelib import fileuri, paths, wording  # noqa: E402
 from widgets import IMAGE_POOL, WrapLabel, code_markup_size, discard, load_settings, save_settings  # noqa: E402
 from refkinds import (  # noqa: E402
     LinkLabel, REF_SCHEME, _REF_PLAIN, pill_code_scale, pr_pill_markup, pr_title, ref_cloud_provider, ref_icon_slot,
@@ -114,7 +114,7 @@ def resolve_path(text):
     r = MarkdownView.remote
     if r is not None:
         home = (r.info or {}).get("home") or "/"
-        path = home.rstrip("/") + raw[1:] if raw == "~" or raw.startswith("~/") else raw
+        path = paths.untilde(raw, home)
         if not path.startswith("/"):
             path = os.path.join(MarkdownView.base_dir or home, path)
         path = os.path.normpath(path)

@@ -26,6 +26,7 @@ import menufamily  # noqa: E402
 import theming  # noqa: E402
 import meshui  # noqa: E402
 from baudelib import wording  # noqa: E402  (its words, Baude's: schema/copy)
+from baudelib import paths  # noqa: E402
 from baudelib.transcripts import transcript_model  # noqa: E402
 import feedback  # noqa: E402  (Send Feedback…, as Baude's: beside this file)
 import fixview  # noqa: E402  (☰ → Ongoing Feedback, as Baude's)
@@ -96,7 +97,7 @@ class Settings(Adw.PreferencesDialog):
         spelling.when_made(lambda: spell.set_subtitle(spelling.about()))  # (said once it's known)
         group.add(spell)
         group.add(theming.settings_switch("Include glossary and chats in backup",
-                                          backup_zip().replace(os.path.expanduser("~"), "~", 1),
+                                          paths.tilde(backup_zip()),
                                           "win.backupall"))
         # (one setting for all four apps: what Baude's Settings, or an --install, did since shown)
         win.lookup_action("launcher").set_state(GLib.Variant.new_boolean(installed()))

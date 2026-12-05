@@ -634,7 +634,7 @@ def _(app):
     return win
 
 
-@scene("55x-network-chat-refs","@ in a chat's box: its list of chats, a Bot's with its picture and \"Bot\", and the "
+@scene("55x-network-chat-refs", "@ in a chat's box: its list of chats, a Bot's with its picture and \"Bot\", and the "
                                 "one picked lit where the left bar lists it (BaudeInternal#476)")
 def _(app):
     win = network_window(app, None)

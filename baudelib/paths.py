@@ -1,4 +1,5 @@
-"""The XDG base folders, with parts joined on: $XDG_<KIND>_HOME, or the spec's default where that's unset or empty.
+"""The XDG base folders, with parts joined on: $XDG_<KIND>_HOME, or the spec's default where that's unset or empty;
+and a home folder said as ~ (tilde) and back (untilde).
 Read each call, so a test that points one elsewhere is followed. No GTK."""
 import os
 
@@ -21,3 +22,18 @@ def data_dir(*parts):
 
 def state_dir(*parts):
     return _base("XDG_STATE_HOME", "~/.local/state", parts)
+
+
+def tilde(path, home=None):
+    """A path as people say it: its home folder (this machine's, else home: another's) as ~, what's in it ~/…."""
+    home = (os.path.expanduser("~") if home is None else home).rstrip("/")
+    if home and path and (path == home or path.startswith(home + "/")):
+        return "~" + path[len(home):]
+    return path
+
+
+def untilde(path, home=None):
+    """tilde's reverse: a leading ~ as the home folder (this machine's, else home: another's)."""
+    if path == "~" or path.startswith("~/"):
+        return ((os.path.expanduser("~") if home is None else home).rstrip("/") + path[1:]) or "/"
+    return path

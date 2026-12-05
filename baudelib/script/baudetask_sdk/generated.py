@@ -1841,6 +1841,39 @@ class TelemetryLink(Obj):
     """
 
 
+class TelemetryLocalChat(Obj):
+    """A chat running on a loaded local model (TelemetryLocalModel's): its context, and the cache it holds in the
+    model's server.
+
+        session (string): Its session's id, on the host.
+        title (string or None): Its name (a Bot's name, else its title); null if it has none.
+        tokens (integer or None): Its context, in tokens, as its agent last said; null if it hasn't.
+        cache (integer or None): The cache it holds now, in bytes: the tokens of it the server holds times what
+            a token's keys and values take in the model (its config). MLX's server holds a chat's only while its
+            request is in flight (0 between turns); Ollama keeps it in the slot it ran in, up to the window it
+            loaded the model with. Null where the model doesn't say what a token takes.
+    """
+
+
+class TelemetryLocalModel(Obj):
+    """A local model loaded on a host's machine now (BaudeInternal#527): MLX's, held by the one mlx_vlm.server every
+    chat on an MLX model shares (one model at a time, unloaded when it's idle), or one Ollama has loaded; one copy
+    each, whatever number of chats are on it.
+
+        provider ('mlx' | 'ollama'): What serves it: MLX's server (pi-claude's), or Ollama.
+        model (string): Its value, as a session's model says it (mlx-qwen3-4b, ollama/gemma3:27b); an MLX model
+            none of those names, its repo.
+        name (string): Its name (an MLX model's display name; Ollama's own name for it).
+        bytes (integer or None): The memory it takes, in bytes: MLX's server process's (macOS's physical
+            footprint: its weights, its cache and what MLX keeps for reuse; elsewhere its resident memory),
+            Ollama's size for it (/api/ps: its weights and its cache, allocated as it's loaded); null if it
+            can't be read.
+        vram (integer or None): How much of it is in GPU memory, in bytes (Ollama's size_vram); null for MLX's.
+        chats (array of TelemetryLocalChat): The host's chats running on it, the most context first.
+    """
+    _refs = {"chats": "TelemetryLocalChat"}
+
+
 class TelemetryMemory(Obj):
     """What a process held, in a memory snapshot taken while telemetry is on: every 30 seconds with someone at its
     machine (every 2 minutes with nobody; the phone's app's every 30 seconds in front, every 2 minutes behind, none
@@ -3258,6 +3291,8 @@ class TelemetryReadReply(Obj):
         metrics (array of TelemetrySample): Its samples.
         profiles (array of TelemetryProfile): Its line profiles.
         memory (array of TelemetryMemory): Its processes' memory snapshots.
+        local_models (array of TelemetryLocalModel): The local models its machine has loaded now, MLX's first,
+            each with the chats on it.
         errors (array of TelemetryError): The errors of the processes on its machine that happened in the
             stretch, the last to happen first.
         counters (array of TelemetryCounters): Its processes' counts, a row a process a minute.
@@ -3270,8 +3305,8 @@ class TelemetryReadReply(Obj):
     """
     _refs = {"state": "TelemetryState", "events": "TelemetryEvent", "links": "TelemetryLink",
              "metrics": "TelemetrySample", "profiles": "TelemetryProfile", "memory": "TelemetryMemory",
-             "errors": "TelemetryError", "counters": "TelemetryCounters", "counted": "TelemetryCount",
-             "usage": "TelemetryUsage"}
+             "local_models": "TelemetryLocalModel", "errors": "TelemetryError", "counters": "TelemetryCounters",
+             "counted": "TelemetryCount", "usage": "TelemetryUsage"}
 
 
 class TelemetrySetReply(Obj):
@@ -3429,18 +3464,19 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetryCount": TelemetryCount, "TelemetryCounters": TelemetryCounters, "TelemetryCrumb": TelemetryCrumb,
          "TelemetryDay": TelemetryDay, "TelemetryError": TelemetryError, "TelemetryEvent": TelemetryEvent,
          "TelemetryFront": TelemetryFront, "TelemetryHeld": TelemetryHeld, "TelemetryLine": TelemetryLine,
-         "TelemetryLink": TelemetryLink, "TelemetryMemory": TelemetryMemory, "TelemetryModel": TelemetryModel,
-         "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc, "TelemetryProfile": TelemetryProfile,
-         "TelemetryProfiling": TelemetryProfiling, "TelemetrySample": TelemetrySample,
-         "TelemetrySender": TelemetrySender, "TelemetrySite": TelemetrySite, "TelemetryState": TelemetryState,
-         "TelemetryTotal": TelemetryTotal, "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo,
-         "Theme": Theme, "ThemeCompat": ThemeCompat, "ThemeFiles": ThemeFiles, "ThemePackage": ThemePackage,
-         "ToolNames": ToolNames, "Trace": Trace, "TraceFrom": TraceFrom, "TurnEnd": TurnEnd, "Update": Update,
-         "UsageAlert": UsageAlert, "UsageLimit": UsageLimit, "UsageReading": UsageReading, "WaitTarget": WaitTarget,
-         "WatchSay": WatchSay, "WatchState": WatchState, "Where": Where, "Accepted": Accepted,
-         "AccessReply": AccessReply, "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply,
-         "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived,
-         "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
+         "TelemetryLink": TelemetryLink, "TelemetryLocalChat": TelemetryLocalChat,
+         "TelemetryLocalModel": TelemetryLocalModel, "TelemetryMemory": TelemetryMemory,
+         "TelemetryModel": TelemetryModel, "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc,
+         "TelemetryProfile": TelemetryProfile, "TelemetryProfiling": TelemetryProfiling,
+         "TelemetrySample": TelemetrySample, "TelemetrySender": TelemetrySender, "TelemetrySite": TelemetrySite,
+         "TelemetryState": TelemetryState, "TelemetryTotal": TelemetryTotal, "TelemetryUsage": TelemetryUsage,
+         "TerminalInfo": TerminalInfo, "Theme": Theme, "ThemeCompat": ThemeCompat, "ThemeFiles": ThemeFiles,
+         "ThemePackage": ThemePackage, "ToolNames": ToolNames, "Trace": Trace, "TraceFrom": TraceFrom,
+         "TurnEnd": TurnEnd, "Update": Update, "UsageAlert": UsageAlert, "UsageLimit": UsageLimit,
+         "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState,
+         "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
+         "AccountsReply": AccountsReply, "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed,
+         "Archived": Archived, "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
          "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened,
          "Busy": Busy, "CatalogueReply": CatalogueReply, "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet,
          "DatabasesReply": DatabasesReply, "Deactivated": Deactivated, "Decided": Decided,
@@ -5460,13 +5496,15 @@ class Ops(Area):
     def telemetry_read(self, *, from_=None, to=None, what=None, limit=None, host=None):
         """telemetry_read (TelemetryRead): A host's telemetry over a stretch: its chat events, its samples, its line
         profiles, and its turns added up, its errors, its processes' counts (each minute's, or added up), its apps'
-        links' drops, what its processes hold (memory: asked for by name only); its telemetry state with it. Any
-        member of the mesh may ask any other: one machine pulls every host's and puts them together by their times.
+        links' drops, what its processes hold (memory: asked for by name only), and the local models its machine has
+        loaded now with the chats on each (local_models: asked for by name only, and not kept); its telemetry state
+        with it. Any member of the mesh may ask any other: one machine pulls every host's and puts them together by
+        their times.
 
             from (number): From, in seconds since the epoch.
             to (number or None): To (null: now).
             what (array of 'events' | 'metrics' | 'profiles' | 'usage' | 'errors' | 'counters' | 'counted' |
-                'links' | 'memory'): What's wanted (none: only the state).
+                'links' | 'memory' | 'local_models'): What's wanted (none: only the state).
             limit (integer or None): The most events, samples, profiles, counts and errors each (default 5000):
                 what's cut is said in the answer's truncated.
         """

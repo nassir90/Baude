@@ -54,7 +54,7 @@ MODELS = {m["value"]: m for m in providers.modelslib.mlx_list()}  # (models.json
 CONTEXT = 32768  # (the window pi is told: these models take more, but not in 16 GB beside everything else)
 MAX_OUT = 4096
 MAX_OUT_THINKING = 16384  # (thinking and answer share it: pi's high budget, less 1024 for the answer)
-PORT = int(os.environ.get("BAUDE_MLX_PORT") or 48151)
+PORT = providers.modelslib.MLX_PORT
 RUN = os.path.join(HOME, "run")  # (the server's keeper: server.json; the chats using it: users/<pid>)
 IDLE = 60
 UNLOAD_AFTER = 600
@@ -375,15 +375,19 @@ def serve():
     log = open(os.path.join(HOME, "logs", "server.log"), "a")
     # (sh waits on its stdin, a pipe from here, and stops the server when it closes: when this exits, however)
     server = subprocess.Popen(
-        ["sh", "-c", '"$@" & pid=$!; cat > /dev/null; kill $pid 2>/dev/null; wait $pid', "sh", mlx_vlm_server(),
-         "--host", "127.0.0.1", "--port", str(inner), "--max-tokens", str(MAX_OUT)],
+        ["sh", "-c", '"$@" & pid=$!; echo "baude-server-pid $pid"; cat > /dev/null; kill $pid 2>/dev/null; wait $pid',
+         "sh", mlx_vlm_server(), "--host", "127.0.0.1", "--port", str(inner), "--max-tokens", str(MAX_OUT)],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
         env=os.environ | {"HF_HUB_OFFLINE": "1"})
     gate = Gate()
     flight = Flight()
+    inner_pid = []  # (mlx_vlm.server's own process, as sh says it first: whose memory /baude/status says)
 
     def read_log():  # (what the server says, to its log, and read for the tokens of what it's asked)
         for text in server.stdout:
+            if not inner_pid and text.startswith("baude-server-pid "):
+                inner_pid.append(int(text.split()[1]))
+                continue
             log.write(text)
             log.flush()
             flight.line(text)
@@ -396,6 +400,21 @@ def serve():
         def do_GET(self):
             if self.path.startswith("/baude/flight?chat="):  # (how many tokens a chat's request in flight holds)
                 said = json.dumps(flight.of(self.path.partition("=")[2])).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(said)))
+                self.end_headers()
+                self.wfile.write(said)
+                return
+            if self.path == "/baude/status":  # (the model it holds, the memory of its process, and each chat's
+                # request in flight: Settings → Telemetry's Local Models)
+                from baudelib import telemetry
+                with gate.cond:
+                    held = gate.model
+                with flight.lock:
+                    chats = {c: dict(e) for c, e in flight.chats.items()}
+                said = json.dumps({"model": held, "bytes": telemetry.footprint(inner_pid[0]) if inner_pid else None,
+                                   "flight": chats}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(said)))

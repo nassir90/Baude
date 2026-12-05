@@ -654,6 +654,17 @@ abstract class Screens(private val theme: String) {
         screen("40d2-telemetry-models")
     }
 
+    // (the same page's Local Models, under Machine: each model loaded there, one copy with its memory, opened to the
+    // chats on it, each with its context and the cache it holds: #527)
+    @Test fun telemetryLocalModels() {
+        telemetryFixture()
+        show { SettingsScreen({}, {}, page = 3) }
+        laidOut()
+        scrollToTop("Local Models", 600f)
+        laidOut()
+        screen("40j-telemetry-local-models")
+    }
+
     // (the same page's foot: its machine and its processes now, line profiling and its top lines)
     @Test fun telemetryFoot() {
         telemetryFixture()
@@ -740,7 +751,7 @@ abstract class Screens(private val theme: String) {
             listOf(n) + n.children.flatMap { all(it) }
         return windows().flatMap(::roots).flatMap { all(it.semanticsOwner.unmergedRootSemanticsNode) }.first { n ->
             n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == text }
-        }.boundsInRoot.top
+        }.positionInRoot.y // (unclipped: boundsInRoot is cut to what shows)
     }
 
     // (the foot on a host without line_profiler: what's missing and how it's installed, in Line Profiling's place)
@@ -1049,6 +1060,19 @@ abstract class Screens(private val theme: String) {
                         org.json.JSONObject().put("app", "emission").put("pid", 104).put("cpu", 3.8).put("rss", 412_090_368L),
                         org.json.JSONObject().put("app", "emission").put("pid", 106).put("cpu", 1.1).put("rss", 389_021_696L),
                         org.json.JSONObject().put("app", "multiplex").put("pid", 105).put("cpu", 0.6).put("rss", 98_566_144L)))))))
+                "local_models" -> { // (MLX's server holding Qwen3 8B, two chats on it, one at a turn; Ollama's qwen3:30b)
+                    fun chat(id: String, title: String, tokens: Long, cache: Long) = org.json.JSONObject().put("session", id)
+                        .put("title", title).put("tokens", tokens).put("cache", cache)
+                    out.put("local_models", org.json.JSONArray(listOf(
+                        org.json.JSONObject().put("provider", "mlx").put("model", "mlx-qwen3-8b").put("name", "Qwen3 8B")
+                            .put("bytes", 5_800_722_432L).put("vram", org.json.JSONObject.NULL).put("chats", org.json.JSONArray(listOf(
+                                chat("c1a7e4f0-0000-4000-8000-000000000001", "Fix the login bug", 25_500, 905_969_664),
+                                chat("5be2d913-0000-4000-8000-000000000002", "Write the release notes", 18_200, 0)))),
+                        org.json.JSONObject().put("provider", "ollama").put("model", "ollama/qwen3:30b").put("name", "qwen3:30b")
+                            .put("bytes", 19_873_652_736L).put("vram", 19_873_652_736L).put("chats", org.json.JSONArray(listOf(
+                                chat("9d0c2b77-0000-4000-8000-000000000003", "Summarise the crash logs", 7_900, 776_601_600))))
+                    )))
+                }
                 "profiles" -> out.put("profiles", org.json.JSONArray(listOf(org.json.JSONObject().put("at", now - 30)
                     .put("from", now - 60).put("app", "host").put("lines", org.json.JSONArray(listOf(
                         org.json.JSONObject().put("file", "baudelib/telemetry.py").put("line", 271).put("function", "sample")
@@ -2896,6 +2920,21 @@ Which one leads the listing?
         }
         list.config[androidx.compose.ui.semantics.SemanticsActions.ScrollBy].action!!.invoke(0f, by)
         settle()
+    }
+
+    /** Scrolled so the text's top is near the top of the screen (scrollUnder, by as far as it is from there). */
+    private fun scrollToTop(text: String, above: Float = 200f) {
+        fun roots(v: android.view.View): List<androidx.compose.ui.node.RootForTest> = when (v) {
+            is androidx.compose.ui.node.RootForTest -> listOf(v)
+            is android.view.ViewGroup -> (0 until v.childCount).flatMap { roots(v.getChildAt(it)) }
+            else -> emptyList()
+        }
+        fun all(n: androidx.compose.ui.semantics.SemanticsNode): List<androidx.compose.ui.semantics.SemanticsNode> =
+            listOf(n) + n.children.flatMap { all(it) }
+        val top = windows().flatMap(::roots).flatMap { all(it.semanticsOwner.unmergedRootSemanticsNode) }.first { n ->
+            n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == text }
+        }.positionInRoot.y // (unclipped: boundsInRoot is cut to what shows)
+        scrollUnder(text, top - above)
     }
 
     /** The windows up now (the screen's, and a menu's over it), as WindowManager has them, the screen's first. */

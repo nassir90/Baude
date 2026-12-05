@@ -446,6 +446,37 @@ private fun memoryExpander(p: MemorySnap.Shown, name: String): @Composable () ->
     }
 }
 
+private val PROVIDER_NAMES = mapOf("mlx" to "MLX", "ollama" to "Ollama") // (baudelib.providers.NAMES)
+
+/** A loaded local model's memory (telemetryview.local_size): with how much of it is in GPU memory where that's less. */
+private fun localSize(m: Msg.TelemetryLocalModel): String {
+    val size = saidSize(m.bytes?.toLong())
+    val gpu = m.vram?.toLong()
+    return if (gpu != null && m.bytes != null && gpu < m.bytes.toLong()) Wording.Telemetry.modelGpu(size = size, gpu = saidSize(gpu)) else size
+}
+
+/** A local model loaded on the host's machine (telemetryview.Page.took_local's): its name, its provider and how many
+ * chats are on it, its memory after it; tapped, opened to its chats (opened at first if it has some), each with its
+ * context and the cache it holds, as Adw.ExpanderRow is. */
+private fun localExpander(m: Msg.TelemetryLocalModel): @Composable () -> Unit = {
+    val c = LocalBaude.current
+    val chats = m.chats.orEmpty()
+    var open by remember(m.provider, m.model) { mutableStateOf(chats.isNotEmpty()) }
+    Column {
+        ActionRow(m.name ?: m.model.orEmpty(), Wording.Telemetry.modelChats(chats = chats.size.toLong(),
+            provider = PROVIDER_NAMES[m.provider] ?: m.provider.orEmpty()), onClick = { open = !open },
+            suffix = { Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(localSize(m), style = Type.body, color = c.fg, maxLines = 1)
+                Icon(Adwaita.PanDown, null, tint = c.dim, modifier = Modifier.size(16.dp.icon).rotate(if (open) 180f else 0f))
+            } })
+        if (open) for (chat in chats) {
+            Box(Modifier.fillMaxWidth().height(1.dp).background(c.rule))
+            valueRow(chat.title ?: Wording.Common.untitled, Wording.Telemetry.chatCache(
+                tokens = chat.tokens?.let { tokens(it.toLong()) } ?: "–", cache = saidSize(chat.cache?.toLong())))()
+        }
+    }
+}
+
 /** Processes as a table (telemetryview.proc_table, without its lines over time: no room on a phone): Process, PID, CPU
  * and Memory, a line each of numbered (each with its name, numbered where its app has several), busiest first by sort
  * ("cpu" or "rss"; CPU's and Memory's headings sort by theirs), its app's logo before its name; under a rule, a bold
@@ -531,6 +562,8 @@ fun TelemetryPage() {
     var snaps by remember(hostId) { mutableStateOf<List<Msg.TelemetryMemory>>(emptyList()) } // (memory snapshots over
     // the last MEMORY_HISTORY_S, read on from the latest every 30 seconds)
     var deps by remember(hostId) { mutableStateOf<Msg.Dep?>(null) }
+    var local by remember(hostId) { mutableStateOf<List<Msg.TelemetryLocalModel>?>(null) } // (the local models loaded
+    // there now: none from a host that doesn't say, an older one)
     fun read(from: Double, what: String, limit: Int?, then: (JSONObject) -> Unit) =
         Mesh.ask(hostId, Msg.TelemetryRead(from = from, what = listOf(what), limit = limit).json(), then)
     LaunchedEffect(hostId, asked) {
@@ -566,6 +599,9 @@ fun TelemetryPage() {
                 val got = Msg.TelemetryReadReply.from(r).metrics.orEmpty()
                 if (got.any { it.procs != null }) procsAt = got.last { it.procs != null }
                 metrics = r
+            }
+            if (hostId != "phone") read(System.currentTimeMillis() / 1000.0, "local_models", null) { r ->
+                if (r.optString("op") == Op.TELEMETRY_READ) local = Msg.TelemetryReadReply.from(r).localModels.orEmpty()
             }
             delay(5_000)
         }
@@ -632,6 +668,11 @@ fun TelemetryPage() {
             s.battery?.let { b -> rows.add(valueRow(Wording.Telemetry.battery,
                 if (s.batteryCharging == true) Wording.Telemetry.batteryCharging(n = b.toLong()) else Wording.Telemetry.batteryLevel(n = b.toLong()))) }
             BoxedList(rows, "") { it() }
+            local?.let { loaded -> // (Local Models, under Machine: #527)
+                Heading(Wording.Telemetry.localModels)
+                if (loaded.isEmpty()) BoxedList(listOf(Wording.Telemetry.noLocalModels), "") { ActionRow(it, null) }
+                else BoxedList(loaded, "") { m -> localExpander(m)() }
+            }
             val order = APP_NAMES.keys.toList()
             val procs = procsAt?.procs.orEmpty().filter { it.app in APP_NAMES }
                 .sortedWith(compareBy({ order.indexOf(it.app) }, { it.pid?.toLong() ?: 0L }))

@@ -32,7 +32,7 @@ LOGO_PX = 16  # (as big as a model's logo)
 PROFILED = ("host", "baude", "record")
 WEEKS = 53  # (the tokens' grid: a year, a column a week)
 LINES_SHOWN = 10
-GROUPS = ("error", "tokens", "models", "machine", "processes", "memory", "used", "slowest", "errors", "links", "profiling", "lines")  # (the page's, in
+GROUPS = ("error", "tokens", "models", "machine", "local", "processes", "memory", "used", "slowest", "errors", "links", "profiling", "lines")  # (the page's, in
 # this order)
 ERRORS_SHOWN = 20  # (the latest to happen)
 COUNTS_SHOWN = 10  # (Most Used's and Slowest's rows)
@@ -651,6 +651,14 @@ def memory_children(p):
     return out
 
 
+def local_size(m):
+    """A loaded local model's memory (TelemetryLocalModel's), with how much of it is in GPU memory where that's less."""
+    size = said_size(m.get("bytes"))
+    if isinstance(m.get("vram"), int) and isinstance(m.get("bytes"), int) and m["vram"] < m["bytes"]:
+        return wording.say("telemetry.model_gpu", size=size, gpu=said_size(m["vram"]))
+    return size
+
+
 def where_said(screen, part):
     """A schema/ui entity and its part, as an error's screen and part say them."""
     return " · ".join(x for x in (screen, part) if x) or "–"
@@ -853,6 +861,7 @@ class Page(Adw.PreferencesPage):
         self.errors_shown = self.counts_shown = self.links_shown = None
         self.error_rows = {}  # (the Errors group's rows, by app and fingerprint)
         self.procs, self.proc_history, self.proc_sort, self.procs_at = [], {}, "cpu", None  # (history: pid -> [(at, cpu, rss)])
+        self.local_rows, self.local_shown = {}, None  # (Local Models' expander a model, made once; what it last showed)
         self.snapshots, self.memory_rows, self.trace_row = {}, {}, None  # (memory snapshots over the last
         # PROCS_HISTORY_S, by their process and time; Memory's expander a process, made once)
         self.grid = TokenGrid()
@@ -864,12 +873,14 @@ class Page(Adw.PreferencesPage):
         if self.get_mapped() and self.state and not self.state.get("on") and self.state.get("machine") and \
                 self.ticks % (60 // REFRESH_S or 1) == 0:  # (the machine alone: sampled each minute)
             self.read({"from": time.time() - 180, "what": ["metrics"], "limit": 5}, self.took_metrics)
+            self.read_local()
         if self.get_mapped() and self.state and not self.state.get("on"):
             self.ticks += 1
         if self.get_mapped() and self.state and self.state.get("on"):
             now = time.time()
             self.read({"from": max(self.sampled or 0, now - 3 * REFRESH_S), "what": ["metrics"], "limit": 20},
                       self.took_metrics)
+            self.read_local()
             self.ticks += 1
             if self.ticks % (PROFILE_S // REFRESH_S) == 0:
                 self.read_errors()
@@ -959,6 +970,53 @@ class Page(Adw.PreferencesPage):
             self.group("memory", wording.say("bot_memory.title"), rows)
         return False
 
+    def read_local(self):
+        self.read({"from": time.time(), "what": ["local_models"]}, self.took_local)
+
+    def took_local(self, reply):
+        """Local Models, under Machine: a row each model loaded on the host's machine now (MLX's, Ollama's: one
+        copy each, its memory after it), opening to the chats on it, each with its context and the cache it holds.
+        Nothing from a host that doesn't say (an older one), or while neither telemetry nor Sample the Machine is on."""
+        if reply.get("error"):
+            return False
+        self.took_state(reply)
+        if not self.state or not (self.state.get("on") or self.state.get("machine")):
+            return False
+        loaded = reply.get("local_models") or []
+        if self.local_shown == repr(loaded) and "local" in self.groups:
+            return False
+        self.local_shown = repr(loaded)
+        title = wording.say("telemetry.local_models")
+        if not loaded:
+            self.local_rows.clear()
+            self.group("local", title, [row(wording.say("telemetry.no_local_models"), sensitive=False)])
+            return False
+        rows = []
+        for m in loaded:
+            key = (m.get("provider"), m.get("model"))
+            if key not in self.local_rows:
+                ex = Adw.ExpanderRow(expanded=bool(m.get("chats")))
+                size = Gtk.Label(css_classes=["numeric"])
+                ex.add_suffix(size)
+                self.local_rows[key] = (ex, size, [])
+            ex, size, children = self.local_rows[key]
+            ex.set_title(GLib.markup_escape_text(m.get("name") or m.get("model") or ""))
+            ex.set_subtitle(GLib.markup_escape_text(wording.say(
+                "telemetry.model_chats", chats=len(m.get("chats") or []),
+                provider=providers.NAMES.get(m.get("provider"), m.get("provider") or ""))))
+            size.set_label(local_size(m))
+            for c in children:
+                ex.remove(c)
+            children[:] = [row(c.get("title") or wording.say("common.untitled"), wording.say(
+                "telemetry.chat_cache", tokens=tokens(c["tokens"]) if c.get("tokens") is not None else "–",
+                cache=said_size(c.get("cache")))) for c in m.get("chats") or []]
+            for c in children:
+                ex.add_row(c)
+            rows.append(ex)
+        self.local_rows = {k: v for k, v in self.local_rows.items() if v[0] in rows}
+        self.group("local", title, rows)
+        return False
+
     def read_errors(self):
         self.read({"from": time.time() - ERRORS_DAYS * 86400, "what": ["errors"], "limit": ERRORS_SHOWN},
                   self.took_errors)
@@ -1011,6 +1069,7 @@ class Page(Adw.PreferencesPage):
         now = time.time()
         self.read({"from": now - (WEEKS * 7 + 7) * 86400, "what": ["usage"]}, self.took_usage)
         self.read({"from": now - PROCS_HISTORY_S, "what": ["metrics"], "limit": 300}, self.took_metrics)
+        self.read_local()
         self.read({"from": now - 3600, "what": ["profiles"], "limit": 500}, self.took_profiles)
         self.read_errors()
         self.read_counts()
@@ -1058,6 +1117,8 @@ class Page(Adw.PreferencesPage):
             if not self.state.get("machine") or "machine" not in self.groups:
                 self.group("machine", None, [row(wording.say("telemetry.off"), sensitive=False)])
             self.drop("processes")
+            if not self.state.get("machine"):
+                self.drop("local")
         self.show_profiling()
         if self.trace_row is not None:
             self.taking = True

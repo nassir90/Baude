@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A local model loaded on a host's machine now (BaudeInternal#527): MLX's, held by the one mlx_vlm.server every chat on an MLX model shares (one model at a time, unloaded when it's idle), or one Ollama has loaded; one copy each, whatever number of chats are on it.",
+  "properties": {
+    "provider": {
+      "enum": [
+        "mlx",
+        "ollama"
+      ],
+      "description": "What serves it: MLX's server (pi-claude's), or Ollama."
+    },
+    "model": {
+      "type": "string",
+      "description": "Its value, as a session's model says it (mlx-qwen3-4b, ollama/gemma3:27b); an MLX model none of those names, its repo."
+    },
+    "name": {
+      "type": "string",
+      "description": "Its name (an MLX model's display name; Ollama's own name for it)."
+    },
+    "bytes": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The memory it takes, in bytes: MLX's server process's (macOS's physical footprint: its weights, its cache and what MLX keeps for reuse; elsewhere its resident memory), Ollama's size for it (/api/ps: its weights and its cache, allocated as it's loaded); null if it can't be read."
+    },
+    "vram": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "How much of it is in GPU memory, in bytes (Ollama's size_vram); null for MLX's."
+    },
+    "chats": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetryLocalChat.json"
+      },
+      "description": "The host's chats running on it, the most context first."
+    }
+  },
+  "required": [
+    "provider",
+    "model",
+    "name",
+    "chats"
+  ],
+  "additionalProperties": false
+}

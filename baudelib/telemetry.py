@@ -409,6 +409,21 @@ def proc_stats(pids):
 _TIMEBASE = []
 
 
+def footprint(pid):
+    """A process's memory, in bytes, or None: macOS's physical footprint (proc_pid_rusage's: what Activity Monitor
+    says, the GPU's buffers in it, as a model's weights and cache are on Apple silicon), elsewhere its resident memory."""
+    if sys.platform != "darwin":
+        return (proc_stats([pid]).get(pid) or (None, None))[1]
+    try:
+        buf = ctypes.create_string_buffer(512)  # (struct rusage_info_v2 and more)
+        if _mac()[0].proc_pid_rusage(pid, 2, buf) != 0:  # (RUSAGE_INFO_V2)
+            return None
+        return int.from_bytes(buf.raw[72:80], sys.byteorder) or None  # (ri_phys_footprint: after a 16-byte uuid and
+        # seven counts)
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
+        return None
+
+
 _PRESSURES = {1: "normal", 2: "warning", 4: "critical"}  # (macOS's kern.memorystatus_vm_pressure_level, dispatch's)
 
 
@@ -570,10 +585,13 @@ def disk_space():
 class Telemetry:
     """A host's telemetry (its server's: server.telemetry). changed() is told when its state changes (Info's
     telemetry, which its machine's apps follow); found() is {pid: app} of the processes on its machine that tell it
-    nothing but are sampled too (Emission's, Multiplex's), asked each sample."""
+    nothing but are sampled too (Emission's, Multiplex's), asked each sample; chats() is its sessions running now,
+    [{session, title, model, tokens, pid}], for the local models loaded (local_models)."""
 
-    def __init__(self, state_dir, host_id, changed=lambda: None, log=lambda _line: None, found=dict, commit=None):
+    def __init__(self, state_dir, host_id, changed=lambda: None, log=lambda _line: None, found=dict, commit=None,
+                 chats=list):
         self.dir, self.host_id, self.changed, self.log, self.found = folder(state_dir), host_id, changed, log, found
+        self.chats = chats
         self.ver = version(commit, wire.VERSION)  # (on each row the host makes itself)
         self.lock, self.wake = threading.Lock(), threading.Event()
         self.pids = {os.getpid(): "host"}  # (the processes sampled: the host's, and each app's that's told it)
@@ -1081,6 +1099,9 @@ class Telemetry:
             if len(out["errors"]) > limit:
                 cut.append("errors")
                 out["errors"] = out["errors"][:limit]
+        if "local_models" in what:  # (now, as it's asked: never kept)
+            from baudelib import localmodels
+            out["local_models"] = localmodels.loaded(self.chats())
         if "counted" in what:
             out["counted"] = counted(self.rows("counters", start, end, 0), self.legacy(start, end))
             if len(out["counted"]) > limit:

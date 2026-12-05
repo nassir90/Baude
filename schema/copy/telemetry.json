@@ -78,6 +78,11 @@
     "disk_rates": "{$read}/s · {$written}/s",
     "battery": "Battery",
     "battery_level": "{$n}%",
-    "battery_charging": "{$n}% · charging"
+    "battery_charging": "{$n}% · charging",
+    "local_models": "Local Models",
+    "no_local_models": "No Local Models Loaded",
+    "model_chats": ".input {$chats :number} .match $chats one {{{$provider} · {$chats} Chat}} * {{{$provider} · {$chats} Chats}}",
+    "model_gpu": "{$size} · {$gpu} on GPU",
+    "chat_cache": "{$tokens} Tokens · {$cache}"
   }
 }

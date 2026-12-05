@@ -21,9 +21,9 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
 import pointers  # noqa: E402
-from baudelib import imagehead, paths, wording  # noqa: E402
+from baudelib import atomicfile, imagehead, paths, wording  # noqa: E402
 from widgets import (IMAGE_POOL, fit_size, insert_actions, key_menu, scaled_texture,  # noqa: E402
-                     screen_scale, toast)
+                     screen_scale, set_popover, toast)
 
 
 class Fade:
@@ -315,6 +315,15 @@ class FixedPicture(Gtk.Picture):
         if self.watch is not None:
             self.watch.pictures.discard(self)
             self.watch = None
+        if getattr(self, "image_actions", None) is not None:  # (a long chat's far chunks are hidden, not let go of:
+            me = weakref.ref(self)                            # their pictures' bytes spilled once they've stayed so)
+            GLib.timeout_add_seconds(SPILL_AFTER_S, lambda: FixedPicture._spill_hidden(me) and False)
+
+    @staticmethod
+    def _spill_hidden(me):
+        pic = me()
+        if pic is not None and not pic.get_mapped() and not getattr(pic, "disposed", False):
+            pic.image_actions.spill()  # (its texture kept: back in view, nothing to decode again)
 
     def _watch_surface(self):
         native = self.get_native()
@@ -366,12 +375,15 @@ class FixedPicture(Gtk.Picture):
         IMAGE_POOL.submit(work)
 
     def release(self):
-        """Far out of view: give the pixels back (decoded again when it comes near). Its size stays,
-        so nothing around it moves."""
+        """Far out of view: give the pixels back (decoded again when it comes near), and the image's own bytes too
+        (ImageActions.spill: kept in the image cache, read again as it's decoded or acted on). Its size stays, so
+        nothing around it moves. A long chat's thousands of screenshots held a few MB each, wherever it was scrolled."""
         self.wanted = False
         if Gtk.Picture.get_paintable(self) is not None:
             self.pending, self.loaded_scale = True, 0.0
             Gtk.Picture.set_paintable(self, None)
+        if (acts := getattr(self, "image_actions", None)) is not None:
+            acts.spill()
 
     def ensure(self):
         if self.pending:
@@ -477,9 +489,13 @@ def image_widget(data, max_edge=480, path=None, name=None, url=None):
         tex = scaled_texture(data, 100_000)
         dims = (tex.get_width(), tex.get_height())
     # sized from the header now, decoded when shown (in a scroller: while near what's shown)
-    pic = FixedPicture(size=fit_size(*dims, max_edge), load=lambda scale: scaled_texture(data, max_edge, scale))
+    pic = FixedPicture(size=fit_size(*dims, max_edge), load=None)
     pic.add_css_class("md-image")
     acts = make_image_interactive(pic, data, path, name, url)
+    held = weakref.ref(acts)  # (the bytes as its actions have them now, in memory or spilled: not held here too)
+    me = weakref.ref(pic)  # (made in a part that's never shown, a long chat's far chunk: spilled too)
+    GLib.timeout_add_seconds(SPILL_AFTER_S, lambda: FixedPicture._spill_hidden(me) and False)
+    pic.factory = lambda scale: scaled_texture(held().data if held() is not None else data_gone(), max_edge, scale)
     box = Gtk.Overlay(child=pic, halign=Gtk.Align.START)
     box.image_actions, box.picture = acts, pic
     return box
@@ -566,9 +582,40 @@ def image_cache_path(data):
                            imagehead.EXTENSIONS.get(imagehead.mime_of(data), ".png"))
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "wb") as f:
-            f.write(data)
+        if not atomicfile.write(path, data):  # (whole, or not there: a picture read back is never half of one)
+            raise OSError("the disk is full")
+    else:
+        try:
+            os.utime(path)  # (used now: prune_image_cache keeps it)
+        except OSError:
+            pass
     return path
+
+
+def data_gone():
+    raise GLib.Error("the picture's gone")  # (its widget let go of as it was decoded: FixedPicture takes it as unloadable)
+
+
+SPILL_MIN = 64 << 10  # (bytes: a smaller picture's kept as it is)
+SPILL_AFTER_S = 5  # (a picture hidden this long, not disposed (a chat switched away from is, at once): spilled)
+CACHE_KEEP_S = 14 * 86400  # (the image cache's files not used for this long are taken away: prune_image_cache)
+
+
+def prune_image_cache(now=None):
+    """The image cache's files that haven't been used for CACHE_KEEP_S taken away (run off the main thread, once a
+    start): what spill and the Open… actions wrote there doesn't grow for ever."""
+    folder, cut = paths.cache_dir("baude", "images"), (now or time.time()) - CACHE_KEEP_S
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return
+    for name in names:
+        full = os.path.join(folder, name)
+        try:
+            if os.stat(full).st_mtime < cut:
+                os.remove(full)
+        except OSError:
+            pass
 
 
 def same_picture(small, data, w, h):
@@ -604,9 +651,52 @@ class ImageActions:
     """What the image click / right-click menu does. One per image widget."""
 
     def __init__(self, widget, data, path=None, name=None, url=None):
-        self.widget, self.data, self.name, self.url = widget, data, name, url
+        self.widget, self.name, self.url = widget, name, url
+        self._bytes, self.spilled, self.spilling = data, None, False  # (spill's: the cache file they're kept in)
         self.path = path if path and os.path.isfile(path) else None
         self.full, self.no_original, self.looking = None, False, False  # (the lightbox's: Lightbox.show_current)
+
+    @property
+    def data(self):
+        """The image's bytes: in memory, or read again from the cache file spill kept them in (b"" if that's gone)."""
+        data, spilled = self._bytes, self.spilled  # (spill's done sets spilled first: never both None mid-way)
+        if data is not None or spilled is None:
+            return data if data is not None else self._bytes
+        try:
+            with open(spilled, "rb") as f:
+                return f.read()
+        except OSError:
+            return b""
+
+    @data.setter
+    def data(self, value):
+        self._bytes, self.spilled = value, None
+
+    def spill(self):
+        """The bytes let go of, kept in the image cache (image_cache_path: one file a picture, by its contents) and
+        read again when they're wanted: written off the main thread, let go of once they're there. Kept in memory if
+        they can't be written."""
+        data = self._bytes
+        if data is None or self.spilling or len(data) < SPILL_MIN:
+            return
+        self.spilling = True
+
+        def work():
+            if getattr(self.widget, "disposed", False):  # (let go of meanwhile: nothing to keep)
+                return
+            try:
+                path = image_cache_path(data)
+            except OSError:
+                path = None
+            GLib.idle_add(done, path)
+
+        def done(path):
+            self.spilling = False
+            if path is not None and self._bytes is data:  # (not set again meanwhile)
+                self.spilled = path
+                self._bytes = None
+            return False
+        IMAGE_POOL.submit(work)
 
     def file(self):
         return Gio.File.new_for_path(self.path or image_cache_path(self.data))
@@ -619,24 +709,25 @@ class ImageActions:
         an attachment are scaled down, or recompressed, for the model): more pixels, or as many in more bytes, and
         still the same picture (scaled down to this one's size, it matches it). (bytes, texture), or None. Read and
         decoded here: call it off the main thread."""
-        if not self.path or not imagehead.size_of(self.data):
+        own = self.data
+        if not self.path or not imagehead.size_of(own):
             return None
         try:
             with open(self.path, "rb") as f:
                 head = f.read(65536)
-            sw, sh = imagehead.size_of(self.data)
+            sw, sh = imagehead.size_of(own)
             dims = imagehead.size_of(head)
             kind = Gio.content_type_get_mime_type(Gio.content_type_guess(self.path, None)[0]) or ""
             if dims is None and not kind.startswith("image/"):
                 return None  # (a notebook's or a PDF's picture: the file isn't it)
             with open(self.path, "rb") as f:
                 data = f.read()
-            if data == self.data:
+            if data == own:
                 return None
             dims = dims or imagehead.size_of(data)
-            if dims and (dims[0] < sw or (dims[0] == sw and len(data) <= len(self.data))):
+            if dims and (dims[0] < sw or (dims[0] == sw and len(data) <= len(own))):
                 return None
-            if not same_picture(self.data, data, sw, sh):
+            if not same_picture(own, data, sw, sh):
                 return None
             tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
         except (OSError, GLib.Error, ValueError, ZeroDivisionError):
@@ -757,8 +848,12 @@ def shaded_picture(picture):
     return frame
 
 
-def make_image_interactive(widget, data, path=None, name=None, url=None, acts=None):
-    acts = widget.image_actions = acts or ImageActions(widget, data, path, name, url)
+def image_menu(widget):
+    """An image's right-click menu (View, Copy, Open, Open in Folder; a web one's Open in Browser), made the first time
+    it's wanted: a chat's thousands of pictures don't each hold a menu, its actions and their handlers from the start."""
+    if (popover := getattr(widget, "image_menu_made", None)) is not None:
+        return popover
+    acts, url = widget.image_actions, getattr(widget, "image_url", None)
     group = Gio.SimpleActionGroup()
     for action, fn in (("view", acts.view), ("copy", acts.copy), ("open", acts.open),
                        ("folder", acts.open_folder), ("browser", acts.open_in_browser)):
@@ -773,22 +868,30 @@ def make_image_interactive(widget, data, path=None, name=None, url=None, acts=No
     menu.append(wording.say("images.copy_image"), "img.copy")
     menu.append(wording.say("images.open_with_default_app"), "img.open")
     menu.append(wording.say("images.open_in_folder"), "img.folder")
-    popover = widget.image_menu = key_menu(menu, has_arrow=False)
-    popover.set_parent(widget)
-    widget.connect("destroy", lambda *_: popover.unparent())
+    popover = widget.image_menu_made = key_menu(menu, has_arrow=False)
+    set_popover(popover, widget)  # (let go of as widget's disposed: widgets.discard)
+    return popover
 
-    def pressed(gesture, _n, x, y):
-        if gesture.get_current_button() == Gdk.BUTTON_SECONDARY:
-            rect = Gdk.Rectangle()
-            rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
-            popover.set_pointing_to(rect)
-            popover.popup()
-        else:
-            acts.view()
-        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
 
+def _image_pressed(gesture, _n, x, y):
+    """An image clicked: viewed large; right-clicked, its menu. (A plain function: nothing of the image held by it.)"""
+    widget = gesture.get_widget()
+    if gesture.get_current_button() == Gdk.BUTTON_SECONDARY:
+        popover = image_menu(widget)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        popover.set_pointing_to(rect)
+        popover.popup()
+    else:
+        widget.image_actions.view()
+    gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+
+
+def make_image_interactive(widget, data, path=None, name=None, url=None, acts=None):
+    acts = widget.image_actions = acts or ImageActions(widget, data, path, name, url)
+    widget.image_url = url  # (image_menu's: its Open in Browser)
     click = Gtk.GestureClick(button=0)  # any button
-    click.connect("pressed", pressed)
+    click.connect("pressed", _image_pressed)
     widget.add_controller(click)
     pointers.magnifier(widget)
     widget.set_tooltip_text(wording.say("images.click_tip", name=path or name or wording.say("images.unnamed")))

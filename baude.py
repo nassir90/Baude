@@ -93,6 +93,12 @@ from baudewindow import BaudeWindow  # noqa: E402
 trace("imported")
 
 
+def prune_images_soon():
+    import imageviews
+    widgets.IMAGE_POOL.submit(imageviews.prune_image_cache)
+    return False
+
+
 class BaudeApp(Adw.Application):
     def __init__(self, opts):
         # a traced run (a benchmark) is its own app: never handed to the baude you're using
@@ -127,6 +133,8 @@ class BaudeApp(Adw.Application):
         pointers.start()
         install_debug_hooks(self)
         widgets.free_closed_windows(self)
+        GLib.timeout_add_seconds(60, prune_images_soon)  # (the image cache's old files, spilled pictures' among them,
+        # taken away once things have settled)
         pickers.press_opens_dropdowns()  # (a dropdown's list open as the mouse goes down on it)
         theming.theme_css()  # (whose stylesheet Baude's look is drawn over: libadwaita's, or a GTK_THEME's)
 

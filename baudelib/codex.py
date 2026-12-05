@@ -8,10 +8,9 @@ import sqlite3
 import subprocess
 import threading
 import time
-from collections import deque
 
 from baudelib import accounts, atomicfile, wording
-from baudelib.claude import ClaudeProc
+from baudelib.rpcsession import RpcSession
 from baudelib.models import CODEX_MODE_VALUES, codex_effort, codex_mode
 
 
@@ -250,21 +249,18 @@ def tool(item):
     return None
 
 
-class AppServer(ClaudeProc):
+class AppServer(RpcSession):
     """A stdio JSON-RPC connection to one Codex App Server subprocess."""
+
+    NAME = "Codex"
 
     def __init__(self, exe, cwd, env, on_exit, stderr, profile=None):
         self.on_exit, self.stderr = on_exit, stderr
-        self.lock = threading.RLock()
-        self.ids, self.requests = itertools.count(1), {}
         self.said, self.said_lock = {}, threading.Lock()  # (notes shown: text → kind)
-        self.error_code = None  # (the code of the last error Codex answered a request with)
         self.profile = accounts.selected("codex") if profile is None else profile
         auth = ["-c", 'cli_auth_credentials_store="file"'] if self.profile else []
-        self.p = subprocess.Popen([exe, *auth, "app-server", "--listen", "stdio://"], cwd=cwd,
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  text=True, bufsize=1, env=accounts.environment("codex", os.environ | (env or {}), self.profile),
-                                  start_new_session=True)  # (a group of its own: what it runs, killed with it, kill_hard)
+        super().__init__([exe, *auth, "app-server", "--listen", "stdio://"], cwd,
+                         accounts.environment("codex", os.environ | (env or {}), self.profile))
 
     def initialize(self, done, failed):
         def initialized(_):
@@ -272,16 +268,6 @@ class AppServer(ClaudeProc):
             done()
 
         self.rpc("initialize", {"clientInfo": {"name": "baude", "version": "0.1"}}, initialized, failed)
-        threading.Thread(target=self.read_stdout, daemon=True).start()
-        threading.Thread(target=self.read_stderr, daemon=True).start()
-
-    def write(self, obj):
-        with self.lock:
-            ClaudeProc.send(self, obj)
-
-    def read_stderr(self):
-        for line in self.p.stderr:
-            self.notice(line)
 
     def notice(self, line):
         if getattr(self, "continuing", False) and log_record(ANSI.sub("", line).strip()) is None and line.strip():
@@ -305,47 +291,6 @@ class AppServer(ClaudeProc):
     def current_model(self):
         """(id, name) of the model this connection's chat uses, or None."""
         return None
-
-    def rpc(self, method, params, done, failed):
-        with self.lock:
-            rid = next(self.ids)
-            self.requests[rid] = done, failed
-            self.write({"id": rid, "method": method, "params": params})
-
-    def read_stdout(self):
-        try:
-            for line in self.p.stdout:
-                try:
-                    msg = json.loads(line)
-                except json.JSONDecodeError:
-                    self.notice(line)
-                    continue
-                self.receive(msg)
-        finally:
-            self.close_stdin()
-            self.on_exit(self.p.wait())
-
-    def receive(self, msg):
-        method, rid = msg.get("method"), msg.get("id")
-        if method:
-            self.event(method, rid, msg.get("params") or {})
-            return
-        with self.lock:
-            callbacks = self.requests.pop(rid, None)
-        if callbacks:
-            done, failed = callbacks
-            if "error" in msg:
-                self.error_code = msg["error"].get("code")  # (what the failed callback may ask about)
-                failed(msg["error"].get("message") or "Codex request failed")
-            else:
-                done(msg.get("result") or {})
-
-    def event(self, method, rid, params):
-        if rid is not None:
-            self.reject(rid, f"Unsupported Codex request: {method}")
-
-    def reject(self, rid, message):
-        self.write({"id": rid, "error": {"code": -32601, "message": message}})
 
 
 def list_models(exe, env=None, timeout=15, profile=None):
@@ -497,9 +442,8 @@ class CodexProc(AppServer):
                  catalog=(), mode="default", meta_system=None, meta_servers=None, dispatch=None,
                  recover_empty=False, profile=None, servers=None, instructions=None, writable=()):
         self.on_msg = on_msg
-        self.dispatch = dispatch or (lambda fn, *args: fn(*args))
-        self.req_ids = itertools.count(1)
-        self.context_usage = {}
+        if dispatch:
+            self.dispatch = dispatch
         self.meta_only = meta_system is not None
         self.model, self.catalog = model, catalog
         self.read_only = ephemeral and not self.meta_only
@@ -507,21 +451,18 @@ class CodexProc(AppServer):
         self.writable = list(writable)  # (folders it may write besides its own: a Bot's memory's)
         self.effort = codex_effort(catalog, model, effort)
         self.init_rid = "codex-initialize"
-        self.asks, self.streams, self.patches = {}, {}, {}
+        self.streams, self.patches = {}, {}
         self.held = {}  # (an item's streamed text not sent yet: a line that may be a directive, till it's whole)
         self.tools = set()
-        self.inputs = deque()
         self.steers = []  # (messages sent as a turn's being started: given it once it has (steer))
         self.indices = itertools.count()
         self.thread = self.turn = None
-        self.last_text = ""
         self.starting = self.interrupting = False
         self.limits = self.limit_reset = None  # (its last rate-limit snapshot; when a limit that stopped its turn resets)
         self.limits_at = self.turn_at = 0.0  # (when that snapshot was read; when its turn began)
         self.used_from = self.used = None  # (the thread's tokens before this turn's first call, and now: its turn's,
         # the difference, however often a total's told)
-        super().__init__(exe, cwd, env, lambda code: self.dispatch(on_exit, code),
-                         lambda line: self.emit("_stderr", text=line), profile)
+        super().__init__(exe, cwd, env, on_exit, lambda line: self.emit("_stderr", text=line), profile)
         params = {"cwd": cwd, **permission_params(self.mode, read_only=self.read_only)}
         if model != "codex/default":
             params["model"] = model.removeprefix("codex/")
@@ -543,26 +484,20 @@ class CodexProc(AppServer):
                                        "applied": {"model": self.model, "effort": self.effort}})
             self.advance()
 
-        def failed(error):
-            self.stopping = True
-            self.reply(self.init_rid, error=error)
-            self.result(error)
-            self.kill()
-
         def resume_failed(error):
             if recover_empty and "no rollout found" in error.lower():
                 params.pop("threadId")
                 params.pop("excludeTurns")
                 self.emit("system", subtype="codex_discard_empty_thread")
-                self.rpc("thread/start", params, opened, failed)
+                self.rpc("thread/start", params, opened, self.fail)
             else:
-                failed(error)
+                self.fail(error)
 
         def start():
             if resume:
                 self.rpc("thread/resume", params, opened, resume_failed)
             else:
-                self.rpc("thread/start", params, opened, failed)
+                self.rpc("thread/start", params, opened, self.fail)
 
         def start_meta(result):
             servers = (result.get("config") or {}).get("mcp_servers") or {}
@@ -577,8 +512,8 @@ class CodexProc(AppServer):
                           })
             start()
 
-        self.initialize(lambda: self.rpc("config/read", {"cwd": cwd}, start_meta, failed) if self.meta_only else start(),
-                        failed)
+        self.initialize(lambda: self.rpc("config/read", {"cwd": cwd}, start_meta, self.fail) if self.meta_only else start(),
+                        self.fail)
 
     def current_model(self):
         model = self.model
@@ -589,13 +524,6 @@ class CodexProc(AppServer):
             model = f"codex/{resolved}"
         choice = next((m for m in self.catalog if m["value"] == model), {})
         return model.removeprefix("codex/"), choice.get("displayName") or model.removeprefix("codex/")
-
-    def emit(self, kind, **fields):
-        self.dispatch(self.on_msg, self, {"type": kind, **fields})
-
-    def reply(self, rid, result=None, error=None):
-        fields = {"subtype": "error", "error": error} if error else {"subtype": "success", "response": result or {}}
-        self.emit("control_response", response={"request_id": rid, **fields})
 
     def event(self, method, rid, params):
         if params.get("threadId") not in (None, self.thread):
@@ -676,14 +604,11 @@ class CodexProc(AppServer):
             return None
         return hostresume.codex_reset(fresh)
 
-    def result(self, error=None, duration=None, interrupted=False):
-        # (a turn stopped ends as Claude Code's does: error_during_execution, Baude's chat says it stopped, not failed)
-        subtype = "error_during_execution" if interrupted else "error" if error else "success"
+    def result(self, error=None, interrupted=False, duration=None):
         with self.lock:
             used = turn_usage(self.used_from, self.used)
             self.used_from = self.used = None
-        self.emit("result", subtype=subtype, result=error or self.last_text,
-                  is_error=bool(error), duration_ms=duration or 0, num_turns=1, usage=used)
+        super().result(error, interrupted, duration or 0, used)
 
     def finish(self, error, duration=None, interrupted=False):
         # Keep advance() blocked while the host accounts for this turn's result.
@@ -696,7 +621,7 @@ class CodexProc(AppServer):
             self.tools.clear()
             self.patches.clear()
             self.asks.clear()
-        self.result(error, duration, interrupted)
+        self.result(error, interrupted, duration)
         self.last_text = ""
         with self.lock:
             self.starting = False
@@ -870,48 +795,36 @@ class CodexProc(AppServer):
                   "tool_name": name, "input": inp,
                   "tool_use_id": params.get("itemId") if name == "Bash" else None})
 
-    def send(self, msg):
-        kind = msg.get("type")
-        if kind == "user":  # (at a turn: given it, steer; else a turn of its own)
-            with self.lock:
-                if self.turn and not self.interrupting:
-                    return self.steer(msg)
-                if self.starting and self.thread and not self.interrupting and not self.inputs:
-                    return self.steers.append(msg)
-                self.inputs.append(msg)
-            self.advance()
-        elif kind == "control_response":
-            response = msg.get("response") or {}
-            rid = response.get("request_id")
-            with self.lock:
-                params = self.asks.pop(rid, None)
-                if params is not None:
-                    allow = (response.get("response") or {}).get("behavior") == "allow"
-                    decision = "accept" if allow else "decline"
-                    if "_meta" in params:  # (an MCP tool's: an elicitation's answer)
-                        self.write({"id": rid, "result": {"action": decision, "content": None}})
-                        return
-                    if params.get("availableDecisions") and decision not in params["availableDecisions"]:
-                        decision = "cancel"
-                    self.write({"id": rid, "result": {"decision": decision}})
-        elif kind == "control_request":
-            self.request(msg["request_id"], msg.get("request") or {})
+    def steered(self, msg):  # (at a turn: given it, steer; else a turn of its own)
+        if self.turn and not self.interrupting:
+            self.steer(msg)
+        elif self.starting and self.thread and not self.interrupting and not self.inputs:
+            self.steers.append(msg)
+        else:
+            return False
+        return True
+
+    def decide(self, rid, allow):
+        with self.lock:
+            params = self.asks.pop(rid, None)
+            if params is None:
+                return
+            decision = "accept" if allow else "decline"
+            if "_meta" in params:  # (an MCP tool's: an elicitation's answer)
+                return self.write({"id": rid, "result": {"action": decision, "content": None}})
+            if params.get("availableDecisions") and decision not in params["availableDecisions"]:
+                decision = "cancel"
+            self.write({"id": rid, "result": {"decision": decision}})
 
     def update_catalog(self, catalog):
         with self.lock:
             self.catalog = catalog
             self.effort = codex_effort(catalog, self.model, self.effort)
 
-    def request(self, rid, request):
-        subtype = request.get("subtype")
-        result, error = {}, None
+    def answer(self, rid, subtype, request):
         with self.lock:
             if subtype == "interrupt":
                 self.interrupt()
-            elif subtype == "get_context_usage":
-                result = self.context_usage
-            elif subtype == "get_settings":
-                result = {"applied": {"model": self.model, "effort": self.effort}}
             elif subtype == "set_model" and str(request.get("model")).startswith("codex/"):
                 self.model = request["model"]
                 self.forget("model")  # (back to a model it can't use: said again)
@@ -923,5 +836,6 @@ class CodexProc(AppServer):
                 effort = (request.get("settings") or {}).get("effortLevel")
                 self.effort = codex_effort(self.catalog, self.model, effort)
             else:
-                error = f"Codex backend does not support {subtype}"
-        self.reply(rid, result, error)
+                return False
+        self.reply(rid)
+        return True

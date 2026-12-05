@@ -127,26 +127,50 @@ def reset_state():
 THEMES = ("light", "dark")
 
 
-def contact_sheet(rows, out_dir, theme, per_row=4, thumb_w=360):
-    """matrix-<theme>.png: every scene in one theme, in a grid, each with its name above."""
+def shoot(app, build, size, path, scheme, before=None):
+    """One scene built (build(app)) and captured at path in a colour scheme (Adw.ColorScheme), from a clean state
+    (before(): what else is set first, a theme picked), its windows closed after: None, or what went wrong."""
+    Adw.StyleManager.get_default().set_color_scheme(scheme)
+    reset_state()
+    app.next_size = size
+    try:
+        if before is not None:
+            before()
+        capture(build(app), size, path)
+        return None
+    except Exception as e:  # noqa: BLE001 (the caller goes on to the next)
+        return repr(e)
+    finally:
+        for w in Gtk.Window.list_toplevels():  # dialogs and popovers too
+            if isinstance(w, baude.BaudeWindow):
+                T.close(w)
+        reset_state()
+
+
+def contact_sheet(cells, path, per_row=4, thumb_w=360, dark=False, frame=None):
+    """A contact sheet at path: cells ((label, image path or None for a blank)) in a grid, per_row to a line, each with
+    its label above; frame: a colour drawn round the whole sheet. matrix-<theme>.png is one (every scene in a theme),
+    tests/theme_sheet.py's are too (a scene under every theme)."""
     pad, label_h = 18, 20
-    cells = []
-    for name, _, _ in rows:
-        im = Image.open(os.path.join(out_dir, f"{name}-{theme}.png")).convert("RGB")
-        cells.append((name, im.resize((thumb_w, round(im.height * thumb_w / im.width)))))
-    grid = [cells[i:i + per_row] for i in range(0, len(cells), per_row)]
+    thumbs = []
+    for label, image in cells:
+        im = Image.open(image).convert("RGB") if image else Image.new("RGB", (thumb_w, thumb_w * 3 // 4), "#808080")
+        thumbs.append((label, im.resize((thumb_w, round(im.height * thumb_w / im.width)))))
+    grid = [thumbs[i:i + per_row] for i in range(0, len(thumbs), per_row)]
     heights = [label_h + max(im.height for _, im in line) for line in grid]
-    bg, fg = ("white", "black") if theme == "light" else ("#1e1e1e", "#e8e8e8")
+    bg, fg = ("#1e1e1e", "#e8e8e8") if dark else ("white", "black")
     sheet = Image.new("RGB", (pad + per_row * (thumb_w + pad), pad + sum(h + pad for h in heights)), bg)
     draw = ImageDraw.Draw(sheet)
     y = pad
     for line, h in zip(grid, heights):
-        for col, (name, im) in enumerate(line):
+        for col, (label, im) in enumerate(line):
             x = pad + col * (thumb_w + pad)
-            draw.text((x, y + 4), name, fill=fg)
+            draw.text((x, y + 4), label, fill=fg)
             sheet.paste(im, (x, y + label_h))
         y += h + pad
-    sheet.save(os.path.join(out_dir, f"matrix-{theme}.png"))
+    if frame:
+        draw.rectangle((0, 0, sheet.width - 1, sheet.height - 1), outline=frame, width=pad // 2)
+    sheet.save(path)
 
 
 INDEX_HEAD = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -210,7 +234,6 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
 
     app = T.App()
-    style = Adw.StyleManager.get_default()
     rows, failed = [], 0
     for name, description, size, build in sorted(SCENES, key=lambda sc: sc[0]):
         if args.k not in name or args.only not in (None, name):
@@ -219,29 +242,20 @@ def main():
         for theme, scheme in (("light", Adw.ColorScheme.FORCE_LIGHT), ("dark", Adw.ColorScheme.FORCE_DARK)):
             if args.theme not in (None, theme):
                 continue
-            style.set_color_scheme(scheme)
-            reset_state()
-            win = None
-            app.next_size = size
-            try:
-                win = build(app)
-                capture(win, size, os.path.join(out_dir, f"{name}-{theme}.png"))
+            why = shoot(app, build, size, os.path.join(out_dir, f"{name}-{theme}.png"), scheme)
+            if why is None:
                 made += 1
-            except Exception as e:  # noqa: BLE001 — keep going, report at the end
+            else:  # (kept going, said at the end)
                 failed += 1
-                print(f"FAIL  {name} ({theme}): {e!r}")
-            finally:
-                for w in Gtk.Window.list_toplevels():  # dialogs and popovers too
-                    if isinstance(w, baude.BaudeWindow):
-                        T.close(w)
-                reset_state()
+                print(f"FAIL  {name} ({theme}): {why}")
         if made == (1 if args.theme else 2):  # only count scenes rendered in this run, not leftovers from an earlier one
             rows.append((name, description, size))
             print(f"ok    {name}")
     if rows and not args.only and not args.theme:
         write_index(rows, out_dir)
         for theme in THEMES:
-            contact_sheet(rows, out_dir, theme)
+            contact_sheet([(n, os.path.join(out_dir, f"{n}-{theme}.png")) for n, _, _ in rows],
+                          os.path.join(out_dir, f"matrix-{theme}.png"), dark=theme == "dark")
         stale = os.path.join(out_dir, "matrix.png")  # the old side-by-side sheet
         if os.path.exists(stale):
             os.remove(stale)

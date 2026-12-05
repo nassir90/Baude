@@ -582,6 +582,58 @@ def _(app):
     return win
 
 
+def sub_bot(win):
+    """lab-mac's tokenizer chat started by Juniper and promoted to a Bot of its own (Release QA), a sub-Bot under
+    Juniper; a chat of no one's again as the window goes."""
+    server = NET["lab"][0]
+    s = server.sessions[NET["ids"]["Speed up the tokenizer's hot loop"]]
+
+    def made(on):
+        with server.lock:
+            if on:
+                s.meta["spawned_by"] = NET["ids"]["Write the release notes for 2.4"]
+            else:
+                s.meta.pop("spawned_by", None)
+            server.set_bot(s, {"name": "Release QA"} if on else None)
+    win.connect("unrealize", lambda *_: made(False))
+    made(True)
+    def listed():
+        rows = (win.sidebar.list.get_row_at_index(i) for i in range(80))
+        return any((info := getattr(r, "info", None) or {}).get("bot") and info.get("bot_of") for r in rows if r)
+    T.wait_for(listed, "the sub-Bot's row", 30)
+
+
+@scene("55v2-network-sub-bot", "The sidebar: lab-mac's Bots first, Release QA a sub-Bot under Juniper, then the chats "
+                               "by folder")
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    sub_bot(win)
+    T.pump(0.5)
+    return win
+
+
+@scene("55v3-network-bot-memory", "Side panel, Memory: Juniper's memory, Juniper open", size=(1200 + SIDEBAR, H))
+def _(app):
+    from baudelib import docsreview, serverrun
+    win = network_window(app, None)
+    lab_bots(win)
+    server = NET["lab"][0]
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    with server.lock:
+        folder = serverrun.bot_dir(server.state_dir, server.sessions[bot].meta)
+        memory = ("# Juniper\n\nWrites the release notes for each version.\n\n## Keep in mind\n"
+                  "- Notes go in docs/releases, one file a version\n- Ask before naming people\n")
+        for path in (os.path.join(server.docs_folder(folder), docsreview.MEMORY), os.path.join(folder, "memory.seen.md")):
+            with open(path, "w") as f:
+                f.write(memory)
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot and win.panel.memory_page.get_visible(), "Juniper open, its Memory")
+    win.show_panel(True, "memory")
+    T.pump(1.5)
+    return win
+
+
 @scene("55x-network-chat-refs", "@ in a chat's box: its list of chats, a Bot's with its picture and \"Bot\", and the "
                                 "one picked lit where the left bar lists it (BaudeInternal#476)")
 def _(app):

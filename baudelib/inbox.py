@@ -26,7 +26,7 @@ import threading
 import time
 import uuid
 
-from baudelib import drafts, models, providers, wire, wording
+from baudelib import atomicfile, drafts, models, providers, wire, wording
 from baudelib.tasks import FIELDS_MAX, _field_said, answered, clean_field
 
 STYLES = tuple(wire.DEFS["InboxButton"]["properties"]["style"]["enum"])
@@ -345,9 +345,8 @@ class Inbox:
 
     # ---- kept
     def save(self):
-        from baudelib.serverstate import _write_json
         with self.lock:
-            _write_json(os.path.join(self.folder, "asks.json"), {"asks": list(self.asks.values())})
+            atomicfile.write_json(os.path.join(self.folder, "asks.json"), {"asks": list(self.asks.values())}, indent=1)
             now = time.monotonic()
             self.fresh = {k: t for k, t in self.fresh.items() if now - t < FRESH_S}
             used = {p["sha"] for a in self.asks.values() for v in a["versions"] for p in v["pictures"]} | set(self.fresh) | \
@@ -359,6 +358,17 @@ class Inbox:
                         os.unlink(os.path.join(folder, n))
                     except OSError:
                         pass
+
+    def _keep(self, data):
+        """data kept under pictures/ by its hash (once: the same bytes sent again are the file there): its sha."""
+        sha = hashlib.sha256(data).hexdigest()[:16]
+        path = os.path.join(self.folder, "pictures", sha)
+        with self.lock:
+            self.fresh[sha] = time.monotonic()
+            if not os.path.exists(path):
+                os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+                atomicfile.write(path, data, strict=True)
+        return sha
 
     def _picture(self, p, at=None):
         """A picture given ({name, mime?, data}): its bytes kept, its listing ({name, mime, size, width, height,
@@ -376,15 +386,7 @@ class Inbox:
         limit = VIDEO_MAX if mime == "video/mp4" else PICTURE_MAX
         if len(data) > limit:
             raise ValueError(wording.say("inbox.too_big", name=name, max=limit))
-        sha = hashlib.sha256(data).hexdigest()[:16]
-        path = os.path.join(self.folder, "pictures", sha)
-        with self.lock:
-            self.fresh[sha] = time.monotonic()
-            if not os.path.exists(path):
-                os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-                with open(path + ".tmp", "wb") as f:
-                    f.write(data)
-                os.replace(path + ".tmp", path)
+        sha = self._keep(data)
         w, h = size_of(data, mime)
         return {"name": name, "mime": mime, "size": len(data), "width": w, "height": h, "sha": sha}
 
@@ -1075,15 +1077,7 @@ class Inbox:
             raise ValueError("an attachment that isn't base64") from None
         if len(data) > ATTACHMENT_MAX:
             raise ValueError(wording.say("inbox.too_big", name=block.get("title") or kind, max=ATTACHMENT_MAX))
-        sha = hashlib.sha256(data).hexdigest()[:16]
-        path = os.path.join(self.folder, "pictures", sha)
-        with self.lock:
-            self.fresh[sha] = time.monotonic()
-            if not os.path.exists(path):
-                os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-                with open(path + ".tmp", "wb") as f:
-                    f.write(data)
-                os.replace(path + ".tmp", path)
+        sha = self._keep(data)
         return {"kind": kind, "media_type": src.get("media_type") or "", "name": block.get("title") or "",
                 "sha": sha, "size": len(data)}
 

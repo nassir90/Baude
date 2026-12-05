@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from baudelib import atomicfile, serverstate
+from baudelib import atomicfile
 
 
 def full(*_a, **_k):
@@ -33,7 +33,6 @@ class AtomicFileTests(unittest.TestCase):
         atomicfile.write_json(self.path, {"a": 1})
         with patch("os.replace", side_effect=full):
             self.assertFalse(atomicfile.write_json(self.path, {"a": 2}))
-            self.assertFalse(serverstate._write_json(self.path, {"a": 3}), "the host's state writes: not raised")
         with open(self.path) as f:
             self.assertEqual(json.load(f), {"a": 1}, "the one before kept")
         self.assertEqual(len(self.said), 1, self.said)
@@ -54,8 +53,6 @@ class AtomicFileTests(unittest.TestCase):
         with patch("os.replace", side_effect=full):
             with self.assertRaises(OSError):
                 atomicfile.write(self.path, "x", strict=True)
-            with self.assertRaises(OSError):
-                serverstate._write_text(self.path, "x", strict=True)
 
     def test_access_rule_not_kept_says_so(self):
         from baudelib import access

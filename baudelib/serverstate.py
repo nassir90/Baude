@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.parse
 
-from baudelib import accounts, atomicfile, autofix, fileuri, desktopchats, emissiontools, models, transcripts, wire
+from baudelib import accounts, autofix, fileuri, desktopchats, emissiontools, models, transcripts, wire
 
 
 IDLE_S = 30 * 60
@@ -179,12 +179,6 @@ def trash(path):
                     f"DeletionDate={datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}\n")
     shutil.move(path, target)
     return target
-
-
-def _write_json(path, data, strict=False):
-    """data written to path whole (atomicfile: a full disk's said, not raised, what's in memory going on; strict:
-    raised, for a caller that must say it wasn't kept)."""
-    return atomicfile.write_json(path, data, strict=strict, indent=1)
 
 
 def _read_json(path):
@@ -787,11 +781,6 @@ def _mtime(path):
         return os.stat(path).st_mtime_ns
     except FileNotFoundError:
         return None
-
-
-def _write_text(path, text, strict=False):
-    """A file's text replaced whole (written beside it, then moved over it: never half there; strict: _write_json's)."""
-    return atomicfile.write(path, text, strict=strict)
 
 
 class AlreadyRunning(OSError):

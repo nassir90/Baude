@@ -670,11 +670,7 @@ def own_key(folder):
     except (OSError, ValueError):
         pass
     secret = ed25519.new_secret()
-    os.makedirs(folder, exist_ok=True)
-    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(secret.hex())
-    os.replace(path + ".tmp", path)
+    atomicfile.write(path, secret.hex(), mode=0o600, strict=True)
     return secret
 
 

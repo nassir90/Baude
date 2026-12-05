@@ -23,7 +23,7 @@ import threading
 import time
 import uuid
 
-from baudelib import taskvars, wire, wording
+from baudelib import atomicfile, taskvars, wire, wording
 
 RUNTIMES = tuple(wire.DEFS["Task"]["properties"]["runtime"]["enum"])
 KINDS = tuple(wire.DEFS["TaskTrigger"]["properties"]["kind"]["enum"])
@@ -417,8 +417,7 @@ class Store:
                 self.runs[r["id"]] = r
 
     def save(self):
-        from baudelib.serverstate import _write_json
-        _write_json(os.path.join(self.folder, "tasks.json"), {"tasks": self.tasks})
+        atomicfile.write_json(os.path.join(self.folder, "tasks.json"), {"tasks": self.tasks}, indent=1)
 
     def find(self, tid):
         return next((t for t in self.tasks if t["id"] == tid), None)
@@ -430,9 +429,7 @@ class Store:
         path = self.script_path(task)
         if not os.path.exists(path):
             os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-            with open(path + ".tmp", "w", encoding="utf-8") as f:
-                f.write(script)
-            os.replace(path + ".tmp", path)
+            atomicfile.write(path, script, strict=True)
 
     def script(self, task):
         try:
@@ -447,9 +444,8 @@ class Store:
         return runs[:limit]
 
     def put_run(self, run):
-        from baudelib.serverstate import _write_json
         self.runs[run["id"]] = run
-        _write_json(os.path.join(self.folder, "runs", f"{run['id']}.json"), run)
+        atomicfile.write_json(os.path.join(self.folder, "runs", f"{run['id']}.json"), run, indent=1)
         mine = [r for r in self.runs.values() if r["task"] == run["task"]]
         if len(mine) > RUNS_KEPT:  # (the task's oldest that are over, gone)
             self.drop([r for r in sorted(mine, key=lambda r: r["started"])[:len(mine) - RUNS_KEPT]

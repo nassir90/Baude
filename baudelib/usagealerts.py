@@ -3,7 +3,6 @@
 reset is ahead; with how many of its chats are running on it. Every head lists them in its Inbox's Warnings, each
 dismissed for everyone till that window resets (dismiss), and says a new one once in a toast. Worked out as the host's
 health is looked at (hosthealth.Health.watch), the server told when they change."""
-import json
 import os
 import threading
 import time
@@ -21,11 +20,8 @@ class UsageAlerts:
         self.dismissed = self._read()
 
     def _read(self):
-        try:
-            with open(os.path.join(self.state_dir, FILE), encoding="utf-8") as f:
-                return {tuple(d) for d in json.load(f) if isinstance(d, list) and len(d) == 3}
-        except (OSError, ValueError, TypeError):
-            return set()
+        kept = atomicfile.read_json(os.path.join(self.state_dir, FILE))
+        return {tuple(d) for d in kept if isinstance(d, list) and len(d) == 3} if isinstance(kept, list) else set()
 
     def _write(self):
         try:

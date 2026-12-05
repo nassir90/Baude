@@ -15,7 +15,6 @@ What it's made of (its settings, a head's connection, a session) is in serversta
 down, a head's requests) in serverrun.py (ServerRunning), and its sessions in serversessions.py (ServerSessions)."""
 import fcntl
 import itertools
-import json
 import os
 import queue
 import socket
@@ -30,7 +29,7 @@ from baudelib import (
     wording,
 )
 from baudelib.serverstate import (
-    AlreadyRunning, DRAFT_S, EMISSIONS_S, MULTIPLEX_S, EPHEMERAL_S, EXIT_S, IDLE_S, Session, _read_json, bot_dir,
+    AlreadyRunning, DRAFT_S, EMISSIONS_S, MULTIPLEX_S, EPHEMERAL_S, EXIT_S, IDLE_S, Session, bot_dir,
     kept_sessions, lock_path, state_home, trash,
 )
 from baudelib.serverrun import GRACE_S, ServerRunning
@@ -86,11 +85,7 @@ class Server(ServerRunning, ServerSessions):
         self.antigravity_cli_authed = False
         self.antigravity_cli_checked = threading.Event()
         me = os.path.join(self.state_dir, "server.json")
-        try:
-            with open(me, encoding="utf-8") as f:
-                self.me = json.load(f)
-        except (OSError, ValueError):
-            self.me = {}
+        self.me = atomicfile.read_json(me, {})
         if not self.me.get("id"):
             self.me["id"] = str(uuid.uuid4())
         self.me["name"] = name or self.me.get("name") or host
@@ -138,7 +133,7 @@ class Server(ServerRunning, ServerSessions):
         # info's heads, and this host's record's for the mesh); when each commit was made, as git here has it
         self.made_at, self.heads, self.emissions = {}, [], []
         self.made = self.made_of(self.commit)
-        self.feedback_filed = _read_json(os.path.join(self.state_dir, "feedback-filed.json")) or {}  # (feedback's
+        self.feedback_filed = atomicfile.read_json(os.path.join(self.state_dir, "feedback-filed.json")) or {}  # (feedback's
         # notes filed, by id, kept: found before GitHub's search finds them, and after a restart)
         self.feedback_claims, self.feedback_lock = {}, threading.Lock()  # (notes being filed now: .filing's, here)
         # stopping, how far along (stop_procs): {"left": claudes still to stop, "total", "restart": to start again},

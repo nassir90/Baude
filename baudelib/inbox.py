@@ -313,7 +313,6 @@ class Inbox:
     """A host's asks: kept, told every head that may see them as they change, answered, routed and waited for."""
 
     def __init__(self, server):
-        from baudelib.serverstate import _read_json
         self.server = server
         self.lock = threading.RLock()  # (taken after the server's lock, never before)
         self.cv = threading.Condition(self.lock)  # (an ask changed: inbox_wait's waits look again)
@@ -323,7 +322,7 @@ class Inbox:
         self.waiters = {}  # (a chat's ask's id: how many of its model's inbox_waits wait on it, which it's told by)
         self.turns = {}  # (a chat's id: how many of its turns have ended, or its agent gone: a wait ends with its turn)
         self.untold = {}  # (a chat's ask's id: why it couldn't be sent its answer, as last logged)
-        kept = _read_json(os.path.join(self.folder, "asks.json")) or {}
+        kept = atomicfile.read_json(os.path.join(self.folder, "asks.json")) or {}
         self.asks = {}
         for a in kept.get("asks") or []:
             if not isinstance(a, dict) or not wire.is_id(a.get("id") or "") or not a.get("versions"):

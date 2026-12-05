@@ -304,8 +304,7 @@ class Access:
         self.server = server
         self.path = os.path.join(server.state_dir, FILE)
         self.lock = threading.Lock()
-        from baudelib.serverstate import _read_json
-        whole = _read_json(self.path)
+        whole = atomicfile.read_json(self.path)
         kept = whole.get("rules") if isinstance(whole, dict) and isinstance(whole.get("rules"), dict) else {}
         try:  # (its groups of hosts, which its rules can name: BaudeInternal#319)
             self.groups = clean_groups(whole.get("groups") or {}) if isinstance(whole, dict) else {}

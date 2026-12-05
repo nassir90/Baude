@@ -583,11 +583,7 @@ class Telemetry:
         self.pruned = None  # (the day files were last pruned)
         self.profiler = lineprofile.Profiler("host")
         self.has_lp = deps.present("line_profiler")  # (looked for again as it's switched or read)
-        try:
-            with open(os.path.join(self.dir, "state.json"), encoding="utf-8") as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            kept = {}
+        kept = atomicfile.read_json(os.path.join(self.dir, "state.json"), {})
         self.on = kept.get("on") is not False  # (on unless switched off)
         self.profiling = kept.get("line_profiling") is True  # (off unless switched on: it slows what it times)
         self.tracing = kept.get("trace_memory") is True  # (memory traced: off unless switched on, as profiling)
@@ -831,11 +827,8 @@ class Telemetry:
     def _errors(self):
         """(errors_lock held) What's kept, read the first time."""
         if self.errs is None:
-            try:
-                with open(os.path.join(self.dir, "errors.json"), encoding="utf-8") as f:
-                    kept = json.load(f).get("errors")
-            except (OSError, ValueError, AttributeError):
-                kept = None
+            kept = atomicfile.read_json(os.path.join(self.dir, "errors.json"))
+            kept = kept.get("errors") if isinstance(kept, dict) else None
             self.errs = {f"{e['app']}:{e['fingerprint']}": e for e in kept or []
                          if isinstance(e, dict) and isinstance(e.get("fingerprint"), str) and e.get("app")}
         return self.errs

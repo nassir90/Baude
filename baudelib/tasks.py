@@ -396,9 +396,8 @@ class Store:
     """One Bot's tasks, as they're kept in its folder (folder: <bot_dir>/tasks)."""
 
     def __init__(self, folder):
-        from baudelib.serverstate import _read_json
         self.folder = folder
-        kept = _read_json(os.path.join(folder, "tasks.json"))
+        kept = atomicfile.read_json(os.path.join(folder, "tasks.json"))
         self.tasks = [t for t in (kept or {}).get("tasks") or [] if isinstance(t, dict) and t.get("id")]
         for t in self.tasks:  # (kept before there were two switches: its one, now "notify on failure"; the other off)
             if "fallback" in t:
@@ -408,7 +407,7 @@ class Store:
         self.runs = {}
         runs = os.path.join(folder, "runs")
         for n in sorted(os.listdir(runs)) if os.path.isdir(runs) else ():
-            if n.endswith(".json") and isinstance(r := _read_json(os.path.join(runs, n)), dict) and r.get("id"):
+            if n.endswith(".json") and isinstance(r := atomicfile.read_json(os.path.join(runs, n)), dict) and r.get("id"):
                 if r.get("status") in ("running", "asking"):  # (its host stopped as it ran: what it left, stopped)
                     reap(r, folder)
                     r.update(status="stopped", ended=r.get("ended") or r["started"],

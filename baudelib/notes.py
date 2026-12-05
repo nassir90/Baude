@@ -80,11 +80,10 @@ def stamp():
     """The notebooks here as they are, in a word: another once one's changed (a save of Record's that changed only
     what it shows, its zoom, say, isn't one). The host process's info says it, so a Record elsewhere showing them
     lists them again: live."""
-    try:
-        with open(_records_file(), encoding="utf-8") as f:
-            books = [shared(t) for t in (json.load(f) or {}).get("records") or [] if isinstance(t, dict) and t.get("id")]
-    except (OSError, ValueError, AttributeError):
+    kept = atomicfile.read_json(_records_file())
+    if not isinstance(kept, dict):
         return ""
+    books = [shared(t) for t in kept.get("records") or [] if isinstance(t, dict) and t.get("id")]
     return digest({"books": books})
 
 

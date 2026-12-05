@@ -57,3 +57,12 @@ def write(path, data, mode=None, sync=False, strict=False):
 def write_json(path, data, mode=None, sync=False, strict=False, **dump):
     """data as JSON (json.dumps' dump args: indent…) written to path whole: write's."""
     return write(path, json.dumps(data, **dump), mode, sync, strict)
+
+
+def read_json(path, default=None):
+    """A JSON file's data, or default if it isn't there or isn't JSON (write_json's counterpart)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default

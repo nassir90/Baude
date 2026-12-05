@@ -91,6 +91,7 @@ object HomePrefs {
     val groups = mutableStateListOf<String>()
     val noGroups = mutableStateOf(false) // (every group unchecked: none listed)
     val inboxOpen = mutableStateOf(false) // (the Inbox's Dismissed, folded till it's opened)
+    val inboxPictures = mutableStateOf(false) // (the Inbox showing its Pictures, not its asks: BaudeInternal#491)
     val host = mutableStateOf("") // (the host kept: its connection id; "" or "all" from before: none)
     val hostName = mutableStateOf("") // (its name as it was last said, for when it's no longer listed)
     val hidden = androidx.compose.runtime.mutableStateMapOf<String, JSONObject>() // ("host/session": {updated, dead, at} when it was deleted)
@@ -116,6 +117,7 @@ object HomePrefs {
         groups.addAll(p.getStringSet("groups", emptySet()).orEmpty())
         noGroups.value = groups.isEmpty() && p.getBoolean("no_groups", false)
         inboxOpen.value = p.getBoolean("inbox_dismissed_open", false)
+        inboxPictures.value = p.getBoolean("inbox_pictures", false)
         host.value = p.getString("host", "") ?: ""
         hostName.value = p.getString("host_name", "") ?: ""
         val gone = JSONObject(p.getString("hidden", "{}") ?: "{}")
@@ -128,7 +130,7 @@ object HomePrefs {
     fun save() {
         ctx?.getSharedPreferences("home", Context.MODE_PRIVATE)?.edit()?.putString("by", by.value)
             ?.putStringSet("collapsed", collapsed.toSet())?.putStringSet("groups", groups.toSet())?.putBoolean("no_groups", noGroups.value)
-            ?.putBoolean("inbox_dismissed_open", inboxOpen.value)
+            ?.putBoolean("inbox_dismissed_open", inboxOpen.value)?.putBoolean("inbox_pictures", inboxPictures.value)
             ?.putString("host", host.value)?.putString("host_name", hostName.value)
             ?.putString("hidden", JSONObject(hidden.toMap()).toString())?.putStringSet("made", made.toSet())
             ?.putString("chat_groups", org.json.JSONObject(chatGroups.toMap()).toString())?.apply()

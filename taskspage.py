@@ -493,15 +493,15 @@ class TasksPage(Gtk.Box):
             head.append(flat("media-playback-stop-symbolic", wording.say("common.stop"),
                              lambda: self.ask({"op": "task_stop", "session": self.sid, "run": r["id"]})))
         kind = {"manual": "tasks.by_hand", "schedule": "tasks.schedule", "git_push": "tasks.git_push"}
-        facts = [r.get("error") or wording.say("tasks.status", status=r["status"]),
-                 wording.say(kind.get(r.get("kind"), "tasks.by_hand"))]
+        # (how it went: its icon, and why when it failed; the run's version under the pointer)
+        facts = [r.get("error") or "", wording.say(kind.get(r.get("kind"), "tasks.by_hand"))]
         if r.get("ended"):
             facts.append(wording.span(r.get("seconds")))
-        facts.append(r.get("version") or "")
         line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         said = Gtk.Box(spacing=6)
         said.append(status_icon(r))
         said.append(dim(" · ".join(f for f in facts if f), wrap=True))
+        said.set_tooltip_text(r.get("version") or None)
         line.append(said)
         if (chats := self.chats_now()):
             line.append(self.started(chats))

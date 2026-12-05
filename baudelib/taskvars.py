@@ -219,9 +219,9 @@ def warning(server, lists, kind, b):
             return None  # (a remote cluster's pods aren't looked at here: nothing to say)
         hit = any(it["value"] == value and (not b.get("context") or it.get("context") == b["context"]) and
                   (not b.get("namespace") or it.get("namespace") == b["namespace"]) for it in items)
-        return None if hit else wording.say("tasks.not_running")
+        return None if hit else wording.say("common.not_running")
     if kind == "container":
-        return None if any(it["value"] == value for it in items) else wording.say("tasks.not_running")
+        return None if any(it["value"] == value for it in items) else wording.say("common.not_running")
     if kind == "kube_context":
         return None if any(it["value"] == value for it in items) else wording.say("tasks.no_context")
     if kind == "database":

@@ -499,7 +499,7 @@ abstract class Parity(private val theme: String, private val scene: String) {
                     touch(v.width * 0.8f, v.height / 2f, v.width * (0.8f - sc.getDouble("swipe").toFloat()), lift = false)
                 }
                 if (sc.has("card")) tap(sc.getString("card"))
-                if (sc.optBoolean("signal_menu")) tapDescribed(Wording.SignalMenu.tipLinks(status = "").substringBefore(":"))
+                if (sc.optBoolean("signal_menu")) tapDescribed(Wording.SignalMenu.tipLinks.substringBefore("."))
                 if (sc.has("ref")) {
                     SignalLinks.tap(sc.getString("ref"))
                     androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()

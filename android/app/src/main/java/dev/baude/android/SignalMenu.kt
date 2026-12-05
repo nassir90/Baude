@@ -28,9 +28,8 @@ fun SignalButton(hostId: String, sid: String) {
     var open by remember { mutableStateOf(false) }
     val (on, links) = SignalChats.get(hostId, sid)
     val off = SignalChats.off(hostId, sid)
-    val now = Wording.Signal.notRunning(n = SignalNames.reply(hostId, sid)?.refs.orEmpty().size)
     Box {
-        IconButton(Adwaita.InsertLink, if (off) Wording.SignalMenu.tipOff else Wording.SignalMenu.tipLinks(status = now),
+        IconButton(Adwaita.InsertLink, if (off) Wording.SignalMenu.tipOff else Wording.SignalMenu.tipLinks,
             tint = if (off) c.fg else c.accent.copy(alpha = 0.5f)) { open = true }
         Popover(open, { open = false }) {
             Column(Modifier.width(310.dp).padding(horizontal = Popups.inset, vertical = Popups.pad),

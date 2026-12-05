@@ -212,13 +212,12 @@ val GIT_ADDED get() = Tokens.light.diff.added
 val GIT_REMOVED get() = Tokens.light.diff.removed
 
 fun caption(c: Msg.Commit): AnnotatedString = buildAnnotatedString {
-    append(ago(c.at?.toLong() ?: 0L) + " · " + c.author.orEmpty())
+    append(ago(c.at?.toLong() ?: 0L)) // (who: the picture says it; how many files: one's the usual)
     if ((c.files?.toInt() ?: 0) > 0) {
         append(" · ")
         withStyle(SpanStyle(color = GIT_ADDED)) { append(Wording.Git.added(n = c.added ?: 0)) }
         append(" ")
         withStyle(SpanStyle(color = GIT_REMOVED)) { append(Wording.Git.removed(n = c.removed ?: 0)) }
-        append(" " + Wording.Git.inFiles(n = c.files!!))
     }
 }
 

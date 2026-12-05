@@ -492,18 +492,19 @@ class Signal(SignalTools, SignalResolve, SignalCode, Names):
     def status_text(self):
         """One line on what it's doing: the Signal page's, and the header button's tooltip."""
         if self.halted:
-            return wording.say("signal.not_running", n=len(self.refs))
+            return wording.say("common.not_running")
         part = self.agent.part if self.agent is not None else None
         now = self.activity or ("Waiting to start" if self.waiting else
                                 f"{self.agent.model.capitalize()}: reading replies {part['a']} to {part['b']}" if part
-                                else "Idle")
+                                else "")  # (idle: its icon says so)
         more = f" · {self.waiting} {'reply' if self.waiting == 1 else 'replies'} waiting" if self.waiting else ""
         ai = self.agent
         read_to = (ai.part["a"] - 1 if ai.part else sum(1 for e in ai.events[:ai.pos] if e[0] == "reply")) if ai else 0
         model = (f" · {ai.model.capitalize()}: {len(ai.replies) - read_to} replies to read, {ref_money(ai.cost)}"
                  if ai.busy() else f" · {ai.model.capitalize()} {ref_money(ai.cost)}") if ai is not None and ai.parts \
             else ""
-        return f"{now}{more} · {self.read} {'reply' if self.read == 1 else 'replies'} read{model}"
+        return " · ".join(x for x in (now, more.removeprefix(" · "),
+                                      f"{self.read} {'reply' if self.read == 1 else 'replies'} read{model}") if x)
 
     def say(self, activity):
         """What it's doing now (main loop; None: nothing)."""

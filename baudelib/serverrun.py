@@ -17,7 +17,7 @@ from pathlib import Path
 
 from baudelib import (
     access, accounts, agentproxy, atomicfile, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
-    hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, telemetry, themes, transcripts,
+    hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, shared, telemetry, themes, transcripts,
     wire, wording, worktree,
 )
 from baudelib.serverstate import (
@@ -57,6 +57,7 @@ class ServerRunning:
         threading.Thread(target=self._emissions, daemon=True, name="emissions").start()
         threading.Thread(target=self._multiplexes, daemon=True, name="multiplexes").start()
         self.mesh.start()
+        self.shared.start()
         self.antigravity_cli_signed_in()
         counters.count_programs()  # (each program this process starts counted)
         self.telemetry.start()
@@ -1997,7 +1998,9 @@ class ServerRunning:
                                 pages[page] = fh.read()
                         except (OSError, UnicodeDecodeError):
                             continue
-            out.append({"id": self.BOT_BOOK + sid, "name": f"{name} (Bot)", "pages": pages})
+            out.append({"id": self.BOT_BOOK + sid, "pages": pages,  # (the Librarian's: the Shared notebook, #448)
+                        "name": shared.NOTEBOOK if name.strip().casefold() == shared.LIBRARIAN.casefold() else
+                        f"{name} (Bot)"})
         return out
 
     def write_bot_notebooks(self, changes):
@@ -2020,6 +2023,8 @@ class ServerRunning:
                         self.version_docs(folder)
                 else:
                     self.bot_docs(s, {"action": "write", "path": path, "text": text})
+            if shared.is_librarian(s.meta):
+                self.shared.poke()
             done.append(c["id"])
         return done
 
@@ -2048,6 +2053,8 @@ class ServerRunning:
         if name.endswith(".md") and name != docsreview.MEMORY:
             if action == "review":
                 reviewed = docsreview.Review(docs).decide(msg, name, path)
+                if shared.is_librarian(s.meta):
+                    self.shared.poke()
                 self.version_docs(folder)
                 return reviewed
             if action == "read" and msg.get("review"):
@@ -2057,6 +2064,8 @@ class ServerRunning:
             raise ValueError("invalid Bot doc path")
         if action == "write":
             docsreview.write_doc(path, msg.get("text"))
+            if shared.is_librarian(s.meta):  # (the Shared docs read again, here and in every chat after)
+                self.shared.poke()
         self.version_docs(folder)
         return {"path": name, "text": path.read_text(encoding="utf-8")}
 

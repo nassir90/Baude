@@ -24,7 +24,7 @@ import time
 import uuid
 
 from baudelib import (
-    access, accounts, antigravity, atomicfile, codex, deciders, desktopchats, emissionlink, hosthealth, inbox, mesh, multiplexlink, phonebrowser, models, notes, providers, usagealerts,
+    access, accounts, antigravity, atomicfile, codex, deciders, desktopchats, emissionlink, hosthealth, inbox, mesh, multiplexlink, phonebrowser, models, notes, providers, shared, usagealerts,
     selfupdate, tasks, telemetry, toolnames, wire,
     wording,
 )
@@ -156,6 +156,7 @@ class Server(ServerRunning, ServerSessions):
         self.access = access.Access(self)  # (who in the mesh may use what of its: baudelib/access.py)
         self.tasks = tasks.Tasks(self)  # (its Bots' tasks: baudelib/tasks.py)
         self.inbox = inbox.Inbox(self)  # (what its Bots' tasks ask of a person: baudelib/inbox.py)
+        self.shared = shared.Shared(self)  # (the Shared docs every chat's told of: baudelib/shared.py, #448)
         self.settle_bot_folders()  # (each Bot's folder by its name)
 
     def bind(self):

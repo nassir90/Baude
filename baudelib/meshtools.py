@@ -27,6 +27,10 @@ BOT = {"type": "string", "description": "A Bot's session id or name (yours if no
                                        "in the mesh it is"}  # (BaudeInternal#435: Bots read each other's)
 BOT_HOST = {"type": "string", "description": "The Bot's host's id or name; looked for on every host if none"}
 SEARCH_LIMIT, SEARCH_MAX = 20, 200  # (search_chats' hits: by default, at most)
+STOP_ON = {"type": ["string", "array"], "items": {"type": "string"},
+           "description": "A regular expression (Python's), or a list of them: a line of the run's output (printed, "
+                          "or said) one finds stops the run at once, that line given as why, and the run's record "
+                          "says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal"}
 SCHEMAS = {
     "hosts": ("The mesh's hosts (this one first): each one's id, name, whether it's reachable now, and the models it "
               "can run (their values are what start_session's model takes).", {}, []),
@@ -159,19 +163,22 @@ SCHEMAS = {
                   "notify_failure": {"type": "boolean", "description": "A failed run is sent to you (default true)"},
                   "notify_exit": {"type": "boolean", "description": "A run that finishes with exit 0 is told to you, for your information (default false)"},
                   "timeout_s": {"type": "integer"}, "paused": {"type": "boolean"},
+                  "stop_on": STOP_ON,
                   "delete": {"type": "boolean", "description": "Delete the task (id)"}}, []),
     "run_task": ("Run one of your tasks now, its form filled from inputs (the rest by default). Your own task's run "
                  "comes back at once, unless wait is true: then it waits until it ends or asks you (you answer once "
                  "this turn's over). Another Bot's task waits until it ends, unless wait is false. Gives its record "
                  "and log; task_run reads it again.",
                  {"session": BOT, "host": BOT_HOST, "id": {"type": "string"}, "inputs": {"type": "object"},
+                  "stop_on": STOP_ON,
                   "wait": {"type": "boolean", "description": "Wait for the run to end. Default: false for your own "
                                                              "task, true for another Bot's"}}, ["id"]),
     "inline_task": ("Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one): the "
                     "same baudetask module and SDK (from baudetask_sdk import emission, terminal, chats, sessions, ops, "
                     "kube, docker, db: everything your own tools reach, your browser and terminals included), its "
                     "inputs as baudetask.inputs, its asks put to you. say(text, pictures=) (paths, bytes, or what "
-                    "emission.screenshot answered) comes back to you as images. For waits and fixed sequences, not "
+                    "emission.screenshot answered) comes back to you as images; secret(value) masks a value (a "
+                    "texted code, a password) as [secret] in all the run keeps from then on. For waits and fixed sequences, not "
                     "where you'd look between steps. It waits until the run ends or asks you (you answer once this "
                     "turn's over), unless wait is false: then you're told as it ends. Gives its record, log and the "
                     "latest pictures it said; task_run reads it again. Kept in your runs as the task \"inline\".",
@@ -179,7 +186,7 @@ SCHEMAS = {
                      "runtime": {"type": "string", "enum": ["python", "shell", "bot"],
                                  "description": "python if none; bot: the script is a prompt you're given as a turn"},
                      "name": {"type": "string", "description": "What its run is called"},
-                     "inputs": {"type": "object"}, "timeout_s": {"type": "integer"},
+                     "inputs": {"type": "object"}, "timeout_s": {"type": "integer"}, "stop_on": STOP_ON,
                      "wait": {"type": "boolean", "description": "Wait for the run to end. Default: true"}},
                     ["script"]),
     "task_run": ("One run of one of your tasks, and its log.",
@@ -685,11 +692,12 @@ class Mesh:
             self.request(where, {"op": "tasks", "session": sid, "delete": a.get("id") or ""})
             return {"deleted": a.get("id")}
         task = {k: a[k] for k in ("id", "name", "runtime", "script", "form", "triggers", "variables", "bindings",
-                                  "notify_failure", "notify_exit", "timeout_s", "paused") if k in a}
+                                  "notify_failure", "notify_exit", "timeout_s", "paused", "stop_on") if k in a}
         if a.get("id"):  # (fields left out: as they were)
             old = self.request(where, {"op": "task", "session": sid, "id": a["id"]})["task"]
             task = {**{k: old.get(k) for k in ("name", "runtime", "form", "triggers", "variables", "bindings",
-                                               "notify_failure", "notify_exit", "timeout_s", "paused")}, **task}
+                                               "notify_failure", "notify_exit", "timeout_s", "paused", "stop_on")},
+                    **task}
         got = self.request(where, {"op": "tasks", "session": sid, "set": task})
         return next(t for t in got["tasks"] if t["id"] == got.get("saved"))
 
@@ -699,6 +707,7 @@ class Mesh:
         own = sid == self.me or (bot_lineage() or {}).get("id") == sid
         wait = a.get("wait", not own or once is not None) is True
         run = self.request(where, {"op": "run_task", "session": sid, **(once or {"id": a["id"]}),
+                                   **({"stop_on": a["stop_on"]} if a.get("stop_on") and not once else {}),
                                    "inputs": a.get("inputs") or {}, "waited": own and wait})["run"]
         end = time.monotonic() + WAIT_MAX_S
         while wait and time.monotonic() < end:
@@ -709,7 +718,8 @@ class Mesh:
         return self._task_run(where, sid, run["id"])
 
     def inline_task(self, a):
-        return self.run_task(a, {k: a[k] for k in ("script", "runtime", "name", "timeout_s") if a.get(k) is not None})
+        return self.run_task(a, {k: a[k] for k in ("script", "runtime", "name", "timeout_s", "stop_on")
+                                 if a.get(k) is not None})
 
     def task_run(self, a):
         return self._task_run(*self._bot_at(a), a["run"])

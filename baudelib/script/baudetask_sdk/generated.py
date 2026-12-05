@@ -1452,6 +1452,11 @@ class Task(Obj):
         notify_exit (boolean or None): A run that finishes, exit 0 and not stopped, is told to its Bot, with the
             end of its output; the Bot isn't asked to act.
         timeout_s (integer or None): The longest a run may take; it's stopped after.
+        stop_on (array or None of string): Regular expressions (Python's) a run's output (its out, err and say
+            lines) is watched for: a line one finds stops the run, that line why. A run's failure handed to its
+            Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print nothing. A
+            pattern that could backtrack for hours (a repeated group with a repeat or overlapping alternatives
+            in it) is refused; a line's first 2000 characters are looked at.
         paused (boolean or None): Its triggers don't fire (it can still be run by hand).
         last (TaskRun or None): Its latest run.
         next (number or None): When a schedule of its fires next.
@@ -1539,11 +1544,14 @@ class TaskRun(Obj):
         ended (number or None): When it ended.
         seconds (number or None): How long it took.
         exit (integer or None): Its script's exit code.
-        error (string or None): Why it failed or was skipped.
+        error (string or None): Why it failed, was stopped or was skipped (its run's secrets masked).
         skips (integer or None): A skipped run's: how many firings it stands for (its trigger fired again while
             the same run went on: one record, not one each).
         asks (integer or None): How many times it asked its Bot.
         handed (boolean or None): Its failure was handed to its Bot.
+        stop_on (array or None of string): The patterns its output was watched for (its task's and run_task's).
+        stopped_on (object or None): It was stopped by one of its stop_on patterns: which, and the line it
+            found.
         chats (array or None of string): The chats it started on its Bot's host (start's task_run), by their
             ids, oldest first: they go on after it's over, their states as the sessions listing has them.
         command (string or None): What it runs, as a command line: its interpreter, then its script's path on
@@ -5263,8 +5271,8 @@ class Ops(Area):
         return self._call("rotate", {"session": session, "model": model, "effort": effort, "demote": demote,
                                      "anyway": anyway}, host, Obj)
 
-    def run_task(self, *, session=None, id=None, script=None, runtime=None, name=None, timeout_s=None, inputs=None,
-                 waited=None, host=None):
+    def run_task(self, *, session=None, id=None, script=None, runtime=None, name=None, timeout_s=None, stop_on=None,
+                 inputs=None, waited=None, host=None):
         """run_task (RunTask): One of a Bot's tasks run now, by hand; or, with script, a script run once as one would
         be (InlineTask), kept with its run and no task.
 
@@ -5276,12 +5284,16 @@ class Ops(Area):
             name (string): What the script's run is called.
             timeout_s (integer): The script's run stopped after this long (the time it waits for input not
                 counted).
+            stop_on (string or array of string): A regular expression (Python's), or a list of them: a line of
+                the run's output (out, err or say) one finds stops it, that line why (a saved task's: watched as
+                well as its own). One that isn't a regular expression, or could backtrack for hours ((a+)+,
+                (a|ab)*), is refused before the run starts. Not for a bot run.
             inputs (object): Its form, filled.
             waited (boolean or None): Its Bot waits for the run's end in a tool call (its own run_task, wait
                 true): it isn't told the run finished.
         """
         return self._call("run_task", {"session": session, "id": id, "script": script, "runtime": runtime,
-                                       "name": name, "timeout_s": timeout_s, "inputs": inputs,
+                                       "name": name, "timeout_s": timeout_s, "stop_on": stop_on, "inputs": inputs,
                                        "waited": waited}, host, Obj)
 
     def search_chats(self, *, query=None, regex=None, bots=None, since=None, limit=None, host=None):
@@ -5478,17 +5490,21 @@ class Ops(Area):
         """
         return self._call("task_output", {"session": session, "path": path, "limit": limit}, host, Obj)
 
-    def task_report(self, *, pictures=None, run=None, token=None, say=None, host=None):
-        """task_report (TaskReport): A running script's line in its run's log (on the host's own socket, with its run's
-        token).
+    def task_report(self, *, pictures=None, run=None, token=None, say=None, secret=None, host=None):
+        """task_report (TaskReport): A running script's line in its run's log, or a secret of its run (on the host's
+        own socket, with its run's token).
 
             pictures (array of InboxPictureData): Pictures with what it says (say(pictures=)): kept with the
                 run, given back with its record.
             run (string): Its run's id (BAUDE_TASK_RUN).
             token (string): Its run's token (BAUDE_TASK_TOKEN).
             say (string): The line.
+            secret (string): A value its host masks from now on in all it keeps or gives back for the run
+                (baudetask.secret), as [secret]: its log's lines, its record, what its Bot's told or asked, its
+                Inbox asks. One under 3 characters isn't masked: a warning in its log says so.
         """
-        return self._call("task_report", {"pictures": pictures, "run": run, "token": token, "say": say}, host, Obj)
+        return self._call("task_report", {"pictures": pictures, "run": run, "token": token, "say": say,
+                                          "secret": secret}, host, Obj)
 
     def task_run(self, *, pictures=None, session=None, run=None, host=None):
         """task_run (TaskRunGet): One of a Bot's tasks' runs and its log.

@@ -144,6 +144,7 @@ Make one of your tasks, or change one (by its id; a field left out kept as it wa
 | `notify_exit` | boolean |  | A run that finishes with exit 0 is told to you, for your information (default false) |
 | `timeout_s` | integer |  |  |
 | `paused` | boolean |  |  |
+| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (printed, or said) one finds stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
 | `delete` | boolean |  | Delete the task (id) |
 
 ### `run_task`
@@ -156,11 +157,12 @@ Run one of your tasks now, its form filled from inputs (the rest by default). Yo
 | `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string | yes |  |
 | `inputs` | object |  |  |
+| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (printed, or said) one finds stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
 | `wait` | boolean |  | Wait for the run to end. Default: false for your own task, true for another Bot's |
 
 ### `inline_task`
 
-Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one): the same baudetask module and SDK (from baudetask_sdk import emission, terminal, chats, sessions, ops, kube, docker, db: everything your own tools reach, your browser and terminals included), its inputs as baudetask.inputs, its asks put to you. say(text, pictures=) (paths, bytes, or what emission.screenshot answered) comes back to you as images. For waits and fixed sequences, not where you'd look between steps. It waits until the run ends or asks you (you answer once this turn's over), unless wait is false: then you're told as it ends. Gives its record, log and the latest pictures it said; task_run reads it again. Kept in your runs as the task "inline".
+Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one): the same baudetask module and SDK (from baudetask_sdk import emission, terminal, chats, sessions, ops, kube, docker, db: everything your own tools reach, your browser and terminals included), its inputs as baudetask.inputs, its asks put to you. say(text, pictures=) (paths, bytes, or what emission.screenshot answered) comes back to you as images; secret(value) masks a value (a texted code, a password) as [secret] in all the run keeps from then on. For waits and fixed sequences, not where you'd look between steps. It waits until the run ends or asks you (you answer once this turn's over), unless wait is false: then you're told as it ends. Gives its record, log and the latest pictures it said; task_run reads it again. Kept in your runs as the task "inline".
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -171,6 +173,7 @@ Run a script now, once, as one of your tasks runs, with no task saved (set_task 
 | `name` | string |  | What its run is called |
 | `inputs` | object |  |  |
 | `timeout_s` | integer |  |  |
+| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (printed, or said) one finds stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
 | `wait` | boolean |  | Wait for the run to end. Default: true |
 
 ### `task_run`
@@ -1333,6 +1336,7 @@ One of a Bot's tasks run now, by hand; or, with script, a script run once as one
 | `runtime` | `python` \| `shell` \| `bot` |  | The script's runtime (python if none). |
 | `name` | string |  | What the script's run is called. |
 | `timeout_s` | integer |  | The script's run stopped after this long (the time it waits for input not counted). |
+| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (out, err or say) one finds stops it, that line why (a saved task's: watched as well as its own). One that isn't a regular expression, or could backtrack for hours ((a+)+, (a\|ab)*), is refused before the run starts. Not for a bot run. |
 | `inputs` | object |  | Its form, filled. |
 | `waited` | boolean/null |  | Its Bot waits for the run's end in a tool call (its own run_task, wait true): it isn't told the run finished. |
 
@@ -1522,7 +1526,7 @@ The last part of a background task's output file, one a session's transcript nam
 
 #### `task_report` (TaskReport)
 
-A running script's line in its run's log (on the host's own socket, with its run's token).
+A running script's line in its run's log, or a secret of its run (on the host's own socket, with its run's token).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -1530,7 +1534,8 @@ A running script's line in its run's log (on the host's own socket, with its run
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `run` | string | yes | Its run's id (BAUDE_TASK_RUN). |
 | `token` | string | yes | Its run's token (BAUDE_TASK_TOKEN). |
-| `say` | string | yes | The line. |
+| `say` | string |  | The line. |
+| `secret` | string |  | A value its host masks from now on in all it keeps or gives back for the run (baudetask.secret), as [secret]: its log's lines, its record, what its Bot's told or asked, its Inbox asks. One under 3 characters isn't masked: a warning in its log says so. |
 
 #### `task_run` (TaskRunGet)
 
@@ -4386,6 +4391,7 @@ One of a Bot's tasks (baudelib.tasks): a script its host runs, by hand or as a t
 | `fallback` | boolean/null |  | Notify on failure under its old name, for older heads: read when notify_failure isn't given, and sent as notify_failure is. |
 | `notify_exit` | boolean/null |  | A run that finishes, exit 0 and not stopped, is told to its Bot, with the end of its output; the Bot isn't asked to act. |
 | `timeout_s` | integer/null |  | The longest a run may take; it's stopped after. |
+| `stop_on` | array/null of string |  | Regular expressions (Python's) a run's output (its out, err and say lines) is watched for: a line one finds stops the run, that line why. A run's failure handed to its Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print nothing. A pattern that could backtrack for hours (a repeated group with a repeat or overlapping alternatives in it) is refused; a line's first 2000 characters are looked at. |
 | `paused` | boolean/null |  | Its triggers don't fire (it can still be run by hand). |
 | `last` | TaskRun? |  | Its latest run. |
 | `next` | number/null |  | When a schedule of its fires next. |
@@ -4464,10 +4470,15 @@ A task's run: what started it, what it was given, how it went (a run's record is
 | `ended` | number/null |  | When it ended. |
 | `seconds` | number/null |  | How long it took. |
 | `exit` | integer/null |  | Its script's exit code. |
-| `error` | string/null |  | Why it failed or was skipped. |
+| `error` | string/null |  | Why it failed, was stopped or was skipped (its run's secrets masked). |
 | `skips` | integer/null |  | A skipped run's: how many firings it stands for (its trigger fired again while the same run went on: one record, not one each). |
 | `asks` | integer/null |  | How many times it asked its Bot. |
 | `handed` | boolean/null |  | Its failure was handed to its Bot. |
+| `stop_on` | array/null of string |  | The patterns its output was watched for (its task's and run_task's). |
+| `stopped_on` | object/null |  | It was stopped by one of its stop_on patterns: which, and the line it found. |
+| `stopped_on.pattern` | string | yes | The pattern that found it. |
+| `stopped_on.kind` | `out` \| `err` \| `say` | yes | The line's kind. |
+| `stopped_on.line` | string | yes | The line (its run's secrets masked). |
 | `chats` | array/null of string |  | The chats it started on its Bot's host (start's task_run), by their ids, oldest first: they go on after it's over, their states as the sessions listing has them. |
 | `command` | string/null |  | What it runs, as a command line: its interpreter, then its script's path on its host; null: a bot task's, given its Bot as a turn. |
 | `pid` | integer/null |  | Its script's process id, as it runs. |

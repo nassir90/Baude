@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A running script's line in its run's log (on the host's own socket, with its run's token).",
+  "description": "A running script's line in its run's log, or a secret of its run (on the host's own socket, with its run's token).",
   "properties": {
     "pictures": {
       "type": "array",
@@ -36,13 +36,16 @@
     "say": {
       "type": "string",
       "description": "The line."
+    },
+    "secret": {
+      "type": "string",
+      "description": "A value its host masks from now on in all it keeps or gives back for the run (baudetask.secret), as [secret]: its log's lines, its record, what its Bot's told or asked, its Inbox asks. One under 3 characters isn't masked: a warning in its log says so."
     }
   },
   "required": [
     "op",
     "run",
-    "token",
-    "say"
+    "token"
   ],
   "additionalProperties": false
 }

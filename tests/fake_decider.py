@@ -4,9 +4,11 @@ weights. GET /health and /ping say it's up; POST /v1/systemone answers each ques
 (noul: its probability; choice: the option picked, each one's probability, a confidence; score: the expected level,
 its legend, each level's probability, a confidence), worked out from a hash of the state and the question, so the
 same ask gets the same answer. A question as the real one refuses it (a choice with fewer than 2 options, a score with
-fewer than 2 levels or more than 10, a type it doesn't know) is answered 422.
+fewer than 2 levels or more than 10, a type it doesn't know) is answered 422. Its /health says whether its model sees
+images (vision): one that does works its answers out from the images too, and keeps each ask's images (.seen) so a
+test can see they came.
 
-    python3 tests/fake_decider.py [--port 8000]     (prints the port it listens on, on 127.0.0.1)
+    python3 tests/fake_decider.py [--port 8000] [--vision]     (prints the port it listens on, on 127.0.0.1)
 """
 import argparse
 import hashlib
@@ -66,7 +68,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path in ("/health", "/ping"):
             return self.send(200, {"status": "ok", "model": MODEL, "checkpoint": "StrandsAgents/" + MODEL,
-                                   "device": "cpu", "vision": False})
+                                   "device": "cpu", "vision": self.server.vision})
         self.send(404, {"detail": "Not Found"})
 
     def do_POST(self):
@@ -78,7 +80,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             qs = req.get("questions")
             if not isinstance(qs, dict) or not qs:
                 raise ValueError("questions: at least 1 question")
-            answers = {n: answer(req.get("state"), n, q) for n, q in qs.items()}
+            images = req.get("images") or []
+            if self.server.vision:
+                self.server.seen.append(images)
+            state = [req.get("state"), images] if self.server.vision and images else req.get("state")
+            answers = {n: answer(state, n, q) for n, q in qs.items()}
         except (ValueError, AttributeError) as e:
             return self.send(422, {"detail": str(e)})
         self.send(200, {"model": MODEL, "answers": answers, "usage": {"input_tokens": 86, "output_tokens": len(answers)},
@@ -88,10 +94,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def serve(port=0):
+def serve(port=0, vision=False):
     """A stand-in listening on 127.0.0.1:port (0: any free one), on a thread of its own: the server (.server_port,
-    .shutdown())."""
+    .shutdown(), .seen: the images of each ask, if it sees them)."""
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    srv.vision, srv.seen = vision, []
     threading.Thread(target=srv.serve_forever, daemon=True, name="fake-decider").start()
     return srv
 
@@ -99,7 +106,9 @@ def serve(port=0):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=0)
-    s = serve(ap.parse_args().port)
+    ap.add_argument("--vision", action="store_true")
+    a = ap.parse_args()
+    s = serve(a.port, a.vision)
     print(s.server_port, flush=True)
     try:
         threading.Event().wait()

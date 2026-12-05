@@ -8,8 +8,9 @@ failure is healed end to end (handed to the Bot, which sets the task's script an
 the new run asking it), two pushes during one run are both deployed (by the run after it), a Bot's routines, kept as
 they were, are moved to tasks (twice: once only), a deploy's failure falls back to one-shot agents (the library's,
 and baude-oneshot's) that nest under the Bot, are kept with the run, and are told the Bot as they finish (a stopped
-first turn, then the next that finishes; what's to be told kept over a restart of the host), and the script library is
-run outside a task. No GTK.
+first turn, then the next that finishes; what's to be told kept over a restart of the host), runs are stopped on their
+output (stop_on) with a secret masked in all they keep, questions with pictures reach a decider that sees them (and
+not one that can't), and the script library is run outside a task. No GTK.
 
     python3 tests/test_tasks.py [--rounds N] [--seed S]
 """
@@ -26,6 +27,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
 TMP = os.path.realpath(tempfile.mkdtemp(prefix="baude-tasks-"))
 for var, sub in (("HOME", "home"), ("XDG_DATA_HOME", "xdg-data"), ("XDG_CONFIG_HOME", "xdg-config"),
                  ("XDG_CACHE_HOME", "xdg-cache"), ("XDG_STATE_HOME", "xdg-state"), ("CLAUDE_CONFIG_DIR", "claude"),
@@ -46,6 +48,7 @@ with open(FAKE, "w") as f:
 os.chmod(FAKE, 0o755)
 os.environ["BAUDE_CLAUDE"] = FAKE
 
+import fake_decider  # noqa: E402
 from baudelib import meshtools, tasks, wire  # noqa: E402
 from baudelib.server import Server  # noqa: E402
 
@@ -81,6 +84,41 @@ task.say("by the tool", task.inputs, pictures=shot)
 for n in range(9):
     task.say("more", pictures={{"same.png": {PNG!r}}})
 task.say("last", pictures=[shot])
+'''
+
+
+WATCHED = '''import sys, time
+import baudetask as task
+assert task.secret("ab") == "ab"
+early = task.inbox("Early: " + task.inputs.get("code", ""), ["OK"])
+code = task.secret(%(secret)r)
+print("using", code, flush=True)
+task.say("fine so far", code)
+late = task.inbox("Use " + code, ["OK " + code[:20], "No"], title=code[:20],
+                  form=[{"name": "f", "type": "choice", "choices": [code, "other"], "label": code}])
+early.withdraw()
+late.withdraw()
+%(hit)s
+time.sleep(30)
+print("never got here")
+'''
+HITS = {"out": "print('boom: ' + code, flush=True)", "err": "print('boom: ' + code, file=sys.stderr, flush=True)",
+        "say": "task.say('boom:', code)", None: "print('quiet', flush=True)\nraise SystemExit(0)"}
+DECIDED = '''import json
+import baudetask as task
+asks = json.loads(%(asks)r)
+for model, questions, pictures in asks:
+    made = {n: getattr(task, q[0])(*q[1:-1], **({"images": {f"{n}.png": bytes.fromhex(q[-1])}} if q[-1] else {}))
+            for n, q in questions.items()}
+    try:
+        got = task.decide("a sign-in page", made, model=model, images=[bytes.fromhex(p) for p in pictures])
+    except task.DecisionUnavailable as e:
+        task.say("unavailable:", e)
+        continue
+    except task.Refused as e:
+        task.say("refused:", model, e)
+        continue
+    task.say("decided", model, json.dumps({k: [a.type, a.confidence] for k, a in got.items()}))
 '''
 
 
@@ -376,6 +414,99 @@ def inline(head, srv, rng, sid):
     assert first not in st.runs and pictured not in st.runs and not os.path.exists(st.pictures_dir(pictured))
     assert not any(n.startswith(version) for n in os.listdir(os.path.join(st.folder, "scripts"))) or \
         any(r.get("version") == version for r in st.runs.values())
+    watched(head, srv, rng, sid)
+    pictured_decisions(head, rng, sid)
+
+
+def watched(head, srv, rng, sid):
+    """Runs watched for their output (stop_on: inline, and a saved task's with run_task's added), each with a secret:
+    a line one finds (printed, to stderr, or said) stops it, that line why, the record saying so; one that finds
+    none ends as it would. The secret is in nothing kept or told (its log, its error, what its Bot's told, what's
+    handed to it) once it's a secret. A pattern that isn't one is refused before anything runs."""
+    for bad in ("(", ["ok", "[a-"], [""], ["x"] * (tasks.STOP_ON_MAX + 1), 3, "a" * (tasks.STOP_ON_LEN + 1),
+                r"(a+)+$", [r"ok", r"(a|ab)*c"], r"(\w+\s?)*$", r"(x*)*y"):
+        got = head.ask({"op": "run_task", "session": sid, "script": "print(1)", "stop_on": bad})
+        assert got["op"] == "error", (bad, got)
+    assert head.ask({"op": "tasks", "session": sid, "set": {"name": "Bad", "script": "print(1)",
+                                                            "stop_on": "(?P<"}})["op"] == "error"
+    saved = head.ask({"op": "tasks", "session": sid, "set": {"name": "Watched", "script": "print(1)",
+                                                             "stop_on": r"^never", "notify_failure": False}})
+    fits("TasksReply", saved)
+    tid = saved["saved"]
+    assert head.ask({"op": "run_task", "session": sid, "id": tid, "stop_on": "("})["op"] == "error"
+    with srv.lock:
+        st = srv.tasks.store(srv.sessions[sid])
+    for n in range(6):
+        hit = rng.choice(("out", "err", "say", None))
+        secret = rng.choice(("hunter2-pass", "ü 💡 sesame", "12345678", "a.b*c(d)", "first-line\nsecond-line"))
+        pattern = rng.choice((r"boom", r"^boom: ", r"b[o]+m:?", [r"nothing like it", r"boom"]))
+        script = WATCHED % {"secret": secret, "hit": HITS[hit]}
+        if rng.random() < 0.5:
+            head.ask({"op": "tasks", "session": sid, "set": {"id": tid, "name": "Watched", "script": script,
+                                                             "stop_on": r"^never", "timeout_s": 20,
+                                                             "notify_failure": rng.random() < 0.5}})
+            msg = {"op": "run_task", "session": sid, "id": tid, "stop_on": pattern}
+        else:
+            msg = {"op": "run_task", "session": sid, "script": script, "timeout_s": 20, "stop_on": pattern,
+                   "waited": rng.random() < 0.5, "inputs": {"code": secret}}
+        fits("RunTask", msg)
+        started = head.ask(msg)
+        assert started["op"] == "task_started", started
+        run = ended(head, sid, started["run"]["id"])
+        rec, log = run["run"], run["log"]
+        print(f"watched {n}: {hit} {pattern!r} {'inline' if 'script' in msg else 'saved'} -> {rec['status']}"
+              f" {rec.get('error') or ''}", flush=True)
+        assert set([pattern] if isinstance(pattern, str) else pattern) <= set(rec.get("stop_on") or []), rec
+        if hit:
+            assert rec["status"] == "stopped" and rec["stopped_on"]["kind"] == hit, rec
+            assert not any("never got here" in x["text"] for x in log), log
+        else:
+            assert rec["status"] == "done" and not rec.get("stopped_on"), rec
+        task = st.find(rec["task"]) or {"id": tasks.INLINE, "name": rec["name"]}
+        told = srv.tasks.finished_text(st, task, rec["id"])
+        asked = [a for a in srv.inbox.asks.values() if a.get("run") == rec["id"]]
+        said = [x for x in log if not x["text"].startswith("Early:")]  # (logged before it was a secret: as it was)
+        kept = json.dumps([rec, said, told, asked], ensure_ascii=False)
+        assert len(asked) == 2 and not any(p in kept for p in [secret, *secret.splitlines()]), kept
+        assert tasks.MASK in kept and any(x["kind"] == "warning" for x in log), log
+        if rec.get("handed"):
+            assert any(x["kind"] == "ask" and x.get("error") for x in log), log
+
+
+def pictured_decisions(head, rng, sid):
+    """choice, noul and score given pictures (as say's: bytes, here), decide given some too: they reach a decider
+    whose model sees them, all of them; one whose model can't is refused, never asked as text alone."""
+    eyes, blind = fake_decider.serve(vision=True), fake_decider.serve()
+    for name, d in (("Eyes", eyes), ("Blind", blind)):
+        got = head.ask({"op": "deciders", "what": "add", "name": name, "url": f"http://127.0.0.1:{d.server_port}"})
+        assert got["tested"]["reachable"], got
+    asks, n = [], 0
+    for _ in range(4):
+        questions = {}
+        for i in range(rng.randint(1, 3)):
+            n += 1
+            picture = (PNG + str(n).encode()).hex() if rng.random() < 0.7 else ""
+            questions[f"q{i}"] = rng.choice((["noul", "Is the sign-in form shown?", picture],
+                                             ["choice", "Which page is it?", ["home", "sign-in", "error"], picture],
+                                             ["score", "How far along is it?", ["not", "half", "done"], picture]))
+        pictures = [(PNG + f"d{n}-{k}".encode()).hex() for k in range(rng.randint(0, 2))]
+        asks.append([rng.choice(("eyes", "blind")), questions, pictures])
+    got = head.ask({"op": "run_task", "session": sid, "waited": True, "timeout_s": 40,
+                    "script": DECIDED % {"asks": json.dumps(asks)}})
+    run = ended(head, sid, got["run"]["id"])
+    assert run["run"]["status"] == "done", run
+    said = [x["text"] for x in run["log"] if x["kind"] == "say"]
+    print("pictured decisions:", *said, sep="\n  ", flush=True)
+    seen = iter(eyes.seen)
+    for (model, questions, pictures), line in zip(asks, said):
+        sent = len(pictures) + sum(bool(q[-1]) for q in questions.values())
+        if model == "eyes":
+            assert line.startswith("decided") and len(next(seen)) == sent, (line, eyes.seen)
+        else:
+            assert line.startswith("refused") if sent else line.startswith("decided"), line
+    for d in (eyes, blind):
+        d.shutdown()
+        d.server_close()
 
 
 def bot_senders(srv, sid):

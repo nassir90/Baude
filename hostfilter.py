@@ -59,7 +59,8 @@ class HostsFilter(Gtk.MenuButton):
 
     MULTI = Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK
 
-    def __init__(self, win, key, changed, every=False, items=None, words=None, faces=None, adds=False):
+    def __init__(self, win, key, changed, every=False, items=None, words=None, faces=None, adds=False, menu=None,
+                 quiet=False):
         """items(win): what's to pick, [(key, where, name)] (the hosts reached: hosts_here; the Inbox's Bots, say);
         words: {"tip", "all", "none", "search"}, as said of them (the hosts' by default); faces(key, where, name): the
         widget at an item's left (a host's icon by default). (adds: as every menu now picks, kept for its callers.)"""
@@ -69,6 +70,9 @@ class HostsFilter(Gtk.MenuButton):
                       "none": wording.say("subscriptions.no_hosts"), "search": wording.say("subscriptions.search_hosts"),
                       **(words or {})}
         super().__init__(valign=Gtk.Align.CENTER, tooltip_text=self.words["tip"])
+        if quiet:  # (small, dim and flat beside a search, as the Inbox's and the sidebar's are)
+            for c in ("flat", "dim-label", "caption"):
+                self.add_css_class(c)
         self.win, self.key, self.changed, self.syncing = win, key, changed, False
         self.alone = False  # (a plain click just picked one alone: the menu closes as it's let go of)
         self.every_first = every  # (nothing kept yet: all, not the sidebar's host)
@@ -86,6 +90,11 @@ class HostsFilter(Gtk.MenuButton):
         click.connect("pressed", self.pressed)
         click.connect("released", lambda *_: GLib.idle_add(self.alone_done))
         self.list.add_controller(click)
+        if menu is not None:  # (a right-click on one: its own menu, menu(key, row, x, y): a group's Rename, Delete)
+            context = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
+            context.connect("pressed", lambda _g, _n, x, y: (row := self.list.get_row_at_y(int(y))) is not None and
+                            isinstance(row, Item) and menu(row.key, row, x, y - row.get_allocation().y))
+            self.list.add_controller(context)
         self.box.append(self.list)
         self.checks, self.made, self.first = {}, None, set()
         self.set_popover(Gtk.Popover(child=self.box, css_classes=["model-palette"]))

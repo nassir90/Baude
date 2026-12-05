@@ -629,9 +629,10 @@ class BaudeMeta(metachat.MetaChat):
             if str(n).strip().lower() not in by_name:
                 raise ValueError(f"No {said} {n!r}: they're {', '.join(name for _k, name, _n in known)}.")
             keys.append(by_name[str(n).strip().lower()])
-        before = load_settings().get(key)
+        from sessionlist import picked_setting
+        before = picked_setting(load_settings().get(key))
         self.win.sidebar.filtered(**{key: sorted(set(keys)) or None})
-        now = load_settings().get(key)
+        now = picked_setting(load_settings().get(key))
         if now == before:
             return {"text": "That's what's listed already."}
         a = self.act(turn, wording.say("meta_chats.listed", names=", ".join(map(str, names))) if keys else
@@ -725,7 +726,8 @@ class BaudeMeta(metachat.MetaChat):
     def apply_app(self, kind, data):
         sidebar = self.win.sidebar
         st = load_settings()
-        names, picked = made_groups(st), st.get("sidebar_groups") if isinstance(st.get("sidebar_groups"), list) else None
+        from sessionlist import picked_setting
+        names, picked = made_groups(st), picked_setting(st.get("sidebar_groups"))
         if kind == "move_chats":
             if "before" in data:  # (undone: each chat back where it was, while it's still where it was moved to)
                 assigned = self._entries_back(data["before"], data["group"])
@@ -765,7 +767,8 @@ class BaudeMeta(metachat.MetaChat):
         elif kind == "filter":
             if data["key"] != "sidebar_groups":  # (an old show_hosts': the host listed is New session's now)
                 raise ValueError("hosts aren't picked in ⋮ any more: the one listed is New session's")
-            if load_settings().get(data["key"]) != data["expect"]:
+            from sessionlist import picked_setting
+            if picked_setting(load_settings().get(data["key"])) != picked_setting(data["expect"]):
                 raise ValueError("what's listed changed since")
             sidebar.filtered(**{data["key"]: data["value"]})
         elif kind == "archive":
@@ -828,7 +831,7 @@ class BaudeMeta(metachat.MetaChat):
         hosts, groups = sidebar.host_filter(), sidebar.group_filter()
         lines.append("hosts: " + ", ".join(name + (f" ({note})" if note else "") for _k, name, note in
                                            sidebar.known_hosts()) +
-                     f" · listed: {', '.join(n for k, n, _n in sidebar.known_hosts() if k in hosts)}")
+                     f" · listed: {', '.join(n for k, n, _n in sidebar.known_hosts() if hosts is None or k in hosts)}")
         lines.append("groups: " + ", ".join(f"{label} {counts.get(k, 0)}" for k, label, _n in sidebar.known_groups()) +
                      " · listed: " + ("all" if groups is None else
                                       ", ".join(g or "No group" for g in sorted(groups)) or "none"))

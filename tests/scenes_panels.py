@@ -294,8 +294,8 @@ def _(app):
     return _restart_details(_restart_pending(app, False, RESTART_BLOCKERS[:1]))
 
 
-@scene("55-network-group-menu", "⋮ beside the search: Group by, then which groups are listed: each "
-                                "group the sessions are in. Here lab-mac's (New session's host), in Lab")
+@scene("55-network-group-menu", "All groups ▾ under the search: which groups are listed (each group the sessions are "
+                                "in), then Group by and New Group… (BaudeInternal#541)")
 def _(app):
     win = network_window(app)
     win.sidebar.view_btn.popup()
@@ -472,8 +472,8 @@ def _(app):
     return win
 
 
-@scene("55l-network-hosts", "New session's host, lab-mac, picked: lab-mac's sessions listed, in every group; ⋮ "
-                            "has the groups")
+@scene("55l-network-hosts", "Every host's sessions listed under All hosts ▾ and All groups ▾ (as the Inbox's "
+                            "filters), the groups' menu open (BaudeInternal#541)")
 def _(app):
     win = network_window(app, None)
     win.sidebar.view_btn.popup()
@@ -706,7 +706,7 @@ def _(app):
     return win
 
 
-@scene("53e2-desktop-group-menu", "⋮: Desktop first among the groups, while there are Desktop chats")
+@scene("53e2-desktop-group-menu", "All groups ▾: Desktop first among the groups, while there are Desktop chats")
 def _(app):
     win = app.window(opts(cwd=desktop_chats()))
     T.wait_for(lambda: sidebar_row(win, "Review the pricing page") is not None, "Desktop's chats")

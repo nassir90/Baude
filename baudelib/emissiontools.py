@@ -34,8 +34,10 @@ SCHEMAS = {
     "tabs_close": ("Close a tab.", {"tabId": TAB, "host": HOST}, ["tabId"]),
     "screenshot": ("A picture of the page, for what text can't show: layout, images, a canvas, how it looks. "
                    "read_page, find and get_page_text read pages for less. Its pixels are click, hover, drag, scroll "
-                   "and zoom's x, y.",
-                   {"tabId": TAB, "host": HOST}, []),
+                   f"and zoom's x, y. width: the picture's, in pixels (none: {wire.CONSTANTS['SHOT_MAX']} on its longer side); "
+                   "zoom shows a "
+                   "region at full detail.",
+                   {"width": N, "tabId": TAB, "host": HOST}, []),
     "zoom": ("The page as it is now, at full detail, in region [x0, y0, x1, y1] of the last screenshot's pixels "
              "(which x, y stay in).",
              {"region": {"type": "array", "items": N, "minItems": 4, "maxItems": 4}, "tabId": TAB, "host": HOST},

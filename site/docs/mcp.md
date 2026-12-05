@@ -5082,7 +5082,7 @@ Somewhere wire.reach can go: this machine's host process, one listening on anoth
 | `PING_S` | `5` | A connection's ends each say something at least this often (ping), in seconds. |
 | `QUERY_ROWS_MAX` | `1000` | A database query's rows, at most (databases' query): the rest aren't read. |
 | `QUEUE_CHARS_MAX` | `8000000` | A chat's queue, as its host keeps it, at most, in characters of JSON (its messages' pictures and documents too): a message that would take it past this is refused, and stays the head's own. |
-| `SHOT_MAX` | `1024` | A browser screenshot's longest side, in pixels. |
+| `SHOT_MAX` | `768` | A browser screenshot's longest side, in pixels, unless its width is asked for. |
 | `SHOT_QUALITY` | `82` | A browser screenshot's JPEG quality. |
 | `SIGNED_S` | `300` | A tunnel's open: signed this near now, in seconds, either way, or it's closed where it's opened to. |
 | `SILENT_S` | `16` | Silent this long, in seconds, the other end's taken for gone. |

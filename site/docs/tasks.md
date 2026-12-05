@@ -153,10 +153,11 @@ Close a tab. (the `tabs_close` tool)
 
 ### `emission.screenshot(...)`
 
-A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and get_page_text read pages for less. Its pixels are click, hover, drag, scroll and zoom's x, y. (the `screenshot` tool)
+A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and get_page_text read pages for less. Its pixels are click, hover, drag, scroll and zoom's x, y. width: the picture's, in pixels (none: 768 on its longer side); zoom shows a region at full detail. (the `screenshot` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
+| `width` | number |  |
 | `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.zoom(...)`

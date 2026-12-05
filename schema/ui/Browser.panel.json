@@ -376,6 +376,16 @@
   ],
   "decisions": [
     {
+      "said": "(BaudeInternal#512, paraphrased) the browser tools should be based on online research into the most efficient browser-use protocol",
+      "rule": "A Bot's browser screenshot is 768 px on its longer side unless the agent asks for a width (zoom gives a region at full detail), and reaches every agent as a picture: a Codex chat's transcript keeps an MCP tool's pictures as pictures, never as base64 text. Every app's browser (desktop and phone) answers the same.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#512"
+        }
+      ]
+    },
+    {
       "said": "A development browser that can't open plain http pages (a dev server on a *.localhost name) is unacceptable (paraphrased)",
       "rule": "Every app's browser opens plain http pages as an ordinary browser does: localhost, *.localhost, *.local, private and public IP addresses and any http:// address typed; a page that answers with an error status (401 asking for sign-in, say) is shown, not replaced by a failure page",
       "decided": "2026-11-27",

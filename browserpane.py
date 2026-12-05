@@ -965,6 +965,7 @@ class BrowserPane(Gtk.Box):
         self.append(bar)
         tab_bar = Adw.TabBar(autohide=True)  # (same Emission tab bar as BrowserWindow, inline with no frame lines)
         tab_bar.add_css_class("inline")
+        tab_bar.add_css_class("tab-agent-glow")  # (the tab the Bot's at, glowing: #483)
         self.setup_mirror(tab_bar)
         refuse_tab_drops(tab_bar, lambda _surface: LAST_TAB_BAR["bar"] is tab_bar)
         self.tabs, self.strip = tab_bar, tab_bar
@@ -1366,10 +1367,17 @@ class BrowserPane(Gtk.Box):
         listed = (getattr(self.home, "sessions", None) or {}).get(getattr(self, "session", None)) or {}
         acting = bool(listed.get("acting")) and listed.get("state") == "working" and not self.is_out() and \
             getattr(self.home, "state", "alive") == "alive"
+        if acting != getattr(self, "acting_now", False):  # (the tab it's at glowing, or not: #483)
+            self.acting_now = acting
+            if getattr(self, "mirror", None) is not None:
+                self.sync_mirror(self.state.get("tabs") or [])
         c = widgets.accent_rgba()
         rgb = (c.red, c.green, c.blue)
         if self.here is not None and self.here.win is not None and self.get_mapped():
             self.here.win.pointer.set_acting(acting)
+            acted = getattr(self.here.win.control, "acted", None)  # (its own tabs: the one it's at glowing, #483)
+            for page, t in getattr(self.here.win, "tabs", {}).items():
+                self.mark_acting(page, acting and t.id == acted)
             self.here.win.accent = rgb
             self.presence.pointer.set_acting(False)
         else:
@@ -1488,12 +1496,19 @@ class BrowserPane(Gtk.Box):
                 page.set_title(t.get("title") or t.get("url") or wording.say("browser.untitled_tab"))
                 page.set_tooltip(t.get("url") or "")
                 page.set_loading(bool(t.get("loading")))
+                self.mark_acting(page, bool(t.get("acting")) or bool(t.get("acted")) and getattr(self, "acting_now", False))
                 if self.mirror.get_page_position(page) != i:  # (in the order they're in there)
                     self.mirror.reorder_page(page, i)
                 if t.get("selected") and self.mirror.get_selected_page() is not page:
                     self.mirror.set_selected_page(page)
         finally:
             self.syncing = False
+
+    @staticmethod
+    def mark_acting(page, on):
+        """The tab the Bot's at its tools in glows inside its edge in the accent, as the page's edges do (theming's
+        tabbar.tab-agent-glow over libadwaita's needs-attention, its underline hidden: BaudeInternal#483)."""
+        page.set_needs_attention(on)
 
     def mirror_picked(self):
         page = self.mirror.get_selected_page()

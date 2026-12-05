@@ -256,7 +256,8 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
         val tabs = state?.tabs.orEmpty()
         TabStrip(
             tabs = tabs.map { t ->
-                Shown(t.tab.orEmpty(), t.title.orEmpty().ifBlank { t.url.orEmpty() }.ifBlank { Wording.Browser.untitledTab }, t.loading == true)
+                Shown(t.tab.orEmpty(), t.title.orEmpty().ifBlank { t.url.orEmpty() }.ifBlank { Wording.Browser.untitledTab }, t.loading == true,
+                    acting = acting && t.acted == true)
             },
             selected = tab,
             pick = { call(JSONObject().put("op", "select_tab").put("tab", it)) },

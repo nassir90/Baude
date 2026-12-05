@@ -146,6 +146,9 @@ CSS = tokens.css("""
 .baude-frame { background-color: @baude_frame; box-shadow: none; }
 /* Emission and app tab bars: no fine vertical separator lines between tabs, and no headerbar shade/fill on the frame */
 tabbar tabbox > separator { background: none; opacity: 0; }
+/* (the tab a Bot's acting in glows inside its edge in the accent, as the page's edges do, no underline: #483) */
+tabbar.tab-agent-glow tab.needs-attention { background-image: none; box-shadow: inset 0 0 6px 1px alpha(@accent_color, 0.55), inset 0 0 0 1px alpha(@accent_color, 0.35); }
+tabbar.tab-agent-glow tab.needs-attention > indicator { opacity: 0; }
 tabbar.inline .box, .baude-frame tabbar .box, .side-panel tabbar .box { background-color: transparent; box-shadow: none; }
 /* (square; its edge a border, inside it: a ring outside it was clipped where it meets the bar above) */
 .baude-inside { background-color: @baude_inside; border: 1px solid @baude_rule; }
@@ -492,6 +495,10 @@ list.navigation-sidebar.kube-side > row.kube-side-head-row { margin-top: 9px; }
 .kube-dock-tab { border-radius: {radius.code} {radius.code} 0 0; padding: 2px 2px 2px 4px; }
 .kube-dock-tab.picked { background-color: @baude_inside; box-shadow: inset 1px 1px @baude_rule, inset -1px 0 @baude_rule; }
 .kube-dock-tab > button { min-height: 0; padding: 2px 6px; }
+/* (lit as one under the pointer, its × too, as libadwaita's tab is: the tab box takes the fill) */
+.kube-dock-tab:hover:not(.picked) { background-color: alpha(currentColor, 0.07); }
+.kube-dock-tab > button:not(.circular), .kube-dock-tab > button:not(.circular):hover,
+.kube-dock-tab > button:not(.circular):active { background: none; box-shadow: none; }
 .kube-dock-tab > button.circular { min-width: 22px; min-height: 22px; padding: 0; }
 .kube-link { padding: 0 4px; min-height: 0; font-weight: normal; }
 .kube-ok { color: @success_color; }

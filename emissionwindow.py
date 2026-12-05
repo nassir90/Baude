@@ -901,6 +901,8 @@ class Window(Adw.ApplicationWindow):
             tab.web.close()
             self.control.scales.pop(tab.id, None)  # (what the Bot's tools kept of it: closed by hand, too)
             self.control.reads.pop(tab.id, None)
+            if getattr(self.control, "acted", None) == tab.id:  # (the tab an agent was at, gone: none glows)
+                self.control.acted = None
         view.close_page_finish(page, True)
         if not self.tabs and not self.switching:
             if self.hosted:  # (in Baude, its last tab closed: a blank one in its place, as close_tab leaves)

@@ -138,6 +138,11 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                                        lambda: self.win.show_meta())
         self.meta_row.set_margin_top(2)
         top.append(self.meta_row)
+        # (under it: the Shared docs, the notebook every agent's told of, as Meta is: BaudeInternal#448)
+        self.shared_row = sidebar_action("text-x-generic-symbolic", wording.say("shared_docs.title"),
+                                         wording.say("shared_docs.row_tip"), lambda: self.win.show_shared())
+        self.shared_row.set_margin_top(2)
+        top.append(self.shared_row)
         find_row = Gtk.Box(spacing=2, margin_top=6)
         self.search = Gtk.SearchEntry(placeholder_text=wording.say("sidebar.search"), hexpand=True)
         self.search.connect("search-changed", lambda *_: self.fill())
@@ -1067,7 +1072,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
 
     def main_shown(self, name):
         """What the main area shows ("chat", "inbox", "meta"): the Inbox's or Meta's row lit while it's theirs."""
-        for row, mine in ((self.inbox_row, "inbox"), (self.meta_row, "meta")):
+        for row, mine in ((self.inbox_row, "inbox"), (self.meta_row, "meta"), (self.shared_row, "shared")):
             (row.add_css_class if name == mine else row.remove_css_class)("current")
 
     def chat_rows(self):

@@ -14,7 +14,7 @@ import urllib.parse
 import macos  # noqa: E402  (no GTK: before it's loaded)
 from gi.repository import GLib  # noqa: E402
 from baudelib import selfupdate  # noqa: E402
-from baudelib.emissionlink import profile_socket, profiles  # noqa
+from baudelib.emissionlink import downloads_folder, pdf_name, pdf_path, profile_socket, profiles  # noqa
 
 
 APP_ID = "dev.baude.Emission"
@@ -155,10 +155,6 @@ def once(fn):
             done.append(True)
             fn(*a)
     return run
-
-
-def downloads_folder():
-    return GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD) or os.path.expanduser("~/Downloads")
 
 
 def download_path(suggested):

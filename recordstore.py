@@ -30,7 +30,7 @@ import baudelib.client  # noqa: E402  (the hosts, as Baude has them: another's n
 import baudelib.hosts  # noqa: E402  (this machine's host process started again: Restart Daemon)
 import baudelib.serverstate  # noqa: E402  (the sessions this machine's host process keeps: bot_started)
 from baudelib import applist  # noqa: E402  (Record in the list of apps, as Emission is)
-from baudelib import notes  # noqa: E402  (this machine's notebooks, as its host process gives them to another's Record)
+from baudelib import notes, shared  # noqa: E402  (this machine's notebooks, as its host process gives them to another's Record)
 from baudelib.notes import data_dir  # noqa: E402,F401
 import meta  # noqa: E402  (Meta, the helper in the right bar: Baude's too, beside this file)
 
@@ -429,6 +429,11 @@ BOT_BOOK = "bot:"  # (a Bot's docs' notebook's id: then its session's)
 def is_bot_book(notebook):
     """Is a notebook a Bot's docs (its host process's: listed under Bots)."""
     return str(notebook.get("id") or "").startswith(BOT_BOOK)
+
+
+def is_shared_book(notebook):
+    """Is a notebook the Shared one (the host's Shared docs, BaudeInternal#448): listed among the notebooks."""
+    return str(notebook.get("id") or "") == BOT_BOOK + shared.SESSION
 
 
 def bot_book_name(notebook):

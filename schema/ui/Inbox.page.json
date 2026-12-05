@@ -19,7 +19,10 @@
     "inboxview.py:InboxRow",
     "baudelib/inbox.py:Inbox",
     "Inbox.kt:InboxScreen",
-    "baudelib/chattools.py"
+    "baudelib/chattools.py",
+    "inboxview.py:Gallery",
+    "inboxview.py:GalleryTile",
+    "Inbox.kt:Gallery"
   ],
   "copy": [
     "usage_alerts",
@@ -44,7 +47,7 @@
     },
     {
       "name": "Ask cards",
-      "shows": "One card per ask (no heading over them), newest first, as wide as the tab with the chat's side gutters.",
+      "shows": "One card per ask (no heading over them), newest first, as wide as the tab with the chat's side gutters. Under a theme's skin, each on a card of its set picked by its Bot (the decision below).",
       "phone": {
         "does": "The list sits on the frame (baude.frame, the grey behind the side panel's Tasks, Subagents and Side questions pages) and each ask is an inset card in the inside colour (baude.inside, as Hosts' groups are), its cut fading into that colour",
         "why": "The owner asked for the side panel pages' grey under the Inbox and the dark inset under each message",
@@ -69,6 +72,16 @@
           "source": [
             {
               "issue": "BaudeInternal#492"
+            }
+          ]
+        },
+        {
+          "said": "(BaudeInternal#447, paraphrased) the Inbox's cards have less variety than the sidebar's: a constant hash of the Bot's id or the ask's id could pick each ask's look; on the mockups, the owner picked Per Bot",
+          "rule": "Under a theme's skin, every app draws each ask on a card of the skin's set (its postcard, then its short cards: note, tag, kraft, ticket, airmail, evergreen under Christmas; under a blob Inbox, a tint of its blob), picked by a stable hash (crc32) of its Bot's id (the Bot's chat's session id), or of the ask's own id when no Bot raised it, so a Bot's asks look alike and an ask looks the same in every app. Every app picks the sidebar's short cards and tints by id with the same function.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#447"
             }
           ]
         }
@@ -146,6 +159,11 @@
           "does": "Opens that chat."
         }
       ]
+    },
+    {
+      "name": "Pictures",
+      "shows": "Asks · Pictures at the Inbox's top right, after its search and filters (the phone: a bar of two halves under its search), kept for next time. Pictures: every picture of each ask's latest version, of the asks the search and filters leave, newest first, under a heading for each day as the sidebar's (Today, Yesterday, Oct 20, Older); each cropped to 16:10, rounded, its ask's title under it (bold, one line), then who asked · when (dim). The picture opens large; the words open the ask. Desktop: as many to a row as fit, 240px at least, four at most; phone: two to a row. None: \"No pictures in the Inbox yet\" (searched: no matches).",
+      "decided": "2026-12-05"
     }
   ],
   "states": [

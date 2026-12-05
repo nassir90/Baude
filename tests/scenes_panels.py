@@ -1922,6 +1922,60 @@ def _(app):
     return win
 
 
+AGENT_REPORT = (
+    "Build issue for the release scripts, found on the staging mirror on 2026-03-02.\n\n"
+    "Symptom: the uploader refused the nightly bundle with \"The earlier bundle was read back, but storing it for the "
+    "new build failed\" (503 upload_failed). The proxy's log: the upload got 413 Request Entity Too Large.\n\n"
+    "Cause: on the mirror, builds reach the store through the mirror's public host "
+    "(STORE_URL=http://<mirror>.example.test:8100/v2/files). That route has no body size set, so the proxy's 1 MiB "
+    "default applies. The bundle's PUT /v2/files/{id}/content was 1,150,488 bytes, so 413. The main site is not "
+    "affected: it routes uploads through the gateway, which has no body limit.\n\n"
+    "Fix: example/site#3449 (branch fern/upload-body-size) gives the route its own `maxBodySize: 50m`, "
+    "`request-buffering: \"off\"`, and read/send timeouts of \"300\", as the files host has.\n\n"
+    "Until #3449 is in a mirror's build, mirrors still have the 1 MiB cap. Hand fix on a running mirror (applied to "
+    "the staging mirror already):\n"
+    "proxyctl --context mirror-<name> -n site annotate route uploads --overwrite proxy.example.test/body-size=50m "
+    "proxy.example.test/request-buffering=off proxy.example.test/read-timeout=300 "
+    "proxy.example.test/send-timeout=300\n\n"
+    "It is lost on the next upgrade of the mirror. Worth considering: the release scripts applying it on `up` for "
+    "builds before #3449, or noting it in the mirror docs.")
+
+
+@scene("57e2-agent-message-from-chat", "A long report from another chat (no Bot: no picture), its from line as wide as "
+                                       "the bubble's room on one line (the chat zoomed till it nearly wraps): the "
+                                       "bubble in the chat's column, its from line at its top while it's cut, Show "
+                                       "more under it (BaudeInternal#571)", size=(640 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    fern, other = NET["ids"]["Plan the Q1 roadmap"], NET["ids"]["Write the release notes for 2.4"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, fern))
+    T.wait_for(lambda: win.session_id == fern, "Fern open")
+    lab = NET["lab"][1].info
+    sender = {"kind": "chat", "name": 'Check the "Nightly" bundle upload', "session": other,
+              "host": lab.get("id"), "host_name": lab.get("name") or "lab-mac"}
+    win.h_said({"uuid": "5e0d2c1a-7b3f-4a8e-9c61-0d2f4b7a9e15", "sender": sender,
+                "message": {"role": "user", "content": baude.baudelib.wire.said_by(sender, AGENT_REPORT)}})
+    T.pump(1.0)
+    turn = T.find(win, Gtk.Widget, lambda x: type(x).__name__ == "SenderTurn")[0]
+    who = turn.bubble.who
+    line = who.get_height()
+    for step in range(1, 21):  # (zoomed a step at a time till the from line wraps, then back a step)
+        win.zoom = round(1 + step * 0.05, 2)
+        win.apply_zoom()
+        T.pump(0.4)
+        if who.get_height() > line * 1.5 * win.zoom:
+            win.zoom = round(win.zoom - 0.05, 2)
+            win.apply_zoom()
+            T.pump(0.6)
+            break
+    ok, pt = turn.compute_point(win.transcript, T.widgets.Graphene.Point())
+    win.stick_bottom = False
+    win.scroller.get_vadjustment().set_value(max(0, pt.y - 20))
+    T.pump(1.0)
+    return win
+
+
 @scene("55y-network-pick-cut-paste", "Two chats picked with Ctrl (lit), right-clicked: the menu for both (Archive, Move "
                                      "to Trash, Cut); one cut and pasted under Fern: its host puts it under her "
                                      "(BaudeInternal#525)", size=(1200 + SIDEBAR, H))
@@ -2045,6 +2099,45 @@ def _(app):
     return win
 
 
+@scene("72f-panel-browser-tabs", "A Bot's Browser page with three tabs open: Emission's tab strip under its bar, no "
+                                 "lines between the tabs or round them (BaudeInternal#532)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot, "Juniper open")
+    win.show_panel(True, "browser")
+    T.pump(1)
+    win.panel.browser.set_state({"tabs": [
+        {"tab": "1", "title": "Release notes 2.4 - Docs", "url": "https://docs.example.com/2.4", "selected": True},
+        {"tab": "2", "title": "Pull requests", "url": "https://example.com/pulls"},
+        {"tab": "3", "title": "Changelog", "url": "https://example.com/changelog", "loading": True}]})
+    T.pump(1)
+    return win
+
+
+@scene("72g-emission-tabs", "Emission's window bars with three tabs: its tab strip with no lines between the tabs "
+                            "(BaudeInternal#532)", size=(1000, 520))
+def _(app):
+    import emissiongtk
+    from gi.repository import Adw, Gtk
+    win = app.window(opts())
+    chrome = emissiongtk.Chrome("Juniper")
+    view = Adw.TabView()
+    for title in ("Release notes 2.4 - Docs", "Pull requests", "Changelog"):
+        view.append(Gtk.Box(css_classes=["view"])).set_title(title)
+    view.set_vexpand(True)
+    chrome.tab_bar.set_view(view)
+    box = Adw.ToolbarView(content=view, css_classes=["baude-frame"])  # (as Emission's window frames them)
+    box.add_top_bar(chrome.head)
+    box.add_top_bar(chrome.strip)
+    win.main_stack.add_named(box, "mock-532")
+    win.main_stack.set_visible_child_name("mock-532")
+    T.pump(1.5)
+    return win
+
+
 @scene("72e-browser-address-history", "Emission's address bar, something typed: what the browser's been to that has it, "
                                       "under it (its site that begins with it first, then the most and most lately "
                                       "visited), Up and Down to pick, Enter to go (BaudeInternal#533)", size=(1000, 520))
@@ -2093,4 +2186,78 @@ def _(app):
     win.render_tool_results([{"type": "tool_result", "tool_use_id": "m2", "is_error": True,
                               "content": "lost the connection to the host before it answered"}])
     T.pump(1.0)
+    return win
+
+
+SHARED_PAGES = {  # (the Shared notebook, as its mockups had it: BaudeInternal#448)
+    "Home.md": "# Shared\n\nWhat every agent on every host is told of, and reads when it needs it.\n\n- **Mesh**: the hosts, what each is for, how to reach "
+               "them\n- **Deploying**: the site and the APK, and the lock\n- **House style**: plain words, no em dashes\n",
+    "Deploying.md": "# Deploying\n",
+    "House style.md": "# House style\n",
+    "Mesh.md": "# Mesh\n",
+    "Skills.md": "# Skills\n",
+    "Skills/mesh-ops.md": "---\ndescription: Reach the mesh's hosts\n---\n# mesh-ops\n",
+    "Skills/release-notes.md": "---\ndescription: Write the release notes\n---\n# release-notes\n",
+}
+
+
+def shared_notebook(win):
+    """lab-mac's Shared notebook written with the Shared pages, accepted as the person's own; gone again as the window
+    goes."""
+    import shutil
+    from baudelib import docsreview, shared
+    from baudelib.serverstate import bot_dir
+    server = NET["lab"][0]
+    owner = shared.NOTEBOOK_OWNER
+    folder = bot_dir(server.state_dir, owner.meta)
+    win.connect("unrealize", lambda *_: shutil.rmtree(folder, ignore_errors=True))
+    for path, text in SHARED_PAGES.items():
+        if path == "Home.md":
+            server.bot_memory(owner, text, text)
+        else:
+            server.bot_docs(owner, {"action": "write", "path": path, "text": text})
+    review = docsreview.Review(os.path.join(folder, "docs"))
+    review.seen = {**review.seen, **review.current}
+    review.save()
+
+
+def win_sessions():
+    import sessionlist
+    return sessionlist.network().sessions()
+
+
+@scene("55z-shared", "The Shared row under Meta opened: the Shared notebook in the main area, its pages beside the "
+                     "page (BaudeInternal#448)")
+def _(app):
+    win = network_window(app, None)
+    shared_notebook(win)
+    win.show_shared()
+    T.pump(2.0)
+    return win
+
+
+@scene("55z-shared-empty", "The Shared row opened with nothing written yet: this machine's notebook, its Home empty to "
+                           "write in (BaudeInternal#448)")
+def _(app):
+    win = network_window(app, None)
+    win.show_shared()
+    T.pump(1.0)
+    return win
+
+
+@scene("72h-agent-tab", "A Bot's Browser page with three tabs, the Bot at its tools in the first: that tab glowing "
+                        "inside its edge in the accent, no underline (BaudeInternal#483)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot, "Juniper open")
+    win.show_panel(True, "browser")
+    T.pump(1)
+    win.panel.browser.set_state({"tabs": [
+        {"tab": "1", "title": "Release notes 2.4 - Docs", "url": "https://docs.example.com/2.4", "acting": True},
+        {"tab": "2", "title": "Pull requests", "url": "https://example.com/pulls", "selected": True},
+        {"tab": "3", "title": "Changelog", "url": "https://example.com/changelog"}]})
+    T.pump(1)
     return win

@@ -1,0 +1,7 @@
+{
+  "description": "The Shared docs: the notebook of docs and skills every agent on every host is told of, no chat's or Bot's (BaudeInternal#448): its row under Meta, its page in the main area.",
+  "messages": {
+    "title": "Shared",
+    "row_tip": "Shared: the docs and skills every agent on every host is told of"
+  }
+}

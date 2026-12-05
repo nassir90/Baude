@@ -17,7 +17,7 @@ from pathlib import Path
 
 from baudelib import (
     access, accounts, agentproxy, atomicfile, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
-    hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, telemetry, themes, transcripts,
+    hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, shared, telemetry, themes, transcripts,
     wire, wording, worktree,
 )
 from baudelib.serverstate import (
@@ -57,6 +57,7 @@ class ServerRunning:
         threading.Thread(target=self._emissions, daemon=True, name="emissions").start()
         threading.Thread(target=self._multiplexes, daemon=True, name="multiplexes").start()
         self.mesh.start()
+        self.shared.start()
         self.antigravity_cli_signed_in()
         counters.count_programs()  # (each program this process starts counted)
         self.telemetry.start()
@@ -1174,6 +1175,8 @@ class ServerRunning:
         if op == "input" and self.makes_folder(msg.get("msg") or {}) or op == "held" and msg.get("send"):
             self.restore_folder(conn, msg.get("session"))  # (its worktree removed: made again first, not under the
             # lock, which git would hold up)
+        if op in ("bot_docs", "memory") and msg.get("session") == shared.SESSION:  # (the Shared notebook's docs,
+            return self.shared_docs(conn, msg, reply)                              # answered as a Bot's are)
         if op == "input" or (op == "held" and msg.get("send")):
             self.prefetch_bot_memory(msg.get("session"))
         with self.lock:
@@ -1442,6 +1445,30 @@ class ServerRunning:
                 return reply("memory", session=s.id, **mem)
         self.log(f"refused: no op {op!r} here")  # (one the schema has that no host takes here: a reply's, say)
         return conn.send(wire.refused(wire.UNSUPPORTED, req, f"no op {op!r} here"))
+
+    def shared_docs(self, conn, msg, reply):
+        """bot_docs and memory on this host's Shared notebook (session shared.SESSION: no chat, no Bot), as a Bot's docs
+        are answered: its own folder (state_dir/shared), reviewed as theirs are (an agent's writes are changes for the
+        person to accept). A write here makes this host the one that keeps it (baudelib/shared.py)."""
+        cap = access.rule_of(msg)
+        if cap is not None and not self.access.allowed(conn, cap):
+            return conn.send(self.access.refused(msg.get("req"), cap))
+        owner = shared.NOTEBOOK_OWNER
+        try:
+            if msg["op"] == "bot_docs":
+                got = self.bot_docs(owner, msg)
+                if msg.get("action") in ("write", "review"):
+                    self.shared.poke()
+                return reply("bot_docs", session=owner.id, **got)
+            mem = self.bot_memory(owner, msg.get("text"), msg.get("seen"),
+                                  **({"base_mtime": msg["base_mtime"]} if "base_mtime" in msg else {}))
+            if msg.get("text") is not None:
+                self.shared.poke()
+            if "refused" in mem:
+                return reply("error", error=mem.pop("refused"), session=owner.id, **mem)
+            return reply("memory", session=owner.id, **mem)
+        except (OSError, ValueError) as e:
+            return reply("error", error=str(e))
 
     def search_chats(self, conn, msg, reply):
         """search_chats: the messages of its chats here (those conn may read; Bots' only, if msg says so) that match
@@ -1998,6 +2025,12 @@ class ServerRunning:
                         except (OSError, UnicodeDecodeError):
                             continue
             out.append({"id": self.BOT_BOOK + sid, "name": f"{name} (Bot)", "pages": pages})
+        if self.shared.here():  # (the Shared notebook, where it's kept, or none is yet: #448)
+            local = {"Home.md": self.shared._local("read", "Home.md")["text"]}
+            for e in self.shared._local("list")["entries"]:
+                local[e["path"]] = self.shared._local("read", e["path"])["text"]
+            out.append({"id": self.BOT_BOOK + shared.SESSION, "name": shared.NOTEBOOK,
+                        "pages": {p[:-3].replace("/", ":"): t for p, t in local.items() if p.endswith(".md")}})
         return out
 
     def write_bot_notebooks(self, changes):
@@ -2007,7 +2040,7 @@ class ServerRunning:
         for c in changes:
             sid = c["id"][len(self.BOT_BOOK):]
             with self.lock:
-                s = self.sessions.get(sid)
+                s = shared.NOTEBOOK_OWNER if sid == shared.SESSION else self.sessions.get(sid)
             if s is None or not s.meta.get("bot"):
                 continue
             for page, text in (c.get("pages") or {}).items():
@@ -2020,6 +2053,8 @@ class ServerRunning:
                         self.version_docs(folder)
                 else:
                     self.bot_docs(s, {"action": "write", "path": path, "text": text})
+            if s is shared.NOTEBOOK_OWNER:
+                self.shared.poke()
             done.append(c["id"])
         return done
 

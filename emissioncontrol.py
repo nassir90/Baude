@@ -5,13 +5,16 @@ driven with (PAGE_JS, built into the Android app too: android/app/build.gradle.k
 import base64
 import hashlib
 import json
+import os
+import shutil
 import sys
+import tempfile
 import time
 
 import gi  # noqa: E402
 from gi.repository import GLib  # noqa: E402
 from baudelib import wire  # noqa: E402  (its screenshots' sizes and qualities, as the phone's: the wire's schema)
-from emissioncore import SCREEN, address, once  # noqa: E402
+from emissioncore import SCREEN, address, once, pdf_name, pdf_path  # noqa: E402
 
 
 PAGE_JS = r"""
@@ -244,6 +247,17 @@ def guarded(fn, answer):
     return run
 
 
+RIGHT_CLICK_JS = """const el = document.elementFromPoint(x, y) || document.body;
+const init = {bubbles: true, cancelable: true, composed: true, view: window, clientX: x, clientY: y, button: 2,
+  shiftKey: mods.includes('shift'), ctrlKey: mods.includes('ctrl'), altKey: mods.includes('alt'),
+  metaKey: mods.includes('cmd')};
+const pointer = {pointerId: 1, pointerType: 'mouse', isPrimary: true};
+el.dispatchEvent(new PointerEvent('pointerdown', {...init, ...pointer, buttons: 2}));
+el.dispatchEvent(new MouseEvent('mousedown', {...init, buttons: 2}));
+el.dispatchEvent(new MouseEvent('contextmenu', {...init, buttons: 2}));
+el.dispatchEvent(new PointerEvent('pointerup', {...init, ...pointer, buttons: 0}));
+el.dispatchEvent(new MouseEvent('mouseup', {...init, buttons: 0}));
+return true"""  # (a right click's events, in a press's order, at x, y with mods: those given before it)
 REPL_THREW = "\u2063threw"  # (what a REPL's run answers when its text throws: its error)
 REPL_RUN = """let __v;
 try { __v = await (async () => {
@@ -323,6 +337,12 @@ class Control:
     # (tabs)
 
     def tab(self, msg):
+        t = self._tab(msg)
+        if not msg.get("from_pane"):  # (an agent's: its tab marked while it's at the tools, #483)
+            self.acted = t.id
+        return t
+
+    def _tab(self, msg):
         want = msg.get("tab")
         for page, t in self.win.tabs.items():
             if want in (None, "", t.id) and (want or page is self.win.view.get_selected_page()):
@@ -336,10 +356,16 @@ class Control:
         st = t.web.state()
         return {"tab": t.id, "title": st.get("title") or "", "url": st.get("url") or "",
                 "loading": bool(st.get("loading")), "selected": t is self.win.current(),
+                **({"acted": True} if t.id == getattr(self, "acted", None) else {}),
                 **({"prompts": got} if (got := self.win.prompts(t)) else {})}
 
-    def settle(self, t, answer, extra=None, started=None):
-        """answer(describe(t) + extra) once t's page has loaded (or LOAD_S has gone), after a moment to start."""
+    def settle(self, t, msg, answer, extra=None, started=None):
+        """answer(describe(t) + extra) once t's page has loaded (or LOAD_S has gone), after a moment to start; the
+        Browser page's own (from_pane) at once, its frames showing the rest. The input after it isn't held
+        meanwhile: what was asked is done, only its answer waits on the page."""
+        if msg.get("from_pane"):
+            return answer({**self.describe(t), **(extra or {})})
+        self.go_on()
         started = started or GLib.get_monotonic_time()
 
         @guarded_by(answer)
@@ -415,7 +441,14 @@ class Control:
                 return
             except Exception as e:  # (said, and the next done)
                 answer({"error": str(e) if isinstance(e, (ValueError, OSError)) else f"{type(e).__name__}: {e}"})
-                self.queue.pop(0)
+                if self.queue and self.queue[0] is self.doing:
+                    self.queue.pop(0)
+
+    def go_on(self):
+        """The input being done let go of before it's answered (its page loading, settle): the next begun."""
+        if self.queue and self.queue[0] is self.doing:
+            self.queue.pop(0)
+            GLib.idle_add(lambda: self.next_input() and False)
 
     def op_tabs(self, msg, answer):
         answer({"profile": self.win.profile, "tabs": [self.describe(t) for t in self.win.tabs.values()],
@@ -426,7 +459,7 @@ class Control:
 
     def op_new_tab(self, msg, answer):
         t = self.win.open(address(msg.get("url") or "about:blank"))
-        self.settle(t, answer)
+        self.settle(t, msg, answer)
 
     def op_close_tab(self, msg, answer):
         t = self.tab(msg)
@@ -441,7 +474,7 @@ class Control:
         t, url = self.tab(msg), msg.get("url") or ""
         {"back": t.web.back, "forward": t.web.forward, "reload": t.web.reload}.get(
             url, lambda: t.web.load(address(url)))()
-        self.settle(t, answer)
+        self.settle(t, msg, answer)
 
     # (looking)
 
@@ -460,6 +493,51 @@ class Control:
                 then(loader.get_pixbuf(), {"w": max(1, int(view["w"])), "h": max(1, int(view["h"]))})
             GLib.timeout_add(120, guarded(lambda: t.web.snapshot(guarded(shot, answer)) and False, answer))
         self.js(t, "return {w: innerWidth, h: innerHeight}", answer, sized)
+
+    PDF_S = 60  # (a PDF's making waited for this long at most: inside the host's wait, HOST_WAIT_S)
+
+    def save_pdf(self, t, path, done):
+        """t's page written to path as a PDF by its engine (web.pdf, the same on both): done(None) or done(why not),
+        once, PDF_S at most. The window's Save as PDF… and the tools' save_pdf both."""
+        if t.web.view is None or t not in self.win.tabs.values():
+            return done(f"tab {t.id} has closed")
+        done = once(done)
+        timer = [GLib.timeout_add_seconds(self.PDF_S, lambda: (
+            timer.clear(), done(f"no PDF after {self.PDF_S} s"))[1] and False)]
+
+        def made(why):
+            if timer:
+                GLib.source_remove(timer.pop())
+            if why is None and not (os.path.exists(path) and os.path.getsize(path)):
+                why = "the PDF came out empty"
+            if why is not None and os.path.exists(path) and not os.path.getsize(path):
+                os.unlink(path)  # (what was begun of it: nothing)
+            done(why)
+        t.web.pdf(path, made)
+
+    def op_save_pdf(self, msg, answer):
+        """The page as a PDF on this host: at msg's path (emissioncore.pdf_path), answered with where; data: in the
+        answer instead, base64 (a Browser page elsewhere saving it where it is), no file kept here."""
+        t = self.tab(msg)
+        st = t.web.state()
+        temp = tempfile.mkdtemp(prefix="emission-pdf-") if msg.get("data") else None
+        path = os.path.join(temp, pdf_name(st.get("title"), st.get("url"))) if temp else \
+            pdf_path(msg.get("path"), st.get("title"), st.get("url"))
+
+        def made(why):
+            try:
+                if why is not None:
+                    return answer({"error": f"no PDF: {why}"})
+                size = os.path.getsize(path)
+                if temp:
+                    with open(path, "rb") as f:
+                        return answer({**self.describe(t), "name": os.path.basename(path), "bytes": size,
+                                       "data": base64.b64encode(f.read()).decode()})
+                answer({**self.describe(t), "path": path, "bytes": size})
+            finally:
+                if temp:
+                    shutil.rmtree(temp, ignore_errors=True)
+        self.save_pdf(t, path, guarded(made, answer))
 
     @staticmethod
     def jpeg_of(pic, x, y, w, h, pw, ph, quality):
@@ -552,6 +630,9 @@ class Control:
     def op_get_text(self, msg, answer):
         t = self.tab(msg)
         cap = int(msg.get("max_chars") or 50000)
+        if (pdf := getattr(t.web, "pdf_text", lambda _cap: None)(cap)) is not None:  # (a PDF in Emission's viewer:
+            return self.js(t, pdf, answer, lambda text: answer(  # its text, every page)
+                {**self.describe(t), "text": text}), page=True)
         self.js(t, f"const el = document.querySelector('main, article, [role=main]') || document.body;"
                    f"const t = (el.innerText || ''); return t.length > {cap} ? t.slice(0, {cap}) + "
                    f"'\\n(… ' + (t.length - {cap}) + ' more characters)' : t", answer,
@@ -618,17 +699,22 @@ class Control:
         def at(x, y, covered):
             started = GLib.get_monotonic_time()
             self.pointed(msg, t, "click", x, y, count=1 if msg.get("press") else max(1, int(msg.get("count") or 1)))
-            t.web.click(x, y, msg.get("button") if msg.get("button") in ("right", "middle") else "left",
+            if msg.get("button") == "right":  # (the page's own right click, its menu included; the engine's own
+                t.web.move(x, y)                 # menu would sit unseen by whoever's driving and take the next click)
+                return self.js(t, f"const x = {json.dumps(x)}, y = {json.dumps(y)}, mods = {json.dumps(mods)};"
+                               + RIGHT_CLICK_JS, answer, lambda _v: clicked(x, y, covered, started))
+            t.web.click(x, y, "middle" if msg.get("button") == "middle" else "left",
                         max(1, int(msg.get("count") or 1)), mods, press=int(msg["press"]) if msg.get("press") else None)
+            clicked(x, y, covered, started)
+
+        def clicked(x, y, covered, started):
             if not t.web.keyed():  # (a window that isn't key: what's clicked given focus, as a click would give it)
                 t.web.run_js(PAGE_JS + f"const el = document.elementFromPoint({x}, {y});"
                              "const f = el && el.closest('input, textarea, select, [contenteditable], button, a[href],"
                              " [tabindex]'); if (f && f.focus) f.focus(); return true", lambda *_: None)
-            if msg.get("quick"):  # (the Browser page's own click: answered done, its page seen in the frames)
-                return answer({"clicked": [round(x), round(y)]})
             k = 1.0 if msg.get("css") else self.scales.get(t.id, 1.0)  # (said in the screenshot's pixels, as asked)
-            self.settle(t, answer, {"clicked": [round(x * k), round(y * k)],
-                                    **({"covered_by": covered} if covered else {})}, started)
+            self.settle(t, msg, answer, {"clicked": [round(x * k), round(y * k)],
+                                         **({"covered_by": covered} if covered else {})}, started)
         self.point(t, msg, answer, at)
 
     def op_drag(self, msg, answer):
@@ -641,13 +727,11 @@ class Control:
         started = GLib.get_monotonic_time()
         self.pointed(msg, t, "drag", *path[0], path=path)
         t.web.drag(path)
-        if msg.get("quick"):
-            return answer({"dragged": len(path)})
-        self.settle(t, answer, {"dragged": len(path)}, started)
+        self.settle(t, msg, answer, {"dragged": len(path)}, started)
 
     def op_hover(self, msg, answer):
         t = self.tab(msg)
-        if msg.get("quick"):
+        if msg.get("from_pane"):
             return self.point(t, msg, answer, lambda x, y, _c: (t.web.move(x, y), answer({"hovered": True})))
         self.point(t, msg, answer, lambda x, y, _c: (self.pointed(msg, t, "hover", x, y), t.web.move(x, y),
                                                      GLib.timeout_add(80, lambda: answer(self.describe(t)) and False)))
@@ -749,7 +833,7 @@ class Control:
 
         def press():
             if not presses:
-                self.settle(t, answer, None, started)
+                self.settle(t, msg, answer, None, started)
                 return False
             k, mods = presses.pop(0)
             try:
@@ -773,8 +857,8 @@ class Control:
                  " el = el.parentElement;"
                  "const inner = !!el && el !== document.body && el !== document.documentElement;"
                  "const s = inner ? el : document.scrollingElement;")
-        if msg.get("quick") and msg.get("x") is not None:  # (the Browser page's own wheel: turned, nothing waited for;
-            def turned(x, y, _c):                               # with no display of its own, by script, as below)
+        if msg.get("from_pane") and msg.get("x") is not None:  # (the Browser page's own wheel: turned, nothing
+            def turned(x, y, _c):  # waited for; with no display of its own, by script, as below)
                 try:
                     t.web.wheel(x, y, dx, dy, quick=True)
                 except OSError:

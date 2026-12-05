@@ -154,7 +154,9 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   a gold rule), `group` (a chat with one or two sub-chats, down the one card; default `postcard`), `big` (three or
   more; default `letter`: ruled, a red margin), `leaf` (a chat on its own: a short card, one of these looks picked by
   its id; default `["note", "tag", "kraft", "ticket", "airmail", "evergreen"]`). Folder names are white titles over
-  the scene, on no card.
+  the scene, on no card. The Inbox's asks (`toolCard` a `postcard`) are each on the `group` card or one of the `leaf`
+  ones, picked by its Bot's id (an ask no Bot raised, by its own), so a Bot's asks look alike; under a `blob` Inbox,
+  a tint of the blob's picked so. Every pick by id is crc32 of it, the same in every app.
 - `foil`: red foil with a gold rule (`from`, `to`, `rule`, `ruleDark`, `ink`).
 - `glass`: see-through night (`fill`, `edge`, `radius`). `pane`: a full-screen pane's ground over the scene (a
   chat's pages and an opened ask on both; the desktop's Inbox pane too, the phone's Inbox list staying clear): the scene frosted under it, tinted with the theme's own inside this
@@ -228,7 +230,7 @@ The package is unpacked once into `$XDG_CACHE_HOME/baude/theme-packages/<sha256>
   frame kept); 30 frames a second at rest, 60 while a present's held or falling; with animations off
   (`gtk-enable-animations`) a still frame, drawn again only when something changes.
 - **The skin** (`themeskin.py`): the sidebar's chats as `cards` (a top-level chat and its sub-chats one card, in a
-  row each), folder names in the `title` font, the sidebar's top on `glass`, the Inbox's asks as postcards, the
+  row each), folder names in the `title` font, the sidebar's top on `glass`, the Inbox's asks on the `cards`' set (by their Bot), the
   side panel's pages as the `shelf`'s presents. One CSS provider over the theme's colours; the few small pictures it
   needs (stamps, labels) are drawn into the package's cache folder.
 - **Off**: with no package picked, or one without a scene, none of it's loaded: no GLArea, no GL, no ticks, none of

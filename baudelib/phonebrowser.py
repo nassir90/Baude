@@ -93,7 +93,27 @@ class Phones:
             raise OSError(GONE)
         if got.get("error"):
             raise ValueError(str(got["error"]))
-        return got.get("result") if isinstance(got.get("result"), dict) else {}
+        result = got.get("result") if isinstance(got.get("result"), dict) else {}
+        if call.get("op") == "save_pdf" and not call.get("data"):
+            return self.pdf_here(call, result)
+        return result
+
+    @staticmethod
+    def pdf_here(call, result):
+        """A save_pdf the phone made (its PDF in the answer: data) written on this host, where the tools' save_pdf
+        writes one (emissionlink.pdf_path): the answer with its path instead, as Emission's."""
+        import base64
+        try:
+            data = base64.b64decode(result.pop("data", None) or "", validate=True)
+        except ValueError:
+            data = b""
+        if not data.startswith(b"%PDF"):
+            raise ValueError("no PDF: the phone's answer had none")
+        path = emissionlink.pdf_path(call.get("path"), result.get("title"), result.get("url"))
+        with open(path, "xb") as f:
+            f.write(data)
+        result.pop("name", None)
+        return {**result, "path": path, "bytes": len(data)}
 
     def answer(self, conn, msg):
         """emission_answer {id, result | error}: a request's answer, from the phone it went to."""

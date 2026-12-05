@@ -1061,6 +1061,38 @@ class MacWeb:
         send(self.view, b"takeSnapshotWithConfiguration:completionHandler:", None,
              Blocks.once(got, types=(ctypes.c_void_p, ctypes.c_void_p)), types=(ctypes.c_void_p, ctypes.c_void_p))
 
+    def pdf(self, path, done):
+        """The page written to path as a PDF: done(None) or done(why not). WebKit's createPDF: the whole page, its
+        text kept as text, on one page as long as it is."""
+        send = macos.objc_send
+        if not self.view:
+            return done("its tab's closed")
+
+        def got(data, error):
+            try:
+                if not data:
+                    why = self._text(send(error, b"localizedDescription")) if error else "no PDF"
+                    GLib.idle_add(lambda: done(why) and False)
+                    return
+                made = ctypes.string_at(send(data, b"bytes"), send(data, b"length", ret=ctypes.c_ulong))
+            except Exception as e:  # (said, as a PDF that couldn't be made)
+                why = f"{type(e).__name__}: {e}"
+                GLib.idle_add(lambda: done(why) and False)
+                return
+
+            def write():
+                try:
+                    with open(path, "wb") as f:
+                        f.write(made)
+                except OSError as e:
+                    done(e.strerror or str(e))
+                    return False
+                done(None)
+                return False
+            GLib.idle_add(write)
+        send(self.view, b"createPDFWithConfiguration:completionHandler:", None,
+             Blocks.once(got, types=(ctypes.c_void_p, ctypes.c_void_p)), types=(ctypes.c_void_p, ctypes.c_void_p))
+
     cg = None
 
     @classmethod
@@ -1137,12 +1169,11 @@ class MacWeb:
         macos.objc_send(self.view, b"mouseMoved:", self._event(5, x, y), types=(ctypes.c_void_p,))
 
     def click(self, x, y, button="left", count=1, mods=(), press=None):
-        """A real click at (x, y): pointer moved there, pressed, released (count times, as a double click is; press:
-        one press only, its click count that)."""
+        """A real click at (x, y), the left button's or the middle's: pointer moved there, pressed, released (count
+        times, as a double click is; press: one press only, its click count that)."""
         flags = sum(MAC_MODS[m] for m in mods)
-        down, up, dsel, usel = {"right": (3, 4, b"rightMouseDown:", b"rightMouseUp:"),
-                                "middle": (25, 26, b"otherMouseDown:", b"otherMouseUp:")}.get(
-            button, (1, 2, b"mouseDown:", b"mouseUp:"))
+        down, up, dsel, usel = (25, 26, b"otherMouseDown:", b"otherMouseUp:") if button == "middle" else \
+            (1, 2, b"mouseDown:", b"mouseUp:")
         self.move(x, y)
         for n in ([press] if press else range(1, count + 1)):
             macos.objc_send(self.view, dsel, self._event(down, x, y, n, flags), types=(ctypes.c_void_p,))

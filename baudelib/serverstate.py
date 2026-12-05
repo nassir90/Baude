@@ -653,6 +653,8 @@ def bot_dir(state_dir, meta):
     """A Bot's own folder on its host (meta: its session's): its docs and memory (their Home: docs/Home.md), what the user's accepted of it
     (memory.seen.md: what the Bot's changes are shown against, on the Memory page), its picture and its tasks. Named
     after the Bot (bot_folder, kept as it's named: Server.name_bot_folder), else by its session's id."""
+    if meta.get("shared"):  # (the host's Shared notebook, laid out as a Bot's docs are: baudelib/shared.py)
+        return os.path.join(state_dir, "shared")
     return os.path.join(state_dir, "bots", meta.get("bot_folder") or wire.safe_name(meta["id"]))
 
 

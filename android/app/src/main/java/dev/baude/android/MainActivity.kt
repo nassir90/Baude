@@ -103,6 +103,7 @@ class MainActivity : ComponentActivity() {
                     "docker" -> DockerScreen(now[1], ::back)
                     "terminal" -> TerminalScreen(now[1], ::back)
                     "meta" -> MetaScreen(::back, open = { h, s -> go(listOf("chat", h, s, "meta")) }) // (back: to Meta)
+                    "shared" -> SharedScreen(::back)
                     "inbox" -> InboxScreen(::back, open = { h, s -> go(listOf("chat", h, s)) }, ask = { h, id -> go(listOf("ask", h, id)) })
                     "ask" -> androidx.compose.runtime.key(now[1], now[2]) { AskScreen(now[1], now[2], ::back) }
                     "fixes" -> FixesScreen(::back, feedback = { go(listOf("feedback") + now.drop(1) + "fixes") })
@@ -111,7 +112,7 @@ class MainActivity : ComponentActivity() {
                         settings = { go(listOf("settings")) }, mesh = { go(listOf("mesh")) },
                         changelog = { go(listOf("changelog")) }, fixes = { go(listOf("fixes")) },
                         tool = { screen, host -> go(listOf(screen, host)) }, subscriptions = { go(listOf("subscriptions")) },
-                        inbox = { go(listOf("inbox")) }, meta = { go(listOf("meta")) },
+                        inbox = { go(listOf("inbox")) }, meta = { go(listOf("meta")) }, shared = { go(listOf("shared")) },
                         note = { if (Shares.pending.value != null) ShareBanner(::back) })
                 }
                 if (feedbackCapturePending.value) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()

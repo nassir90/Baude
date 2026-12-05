@@ -24,7 +24,7 @@ import time
 import uuid
 
 from baudelib import (
-    access, accounts, antigravity, atomicfile, codex, deciders, desktopchats, emissionlink, hosthealth, inbox, mesh, multiplexlink, phonebrowser, models, notes, providers, usagealerts,
+    access, accounts, antigravity, atomicfile, codex, deciders, desktopchats, emissionlink, hosthealth, inbox, mesh, multiplexlink, phonebrowser, models, notes, providers, shared, usagealerts,
     selfupdate, tasks, telemetry, toolnames, wire,
     wording,
 )
@@ -105,6 +105,8 @@ class Server(ServerRunning, ServerSessions):
         self.desktop = desktopchats.DesktopChats(self)  # (this machine's Claude Desktop chats, listed to heads too)
         self.conns = set()
         self.dirty = False  # (subscribers have yet to hear of a change: _watch)
+        self.info_dirty, self.told_info = False, None  # (of a change to its info alone: told without the sessions,
+        # and only if it's other than the info they were told last)
         self.notes_file, self.notes_seen = notes.file_key(), notes.stamp()  # (records.json here as last looked at:
         # info's notes, _look)
         self.edits_seen = notes.edits_stamp()  # (edits.json, as this wrote it last: info's edits)
@@ -146,16 +148,17 @@ class Server(ServerRunning, ServerSessions):
         self.mesh = mesh.Mesh(self)  # (the hosts it's linked to, and those they reach: mesh.py)
         self.multiplex_pids = set()  # (the processes of this machine's Multiplex windows, likewise)
         self.emission_pids = set()  # (the processes of this machine's Emissions, as they last said: sampled too)
-        self.telemetry = telemetry.Telemetry(self.state_dir, self.me["id"], changed=self.changed, log=self.log,
+        self.telemetry = telemetry.Telemetry(self.state_dir, self.me["id"], changed=self.info_changed, log=self.log,
                                              found=self.found_procs, commit=self.commit)  # (its machine's chat events, samples and line
         # profiles: baudelib/telemetry.py)
         atomicfile.log = self.log  # (a full disk's failed writes said in the host's log: BaudeInternal#537)
-        self.health = hosthealth.Health(self.state_dir, changed=self.changed, log=self.log)  # (its machine's: the light)
-        self.usage_alerts = usagealerts.UsageAlerts(self, self.state_dir, changed=self.changed)  # (Inbox's Warnings)
+        self.health = hosthealth.Health(self.state_dir, changed=self.info_changed, log=self.log)  # (its machine's: the light)
+        self.usage_alerts = usagealerts.UsageAlerts(self, self.state_dir, changed=self.info_changed)  # (Inbox's Warnings)
         self.health.watch.append(self.usage_alerts.look)
         self.access = access.Access(self)  # (who in the mesh may use what of its: baudelib/access.py)
         self.tasks = tasks.Tasks(self)  # (its Bots' tasks: baudelib/tasks.py)
         self.inbox = inbox.Inbox(self)  # (what its Bots' tasks ask of a person: baudelib/inbox.py)
+        self.shared = shared.Shared(self)  # (the Shared docs every chat's told of: baudelib/shared.py, #448)
         self.settle_bot_folders()  # (each Bot's folder by its name)
 
     def bind(self):
@@ -443,10 +446,10 @@ class Server(ServerRunning, ServerSessions):
         return {**dict.fromkeys(self.multiplex_pids, "multiplex"), **dict.fromkeys(self.emission_pids, "emission")}
 
     def mesh_changed(self):
-        """The mesh changed (a member came or went, a link's state, a provider): heads hear, with its info. (Never with
-        the mesh's lock held: info takes it under this one's.)"""
+        """The mesh changed (a member came or went, a link's state, a provider): heads hear its info, without its
+        sessions, which haven't. (Never with the mesh's lock held: info takes it under this one's.)"""
         with self.lock:
-            self.changed()
+            self.info_changed()
 
     def set_update(self, update):
         """What its updater says (info's update): None, or {to: the commit it'll restart onto, waiting: [{session,
@@ -454,7 +457,7 @@ class Server(ServerRunning, ServerSessions):
         with self.lock:
             if update != self.update:
                 self.update = update
-                self.changed()
+                self.info_changed()
 
     def running(self):
         """(lock held) Every command its sessions' claudes are running (Session.commands): [{session, what}]."""

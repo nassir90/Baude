@@ -126,6 +126,29 @@ abstract class Screens(private val theme: String) {
 
     @Test fun home() = render("01-home") { HomeScreen() }
 
+    // (a Bot's Browser page's tabs, the Bot at its tools in the first: that tab glowing inside its edge, #483)
+    @Test fun browserPageAgentTab() = render("93y-browser-agent-tab") {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()
+            .background(dev.baude.android.LocalBaude.current.frame)) {
+            dev.baude.android.TabStrip(listOf(dev.baude.android.Shown("1", "Release notes 2.4 - Docs", false, acting = true),
+                dev.baude.android.Shown("2", "Pull requests", false), dev.baude.android.Shown("3", "Changelog", false)),
+                selected = "2", pick = {}, close = {}, autohide = true)
+        }
+    }
+
+    // (a Bot's Browser page's tabs, three of them, the last loading: Emission's strip, as BrowserActivity's, #532)
+    @Test fun browserPageTabs() = render("93x-browser-page-tabs") {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.fillMaxSize()
+            .background(dev.baude.android.LocalBaude.current.frame)) {
+            dev.baude.android.TabStrip(listOf(dev.baude.android.Shown("1", "Release notes 2.4 - Docs", false),
+                dev.baude.android.Shown("2", "Pull requests", false), dev.baude.android.Shown("3", "Changelog", true)),
+                selected = "1", pick = {}, close = {}, autohide = true)
+        }
+    }
+
+    // (the Shared docs screen, from home's Shared row: BaudeInternal#448)
+    @Test fun sharedScreen() = render("shared-screen") { dev.baude.android.SharedScreen({}) }
+
     /** A Bot's turn ended and a chat's too, not seen on any head of the mesh yet (their hosts list ended, not seen):
      * each row's dot done (blue); then seen on another head: no dot. */
     @Test fun homeTurnUnseen() = render("01-home-turn-unseen") { turnsEnded(seen = false); HomeScreen() }
@@ -1384,6 +1407,16 @@ abstract class Screens(private val theme: String) {
         screen("inbox-2-list")
     }
 
+    // (the Inbox's Pictures: every picture in its asks, two to a row, under a heading for each day, BaudeInternal#491)
+    @Test @Config(qualifiers = "+h1600dp") fun inboxPictures() {
+        inboxFixture()
+        dev.baude.android.HomePrefs.inboxPictures.value = true
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-pictures")
+        dev.baude.android.HomePrefs.inboxPictures.value = false
+    }
+
     @Test fun inboxWaiting() {
         inboxFixture()
         dev.baude.android.Inbox.clear()
@@ -1456,6 +1489,18 @@ abstract class Screens(private val theme: String) {
         overScene { dev.baude.android.AskScreen("h1", "deploy", {}) }
         laidOut()
         screen("ask-over-scene")
+        dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
+    }
+
+    // (an ask with a table on its postcard, in the Inbox over the scene: the table on the paper's field fill, #555)
+    @Test @Config(qualifiers = "+h1300dp") fun tableOverScene() {
+        inboxFixture()
+        dev.baude.android.Inbox.asks["h1"] = dev.baude.android.Inbox.asks.getValue("h1").filter { it.id == "review" }
+        overScene { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        tap(dev.baude.android.Wording.Git.showMore)
+        laidOut()
+        screen("table-over-scene")
         dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
     }
 

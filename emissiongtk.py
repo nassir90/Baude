@@ -11,10 +11,11 @@ import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from baudelib import errorbook, wording  # noqa: E402  (its words, Baude's browser's: schema/copy)
 from baudelib.emissionlink import blocks_tracking, data_home, note_leftover  # noqa
 from emissioncore import CONSOLE_JS, address, download_path, failure_page, for_bots, once  # noqa: E402
+import emissionpdf  # noqa: E402  (PDFs shown in Emission's own PDF.js viewer)
 from emissionmac import MacWeb  # noqa: E402
 
 
@@ -142,7 +143,7 @@ class GtkWeb:
         window.opener)."""
         from gi.repository import WebKit
         self.WebKit = WebKit
-        self.window = self.popup = self.closed = None
+        self.window = self.popup = self.closed = self.pdf = None
         if opener is not None:
             self.view = WebKit.WebView(related_view=opener, hexpand=True, vexpand=True)
         else:
@@ -154,6 +155,8 @@ class GtkWeb:
         self.view.connect("script-dialog", self.script_dialog)
         self.view.connect("authenticate", self.authenticate)
         self.view.connect("run-file-chooser", self.file_chooser)
+        self.view.connect("decide-policy", self.decide)
+        emissionpdf.registered(self.view.get_context())
         self.held = []  # (what WebKit waits on an answer to, kept till it's given)
         if opener is None and for_bots(profile):
             self.view.get_user_content_manager().add_script(WebKit.UserScript.new(  # (the page's console kept)
@@ -336,8 +339,44 @@ class GtkWeb:
             wipe()
         net.get_website_data_manager().clear(WebKit.WebsiteDataTypes.ALL, 0, None, cleared)
 
+    def decide(self, view, decision, kind):
+        """A PDF the page itself is (its main frame's response): handed to a download, kept for the viewer, which is
+        put in its place under the PDF's address as its load stops (failed), as a failure page is: going back, forward
+        or reloading to it leaves the tab's history as it was (emissionpdf)."""
+        T = self.WebKit.PolicyDecisionType
+        if kind == T.NAVIGATION_ACTION:
+            action = decision.get_navigation_action()
+            url = action.get_request().get_uri()
+            if action.get_navigation_type() != self.WebKit.NavigationType.RELOAD or not emissionpdf.showing(view) \
+                    or url != view.get_uri():
+                return False
+            decision.ignore()  # (the viewer reloaded: WebKit's reload would add to the tab's history, so its PDF's
+            token = emissionpdf.expect(view, url)  # fetched again instead, and opened in it)
+            view.download_uri(url)
+            self.run_js(emissionpdf.reopen_js(token), lambda *_: None, page=True)
+            return True
+        if kind != T.RESPONSE or not decision.is_main_frame_main_resource():
+            return False
+        response = decision.get_response()
+        if not emissionpdf.is_pdf(response):
+            return False
+        self.pdf = (response.get_uri(), emissionpdf.expect(view, response.get_uri(), emissionpdf.file_name(response)))
+        decision.download()
+        return True
+
+    def pdf_text(self, cap):
+        """A body (run in the page's own world) giving the PDF's text, if its page is the PDF viewer; or None."""
+        return emissionpdf.text_js(cap) if self.view is not None and emissionpdf.showing(self.view) else None
+
     @classmethod
     def download_started(cls, _session, download):
+        if (token := emissionpdf.claim(download)) is not None:
+            download.set_allow_overwrite(True)
+            download.connect("decide-destination", lambda d, _name: (
+                d.set_destination(emissionpdf.destination(token)), True)[1])
+            download.connect("failed", lambda _d, error: emissionpdf.finished(token, error.message))
+            download.connect("finished", lambda _d: emissionpdf.finished(token))
+            return
         state = {"path": None, "why": None}
 
         def destination(d, name):
@@ -358,6 +397,11 @@ class GtkWeb:
 
     def failed(self, view, _event, url, error):
         W = self.WebKit
+        pdf, self.pdf = self.pdf, None
+        if pdf is not None and pdf[0] == url and pdf[1] in emissionpdf.docs and error.matches(
+                W.PolicyError.quark(), W.PolicyError.FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE):
+            view.load_alternate_html(emissionpdf.page(pdf[1]), url, emissionpdf.VIEWER)
+            return True
         if error.matches(W.NetworkError.quark(), W.NetworkError.CANCELLED) or error.matches(
                 W.PolicyError.quark(), W.PolicyError.FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE):
             return False  # (a load stopped, or handed to a download: no failure)
@@ -430,6 +474,28 @@ class GtkWeb:
             done(texture.save_to_png_bytes().get_data(), None)
         self.view.get_snapshot(WebKit.SnapshotRegion.VISIBLE, WebKit.SnapshotOptions.NONE, None, got)
 
+    def pdf(self, path, done):
+        """As MacWeb's: the page written to path as a PDF, done(None) or done(why not). WebKit prints it, in pages,
+        to GTK's own file printer, with no dialog."""
+        if self.view is None:
+            return done("its tab's closed")
+        op = self.WebKit.PrintOperation.new(self.view)
+        settings = Gtk.PrintSettings()
+        settings.set_printer(GLib.dgettext("gtk40", "Print to File"))  # (the file printer's name, as GTK has it here)
+        settings.set(Gtk.PRINT_SETTINGS_OUTPUT_FILE_FORMAT, "pdf")
+        settings.set(Gtk.PRINT_SETTINGS_OUTPUT_URI, GLib.filename_to_uri(path, None))
+        op.set_print_settings(settings)
+        why = []
+        self.held.append(op)
+
+        def finished(*_):
+            if op in self.held:
+                self.held.remove(op)
+            done(why[0] if why else None)
+        op.connect("failed", lambda _o, error: why.append(error.message))
+        op.connect("finished", once(finished))
+        op.print_()
+
     def frame(self, max_w, max_h, done):
         """As MacWeb's: the page's pixels, done(width, height, stride, RGBA bytes, None) or (..., None, why)."""
         WebKit = self.WebKit
@@ -491,7 +557,7 @@ class GtkWeb:
         xt.move(*at)
         with xt.held(mods):
             for _ in range(1 if press else count):  # (X counts a double click's presses itself)
-                xt.button({"right": 3, "middle": 2}.get(button, 1))
+                xt.button(2 if button == "middle" else 1)
 
     def keyed(self):
         return True
@@ -560,6 +626,7 @@ class GtkWeb:
         if view is None:
             return
         self.views.pop(view, None)
+        emissionpdf.dropped(view)
         self.window = self.popup = self.closed = None
 
         def gone():
@@ -671,9 +738,9 @@ def typing_address(entry, window=None):
 
 
 class Chrome:
-    """An Emission window's bars: back, forward, reload, the address, a new tab, its profile (who), and its tabs' strip
-    (tab_bar: given its view), a page's progress along the strip's foot. Emission's window's, and a Bot's browser's
-    window of Baude's (browserpane), driven its own way."""
+    """An Emission window's bars: back, forward, reload, the address, a new tab, its profile (who), its menu (menu:
+    Save as PDF…, its window's win.save-pdf), and its tabs' strip (tab_bar: given its view), a page's progress along
+    the strip's foot. Emission's window's, and a Bot's browser's window of Baude's (browserpane), driven its own way."""
 
     def __init__(self, profile):
         self.back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=wording.say("browser.back"))
@@ -682,13 +749,19 @@ class Chrome:
         self.entry = Gtk.Entry(hexpand=True, placeholder_text=wording.say("browser.address"))
         self.new = Gtk.Button(icon_name="tab-new-symbolic", tooltip_text=wording.say("browser.new_tab_shortcut"))
         self.who = Gtk.MenuButton(label=profile, tooltip_text="Profile")
+        page = Gio.Menu()  # (what's done with the page in front: its window's actions)
+        page.append(wording.say("browser.save_pdf"), "win.save-pdf")
+        self.menu = Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text=wording.say("chat_header.menu"),
+                                   menu_model=page)
         self.bar = Adw.HeaderBar()
         for w in (self.back, self.fwd, self.reload):
             self.bar.pack_start(w)
         self.bar.set_title_widget(self.entry)
+        self.bar.pack_end(self.menu)
         self.bar.pack_end(self.who)
         self.bar.pack_end(self.new)
         self.tab_bar = Adw.TabBar(autohide=True)  # (one tab: no strip, as Multiplex's window)
+        self.tab_bar.add_css_class("tab-agent-glow")  # (the tab a Bot's at, glowing: #483)
         self.strip = Gtk.Overlay(child=self.tab_bar)
         self.head = Gtk.Overlay(child=self.bar)  # (the bar, as it's put in the window: chrome.head, not chrome.bar)
         self.progress = Gtk.ProgressBar(visible=False, valign=Gtk.Align.END, can_target=False)

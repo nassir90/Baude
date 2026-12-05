@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -591,10 +592,12 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     noneWord = Wording.Inbox.noBots, bare = true) { botPicks = it }
                 HostsFilter("inbox_running_hosts", runHosts, null, every = true, bare = true) { runPicks = it }
             }
+            ViewSwitch(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) // (Asks · Pictures, BaudeInternal#491)
             val nothing = asks.isEmpty() && pending.isEmpty() && atWork.isEmpty() && UsageAlerts.all().isEmpty()
             val unmatched = !nothing && shownAsks.isEmpty() && running.isEmpty() && pending.none { wantedChat(it) } &&
                 UsageAlerts.all().isEmpty() // (all of it filtered away: said, not a blank page)
-            if (nothing || unmatched) Box(Modifier.weight(1f).fillMaxWidth(),
+            if (HomePrefs.inboxPictures.value) Gallery(shownAsks, query.isNotBlank(), Modifier.weight(1f).fillMaxWidth()) { h, id -> ask(h, id) }
+            else if (nothing || unmatched) Box(Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center) {
                 Text(if (nothing) Wording.Inbox.nothing else Wording.Find.noMatches, style = Type.body, color = c.dim,
                     textAlign = TextAlign.Center)
@@ -605,7 +608,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     val unsent = shownAsks.filter { !Inbox.open(it.second) && Inbox.pending(it.second) } // (answered, not yet
                     val gone = shownAsks.filter { !Inbox.open(it.second) && !Inbox.pending(it.second) } // taken; then Dismissed)
                     items(top, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
-                        OnCard(skin) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
+                        OnCard(skin, a) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
                     }
                     if (unsent.isNotEmpty()) {
                         item(key = "h:unsent") { GroupHead(Wording.Inbox.commentPending) }
@@ -689,16 +692,114 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     }
 }
 
-/** An ask over a theme's scene: on a postcard (its skin's); as it was without one. */
+/** The Inbox's Asks · Pictures, two halves of one rounded bar, the one shown pressed (inboxview's toggles). */
 @Composable
-private fun OnCard(skin: Skin?, content: @Composable () -> Unit) {
+private fun ViewSwitch(modifier: Modifier) {
+    val c = LocalBaude.current
+    Row(modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.10f))) {
+        for ((label, pictures) in listOf(Wording.Inbox.viewAsks to false, Wording.Inbox.viewPictures to true)) {
+            val on = HomePrefs.inboxPictures.value == pictures
+            Box(Modifier.weight(1f).background(if (on) c.fg.copy(alpha = 0.18f) else Color.Transparent)
+                .clickable { HomePrefs.inboxPictures.value = pictures; HomePrefs.save() }
+                .padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                Text(label, style = Type.bold, color = c.fg)
+            }
+        }
+    }
+}
+
+/** Every picture of an ask's latest version (inboxview.gallery_pictures): the ones its body and buttons show, then
+ * the rest it lists. */
+internal fun galleryPictures(v: Msg.InboxVersion): List<Triple<String, String, Msg.InboxPicture>> {
+    val shown = previewed(v)
+    val seen = shown.map { it.first }.toSet()
+    return shown + v.pictures.orEmpty().filter { !it.name.isNullOrBlank() && it.name !in seen }.distinctBy { it.name }
+        .map { Triple(it.name.orEmpty(), it.name.orEmpty(), it) }
+}
+
+/** The Inbox's Pictures (inboxview.Gallery, BaudeInternal#491): every picture in the asks shown, newest first, under a
+ * heading for each day as the sidebar's, two to a row, each its ask's title and who asked and when under it. The
+ * picture opens large; the words open the ask. */
+@Composable
+private fun Gallery(asks: List<Pair<String, Msg.InboxAsk>>, searched: Boolean, modifier: Modifier, open: (String, String) -> Unit) {
+    val c = LocalBaude.current
+    val tiles = asks.sortedByDescending { it.second.at?.toDouble() ?: 0.0 }.flatMap { (h, a) ->
+        val v = a.versions?.lastOrNull()
+        if (v == null) emptyList() else galleryPictures(v).map { Triple(h, a, it) }
+    }
+    if (tiles.isEmpty()) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            Text(if (searched) Wording.Find.noMatches else Wording.Inbox.noPictures, style = Type.body, color = c.dim,
+                textAlign = TextAlign.Center)
+        }
+        return
+    }
+    LazyColumn(modifier.navigationBarsPadding(), contentPadding = androidx.compose.foundation.layout.PaddingValues(10.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        for ((n, day) in tiles.groupBy { daysAgo(it.second.at?.toDouble() ?: 0.0) }.toSortedMap()) {
+            item(key = "g:day:$n") { Text(dayLabel(n), style = Type.bold, color = c.fg, modifier = Modifier.padding(top = 4.dp)) }
+            items(day.chunked(2), key = { row -> "g:" + row.joinToString("|") { (h, a, p) -> Inbox.key(h, a.id) + "/" + p.first } }) { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for ((h, a, p) in row) Box(Modifier.weight(1f)) { GalleryTile(h, a, p) { open(h, a.id.orEmpty()) } }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryTile(host: String, a: Msg.InboxAsk, p: Triple<String, String, Msg.InboxPicture>, open: () -> Unit) {
+    val c = LocalBaude.current
+    val (name, alt, _) = p
+    val version = a.versions.orEmpty().size
+    val k = "${Inbox.key(host, a.id)}/$version/$name"
+    LaunchedEffect(k) { Inbox.fetch(host, a.id.orEmpty(), version, name) }
+    val got = Inbox.pictures[k]
+    val shape = RoundedCornerShape(10.dp)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        val frame = Modifier.fillMaxWidth().aspectRatio(1.6f).clip(shape).background(c.raised)
+            .border(1.dp, c.fg.copy(alpha = 0.12f), shape)
+        if (got == null) Box(frame)
+        else Box(frame) { ImageTouch("ask:$k") { AskMedia(got, alt, ContentScale.Crop, Modifier.fillMaxSize()) } }
+        Column(Modifier.fillMaxWidth().clickable(onClick = open).padding(top = 4.dp)) {
+            val v = a.versions?.lastOrNull()
+            Text(v?.let { askTitle(it) } ?: Inbox.asker(host, a), style = Type.bold, color = c.fg, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text("${Inbox.asker(host, a)} · ${askWhen(a.at?.toDouble())}", style = Type.caption, color = c.dim, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** An ask over a theme's scene: on a card of its skin's set (a postcard, or a short card; a blob's, a tint of it),
+ * picked by its Bot (Skin.askCard), so a Bot's asks look alike; as it was without one. */
+@Composable
+private fun OnCard(skin: Skin?, a: Msg.InboxAsk, content: @Composable () -> Unit) {
     if (skin != null && skin.look("toolCard") == "blob") {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).coversScene().liquid(skin, seed = 3).padding(10.dp)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).coversScene()
+            .liquid(skin, seed = 3, tint = skin.tintOf(skin.askKey(a))).padding(10.dp)) {
             OnPaper(skin.blobPaper.ink) { content() }
         }
         return
     }
     if (skin == null || skin.look("toolCard") != "postcard") { content(); return }
+    val kind = skin.askCard(a)
+    if (kind != "postcard") {
+        val inset = when (kind) {
+            "tag" -> PaddingValues(start = 30.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
+            "letter" -> PaddingValues(start = 24.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
+            "ticket" -> PaddingValues(start = 10.dp, end = 40.dp, top = 10.dp, bottom = 10.dp)
+            "airmail" -> PaddingValues(14.dp)
+            else -> PaddingValues(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
+        }
+        val p = skin.paperOf(kind)
+        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).padding(start = 4.dp, top = 6.dp, bottom = 6.dp)
+            .cardPiece(skin, kind, top = true, bottom = true, seed = a.id.orEmpty().hashCode()).padding(inset)) {
+            OnPaper(p.ink, p.paper) { content() }
+        }
+        return
+    }
     Postcard(skin, Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).padding(start = 4.dp, top = 6.dp, bottom = 6.dp)) {
         content()
     }

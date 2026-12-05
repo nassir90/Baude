@@ -18,7 +18,10 @@
     "browserpane.py:BrowserWindow",
     "browserpane.py:Here",
     "browserpane.py:Stream",
-    "sidepanel.py:SidePanel.bot_changed"
+    "sidepanel.py:SidePanel.bot_changed",
+    "browserpane.py:BrowserPane.ask_pdf",
+    "emissionwindow.py:Window.ask_pdf",
+    "emissioncontrol.py:Control.save_pdf"
   ],
   "copy": [
     "bot_browser",
@@ -92,7 +95,7 @@
     },
     {
       "name": "tab strip",
-      "shows": "Shown only while the Bot's browser has more than one tab: a horizontally scrolling row (no scrollbar, 6 px margins) of linked pairs, each a flat toggle with the tab's title (28 characters, ellipsised; the address if there is no title; 'New tab' if neither; tooltip is the address) and a small flat close (x) button (tooltip 'Close tab'). The selected tab's toggle is active.",
+      "shows": "Shown only while the Bot's browser has more than one tab: the same borderless Adw.TabBar (desktop) / TabStrip (phone) as Emission's own window, with no fine vertical separator lines or tab outline borders; each tab shows its title (or address, or 'New tab'), loading spinner, and close (x) button on the active pill.",
       "copy": [
         "bot_browser.close_tab",
         "browser.new_tab"
@@ -162,6 +165,16 @@
         }
       ],
       "decisions": [
+    {
+      "said": "(BaudeInternal#483, from the owner's Inbox answers, paraphrased) besides the glow round an agent-active page, mark the tabs agents are working in; of three mockups, the glow, without the underline; inset rather than outset",
+      "rule": "Every app's browser tab strip makes the tab a Bot last acted in glow inside its edge in the accent while the Bot's at the browser's tools, with no underline; the tab keeps its size.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#483"
+        }
+      ]
+    },
         {
           "said": "On macOS, grabbing Baude's title bar while a site is open in Emission kills the site; resizing Emission in its own window also seems to kill and restart it.",
           "rule": "Every app that embeds a native web view in its own window keeps the page drawn above the window's own drawing at all times: moving, resizing, maximizing or un-maximizing the window, by any means, never hides the page, reloads it or restarts it. This holds for the Browser page in the side panel, the browser in its own window, and Emission's own window.",
@@ -251,9 +264,10 @@
     },
     {
       "name": "Its own window",
-      "shows": "Moving the browser out puts the same pages and tabs, nothing reloaded, in a window titled '<page title or address> — <Bot name>' (an Emission window, 1180 by 820 the first time and after that where that Bot's (or host's) last one was left, with Emission's own bar: back, forward, reload, address, new tab, the Bot's profile name greyed, plus Restart as Native and Read-only at the end, and Emission's tab bar). The side panel page then shows only the dim title text 'Currently disembodied' with the bar reduced to the Move to Its Own Window toggle (now 'Put Back in the Side Panel'); the address, back, forward, reload, new tab, host picker and Read-only (the window has its own lock) are hidden, and so are the tab strip, prompt cards and message line. Closing the window, or toggling back, puts the browser back in the panel. Browsers that were out when Baude last ran come out again at start, shown behind the main window. Such a window is closed with the Baude window it came from. Keys in the window: Ctrl/Cmd+T new tab, Ctrl/Cmd+W close the tab, Ctrl/Cmd+L focus the address, Ctrl/Cmd+R reload.",
+      "shows": "Moving the browser out puts the same pages and tabs, nothing reloaded, in a window titled '<page title or address> — <Bot name>' (an Emission window, 1180 by 820 the first time and after that where that Bot's (or host's) last one was left, with Emission's own bar: back, forward, reload, address, new tab, the Bot's profile name greyed, Emission's menu (a menu icon: Save as PDF…), plus Restart as Native and Read-only at the end, and Emission's tab bar). The side panel page then shows only the dim title text 'Currently disembodied' with the bar reduced to the Move to Its Own Window toggle (now 'Put Back in the Side Panel'); the address, back, forward, reload, new tab, host picker and Read-only (the window has its own lock) are hidden, and so are the tab strip, prompt cards and message line. Closing the window, or toggling back, puts the browser back in the panel. Browsers that were out when Baude last ran come out again at start, shown behind the main window. Such a window is closed with the Baude window it came from. Keys in the window: Ctrl/Cmd+T new tab, Ctrl/Cmd+W close the tab, Ctrl/Cmd+L focus the address, Ctrl/Cmd+R reload.",
       "text": [
-        "Currently disembodied"
+        "Currently disembodied",
+        "Save as PDF…"
       ],
       "phone": {
         "does": "The browser fills the screen",
@@ -276,6 +290,10 @@
         {
           "by": "key Ctrl+R / Cmd+R (in the window)",
           "does": "reload"
+        },
+        {
+          "by": "menu icon → Save as PDF… (in the window)",
+          "does": "a save dialog (Downloads, the page's title as the name); the Bot's browser makes the PDF where it runs and it is written where chosen; 'Saved <name>' (or 'Couldn't save <name>: <why>') on the message line. Greyed while read-only"
         }
       ],
       "decisions": [
@@ -286,6 +304,16 @@
           "source": [
             {
               "issue": "BaudeInternal#306"
+            }
+          ]
+        },
+        {
+          "said": "Emission, Baude's browser, should export pages as PDF natively if it can (paraphrased)",
+          "rule": "Every app's browser saves the page in front as a PDF made by its own page engine (WebKitGTK prints it to a file in pages; macOS's WKWebView makes it as one long page): Save as PDF… in the browser's menu (Emission's window and a Bot's browser window) asks where with a save dialog, and a Bot's save_pdf tool writes it on the browser's host (a path or folder, else Downloads named after the page; never over an existing file) and answers with its path; a Bot's browser on the phone makes it with the WebView's own printing, in pages, and its host writes it there the same way. Both go through one code path, the same on every engine",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#480"
             }
           ]
         }
@@ -378,12 +406,52 @@
       ]
     },
     {
+      "said": "(BaudeInternal#532, paraphrased) Remove the fine lines and weird styling from Emission's top tabs",
+      "rule": "Emission top tab bars (standalone Emission, disembodied BrowserWindow, the embedded Browser side panel, and Android BrowserPage/BrowserActivity) share one clean borderless tab strip style: no fine vertical separator lines between tabs, no 1dp outline borders around tabs, and no headerbar shade line under the strip on the frame.",
+      "decided": "2026-12-03",
+      "source": [
+        {
+          "issue": "BaudeInternal#532"
+        }
+      ]
+    },
+    {
       "said": "(BaudeInternal#479, paraphrased) opening Send Feedback hides Emission's tabs",
       "rule": "On macOS, an app's native browser page stays shown while a dialog is open over it: only the dialog's sheet is cut out of the page (and the page takes no clicks till it's closed), as a toast is, not the whole page hidden.",
       "decided": "2026-12-03",
       "source": [
         {
           "issue": "BaudeInternal#479"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#531, paraphrased) watching a Bot's browser from the phone, it gets into a state where taps on the page stop working",
+      "rule": "A right click made from elsewhere (a long-press on the phone, a right click on a streamed page) or by a Bot's click tool gives the page its own right click (mousedown, contextmenu and mouseup at that point, so a site's own menu opens), never the engine's native context menu, which nobody driving from elsewhere sees and which would swallow the next click.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#531"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#430, paraphrased) switching tabs on a remote, streamed Emission is extremely slow",
+      "rule": "A streamed browser's tab switches as soon as its tab is picked, whatever is loading: what the Browser page asks (from_pane: address, back, forward, reload, new tab, keys, clicks) is answered as soon as it's done, its page's loading shown in the frames, and Emission's input queue waits only while input is being done, never on a page loading after it (a Bot's own requests are still answered once their page has loaded).",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#430"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#485, paraphrased) Emission should have an embedded PDF viewer, perhaps PDF.js bundled with Emission",
+      "rule": "Every app's browser shows a PDF it goes to (sent as a PDF, or as a download named .pdf) in a PDF viewer in the same tab, never a download or a blank page: its address stays the PDF's, so back, forward and reload work as on any page. On Linux (WebKitGTK, whose own viewer, where it's built in, is a frame a Bot's tools can't read) that viewer is the browser's own bundled PDF.js, which fetches nothing from the network itself, and a Bot's get_page_text reads the PDF's text, every page; macOS's WebKit keeps its own viewer.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#485"
         }
       ]
     }

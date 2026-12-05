@@ -257,9 +257,12 @@ class WindowDrafts:
 
     def reattached_draft(self):
         """(the open chat attached again: its host back, say) What's been typed since its host last took it saved to
-        it; else what it has, if it's had a write since. Its queue as its host has it."""
+        it; else what it has, if it's had a write since. Its queue as its host has it, and what was queued here
+        meanwhile added to it."""
         if isinstance(self.proc, baudelib.client.RemoteProc):
             self.host_queue_in(self.proc.queue)
+            for t in [t for t in self.queued if t.hosted is False]:
+                self.queue_to_host(t)
             self.box_draft.reattached(self.proc.draft)
 
     def put_host_text(self, text):
@@ -2026,6 +2029,20 @@ class WindowDrafts:
             self.inbox_header(True, meta.NAME)
         self.panel.meta.composer.grab_focus()
 
+    def show_shared(self):
+        """The Shared docs in the main area, as Meta is (their row under Meta lit: SessionSidebar.main_shown), read
+        again as they're shown (BaudeInternal#448)."""
+        cover = self.capture_cover()
+        if cover is not None:
+            cover.close()
+        if self.completer.visible():
+            self.completer.hide()
+        self.refs.forget()
+        if self.main_stack.get_visible_child_name() != "shared":
+            self.main_stack.set_visible_child_name("shared")
+            self.inbox_header(True, wording.say("shared_docs.title"))
+        self.shared_page.show()
+
     def _focus_moved(self, _pspec):
         focus = self.get_focus()
         if focus is not None and not focus.is_ancestor(self.panel.meta):
@@ -2041,7 +2058,7 @@ class WindowDrafts:
         if self.main_stack.get_visible_child_name() == "meta":  # (what was there before it, as it was: its tab)
             back = getattr(self, "meta_back", "chat")
             self.main_stack.set_visible_child_name(back)
-            self.inbox_header(back == "inbox")
+            self.inbox_header(back in ("inbox", "shared"), wording.say("shared_docs.title") if back == "shared" else None)
         if focus is not None and not focus.is_ancestor(meta_chat):
             return
         page = self.tabs.current()

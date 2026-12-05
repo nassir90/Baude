@@ -8,7 +8,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,8 +16,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -257,21 +254,17 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
             }
         }
         val tabs = state?.tabs.orEmpty()
-        if (tabs.size > 1) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-            .padding(start = 6.dp, end = 6.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (t in tabs) {
-                val id = t.tab.orEmpty()
-                val picked = id == tab
-                Row(Modifier.clip(RoundedCornerShape(8.dp)).background(if (picked) c.fg.copy(alpha = 0.10f) else c.frame)
-                    .border(1.dp, c.rule, RoundedCornerShape(8.dp)), verticalAlignment = Alignment.CenterVertically) {
-                    val label = t.title.orEmpty().ifBlank { t.url.orEmpty() }.ifBlank { Wording.Browser.newTab }
-                    Text(if (label.length > 28) label.take(27) + "…" else label, style = Type.caption, color = c.fg, maxLines = 1,
-                        modifier = Modifier.clickable { call(JSONObject().put("op", "select_tab").put("tab", id)) }
-                            .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp).widthIn(max = 180.dp))
-                    IconButton(Adwaita.WindowClose, Wording.BotBrowser.closeTab) { call(JSONObject().put("op", "close_tab").put("tab", id)) }
-                }
-            }
-        }
+        TabStrip(
+            tabs = tabs.map { t ->
+                Shown(t.tab.orEmpty(), t.title.orEmpty().ifBlank { t.url.orEmpty() }.ifBlank { Wording.Browser.untitledTab }, t.loading == true,
+                    acting = acting && t.acted == true)
+            },
+            selected = tab,
+            pick = { call(JSONObject().put("op", "select_tab").put("tab", it)) },
+            close = { call(JSONObject().put("op", "close_tab").put("tab", it)) },
+            enabled = on,
+            autohide = true,
+        )
         for (p in state?.prompts.orEmpty()) PromptCard(p) { accept, text ->
             call(JSONObject().put("op", "answer_prompt").put("id", p.optString("id")).put("accept", accept).apply {
                 if (text != null) put("text", text) })
@@ -333,7 +326,7 @@ private fun Modifier.pointerTaps(bmp: ImageBitmap, picture: IntSize, state: () -
             if (readOnly()) return
             val (x, y) = css(p, bmp, picture, state()) ?: return
             call(JSONObject().put("op", "click").put("x", x).put("y", y).put("css", true).put("press", press)
-                .put("quick", true).put("button", button))
+                .put("button", button))
         }
         detectTapGestures(onTap = { click(it, 1, "left") }, onDoubleTap = { click(it, 2, "left") },
             onLongPress = { click(it, 1, "right") })
@@ -349,7 +342,7 @@ private fun Modifier.pointerTaps(bmp: ImageBitmap, picture: IntSize, state: () -
             val p = at ?: return
             if (dx == 0.0 && dy == 0.0) return
             call(JSONObject().put("op", "scroll").put("x", p.first).put("y", p.second).put("css", true)
-                .put("dx", Math.round(dx).toInt()).put("dy", Math.round(dy).toInt()).put("quick", true))
+                .put("dx", Math.round(dx).toInt()).put("dy", Math.round(dy).toInt()))
             dx = 0.0
             dy = 0.0
             last = System.currentTimeMillis()

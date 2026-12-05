@@ -21,7 +21,7 @@ import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos
 import refkinds  # noqa: E402
 import markdownview  # noqa: E402
 import chatparts  # noqa: E402
-from baudelib import atomicfile, fileuri, models, wording  # noqa: E402  (what runs a model; its words, Baude's: schema/copy)
+from baudelib import atomicfile, fileuri, models, paths, wording  # noqa: E402  (what runs a model; its words, Baude's: schema/copy)
 from baudelib.transcripts import (  # noqa: E402
     ref_epoch, rewind_mark, started_outside, strip_reminders, task_notification, typed_at,
 )
@@ -1292,10 +1292,9 @@ def recent_sessions(limit=80):
 def short_dir(d):
     if not d:
         return ""
-    home = os.path.expanduser("~")
     if "scratch-workspaces" in d:
         return wording.say("chats.no_folder_desktop")
-    return "~" + d[len(home):] if d.startswith(home) else d
+    return paths.tilde(d)
 
 
 # ---------------------------------------------------------------- the logo

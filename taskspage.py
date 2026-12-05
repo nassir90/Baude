@@ -4,7 +4,6 @@ tool). The list of them; a task's page (its triggers, inputs and runs); a run's 
 the Bot's answers, the chats it started and how they are). Each read from the Bot's host and set there."""
 import datetime
 import json
-import os
 import time
 
 import gi
@@ -13,7 +12,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 
-from baudelib import wire, wording  # noqa: E402
+from baudelib import paths, wire, wording  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
 from baudelib.tasks import LOG_SHOWN, MAX_EVERY, MIN_EVERY  # noqa: E402
 from markdownview import CodeBlock  # noqa: E402
@@ -46,11 +45,7 @@ def kind_icon(kind):
 def when(t):
     """What fires a trigger, said: every 2 hours; weekdays at 09:00; push to main in ~/site."""
     if t.get("kind") == "git_push":
-        repo = t.get("repo") or ""
-        home = os.path.expanduser("~")
-        if repo == home or repo.startswith(home + os.sep):
-            repo = "~" + repo[len(home):]
-        return wording.say("tasks.push_to", branch=t.get("branch") or "", repo=repo)
+        return wording.say("tasks.push_to", branch=t.get("branch") or "", repo=paths.tilde(t.get("repo") or ""))
     if t.get("every"):
         m = t["every"]
         return wording.say("tasks.every_hours", n=m // 60) if m % 60 == 0 and m >= 120 else (

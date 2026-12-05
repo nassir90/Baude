@@ -728,10 +728,7 @@ def remote_path(path, r):
     """A folder on a server as people say it there: its home folder is ~ (this machine's own: pretty_path)."""
     if baudelib.client.is_here(r.info):
         return pretty_path(path)
-    home = (r.info.get("home") or "").rstrip("/")
-    if home and path and (path == home or path.startswith(home + "/")):
-        return "~" + path[len(home):]
-    return path
+    return paths.tilde(path, r.info.get("home") or "")
 
 
 _CHECKOUTS = {}

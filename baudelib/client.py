@@ -18,7 +18,7 @@ import threading
 import time
 import urllib.parse
 
-from baudelib import atomicfile, claude, counters, errorbook, mesh, selfupdate, toolnames, wire, wording
+from baudelib import atomicfile, claude, counters, errorbook, mesh, paths, selfupdate, toolnames, wire, wording
 
 FORGET_S = 7 * 86400
 RETRY_S = (1, 2, 5, 10, 30)  # a dead host is tried again after these, then every last one
@@ -29,7 +29,7 @@ UNREACHED = ("the server isn't there", "the server didn't answer", "the server's
 
 
 def network_home():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "network")
+    return paths.data_dir("baude", "network")
 
 
 def _subagent_file(name):

@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.parse
 
-from baudelib import accounts, atomicfile, autofix, fileuri, desktopchats, emissiontools, models, transcripts, wire
+from baudelib import accounts, atomicfile, autofix, desktopchats, emissiontools, fileuri, models, paths, transcripts, wire
 
 
 IDLE_S = 30 * 60
@@ -69,7 +69,7 @@ def _what(description, command=None):
 
 
 def state_home():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "server")
+    return paths.data_dir("baude", "server")
 
 
 def kept_sessions(state_dir=None):
@@ -152,11 +152,10 @@ def trash(path):
     import datetime
     import shutil
     name = os.path.basename(path.rstrip("/"))
-    data = os.environ.get("XDG_DATA_HOME")
-    if sys.platform == "darwin" and not data:
+    if sys.platform == "darwin" and not os.environ.get("XDG_DATA_HOME"):
         folder, info = os.path.expanduser("~/.Trash"), None
     else:
-        base = os.path.join(data or os.path.expanduser("~/.local/share"), "Trash")
+        base = paths.data_dir("Trash")
         folder, info = os.path.join(base, "files"), os.path.join(base, "info")
         os.makedirs(info, mode=0o700, exist_ok=True)
     os.makedirs(folder, mode=0o700, exist_ok=True)

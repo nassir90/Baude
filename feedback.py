@@ -19,7 +19,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
-from baudelib import atomicfile, wording  # noqa: E402
+from baudelib import atomicfile, paths, wording  # noqa: E402
 from fixes import gh, gh_path, code_repo, upload_note_pictures, upload_pictures, known_submit_issue_target, submit_issue_target  # noqa: E402,F401
 import pointers  # noqa: E402
 from widgets import FEEDBACK_KEY, ZOOM_MODS, dialog_tabs, discard, fit_size, scaled_texture, screen_scale, walk  # noqa: E402,F401
@@ -27,7 +27,6 @@ from imageviews import FixedPicture  # noqa: E402,F401
 from chatparts import ShutBar  # noqa: E402,F401
 import composerview  # noqa: E402
 from composerview import ComposerMarkdown, ComposerView, no_text_drag  # noqa: E402,F401
-from pickers import _data_home  # noqa: E402,F401
 
 
 # ----------------------------------------------------------------- window --
@@ -37,7 +36,7 @@ from pickers import _data_home  # noqa: E402,F401
 # with regions you mark), saved under ~/.local/share/baude/feedback/<time>/, and filed as an issue (issues).
 
 def feedback_dir():
-    return os.path.join(_data_home(), "baude", "feedback")
+    return paths.data_dir("baude", "feedback")
 
 
 def _visible_rect(widget, root):

@@ -7,6 +7,8 @@ import time
 
 from gi.repository import Gio, GLib
 
+from widgets import at_end, from_end, scroll_end
+
 LIVE_SECONDS = 60  # a transcript written to this recently is probably open somewhere else
 TURN_OPEN_SECONDS = 600  # mid-turn yet silent this long: whatever ran it has probably stopped
 _TURN_END = re.compile(r'"stop_reason":\s*"(?:end_turn|stop_sequence|max_tokens|refusal)"')
@@ -205,7 +207,7 @@ class FollowEnd:
                 return  # not the reader: GTK settling while the view eases down
             self.stop_glide()  # the reader scrolled up mid-glide: let them
         # follow new content only once the reader is all the way down (being near isn't enough)
-        self.stick = adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1
+        self.stick = at_end(adj)
 
     def put(self, value):
         self.auto, self.last_set = True, value
@@ -215,8 +217,7 @@ class FollowEnd:
             self.auto = False
 
     def to_end(self):
-        adj = self.scroller.get_vadjustment()
-        self.put(adj.get_upper() - adj.get_page_size())
+        self.put(scroll_end(self.scroller.get_vadjustment()))
 
     def laid_out(self, *_):
         """Keep the newest content in view, right after each layout pass. (Set from notify::upper,
@@ -227,11 +228,11 @@ class FollowEnd:
         adj = self.scroller.get_vadjustment()
         page = adj.get_page_size()
         if getattr(self.scroller, "held", False):  # (where it's put, it's been read to)
-            self.stick = adj.get_value() + page >= adj.get_upper() - 1
+            self.stick = at_end(adj)
             return
         if not self.stick or self.glide is not None:
             return
-        gap = adj.get_upper() - page - adj.get_value()
+        gap = from_end(adj)
         if gap <= 0.5:
             return
         if gap <= page / 3 or gap > page * 4:  # a line or two: pin; a whole session: just go there
@@ -245,7 +246,7 @@ class FollowEnd:
             return False
         origin, start, _tick = self.glide
         adj = self.scroller.get_vadjustment()
-        target = adj.get_upper() - adj.get_page_size()  # it may grow again while gliding
+        target = scroll_end(adj)  # it may grow again while gliding
         t = min(1.0, (clock.get_frame_time() - start) / self.GLIDE_US)
         self.put(origin + (target - origin) * (1 - (1 - t) ** 3))  # ease-out
         if t >= 1.0:

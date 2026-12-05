@@ -3,6 +3,7 @@
 Unexplained, a view's place through a zoom (ZoomPlace), the notes' text (NotesView), a page's Undo (PageHistory), an
 edit's Accept and Reject (EditControls) and what a DiaryEditor needs of its window (EditorHost).
 """
+import io
 import itertools
 import json
 import os
@@ -29,7 +30,7 @@ import lookupgit  # noqa: E402
 import pointers  # noqa: E402  (the pointer's shape: beside this file)
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; beside this file)
 import panels  # noqa: E402
-from baudelib import tokens  # noqa: E402  (its measures, Baude's: schema/tokens)
+from baudelib import atomicfile, tokens  # noqa: E402  (its measures, Baude's: schema/tokens)
 from baudelib import paths  # noqa: E402
 from baudelib import wording  # noqa: E402  (its words, Baude's: schema/copy)
 import baudelib.client  # noqa: E402  (the hosts, as Baude has them: another's notebooks, through its host process)
@@ -273,23 +274,16 @@ def export_zip(path, notebooks, extras=False):
     notebooks: a copy, this is to run off the main loop: it reads every chat a notebook has to do with, and they can be large."""
     transcripts = [(p, *session_info(p)) for p in chat_transcripts()] if extras else None
     texts = {}  # (a chat of two notebooks: read once)
-    tmp = path + ".tmp"
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    try:
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-            for name, text in zip_entries(notebooks, transcripts):
-                if isinstance(text, tuple):
-                    if text[0] not in texts:
-                        texts[text[0]] = chat_text(*text)
-                    text = texts[text[0]]
-                if text.strip():
-                    z.writestr(name.replace(os.sep, "/"), text.encode("utf-8", "replace"))
-        with open(tmp, "rb") as f:
-            os.fsync(f.fileno())  # (on the disk before it takes the last one's place)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    out = io.BytesIO()  # (smaller than the texts it's made of, which are in memory already)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in zip_entries(notebooks, transcripts):
+            if isinstance(text, tuple):
+                if text[0] not in texts:
+                    texts[text[0]] = chat_text(*text)
+                text = texts[text[0]]
+            if text.strip():
+                z.writestr(name.replace(os.sep, "/"), text.encode("utf-8", "replace"))
+    atomicfile.write(path, out.getvalue(), sync=True, strict=True)  # (sync: on the disk before it takes the last one's place)
 
 
 _ZIPPED = {}  # (a transcript's path: [its mtime, size and whether it can be read; its (title, cwd); what its chat comes to in a zip]: zip_sizes)
@@ -899,7 +893,7 @@ class ZoomPlace:
         where _hold put it, or pushed back to the end of what's laid out (no hand did that: messages are hidden), it
         stands as it was."""
         job, adj = self.job, self.scroll.get_vadjustment()
-        value, at_end = adj.get_value(), adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1
+        value, at_end = adj.get_value(), widgets.at_end(adj)
         if (kept := job["kept"]) is not None and (abs(value - kept) <= 0.5 or value < kept and at_end):
             return
         job["bottom"] = at_end
@@ -987,7 +981,7 @@ class ZoomPlace:
             return
         mark, to = job.get("mark"), None
         if job["bottom"]:
-            to = adj.get_upper() - adj.get_page_size()
+            to = widgets.scroll_end(adj)
         elif mark is not None and mark[0].get_mapped() and (y := self._char_y(mark[0], mark[1])) is not None:
             to = y - mark[2]  # (the line that was at the top, where it was)
         elif job["through"] is not None and (at := self.extent(job["anchor"])) is not None:
@@ -1034,7 +1028,7 @@ class ZoomPlace:
         through = (adj.get_value() - at[0]) / at[1] if at and at[1] > 0 else None
         for unit in near:
             self._hide(unit)
-        self.away = anchor, above, below, near, (adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1, through)
+        self.away = anchor, above, below, near, (widgets.at_end(adj), through)
 
 
 class DiaryPlace(ZoomPlace):

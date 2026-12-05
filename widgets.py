@@ -9,7 +9,6 @@ panels.py; the large view in lightbox.py; a chat's selection and ⌘F in chatfin
 pickers.py; the CSS, the theme and the accent in theming.py; the mesh's dialogs in meshui.py.
 """
 import glob
-import json
 import math
 import os
 import re
@@ -380,11 +379,7 @@ SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader",
 
 
 def load_settings():
-    try:
-        with open(_settings_path()) as f:
-            settings = json.load(f)
-    except (OSError, ValueError):
-        return {}
+    settings = atomicfile.read_json(_settings_path(), {})
     for old, new in SETTINGS_RENAMED.items():
         if old in settings and new not in settings:
             settings[new] = settings[old]
@@ -960,6 +955,21 @@ def settings_page():
             clamp.set_maximum_size(100_000)
             clamp.set_tightening_threshold(100_000)
     return page
+
+
+def scroll_end(adj):
+    """The furthest an adjustment scrolls: its upper less its page."""
+    return adj.get_upper() - adj.get_page_size()
+
+
+def from_end(adj):
+    """How far an adjustment is from its end: what's below (or right of) the view."""
+    return scroll_end(adj) - adj.get_value()
+
+
+def at_end(adj, slack=1):
+    """Whether an adjustment is scrolled to its end, to within slack px."""
+    return from_end(adj) <= slack
 
 
 def paned_rule(paned):

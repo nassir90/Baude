@@ -648,10 +648,7 @@ class Remote:
                     with open(path, "ab") as fh:
                         fh.write(data)
             elif data or f.get("offset") != at or name not in had:  # (new, changed, or shorter there)
-                os.makedirs(folder, exist_ok=True)
-                with open(os.path.join(folder, f".{name}.tmp"), "wb") as fh:
-                    fh.write(data)
-                os.replace(os.path.join(folder, f".{name}.tmp"), path)
+                atomicfile.write(path, data, strict=True)
             if isinstance(f.get("mtime"), int) and os.path.exists(path) and \
                     (not data or (f.get("next") or 0) >= (f.get("size") or 0)):  # (as it is there, all of it)
                 os.utime(path, ns=(f["mtime"], f["mtime"]))

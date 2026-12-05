@@ -318,8 +318,7 @@ class WindowSignal:
 
     def chat_at_end(self):
         """Whether the chat's scrolled all the way down: its end on screen."""
-        adj = self.scroller.get_vadjustment()
-        return adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1
+        return widgets.at_end(self.scroller.get_vadjustment())
 
     def shown_upto(self, r, sid):
         """How much of a host's chat's transcript this window has drawn: as far as it's read it (Tail), or, its agent

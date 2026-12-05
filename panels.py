@@ -1056,7 +1056,7 @@ def scroll_place(scroller):
     adj = scroller.get_vadjustment()
     if adj.get_page_size() <= 0:
         return None
-    return {"value": adj.get_value(), "at_end": adj.get_value() + adj.get_page_size() >= adj.get_upper() - 40}
+    return {"value": adj.get_value(), "at_end": widgets.at_end(adj, 40)}
 
 
 def hold_place(scroller, place, seconds=2.0):

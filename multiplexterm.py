@@ -23,6 +23,9 @@ except (ValueError, ImportError):
 from gi.repository import Adw, Gdk, GLib, Graphene, Gtk, Pango  # noqa: E402
 from baudelib import clearrelay, deps, multiplexlink, tokens, wording  # noqa: E402
 
+if Vte is not None and not deps.gi_loads("Vte", "3.91", "Terminal"):  # (its typelib here, its library not loading: a
+    Vte = None                                                         # terminal can't be made, said as missing, #563)
+
 SCROLLBACK = 10000  # (lines kept above the screen)
 SETTLE_S = 0.4  # (no output this long: what was typed has had its answer, as far as a Bot's told)
 SETTLE_MOST_S = 5  # (and no longer waited for, after typing)

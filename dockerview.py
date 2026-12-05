@@ -6,31 +6,21 @@ client: everything it shows and does is asked of the host picked in the window's
 too), through the wire's docker and docker_follow ops (baudelib/hostdocker.py); a shell is a terminal run there
 (the terminal op), its command the host's. Its window is a host (what it asks of one: input, to focus when it
 closes)."""
-import threading
 import time
-import weakref
 
 import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from widgets import (  # noqa: E402
-    over_window,
-    copy_button, ensure_icons, find_label, inside, insert_actions, load_settings, paned_grip, save_settings, time_tip,
-    view_bar, _scales,
-)
-from imageviews import Fade, RefreshButton  # noqa: E402
+from widgets import load_settings, save_settings  # noqa: E402
 from pickers import ellipsize_dropdown  # noqa: E402
-from codeview import CodeView  # noqa: E402
-from baudelib import tokens, wire, wording  # noqa: E402
+from baudelib import wire, wording  # noqa: E402
 import kubehost  # noqa: E402
-from kubedock import KubeDock, LogsTab, ShellTab  # noqa: E402
-from kubeview import ColumnFilters, KubeRow, _KUBE_ORDER, kube_order  # noqa: E402
-import viewwindow  # noqa: E402
+from kubedock import LogsTab, ShellTab  # noqa: E402
+from kubeview import KubeRow, ResourceView  # noqa: E402
 
-REFRESH_S = 10  # (the list read again this often while the view's open, as the Kubernetes view's unwatched ones)
 HEADINGS = {"running": "docker.remove_container_heading", "containers": "docker.remove_container_heading",
             "images": "docker.remove_image_heading", "volumes": "docker.remove_volume_heading",
             "networks": "docker.remove_network_heading", "compose": "docker.remove_compose_heading"}
@@ -40,85 +30,6 @@ LABELS = {"start": "new_session.start", "stop": "common.stop", "restart": "share
           "remove": "common.remove"}
 DOING = {"start": "docker.starting", "stop": "docker.stopping", "restart": "docker.restarting",
          "remove": "docker.removing"}
-
-
-def ask(host, msg, done):
-    """A docker request of the host (kubehost.Host's: another one's Remote, or this machine's own host process, over
-    its socket): done(reply) on the main thread; an error's reply is {"error": why}."""
-    if not host.here:
-        return host.ask("docker", msg, done)
-
-    def run():
-        try:
-            ch, _info = wire.reach(host.where, timeout=10)
-            try:
-                ch.send({"op": "docker", "req": 1, **{k: v for k, v in msg.items() if v is not None}})
-                while (r := ch.reply()) is not None and r.get("req") != 1:
-                    pass
-            finally:
-                ch.close()
-        except (OSError, ValueError) as e:
-            r = {"op": "error", "error": str(e)}
-        r = r or {"op": "error", "error": wording.say("host_status.no_answer")}
-        r = {"error": wire.said(r) or wording.say("host_status.no_answer")} if r.get("op") == "error" else r
-        GLib.idle_add(lambda: done(r) and False)
-    threading.Thread(target=run, daemon=True, name="docker").start()
-
-
-class Follow:
-    """A docker_follow on a host, on a connection of its own (the host ends its docker when that goes): on_text(f,
-    text) as the log's lines come, on_end(f, code, said) once it ends by itself; both on the main thread."""
-    REQ = 1
-
-    def __init__(self, where, msg, on_end, on_text):
-        self.on_end, self.on_text, self.ch, self.stopped = on_end, on_text, None, False
-        threading.Thread(target=self._run, args=(where, msg), daemon=True, name="docker-follow").start()
-
-    def _run(self, where, msg):
-        try:
-            ch, _info = wire.reach(where, timeout=15)
-        except (OSError, ValueError) as e:
-            GLib.idle_add(self._ended, 1, str(e) or wording.say("host_status.no_answer"))
-            return
-        self.ch = ch
-        if self.stopped:
-            ch.close()
-            return
-        ch.keep_alive()
-        ch.send({"op": "docker_follow", "req": self.REQ, **msg})
-        end = (1, wording.say("host_status.connection_dropped"))
-        try:
-            for r in ch:
-                if r.get("req") != self.REQ:
-                    continue
-                if r.get("op") == "docker_text":
-                    GLib.idle_add(self._text, r.get("text") or "")
-                elif r.get("op") == "docker_end":
-                    end = (r.get("code") or 0, r.get("said") or "")
-                    break
-                elif r.get("op") == "error":
-                    end = (1, wire.said(r))
-                    break
-        except (OSError, ValueError) as e:
-            end = (1, str(e))
-        ch.close()
-        GLib.idle_add(self._ended, *end)
-
-    def _text(self, text):
-        if not self.stopped:
-            self.on_text(self, text)
-        return False
-
-    def _ended(self, code, said):
-        if not self.stopped:
-            self.stopped = True
-            self.on_end(self, code, said)
-        return False
-
-    def stop(self):
-        self.stopped = True
-        if self.ch is not None:
-            self.ch.close()
 
 
 class DockerLogs(LogsTab):
@@ -135,11 +46,11 @@ class DockerLogs(LogsTab):
         self.stop()
         self.logs.load("", "pod.log")
         self.follow_logs(True)
-        self.tail = Follow(self.host.where, {"what": "logs", "context": self.pod_key[0], "page": self.page,
-                                             "id": self.oid}, self._end, self._text)
+        self.tail = kubehost.Follow(self.host.where, {"what": "logs", "context": self.pod_key[0], "page": self.page,
+                                                      "id": self.oid}, self._end, self._text, op="docker")
         self.state.set_label(wording.say("kube.following"))
 
-    def _end(self, tail, code, said):
+    def _end(self, tail, code, said, _removed=False):
         if tail is not self.tail:
             return
         self.tail = None
@@ -159,12 +70,7 @@ class DockerShell(ShellTab):
     def start(self):
         import multiplexterm
         self.stop()
-        if (dep := multiplexterm.missing()) is not None:  # (what the shell shows instead: VTE, and how it's installed)
-            import depsview
-            if self.slot.get_first_child() is None:
-                missing = depsview.Missing()
-                missing.show(dep, "multiplex.terminal_menu")
-                self.slot.append(missing)
+        if self.show_missing():
             return
         context, _c, name = self.pod_key
         term = multiplexterm.HostedTerminal(self.host.where, argv=self.argv, title=f"{name} · {context}",
@@ -180,158 +86,38 @@ class DockerShell(ShellTab):
             self.state.set_label(wording.say("docker.exited", code=status))
 
 
-class DockerView(Gtk.Box):
+class DockerView(ResourceView):
     """☰ → Docker: the host's Docker, laid out as the Kubernetes view is (see this module's docstring). The top bar:
     the context, a filter (Ctrl+F), Refresh. The sidebar: the categories. The table: a page's objects, sorted by any
     column; a row ends with its log, a shell (a running container's) and ⋮ (Start, Stop, Restart, Remove…, as it
     is). Selecting a row inspects it beside the table. Esc closes the picked dock tab, then the inspect, then the
     view."""
+    TITLE, OUTPUT, COLUMN_SETTING, ACTIONS = "window.docker", "docker.output", "docker_hidden", "docker"
+    PAGE_KEY, DETAILS_SHARE, CHARS = "key", 0.62, (60, 40)
 
     def __init__(self, win):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, visible=False, focusable=True)
-        over_window(self)
-        ensure_icons()
-        self.win, self.contexts, self.context, self.sections = win, [], None, []
+        super().__init__(win)
+        self.sections, self.fault = [], None
         self.page = {"title": "Running", "key": "running", "what": "running containers"}
-        self.table_page = self.table_cols = None
-        self.store = self.filter = self.selection = self.table = None
-        self.col_filters = ColumnFilters("docker_hidden", self.refilter)  # (a column's values, ticked: kubeview's)
-        self.generation, self.loading, self.timer, self.syncing, self.note = 0, False, None, False, None
-        self.fault = None
-        self.found = weakref.WeakKeyDictionary()
-        self.host = kubehost.Host(None, {"via": "local"}, wording.say("senders.local"))
-        self.last_context = {}
-        self.inspected = None  # (the row whose inspect is shown: its id)
-        bar = view_bar()
-        title = Gtk.Label(label=wording.say("window.docker"))
-        title.add_css_class("heading")
-        bar.append(title)
-        self.host_label = viewwindow.host_label()
-        bar.append(self.host_label)
+
+    def pickers(self):
         self.context_dd = ellipsize_dropdown(Gtk.DropDown.new_from_strings([]), 32)
         self.context_dd.set_tooltip_text(wording.say("docker.context_tip"))
         self.context_dd.connect("notify::selected", self.on_pick)
-        bar.append(self.context_dd)
-        self.search = Gtk.SearchEntry(placeholder_text=wording.say("kube.filter"), width_chars=22,
-                                     tooltip_text=wording.say("kube.filter_tip"))
-        self.search.connect("search-changed", lambda *_: self.refilter())
-        self.search.connect("stop-search", lambda e: e.set_text("") if e.get_text() else self.escape())
-        bar.append(self.search)
-        bar.append(Gtk.Box(hexpand=True))
-        self.refresh_btn = RefreshButton(tooltip_text=wording.say("common.read_again"))
-        self.refresh_btn.connect("clicked", lambda *_: self.load())
-        bar.append(self.refresh_btn)
-        self.out = viewwindow.Out(self, bar, wording.say("window.docker"), self.search)
-        self.append(Gtk.WindowHandle(child=bar))
-        self.side = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
-        self.side.add_css_class("navigation-sidebar")
-        self.side.add_css_class("kube-side")
-        self.side.connect("row-selected", self.on_side)
-        side_scroll = Gtk.ScrolledWindow(child=self.side, hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                         width_request=tokens.px("kube.sidebar-width"))
-        self.table_scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
-        self.fade = Fade(self.table_scroll)
-        self.status = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
-        self.status.add_css_class("kube-status-line")
-        table_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.table_stack = Gtk.Stack(vexpand=True, hexpand=True)
-        self.table_stack.add_named(self.table_scroll, "table")
-        self.table_stack.add_named(self.build_error(), "error")
-        import depsview
-        self.missing = depsview.Missing(again=self.read_contexts)
-        self.table_stack.add_named(self.missing, "missing")
-        table_box.append(self.table_stack)
-        table_box.append(self.status)
-        self.details = CodeView()
-        self.details_fade = Fade(self.details)
-        head = Gtk.Box(spacing=6, margin_start=10, margin_end=6, margin_top=6)
-        self.details_title = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
-        self.details_title.add_css_class("heading")
-        head.append(self.details_title)
+        return [self.context_dd]
+
+    def details_extras(self):
         self.format_dd = Gtk.DropDown.new_from_strings(["JSON", "YAML"])
         self.format_dd.set_selected(1 if load_settings().get("docker_inspect") == "yaml" else 0)
         self.format_dd.set_tooltip_text(wording.say("docker.format_tip"))
         self.format_dd.connect("notify::selected", lambda *_: self.syncing or (
             save_settings(docker_inspect=self.fmt()), self.inspect(again=True)))
-        head.append(self.format_dd)
-        hide = Gtk.Button(icon_name="window-close-symbolic", tooltip_text=wording.say("kube.hide"))
-        hide.add_css_class("flat")
-        hide.connect("clicked", lambda *_: self.hide_details())
-        head.append(hide)
-        self.details_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False, width_request=360)
-        self.details_box.append(head)
-        self.details_box.append(self.details)
-        self.right = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=table_box,
-                                          end_child=self.details_box, resize_start_child=True,
-                                          resize_end_child=False, shrink_end_child=False))
-        self.dock = KubeDock()
-        self.dock_split = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, start_child=inside(self.right),
-                                               end_child=self.dock, resize_start_child=True, resize_end_child=False,
-                                               shrink_end_child=False))
-        self.dock_split.add_css_class("main-split")
-        body = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=side_scroll,
-                                    end_child=self.dock_split, resize_start_child=False, shrink_start_child=False,
-                                    vexpand=True))
-        body.add_css_class("main-split")
-        self.append(body)
-        keys = Gtk.EventControllerKey()
-        keys.connect("key-pressed", lambda _c, kv, _k, _s: (self.escape(), True)[1] if kv == Gdk.KEY_Escape else False)
-        self.add_controller(keys)
-        actions = Gio.SimpleActionGroup()  # (a row's buttons: the view's actions, the row's id their target)
-        for name, fn in (("logs", self.show_logs), ("shell", self.show_shell),
-                         *((a, lambda oid, a=a: self.act(oid, a)) for a in ("start", "stop", "restart", "remove"))):
-            act = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
-            act.connect("activate", lambda _a, target, fn=fn: fn(target.get_string()))
-            actions.add_action(act)
-        insert_actions(self, "docker", actions)
+        return [self.format_dd]
 
-    def build_error(self):
-        """What's shown instead of the table when Docker can't be reached: why, the command that starts it to copy,
-        Try Again, and all docker wrote, folded away (as the Kubernetes view's)."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER,
-                      halign=Gtk.Align.CENTER, margin_start=24, margin_end=24, margin_top=24, margin_bottom=24)
-        box.add_css_class("kube-error")
-        icon = Gtk.Image(icon_name="dialog-warning-symbolic", pixel_size=2 * _scales["icon_px"])
-        icon.add_css_class("dim-label")
-        box.append(icon)
-        self.error_title = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
-        self.error_title.add_css_class("title-3")
-        box.append(self.error_title)
-        self.error_why = Gtk.Label(wrap=True, selectable=True, justify=Gtk.Justification.CENTER, max_width_chars=72)
-        self.error_why.add_css_class("dim-label")
-        box.append(self.error_why)
-        self.error_fix = Gtk.Label(selectable=True, xalign=0)
-        self.error_fix.add_css_class("mono")
-        copy = copy_button(self.error_fix.get_label, "kube.copied_try_again")
-        self.error_fix_row = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER)
-        self.error_fix_row.add_css_class("kube-error-fix")
-        self.error_fix_row.append(self.error_fix)
-        self.error_fix_row.append(copy)
-        box.append(self.error_fix_row)
-        again = Gtk.Button(label=wording.say("common.try_again"), halign=Gtk.Align.CENTER)
-        again.add_css_class("pill")
-        again.connect("clicked", lambda *_: self.load(switch=True))
-        box.append(again)
-        self.error_said = Gtk.Label(selectable=True, xalign=0, yalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
-        self.error_said.add_css_class("mono")
-        self.error_more = Gtk.Expander(label=wording.say("docker.output"), child=Gtk.ScrolledWindow(
-            child=self.error_said, propagate_natural_height=True, max_content_height=220,
-            hscrollbar_policy=Gtk.PolicyType.NEVER))
-        box.append(self.error_more)
-        return Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER)
-
-    def show_error(self, fault):
-        self.fault = fault
-        self.error_title.set_label(fault.get("title") or "")
-        self.error_why.set_label(fault.get("why") or "")
-        self.error_why.set_visible(bool(fault.get("why")))
-        self.error_fix.set_label(fault.get("fix") or "")
-        self.error_fix_row.set_visible(bool(fault.get("fix")))
-        said = fault.get("said") or ""
-        self.error_said.set_label(said)
-        self.error_more.set_visible(bool(said) and said.strip() != (fault.get("why") or ""))
-        self.table_stack.set_visible_child_name("error")
-        self.say(f"{self.context}: {fault.get('title') or ''}")
+    def actions(self):
+        """A row's buttons: the view's actions, the row's id their target."""
+        return (("logs", self.show_logs), ("shell", self.show_shell),
+                *((a, lambda oid, a=a: self.act(oid, a)) for a in ("start", "stop", "restart", "remove")))
 
     # ---- the sidebar
     def fill_side(self, sections):
@@ -364,45 +150,18 @@ class DockerView(Gtk.Box):
                 row.page = p
                 self.side.append(row)
         self.syncing = False
-        self.select_page_row()
+        self.select_page_row(self.page)
 
-    def select_page_row(self):
-        self.syncing = True
-        row = self.side.get_first_child()
-        while row is not None:
-            if getattr(row, "page", {}).get("key") == self.page["key"]:
-                self.side.select_row(row)
-                break
-            row = row.get_next_sibling()
-        self.syncing = False
-
-    def on_side(self, _box, row):
-        if self.syncing or row is None or not hasattr(row, "page") or row.page["key"] == self.page["key"]:
-            return
-        self.page = row.page
-        self.hide_details()
-        self.load(switch=True)
+    def same_page(self, a, b):
+        return a["key"] == b["key"]
 
     # ---- opening and closing
     def open(self, context=None):
         """Show the view, on the host picked in the window's host dropdown (as ☰ → Terminal's tabs are): on context
         (else the one shown there last, else docker's current one). Out in a window of its own: that window brought
         up."""
-        host = kubehost.picked(self.win)
-        same_host = host.key() == self.host.key()
-        if not same_host:
-            self.leave_host()
-        self.host = host
-        self.host_label.set_label(host.name)
-        if self.out.present():
-            if same_host and context is None:
-                return
-        else:
-            self.set_visible(True)
-            self.grab_focus()
-        if self.timer is None:
-            self.timer = GLib.timeout_add_seconds(REFRESH_S, self.tick)
-        self.read_contexts(context)
+        if self.present(context is not None):
+            self.read_contexts(context)
 
     def read_contexts(self, context=None):
         """The host's contexts and categories asked for; the one wanted then read. Without docker there, what's
@@ -431,62 +190,16 @@ class DockerView(Gtk.Box):
             self.context_dd.set_selected(names.index(want))
             self.syncing = False
             self.switch_context(want)
-        ask(host, {"what": "contexts"}, got)
+        host.ask("docker", {"what": "contexts"}, got)
 
-    def show_missing(self, dep):
-        self.generation += 1
-        self.loading = False
-        self.refresh_btn.set_loading(False)
-        if self.store is not None:
-            self.store.remove_all()
-        self.fade.done()
-        self.missing.show(dep, "window.docker")
-        self.table_stack.set_visible_child_name("missing")
-        self.say("")
-
-    def leave_host(self):
-        self.dock.close_all()
-        self.hide_details()
-        self.generation += 1
-        self.context, self.contexts = None, []
+    def forget_host(self):
         self.syncing = True
         self.context_dd.set_model(Gtk.StringList.new([]))
         self.syncing = False
-        if self.store is not None:
-            self.store.remove_all()
-        self.table_stack.set_visible_child_name("table")
 
-    def close(self):
-        self.set_visible(False)
-        self.dock.close_all()
-        if self.timer is not None:
-            GLib.source_remove(self.timer)
-            self.timer = None
-        self.win.input.grab_focus()
-
-    def escape(self):
-        if self.dock.get_visible():
-            self.dock.close_current()
-        elif self.details_box.get_visible():
-            self.hide_details()
-        elif self.out.window is None:
-            self.close()
-
-    def find(self):
-        """Ctrl+F while the view is open over the window: its filter, focused. False if it isn't."""
-        if not self.out.here():
-            return False
-        self.search.grab_focus()
-        self.search.select_region(0, -1)
-        return True
-
-    def tick(self):
-        if self.get_visible() and not self.loading and self.context and self.fault is None:
-            self.load(quiet=True)
-        return True
-
-    def say(self, text):
-        self.status.set_label(text)
+    def refresh(self):
+        if self.fault is None:
+            super().refresh()
 
     def on_pick(self, dd, _pspec):
         if self.syncing or not self.contexts:
@@ -508,16 +221,9 @@ class DockerView(Gtk.Box):
         """The page's objects read (switch: another context or page, so the table fades till they're in)."""
         if not self.context:
             return
-        page, context = self.page, self.context
-        gen = self.generation = self.generation + 1
-        self.loading = True
-        if switch:
-            self.fade.hold()
-        if not quiet:
-            self.refresh_btn.set_loading(True)
-            self.say(wording.say("kube.reading", kind=page["what"], context=context))
-        ask(self.host, {"what": "list", "context": context, "page": page["key"]},
-            lambda r: self._loaded(gen, page, r))
+        page, context, gen = self.page, self.context, self.reading(quiet, switch)
+        self.host.ask("docker", {"what": "list", "context": context, "page": page["key"]},
+                      lambda r: self._loaded(gen, page, r))
 
     def _loaded(self, gen, page, r):
         if gen != self.generation:
@@ -528,7 +234,8 @@ class DockerView(Gtk.Box):
         if r.get("missing"):
             return self.show_missing(r["missing"])
         if r.get("fault") or r.get("error"):
-            return self.show_error(r.get("fault") or {"title": r["error"]})
+            self.fault = r.get("fault") or {"title": r["error"]}
+            return self.show_error(self.fault)
         self.fault = None
         self.table_stack.set_visible_child_name("table")
         cols = r.get("columns") or []
@@ -546,66 +253,7 @@ class DockerView(Gtk.Box):
                     break
         self.update_status()
 
-    def build_table(self, page, cols):
-        self.store = Gio.ListStore(item_type=KubeRow)
-        self.filter = Gtk.CustomFilter.new(self.row_visible, None)
-        cv = Gtk.ColumnView(show_row_separators=False, show_column_separators=False)
-        cv.add_css_class("data-table")
-        cv.add_css_class("kube-table")
-        columns = [self.make_column(i, col) for i, col in enumerate(cols)]
-        for c in columns:
-            cv.append_column(c)
-        cv.append_column(self.make_buttons())
-        header = cv.get_first_child()
-        last = header.get_last_child() if header is not None and header.get_css_name() == "header" else None
-        if last is not None:
-            last.set_can_target(False)
-        model = Gtk.SortListModel(model=Gtk.FilterListModel(model=self.store, filter=self.filter),
-                                  sorter=cv.get_sorter())
-        self.selection = Gtk.SingleSelection(model=model, autoselect=False, can_unselect=True)
-        self.selection.set_selected(Gtk.INVALID_LIST_POSITION)
-        self.selection.connect("notify::selected-item", self.on_select)
-        cv.set_model(self.selection)
-        self.col_filters.attach(cv, [(col.get("title") or "", col.get("kind")) for col in cols], page["key"],
-                                self.store, self.shows)
-        if columns:
-            first = next((c for c, col in zip(columns, cols) if col.get("kind") == "name"), columns[0])
-            cv.sort_by_column(first, Gtk.SortType.ASCENDING)
-        self.table, self.table_page, self.columns, self.table_cols = cv, page, columns, cols
-        self.table_scroll.set_child(cv)
-
-    def make_column(self, i, col):
-        f = Gtk.SignalListItemFactory()
-        kind = col.get("kind")
-
-        def setup(_f, item):
-            item.set_child(Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END,
-                                     max_width_chars=60 if kind == "name" else 40))
-
-        def bind(_f, item):
-            row, w = item.get_item(), item.get_child()
-            text = row.texts[i] if i < len(row.texts) else ""
-            self.find_label(w, text)
-            tips = row.obj.get("tips") or []
-            w.set_tooltip_text((tips[i] if i < len(tips) else "") or (text if len(text) > 40 else None))
-            if kind == "age":
-                age = row.keys[i] if i < len(row.keys) else None
-                time_tip(w, row.obj["now"] - age if isinstance(age, (int, float)) else None)
-            for t in ("ok", "warn", "bad"):
-                w.remove_css_class(f"kube-{t}")
-            tones = row.obj.get("tones") or []
-            if i < len(tones) and tones[i]:
-                w.add_css_class(f"kube-{tones[i]}")
-        f.connect("setup", setup)
-        f.connect("bind", bind)
-        c = Gtk.ColumnViewColumn(title=col.get("title") or "", factory=f, resizable=True, expand=kind == "name")
-        if kind == "name":
-            c.set_fixed_width(tokens.px("kube.name-width"))
-        c.set_sorter(Gtk.CustomSorter.new(lambda a, b, _d: _KUBE_ORDER[kube_order(
-            a.keys[i] if i < len(a.keys) else None, b.keys[i] if i < len(b.keys) else None)], None))
-        return c
-
-    def make_buttons(self):
+    def row_buttons(self, page):
         """A row's last column, as a pod's in the Kubernetes view: its log, a shell (a running container's), and ⋮, what
         can be done to it as it is (Start, Stop, Restart, Remove…). Each is the view's action, the row's id its
         target."""
@@ -646,40 +294,6 @@ class DockerView(Gtk.Box):
         f.connect("bind", bind)
         return Gtk.ColumnViewColumn(title="", factory=f, resizable=False)
 
-    def row_visible(self, row, _data=None):
-        return self.shows(row) and self.col_filters.visible(row)
-
-    def shows(self, row):
-        """Whether the filter box keeps a row."""
-        text = self.search.get_text().strip().lower()
-        return not text or any(text in t.lower() for t in row.texts)
-
-    def refilter(self):
-        if self.filter is not None:
-            self.filter.changed(Gtk.FilterChange.DIFFERENT)
-        q = self.search.get_text().strip()
-        for label, text in list(self.found.items()):
-            find_label(label, text, q)
-        self.update_status()
-
-    def find_label(self, label, text):
-        self.found[label] = text
-        find_label(label, text, self.search.get_text().strip())
-
-    def update_status(self):
-        if self.selection is None:
-            return
-        n, total = self.selection.get_n_items(), self.store.get_n_items()
-        what = self.table_page["what"]
-        shown = wording.say("kube.count_of", n=n, what=what, total=total) if n != total else \
-            wording.say("kube.count", n=n, what=what)
-        bits = [self.note and self.note[1] > time.monotonic() and self.note[0], shown]
-        self.say(" · ".join(b for b in bits if b))
-
-    def set_note(self, text, seconds=30):
-        self.note = (text, time.monotonic() + seconds)
-        self.update_status() if self.selection is not None else self.say(text)
-
     # ---- an object: inspected
     def row(self, oid):
         if self.store is None:
@@ -701,39 +315,25 @@ class DockerView(Gtk.Box):
         if item is None:
             return
         obj = item.obj
-        self.details_title.set_label(obj["name"])
-        self.details_box.set_visible(True)
-        if self.right.get_position() < 200 or self.right.get_position() > self.right.get_width() - 200:
-            self.right.set_position(max(320, int(self.right.get_width() * 0.62)))
-        if self.inspected != obj["id"]:
-            self.inspected = obj["id"]
+        self.show_details(obj["name"])
+        if self.details_shown != obj["id"]:
+            self.details_shown = obj["id"]
             self.inspect()
 
     def inspect(self, again=False):
         """The object selected, inspected by its host (JSON or YAML, as picked), shown beside the table."""
-        oid, page, context, fmt = self.inspected, self.table_page, self.context, self.fmt()
+        oid, page, context, fmt = self.details_shown, self.table_page, self.context, self.fmt()
         if oid is None or page is None:
             return
         self.details_fade.hold()
 
         def got(r):
-            if oid != self.inspected or context != self.context:
+            if oid != self.details_shown or context != self.context:
                 return
             self.details.load(r.get("text") or f"# {r.get('error') or ''}\n", r.get("file") or f"inspect.{fmt}")
             self.details_fade.done()
-        ask(self.host, {"what": "inspect", "context": context, "page": page["key"], "id": oid, "format": fmt}, got)
-
-    def hide_details(self):
-        self.details_box.set_visible(False)
-        self.inspected = None
-        if self.selection is not None:
-            self.selection.set_selected(Gtk.INVALID_LIST_POSITION)
-
-    # ---- logs and shells: a tab each in the dock
-    def show_dock(self):
-        if not self.dock.get_visible():
-            self.dock.set_visible(True)
-            self.dock_split.set_position(max(160, self.dock_split.get_height() // 2))
+        self.host.ask("docker", {"what": "inspect", "context": context, "page": page["key"], "id": oid, "format": fmt},
+                      got)
 
     def show_logs(self, oid):
         obj = self.row(oid)
@@ -753,16 +353,6 @@ class DockerView(Gtk.Box):
             return
         self.show_dock()
         self.dock.add(DockerShell(self.dock, self.host, self.context, obj))
-
-    @property
-    def logs(self):
-        tab = self.dock.current()
-        return tab.logs if isinstance(tab, DockerLogs) else None
-
-    @property
-    def shell_term(self):
-        tab = self.dock.current()
-        return tab.term if isinstance(tab, DockerShell) else None
 
     # ---- acting: start, stop, restart; a remove asked first
     def act(self, oid, what):
@@ -798,5 +388,5 @@ class DockerView(Gtk.Box):
                 return
             self.set_note(r.get("said") or r.get("error") or "")
             self.load(quiet=True)
-        ask(self.host, {"what": what, "context": context, "page": page, "id": obj["id"]}, done)
+        self.host.ask("docker", {"what": what, "context": context, "page": page, "id": obj["id"]}, done)
 

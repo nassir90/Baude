@@ -646,19 +646,14 @@ def found_issue(folder, repo):
 
 
 def _keep_issue(folder, url, number, repo):
-    tmp = os.path.join(folder, "issue.json.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"url": url, "number": number, "repo": repo}, f)
-    os.replace(tmp, os.path.join(folder, "issue.json"))
+    atomicfile.write_json(os.path.join(folder, "issue.json"), {"url": url, "number": number, "repo": repo}, strict=True)
     return url
 
 
 def _file_claimed(folder, repo, again):
-    try:  # (filed since it was looked at)
-        with open(os.path.join(folder, "issue.json"), encoding="utf-8") as f:
-            return json.load(f)["url"]
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+    kept = atomicfile.read_json(os.path.join(folder, "issue.json"))  # (filed since it was looked at)
+    if isinstance(kept, dict) and "url" in kept:
+        return kept["url"]
     if again and (made := found_issue(folder, repo)) is not None:
         return _keep_issue(folder, made["url"], made["number"], repo)
     with open(os.path.join(folder, "feedback.md"), encoding="utf-8") as f:
@@ -1086,12 +1081,8 @@ def feedback_items():
         context = dict(reversed(re.findall(r"^- (session|folder): (.*)$", md, re.M)))  # (the first: a transcript's after)
         chat = re.search(r"\((.*)\)$", context.get("session", ""))
         resolution = resolved_at = issue = None
-        try:
-            with open(os.path.join(folder, "issue.json"), encoding="utf-8") as f:
-                issue = json.load(f)
-            issue = issue if isinstance(issue, dict) else None
-        except (OSError, ValueError):
-            pass
+        issue = atomicfile.read_json(os.path.join(folder, "issue.json"))
+        issue = issue if isinstance(issue, dict) else None
         try:
             with open(os.path.join(folder, "resolution.md"), encoding="utf-8", errors="replace") as f:
                 resolution = f.read().strip()

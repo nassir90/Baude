@@ -21,7 +21,7 @@ from baudelib.desktopchats import (  # noqa: E402,F401
 )
 import baudelib.hosts  # noqa: E402  (this machine's host process, started when it's wanted: see baudelib/hosts.py)
 from baudelib import models as modelslib  # noqa: E402  (what runs a model: claude, apple-claude or pi-claude)
-from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
+from baudelib import atomicfile, wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 from lookupgit import _git
 
 from gi.repository import Gdk, Gio, GLib  # noqa: E402
@@ -394,14 +394,10 @@ def save_info_cache(force=False):
         worktrees = dict(_WORKTREES_SEEN)
     target = _info_cache_path()
     try:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
         data = json.dumps({"version": _INFO_CACHE_VERSION, "files": files, "desktop": desktop,
                            "desktop_keys": _DESKTOP_KEYS, "worktrees": worktrees},
                           separators=(",", ":"))  # (dumps: the C encoder; dump() to a file isn't)
-        tmp = target + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(data)
-        os.replace(tmp, target)
+        atomicfile.write(target, data)
     except OSError:
         pass
 

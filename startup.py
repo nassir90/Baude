@@ -3,13 +3,12 @@ for the next process (take_restart_state), the app's sizes (apply_scales), and B
 its logo (logo, in the accent), the command that starts it again (launch_command) and the launchers (LAUNCHER), which
 start ~/.local/bin/baude (baudelib/bins.py).
 """
-import json
 import os
 import sys
 import time
 
 import macos  # (the Dock's tile: dock_image, set_dock_image)
-from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
+from baudelib import atomicfile, wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 
 import gi
 
@@ -81,10 +80,8 @@ def take_restart_state(path):
         return path
     if not path:
         return None
-    try:
-        with open(path) as f:
-            state = json.load(f)
-    except (OSError, ValueError):
+    state = atomicfile.read_json(path)
+    if state is None:
         return None
     try:
         os.remove(path)

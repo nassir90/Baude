@@ -10,7 +10,7 @@ import struct
 import subprocess
 import sys
 
-from baudelib import bins, icons, paths
+from baudelib import atomicfile, bins, icons, paths
 
 LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework" \
     "/Support/lsregister"
@@ -118,10 +118,7 @@ def redraw_logo(app_id, name, svg, folder=None):
                 return False
     except OSError:
         pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".new", "wb") as f:
-        f.write(data)
-    os.replace(path + ".new", path)
+    atomicfile.write(path, data, strict=True)
     if sys.platform == "darwin":
         keep_drawn(paths[0], name, svg)
         os.utime(paths[0])

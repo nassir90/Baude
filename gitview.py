@@ -16,7 +16,6 @@ import struct
 import weakref
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -42,11 +41,11 @@ from refkinds import LinkLabel, chip_markup, pr_pill_markup, pr_title, ref_pr_in
 from baudelib.transcripts import ref_epoch  # noqa: E402,F401
 from imageviews import RefreshButton, shaded_picture  # noqa: E402,F401
 from markdownview import on_label_link, sel_label  # noqa: E402,F401
-from widgets import empty_label  # noqa: E402
+from widgets import empty_label, scroll_end  # noqa: E402
 import pointers  # noqa: E402
 from baudelib import tokens  # noqa: E402  (a diff's green and red: schema/tokens)
 from baudelib import paths  # noqa: E402
-from baudelib import deps, wire, wording  # noqa: E402
+from baudelib import atomicfile, deps, wire, wording  # noqa: E402
 import gitread  # noqa: E402
 from gitread import (  # noqa: E402,F401  (what's read, with no GTK: a host answers with it too)
     AVATAR_ASK, GIT_FIND_LIMIT, GIT_LOG_LIMIT, GIT_MERGE_LIMIT, _CHAT_GIT, _CHAT_PR_CODE, _CHAT_PR_NAMED, _CHAT_PR_URL,
@@ -230,11 +229,7 @@ def _avatar_keep(path, data):
     there's none, the oldest of each going first. (If it can't be written, the picture's read again next run.)"""
     try:
         folder = os.path.dirname(path)
-        os.makedirs(folder, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=folder)
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        os.replace(tmp, path)
+        atomicfile.write(path, data, strict=True)
         files, total = [], 0
         for e in os.scandir(folder):
             st = e.stat()
@@ -1024,7 +1019,7 @@ class GitPage(Gtk.Stack):
                 self.scrolling = None
                 return False
             adj = self.list_scroll.get_vadjustment()
-            if adj.get_upper() < self.scroll_wanted + adj.get_page_size() and tries[0] < 30:
+            if scroll_end(adj) < self.scroll_wanted and tries[0] < 30:
                 return True  # (not laid out yet)
             adj.set_value(self.scroll_wanted)
             self.scroll_wanted = self.scrolling = None

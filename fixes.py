@@ -48,7 +48,7 @@ STALE_S = ROUND_TIMEOUT_S + 5 * 60  # (a round said to be running for longer tha
 # (all it has: nothing that runs anything or goes out. None pre-approved, as a bare rule would approve every path: edits
 # in its folder are acceptEdits', and asking for anything outside it, with nobody to ask, is refused)
 TOOLS = ("Read", "Edit", "Write", "Glob", "Grep")
-from baudelib import deps, paths  # noqa: E402
+from baudelib import atomicfile, deps, paths  # noqa: E402
 from baudelib.claude import HOST_SESSION_ENV, claude_exe  # noqa: E402  (what claude_env leaves out: baudelib's, and so ours)
 # (no prompt: no terminal, no password asked of a terminal or a window; as update.py's)
 GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never", "GCM_INTERACTIVE": "never"}
@@ -515,22 +515,15 @@ def list_path():
 def save_list(repo, data):
     """What load read, kept for the next time the page opens (last_list): whole, or not at all."""
     try:
-        os.makedirs(fixes_home(), exist_ok=True)
-        with open(list_path() + ".new", "w", encoding="utf-8") as f:
-            json.dump({**data, "repo": repo, "read": time.time()}, f, default=str)
-        os.replace(list_path() + ".new", list_path())
+        atomicfile.write_json(list_path(), {**data, "repo": repo, "read": time.time()}, default=str)
     except OSError:
         pass  # (it's only to have something to show the next time)
 
 
 def last_list():
     """What was last read: {items, can_write, repo, read (a time)}; None if nothing has been, or it can't be read."""
-    try:
-        with open(list_path(), encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) and isinstance(data.get("items"), list) else None
-    except (OSError, ValueError):
-        return None
+    data = atomicfile.read_json(list_path())
+    return data if isinstance(data, dict) and isinstance(data.get("items"), list) else None
 
 
 def fix_dir(number):
@@ -542,23 +535,13 @@ def machine():
 
 
 def read_state(number):
-    try:
-        with open(os.path.join(fix_dir(number), "fix.json"), encoding="utf-8") as f:
-            state = json.load(f)
-        return state if isinstance(state, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    state = atomicfile.read_json(os.path.join(fix_dir(number), "fix.json"))
+    return state if isinstance(state, dict) else {}
 
 
 def write_state(number, **changes):
     """fix.json: this machine's round running (pid) and its claude's session (kept to carry on from)."""
-    folder = fix_dir(number)
-    os.makedirs(folder, exist_ok=True)
-    state = {**read_state(number), **changes}
-    tmp = os.path.join(folder, f"fix.json.{os.getpid()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f)
-    os.replace(tmp, os.path.join(folder, "fix.json"))
+    atomicfile.write_json(os.path.join(fix_dir(number), "fix.json"), {**read_state(number), **changes}, strict=True)
 
 
 def running_here(number):
@@ -662,11 +645,7 @@ def shoot(checkout, scene, out):
 
 def wanted_shots(src):
     """What the fix's claude said to show: [{scene, label}], at most MAX_SHOTS."""
-    try:
-        with open(os.path.join(src, SHOTS_FILE), encoding="utf-8") as f:
-            wanted = json.load(f)
-    except (OSError, ValueError):
-        return []
+    wanted = atomicfile.read_json(os.path.join(src, SHOTS_FILE))
     return [{"scene": w["scene"], "label": str(w.get("label") or w["scene"])}
             for w in wanted if isinstance(w, dict) and re.fullmatch(r"[\w.-]+", str(w.get("scene") or ""))
             ][:MAX_SHOTS] if isinstance(wanted, list) else []
@@ -749,11 +728,7 @@ def shot_bytes(path):
             check=False)
         data = git(ROOT, "show", spec, check=False, binary=True)
     if data:
-        os.makedirs(os.path.dirname(kept), exist_ok=True)
-        tmp = f"{kept}.{os.getpid()}.{threading.get_ident()}.tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, kept)
+        atomicfile.write(kept, data, strict=True)
     return data
 
 

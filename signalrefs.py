@@ -10,6 +10,7 @@ import re
 import subprocess
 import threading
 
+from baudelib import atomicfile
 from baudelib.claude import claude_version
 from lookup import ref_key
 from lookupkube import PG_LISTS, _KUBE_NAME, _ks, db_names, kubeconfig_paths
@@ -581,11 +582,8 @@ def local_definitions(root):
 def mcp_servers(root):
     """MCP servers configured for a folder: its .mcp.json, and ~/.claude.json (yours, and this project's)."""
     servers = {}
-    try:
-        with open(os.path.join(root, ".mcp.json")) as f:
-            servers.update(json.load(f).get("mcpServers") or {})
-    except (OSError, ValueError):
-        pass
+    kept = atomicfile.read_json(os.path.join(root, ".mcp.json"))
+    servers.update((kept.get("mcpServers") or {}) if isinstance(kept, dict) else {})
     try:
         with open(os.path.expanduser("~/.claude.json")) as f:
             cfg = json.load(f)

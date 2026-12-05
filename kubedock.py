@@ -17,7 +17,7 @@ from codeview import CodeView  # noqa: E402
 from kubedata import KUBE_LOG_LINES, KUBE_LOG_TAIL  # noqa: E402
 from lookupkube import kube_config_broken, kube_removed, kube_target, kube_tool  # noqa: E402
 from pickers import ellipsize_dropdown  # noqa: E402
-from widgets import INSIDE_GAP, inside, load_settings, save_settings  # noqa: E402
+from widgets import INSIDE_GAP, inside, load_settings, save_settings, scroll_end  # noqa: E402
 
 SHELL = ["sh", "-c", "command -v bash >/dev/null 2>&1 && exec bash || exec sh"]
 
@@ -225,12 +225,12 @@ class LogsTab(DockTab):
         self.syncing = was
         if on:
             adj = self.logs.scroll.get_vadjustment()
-            adj.set_value(adj.get_upper() - adj.get_page_size())
+            adj.set_value(scroll_end(adj))
 
     def _moved(self, adj):
         """More lines, another size, the view moved: while following, back to the end (unless it's you dragging the
         scrollbar away from it); not following, the end reached again follows again."""
-        end = adj.get_upper() - adj.get_page_size()
+        end = scroll_end(adj)
         if adj.get_value() >= end - 2:
             if not self.following:
                 self.follow_logs(True)
@@ -256,17 +256,11 @@ class ShellTab(DockTab):
     def start(self):
         """kubectl exec -it in the container picked: bash if it has it, else sh. The one before is ended first. Only
         while its cluster is still in the kubeconfig (as it was shown: its server too), and only on that server."""
-        import multiplexterm
         self.stop()
         i = self.container.get_selected()
         if not 0 <= i < len(self.containers):
             return
-        if (dep := multiplexterm.missing()) is not None:  # (what the shell shows instead: VTE, and how it's installed)
-            import depsview
-            if self.slot.get_first_child() is None:
-                missing = depsview.Missing()
-                missing.show(dep, "multiplex.terminal_menu")
-                self.slot.append(missing)
+        if self.show_missing():
             return
         self.starting = token = object()
 
@@ -278,6 +272,18 @@ class ShellTab(DockTab):
                 return self.gone()
             self._open(i)
         self.still_there(checked)
+
+    def show_missing(self):
+        """Whether VTE (the app's own library) isn't here: what the shell shows instead, and how it's installed."""
+        import multiplexterm
+        if (dep := multiplexterm.missing()) is None:
+            return False
+        if self.slot.get_first_child() is None:
+            import depsview
+            missing = depsview.Missing()
+            missing.show(dep, "multiplex.terminal_menu")
+            self.slot.append(missing)
+        return True
 
     def _open(self, i):
         import multiplexterm

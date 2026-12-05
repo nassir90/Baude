@@ -75,8 +75,7 @@ def on_paper(card, ink):
     hairline round it, their text in the paper's ink, an entry a light field on it; not the theme's own card colour,
     dark under a dark theme, its labels in the paper's dark ink on it (BaudeInternal#450). Popovers opened from the
     card (Choice menus, Route to…, Dismiss) stay in the theme's popover palette. A Markdown table on it sits on that
-    field's fill, ruled in the ink, its head a tint of it: the theme's own rule and raised fill, light under a dark
-    theme, all but vanished on the paper (BaudeInternal#555)."""
+    field's fill, ruled in the ink, its head a tint of it (BaudeInternal#555)."""
     tint = f"alpha({ink}, 0.06)"
     field = "rgba(255,255,255,0.55)"
     return f"""{card} list.boxed-list {{ background-color: {tint}; box-shadow: inset 0 0 0 1px alpha({ink}, 0.16); }}

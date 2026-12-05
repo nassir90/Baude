@@ -414,7 +414,7 @@
     },
     {
       "said": "(BaudeInternal#555, paraphrased) in Christmas mode, what's on cards should have the background the form fields have; the tables are basically invisible",
-      "rule": "Every app draws a Markdown table on a theme's paper (a postcard, a blob: the Inbox's asks, a chat's own ask, a tool card on paper) on the fill the paper's form fields have (an entry's light field), framed and ruled in a tint of the paper's ink, its head row a faint tint of that ink; never the theme's own rule and raised fill (themeskin.on_paper, the phone's OnPaper).",
+      "rule": "Every app draws a Markdown table on a theme's paper (a postcard, a blob: the Inbox's asks, a chat's own ask; the phone's tool cards on paper) on the fill the paper's form fields have (an entry's light field), framed and ruled in a tint of the paper's ink, its head row a faint tint of that ink; never the theme's own rule and raised fill (themeskin.on_paper, the phone's OnPaper).",
       "decided": "2026-12-05",
       "source": [
         {

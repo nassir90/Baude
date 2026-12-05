@@ -9,8 +9,6 @@
     "more": "More",
     "history": "History",
     "version_at": "v{$n} · {$when}",
-    "from_task": "from Task “{$task}” on {$host}",
-    "from_chat": "from {$chat} on {$host}",
     "not_answered": "Not answered — the task stopped",
     "chat_stopped": "Not answered — the chat was archived or deleted",
     "forward_menu": "Forward…",

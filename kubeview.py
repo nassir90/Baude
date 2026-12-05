@@ -648,7 +648,7 @@ class ResourceView(Gtk.Box):
         if not same_host:
             self.leave_host()
         self.host = host
-        self.host_label.set_label(host.name)
+        viewwindow.show_host(self.host_label, host.name)
         if self.out.present():
             if same_host and not asked:
                 return False

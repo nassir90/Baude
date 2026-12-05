@@ -1093,8 +1093,9 @@ def clean_sender(sender):
     return out
 
 
-def sender_name(sender):
-    """Who a sender is, as a message from it's headed: "Ada, a Bot on lab-mac", "subagent “List” on C"."""
+def sender_name(sender, host=True):
+    """Who a sender is, as a message from it's headed: "Ada, a Bot on lab-mac", "subagent “List” on C" (host False:
+    without where, as a from line says it with only one host: hostfilter.several_hosts)."""
     name, where = sender.get("name") or "", sender.get("host_name")
     kind = sender.get("kind")
     who = {"bot": wording.say("senders.bot", name=name) if name else wording.say("senders.bot_unnamed"),
@@ -1102,7 +1103,7 @@ def sender_name(sender):
            "subagent": wording.say("senders.subagent", name=name) if name else wording.say("senders.subagent_unnamed"),
            "host": name or wording.say("senders.host_unnamed")}.get(
         kind, name or wording.say("senders.another"))  # (a kind of a newer host's: by its name)
-    return wording.say("senders.on", who=who, where=where) if where and kind != "host" else who
+    return wording.say("senders.on", who=who, where=where) if host and where and kind != "host" else who
 
 
 def sender_run(sender):
@@ -1115,11 +1116,12 @@ def sender_run(sender):
 
 
 def sender_about(sender):
-    """What a from line says after who it's from, for a chat a task's run started: ["<task> run", "finished"]."""
+    """What a from line says after who it's from, for a chat a task's run started: ["<task> run", "failed"] (how it
+    ended only when it didn't simply finish: finishing's the usual end)."""
     out = []
     if sender.get("task_name") and sender.get("run"):
         out.append(wording.say("senders.task_run", task=sender["task_name"]))
-    if sender.get("over") in SENDER_OVER:
+    if sender.get("over") in SENDER_OVER and sender["over"] != "finished":
         out.append(wording.say(f"task_notes.{sender['over']}"))
     return out
 

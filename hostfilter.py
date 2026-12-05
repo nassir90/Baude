@@ -28,6 +28,18 @@ def hosts_here(win):
     return out
 
 
+def several_hosts():
+    """Whether there's more than one host (this machine and another the mesh knows, up or not, not switched off): the
+    one check everything that names a host asks (the Inbox's from lines and Running chips, the Kubernetes, Docker and
+    Terminal bars, a session's card, a message's from line). With one, its name is on everything and says nothing."""
+    from sessionlist import network
+    try:
+        remotes = network().remotes()
+    except Exception:  # noqa: BLE001 (no network yet: this machine's only)
+        return False
+    return any(not r.mine and not r.phone and not r.deactivated for r in remotes)
+
+
 def host_face(key, _where, _name):
     """A host's icon at its left in the menu: this machine's, or another's."""
     return Gtk.Image.new_from_icon_name("computer-symbolic" if key == "local" else "network-server-symbolic")

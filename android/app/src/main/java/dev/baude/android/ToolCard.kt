@@ -89,7 +89,8 @@ fun MessageChatBubble(call: Call) {
     val found = Mesh.sessions.entries.firstNotNullOfOrNull { (h, l) -> l.firstOrNull { it.id == sid }?.let { h to it } }
     val listed = found?.second
     val name = listed?.bot?.name?.ifBlank { null } ?: listed?.title?.ifBlank { null } ?: Wording.Senders.chatUnnamed
-    val host = call.input.optString("host").ifBlank { null } ?: found?.first?.let { Mesh.label(it) }
+    val host = (call.input.optString("host").ifBlank { null } ?: found?.first?.let { Mesh.label(it) })
+        ?.takeIf { Mesh.several() } // (its host said only with more than one: windowremote)
     val bits = listOfNotNull(Wording.Senders.toWho(who = name).let { if (host != null) Wording.Senders.on(who = it, where = host) else it },
         if (call.state == "running") (if (call.input.optBoolean("wait", true)) Wording.Senders.waitingAnswer else Wording.Senders.sending)
         else if (call.state == "error") Wording.Senders.notSent else null) // (couldn't be sent: why under it, #572)

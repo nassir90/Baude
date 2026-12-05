@@ -688,7 +688,7 @@ class SchemaView(Gtk.Box):
             self.rows_box.set_visible(False)
             self.canvas.set_schema([], [])
         self.host = host
-        self.host_label.set_label(host.name)
+        viewwindow.show_host(self.host_label, host.name)
         self.focus_name, self.focus_column, self.hint, self.code_link = table, column, hint or "", code
         self.preset = found if host.here else None
         self.canvas.mark_column = column

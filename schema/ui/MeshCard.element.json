@@ -35,10 +35,8 @@
         },
         {
           "name": "subtitle",
-          "shows": "Caption size, dimmed, ellipsized, parts joined by \" · \": \"Session on <host>\" (or \"Session\") then the model's display name if known; or \"Messaged on <host>\" (or \"Messaged\"). Then at most one of: \"interrupted\", \"the wait ran out\", \"denied\", \"waiting for an answer\", \"still working\" / \"stopped waiting for it\", \"its claude exited (<code>)\", \"lost the connection to its host before it answered\".",
+          "shows": "Caption size, dimmed, ellipsized, parts joined by \" · \": its host, only when it's another of several, then for a session the model's display name if known. Then at most one of: \"interrupted\", \"the wait ran out\", \"denied\", \"waiting for an answer\", \"still working\" / \"stopped waiting for it\", \"its claude exited (<code>)\", \"lost the connection to its host before it answered\".",
           "text": [
-            "Session on",
-            "Messaged on",
             "interrupted",
             "the wait ran out",
             "denied",
@@ -47,7 +45,8 @@
             "stopped waiting for it",
             "its claude exited",
             "lost the connection to its host before it answered"
-          ]
+          ],
+          "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app names a host beside what's on it (the Inbox's from lines and Running chips, the Kubernetes, Docker, Terminal and Databases bars, a session's or a message's card, a message's from line) only when there's more than one host: one shared check (hostfilter.several_hosts, the phone's Mesh.several). A card names another host only, never this one, and no line says \"Session\", \"Messaged\", \"from\" before its avatar, or that a task's run \"finished\".", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
         },
         {
           "name": "toggles",

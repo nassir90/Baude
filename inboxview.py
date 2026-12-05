@@ -30,6 +30,7 @@ import videos  # noqa: E402
 from baudelib import providers as providerslib  # noqa: E402
 from baudelib import imagehead, tokens, toolnames, wire, wording  # noqa: E402
 from baudelib.client import chat_name, unseen as turn_unseen  # noqa: E402
+from hostfilter import several_hosts  # noqa: E402
 from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
 import widgets  # noqa: E402
 from boxdraft import BoxDraft  # noqa: E402  (its box's draft, as its host keeps it)
@@ -190,10 +191,10 @@ def asker(ask):
 
 
 def from_line(ask):
-    """An ask's from line: "from Task “<task>” on <host>", or a chat's own "from <chat> on <host>"."""
-    if ask.get("run"):
-        return wording.say("inbox.from_task", task=ask.get("task_name") or "", host=ask["server"].label)
-    return wording.say("inbox.from_chat", chat=asker(ask), host=ask["server"].label)
+    """An ask's from line: "Task “<task>”", or a chat's own "<chat>" (its face says it's from them), with " on <host>"
+    only when there's more than one host (hostfilter.several_hosts)."""
+    who = wording.say("inbox_reply.task", task=ask.get("task_name") or "") if ask.get("run") else asker(ask)
+    return wording.say("senders.on", who=who, where=ask["server"].label) if several_hosts() else who
 
 
 def previewed(v):
@@ -1713,7 +1714,7 @@ class InboxPage(Gtk.ScrolledWindow):
                     model, host = running_said(s)  # (what runs it, where: #519; the model by its icon, #557)
                     if model:
                         before_dot(row, model_tag(s.get("model") or "", model))
-                    if host:
+                    if host and several_hosts():  # (one host: its name on every row says nothing)
                         tag = Gtk.Label(label=host, valign=Gtk.Align.CENTER, ellipsize=Pango.EllipsizeMode.END,
                                         max_width_chars=20)
                         tag.add_css_class("row-tag")

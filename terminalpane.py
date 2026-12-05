@@ -113,8 +113,9 @@ class TerminalPane(Gtk.Box):
         return True
 
     def host_shown(self):
-        """The host of the terminal picked, as a bar names it ("" with none)."""
-        return term.host_label() if (term := self.current()) is not None else ""
+        """The host of the terminal picked, as a bar names it ("" with none, or with only one host: viewwindow.host_said)."""
+        import viewwindow
+        return viewwindow.host_said(term.host_label()) if (term := self.current()) is not None else ""
 
     def close_all(self):
         for i in reversed(range(self.tabs.get_n_pages())):
@@ -175,6 +176,7 @@ class TerminalView(Gtk.Box):
 
     def show_host(self):
         self.host_label.set_label(self.pane.host_shown())
+        self.host_label.set_visible(bool(self.host_label.get_label()))
 
     def open(self, where=None, name=None):
         """Shown (or, out, its window brought up) on a terminal of yours on where (the host picked, if none): on_host."""

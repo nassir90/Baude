@@ -228,3 +228,21 @@ def _(app):
     win.kube.missing.button.emit("clicked")
     T.pump(3.0)
     return win
+
+
+@scene("39c2-broken-vte", "☰ → Terminal with VTE installed but not loading (a library it links to upgraded under it, "
+                          "#563): said as missing, its repair (an upgrade, a reinstall) in place of its install",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    import multiplexterm
+    from baudelib import deps
+    loads, deps.gi_loads = deps.gi_loads, lambda ns, v, t: ns != "Vte" and loads(ns, v, t)
+    win = app.window(opts())
+    vte, multiplexterm.Vte = multiplexterm.Vte, None
+
+    def put_back(*_):
+        deps.gi_loads, multiplexterm.Vte = loads, vte
+    win.connect("destroy", put_back)
+    win.terminal.open()
+    T.pump(1.0)
+    return win

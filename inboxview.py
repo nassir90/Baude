@@ -91,6 +91,13 @@ button.picture-press {{ padding: 8px 12px; font-weight: bold; }}
 splitbutton.ask-dismiss > separator {{ opacity: 0; min-width: 0; }}
 .ask-comment {{ padding: 10px 14px; border-radius: 14px; background-color: alpha(@accent_bg_color, 0.14); }}
 button.ask-suggested {{ outline: 2px solid alpha(@accent_color, 0.8); outline-offset: 1px; }}
+.bot-rail-item {{ padding: 4px; border-radius: 14px; }}
+.bot-rail-item:hover {{ background-color: alpha(currentColor, 0.07); }}
+.bot-rail-item.picked {{ background-color: alpha(@accent_bg_color, 0.22); }}
+.bot-rail-count {{ min-width: 18px; min-height: 18px; padding: 0 3px; border-radius: 99px; font-size: 0.75em;
+    font-weight: bold; background-color: @accent_bg_color; color: @accent_fg_color;
+    box-shadow: 0 0 0 2px @view_bg_color; }}
+.bot-group-count {{ margin-left: 4px; }}
 """)
     p = Gtk.CssProvider()
     p.load_from_string("\n".join(rules))
@@ -1336,7 +1343,9 @@ class InboxPage(Gtk.ScrolledWindow):
         bar.append(self.search)
         same = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL)  # (the filters as tall as the search box)
         same.add_widget(self.search)
-        for f in (self.bots_filter(), self.running_hosts()):
+        self.variant = variant()  # (BAUDE_INBOX_BOTS: a mock of BaudeInternal#569's, or "" as it is)
+        self.bot_heads = {}
+        for f in (self.bots_filter(), self.running_hosts()) if self.variant in ("", "a") else (self.running_hosts(),):
             same.add_widget(f)
             bar.append(f)
         bar.append(Gtk.Box(hexpand=True))
@@ -1386,8 +1395,16 @@ class InboxPage(Gtk.ScrolledWindow):
         self.asks_view.append(self.empty)
         # (a selection across its cards' lines and paragraphs, as the chat's: chatfind.ChatSelection, its shading in an
         # overlay over the list, BaudeInternal#496)
-        shaded = Gtk.Overlay(child=clamped(self.col))
-        self.set_child(shaded)
+        shaded = Gtk.Overlay(child=clamped(self.col), hexpand=True)
+        if self.variant == "c":  # (C: a rail of the Bots with something here at the Inbox's left, as Discord's servers)
+            self.rail = BotRail(self.refilter)
+            row = Gtk.Box()
+            row.append(self.rail)
+            row.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+            row.append(shaded)
+            self.set_child(row)
+        else:
+            self.set_child(shaded)
         import chatfind
         self.text_selection = chatfind.ChatSelection(self.col, self, shaded)
         self.others_key = None
@@ -1530,19 +1547,24 @@ class InboxPage(Gtk.ScrolledWindow):
         q = self.search.get_text().strip()
         for card in self.cards.values():  # (the filters: hidden, not made again, a card keeps what's open in it;
             a = card.ask                   # the words searched for shaded in its title, #471)
+            who = (bot_of(a)[0] if self.variant else asker(a)) if a.get("bot") or a.get("run") else None
             card.set_visible(self.wanted("local" if getattr(a["server"], "mine", False) else a["server"].key,
-                                         asker(a) if a.get("bot") or a.get("run") else None, title_of(latest(a)),
+                                         who, title_of(latest(a)),
                                          latest(a).get("body"), asker(a)))
             if card.query != q:
                 card.draw_title(q)
 
+        if self.variant == "b":
+            self.group_asks()
+        if self.variant == "c":
+            self.rail.fill()
         self.pending_label.set_visible(any(c.get_parent() is self.pending_box and c.get_visible()
                                            for c in self.cards.values()))
         self.fill_dismissed(gone)
         self.fill_others()
         shown = any(c.get_visible() for c in self.cards.values()) or self.others.get_first_child() is not None
         self.empty.set_label(wording.say("inbox.nothing") if not asks or not self.search.get_text().strip() and
-                             self.bots_filter().picked() == "all" and self.running_hosts().picked() == "all"
+                             self.bots_picked() == "all" and self.running_hosts().picked() == "all"
                              else wording.say("find.no_matches"))  # (all of it filtered away: said, #471)
         self.empty.set_visible(not shown)
         self.asks_view.set_visible(not self.pictures_on)
@@ -1586,8 +1608,73 @@ class InboxPage(Gtk.ScrolledWindow):
         self.dismissed_label.set_visible(bool(gone))
         self.dismissed_box.set_visible(bool(gone) and self.dismissed_open)
 
+    def group_asks(self):
+        """B (BaudeInternal#569): the asks under a heading for each Bot (its picture, name, how many), the one asking
+        latest first, each folded as the sidebar's groups are (kept as inbox_folded_bots)."""
+        folded = set(load_settings().get("inbox_folded_bots") or ())
+        groups, c = {}, self.asks_box.get_first_child()
+        while c is not None:
+            if isinstance(c, AskCard):
+                a = c.ask
+                groups.setdefault(bot_of(a)[0] if a.get("bot") or a.get("run") else asker(a), []).append(c)
+            c = c.get_next_sibling()
+        want = []
+        for name, cards in groups.items():
+            shown = [c for c in cards if c.get_visible()]
+            head = self.bot_heads.get(name)
+            if head is None:
+                head = self.bot_heads[name] = markdownview.group_header(name, name in folded,
+                                                                        lambda n=name: self.fold_bot(n))
+                label = head.get_first_child()
+                head.count = Gtk.Label(css_classes=["sidebar-folder", "bot-group-count", "numeric"])
+                head.insert_child_after(head.count, label)
+                head.prepend(avatar(bot_of(cards[0].ask)[1], name, size=20))
+                head.set_spacing(6)
+                head.add_css_class("session-sidebar")
+                head.set_margin_start(HEAD_INSET - 4)
+            head.count.set_label(str(len(shown)))
+            head.set_collapsed(name in folded)
+            head.set_visible(bool(shown))
+            for c in shown if name in folded else ():
+                c.set_visible(False)
+            want += [head, *cards]
+        for name in [n for n in self.bot_heads if n not in groups]:
+            head = self.bot_heads.pop(name)
+            if head.get_parent() is not None:
+                head.get_parent().remove(head)
+        prev = None
+        for w in want:
+            if w.get_parent() is not self.asks_box:
+                self.asks_box.insert_child_after(w, prev)
+            elif w.get_prev_sibling() is not prev:
+                self.asks_box.reorder_child_after(w, prev)
+            prev = w
+
+    def fold_bot(self, name):
+        folded = set(load_settings().get("inbox_folded_bots") or ())
+        save_settings(inbox_folded_bots=sorted(folded ^ {name}))
+        GLib.idle_add(lambda: (self.refresh(), False)[1])
+
+    def bots_picked(self):
+        """The Bots picked, by whichever control the Inbox has for them ("all": every one)."""
+        if self.variant == "b":
+            return "all"
+        if self.variant == "c":
+            return self.rail.picked()
+        return self.bots_filter().picked()
+
     def bots_filter(self):
         """Which Bots' asks and chats are shown (hostfilter's menu, its things the Bots asking or listed)."""
+        if getattr(self, "bots", None) is None and variant() == "a":  # (A: those with something here, and how many)
+            import hostfilter
+            self.bots = hostfilter.HostsFilter(self.win, "inbox_bots_by_bot", self.refilter, every=True,
+                                               items=all_bots,
+                                               counts=lambda _w: {n: e[1] for n, e in bot_items().items()},
+                                               words={"tip": wording.say("inbox.bots_tip"),
+                                                      "all": wording.say("inbox.all_bots"),
+                                                      "none": wording.say("inbox.no_bots"),
+                                                      "search": wording.say("inbox.search_bots")},
+                                               faces=bot_face, quiet=True)
         if getattr(self, "bots", None) is None:
             import hostfilter
             self.bots = hostfilter.HostsFilter(self.win, "inbox_bots", self.refilter, every=True, items=inbox_bots,
@@ -1601,7 +1688,7 @@ class InboxPage(Gtk.ScrolledWindow):
     def wanted(self, host, bot, *texts):
         """Whether something's shown under the filters: its host's key, its Bot's name (None: not a Bot's), and its
         words, any of which may have the words searched for."""
-        hosts, bots = self.running_hosts().picked(), self.bots_filter().picked()
+        hosts, bots = self.running_hosts().picked(), self.bots_picked()
         q = self.search.get_text().strip().lower() if getattr(self, "search", None) is not None else ""
         return (hosts == "all" or host in hosts) and (bots == "all" or bot in bots) and \
             (not q or any(q in (t or "").lower() for t in texts))
@@ -1773,6 +1860,99 @@ def inbox_bots(_win=None):
     names = {asker(a) for a in network().asks() if a.get("bot") or a.get("run")}
     names |= {chat_name(s) for s in network().sessions() if s.get("bot") and not s.get("archived")}
     return [(n, None, n) for n in sorted(n for n in names if n)]
+
+
+def variant():
+    """BAUDE_INBOX_BOTS: a, b or c, BaudeInternal#569's mocks of the Inbox's Bots (A: the Bots button lists only those
+    with something here, with how many; B: no Bots button, the asks grouped by Bot; C: a rail of the Bots at the left);
+    "" (unset): as it is."""
+    v = os.environ.get("BAUDE_INBOX_BOTS", "").strip().lower()
+    return v if v in ("a", "b", "c") else ""
+
+
+def bot_of(ask):
+    """The Bot an ask's from, (its name, its listing's remote_info or None): a task's, its Bot's, not its task's."""
+    r = ask.get("server")
+    listed = r.sessions.get(ask["session"]) if r is not None else None
+    if listed and listed.get("bot"):
+        return chat_name(listed), remote_info({**listed, "server": r})
+    return ask.get("bot") or asker(ask), None
+
+
+def bot_items():
+    """{a Bot's name: [its remote_info or None, how many of its things are in the Inbox now, when it last asked]}: its
+    asks waiting or Queued, its chat Pending or Running."""
+    out = {}
+
+    def add(name, info, at):
+        e = out.setdefault(name, [None, 0, 0])
+        e[0], e[1], e[2] = e[0] or info, e[1] + 1, max(e[2], at or 0)
+    for a in network().asks():
+        if (a.get("bot") or a.get("run")) and (a.get("status") in ("waiting", "stopped") or
+                                               any(c.get("pending") for c in a.get("comments") or [])):
+            add(*bot_of(a), a.get("at"))
+    for s in network().sessions():
+        if s.get("bot") and not s.get("archived") and not s.get("draft") and not asked_here(s) and (
+                s.get("state") in ("waiting", "working") or s.get("asks") or s.get("cut") or s.get("task_runs")):
+            add(chat_name(s), remote_info(s), 0)
+    return out
+
+
+def all_bots(_win=None):
+    """Every Bot, [(name, None, name)]: those listed, and those asking (A's search finds any of them)."""
+    names = set(bot_items()) | {chat_name(s) for s in network().sessions() if s.get("bot") and not s.get("archived")}
+    return [(n, None, n) for n in sorted(n for n in names if n)]
+
+
+class BotRail(Gtk.Box):
+    """C (BaudeInternal#569): the Bots with something in the Inbox, a column of their pictures at its left, each with
+    how many at its corner, the most first, as Discord's servers are: a click shows only that Bot's (again: all of
+    them), Shift or Ctrl (Cmd) and a click adds it or takes it out; kept as inbox_rail_bots."""
+
+    def __init__(self, changed):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8, margin_top=18, margin_start=8,
+                         margin_end=8, valign=Gtk.Align.START)
+        self.changed, self.made = changed, None
+
+    def picked(self):
+        got = load_settings().get("inbox_rail_bots")
+        return got if isinstance(got, list) and got else "all"
+
+    def fill(self):
+        items = sorted(bot_items().items(), key=lambda kv: (-kv[1][1], kv[0]))
+        picked = self.picked()
+        key = ([(n, e[1]) for n, e in items], picked)
+        if key == self.made:
+            return
+        self.made = key
+        while (c := self.get_first_child()) is not None:
+            self.remove(c)
+        for name, (info, n, _at) in items:
+            pic = avatar(info, name, size=36)
+            pic.set_margin_end(8)
+            pic.set_margin_bottom(8)
+            face = Gtk.Overlay(child=pic)
+            count = Gtk.Label(label=str(n), halign=Gtk.Align.END, valign=Gtk.Align.END, xalign=0.5,
+                              css_classes=["bot-rail-count", "numeric"], can_target=False)
+            face.add_overlay(count)
+            item = Gtk.Box(css_classes=["bot-rail-item"] + (["picked"] if picked != "all" and name in picked else []),
+                           tooltip_text=name, halign=Gtk.Align.CENTER)
+            item.append(face)
+            click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+            click.connect("released", lambda g, *_a, name=name: self.clicked(g, name))
+            item.add_controller(click)
+            self.append(item)
+
+    def clicked(self, gesture, name):
+        import hostfilter
+        picked = self.picked()
+        if gesture.get_current_event_state() & hostfilter.HostsFilter.MULTI:
+            keys = sorted((set() if picked == "all" else set(picked)) ^ {name})
+        else:
+            keys = [] if picked == [name] else [name]
+        save_settings(inbox_rail_bots=keys)
+        self.made = None
+        self.changed()
 
 
 def bot_face(_key, _where, name):

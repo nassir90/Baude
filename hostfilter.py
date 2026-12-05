@@ -43,6 +43,8 @@ class Item(Gtk.ListBoxRow):
         if face is not None:
             box.append(face)
         box.append(Gtk.Label(label=name, xalign=0, hexpand=True))
+        self.count = Gtk.Label(xalign=1, css_classes=["dim-label", "numeric"], visible=False)  # (counts: how many)
+        box.append(self.count)
         self.set_child(box)
 
     def get_active(self):
@@ -60,11 +62,14 @@ class HostsFilter(Gtk.MenuButton):
     MULTI = Gdk.ModifierType.SHIFT_MASK | Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK
 
     def __init__(self, win, key, changed, every=False, items=None, words=None, faces=None, adds=False, menu=None,
-                 quiet=False):
+                 quiet=False, counts=None):
         """items(win): what's to pick, [(key, where, name)] (the hosts reached: hosts_here; the Inbox's Bots, say);
         words: {"tip", "all", "none", "search"}, as said of them (the hosts' by default); faces(key, where, name): the
-        widget at an item's left (a host's icon by default). (adds: as every menu now picks, kept for its callers.)"""
+        widget at an item's left (a host's icon by default). (adds: as every menu now picks, kept for its callers.)
+        counts(win): {key: how many it has now}, each said at its row's right, the most first, and only those with
+        any listed till something's searched for (BaudeInternal#569 A: Gmail's labels' counts)."""
         self.items = items or hosts_here
+        self.counts, self.count_of = counts, {}
         self.faces = faces or host_face
         self.words = {"tip": wording.say("subscriptions.hosts"), "all": wording.say("subscriptions.all_hosts"),
                       "none": wording.say("subscriptions.no_hosts"), "search": wording.say("subscriptions.search_hosts"),
@@ -114,6 +119,12 @@ class HostsFilter(Gtk.MenuButton):
                 row = Item(self, k, name, self.faces(k, where, name))
                 self.list.append(row)
                 self.checks[k] = row
+        if self.counts is not None:
+            self.count_of = self.counts(self.win)
+            for k, row in self.checks.items():
+                n = self.count_of.get(k, 0)
+                row.count.set_label(str(n))
+                row.count.set_visible(n > 0)
         self.sync()
         self.arrange()
 
@@ -122,7 +133,8 @@ class HostsFilter(Gtk.MenuButton):
         moves under the pointer); the search emptied."""
         picked = self.picked()
         self.first = set() if picked == "all" else {k for k in picked if k in self.checks}
-        order = {k: i for i, k in enumerate(self.checks)}
+        order = {k: i for i, k in enumerate(sorted(self.checks, key=lambda k: -self.count_of.get(k, 0))
+                                             if self.counts is not None else self.checks)}
         self.list.set_sort_func(lambda a, b: (a.key not in self.first) - (b.key not in self.first) or
                                 order[a.key] - order[b.key])
         self.list.invalidate_sort()
@@ -142,7 +154,8 @@ class HostsFilter(Gtk.MenuButton):
         """Only the ones whose names have what's searched for."""
         q = self.search.get_text().strip().lower()
         for row in self.checks.values():
-            row.set_visible(not q or q in row.name.lower())
+            row.set_visible(q in row.name.lower() if q else self.counts is None or
+                            self.count_of.get(row.key, 0) > 0 or row.key in self.first)
         self.list.invalidate_headers()
 
     def default_key(self):

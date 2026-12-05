@@ -771,3 +771,46 @@ def _(app):
     T.pump(1.0)
     win.keep = f.get_popover()
     return win
+
+
+def mock_569(app, which):
+    """BaudeInternal#569's mock which (BAUDE_INBOX_BOTS) for the Inbox's page made, then let go of as the window goes."""
+    os.environ["BAUDE_INBOX_BOTS"] = which
+    win = base(app, keys=ORDER)
+    win.open_inbox()
+    T.pump(1.5)
+    os.environ.pop("BAUDE_INBOX_BOTS", None)
+    return win, next(w for w in T.walk(win) if isinstance(w, inboxview.InboxPage))
+
+
+@scene("inbox-bots-mock-a", "BaudeInternal#569 A: the Bots button lists only the Bots with something in the Inbox, "
+                            "each with how many, the most first; any other found by its search", size=SIZE)
+def _(app):
+    win, page = mock_569(app, "a")
+    f = page.bots_filter()
+    f.popup()
+    T.pump(1.0)
+    win.keep = f.get_popover()
+    return win
+
+
+@scene("inbox-bots-mock-b", "BaudeInternal#569 B: no Bots button; the asks under a heading for each Bot (its picture, "
+                            "name and how many), foldable; Fern's folded", size=SIZE)
+def _(app):
+    import widgets
+    widgets.save_settings(inbox_folded_bots=["Fern"])  # (Fern's folded: both headings in view)
+    win, _page = mock_569(app, "b")
+    win.connect("unrealize", lambda *_: widgets.save_settings(inbox_folded_bots=[]))
+    return win
+
+
+@scene("inbox-bots-mock-c", "BaudeInternal#569 C: a rail of the Bots with something in the Inbox at its left, each "
+                            "with how many; Fern picked", size=SIZE)
+def _(app):
+    import widgets
+    win, page = mock_569(app, "c")
+    widgets.save_settings(inbox_rail_bots=["Fern"])
+    win.connect("unrealize", lambda *_: widgets.save_settings(inbox_rail_bots=[]))
+    page.refilter()
+    T.pump(1.0)
+    return win

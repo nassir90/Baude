@@ -443,6 +443,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
         val top = @Composable {
         if (Mesh.hosts.isEmpty()) GreyBanner("Add a host to see its sessions.", onClick = { adding = true })
         // the top: New session and the host it's on, Open folder…, the Inbox, then the search and ⋮ (Baude's sidebar's top box)
+        OnPanel(skin, "search") {
         Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)
             .then(if (skin != null) Modifier.panel(skin, "search").padding(6.dp) else Modifier), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -464,6 +465,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 SearchField(query, { query = it }, Wording.Sidebar.search, Modifier.weight(1f))
                 ViewMenu(snack)
             }
+        }
         }
         val said = hostState(picked())
         val away = picked()?.let { !off(it) && Mesh.reach(it) == "away" } == true && said != null

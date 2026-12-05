@@ -1348,13 +1348,20 @@ INSIDE_GAP = tokens.px("gap.inside")  # (the inside, set this far into the frame
 # window's edge)
 
 
+def over_scene(widget):
+    """widget kept opaque over a theme's scene, where the window's frame and the inside are see-through: in the
+    frame's colour, the inside in it (or widget itself, if it's the inside) in the inside's (.over-scene: themeskin's;
+    BaudeInternal#422). What covers the window (over_window) and Meta's and the Shared docs' pages in Baude's main
+    area. Returns it."""
+    widget.add_css_class("over-scene")
+    return widget
+
+
 def over_window(widget):
     """widget a view over the whole window (☰ → Kubernetes, Databases, Docker, Terminal): drawn as the window's frame
-    is (CSS's .baude-frame, its inside set into it), and kept so over a theme's scene, where the window's own frame is
-    see-through (.over-window: themeskin's; BaudeInternal#422). Returns it."""
+    is (CSS's .baude-frame, its inside set into it), and kept so over a theme's scene (over_scene). Returns it."""
     widget.add_css_class("baude-frame")
-    widget.add_css_class("over-window")
-    return widget
+    return over_scene(widget)
 
 
 def inside(widget, start=True, end=True, under_bar=False):

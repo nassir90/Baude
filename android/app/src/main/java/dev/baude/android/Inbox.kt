@@ -585,6 +585,10 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
         .sceneTouches()) {
         Column(Modifier.fillMaxSize()) {
             Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
+            // (the search, its filters and Asks · Pictures: over a theme's scene, on a panel as Home's top is)
+            OnPanel(skin, "search") {
+            Column(if (skin != null) Modifier.padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 4.dp).panel(skin, "search")
+                .padding(vertical = 2.dp) else Modifier) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 SearchField(query, { query = it }, Wording.Inbox.search, Modifier.weight(1f))
@@ -593,6 +597,8 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                 HostsFilter("inbox_running_hosts", runHosts, null, every = true, bare = true) { runPicks = it }
             }
             ViewSwitch(Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) // (Asks · Pictures, BaudeInternal#491)
+            }
+            }
             val nothing = asks.isEmpty() && pending.isEmpty() && atWork.isEmpty() && UsageAlerts.all().isEmpty()
             val unmatched = !nothing && shownAsks.isEmpty() && running.isEmpty() && pending.none { wantedChat(it) } &&
                 UsageAlerts.all().isEmpty() // (all of it filtered away: said, not a blank page)
@@ -646,7 +652,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         if (!folds("pending")) items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
                             val first = item.s.asks?.firstOrNull()
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
-                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) { // (its text where the cards' is)
+                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) { OnPanel(skin, "inboxRow") { // (its text where the cards' is)
                                 ChatRow(item, first?.let { Wording.Asks.allowTool(tool =
                                     McpNames.permissionTitle(it.tool.orEmpty(), it.input).ifBlank { Wording.Asks.aTool }) }
                                     ?: if (item.s.cut != null) Wording.CutShort.line else null) {
@@ -666,21 +672,21 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                                     Row(Modifier.padding(start = 6.dp)) {
                                         Button(Wording.Common.`continue`, suggested = true) { Mesh.continueListed(item.hostId, item.id) }
                                     }
-                            }
+                            } }
                         }
                     }
                     if (running.isNotEmpty()) { // (its filter's at the top now, #471: no rows, no heading)
                         item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
                         if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
-                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) {
+                                .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) { OnPanel(skin, "inboxRow") {
                                 ChatRow(item, Mesh.label(item.hostId).ifBlank { null }, runningModel(item)) { open(item.hostId, item.id) }
                                 if (item.s.state == "working") DoingLines(item.hostId, item.id, item.s.doing.orEmpty(),
                                     item.s.peeks?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()) {
                                     open(item.hostId, item.id)
                                 }
                                 item.s.taskRuns.orEmpty().forEach { run -> TaskRunRow(run) { open(item.hostId, item.id) } }
-                            }
+                            } }
                         }
                     }
                 }

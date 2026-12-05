@@ -155,10 +155,21 @@ fun TextStyle.skinned(skin: Skin?, scale: Float = 1.18f): TextStyle =
     if (skin?.title == null) this else copy(fontFamily = skin.title, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal,
         fontSize = fontSize * scale * skin.titleScale / 1.18f, letterSpacing = 0.sp)
 
+/** The ink of what's drawn straight on the scene (skin.json's header.ink): white if it names none. */
+val Skin.headerInk: Color get() = Skin.color(header.optString("ink"), Color.White)
+
 /** Words drawn over the scene (the header's, a folder's name): white, with a shadow. */
 fun TextStyle.overScene(skin: Skin?): TextStyle = if (skin == null) this else copy(
-    color = Skin.color(skin.header.optString("ink"), Color.White),
+    color = skin.headerInk,
     shadow = Shadow(Skin.color(skin.header.optString("shadow"), Color(0x73000000)), Offset(0f, 2f), 12f))
+
+/** Content drawn straight on the scene (a bar's buttons, a folder's arrow and +) in the header's ink, as its words
+ * are (overScene): not the scheme's, dark in light mode; without a skin, as it is. */
+@Composable
+fun OnScene(skin: Skin?, content: @Composable () -> Unit) {
+    if (skin == null) return content()
+    CompositionLocalProvider(LocalBaude provides LocalBaude.current.copy(fg = skin.headerInk), content = content)
+}
 
 /** The fill a form's fields have on the paper what's drawn is on (its boxed list's card), or null: on no paper. A
  * Markdown table there sits on it, as the desktop's (themeskin.on_paper; BaudeInternal#555). */

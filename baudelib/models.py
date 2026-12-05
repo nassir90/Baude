@@ -254,6 +254,10 @@ def pi_path():
     return os.environ.get("BAUDE_PI") or pi_dir("node_modules", ".bin", "pi")
 
 
+MLX_PORT = int(os.environ.get("BAUDE_MLX_PORT") or 48151)  # (where pi-claude keeps MLX's server, behind its gate)
+MLX_WINDOW = 32768  # (the window an MLX model's said to have: they take more, but not in 16 GB beside everything else)
+
+
 def mlx_server():
     """mlx-vlm's server (mlx_vlm.server), which pi-claude serves MLX models with; None if it isn't installed."""
     exe = shutil.which("mlx_vlm.server") or os.path.expanduser("~/.local/bin/mlx_vlm.server")

@@ -895,7 +895,7 @@ internal fun GroupHead(text: String, folded: Boolean? = null, small: Boolean = f
             modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).padding(start = Gap.inside + 14.dp)) // (where the cards' text starts)
         if (folded != null) Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
             Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
-                if (folded) Wording.Common.expand else Wording.Common.collapse, tint = c.fg, modifier = Modifier.size(16.dp.icon))
+                if (folded) Wording.Common.expand else Wording.Common.collapse, tint = skin?.headerInk ?: c.fg, modifier = Modifier.size(16.dp.icon))
         }
     }
 }

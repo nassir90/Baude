@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A chat running on a loaded local model (TelemetryLocalModel's): its context, and the cache it holds in the model's server.",
+  "properties": {
+    "session": {
+      "type": "string",
+      "description": "Its session's id, on the host."
+    },
+    "title": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Its name (a Bot's name, else its title); null if it has none."
+    },
+    "tokens": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Its context, in tokens, as its agent last said; null if it hasn't."
+    },
+    "cache": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The cache it holds now, in bytes: the tokens of it the server holds times what a token's keys and values take in the model (its config). MLX's server holds a chat's only while its request is in flight (0 between turns); Ollama keeps it in the slot it ran in, up to the window it loaded the model with. Null where the model doesn't say what a token takes."
+    }
+  },
+  "required": [
+    "session"
+  ],
+  "additionalProperties": false
+}

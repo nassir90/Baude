@@ -27,7 +27,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from baudelib import atomicfile, models as modelslib, paths, wire, wording
+from baudelib import atomicfile, mlxserver, models as modelslib, paths, wire, wording
 
 OLLAMA_PORT = 11434
 MAX_AGE = 15  # (seconds what's found is kept before it's looked for again)
@@ -299,7 +299,7 @@ def mesh_endpoints():
 
 
 def mesh_agents():
-    """Other hosts' models in the mesh that serve no API (Apple's, MLX's), as this machine runs them: there, as agents
+    """Other hosts' models in the mesh that serve no API (Apple's), as this machine runs them: there, as agents
     whose tools are here (agentproxy): [{"value" (agent/<member>/<its value>), "displayName", "provider", "host"
     (its name), "providerName", "tools", "window", "input", "thinking"}]; [] with no mesh here."""
     try:
@@ -647,17 +647,18 @@ def usable(providers=None, tools=False):
 
 def local_providers():
     """This machine's providers that run models now, as another host is told of them (the mesh: plain JSON, no
-    secrets): [{"id", "kind" (apple, mlx, ollama, openai), "name", "base_url" (its OpenAI-compatible API; None for one a
-    program runs: Apple's, MLX's), "models": [{"value", "displayName", "id" (its name to its server), "tools",
-    "window", "input", "thinking", "version", "digest" (where they're said)}]}]."""
+    secrets): [{"id", "kind" (apple, mlx, ollama, openai), "name", "base_url" (its OpenAI-compatible API: MLX's is its
+    one server's, mlxserver; None for Apple's, a program), "models": [{"value", "displayName", "id" (its name to its
+    server), "tools", "window", "input", "thinking", "version", "digest" (where they're said)}]}]."""
     out = []
     found_now = found(wait=True)  # (one pi-claude can't run here still serves the mesh its API: its runs elsewhere)
     for p in usable([{**p, "error": None} if p["error"] == NO_PI else p for p in found_now]):
         kind = "openai" if p["id"].startswith("openai/") else p["id"]
-        base = p["url"] + "/v1" if kind == "ollama" else p.get("url") if kind == "openai" else None
+        base = {"ollama": f"{p.get('url')}/v1", "openai": p.get("url"), "mlx": mlxserver.base_url()}.get(kind)
         out.append({"id": p["id"], "kind": kind, "name": p["name"], "base_url": base, "models": [
             {"value": m["value"], "displayName": m["displayName"], "id": m.get("resolvedModel") or m["value"],
-             "tools": m.get("tools", True), "window": m.get("window"), "input": m.get("input") or ["text"],
+             "tools": m.get("tools", True), "input": m.get("input") or ["text"],
+             "window": m.get("window") or (modelslib.MLX_WINDOW if kind == "mlx" else None),
              "thinking": bool(m.get("thinking") or m.get("supportsEffort"))} |
             {k: m[k] for k in ("version", "digest") if isinstance(m.get(k), str)} for m in p["models"]]})
     return out

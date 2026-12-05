@@ -1583,14 +1583,14 @@ An app's telemetry, told to its own machine's host as it happens (the phone's ap
 
 #### `telemetry_read` (TelemetryRead)
 
-A host's telemetry over a stretch: its chat events, its samples, its line profiles, and its turns added up, its errors, its processes' counts (each minute's, or added up), its apps' links' drops, what its processes hold (memory: asked for by name only); its telemetry state with it. Any member of the mesh may ask any other: one machine pulls every host's and puts them together by their times.
+A host's telemetry over a stretch: its chat events, its samples, its line profiles, and its turns added up, its errors, its processes' counts (each minute's, or added up), its apps' links' drops, what its processes hold (memory: asked for by name only), and the local models its machine has loaded now with the chats on each (local_models: asked for by name only, and not kept); its telemetry state with it. Any member of the mesh may ask any other: one machine pulls every host's and puts them together by their times.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `from` | number | yes | From, in seconds since the epoch. |
 | `to` | number/null |  | To (null: now). |
-| `what` | array of `events` \| `metrics` \| `profiles` \| `usage` \| `errors` \| `counters` \| `counted` \| `links` \| `memory` |  | What's wanted (none: only the state). |
+| `what` | array of `events` \| `metrics` \| `profiles` \| `usage` \| `errors` \| `counters` \| `counted` \| `links` \| `memory` \| `local_models` |  | What's wanted (none: only the state). |
 | `limit` | integer/null |  | The most events, samples, profiles, counts and errors each (default 5000): what's cut is said in the answer's truncated. |
 
 #### `telemetry_set` (TelemetrySet)
@@ -2749,6 +2749,7 @@ telemetry_read's answer, each list the earliest first (errors the latest first).
 | `metrics` | array of TelemetrySample |  | Its samples. |
 | `profiles` | array of TelemetryProfile |  | Its line profiles. |
 | `memory` | array of TelemetryMemory |  | Its processes' memory snapshots. |
+| `local_models` | array of TelemetryLocalModel |  | The local models its machine has loaded now, MLX's first, each with the chats on it. |
 | `errors` | array of TelemetryError |  | The errors of the processes on its machine that happened in the stretch, the last to happen first. |
 | `counters` | array of TelemetryCounters |  | Its processes' counts, a row a process a minute. |
 | `counted` | array of TelemetryCount |  | Its processes' counts added up over the stretch, by process, kind and name, the most times first. |
@@ -4688,6 +4689,30 @@ A link to a host going down, failing to come up or coming back up, as an app saw
 | `wire` | integer/null |  | The wire's version the app that saw it speaks. |
 | `trace` | string/null |  | A down's or failed's: the trace id (Trace's) of the last request sent on it, to find what that request did on its host (its errors' rows). |
 
+#### TelemetryLocalChat
+
+A chat running on a loaded local model (TelemetryLocalModel's): its context, and the cache it holds in the model's server.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string | yes | Its session's id, on the host. |
+| `title` | string/null |  | Its name (a Bot's name, else its title); null if it has none. |
+| `tokens` | integer/null |  | Its context, in tokens, as its agent last said; null if it hasn't. |
+| `cache` | integer/null |  | The cache it holds now, in bytes: the tokens of it the server holds times what a token's keys and values take in the model (its config). MLX's server holds a chat's only while its request is in flight (0 between turns); Ollama keeps it in the slot it ran in, up to the window it loaded the model with. Null where the model doesn't say what a token takes. |
+
+#### TelemetryLocalModel
+
+A local model loaded on a host's machine now (BaudeInternal#527): MLX's, held by the one mlx_vlm.server every chat on an MLX model shares (one model at a time, unloaded when it's idle), or one Ollama has loaded; one copy each, whatever number of chats are on it.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `provider` | `mlx` \| `ollama` | yes | What serves it: MLX's server (pi-claude's), or Ollama. |
+| `model` | string | yes | Its value, as a session's model says it (mlx-qwen3-4b, ollama/gemma3:27b); an MLX model none of those names, its repo. |
+| `name` | string | yes | Its name (an MLX model's display name; Ollama's own name for it). |
+| `bytes` | integer/null |  | The memory it takes, in bytes: MLX's server process's (macOS's physical footprint: its weights, its cache and what MLX keeps for reuse; elsewhere its resident memory), Ollama's size for it (/api/ps: its weights and its cache, allocated as it's loaded); null if it can't be read. |
+| `vram` | integer/null |  | How much of it is in GPU memory, in bytes (Ollama's size_vram); null for MLX's. |
+| `chats` | array of TelemetryLocalChat | yes | The host's chats running on it, the most context first. |
+
 #### TelemetryMemory
 
 What a process held, in a memory snapshot taken while telemetry is on: every 30 seconds with someone at its machine (every 2 minutes with nobody; the phone's app's every 30 seconds in front, every 2 minutes behind, none while it's frozen); older ones rolled up, a row each 10 minutes after a day and a row an hour after a week.
@@ -5083,6 +5108,6 @@ Somewhere wire.reach can go: this machine's host process, one listening on anoth
 | `TERMINAL_KEEP_S` | `600` | A terminal (terminal op) no connection is attached to now: its program kept running this long to be attached to again, in seconds. |
 | `TERMINAL_KEPT_BYTES` | `262144` | What a terminal (terminal op) wrote lately, kept to show again on attach: this many bytes at most. |
 | `TTL` | `16` | A tunnel's passed through at most this many hosts (open's ttl). |
-| `VERSION` | `56` | The wire's version, as a host's hello says it. |
+| `VERSION` | `57` | The wire's version, as a host's hello says it. |
 | `ZOOM_MAX` | `1568` | A browser zoom's longest side, in pixels. |
 | `ZOOM_QUALITY` | `90` | A browser zoom's JPEG quality. |

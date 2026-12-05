@@ -137,6 +137,14 @@ fun StatusDot(state: String, asking: Boolean) {
 @Composable
 fun Bar(title: String, start: (@Composable RowScope.() -> Unit)? = null, end: (@Composable RowScope.() -> Unit)? = null,
         subtitle: String? = null, lead: (@Composable () -> Unit)? = null, left: Boolean = false) {
+    // (over a theme's scene: its buttons in the header's ink, as its title)
+    if (LocalOverScene.current) OnScene(LocalSkin.current) { BarIn(title, start, end, subtitle, lead, left) }
+    else BarIn(title, start, end, subtitle, lead, left)
+}
+
+@Composable
+private fun BarIn(title: String, start: (@Composable RowScope.() -> Unit)?, end: (@Composable RowScope.() -> Unit)?,
+                  subtitle: String?, lead: (@Composable () -> Unit)?, left: Boolean) {
     val c = LocalBaude.current
     val over = LocalOverScene.current // (over a theme's scene: see-through, its title the skin's, white)
     val skin = LocalSkin.current

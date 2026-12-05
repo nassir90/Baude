@@ -57,6 +57,13 @@
       },
       "description": "Its processes' memory snapshots."
     },
+    "local_models": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetryLocalModel.json"
+      },
+      "description": "The local models its machine has loaded now, MLX's first, each with the chats on it."
+    },
     "errors": {
       "type": "array",
       "items": {

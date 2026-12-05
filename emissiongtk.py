@@ -398,7 +398,7 @@ class GtkWeb:
     def failed(self, view, _event, url, error):
         W = self.WebKit
         pdf, self.pdf = self.pdf, None
-        if pdf is not None and pdf[0] == url and error.matches(
+        if pdf is not None and pdf[0] == url and pdf[1] in emissionpdf.docs and error.matches(
                 W.PolicyError.quark(), W.PolicyError.FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE):
             view.load_alternate_html(emissionpdf.page(pdf[1]), url, emissionpdf.VIEWER)
             return True

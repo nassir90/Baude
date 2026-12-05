@@ -681,6 +681,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
                                                   self.drop_draft_retry(),
                                                   self.panel.memory.stop(),  # (what's written in a Bot's memory saved)
                                                   self.panel.browser.stop(),  # (its watch let go of)
+                                                  self.tiles.end_all(),  # (the panes' terminals and browsers)
                                                   self.drop_signal(), GLib.idle_add(self.let_go)) and False)
 
         motion = Gtk.EventControllerMotion(propagation_phase=Gtk.PropagationPhase.CAPTURE)

@@ -55,6 +55,16 @@
               "issue": "BaudeInternal#574"
             }
           ]
+        },
+        {
+          "said": "Every chat should be a full chat. You need to read and componentise the chat UI so that it can be multi replicated.",
+          "rule": "A chat in any pane is a full chat (its own transcript, box, status line and session), not a read-only view: the chat UI is a component a window holds several of.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#574"
+            }
+          ]
         }
       ]
     }

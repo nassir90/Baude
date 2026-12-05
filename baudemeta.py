@@ -119,12 +119,12 @@ def revivable(spec):
 
 
 def revived(spec, open_ids, chat):
-    """A kept layout (revivable) as set_layout takes it now: a pane that's been closed since, opened again; the
-    chat's, the chat's pane now (chat: its id, which a restart changes)."""
+    """A kept layout (revivable) as set_layout takes it now (open_ids: {id: kind}): a pane that's been closed since,
+    opened again; the chat's, the chat's pane now (chat: its id, which a restart changes)."""
     if "pane" in spec:
         if spec.get("kind") == "chat":
             return {"pane": chat}
-        if spec["pane"] in open_ids:
+        if open_ids.get(spec["pane"]) == spec.get("kind"):  # (the same pane: a restart numbers them again)
             return {"pane": spec["pane"]}
         return {"kind": spec["kind"], **({"host": spec["host"]} if spec.get("host") else {})}
     axis = "row" if "row" in spec else "column"
@@ -864,7 +864,7 @@ class BaudeMeta(metachat.MetaChat):
             sidebar.refresh()
         elif kind == "layout":
             tiles = self.win.tiles
-            tiles.set_layout(revived(data["layout"], {t.id for t in tiles.tiles()}, tiles.chat.id))
+            tiles.set_layout(revived(data["layout"], {t.id: t.kind for t in tiles.tiles()}, tiles.chat.id))
         else:
             raise ValueError(f"No such action: {kind}")
 

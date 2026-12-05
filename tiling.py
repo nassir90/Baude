@@ -145,6 +145,7 @@ class Tiles(Gtk.Box):
         if len(set(named)) != len(named):
             raise ValueError("A pane can be in the layout only once.")
         for n in walk_spec(spec):  # (all checked before anything's opened or moved)
+            check_node(n)
             if "pane" not in n and "row" not in n and "column" not in n:
                 self._check_new(n)
         self._detach(self.root)
@@ -155,6 +156,11 @@ class Tiles(Gtk.Box):
         except Exception:
             for t in made:
                 self._ended(t)
+            for t in old.values():  # (the panes as they were: never an empty main area)
+                free(t)
+            self.root = self._build(revive_ids(before), old, [])
+            self.append(self.root)
+            self._marks()
             raise
         self.append(self.root)
         for pid, t in old.items():
@@ -179,6 +185,12 @@ class Tiles(Gtk.Box):
         self._marks()
         self._changed()
         return tile
+
+    def end_all(self):
+        """Every pane but the chat's ended (its window's closing): terminals stopped, browsers let go of."""
+        for t in self.tiles():
+            if t is not self.chat:
+                self._ended(t)
 
     def close(self, tile):
         """A pane closed (not the chat's): the panes beside it take its room."""
@@ -226,7 +238,7 @@ class Tiles(Gtk.Box):
                 bar.set_show_end_title_buttons(False)
                 bar.set_show_start_title_buttons(False)
             tile = Tile(self, "browser", body, wording.say("bot_browser.title"), label, {"host": label},
-                        close=lambda t: t.body.stop())
+                        close=lambda t: (t.body.stop(), widgets.discard(t.body)))
             GLib.idle_add(lambda: body.show({"id": f"browser:{key}", "default": True, "bot": {"name": label},
                                              "remote": remote}) and False)
         holder[0] = tile
@@ -328,8 +340,15 @@ def make_split(axis, children, sizes):
         if size <= 0:
             return True
         paned.set_position(round(size * paned.share))
+        paned.placed = True
         return False
+
+    def dragged(*_):  # (its share as it's dragged to, once it's been put where it was asked to be)
+        size = paned.get_width() if axis == "row" else paned.get_height()
+        if getattr(paned, "placed", False) and size > 0:
+            paned.share = min(0.95, max(0.05, paned.get_position() / size))
     paned.add_tick_callback(lambda *_: place())
+    paned.connect("notify::position", dragged)
     return paned
 
 
@@ -360,19 +379,61 @@ def node_spec(node):
     if isinstance(node, Tile):
         return node.spec()
     axis = node.axis
-    children, sizes = [], []
+    children, sizes, chain = [], [], []
     while True:
         start, end = node.get_start_child(), node.get_end_child()
+        chain.append(node)
         children.append(start)
         if isinstance(end, Gtk.Paned) and getattr(end, "chained", False) and end.axis == axis:
             node = end
             continue
         children.append(end)
         break
-    for c in children:
-        size = c.get_width() if axis == "row" else c.get_height()
-        sizes.append(max(1, size))
-    return {axis: [node_spec(c) for c in children], "sizes": sizes}
+    left = 1.0  # (each pane's share, as asked or as its gap was dragged since: Gtk.Paned's own sizes are 0 till
+    for paned in chain:  # it's laid out)
+        sizes.append(round(1000 * left * paned.share))
+        left -= left * paned.share
+    sizes.append(round(1000 * left))
+    return {axis: [node_spec(c) for c in children], "sizes": [max(1, s) for s in sizes]}
+
+
+def free(widget):
+    """widget out of whatever it's in (a split, a box)."""
+    parent = widget.get_parent()
+    if isinstance(parent, Gtk.Paned):
+        if parent.get_start_child() is widget:
+            parent.set_start_child(None)
+        else:
+            parent.set_end_child(None)
+    elif parent is not None:
+        parent.remove(widget)
+
+
+def check_node(node):
+    """A layout's node as set_layout takes it (see the module), or ValueError saying what's wrong."""
+    if not isinstance(node, dict):
+        raise ValueError("A layout's node is an object: a row, a column or a pane.")
+    axis = "row" if "row" in node else "column" if "column" in node else None
+    if axis is None:
+        if "pane" not in node and "kind" not in node:
+            raise ValueError("A layout's node is {\"row\": […]}, {\"column\": […]}, {\"pane\": id} or "
+                             "{\"kind\": …, \"host\": …}.")
+        return
+    children = node[axis]
+    if not isinstance(children, list) or not children:
+        raise ValueError(f"A {axis} needs one pane or more.")
+    sizes = node.get("sizes")
+    if sizes is not None and (not isinstance(sizes, list) or len(sizes) != len(children) or
+                              any(not isinstance(s, (int, float)) or isinstance(s, bool) or s <= 0 for s in sizes)):
+        raise ValueError(f"sizes: one positive number for each of the {axis}'s {len(children)} panes.")
+
+
+def revive_ids(spec):
+    """A layout as layout() gives it, as set_layout takes it: each pane by its id alone."""
+    if "pane" in spec:
+        return {"pane": spec["pane"]}
+    axis = "row" if "row" in spec else "column"
+    return {axis: [revive_ids(c) for c in spec[axis]], "sizes": spec["sizes"]}
 
 
 def walk_spec(spec):

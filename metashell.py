@@ -19,8 +19,9 @@ class MetaShell(Gtk.Box):
     """The minibuffer (see the module), under win's main area, as wide as it."""
 
     def __init__(self, win):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, visible=False, vexpand=False)
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, visible=False, vexpand=False, focusable=True)
         self.win, self.pulse, self.back_to, self.held, self.before = win, None, None, [], None
+        self.closing = None  # (the close after a form held is done: _watch_forms)
         self.add_css_class("meta-shell")
         self.bar = Gtk.ProgressBar(visible=False, can_target=False)
         self.bar.add_css_class("meta-shell-bar")
@@ -40,6 +41,11 @@ class MetaShell(Gtk.Box):
                                margin_top=5, margin_bottom=5)
         self.asked.add_css_class("dim-label")
         line.append(self.asked)
+        self.stop = Gtk.Button(icon_name="media-playback-stop-symbolic", visible=False,
+                               tooltip_text=stop_tip())  # (the turn stopped, as the box's own stop button does)
+        self.stop.add_css_class("flat")
+        self.stop.connect("clicked", lambda *_: self._stop())
+        line.append(self.stop)
         self.slot = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
         line.append(self.slot)
         self.append(line)
@@ -72,6 +78,9 @@ class MetaShell(Gtk.Box):
         meta.writing.get_parent().remove(meta.writing)
         self.slot.append(meta.writing)
         meta.busy_listeners.append(self._busy)
+        if self.closing is not None:
+            GLib.source_remove(self.closing)
+            self.closing = None
         self.echo.set_visible(False)
         self.set_visible(True)
         self._busy(meta.ask is not None)
@@ -94,7 +103,7 @@ class MetaShell(Gtk.Box):
         self._pulse(False)
         self._release()
         self.slot.remove(meta.writing)
-        meta.writing.set_visible(True)
+        self.slot.set_visible(True)
         meta.changes_box.get_parent().insert_child_after(meta.writing, meta.changes_box)
         self.asked.set_visible(False)
         self.echo.set_visible(False)
@@ -107,13 +116,23 @@ class MetaShell(Gtk.Box):
         if busy:
             asked = next((m.get("text") or "" for m in reversed(meta.messages()) if m.get("role") == "user"), "")
             self.asked.set_label(" ".join(asked.split()))
-            self.before = (set(meta.forms_open), len(meta.actions()))
+            self.before = (set(meta.forms_open), {a["id"] for a in meta.actions()})
             self._release()
             self.echo.set_visible(False)
         self.asked.set_visible(busy)
-        meta.writing.set_visible(not busy)
+        self.stop.set_visible(busy)
+        self.slot.set_visible(not busy)
+        if busy:
+            self.grab_focus()  # (the box hidden: Esc still the shell's)
         if busy or self.before is None:
             return
+        GLib.idle_add(self._turn_ended)  # (once the reply's kept: Meta keeps it after it says it's done)
+
+    def _turn_ended(self):
+        meta = self.meta
+        if self.before is None or not self.shown():
+            self.before = None
+            return False
         forms_before, actions_before = self.before
         self.before = None
         new = [e for fid, e in meta.forms_open.items() if fid not in forms_before and e.get("form") is not None
@@ -121,7 +140,7 @@ class MetaShell(Gtk.Box):
         if new:
             self._hold(new)
             meta.composer.grab_focus()
-        elif len(meta.actions()) > actions_before:
+        elif any(a["id"] not in actions_before for a in meta.actions()):
             GLib.idle_add(lambda: self.close() and False)
         else:
             reply = meta.messages()[-1] if meta.messages() else {}
@@ -129,6 +148,11 @@ class MetaShell(Gtk.Box):
             self.echo.set_label(" ".join(text.split()))
             self.echo.set_visible(bool(text))
             meta.composer.grab_focus()
+        return False
+
+    def _stop(self):
+        if (ask := self.meta.ask) is not None:
+            ask.stop()
 
     def _hold(self, entries):
         """The forms Meta brought up, over the box (their cards out of their replies till they're done or put back)."""
@@ -148,7 +172,11 @@ class MetaShell(Gtk.Box):
         if not self.held:
             return False
         if all(e["spec"].get("state", "open") != "open" for e in self.held):
-            GLib.timeout_add(600, lambda: self.close() and False)  # (what came of it seen a moment)
+            def done():
+                self.closing = None
+                self.close()
+                return False
+            self.closing = GLib.timeout_add(600, done)  # (what came of it seen a moment)
             return False
         return True
 
@@ -174,9 +202,17 @@ class MetaShell(Gtk.Box):
 
     def _key(self, _c, keyval, _code, state):
         if keyval == Gdk.KEY_Escape and not state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.ALT_MASK):
-            self.close()
+            if self.meta.ask is not None:  # (Meta at work: stopped, as Emacs's C-g stops what it's doing)
+                self._stop()
+            else:
+                self.close()
             return True
         return False
+
+
+def stop_tip():
+    from baudelib import wording
+    return wording.say("common.stop")
 
 
 def meta_name():

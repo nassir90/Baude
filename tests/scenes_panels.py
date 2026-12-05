@@ -2335,3 +2335,43 @@ def _(app):
     T.pump(1.2)
     assert len(win.tiles.tiles()) == 3, win.tiles.layout()
     return win
+
+
+@scene("98i-meta-shell-answer", "Meta only answered (no change, no form): its answer in a line over Meta shell's box",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    import baudemeta
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.shell.open()
+    meta = win.panel.meta
+    baudemeta.meta_store()["messages"].append({"role": "user", "text": "which hosts can a pane be on?",
+                                               "t": time.time()})
+    meta._busy(True)
+    meta._busy(False)  # (as Meta's done: before the reply's kept)
+    baudemeta.meta_store()["messages"].append({"role": "meta", "text": "Just this machine (local): no other host "
+                                               "is added yet.", "t": time.time()})
+    meta.render()
+    T.pump(1)
+    assert win.shell.echo.get_visible(), "no answer shown"
+    return win
+
+
+@scene("98j-tiles-bad-layout", "A layout Meta got wrong (sizes that don't match): refused, the panes as they were",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id}, {"kind": "terminal"}]})
+    T.pump(0.5)
+    for bad in ({"row": [{"pane": win.tiles.chat.id}, {"kind": "terminal"}], "sizes": [1]},
+                {"row": []}, {"column": [{"pane": win.tiles.chat.id}, {"nope": 1}]}):
+        try:
+            win.tiles.set_layout(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"took {bad}")
+        assert len(win.tiles.tiles()) == 2 and win.tiles.chat.get_root() is win, win.tiles.layout()
+    T.pump(0.8)
+    return win

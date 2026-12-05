@@ -712,7 +712,7 @@ private fun ViewSwitch(modifier: Modifier) {
 internal fun galleryPictures(v: Msg.InboxVersion): List<Triple<String, String, Msg.InboxPicture>> {
     val shown = previewed(v)
     val seen = shown.map { it.first }.toSet()
-    return shown + v.pictures.orEmpty().filter { !it.name.isNullOrBlank() && it.name !in seen }
+    return shown + v.pictures.orEmpty().filter { !it.name.isNullOrBlank() && it.name !in seen }.distinctBy { it.name }
         .map { Triple(it.name.orEmpty(), it.name.orEmpty(), it) }
 }
 

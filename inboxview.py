@@ -1249,7 +1249,11 @@ def gallery_pictures(ask):
     v = latest(ask)
     out = previewed(v)
     seen = {name for name, _alt, _meta in out}
-    return out + [(p["name"], p["name"], p) for p in v.get("pictures") or [] if p.get("name") not in seen]
+    for p in v.get("pictures") or []:
+        if p.get("name") and p["name"] not in seen:
+            seen.add(p["name"])
+            out.append((p["name"], p["name"], p))
+    return out
 
 
 class GalleryTile(Gtk.Box):
@@ -1262,18 +1266,21 @@ class GalleryTile(Gtk.Box):
         pic.set_content_fit(Gtk.ContentFit.COVER)
         pic.set_halign(Gtk.Align.FILL)
         pic.remove_css_class("ask-picture")
-        media(meta, pic, name)
+        media(meta, pic, (ask["server"].key, ask["id"], name))  # (one ask's picture.png isn't another's, Lightbox.open)
         frame = Gtk.Overlay(child=pic, overflow=Gtk.Overflow.HIDDEN, css_classes=["ask-preview"], margin_bottom=4)
         self.append(frame)
         n = len(ask["versions"])
 
         def got(data):
-            if data is None:
+            if data is None or self.gone:
                 return
             try:
                 show_media(pic, data, meta, alt)
             except GLib.Error:
                 pass
+            pic.shape = (16, 10)  # (a video's own size taken back: every tile the same shape)
+            pic.queue_resize()
+        self.gone = False  # (drawn again since: its picture not shown, Gallery.fill)
         picture(ask, n, name, got)
         words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         title = Gtk.Label(label=title_of(latest(ask)) or asker(ask), xalign=0, ellipsize=Pango.EllipsizeMode.END,
@@ -1297,6 +1304,7 @@ class Gallery(Gtk.Box):
 
     def __init__(self, opened):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, visible=False)
+        self.image_group = True  # (the large view steps through the gallery's pictures, not the chat's: Lightbox.open)
         self.opened, self.drawn = opened, None
         self.empty = Gtk.Label(label=wording.say("inbox.no_pictures"), css_classes=["dim-label"], vexpand=True,
                                valign=Gtk.Align.CENTER, margin_top=80)
@@ -1310,6 +1318,9 @@ class Gallery(Gtk.Box):
         if key == self.drawn:
             return
         self.drawn = key
+        for tile in walk(self):
+            if isinstance(tile, GalleryTile):
+                tile.gone = True
         while (child := self.get_first_child()) is not None:
             self.remove(child)
         if not shown:

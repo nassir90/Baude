@@ -20,6 +20,7 @@ class RpcSession(ClaudeProc):
     def __init__(self, args, cwd, env):
         self.lock = threading.RLock()
         self.ids, self.pending = itertools.count(1), {}  # (request id -> (done(result), failed(error)))
+        self.req_ids = itertools.count(1)  # (ClaudeProc.control's ids)
         self.error_code = None  # (the code of the last error a request was answered with)
         self.asks, self.inputs = {}, deque()
         self.context_usage, self.last_text = {}, ""

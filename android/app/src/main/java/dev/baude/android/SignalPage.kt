@@ -166,7 +166,7 @@ private fun NameRow(r: Msg.SignalRef, open: () -> Unit) {
         Icon(icon, r.status, tint = tint, modifier = Modifier.size(16.dp.icon))
         Column(Modifier.weight(1f)) {
             Text(r.surface.orEmpty(), style = Type.mono, color = c.fg, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
-            Text(r.summary.orEmpty(), style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(refLine(r), style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

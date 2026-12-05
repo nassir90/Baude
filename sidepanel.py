@@ -1244,7 +1244,7 @@ class SignalPage(panels.ExpandStack):
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
         name = Gtk.Label(label=r.surface, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
         name.add_css_class("mono")
-        sub = Gtk.Label(label=r.summary(), xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        sub = Gtk.Label(label=r.line(), xalign=0, ellipsize=Pango.EllipsizeMode.END)
         sub.add_css_class("dim-label")
         sub.add_css_class("caption")
         text.append(name)

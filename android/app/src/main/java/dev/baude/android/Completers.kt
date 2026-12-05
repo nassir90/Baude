@@ -234,8 +234,11 @@ object MentionList {
                 val when_ = (s.said ?: s.updated)?.toDouble()
                 val folder = s.cwd?.takeIf { it.isNotBlank() }?.let { shortPath(h, it) } ?: Wording.Chats.noFolder
                 val where = if (h != at) "${Mesh.label(h)} · $folder" else folder
+                // (the line says the folder's last part; its description, the whole: widgets.folder_leaf)
+                val leaf = folder.trimEnd('/').substringAfterLast('/').ifEmpty { folder }
+                val line = if (h != at) "${Mesh.label(h)} · $leaf" else leaf
                 Ref(named(s).orEmpty(), null, "", "claude", Wording.Chats.chat,
-                    where + (when_?.let { " · " + ago(it.toLong()) } ?: ""), where, when_, false, h != at)
+                    line + (when_?.let { " · " + ago(it.toLong()) } ?: ""), where, when_, false, h != at)
             }
         return chats + Catalogue.items(at, cwd)
     }
@@ -317,7 +320,8 @@ object MentionList {
         return at to typed.substring(1).trimStart('{')
     }
 
-    fun row(r: Ref) = PickRow(refIcon(r.icon), r.label ?: r.surface, "${r.what} · ${r.summary}")
+    /** A name's row (widgets.RefRow): its logo, its name, and where it is, never its kind (the logo says that). */
+    fun row(r: Ref) = PickRow(refIcon(r.icon), r.label ?: r.surface, if (r.summary != r.what) r.summary else "", r.where)
 
     /** The names the box colours: every @name an item knows (its surface, or as the catalogue spells it). */
     fun known(items: List<Ref>): (String) -> Boolean {

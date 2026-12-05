@@ -14,7 +14,7 @@ import uuid
 
 import lookup
 from baudelib.claude import claude_exe
-from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
+from baudelib import atomicfile, wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 from lookup import CATALOGUE_TTL
 
 import gi
@@ -123,10 +123,7 @@ def save_meta_store():
         del store[key][:-META_KEEP]
     del store.setdefault("past", [])[:-PAST_KEEP]
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path + ".tmp", "w") as f:
-            json.dump(store, f, ensure_ascii=False)
-        os.replace(path + ".tmp", path)
+        atomicfile.write_json(path, store, ensure_ascii=False)
     except OSError as e:
         print(f"baude: Meta's conversation not kept: {e}", file=sys.stderr)
 

@@ -6,6 +6,7 @@
     "none": "No Bot called Librarian in the mesh yet",
     "make": "Make the Librarian Here",
     "make_failed": "Couldn't make the Librarian: {$why}",
-    "no_host": "this machine's host process isn't running"
+    "no_host": "this machine's host process isn't running",
+    "no_host_reached": "none of your hosts is reachable"
   }
 }

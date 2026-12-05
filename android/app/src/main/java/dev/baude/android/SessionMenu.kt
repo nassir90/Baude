@@ -190,6 +190,12 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
                 Mesh.conn(h)?.request(Msg.Stop(session = sid).json()) {}
             }
             MenuDivider()
+            if (s.botChildArchiveAt != null) MenuChoice(Wording.Sidebar.persist, false) { // (a Bot's finished chat kept:
+                dismiss()                                                                     // off its archive clock, #566)
+                Mesh.ask(h, Msg.Persist(session = sid).json()) { r ->
+                    if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
+                }
+            }
             if (archived) MenuChoice(Wording.Sidebar.unarchive, false) {
                 dismiss()
                 Mesh.ask(h, Msg.Unarchive(session = sid).json()) { r ->

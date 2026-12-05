@@ -29,7 +29,7 @@ TOOL_NAMES = {  # (a tool's method, where its own name reads badly in a script: 
     "javascript_tool": "javascript", "read_console_messages": "console", "read_network_requests": "network",
     "resize_window": "resize", "list_terminals": "list", "open_terminal": "open", "read_terminal": "read",
     "send_text": "type", "send_keys": "keys", "wait_for": "wait", "close_terminal": "close"}
-SKIP_TOOLS = {"browser_batch"}  # (a script calls the tools in turn itself)
+SKIP_TOOLS = {"browser_batch"}  # (baudetask_sdk.Emission.batch, written by hand: each tool called in turn)
 NOT_OPS = {"hello", "relay", "join", "ping"}  # (the connection's own: client.py's)
 WIDTH = 116
 
@@ -200,6 +200,9 @@ def _tool_area(cls, op, module):
         out += _method(TOOL_NAMES.get(tool, tool), params, lines, "_tool",
                        [_q(op), [f'"op": {_q(module.OPS[tool])}'] + [f"{_q(f)}: {_py(f)}" for f, _p in params],
                         "host"])
+    out += _packed("_tools = {", [f"{_q(t)}: {_q(TOOL_NAMES.get(t, t))}" for t in module.SCHEMAS
+                                  if t not in SKIP_TOOLS], "}", 4)
+    out += _packed("_args = {", [f"{_q(k)}: {_q(v)}" for k, v in names.items()], "}", 4) + [""]
     return out
 
 

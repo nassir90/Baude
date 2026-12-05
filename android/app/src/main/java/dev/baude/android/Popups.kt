@@ -273,9 +273,11 @@ fun MenuDivider() {
 @Composable
 fun AlertDialog(onDismissRequest: () -> Unit, confirmButton: @Composable () -> Unit, modifier: Modifier = Modifier,
                 dismissButton: (@Composable () -> Unit)? = null, title: (@Composable () -> Unit)? = null, text: (@Composable () -> Unit)? = null,
-                containerColor: Color = LocalBaude.current.dialog) {
+                containerColor: Color = LocalThemeBaude.current.dialog) {
     val density = LocalDensity.current
+    val theme = LocalThemeBaude.current // (the theme's own colours, as a Popover's: not a paper's or a panel's it's opened from)
     Dialog(onDismissRequest, DialogProperties(usePlatformDefaultWidth = false)) {
+        CompositionLocalProvider(LocalBaude provides theme) {
         Paged(density) {
             val c = LocalBaude.current
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -299,6 +301,7 @@ fun AlertDialog(onDismissRequest: () -> Unit, confirmButton: @Composable () -> U
                 }
             }
             }
+        }
         }
     }
 }

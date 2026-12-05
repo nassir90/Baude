@@ -7911,7 +7911,7 @@ def test_views_over_the_window_stay_whole_over_a_scene(app):
     win = app.window()
     try:
         for view in (win.kube, win.schema, win.docker, win.terminal):
-            assert view.has_css_class("baude-frame") and view.has_css_class("over-window"), view
+            assert view.has_css_class("baude-frame") and view.has_css_class("over-scene"), view
     finally:
         close(win)
 

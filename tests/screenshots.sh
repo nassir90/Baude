@@ -16,7 +16,8 @@ if ! command -v xvfb-run >/dev/null; then
     exit 1
 fi
 
-# X11 + cairo for the virtual display (no GPU); a screen wide enough for the widest scene.
-exec env -u WAYLAND_DISPLAY GDK_BACKEND=x11 GSK_RENDERER=cairo \
+# X11 + cairo for the virtual display (no GPU), unless GSK_RENDERER says otherwise (gl, with LIBGL_ALWAYS_SOFTWARE=1:
+# a theme's textures kept in their boxes); a screen wide enough for the widest scene.
+exec env -u WAYLAND_DISPLAY GDK_BACKEND=x11 GSK_RENDERER="${GSK_RENDERER:-cairo}" \
     xvfb-run --auto-servernum --server-args="-screen 0 1920x1000x24" \
     python3 "$script" "$@"

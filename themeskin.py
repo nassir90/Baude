@@ -130,6 +130,8 @@ def apply(pkg):
             dress_sidebar(sb)
         if (panel := getattr(win, "panel", None)) is not None and hasattr(panel, "switcher"):
             dress_shelf(panel.switcher)
+        if (switcher := getattr(win, "right_switcher", None)) is not None:  # (Record's right bar's pages)
+            dress_shelf(switcher)
     for card in list(_asks):
         dress_ask(card)
 

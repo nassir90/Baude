@@ -8,7 +8,7 @@ import os
 import threading
 import time
 
-from baudelib import accounts
+from baudelib import accounts, atomicfile
 
 ALERT_AT = 95  # (percent of a whole window used, from which it's said)
 FILE = "usage_alerts_dismissed.json"  # (in the host's state folder: [[key, window, resets]] dismissed)
@@ -28,11 +28,8 @@ class UsageAlerts:
             return set()
 
     def _write(self):
-        path = os.path.join(self.state_dir, FILE)
         try:
-            with open(path + ".tmp", "w", encoding="utf-8") as f:
-                json.dump(sorted(list(d) for d in self.dismissed), f)
-            os.replace(path + ".tmp", path)
+            atomicfile.write_json(os.path.join(self.state_dir, FILE), sorted(list(d) for d in self.dismissed))
         except OSError:  # (a full disk: dismissed till the host restarts)
             pass
 

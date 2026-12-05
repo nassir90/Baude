@@ -9,6 +9,8 @@ import re
 import shlex
 import sys
 
+from baudelib import atomicfile
+
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # (the checkout they run)
 # name -> (its module, beside ROOT; started by importing it, so Python uses its cached bytecode, as
 # startup.launch_command does, rather than running the file)
@@ -80,12 +82,8 @@ def _worktree(root):
 
 
 def _write(name, root, python=None):
-    p = path(name)
-    tmp = f"{p}.{os.getpid()}.new"
-    with open(tmp, "w") as f:
-        f.write(script(name, root, python))
-    os.chmod(tmp, 0o755)
-    os.replace(tmp, p)  # (a link there is replaced, not what it points at)
+    p = path(name)  # (a link there is replaced, not what it points at)
+    atomicfile.write(p, script(name, root, python), mode=0o755, strict=True)
     return p
 
 

@@ -16,12 +16,12 @@ import uuid
 from pathlib import Path
 
 from baudelib import (
-    access, accounts, agentproxy, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
+    access, accounts, agentproxy, atomicfile, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
     hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, telemetry, themes, transcripts,
     wire, wording, worktree,
 )
 from baudelib.serverstate import (
-    APPS, BOT_PICTURE_MAX, Conn, FRAME_KEYS, Session, _mtime, _write_json, _write_text, bot_dir, bot_folder_name, clean_bot_of, clean_env,
+    APPS, BOT_PICTURE_MAX, Conn, FRAME_KEYS, Session, _mtime, bot_dir, bot_folder_name, clean_bot_of, clean_env,
 )
 from baudelib import paths
 
@@ -681,10 +681,10 @@ class ServerRunning:
             with open(os.path.join(folder, f"capture-{n}.png"), "wb") as f:
                 f.write(png)
             lines += [f"## Capture {n}", "", f"![capture {n}](capture-{n}.png)", ""]
-        _write_text(os.path.join(folder, "feedback.md"), "\n".join(lines), strict=True)
-        _write_json(os.path.join(folder, "captures.json"), [
+        atomicfile.write(os.path.join(folder, "feedback.md"), "\n".join(lines), strict=True)
+        atomicfile.write_json(os.path.join(folder, "captures.json"), [
             {"image": f"capture-{n}.png", "size": [width, height], "regions": regions, "text": []}
-            for n, (_, width, height, regions) in enumerate(captures, 1)], strict=True)
+            for n, (_, width, height, regions) in enumerate(captures, 1)], strict=True, indent=1)
         shown = fixes.upload_note_pictures(folder, repo, f"baude-note-{note}") if captures else {}
         body = (text.strip() or "(no text)")[:60000] + ("\n\n## Context\n" + "\n".join(f"- {c[:300]}" for c in context[:20]) if context
                                         else "") + "".join(f"\n\n## Capture {n}\n\n![capture {n}]({shown[n]})" if n in shown else
@@ -708,8 +708,9 @@ class ServerRunning:
             made = {"url": url, "number": number}
         with self.feedback_lock:
             self.feedback_filed[note] = {"url": made["url"], "number": made.get("number")}
-            _write_json(os.path.join(self.state_dir, "feedback-filed.json"), self.feedback_filed)
-        _write_json(os.path.join(folder, "issue.json"), {"url": made["url"], "number": made.get("number"), "repo": repo})
+            atomicfile.write_json(os.path.join(self.state_dir, "feedback-filed.json"), self.feedback_filed, indent=1)
+        atomicfile.write_json(os.path.join(folder, "issue.json"), {"url": made["url"], "number": made.get("number"),
+                                                                   "repo": repo}, indent=1)
         self.log(f"feedback {note} filed on {repo}: {made['url']}")
         reply("feedback_filed", url=made["url"], number=made.get("number"), repo=repo)
 
@@ -1597,15 +1598,13 @@ class ServerRunning:
             if was is None:
                 docsreview.Review(docs)
             if not os.path.exists(os.path.join(folder, "memory.seen.md")):
-                _write_text(os.path.join(folder, "memory.seen.md"), "")
+                atomicfile.write(os.path.join(folder, "memory.seen.md"), "")
             pic = os.path.join(folder, "picture")
             if bot.get("picture") == "":
                 if os.path.exists(pic):
                     os.remove(pic)
             elif data is not None:
-                with open(pic + ".new", "wb") as f:
-                    f.write(data)
-                os.replace(pic + ".new", pic)
+                atomicfile.write(pic, data, strict=True)
         self.save(s)
         now = s.meta.get("bot")
         if (was or {}).get("name") != (now or {}).get("name"):
@@ -1930,9 +1929,9 @@ class ServerRunning:
             if "base_mtime" in base and _mtime(path) != base["base_mtime"]:
                 return {"refused": wording.say("host_errors.memory_changed"), **self.memory_now(path, seen_path)}
             os.makedirs(folder, mode=0o700, exist_ok=True)
-            _write_text(path, str(text), strict=True)  # (not kept: said, not taken for written: #537)
+            atomicfile.write(path, str(text), strict=True)  # (not kept: said, not taken for written: #537)
             if seen is not None:
-                _write_text(seen_path, str(seen), strict=True)
+                atomicfile.write(seen_path, str(seen), strict=True)
         self.version_docs(folder)
         return self.memory_now(path, seen_path)
 
@@ -1948,7 +1947,7 @@ class ServerRunning:
         home = Path(docs, docsreview.MEMORY)
         folded = [docsreview.fold_memory(Path(d, docsreview.OLD_MEMORY), home) for d in (docs, folder)]
         if not os.path.lexists(home):
-            _write_text(str(home), "")
+            atomicfile.write(str(home), "")
         if any(folded):
             ServerRunning.version_docs(folder)
         return docs
@@ -2075,7 +2074,7 @@ class ServerRunning:
         except FileNotFoundError:
             seen = text
             if os.path.isdir(os.path.dirname(seen_path)):
-                _write_text(seen_path, seen)
+                atomicfile.write(seen_path, seen)
         return {"text": text, "seen": seen, "mtime": _mtime(path), "path": path}
 
     @staticmethod

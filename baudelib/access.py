@@ -22,7 +22,7 @@ import os
 import re
 import threading
 
-from baudelib import wire, wording
+from baudelib import atomicfile, wire, wording
 
 RULES = tuple(wire.DEFS["AccessRules"]["properties"])
 SIDES = ("_read", "_write")
@@ -419,9 +419,8 @@ class Access:
     def _keep(self):
         """(lock held) The rules and groups written: ValueError if they can't be (a full disk), not kept quietly
         in memory only to be lost (BaudeInternal#537)."""
-        from baudelib.serverstate import _write_json
         try:
-            _write_json(self.path, {"rules": self.rules, "groups": self.groups}, strict=True)
+            atomicfile.write_json(self.path, {"rules": self.rules, "groups": self.groups}, strict=True, indent=1)
         except OSError as e:
             raise ValueError(f"{os.path.basename(self.path)}: {e.strerror or e}") from None
 

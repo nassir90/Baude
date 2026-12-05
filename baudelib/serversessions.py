@@ -415,7 +415,7 @@ class ServerSessions:
         made = []  # (the claude its exit is about: claude_exited)
         kind = agentproxy.ProxiedProc if models.proxied(s.meta.get("model")) else claude.ClaudeProc
         if kind is claude.ClaudeProc and run["program"] == "pi":  # (pi here writes its session itself: a run of it
-            agentproxy.PiSession.release(agentproxy.pi_sessions(), s.meta.get("cli_id") or s.id)  # elsewhere no more)
+            agentproxy.PiSession.release(models.pi_dir("sessions"), s.meta.get("cli_id") or s.id)  # elsewhere no more)
         if run["program"] == "antigravity":
             profile = s.meta.get("profiles", {}).get("antigravity", "")
             s.proc = antigravity.AntigravityProc(

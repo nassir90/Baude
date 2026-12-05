@@ -1,5 +1,5 @@
-"""signalreader — Signal's reader: a model that reads the repository for a ref (its prompts, the MCP relay it
-calls tools through, SignalChat, SignalReader) and the evidence it found (ref_evidence, ref_seen).
+"""signalreader — Signal's reader: a model that reads the repository for a ref (its prompts, SignalChat,
+SignalReader; its tools come through mcpserver.relay) and the evidence it found (ref_evidence, ref_seen).
 """
 import hashlib
 import json
@@ -19,7 +19,7 @@ from widgets import load_settings  # noqa: E402,F401
 from signalrefs import ref_agent_bash_ok, ref_kubeconfig_touch, ref_money  # noqa: E402
 from toolcards import _first_line  # noqa: E402
 from sessionlist import ClaudeProc  # noqa: E402
-from baudelib import paths  # noqa: E402
+from baudelib import mcpserver  # noqa: E402
 
 
 # ------------------------------------------------------------- signal: the reader --
@@ -165,74 +165,6 @@ SIGNAL_READER_TOOLS = [
                                                                              "not_found"]},
              "note": {"type": "string"}}}}}}},
 ]
-
-# the relay Claude Code starts as the reader's MCP server: stdio JSON-RPC in, Baude's socket out (no GTK)
-SIGNAL_READER_MCP = r'''import json, socket, sys
-
-sock = sys.argv[1]
-
-
-def call(tool, args):
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.connect(sock)
-    s.sendall((json.dumps({"tool": tool, "args": args}) + "\n").encode())
-    data = b""
-    while not data.endswith(b"\n"):
-        chunk = s.recv(1 << 16)
-        if not chunk:
-            break
-        data += chunk
-    s.close()
-    return json.loads(data or b"{}")
-
-
-def send(msg):
-    sys.stdout.write(json.dumps(msg) + "\n")
-    sys.stdout.flush()
-
-
-for line in sys.stdin:
-    try:
-        msg = json.loads(line)
-    except ValueError:
-        continue
-    method, mid = msg.get("method"), msg.get("id")
-    if mid is None:
-        continue  # (notifications)
-    try:
-        if method == "initialize":
-            result = {"protocolVersion": (msg.get("params") or {}).get("protocolVersion") or "2025-06-18",
-                      "capabilities": {"tools": {}},
-                      "serverInfo": {"name": "signal", "title": "Signal", "version": "1"}}
-        elif method == "tools/list":
-            result = {"tools": call("_tools", {}).get("tools", [])}
-        elif method == "tools/call":
-            p = msg.get("params") or {}
-            res = call(p.get("name"), p.get("arguments") or {})
-            result = {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}],
-                      "isError": bool(res.get("error"))}
-        else:
-            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown method"}})
-            continue
-        send({"jsonrpc": "2.0", "id": mid, "result": result})
-    except Exception as e:  # noqa: BLE001 (Baude went away: say so)
-        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32000, "message": str(e)}})
-'''
-
-
-def signal_reader_mcp_path():
-    """The relay script, written into Baude's cache (where Claude Code can run it)."""
-    path = paths.cache_dir("baude", "signal_mcp.py")
-    try:
-        with open(path, encoding="utf-8") as f:
-            if f.read() == SIGNAL_READER_MCP:
-                return path
-    except OSError:
-        pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(SIGNAL_READER_MCP)
-    return path
 
 
 def _ref_trim(text, limit):
@@ -838,7 +770,8 @@ class SignalReader:
         cfg = os.path.join(self.ref.tool_socket_dir(), f"signal-mcp-{id(self)}.json")
         with open(cfg, "w") as f:
             json.dump({"mcpServers": {"signal": {"command": sys.executable,
-                                                 "args": [signal_reader_mcp_path(), self.ref.tool_socket()]}}}, f)
+                                                 "args": ["-I", mcpserver.__file__, "signal", "Signal", "json",
+                                                          self.ref.tool_socket()]}}}, f)
         made = {}
         made["proc"] = ClaudeProc(self.on_msg, lambda code: self.on_exit(code, made.get("proc")), self.ref.root,
                                   self.model, "default", None, self.effort, extra=self.session_args(cfg),

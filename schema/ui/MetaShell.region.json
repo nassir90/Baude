@@ -1,0 +1,72 @@
+{
+  "description": "Meta shell: Meta asked from a one-line minibuffer under Baude's main area, as wide as it (Emacs's minibuffer). It holds Meta's own box (its @ list, its model) for a while: asked, what was asked stays there greyed with a bar along its top while Meta works; then the shell goes (Meta acted), or the form Meta brought up sits over the box to fill or to change by asking again, or (Meta only answered) its answer in a line over the box.",
+  "apps": [
+    "baude"
+  ],
+  "opens": [
+    "Ctrl+/ (Control on macOS too) from anywhere in the window; again, or Esc, closes it and puts the focus back where it was",
+    "With Meta's page shown in the main area, Ctrl+/ focuses Meta's box there"
+  ],
+  "code": [
+    "metashell.py:MetaShell",
+    "metashell.py:MetaShell.open",
+    "metashell.py:MetaShell.put_back",
+    "metachat.py:MetaChat.busy_listeners",
+    "baudewindow.py:BaudeWindow.__init__"
+  ],
+  "copy": [],
+  "parts": [
+    {
+      "name": "line",
+      "shows": "Meta's name in the accent colour, then Meta's box; while Meta works, what was asked in grey in the box's place and a thin bar running along the shell's top.",
+      "decisions": [
+        {
+          "said": "Meta shell accessible through Control+/: you ask a question, see the loading bar and then either an action is taken or a form pops up that you can iterate on, like an Emacs M-x pane that pops up.",
+          "rule": "Ctrl+/ opens Meta shell; a request shows a loading bar, then either Meta acts and the shell goes or Meta's form is over the box to iterate on by asking again.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#574"
+            }
+          ]
+        },
+        {
+          "said": "Minibuffer is wanted (over a palette at the top).",
+          "rule": "Meta shell is a minibuffer at the foot of the main area, not a palette over the window.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#574"
+            }
+          ]
+        },
+        {
+          "said": "Most requests will just be 'make the grid', 'no change it', i.e. live planning as opposed to overcomplicated in-advance UIs. History will rarely be relevant. What's important is @ works, the tools are there for window manipulation, and things like add host and change color scheme work.",
+          "rule": "Meta shell has no history list and no forms of its own: it's Meta's box (its @ list, its tools, its forms) asked from the foot of the main area.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#574"
+            }
+          ]
+        },
+        {
+          "said": "The meta shell is way too high; the prompt should stay there grey while the action is taken, then either meta shell disappears (no follow up) or some form appears that you can use meta shell to iterate on. Its width spans the whole bottom; it should be based on the main chat well.",
+          "rule": "Meta shell is one line (plus a form Meta brought up, or a line of Meta's answer), never the conversation; it sits under the main area, as wide as it, not under the side panel.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#574"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "scenes": [
+    "98d-meta-shell",
+    "98e-meta-shell-working",
+    "98f-meta-shell-done",
+    "98g-meta-shell-form"
+  ]
+}

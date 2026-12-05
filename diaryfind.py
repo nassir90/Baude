@@ -602,8 +602,8 @@ class DiaryFind:
                 self.buf.apply_tag_by_name("token", self.buf.get_iter_at_offset(self.token[0]),
                                            self.buf.get_iter_at_offset(b))
 
-    def _pop_bind(self, i, icon, name, where):
-        widgets.PickList.bind_ref(self.pop_shown[i], icon, name, where)
+    def _pop_bind(self, i, row):
+        row.show(self.pop_shown[i], (self.pop_query or "").split())
 
     def pop_selected(self):
         """The item @'s list has selected, or None."""

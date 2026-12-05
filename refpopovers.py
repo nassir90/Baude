@@ -21,7 +21,7 @@ import fixview  # noqa: E402  (☰ → Ongoing Feedback: the fixes, approved or 
 import pickers  # noqa: E402
 from widgets import RefIcon  # noqa: E402,F401
 from widgets import Spinner  # noqa: E402,F401
-from widgets import discard, time_ago, time_tip  # noqa: E402,F401
+from widgets import discard, ref_list, time_ago, time_tip  # noqa: E402,F401
 from pickers import RefPaletteRow  # noqa: E402,F401
 from kubeview import KUBE_POOL  # noqa: E402,F401
 
@@ -503,7 +503,8 @@ class RefPalette(pickers.RefPalette):
     host (this machine's Signal's, or fetched from the host it runs on, listed as they come). Opened: palette_open."""
 
     def __init__(self, win):
-        super().__init__(win, MetaNames(win), lambda item: palette_open(win, item))
+        super().__init__(win, MetaNames(win), lambda item: palette_open(win, item),
+                         light=lambda item: (s := getattr(win, "sidebar", None)) and s.light_ref(item))
 
 
 def palette_open(win, item):
@@ -581,8 +582,8 @@ class RefPopover(AnchoredPopover):
         if ref.locations:
             self.places = Gio.ListStore(item_type=RefPaletteRow)
             self.places.splice(0, 0, [RefPaletteRow(it) for it in ref_place_items(win, ref, self.popdown)])
-            self.table = RefPalette.make_table(Gtk.NoSelection(model=self.places), (200, 100, 220),
-                                               lambda pos: self.places.get_item(pos).item["open"](win))
+            self.table = ref_list(Gtk.NoSelection(model=self.places),
+                                  lambda pos: self.places.get_item(pos).item["open"](win))
             box.append(Gtk.ScrolledWindow(child=self.table, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                           propagate_natural_height=True, max_content_height=self.ROWS * 28))
         if names := ref_run_names(ref):  # (and where it runs, in your local clusters)

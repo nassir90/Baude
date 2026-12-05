@@ -48,7 +48,9 @@ from theming import settings_size, settings_switch  # noqa: E402,F401
 from codeview import find_in_focus  # noqa: E402,F401
 from kubeview import KubeView  # noqa: E402,F401
 from dockerview import DockerView  # noqa: E402
-import menufamily  # noqa: E402
+import menufamily
+import tiling  # noqa: E402
+import metashell  # noqa: E402
 import terminalpane  # noqa: E402  (☰ → Terminal: Record's too)
 from schemaview import SchemaView  # noqa: E402,F401
 from startup import LAUNCHER, apply_scales, record_item, take_restart_state  # noqa: E402
@@ -488,8 +490,12 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.tabs.prepend(self.tabs.bar)
         self.tabs.open("chat", lambda: root, wording.say("chats.chat"), icon="baude-claude-symbolic",
                        pinned=True)  # (Claude's logo)
-        # (the chat: the inside, set into the frame the bar, the sessions and the panel are)
-        widgets.inside(self.tabs, under_bar=True)
+        # (the chat's pane, the first of the main area's (tiling.Tiles): the inside, set into the frame the bar, the
+        # sessions and the panel are, as every pane is)
+        self.tiles = tiling.Tiles(self, self.tabs, lambda: self.sidebar.new_hosts(),
+                                  lambda key: menufamily.remote_of(self, key))
+        self.tiles.chat.set_title(self.title_label.get_label())
+        self.title_label.connect("notify::label", lambda l, _p: self.tiles.chat.set_title(l.get_label()))
         # the Inbox: a page of its own in the main area, in place of the chat's tabs while it's shown (open_inbox),
         # with tabs of its own: the Inbox's list pinned first (✉), each ask opened in a tab after it (BaudeInternal#326)
         self.inbox_tabs = panels.MainTabs(reopen=self.reopen_tab)
@@ -497,7 +503,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.inbox_tabs.prepend(self.inbox_tabs.bar)
         widgets.inside(self.inbox_tabs, under_bar=True)
         self.main_stack = Gtk.Stack(hexpand=True, vexpand=True)
-        self.main_stack.add_named(self.tabs, "chat")
+        self.main_stack.add_named(self.tiles, "chat")
         self.main_stack.add_named(self.inbox_tabs, "inbox")
         self.banner = Adw.Banner(revealed=False, use_markup=True)  # (its titles: banner_text's markup)
         self.banner.connect("button-clicked", self._banner_action)
@@ -542,7 +548,12 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         # composer): the panel never goes over the chat, nor does the sessions' rule push it under the panel
         self.panel.set_visible(False)
         self.panel.set_size_request(260, -1)  # (narrower still where its page allows; its switcher scrolls)
-        self.split = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=self.main_stack,
+        # (Meta shell's minibuffer under the main area, as wide as it: metashell.MetaShell, Ctrl+/)
+        self.shell = metashell.MetaShell(self)
+        self.main_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
+        self.main_column.append(self.main_stack)
+        self.main_column.append(self.shell)
+        self.split = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=self.main_column,
                                           end_child=self.panel, resize_start_child=True, resize_end_child=False,
                                           shrink_start_child=False, shrink_end_child=False, wide_handle=False))
         self.split.add_css_class("main-split")
@@ -612,6 +623,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
                              # (Ctrl+Alt+B the panel on the right, as VS Code's secondary sidebar)
                              ("<Control><Alt>b", lambda: self.show_panel(not self.panel_slide.target)),
                              (widgets.META_KEY, self.toggle_meta),
+                             (widgets.SHELL_KEY, lambda: self.shell.toggle()),
                              # (⌘K / Ctrl+K: every name in the glossary, searched, as an editor's command palette)
                              (PALETTE_KEY, lambda: RefPalette(self).present(self)),
                              (SETTINGS_KEY, self.open_settings),
@@ -669,6 +681,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
                                                   self.drop_draft_retry(),
                                                   self.panel.memory.stop(),  # (what's written in a Bot's memory saved)
                                                   self.panel.browser.stop(),  # (its watch let go of)
+                                                  self.tiles.end_all(),  # (the panes' terminals and browsers)
                                                   self.drop_signal(), GLib.idle_add(self.let_go)) and False)
 
         motion = Gtk.EventControllerMotion(propagation_phase=Gtk.PropagationPhase.CAPTURE)

@@ -149,6 +149,17 @@ tabbar tabbox > separator { background: none; opacity: 0; }
 /* (the tab a Bot's acting in glows inside its edge in the accent, as the page's edges do, no underline: #483) */
 tabbar.tab-agent-glow tab.needs-attention { background-image: none; box-shadow: inset 0 0 6px 1px alpha(@accent_color, 0.55), inset 0 0 0 1px alpha(@accent_color, 0.35); }
 tabbar.tab-agent-glow tab.needs-attention > indicator { opacity: 0; }
+/* the main area's panes (tiling.py, #574): each one's bar while it isn't alone; the one with the keys outlined inside its
+   edge in the accent, over what's in it */
+.tile-head { padding: 2px 4px 2px 10px; border-bottom: 1px solid @baude_rule; font-size: 0.92em; }
+.tile-head .tile-title { font-weight: 600; }
+.tile-head button.tile-close { min-height: 0; min-width: 0; padding: 2px; }
+.tile.tile-focus { outline: 2px solid alpha(@accent_color, 0.7); outline-offset: -2px; }
+paned.tile-split > separator { background: none; min-width: 0; min-height: 0; }
+/* Meta shell's drawer (metashell.py): a rule over it, and a bar along its top while Meta works */
+.meta-shell-prompt { color: @accent_color; font-weight: 700; }
+progressbar.meta-shell-bar > trough, progressbar.meta-shell-bar > trough > progress { min-height: 2px; }
+progressbar.meta-shell-bar > trough { background: none; border: none; }
 tabbar.inline .box, .baude-frame tabbar .box, .side-panel tabbar .box { background-color: transparent; box-shadow: none; }
 /* (square; its edge a border, inside it: a ring outside it was clipped where it meets the bar above) */
 .baude-inside { background-color: @baude_inside; border: 1px solid @baude_rule; }
@@ -362,6 +373,9 @@ paned.main-split.inside-before > separator { margin-left: -6px; margin-right: 6p
 .composer-box:disabled { opacity: 0.55; }
 .ref-pop contents { padding: 4px; }  /* (a list to pick from as you type: PickList) */
 .ref-pop listview { background: none; }
+/* a list of names (widgets.RefRow: the @ list, ⌘K, a Signal link's places), each row as tall as a table's */
+listview.ref-list { background: none; }
+listview.ref-list > row { padding: {kube.row-pad} 4px; min-height: 0; }
 /* an access rule's field, as an email's To (accessview.RuleField): an entry's fill, its pills rounded, each a picture
    (or Everybody's icon), a name and × */
 .access-field { background-color: alpha(currentColor, 0.1); border-radius: 6px; padding: 3px 4px; min-height: 28px; }

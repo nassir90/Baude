@@ -938,6 +938,14 @@ def toast(widget, text):
         root.toasts.add_toast(Adw.Toast(title=text, timeout=2))
 
 
+def copy_button(text, toast_key=None, tip="common.copy", **props):
+    """A flat Copy button: text() on the clipboard as it's clicked, then toast_key's words toasted (None: none)."""
+    button = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=wording.say(tip), css_classes=["flat"], **props)
+    button.connect("clicked", lambda b: (b.get_clipboard().set(text()),
+                                         toast_key and toast(b, wording.say(toast_key))))
+    return button
+
+
 def settings_page():
     """A page of Settings, its rows as wide as the dialog has room for, as the feedback box is (its clamp would hold them to
     about two thirds of that)."""
@@ -947,6 +955,21 @@ def settings_page():
             clamp.set_maximum_size(100_000)
             clamp.set_tightening_threshold(100_000)
     return page
+
+
+def scroll_end(adj):
+    """The furthest an adjustment scrolls: its upper less its page."""
+    return adj.get_upper() - adj.get_page_size()
+
+
+def from_end(adj):
+    """How far an adjustment is from its end: what's below (or right of) the view."""
+    return scroll_end(adj) - adj.get_value()
+
+
+def at_end(adj, slack=1):
+    """Whether an adjustment is scrolled to its end, to within slack px."""
+    return from_end(adj) <= slack
 
 
 def paned_rule(paned):

@@ -158,7 +158,7 @@ class SidePanel(Gtk.Box):
         in view already (the phone's bottom bar's Strip does the same, BaudeInternal#535)."""
         adj, view = self.switcher_scroll.get_hadjustment(), self.switcher_scroll.get_child()
         btn = next((w for w in widgets.walk(self.switcher) if isinstance(w, Gtk.ToggleButton) and w.get_active()), None)
-        if btn is None or view is None or adj.get_upper() <= adj.get_page_size():
+        if btn is None or view is None or widgets.scroll_end(adj) <= 0:
             return False
         ok, b = btn.compute_bounds(view)
         if not ok:
@@ -168,7 +168,7 @@ class SidePanel(Gtk.Box):
         if start < at:
             adj.set_value(max(0, start))
         elif end > at + page:
-            adj.set_value(min(adj.get_upper() - page, end - page))
+            adj.set_value(min(widgets.scroll_end(adj), end - page))
         return False
 
     def __init__(self, win):
@@ -1008,7 +1008,7 @@ class SignalPage(panels.ExpandStack):
         """The reader's chat laid out (again): just opened, at its end."""
         if self.reader_to_end and adj.get_upper() > adj.get_page_size() > 0:
             self.reader_to_end = False
-            adj.set_value(adj.get_upper() - adj.get_page_size())
+            adj.set_value(widgets.scroll_end(adj))
 
     def status_changed(self):
         """What Signal is doing changed: update the status, the log and the skipped names (once a frame)."""
@@ -1054,7 +1054,7 @@ class SignalPage(panels.ExpandStack):
         if drawn[1] == len(chat):
             return
         adj = self.reader_scroll.get_vadjustment()
-        at_end = adj.get_value() + adj.get_page_size() >= adj.get_upper() - 4
+        at_end = widgets.at_end(adj, 4)
         for when, kind, text in chat[drawn[1]:]:
             if kind == "assistant":
                 self.reader_message(text)
@@ -1071,7 +1071,7 @@ class SignalPage(panels.ExpandStack):
             box.remove(first)
             discard(first)
         if at_end:
-            GLib.idle_add(lambda: adj.set_value(adj.get_upper() - adj.get_page_size()) and False)
+            GLib.idle_add(lambda: adj.set_value(widgets.scroll_end(adj)) and False)
 
     @staticmethod
     def reader_state(ref, busy):

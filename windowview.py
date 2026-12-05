@@ -289,7 +289,7 @@ class WindowView:
             if time.monotonic() > until:
                 self.restore_scroll = None
             else:
-                self.follow.put(max(0.0, adj.get_upper() - adj.get_page_size() - from_bottom))
+                self.follow.put(max(0.0, widgets.scroll_end(adj) - from_bottom))
                 # (following the end only if that's where it's held: GTK clamping the view while earlier parts are
                 # drawn above it could have said otherwise, and the end would be jumped to once the hold was over)
                 self.follow.stick = from_bottom <= 1
@@ -460,8 +460,7 @@ class WindowView:
             return
         self.follow.stop_glide()
         self.stick_bottom, self.restore_scroll, self.toggle_held = False, None, toggle
-        adj = self.scroller.get_vadjustment()
-        below = adj.get_upper() - adj.get_page_size() - adj.get_value()  # (what's below the view)
+        below = widgets.from_end(self.scroller.get_vadjustment())  # (what's below the view)
         if toggle.expanded and toggle.revealer is not None and toggle.revealer.get_height() > below + 0.5:
             self.set_slack(self.transcript.get_height() - below)
 
@@ -482,8 +481,7 @@ class WindowView:
         if self.transcript.get_height() > height or self.transcript.get_width() != width or self.zoom_job is not None:
             self.set_slack(None)
             return
-        adj = self.scroller.get_vadjustment()
-        below = adj.get_upper() - adj.get_page_size() - adj.get_value()
+        below = widgets.from_end(self.scroller.get_vadjustment())
         if below >= 1:
             self.set_slack(height - below)
         elif self.toggle_held is None:  # (not while one opens into it: that's held, not followed)
@@ -495,8 +493,7 @@ class WindowView:
         if held is None or here and held.sliding():
             return
         self.toggle_held = None
-        adj = self.scroller.get_vadjustment()
-        if here and adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1:
+        if here and widgets.at_end(self.scroller.get_vadjustment()):
             self.stick_bottom = True
 
     def hold_value(self, value):
@@ -657,7 +654,7 @@ class WindowView:
         is from the top of the view."""
         hold, adj = self.zoom_job, self.scroller.get_vadjustment()
         value = adj.get_value()
-        hold["bottom"] = value + adj.get_page_size() >= adj.get_upper() - 1
+        hold["bottom"] = widgets.at_end(adj)
         hold["offset"] = None
         if hold["anchor"] is not None:
             ok, b = hold["anchor"].compute_bounds(self.transcript)
@@ -741,7 +738,7 @@ class WindowView:
         adj = self.scroller.get_vadjustment()
         if adj.get_page_size() <= 0:
             return None
-        from_bottom = max(0.0, adj.get_upper() - adj.get_page_size() - adj.get_value())
+        from_bottom = max(0.0, widgets.from_end(adj))
         at_end = self.stick_bottom or from_bottom <= 1
         return {"from_bottom": from_bottom, "at_end": at_end, "chunk": None if at_end else self.view_chunk()}
 

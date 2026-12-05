@@ -893,7 +893,7 @@ class ZoomPlace:
         where _hold put it, or pushed back to the end of what's laid out (no hand did that: messages are hidden), it
         stands as it was."""
         job, adj = self.job, self.scroll.get_vadjustment()
-        value, at_end = adj.get_value(), adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1
+        value, at_end = adj.get_value(), widgets.at_end(adj)
         if (kept := job["kept"]) is not None and (abs(value - kept) <= 0.5 or value < kept and at_end):
             return
         job["bottom"] = at_end
@@ -981,7 +981,7 @@ class ZoomPlace:
             return
         mark, to = job.get("mark"), None
         if job["bottom"]:
-            to = adj.get_upper() - adj.get_page_size()
+            to = widgets.scroll_end(adj)
         elif mark is not None and mark[0].get_mapped() and (y := self._char_y(mark[0], mark[1])) is not None:
             to = y - mark[2]  # (the line that was at the top, where it was)
         elif job["through"] is not None and (at := self.extent(job["anchor"])) is not None:
@@ -1028,7 +1028,7 @@ class ZoomPlace:
         through = (adj.get_value() - at[0]) / at[1] if at and at[1] > 0 else None
         for unit in near:
             self._hide(unit)
-        self.away = anchor, above, below, near, (adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1, through)
+        self.away = anchor, above, below, near, (widgets.at_end(adj), through)
 
 
 class DiaryPlace(ZoomPlace):

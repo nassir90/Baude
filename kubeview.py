@@ -40,7 +40,7 @@ from lookupkube import (  # noqa: E402,F401  (⌘K's engine: what a folder has)
 from widgets import (  # noqa: E402,F401
     over_window,
     WorkerPool, ensure_icons, find_label, full_time, inside, load_settings, paned_grip, pretty_path, save_settings,
-    insert_actions, time_tip, toast, view_bar, _scales,
+    insert_actions, scroll_end, time_tip, toast, view_bar, _scales,
 )
 from imageviews import Fade, RefreshButton  # noqa: E402,F401
 from pickers import CheckList, ContextPicker, ellipsize_dropdown  # noqa: E402,F401
@@ -1879,7 +1879,7 @@ class KubeView(ResourceView):
         if file == "object.yaml":
             self.details.set_links(kube_yaml_refs(text, ns), self.open_ref)
         if at:
-            GLib.idle_add(lambda: adj.set_value(min(at, adj.get_upper() - adj.get_page_size())) and False)
+            GLib.idle_add(lambda: adj.set_value(min(at, scroll_end(adj))) and False)
         self.details_fade.done()
         return False
 

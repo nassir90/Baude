@@ -23,7 +23,7 @@ A task belongs to one Bot and is kept on that Bot's host, in the Bot's folder (`
 | `notify_failure` | true: a failed run (non-zero exit, timeout) is sent to the Bot with its log |
 | `notify_exit` | true: a run that exits 0 is told to the Bot, for its information, with the end of its output (default false) |
 | `timeout_s` | the most a run may take (default an hour), not counting time it waits for input; it's stopped after |
-| `stop_on` | regular expressions (Python's) its runs' output is watched for (below) |
+| `stop_on` | texts its runs' output is watched for (below) |
 | `paused` | its triggers don't fire; it can still be run by hand |
 
 A script runs with the Bot's folder as its working directory (its worktree made again from its branch first, if it's
@@ -95,14 +95,11 @@ trigger (`{id, kind}`, `manual` for by hand), payload, inputs, started (and the 
 time reads as it did there), ended, seconds, exit code, error, asks, `handed` (its failure given to the Bot), and its
 script's `pid` and `pgid`.
 
-A run is watched for its `stop_on` patterns (its task's, and any `run_task` or `inline_task` gave it): the first
-line of its output (`out`, `err` or `say`) one finds stops it, as `task_stop` would, that line its error, and its record
-says which pattern found which line (`stopped_on`). A task whose failures go to its Bot hands such a stop to it too.
-A pattern that isn't a regular expression is refused before anything runs, and so is one that could backtrack for
-hours on a line that nearly matches (a repeated group with a repeat or overlapping alternatives in it: `(a+)+`,
-`(a|ab)*`); a line's first 2000 characters are looked at, with no lock held, so a slow pattern holds up only its own
-run's lines. A kept pattern that won't do (a `tasks.json` from before the check) is skipped, with a warning in the
-run's log. A `bot` run prints nothing, so it's never stopped this way. Saved tasks keep `stop_on` as inline runs take
+A run is watched for its `stop_on` texts (its task's, and any `run_task` or `inline_task` gave it): the first
+line of its output (`out`, `err` or `say`) with one of them in it (plain text, as given, case and all: no patterns)
+stops it, as `task_stop` would, that line its error, and its record says which text was in which line (`stopped_on`).
+A task whose failures go to its Bot hands such a stop to it too. A line's first 2000 characters are looked in, with no
+lock held. A `bot` run prints nothing, so it's never stopped this way. Saved tasks keep `stop_on` as inline runs take
 it: a scheduled poll needs it as much as a one-off one does.
 
 A script's `baudetask.secret(value)` gives value back and makes it a secret of the run (`task_report`'s `secret`):

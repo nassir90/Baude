@@ -87,7 +87,6 @@
     "exited": "exited with {$code}",
     "timed_out": "stopped after {$seconds} s",
     "stopped_on": "stopped on this line of its output: {$line}",
-    "stop_on_skipped": "stop_on {$pattern} isn't watched for: it isn't a regular expression a run can be watched with",
     "secret_short": "a secret under {$n} characters isn't masked: it would be masked everywhere",
     "task_running": "a task's run",
     "waiting_input": "a task's run, waiting for input",

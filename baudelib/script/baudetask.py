@@ -222,7 +222,8 @@ class Unanswered(Refused):
 
 def _pictures(pictures):
     """Pictures ({name: a path, bytes or a screenshot}, or a list of them, a path named by its file's name; a
-    screenshot: what emission.screenshot or zoom answered, or one alone) as the wire has them."""
+    screenshot: what emission.screenshot or zoom answered, or one alone) as the wire has them. ValueError for a path
+    that isn't a regular file, or is bigger than the host takes."""
     import base64
     if _shot(pictures):
         pictures = [pictures]
@@ -234,10 +235,26 @@ def _pictures(pictures):
             out.append({"name": str(name), "data": p["image"]})
             continue
         if not isinstance(p, (bytes, bytearray)):
-            with open(os.path.expanduser(str(p)), "rb") as f:
-                p = f.read()
+            p = _read_picture(str(p))
         out.append({"name": str(name), "data": base64.b64encode(bytes(p)).decode()})
     return out
+
+
+def _read_picture(path):
+    """A picture's file read, if it's a regular file the host would take (PICTURE_MAX bytes at most)."""
+    import stat
+    from baudetask_sdk.generated import PICTURE_MAX
+    try:
+        fd = os.open(os.path.expanduser(path), os.O_RDONLY | os.O_NONBLOCK)  # (a FIFO's open doesn't wait for a writer)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError(f"{path}: not a regular file")
+            data = f.read(PICTURE_MAX + 1)
+    except OSError as e:
+        raise ValueError(f"{path}: {e.strerror or e}") from None
+    if len(data) > PICTURE_MAX:
+        raise ValueError(f"{path}: larger than {PICTURE_MAX} bytes")
+    return data
 
 
 def _shot(p):

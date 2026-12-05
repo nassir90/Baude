@@ -15,7 +15,7 @@ import re
 import sys
 import textwrap
 
-from baudelib import emissiontools, multiplextools, wire, wording
+from baudelib import emissiontools, inbox, multiplextools, wire, wording
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GENERATED = os.path.join(ROOT, "baudelib", "script", "baudetask_sdk", "generated.py")
@@ -243,6 +243,8 @@ def generated():
     out += ["Obj._types.update(TYPES)", "", ""]
     out += [f"CLI_DEFAULT = {_q(wording.say('subscriptions.cli_default'))}  "
             "# (a subscription that's its CLI's own sign-in, as every app names it: schema/copy)",
+            f"PICTURE_MAX = {max(inbox.PICTURE_MAX, inbox.VIDEO_MAX)}  # (a picture's file's bytes the host takes at "
+            "most: an MP4's; it checks an image's own limit)",
             f"BATCH_MAX = {wire.CONSTANTS['BATCH_MAX']}  # (a batch's actions at most, as browser_batch takes: schema's "
             "constants)", "", ""]
     for cls, op in WHAT_AREAS.items():

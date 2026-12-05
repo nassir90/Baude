@@ -30,6 +30,7 @@ X_MODS = {"shift": "Shift_L", "ctrl": "Control_L", "alt": "Alt_L", "cmd": "Contr
 RUN = "-" + __import__("secrets").token_hex(2)  # (this run's tab ids apart from another's: a chat remembers the tab it
 # used, and a browser started again numbers its tabs from 1 again, BaudeInternal#553)
 
+
 def domain(url):
     """A page's site, as its history row says it (the address itself, if it has none)."""
     try:

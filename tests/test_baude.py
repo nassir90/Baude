@@ -2346,7 +2346,7 @@ def test_sidebar_show_more_keeps_scroll(app):
     win = app.window(argparse.Namespace(cwd=folder, model=None, resume=None))
     try:
         wait_for(lambda: any(r[0] == "more" for r in sidebar_rows(win)), "a Show more row")
-        pump(0.3)
+        pump(0.8)  # (every host's chats listed: the network's first word filled it again, laid out by now)
         adj = win.sidebar.scroller.get_vadjustment()
         more = next(r[3] for r in sidebar_rows(win) if r[0] == "more")
         y = more.compute_bounds(win.sidebar.list)[1].get_y()

@@ -1490,9 +1490,7 @@ class InboxPage(Gtk.ScrolledWindow):
                                                       "all": wording.say("inbox.all_bots"),
                                                       "none": wording.say("inbox.no_bots"),
                                                       "search": wording.say("inbox.search_bots")},
-                                               faces=bot_face, adds=True)  # (as the model picker: #565)
-            for c in ("flat", "dim-label", "caption"):
-                self.bots.add_css_class(c)
+                                               faces=bot_face, adds=True, quiet=True)  # (as the model picker: #565)
         return self.bots
 
     def wanted(self, host, bot, *texts):
@@ -1508,10 +1506,7 @@ class InboxPage(Gtk.ScrolledWindow):
         if getattr(self, "hosts_filter", None) is None:  # (the whole Inbox's now, at its top: #471)
             import hostfilter
             self.hosts_filter = hostfilter.HostsFilter(self.win, "inbox_running_hosts", self.refilter, every=True,
-                                                       adds=True)  # (a click adds a host, as the Bots': #565)
-            self.hosts_filter.add_css_class("flat")
-            self.hosts_filter.add_css_class("dim-label")  # (quiet beside the heading, as its own words are)
-            self.hosts_filter.add_css_class("caption")
+                                                       adds=True, quiet=True)  # (a click adds a host, as the Bots': #565)
         return self.hosts_filter
 
     def refilter(self):

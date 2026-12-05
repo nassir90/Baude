@@ -904,6 +904,16 @@
           "issue": "BaudeInternal#548"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#541, paraphrased) Bots make more sense as non-local; what's needed is better sorting through them: filters by host and by group, everything shown by default, in place of the ⋮ beside the search; on the mockups: A, dropdowns as the Inbox's",
+      "rule": "Under the sidebar's search, quiet as the Inbox's (hostfilter's): All hosts ▾ and All groups ▾, picking as the Git branch list does (a click picks one, Shift or ⌘ and a click adds one, none picked: all). Every host's chats are listed by default; New session's host is only where a new chat starts. The groups' menu ends with Group by (Folder, Created, Updated) and New Group…; a group right-clicked in it: Rename Group…, Delete Group. No ⋮.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#541"
+        }
+      ]
     }
   ],
   "scenes": [

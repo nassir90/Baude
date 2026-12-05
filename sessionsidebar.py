@@ -141,38 +141,42 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         self.search = Gtk.SearchEntry(placeholder_text=wording.say("sidebar.search"), hexpand=True)
         self.search.connect("search-changed", lambda *_: self.fill())
         find_row.append(self.search)
-        # (⋮: Group by, a choice of three; then Groups, which sessions are listed, a check each and one over them all,
-        # as the Kubernetes page's Namespaces (pickers.CheckList), filled by fill_filters; a right-click on a group:
-        # Rename Group…, Delete Group. Which host's: New session's dropdown, host_filter)
-        view = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        heading = Gtk.Label(label=wording.say("sidebar.group_by"), xalign=0, css_classes=["heading", "dim-label"])
+        top.append(find_row)
+        # (under it, quiet, as the Inbox's: which hosts' chats, which groups' (hostfilter: a click picks one, Shift or
+        # ⌘ and a click adds one, none picked shows them all: every host's chats by default, BaudeInternal#541). The
+        # groups' menu ends with Group by and New Group…, and a group right-clicked there: Rename Group…, Delete Group)
+        import hostfilter
+        self.hosts_menu = hostfilter.HostsFilter(win, "sidebar_hosts", self.fill, every=True, quiet=True)
+        self.groups_menu = hostfilter.HostsFilter(
+            win, "sidebar_groups", lambda: (self.fill_filters(), self.fill()), every=True,
+            items=lambda _w: [(key, key, label) for key, label, _note in self.known_groups()],
+            words={"tip": wording.say("sidebar.groups_tip"), "all": wording.say("sidebar.all_groups"),
+                   "none": wording.say("sidebar.no_groups"), "search": wording.say("sidebar.search_groups")},
+            faces=lambda *_: Gtk.Image(icon_name="folder-symbolic"), menu=self.group_menu, quiet=True)
+        view = self.groups_menu.box
+        view.append(Gtk.Separator(margin_top=4))
+        heading = Gtk.Label(label=wording.say("sidebar.group_by"), xalign=0, css_classes=["heading", "dim-label"],
+                            margin_top=4)
         view.append(heading)
         for by_key, label in (("folder", "common.folder"), ("created", "sidebar.created"),
                               ("updated", "sidebar.updated")):
             choice = Gtk.CheckButton(label=wording.say(label), action_name="sb.group",
                                      action_target=GLib.Variant.new_string(by_key))
             view.append(choice)
-        view.append(Gtk.Separator())
-        self.group_list = CheckList(wording.say("sidebar.groups"),
-                                    lambda keys: self.filtered(sidebar_groups=keys), self.group_menu,
-                                    heading=True)
-        view.append(self.group_list)
-        view.append(Gtk.Separator())
         new_group = Gtk.Button(label=wording.say("sidebar.new_group_ellipsis"), css_classes=["flat"])  # (no chat
         # moved to it: ask_new_group)
         new_group.get_child().set_xalign(0)
         new_group.get_child().add_css_class("body")
-        new_group.connect("clicked", lambda *_: (pop.popdown(), self.ask_new_group(None)))
+        new_group.connect("clicked", lambda *_: (self.groups_menu.popdown(), self.ask_new_group(None)))
         view.append(new_group)
-        pop = Gtk.Popover(child=view)
-        self.view_btn = Gtk.MenuButton(icon_name="view-more-symbolic", popover=pop, valign=Gtk.Align.CENTER,
-                                       tooltip_text=wording.say("sidebar.group_by_tip"))
-        self.view_btn.add_css_class("flat")
+        filters = Gtk.Box(spacing=2, margin_top=2)
+        for menu in (self.hosts_menu, self.groups_menu):  # (drawn as the Inbox's Bots and Hosts: hostfilter's)
+            filters.append(menu)
         # (opened, or the window come forward: the network looked at again now, for a server started a moment ago)
-        self.view_btn.connect("notify::active", lambda b, _p: b.get_active() and network().look())
+        self.hosts_menu.connect("notify::active", lambda b, _p: b.get_active() and network().look())
         win.connect("notify::is-active", lambda w, _p: w.is_active() and network().look())
-        find_row.append(self.view_btn)
-        top.append(find_row)
+        self.view_btn = self.groups_menu  # (what was ⋮: Group by and the groups)
+        top.append(filters)
         self.append(top)
         self.top_box = top  # (on glass under a theme's skin: themeskin.dress_sidebar)
         # (the host picked isn't there, or is deactivated: said over its chats, as they were last seen: show_host_state)
@@ -228,7 +232,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         for name, fn in (("new_group", lambda sid: self.ask_new_group(sid or None)),
                          ("rename_group", self.ask_rename_group), ("delete_group", self.delete_group_with_undo)):
             act = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
-            act.connect("activate", lambda _a, v, fn=fn: (pop.popdown(), fn(v.get_string())))
+            act.connect("activate", lambda _a, v, fn=fn: (self.groups_menu.popdown(), fn(v.get_string())))
             actions.add_action(act)
         insert_actions(self, "sb", actions)
         self.actions = actions
@@ -410,8 +414,9 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         return set(shown)
 
     def host_filter(self):
-        """{the one host whose chats are listed}: New session's (shown_host)."""
-        return {self.shown_host()}
+        """The hosts whose chats are listed (the hosts' menu: None, every one's), as sessions are keyed (host_key)."""
+        picked = self.hosts_menu.picked() if getattr(self, "hosts_menu", None) is not None else "all"
+        return None if picked == "all" else {HERE_HOST if k == "local" else k for k in picked}
 
     def group_filter(self):
         return self.picked("sidebar_groups", self.known_groups())
@@ -436,8 +441,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             save_settings(sidebar_network=None, sidebar_groups=[old] if old else None)
         self.fill_new_hosts()
         self.show_host_state()
-        self.group_list.fill([(key, label) for key, label, _note in self.known_groups()],
-                             None if (picked := self.group_filter()) is None else sorted(picked))
+        if getattr(self, "groups_menu", None) is not None:
+            self.groups_menu.fill()
 
     def host_menu(self, x, y):
         """Right-click New session's host: Add Host…, always; and for another machine's, Deactivate, or Activate for one
@@ -461,7 +466,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             toast(self, wording.say("hosts.now_deactivated" if off else "hosts.now_activated", host=remote_name(r)))
 
     def group_menu(self, key, check, x, y):
-        """Right-click a group (⋮ → Groups): Rename Group…, Delete Group. No group and Desktop (Claude Desktop's chats,
+        """Right-click a group (the groups' menu): Rename Group…, Delete Group. No group and Desktop (Claude Desktop's chats,
         put there by what they are) have none."""
         if not key or key == desktop_group():
             return
@@ -649,7 +654,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         ids = frozenset(i for s in network().sessions() for i in (s["id"], s.get("cli_id")) if i)
         # (only what the rows show: a server says so every time a transcript grows, and a refill drops a menu open on a row)
         # (and the host listed: this machine's again while the one picked is gone)
-        seen = (sorted(hosts), sorted((s["id"], s.get("title"), s.get("state"), s["server"].state, s.get("cwd"),
+        seen = (None if hosts is None else sorted(hosts), sorted((s["id"], s.get("title"), s.get("state"), s["server"].state, s.get("cwd"),
                                        s.get("said"), s.get("group"), bool(s.get("archived")), len(s.get("held") or []),
                                        str(s.get("bot")), s.get("bot_child_archive_at"),
                                        s.get("spawned_by"), s.get("fork_from"))  # (a Bot made, renamed, reparented,

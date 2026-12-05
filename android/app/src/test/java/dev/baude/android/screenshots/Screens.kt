@@ -100,6 +100,9 @@ abstract class Screens(private val theme: String) {
 
     /** A Bot's turn ended and a chat's too, not seen on any head of the mesh yet (their hosts list ended, not seen):
      * each row's dot done (blue); then seen on another head: no dot. */
+    // (the Shared docs with no Librarian in the mesh: why, and the button that makes one, BaudeInternal#448)
+    @Test fun sharedNone() = render("shared-none") { dev.baude.android.SharedScreen({}) }
+
     @Test fun homeTurnUnseen() = render("01-home-turn-unseen") { turnsEnded(seen = false); HomeScreen() }
 
     @Test fun homeTurnSeen() = render("01-home-turn-seen") { turnsEnded(seen = true); HomeScreen() }

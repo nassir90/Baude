@@ -399,8 +399,8 @@ class Here:
         HERE.pop(self.sid, None)
         if win is None:
             return
-        for pane in list(ALL):  # (a window of its own showing it: its tabs' strip on the stand-ins again, not left
-            if pane.here is self and pane.bound is not None:  # on a view that's about to go)
+        for pane in list(ALL):  # (its tabs' strip on the stand-ins again, not left on a view that's about to go)
+            if pane.here is self:
                 pane.tabs.set_view(pane.mirror)
         self.free(win)
         emissioncore.ProfileSocket.close(self.pid)
@@ -472,6 +472,7 @@ def refuse_tab_drops(bar, ours):
 
 PANES = set()  # (the side panels' Browser pages)
 ALL = set()  # (every Browser page, the side panels' and BrowserWindows')
+LAST_TAB_BAR = {"bar": None}  # (which Adw.TabBar was last pressed: keeps panel_bars tabs out of Baude's MainTabs)
 LISTENING = []  # (the network its listings come from, once it's listened to: presence_check's)
 
 
@@ -906,12 +907,34 @@ class BrowserPane(Gtk.Box):
             PANES.add(self)
             restore_windows(win)
             if (main_tabs := getattr(getattr(win, "tabs", None), "bar", None)) is not None:  # (Baude's own tabs
-                refuse_tab_drops(main_tabs, lambda surface: surface is None or not any(  # take none of a Bot's
-                    surface == w.get_surface() for w in DISEMBODIED.values()))           # browser's)
+                self.watch_tab_press(main_tabs)
+                refuse_tab_drops(main_tabs, lambda surface: (surface is None or not any(  # take none of a Bot's
+                    surface == w.get_surface() for w in DISEMBODIED.values())) and        # browser's, window or panel)
+                    LAST_TAB_BAR["bar"] not in {p.tabs for p in PANES})
+
+    @staticmethod
+    def watch_tab_press(bar):
+        if getattr(bar, "_baude_tab_press", False):
+            return
+        bar._baude_tab_press = True
+        press = Gtk.GestureClick(button=0, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        press.connect("pressed", lambda *_, b=bar: LAST_TAB_BAR.__setitem__("bar", b))
+        bar.add_controller(press)
+
+    def setup_mirror(self, tab_bar):
+        """Stand-in Adw.TabView backing tab_bar when a Bot's browser is streamed (shared by panel_bars and window_bars)."""
+        self.mirror, self.mirrored, self.syncing = Adw.TabView(visible=False), {}, False  # (mirrored: tab id: page)
+        self.mirror.set_shortcuts(Adw.TabViewShortcuts.NONE)
+        self.mirror.connect("notify::selected-page", lambda *_: self.mirror_picked())
+        self.mirror.connect("close-page", self.mirror_closing)
+        self.mirror.connect("page-reordered", lambda *_: not self.syncing and GLib.idle_add(  # (moved here: back
+            lambda: self.sync_mirror(self.state.get("tabs") or []) and False))              # where it is there)
+        tab_bar.set_view(self.mirror)
+        self.watch_tab_press(tab_bar)
 
     def panel_bars(self, over):
         """The side panel's: one bar (back, forward, reload, the address, the host, a new tab, Restart as Native, out
-        in a window, read-only), the tabs under it while there's more than one."""
+        in a window, read-only), and Emission's Adw.TabBar under it while there's more than one tab."""
         bar = Gtk.Box(spacing=2, margin_start=6, margin_end=6, margin_top=4, margin_bottom=4)
         self.back = Gtk.Button(icon_name="go-previous-symbolic",  # (all of it in the panel's width)
                                tooltip_text=wording.say("browser.back"))
@@ -940,10 +963,12 @@ class BrowserPane(Gtk.Box):
         bar.append(self.out)
         bar.append(self.read_only)
         self.append(bar)
-        self.strip = Gtk.ScrolledWindow(hexpand=True, vscrollbar_policy=Gtk.PolicyType.NEVER, margin_start=6,
-                                        margin_end=6, margin_bottom=6, visible=False)  # (the tabs, while there's more
-        self.tabs, self.tabs_key = Gtk.Box(spacing=4), None                                 # than one)
-        self.strip.set_child(self.tabs)
+        tab_bar = Adw.TabBar(autohide=True)  # (same Emission tab bar as BrowserWindow, inline with no frame lines)
+        tab_bar.add_css_class("inline")
+        self.setup_mirror(tab_bar)
+        refuse_tab_drops(tab_bar, lambda _surface: LAST_TAB_BAR["bar"] is tab_bar)
+        self.tabs, self.strip = tab_bar, tab_bar
+        self.append(self.mirror)
         self.append(self.strip)
         self.append(self.prompts)
         self.append(widgets.inside(over, start=False))  # (set into the frame, as the panel's other panes are)
@@ -1000,14 +1025,8 @@ class BrowserPane(Gtk.Box):
         chrome.suggest = self.suggest_address  # (its history, where its browser's on this machine: #533)
         chrome.bar.pack_end(self.read_only)
         chrome.bar.pack_end(self.native)
-        self.mirror, self.mirrored, self.syncing = Adw.TabView(visible=False), {}, False  # (mirrored: tab id: page)
-        self.mirror.set_shortcuts(Adw.TabViewShortcuts.NONE)
-        self.mirror.connect("notify::selected-page", lambda *_: self.mirror_picked())
-        self.mirror.connect("close-page", self.mirror_closing)
-        self.mirror.connect("page-reordered", lambda *_: not self.syncing and GLib.idle_add(  # (moved here: back
-            lambda: self.sync_mirror(self.state.get("tabs") or []) and False))              # where it is there)
-        chrome.tab_bar.set_view(self.mirror)
-        self.tabs, self.tabs_key, self.strip = chrome.tab_bar, None, chrome.strip
+        self.setup_mirror(chrome.tab_bar)
+        self.tabs, self.strip = chrome.tab_bar, chrome.strip
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content.append(self.mirror)
         content.append(self.prompts)
@@ -1086,11 +1105,12 @@ class BrowserPane(Gtk.Box):
         self.host_pick.set_visible(not out and len(self.hosts) > 1)
         if out:
             self.stop()
-            self.tabs_key = None  # (its tabs listed again once it's back)
+            self.sync_mirror([])
             for w in (self.strip, self.prompts, self.said):
                 w.set_visible(False)
             self.body.set_visible_child_name("out")
         else:
+            self.strip.set_visible(True)
             self.prompts.set_visible(True)
             if self.body.get_visible_child_name() == "out":
                 self.say_status(wording.say("bot_browser.no_pages"), "")
@@ -1187,8 +1207,7 @@ class BrowserPane(Gtk.Box):
             if self.here.win is not None and self.here.win.body.get_parent() is self.body:
                 self.body.remove(self.here.win.body)
             self.here = None
-            if self.bound is not None:  # (its tabs' strip on the stand-ins again)
-                self.tabs.set_view(self.mirror)
+            self.tabs.set_view(self.mirror)
         if not keep:
             self.picture.set_paintable(None)
             self.body.set_visible_child_name("status")
@@ -1296,8 +1315,7 @@ class BrowserPane(Gtk.Box):
         self.native.set_visible(False)
         self.body.set_visible_child_name("here")
         here.win.blocked = self.read_only.get_active()
-        if self.bound is not None:  # (its own tabs, in Emission's strip)
-            self.tabs.set_view(here.win.view)
+        self.tabs.set_view(here.win.view)
         if isinstance(self.get_root(), Gtk.Window):
             guard_keys(self.get_root())
         guard_windows(self.win.get_application())
@@ -1318,8 +1336,7 @@ class BrowserPane(Gtk.Box):
     def here_state(self):
         if self.here is not None and self.here.win is None:  # (let go of: streamed from wherever it is now)
             self.here, self.here_poll = None, None
-            if self.bound is not None:
-                self.tabs.set_view(self.mirror)
+            self.tabs.set_view(self.mirror)
             self.here_off[self.sid] = time.monotonic()
             self.body.set_visible_child_name("status")
             self.watch_if_shown()
@@ -1424,27 +1441,8 @@ class BrowserPane(Gtk.Box):
         self.play_pointer(self.state.get("pointer") or [])
         if self.bound is not None:
             return self.window_state(tabs)
-        key = [(t.get("tab"), t.get("title"), t.get("url"), bool(t.get("selected"))) for t in tabs]
-        if key != self.tabs_key:  # (made again only when they change: a click on one isn't lost to its remaking)
-            self.tabs_key = key
-            while (c := self.tabs.get_first_child()) is not None:
-                self.tabs.remove(c)
-            for t in tabs:
-                pick = Gtk.ToggleButton(active=t.get("selected", False), tooltip_text=t.get("url") or "")
-                pick.set_child(Gtk.Label(label=(t.get("title") or t.get("url") or wording.say("browser.new_tab"))[:28],
-                                         ellipsize=3))
-                pick.add_css_class("flat")
-                pick.connect("clicked", lambda b, tid=t["tab"], on=bool(t.get("selected")): (
-                    b.set_active(on), self.ask({"op": "select_tab", "tab": tid})))  # (shown picked once it is)
-                close = Gtk.Button(icon_name="window-close-symbolic", tooltip_text=wording.say("bot_browser.close_tab"))
-                close.add_css_class("flat")
-                close.connect("clicked", lambda _b, tid=t["tab"]: self.ask({"op": "close_tab", "tab": tid}))
-                tab = Gtk.Box()  # (its name, and its close button beside it)
-                tab.add_css_class("linked")
-                tab.append(pick)
-                tab.append(close)
-                self.tabs.append(tab)
-            self.strip.set_visible(len(tabs) > 1)
+        if self.here is None:
+            self.sync_mirror(tabs)
         now = next((t for t in tabs if t.get("selected")), None)
         import emissiongtk
         if now is not None and not emissiongtk.typing_address(self.address, self.get_root()):

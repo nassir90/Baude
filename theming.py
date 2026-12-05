@@ -144,6 +144,9 @@ CSS = tokens.css("""
 @define-color baude_rule {baude.rule};
 @define-color baude_raised {baude.raised};
 .baude-frame { background-color: @baude_frame; box-shadow: none; }
+/* Emission and app tab bars: no fine vertical separator lines between tabs, and no headerbar shade/fill on the frame */
+tabbar tabbox > separator { background: none; opacity: 0; }
+tabbar.inline .box, .baude-frame tabbar .box, .side-panel tabbar .box { background-color: transparent; box-shadow: none; }
 /* (square; its edge a border, inside it: a ring outside it was clipped where it meets the bar above) */
 .baude-inside { background-color: @baude_inside; border: 1px solid @baude_rule; }
 /* no focus ring: not on what's clicked, nor on what the keys move to, nor round a box being typed in. The theme's is on

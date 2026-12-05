@@ -1671,7 +1671,7 @@ class BrowserPane(Gtk.Box):
             step = max(1, len(path) // 20)  # (at most about 20 points of it: the shape kept)
             points = [p for p in (self.to_page(*q) for q in path[::step] + [path[-1]]) if p is not None]
             if len(points) >= 2:
-                self.ask({"op": "drag", "tab": self.tab(), "path": points, "css": True, "quick": True})
+                self.ask({"op": "drag", "tab": self.tab(), "path": points, "css": True})
             return
         x, y = path[0]
         at = self.to_page(x, y)
@@ -1681,7 +1681,7 @@ class BrowserPane(Gtk.Box):
         near = where is not None and abs(where[0] - x) < 6 and abs(where[1] - y) < 6
         n = count + 1 if near and time.monotonic() - when < 0.45 else 1  # (pressed again, quickly, in one place)
         self.last_click = (time.monotonic(), (x, y), n)
-        self.ask({"op": "click", "tab": self.tab(), "x": at[0], "y": at[1], "css": True, "press": n, "quick": True,
+        self.ask({"op": "click", "tab": self.tab(), "x": at[0], "y": at[1], "css": True, "press": n,
                   "button": {3: "right", 2: "middle"}.get(press["button"], "left"), "modifiers": press["mods"]})
 
     def moved(self, _c, x, y):
@@ -1696,7 +1696,7 @@ class BrowserPane(Gtk.Box):
             return False
         at = self.to_page(*self.pointer) if self.pointer and self.drag is None else None
         if at is not None and not self.asks.pending:  # (only with nothing else waiting: never queued behind)
-            self.ask({"op": "hover", "tab": self.tab(), "x": at[0], "y": at[1], "css": True, "quick": True})
+            self.ask({"op": "hover", "tab": self.tab(), "x": at[0], "y": at[1], "css": True})
         return False
 
     def scrolled(self, ctl, dx, dy):
@@ -1713,8 +1713,7 @@ class BrowserPane(Gtk.Box):
         self.scroll_due = [0.0, 0.0]
         at = self.to_page(*self.pointer) if self.pointer else None
         if (dx or dy) and at is not None:
-            self.ask({"op": "scroll", "tab": self.tab(), "x": at[0], "y": at[1], "css": True, "dx": dx, "dy": dy,
-                      "quick": True})
+            self.ask({"op": "scroll", "tab": self.tab(), "x": at[0], "y": at[1], "css": True, "dx": dx, "dy": dy})
         return False
 
     @staticmethod

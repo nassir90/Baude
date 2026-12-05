@@ -333,7 +333,7 @@ private fun Modifier.pointerTaps(bmp: ImageBitmap, picture: IntSize, state: () -
             if (readOnly()) return
             val (x, y) = css(p, bmp, picture, state()) ?: return
             call(JSONObject().put("op", "click").put("x", x).put("y", y).put("css", true).put("press", press)
-                .put("quick", true).put("button", button))
+                .put("button", button))
         }
         detectTapGestures(onTap = { click(it, 1, "left") }, onDoubleTap = { click(it, 2, "left") },
             onLongPress = { click(it, 1, "right") })
@@ -349,7 +349,7 @@ private fun Modifier.pointerTaps(bmp: ImageBitmap, picture: IntSize, state: () -
             val p = at ?: return
             if (dx == 0.0 && dy == 0.0) return
             call(JSONObject().put("op", "scroll").put("x", p.first).put("y", p.second).put("css", true)
-                .put("dx", Math.round(dx).toInt()).put("dy", Math.round(dy).toInt()).put("quick", true))
+                .put("dx", Math.round(dx).toInt()).put("dy", Math.round(dy).toInt()))
             dx = 0.0
             dy = 0.0
             last = System.currentTimeMillis()

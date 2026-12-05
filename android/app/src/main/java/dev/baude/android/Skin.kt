@@ -119,6 +119,24 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
 
         /** #rrggbb or #aarrggbb (Android's), else fallback. */
         fun color(hex: String?, fallback: Color): Color = runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
+
+        /** (BaudeInternal#447, a trial: themeskin.VARIETY's) "ask": each of the Inbox's asks on a card of the skin's set
+         * picked by its id; "bot": by its Bot's chat's, a Bot's asks alike; null: every ask on a postcard, as before. */
+        var cardVariety: String? = (System.getProperty("baude.cardVariety") ?: runCatching { System.getenv("BAUDE_CARD_VARIETY") }.getOrNull())
+            .let { mapOf("hash" to "ask", "hash-ask" to "ask", "hash-bot" to "bot")[it] }
+    }
+
+    /** The cards an ask may be drawn on (themeskin.ask_cards): the group card (a postcard), then the leaf cards. */
+    val askCards: List<String> get() = (listOf(cards.optString("group", "postcard")) + leafCards)
+        .filter { it in setOf("postcard", "note", "tag", "kraft", "ticket", "airmail", "evergreen", "letter", "greeting") }
+        .distinct().ifEmpty { listOf("postcard") }
+
+    /** The card an ask's drawn on (themeskin.ask_card_for): crc32 of its id (or its Bot's chat's), as the desktop
+     * picks it, so an ask's on the same card in every app; null while cardVariety's unset. */
+    fun askCard(id: String?, session: String?, bot: String?): String? {
+        val by = when (cardVariety) { "ask" -> id; "bot" -> session ?: bot ?: id; else -> return null }
+        val crc = java.util.zip.CRC32().apply { update((by ?: "").toByteArray()) }.value
+        return askCards[(crc % askCards.size).toInt()]
     }
 }
 

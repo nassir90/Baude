@@ -177,3 +177,33 @@ def _(app):
     win.completer.refresh()
     T.pump(0.8)
     return win
+
+
+# (BaudeInternal#447: the Inbox's asks under a theme package's skin, beside the sidebar's chats on their cards; the
+# packages aren't kept here: $BAUDE_SCENE_PACKAGES names a folder of <name>.baudetheme, a scene skipped without it.
+# BAUDE_CARD_VARIETY=hash-ask / hash-bot: each ask on a card of the theme's set picked by its id / its Bot's)
+def package_inbox(app, name):
+    import themelook
+    from baudelib import themes
+    import scenes_inbox
+    where = os.environ.get("BAUDE_SCENE_PACKAGES")
+    path = os.path.join(where or "", f"{name}.baudetheme")
+    assert where and os.path.exists(path), f"no {path}: set BAUDE_SCENE_PACKAGES"
+    themelook.pick(themes.install_package(path))
+    win = scenes_inbox.base(app)
+    win.connect("unrealize", lambda *_: themelook.pick(None))
+    win.open_inbox()
+    T.pump(2.0)
+    return win
+
+
+@scene("39r-theme-package-inbox-christmas", "The Inbox's asks under Christmas's skin, the sidebar's chats on its cards",
+       size=(1210 + SIDEBAR, int(os.environ.get("BAUDE_SCENE_TALL", 1000))))
+def _(app):
+    return package_inbox(app, "Christmas")
+
+
+@scene("39s-theme-package-inbox-aero", "The Inbox's asks under Aero's skin (liquid glass), the sidebar's chats on its "
+                                       "cards", size=(1210 + SIDEBAR, int(os.environ.get("BAUDE_SCENE_TALL", 1000))))
+def _(app):
+    return package_inbox(app, "Aero")

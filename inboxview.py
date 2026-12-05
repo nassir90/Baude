@@ -11,6 +11,7 @@ import collections
 import hashlib
 import os
 import re
+import sys
 import time
 import uuid
 import weakref
@@ -1184,6 +1185,8 @@ class AskCard(Gtk.Box):
         self.dot.set_visible(False)  # (in the Inbox, every ask's there for you: no dot saying so, #379)
         (self.add_css_class if gone else self.remove_css_class)("ask-gone-card")
         self.title_label.set_opacity(0.55 if gone else 1.0)
+        if (skin := sys.modules.get("themeskin")) is not None and skin.VARIETY is not None:
+            skin.dress_ask(self)  # (a theme's card of its set for it, BaudeInternal#447)
         self.view.update(ask)
 
 

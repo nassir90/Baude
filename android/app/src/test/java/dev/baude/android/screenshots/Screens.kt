@@ -1422,13 +1422,13 @@ abstract class Screens(private val theme: String) {
 
     // ---- a theme package's skin over its scene (the sample, Lanterns, given postcards, foil and Home's cards; the
     // scene itself, GL, isn't drawn here: a night-blue ground stands in for it)
-    private fun overScene(content: @Composable () -> Unit) {
+    private fun overScene(cards: String = """{"leaf": ["note", "tag", "kraft"]}""", content: @Composable () -> Unit) {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val pkg = dev.baude.android.scene.ThemePackage.install(ctx, javaClass.getResourceAsStream("/themes/Lanterns.baudetheme")!!).getOrThrow()
         dev.baude.android.ThemeScene.active.value = pkg
         dev.baude.android.Settings.theme.value = pkg.name // (picked: BaudeTheme's load keeps it)
         val skin = dev.baude.android.Skin(pkg, org.json.JSONObject(
-            """{"surfaces": {"toolCard": "postcard", "inbox": "foil", "bot": "postcard"}, "cards": {"leaf": ["note", "tag", "kraft"]}}"""))
+            """{"surfaces": {"toolCard": "postcard", "inbox": "foil", "bot": "postcard"}, "cards": $cards}"""))
         show {
             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
                 .then(androidx.compose.ui.Modifier.background(androidx.compose.ui.graphics.Color(0xFF13234F)))) {
@@ -1444,6 +1444,27 @@ abstract class Screens(private val theme: String) {
         screen("inbox-over-scene")
         dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
     }
+
+    // (BaudeInternal#447, a trial: the Inbox over the scene with Christmas's card set, every ask a postcard as now, then
+    // each on a card of the set picked by a hash of its id, or of its Bot's chat's: Skin.cardVariety)
+    private val christmasCards = """{"bot": "greeting", "group": "postcard", "big": "letter", "leaf": ["note", "tag", "kraft", "ticket", "airmail", "evergreen"]}"""
+
+    private fun inboxVariety(variety: String?, name: String) {
+        dev.baude.android.Skin.cardVariety = variety
+        try {
+            inboxFixture()
+            overScene(christmasCards) { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+            laidOut()
+            screen(name)
+        } finally {
+            dev.baude.android.Skin.cardVariety = null
+            dev.baude.android.ThemeScene.active.value = null; dev.baude.android.Settings.theme.value = null
+        }
+    }
+
+    @Test @Config(qualifiers = "+h2400dp") fun inboxVarietyBefore() = inboxVariety(null, "inbox-variety-before")
+    @Test @Config(qualifiers = "+h2400dp") fun inboxVarietyAsk() = inboxVariety("ask", "inbox-variety-ask")
+    @Test @Config(qualifiers = "+h2400dp") fun inboxVarietyBot() = inboxVariety("bot", "inbox-variety-bot")
 
     // (an ask opened from the Inbox over the scene: on the skin's frosted pane, its bar see-through, as a chat's pages)
     @Test @Config(qualifiers = "+h1300dp") fun askOverScene() {

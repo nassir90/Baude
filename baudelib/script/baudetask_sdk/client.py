@@ -298,7 +298,10 @@ class Area:
         got = call(op, {"bot": {"id": me["id"], "name": me.get("name")},  # (as BotRef has it: not its host)
                         "call": {k: v for k, v in call_.items() if v is not None}}, self._host(host),
                    timeout)
-        return Obj(got.get("result") or {})
+        result = got.get("result") or {}
+        if isinstance(result, dict) and result.get("error"):  # (the tool's own refusal: a type into a terminal gone)
+            raise Refused(f"{op} {call_.get('op')}: {result['error']}", op=op, host=host)
+        return Obj(result)
 
 
 def failed(got, op, host=None):

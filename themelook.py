@@ -52,12 +52,14 @@ def drawn():
 
 # (colours no theme's tokens set, under any theme drawn as the ones it does: a popover (a menu, a drop-down, the /
 # and @ lists) as its dialogs, its text the window's, as the phone's menus are (Popups: dialog, fg); a bar (a
-# window's, a tab strip: Multiplex's, Record's tabs) as the window, its text the window's; else libadwaita's own grey,
-# or its white text in dark, under a theme of another colour: a light theme's tabs white on white in dark. As
-# references: a theme's colour, or the stock one, each)
+# window's, a tab strip: Multiplex's, Record's tabs) as the window, its text the window's; a card's and a sidebar's
+# text (Settings' rows) the view's and the window's; else libadwaita's own grey, or its white text in dark, under a
+# theme of another colour: a light theme's tabs and Settings' rows white on white in dark. As references: a theme's
+# colour, or the stock one, each)
 DERIVED = (("popover_bg_color", "dialog_bg_color"), ("popover_fg_color", "window_fg_color"),
            ("dialog_fg_color", "window_fg_color"), ("headerbar_bg_color", "window_bg_color"),
-           ("headerbar_backdrop_color", "window_bg_color"), ("headerbar_fg_color", "window_fg_color"))
+           ("headerbar_backdrop_color", "window_bg_color"), ("headerbar_fg_color", "window_fg_color"),
+           ("card_fg_color", "view_fg_color"), ("sidebar_fg_color", "window_fg_color"))
 
 
 def colours_css(theme, dark):

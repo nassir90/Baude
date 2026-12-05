@@ -701,6 +701,7 @@ def css(pkg):
 .session-sidebar row.skin-folder button {{ color: {h_ink}; -gtk-icon-shadow: 0 1px 4px {h_shadow}; }}
 window.scene-on .session-sidebar .sidebar-header button {{ text-shadow: 0 1px 4px {h_shadow};
   -gtk-icon-shadow: 0 1px 4px {h_shadow}; }}
+window.scene-on .session-sidebar button.books-tab:not(.active) {{ opacity: 0.85; }}
 .session-sidebar .skin-glass {{ background-color: {g_fill}; border: 1px solid {g_edge}; border-radius: {g_r}px;
   padding: 6px; color: white; }}
 .session-sidebar .skin-glass entry {{ background-color: rgba(255,255,255,0.1); }}
@@ -888,6 +889,7 @@ window.scene-on paned.main-split, window.scene-on paned.main-split > separator,
 window.scene-on .session-sidebar, window.scene-on .side-panel {{ background: none; background-color: transparent; }}
 window.scene-on .baude-frame headerbar .title, window.scene-on .baude-frame headerbar .subtitle {{ color: {h_ink};
   text-shadow: 0 1px 6px {h_shadow}; }}
+window.scene-on .baude-frame headerbar .subtitle {{ opacity: 1; }}
 window.scene-on .baude-frame headerbar {{ color: {h_ink}; }}
 window.scene-on .baude-frame headerbar entry {{ color: @window_fg_color; }}
 window.scene-on .baude-frame headerbar button {{ -gtk-icon-shadow: 0 1px 4px {h_shadow}; text-shadow: 0 1px 4px {h_shadow}; }}

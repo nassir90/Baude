@@ -3861,7 +3861,8 @@ class Emission(Area):
         return self._tool("emission", {"op": "new_tab", "url": url}, host)
 
     def navigate(self, *, url=None, tab=None, host=None):
-        """Go to url (an address, a search, or back, forward, reload) and wait for it to load. (the navigate tool)
+        """Go to url (an address, a search, or back, forward, reload) and wait for it to load. Says the new page's
+        headings; read_page, find or get_page_text read it. (the navigate tool)
 
             url (string, required):
             tab (string): tabs_context's; none: the one you last used
@@ -3877,8 +3878,8 @@ class Emission(Area):
 
     def screenshot(self, *, tab=None, host=None):
         """A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and
-        get_page_text read pages for less. Its pixels are click, hover, drag, scroll and zoom's x, y. (the
-        screenshot tool)
+        get_page_text read pages for less, and actions say what they changed. Its pixels are click, hover, drag,
+        scroll and zoom's x, y. (the screenshot tool)
 
             tab (string): tabs_context's; none: the one you last used
         """
@@ -3924,7 +3925,8 @@ class Emission(Area):
 
     def click(self, *, ref=None, x=None, y=None, tab=None, button=None, count=None, modifiers=None, host=None):
         """Click ref's element (its middle) or x, y, as a person would (x, y: the last screenshot's pixels, CSS ones
-        before a tab's first); count 2: a double click. (the click tool)
+        before a tab's first); count 2: a double click. Says what changed on screen, with refs. Several steps: one
+        browser_batch. (the click tool)
 
             ref (string): ref_12: from read_page, find or scroll
             x (number):
@@ -3958,7 +3960,8 @@ class Emission(Area):
         return self._tool("emission", {"op": "hover", "ref": ref, "x": x, "y": y, "tab": tab}, host)
 
     def type(self, *, text=None, ref=None, tab=None, host=None):
-        """Type text, key by key, into the focused field (or ref's, focused first). (the type tool)
+        """Type text, key by key, into the focused field (or ref's, focused first). Says what changed on screen, with
+        refs. Several steps: one browser_batch. (the type tool)
 
             text (string, required):
             ref (string): ref_12: from read_page, find or scroll
@@ -3968,7 +3971,8 @@ class Emission(Area):
 
     def key(self, *, keys=None, tab=None, host=None):
         """Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home,
-        End, PageUp, PageDown, a character, or a combination like cmd+a. (the key tool)
+        End, PageUp, PageDown, a character, or a combination like cmd+a. Says what changed on screen, with refs.
+        Several steps: one browser_batch. (the key tool)
 
             keys (string, required):
             tab (string): tabs_context's; none: the one you last used
@@ -3991,14 +3995,32 @@ class Emission(Area):
                                        "tab": tab}, host)
 
     def form_input(self, *, ref=None, value=None, tab=None, host=None):
-        """Set ref's field: a select's option (value or text), a checkbox or radio (true, false), or a value. (the
-        form_input tool)
+        """Set ref's field: a select's option (value or text), a checkbox or radio (true, false), or a value. Says what
+        changed on screen, with refs. Several steps: one browser_batch. (the form_input tool)
 
             ref (string, required): ref_12: from read_page, find or scroll
             value (any, required):
             tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "form_input", "ref": ref, "value": value, "tab": tab}, host)
+
+    def wait(self, *, seconds=None, text=None, selector=None, ref=None, gone=None, timeout=None, tab=None,
+             host=None):
+        """Wait seconds; or until text, a CSS selector's element or ref's shows on the page (gone: until it's gone),
+        timeout seconds at most (10 if none, 30 at most). Says what changed meanwhile. In place of screenshots to
+        see whether a page is ready. (the wait tool)
+
+            seconds (number):
+            text (string):
+            selector (string):
+            ref (string): ref_12: from read_page, find or scroll
+            gone (boolean):
+            timeout (number):
+            tab (string): tabs_context's; none: the one you last used
+        """
+        return self._tool("emission", {"op": "wait", "seconds": seconds, "text": text, "selector": selector,
+                                       "ref": ref, "gone": gone, "timeout": timeout,
+                                       "tab": tab}, host, waited(timeout))
 
     def javascript(self, *, text=None, tab=None, host=None):
         """Run text in the page as a REPL does: top-level await works, and the last expression's value comes back (no
@@ -4071,6 +4093,14 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "answer_prompt", "id": id, "accept": accept, "text": text,
                                        "user": user, "password": password, "files": files}, host)
+
+    _tools = {"tabs_context": "tabs", "tabs_create": "open", "navigate": "navigate", "tabs_close": "close",
+              "screenshot": "screenshot", "zoom": "zoom", "read_page": "read_page", "find": "find",
+              "get_page_text": "text", "click": "click", "drag": "drag", "hover": "hover", "type": "type",
+              "key": "key", "scroll": "scroll", "form_input": "form_input", "javascript_tool": "javascript",
+              "read_console_messages": "console", "read_network_requests": "network", "resize_window": "resize",
+              "save_pdf": "save_pdf", "prompts": "prompts", "answer_prompt": "answer_prompt"}
+    _args = {"tabId": "tab", "ref_id": "ref"}
 
 
 class Terminal(Area):
@@ -4151,6 +4181,10 @@ class Terminal(Area):
             terminal (string, required): list_terminals' id
         """
         return self._tool("multiplex", {"op": "close", "terminal": terminal}, host)
+
+    _tools = {"list_terminals": "list", "open_terminal": "open", "read_terminal": "read", "send_text": "type",
+              "send_keys": "keys", "wait_for": "wait", "close_terminal": "close"}
+    _args = {}
 
 
 class Ops(Area):

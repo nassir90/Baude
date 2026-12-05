@@ -42,6 +42,97 @@ class SharedSkills(unittest.TestCase):
             sh.refresh()
             self.assertEqual(sh.pages, {})
 
+    def test_old_hosts_answer_and_unreached_back_off(self):
+        """A member on code from before the Shared notebook answers bot_docs with an error: it's answered (none there),
+        not out of reach, so the host isn't left unsure and asking every member again every AGAIN_S. One out of
+        reach is asked again later each time in a row, never sooner than AGAIN_S, never later than REFRESH_S. Each
+        member's asked on one connection, its list and Home both."""
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            channels = []
+
+            class Ch:
+                def __init__(self, member):
+                    self.member, self.sent, self.sock = member, [], mock.Mock()
+                    channels.append(self)
+
+                def send(self, msg):
+                    self.sent.append(msg)
+
+                def reply(self):
+                    msg = self.sent[-1]
+                    if self.member == "old":
+                        return {"op": "error", "req": msg["req"], "error": "no session shared"}
+                    return {"op": "bot_docs", "req": msg["req"], "entries": [], "text": ""}
+
+                def close(self):
+                    pass
+
+            gone = {"down"}
+
+            class Mesh:
+                lock, outs = mock.MagicMock(), []
+                hops = {"old": 1, "empty": 1}
+
+                @staticmethod
+                def channel(member, timeout=10):
+                    if member in gone:
+                        raise OSError("not reachable")
+                    return Ch(member), {}
+
+            class Server:
+                state_dir, log, mesh, me = d, staticmethod(lambda *_: None), Mesh, {"id": "me"}
+            sh = shared.Shared(Server())
+            self.assertEqual(sh.find(), (None, True), "an old host's error is an answer")
+            self.assertEqual(len(channels), 2, "one connection a member")
+            self.assertEqual([len(c.sent) for c in channels], [2, 2])
+            Mesh.hops = {"old": 1, "down": 1}
+            self.assertEqual(sh.find(), (None, False), "one out of reach: unsure")
+            waits = []
+            with mock.patch.object(shared.threading, "Timer", lambda s, _f: waits.append(s) or mock.Mock()):
+                for _ in range(8):
+                    sh.soon()
+            self.assertEqual(waits[:4], [shared.AGAIN_S, shared.AGAIN_S * 2, shared.AGAIN_S * 4, shared.AGAIN_S * 8])
+            self.assertTrue(all(w < shared.REFRESH_S for w in waits), waits)
+            sh.keep({}, None)
+            self.assertEqual(sh.misses, 0, "reached: back to AGAIN_S")
+
+    def test_version_docs_runs_git_only_when_docs_changed(self):
+        """Reading a Bot's docs (bot_docs list and read, as every host's Shared refresh and Memory page do) doesn't run
+        git add and git diff each time: only once the docs folder changed."""
+        import subprocess
+        import time
+        from unittest import mock
+        from baudelib.serverrun import ServerRunning
+        with tempfile.TemporaryDirectory() as folder:
+            os.makedirs(os.path.join(folder, "docs"))
+            page = os.path.join(folder, "docs", "Home.md")
+            with open(page, "w") as f:
+                f.write("one")
+            real, runs = subprocess.run, []
+
+            def run(args, **kw):
+                runs.append(args[3] if args[:1] == ["git"] and len(args) > 3 else args)
+                return real(args, **kw)
+            with mock.patch("baudelib.serverrun.subprocess.run", run):
+                ServerRunning.version_docs(folder)
+                first = len(runs)
+                self.assertIn("add", runs)
+                for _ in range(5):
+                    ServerRunning.version_docs(folder)
+                self.assertEqual(len(runs), first, "unchanged: no git")
+                time.sleep(0.01)
+                with open(page, "w") as f:
+                    f.write("two, longer")
+                ServerRunning.version_docs(folder)
+                self.assertGreater(len(runs), first, "changed: kept again")
+                log = real(["git", "-C", folder, "log", "--oneline"], capture_output=True, text=True).stdout
+                self.assertEqual(len(log.splitlines()), 2)
+                os.remove(page)
+                n = len(runs)
+                ServerRunning.version_docs(folder)
+                self.assertGreater(len(runs), n, "a page taken away: kept again")
+
 
 if __name__ == "__main__":
     unittest.main()

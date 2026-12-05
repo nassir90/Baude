@@ -1266,7 +1266,7 @@ class GalleryTile(Gtk.Box):
         import chatfind
         chatfind.shade_found(title, query)
         words.append(title)
-        words.append(Gtk.Label(label=f"{asker(ask)} · {when(ask['at'])}", xalign=0, ellipsize=Pango.EllipsizeMode.END,
+        words.append(Gtk.Label(label=f"{asker(ask)} · {clock_when(ask['at'])}", xalign=0, ellipsize=Pango.EllipsizeMode.END,
                                css_classes=["dim-label", "caption"]))
         click = Gtk.GestureClick()
         click.connect("released", lambda *_: opened(ask))

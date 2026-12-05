@@ -5,13 +5,16 @@ driven with (PAGE_JS, built into the Android app too: android/app/build.gradle.k
 import base64
 import hashlib
 import json
+import os
+import shutil
 import sys
+import tempfile
 import time
 
 import gi  # noqa: E402
 from gi.repository import GLib  # noqa: E402
 from baudelib import wire  # noqa: E402  (its screenshots' sizes and qualities, as the phone's: the wire's schema)
-from emissioncore import SCREEN, address, once  # noqa: E402
+from emissioncore import SCREEN, address, once, pdf_name, pdf_path  # noqa: E402
 
 
 PAGE_JS = r"""
@@ -490,6 +493,51 @@ class Control:
                 then(loader.get_pixbuf(), {"w": max(1, int(view["w"])), "h": max(1, int(view["h"]))})
             GLib.timeout_add(120, guarded(lambda: t.web.snapshot(guarded(shot, answer)) and False, answer))
         self.js(t, "return {w: innerWidth, h: innerHeight}", answer, sized)
+
+    PDF_S = 60  # (a PDF's making waited for this long at most: inside the host's wait, HOST_WAIT_S)
+
+    def save_pdf(self, t, path, done):
+        """t's page written to path as a PDF by its engine (web.pdf, the same on both): done(None) or done(why not),
+        once, PDF_S at most. The window's Save as PDF… and the tools' save_pdf both."""
+        if t.web.view is None or t not in self.win.tabs.values():
+            return done(f"tab {t.id} has closed")
+        done = once(done)
+        timer = [GLib.timeout_add_seconds(self.PDF_S, lambda: (
+            timer.clear(), done(f"no PDF after {self.PDF_S} s"))[1] and False)]
+
+        def made(why):
+            if timer:
+                GLib.source_remove(timer.pop())
+            if why is None and not (os.path.exists(path) and os.path.getsize(path)):
+                why = "the PDF came out empty"
+            if why is not None and os.path.exists(path) and not os.path.getsize(path):
+                os.unlink(path)  # (what was begun of it: nothing)
+            done(why)
+        t.web.pdf(path, made)
+
+    def op_save_pdf(self, msg, answer):
+        """The page as a PDF on this host: at msg's path (emissioncore.pdf_path), answered with where; data: in the
+        answer instead, base64 (a Browser page elsewhere saving it where it is), no file kept here."""
+        t = self.tab(msg)
+        st = t.web.state()
+        temp = tempfile.mkdtemp(prefix="emission-pdf-") if msg.get("data") else None
+        path = os.path.join(temp, pdf_name(st.get("title"), st.get("url"))) if temp else \
+            pdf_path(msg.get("path"), st.get("title"), st.get("url"))
+
+        def made(why):
+            try:
+                if why is not None:
+                    return answer({"error": f"no PDF: {why}"})
+                size = os.path.getsize(path)
+                if temp:
+                    with open(path, "rb") as f:
+                        return answer({**self.describe(t), "name": os.path.basename(path), "bytes": size,
+                                       "data": base64.b64encode(f.read()).decode()})
+                answer({**self.describe(t), "path": path, "bytes": size})
+            finally:
+                if temp:
+                    shutil.rmtree(temp, ignore_errors=True)
+        self.save_pdf(t, path, guarded(made, answer))
 
     @staticmethod
     def jpeg_of(pic, x, y, w, h, pw, ph, quality):

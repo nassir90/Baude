@@ -12,6 +12,7 @@ import socket
 import sys
 import tempfile
 import time
+import urllib.parse
 import uuid
 
 from baudelib import atomicfile, detached, paths
@@ -277,6 +278,45 @@ def profile_socket(pid):
     else:
         wire.own_dir(wire.runtime_dir())
     return os.path.join(wire.own_dir(base), name)
+
+
+def downloads_folder():
+    """This user's Downloads folder (GLib's, where it's there: the host process may have none)."""
+    try:
+        from gi.repository import GLib
+        got = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_DOWNLOAD)
+    except (ImportError, ValueError):
+        got = None
+    return got or os.path.expanduser("~/Downloads")
+
+
+def pdf_name(title, url):
+    """A page's PDF's file name: its title (else its site, else "page"), with what a file name can't have taken out."""
+    name = " ".join("".join(c if c.isprintable() and c not in '/\\:*?"<>|' else " " for c in title or "").split())
+    if not name:
+        name = (urllib.parse.urlsplit(url or "").hostname or "").removeprefix("www.")
+    return (name.lstrip(".")[:120].strip() or "page") + ".pdf"
+
+
+def pdf_path(asked, title, url):
+    """Where a page's PDF goes for the tools: asked, a file (.pdf added if it hasn't it; never one that's there
+    already: ValueError) or a folder (ending in /, or one that's there), ~ home, a relative one in Downloads; in a
+    folder, or with none asked, Downloads, it's named after the page (pdf_name), made unique."""
+    asked = os.path.expanduser(str(asked or ""))
+    path = os.path.join(downloads_folder(), asked)  # (an absolute one as it is)
+    if not asked or asked.endswith(("/", os.sep)) or os.path.isdir(path):
+        path = os.path.join(path, pdf_name(title, url))
+        stem, ext = os.path.splitext(path)
+        n = 2
+        while os.path.exists(path):
+            path, n = f"{stem} ({n}){ext}", n + 1
+    else:
+        if not path.lower().endswith(".pdf"):
+            path += ".pdf"
+        if os.path.exists(path):
+            raise ValueError(f"{path} is there already: give another path")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return os.path.abspath(path)
 
 
 def call(pid, msg, timeout=60):

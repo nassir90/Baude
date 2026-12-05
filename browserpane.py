@@ -9,6 +9,7 @@ tools do (real input there). Read-only: watched, not driven (kept for each Bot, 
 own (BrowserWindow: an Emission window's bars, the Bot's browser still), the page says so instead, and the Bot's browser
 is that window's till it's closed. Over the page, never in it: the Bot's pointer as its tools move it, and its edges
 glowing in the accent while the Bot's turn is at Emission's tools (BotPointer, drawn by Presence, or MacOverlay hosted)."""
+import base64
 import json
 import os
 import queue
@@ -22,7 +23,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Graphene, Gsk, Gtk  # noqa: E402
 
 import widgets  # noqa: E402
 from baudelib import emissionlink, wire, wording  # noqa: E402
@@ -619,6 +620,9 @@ class BrowserWindow(Adw.ApplicationWindow):
         widgets.first_keys(self, (("<Meta>l <Control>l",
                                    lambda: self.get_visible_dialog() is None and self.pane.focus_address()),))
         refuse_tab_drops(self.pane.tabs, lambda surface: surface is not None and surface == self.get_surface())
+        save_pdf = Gio.SimpleAction.new("save-pdf", None)  # (its menu's Save as PDF…)
+        save_pdf.connect("activate", lambda *_a: self.pane.ask_pdf())
+        self.add_action(save_pdf)
         self.connect("close-request", lambda *_: self.put_back(closing=True) or False)
         self.connect("notify::is-active", lambda *_: self.is_active() and self.pane.watch_again())  # (stopped:
         # started again, come back to)
@@ -896,6 +900,8 @@ class BrowserPane(Gtk.Box):
         else:
             self.window_bars(over)
         self.drives = [self.back, self.fwd, self.reload, self.address, self.new, self.native, self.tabs, self.prompts]
+        if bound is not None:  # (its menu: Save as PDF…)
+            self.drives.append(self.chrome.menu)
         self.input()
         self.connect("map", lambda *_: self.watch_if_shown())  # (shown: watched; hidden: let go of, till it's back)
         self.connect("unmap", lambda *_: self.stop(keep=True))
@@ -1604,6 +1610,47 @@ class BrowserPane(Gtk.Box):
         if self.here is not None and self.here.win is not None:
             return self.here.call(call, lambda r: GLib.idle_add(lambda: answered(r) and False))
         self.asks.put(remote, self.whose(), call, answered)
+
+    def ask_pdf(self):
+        """Save as PDF… (a BrowserWindow's menu): the page in front as a PDF where the save dialog says, made where
+        the Bot's browser is (save_pdf's data: Control.save_pdf, as Emission's own Save as PDF… and the tools') and
+        written here."""
+        now = next((t for t in self.state.get("tabs") or [] if t.get("selected")), None)
+        if now is None or self.sid is None:
+            return
+        import emissioncore
+        dialog = Gtk.FileDialog(modal=True, initial_name=emissioncore.pdf_name(now.get("title"), now.get("url")),
+                                initial_folder=Gio.File.new_for_path(emissioncore.downloads_folder()))
+
+        def chosen(d, result):
+            try:
+                file = d.save_finish(result)
+            except GLib.Error:  # (cancelled)
+                return
+            path = file.get_path() if file is not None else None
+            if not path:
+                return
+            name = os.path.basename(path)
+
+            def got(r):
+                if not isinstance(r, dict) or not r.get("data"):
+                    return  # (said by ask, its error)
+                try:
+                    with open(path, "wb") as f:
+                        f.write(base64.b64decode(r["data"]))
+                    self.tell(wording.say("file_view.saved", name=name))
+                except (OSError, ValueError) as e:
+                    self.tell(wording.say("browser.couldnt_save_pdf", name=name, why=getattr(e, "strerror", None)
+                                          or str(e)))
+            self.ask({"op": "save_pdf", "data": True, "tab": now.get("tab")}, got)
+        dialog.save(self.get_root(), None, chosen)
+
+    def tell(self, text):
+        """text on the line under the page for a while."""
+        self.said.set_label(text)
+        self.said.set_tooltip_text(None)
+        self.said.set_visible(True)
+        GLib.timeout_add_seconds(8, lambda: self.said.get_label() == text and self.said.set_visible(False) and False)
 
     def read_only_set(self, on):
         for w in self.drives:

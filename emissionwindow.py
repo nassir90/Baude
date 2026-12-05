@@ -21,7 +21,9 @@ from baudelib.emissionlink import (  # noqa
     DEFAULT, add_profile, blocks_tracking, call, call_bot, data_home, forget_profile, hand_over, lock_profile, open_pages,
     pending_note, profile_id, profiles, rename_profile, set_blocks_tracking, unlock_profile,
 )
-from emissioncore import AGENT_IDLE_S, HOME_PAGE, POLL_MS, ProfileSocket, STARTED, address, once  # noqa: E402
+from emissioncore import (  # noqa: E402
+    AGENT_IDLE_S, HOME_PAGE, POLL_MS, ProfileSocket, STARTED, address, downloads_folder, once, pdf_name,
+)
 from emissionpointer import BotPointer  # noqa: E402
 from emissionmac import Blocks, MacWeb  # noqa: E402
 from emissiongtk import Chrome, GtkWeb, Tab, focus_address, typing_address  # noqa: E402
@@ -137,6 +139,7 @@ class Window(Adw.ApplicationWindow):
         if self.Engine is None:
             self.who.set_sensitive(False)
             new_tab.set_sensitive(False)
+            chrome.menu.set_sensitive(False)
         else:  # (the menu made as it opens: another Emission may have changed the profiles)
             self.who.set_create_popup_func(lambda b: b.set_menu_model(self.profile_menu()))
         if self.Engine is not None and not self.have(self.profile_id):
@@ -147,7 +150,8 @@ class Window(Adw.ApplicationWindow):
                                ("close-tab", ["<Meta>w", "<Control>w"], self.close_current),
                                ("address", ["<Meta>l", "<Control>l"], self.focus_address),
                                ("reload", ["<Meta>r", "<Control>r", "F5"], lambda: self.current()
-                                and self.current().web.reload())):
+                                and self.current().web.reload()),
+                               ("save-pdf", [], self.ask_pdf)):
             act = Gio.SimpleAction.new(name, None)
             act.connect("activate", lambda *_a, fn=fn: fn())
             self.add_action(act)
@@ -846,9 +850,36 @@ class Window(Adw.ApplicationWindow):
         """A download finished (or why it didn't): said in the banner for a while, and kept for the tools."""
         name = os.path.basename(path)
         self.downloads.append({"name": name, "path": None if why else path, **({"error": why} if why else {})})
-        self.banner.set_title(f"Couldn't download {name}: {why}" if why else f"Saved {name} to Downloads")
-        self.banner.set_button_label(None if why else wording.say("common.show"))
-        self.shown_path = None if why else path
+        self.tell(f"Couldn't download {name}: {why}" if why else f"Saved {name} to Downloads", None if why else path)
+
+    def ask_pdf(self):
+        """Save as PDF…: the page in front written as a PDF where the save dialog says (Control.save_pdf, as the
+        tools' save_pdf writes it), said in the banner."""
+        tab = self.current()
+        if tab is None or self.Engine is None:
+            return
+        st = tab.web.state()
+        dialog = Gtk.FileDialog(modal=True, initial_name=pdf_name(st.get("title"), st.get("url")),
+                                initial_folder=Gio.File.new_for_path(downloads_folder()))
+
+        def chosen(d, result):
+            try:
+                file = d.save_finish(result)
+            except GLib.Error:  # (cancelled)
+                return
+            path = file.get_path() if file is not None else None
+            if path:
+                name = os.path.basename(path)
+                self.control.save_pdf(tab, path, lambda why: self.tell(
+                    wording.say("browser.couldnt_save_pdf", name=name, why=why) if why else
+                    wording.say("file_view.saved", name=name), None if why else path))
+        dialog.save(self, None, chosen)
+
+    def tell(self, title, path=None):
+        """title in the banner for a while; path: a file it's about, its folder opened by its Show."""
+        self.banner.set_title(title)
+        self.banner.set_button_label(wording.say("common.show") if path else None)
+        self.shown_path = path
         self.banner.set_revealed(True)
         self.banner_gen += 1
         gen = self.banner_gen

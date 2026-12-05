@@ -12,7 +12,7 @@ import re
 SERVERS = {"mesh": "Mesh", "chat": "Chat", "host": "Host", "emission": "Emission", "multiplex": "Multiplex",
            "baude": "Baude", "meta": "Meta", "signal": "Signal"}
 # (a tool of theirs whose name, made words, doesn't say it: its title)
-TITLES = {"emission": {"tabs_context": "Tabs", "javascript_tool": "Run JavaScript"},
+TITLES = {"emission": {"tabs_context": "Tabs", "javascript_tool": "Run JavaScript", "save_pdf": "Save as PDF"},
           "mesh": {"call_op": "Call operation"}}
 # (a well-known server whose configured name is all lower case: as its makers write it)
 BRANDS = {"github": "GitHub", "gitlab": "GitLab", "gmail": "Gmail", "gdrive": "Google Drive",

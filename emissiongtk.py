@@ -11,7 +11,7 @@ import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 from baudelib import errorbook, wording  # noqa: E402  (its words, Baude's browser's: schema/copy)
 from baudelib.emissionlink import blocks_tracking, data_home, note_leftover  # noqa
 from emissioncore import CONSOLE_JS, address, download_path, failure_page, for_bots, once  # noqa: E402
@@ -430,6 +430,28 @@ class GtkWeb:
             done(texture.save_to_png_bytes().get_data(), None)
         self.view.get_snapshot(WebKit.SnapshotRegion.VISIBLE, WebKit.SnapshotOptions.NONE, None, got)
 
+    def pdf(self, path, done):
+        """As MacWeb's: the page written to path as a PDF, done(None) or done(why not). WebKit prints it, in pages,
+        to GTK's own file printer, with no dialog."""
+        if self.view is None:
+            return done("its tab's closed")
+        op = self.WebKit.PrintOperation.new(self.view)
+        settings = Gtk.PrintSettings()
+        settings.set_printer(GLib.dgettext("gtk40", "Print to File"))  # (the file printer's name, as GTK has it here)
+        settings.set(Gtk.PRINT_SETTINGS_OUTPUT_FILE_FORMAT, "pdf")
+        settings.set(Gtk.PRINT_SETTINGS_OUTPUT_URI, GLib.filename_to_uri(path, None))
+        op.set_print_settings(settings)
+        why = []
+        self.held.append(op)
+
+        def finished(*_):
+            if op in self.held:
+                self.held.remove(op)
+            done(why[0] if why else None)
+        op.connect("failed", lambda _o, error: why.append(error.message))
+        op.connect("finished", once(finished))
+        op.print_()
+
     def frame(self, max_w, max_h, done):
         """As MacWeb's: the page's pixels, done(width, height, stride, RGBA bytes, None) or (..., None, why)."""
         WebKit = self.WebKit
@@ -671,9 +693,9 @@ def typing_address(entry, window=None):
 
 
 class Chrome:
-    """An Emission window's bars: back, forward, reload, the address, a new tab, its profile (who), and its tabs' strip
-    (tab_bar: given its view), a page's progress along the strip's foot. Emission's window's, and a Bot's browser's
-    window of Baude's (browserpane), driven its own way."""
+    """An Emission window's bars: back, forward, reload, the address, a new tab, its profile (who), its menu (menu:
+    Save as PDF…, its window's win.save-pdf), and its tabs' strip (tab_bar: given its view), a page's progress along
+    the strip's foot. Emission's window's, and a Bot's browser's window of Baude's (browserpane), driven its own way."""
 
     def __init__(self, profile):
         self.back = Gtk.Button(icon_name="go-previous-symbolic", tooltip_text=wording.say("browser.back"))
@@ -682,10 +704,15 @@ class Chrome:
         self.entry = Gtk.Entry(hexpand=True, placeholder_text=wording.say("browser.address"))
         self.new = Gtk.Button(icon_name="tab-new-symbolic", tooltip_text=wording.say("browser.new_tab_shortcut"))
         self.who = Gtk.MenuButton(label=profile, tooltip_text="Profile")
+        page = Gio.Menu()  # (what's done with the page in front: its window's actions)
+        page.append(wording.say("browser.save_pdf"), "win.save-pdf")
+        self.menu = Gtk.MenuButton(icon_name="open-menu-symbolic", tooltip_text=wording.say("chat_header.menu"),
+                                   menu_model=page)
         self.bar = Adw.HeaderBar()
         for w in (self.back, self.fwd, self.reload):
             self.bar.pack_start(w)
         self.bar.set_title_widget(self.entry)
+        self.bar.pack_end(self.menu)
         self.bar.pack_end(self.who)
         self.bar.pack_end(self.new)
         self.tab_bar = Adw.TabBar(autohide=True)  # (one tab: no strip, as Multiplex's window)

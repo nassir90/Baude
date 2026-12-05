@@ -368,10 +368,6 @@ ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.6, 2.5, 0.1
 
 # --------------------------------------------------------------- settings --
 
-def _settings_path():
-    return paths.config_dir("baude", "settings.json")
-
-
 SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader", "referencer_agent_model": "signal_model",
                     "referencer_agent_budget": "signal_budget", "referencer_agent_context": "signal_context",
                     "referencer_agent_effort": "signal_effort", "referencer_evidence": "signal_evidence",
@@ -380,7 +376,7 @@ SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader",
 
 
 def load_settings():
-    settings = atomicfile.read_json(_settings_path(), {})
+    settings = atomicfile.read_json(paths.settings_path(), {})
     for old, new in SETTINGS_RENAMED.items():
         if old in settings and new not in settings:
             settings[new] = settings[old]
@@ -390,9 +386,9 @@ def load_settings():
 def save_settings(**changes):
     """changes kept in settings.json, written whole beside it and put in its place, so another app reading it as it's
     written (watch_settings) never reads half of it. Made new (Baude's or Record's first save), full-width text is on."""
-    fresh = {} if os.path.exists(_settings_path()) else {"full_width": True}
+    fresh = {} if os.path.exists(paths.settings_path()) else {"full_width": True}
     settings = {**fresh, **load_settings(), **changes}
-    path = os.path.realpath(_settings_path())  # (a link to it kept a link)
+    path = os.path.realpath(paths.settings_path())  # (a link to it kept a link)
     try:
         atomicfile.write_json(path, settings, mode=0o600, indent=2)  # (a full disk: kept in memory, said once)
     except OSError:

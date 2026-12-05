@@ -5,7 +5,7 @@ OpenAI-compatible server serves (ollama/<name>, openai/<endpoint>/<id>: baudelib
 do), pi talking to the server's API (openai-completions).
 
 Of the flags Baude passes it uses --model (a value in models.json, or a served model's), --resume (pi's session of that id, kept in
-~/.local/share/baude/pi/sessions), --effort (the thinking level, for a model that thinks) and --permission-mode. pi
+sessions/ in models.pi_dir), --effort (the thinking level, for a model that thinks) and --permission-mode. pi
 starts with the first message and stops with this. Each of pi's tool calls is put to Baude as a permission question,
 through ask.ts (a pi extension), and shown to it as Claude's tool of that kind (bash as Bash, read as Read, ...).
 It answers rewind_conversation as claude does (a revert of a message of yours: pi's session moved back to before it,
@@ -47,9 +47,9 @@ import uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))  # (baudelib, beside pi-claude/: where a served model is)
-from baudelib import providers  # noqa: E402
-HOME = os.path.expanduser("~/.local/share/baude/pi")
-PI = os.environ.get("BAUDE_PI") or os.path.join(HOME, "node_modules", ".bin", "pi")
+from baudelib import paths, providers  # noqa: E402
+HOME = providers.modelslib.pi_dir()
+PI = providers.modelslib.pi_path()
 MODELS = {m["value"]: m for m in providers.modelslib.mlx_list()}  # (models.json's, settings.json's, those found)
 CONTEXT = 32768  # (the window pi is told: these models take more, but not in 16 GB beside everything else)
 MAX_OUT = 4096
@@ -497,9 +497,11 @@ def use_server():
             return find_route()
         except OSError:
             if not pid_alive(pid):
-                raise RuntimeError("the MLX server stopped (see ~/.local/share/baude/pi/logs/server.log)")
+                raise RuntimeError("the MLX server stopped "
+                                   f"(see {paths.tilde(os.path.join(HOME, 'logs', 'server.log'))})")
             time.sleep(0.25)
-    raise RuntimeError("the MLX server didn't come up in 5 minutes (see ~/.local/share/baude/pi/logs/server.log)")
+    raise RuntimeError("the MLX server didn't come up in 5 minutes "
+                       f"(see {paths.tilde(os.path.join(HOME, 'logs', 'server.log'))})")
 
 
 ROUTE = ""  # (the path this chat's requests go by, /c/<its pid>, for the server's count of each in flight; none from a
@@ -807,7 +809,7 @@ class Engine:
             except Exception as e:  # noqa: BLE001 (one odd record shouldn't end the chat)
                 say(f"pi-claude: {e}")
         if self.turn:
-            self.turn["error"] = "pi stopped (see ~/.local/share/baude/pi/logs/pi.log)"
+            self.turn["error"] = f"pi stopped (see {paths.tilde(os.path.join(HOME, 'logs', 'pi.log'))})"
             self.end_turn()
         self.failed = "pi stopped"
 

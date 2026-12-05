@@ -84,6 +84,7 @@ class SharedSkills(unittest.TestCase):
                 state_dir, log, mesh, me = d, staticmethod(lambda *_: None), Mesh, {"id": "me"}
             sh = shared.Shared(Server())
             self.assertEqual(sh.find(), (None, True), "an old host's error is an answer")
+            self.assertFalse(shared.old_host(ValueError("OSError: git failed")))
             self.assertEqual(len(channels), 2, "one connection a member")
             self.assertEqual([len(c.sent) for c in channels], [2, 2])
             Mesh.hops = {"old": 1, "down": 1}

@@ -48,6 +48,12 @@ def has_pages(entries, home=""):
         bool(home.strip())
 
 
+def old_host(error):
+    """Is an error answer to bot_docs on SESSION a host's that has no Shared notebook at all (code from before it:
+    "no session shared"), not a failure of one that may keep it?"""
+    return str(error).startswith("no session")
+
+
 def header(text):
     """(fields, the rest) of a page opening with a --- header of "key: value" lines; ({}, text) if it doesn't."""
     if not text.startswith("---\n"):
@@ -169,6 +175,7 @@ class Shared:
 
     def poke(self):
         """Read again soon (the notebook here was written)."""
+        self.misses = 0
         self.wake.set()
 
     def _loop(self):
@@ -183,8 +190,8 @@ class Shared:
     def find(self):
         """((host id, SESSION) of the host that keeps the Shared notebook: this one if its own has pages, else the
         nearest member's that has; None if none has; whether that's sure: every member answered). A member that
-        answers with an error (one on code from before the Shared notebook, which has no session SESSION) has
-        answered: it has none to give. Only one that can't be reached leaves it unsure."""
+        answers that it has no session SESSION (one on code from before the Shared notebook: old_host) has answered:
+        it has none to give. One that can't be reached, or answers another error, leaves it unsure."""
         server = self.server
         if has_pages(self._local("list")["entries"], self._local("read", "Home.md")["text"]):
             return (server.me["id"], SESSION), True
@@ -201,7 +208,10 @@ class Shared:
             except OSError:
                 sure = False
                 continue
-            if isinstance(listed, ValueError):  # (it answered: no Shared notebook there)
+            if isinstance(listed, ValueError):
+                if old_host(listed):  # (it answered: no Shared notebook there)
+                    continue
+                sure = False  # (any other error, a git failure say: it may keep one, asked again soon)
                 continue
             if has_pages(listed.get("entries") or [], "" if isinstance(home, ValueError) else home.get("text") or ""):
                 return (member, SESSION), True
@@ -244,7 +254,13 @@ class Shared:
         """{path: its text, or a ValueError/OSError for one that couldn't be read} of the pages paths, on the host
         that keeps it: another's on one connection (not one a page). OSError if that host can't be reached at all."""
         if where == self.server.me["id"]:
-            return {p: self._local("read", p).get("text") or "" for p in paths}
+            out = {}
+            for p in paths:
+                try:
+                    out[p] = self._local("read", p).get("text") or ""
+                except (OSError, ValueError) as e:  # (a page that can't be read: what was read before kept)
+                    out[p] = e
+            return out
         got = self._ask_all(where, [{"op": "bot_docs", "session": sid, "action": "read", "path": p} for p in paths])
         return {p: g if isinstance(g, ValueError) else g.get("text") or "" for p, g in zip(paths, got)}
 

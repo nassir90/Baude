@@ -8,6 +8,7 @@ import sys
 import weakref
 import time
 
+from baudelib import paths
 from baudelib import providers  # noqa: E402  (every app's model names)
 from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 from lookup import REF_KINDS, ref_date
@@ -1419,7 +1420,7 @@ class SignalPage(panels.ExpandStack):
                         "\1", f"{e(d.get('sha', '')[:9])}</tt>"))
             if d.get("repo"):
                 out.append(e(wording.say("signal_card.in_repo", repo="\0")).replace(
-                    "\0", f"<tt>{e(d['repo'].replace(os.path.expanduser('~'), '~', 1))}</tt>"))
+                    "\0", f"<tt>{e(paths.tilde(d['repo']))}</tt>"))
             out.append(f"{e(d.get('author', ''))} · {e(ref_date(d.get('date')))}")
             out.append(wording.say("signal_card.changed", added=d.get("added", 0), removed=d.get("removed", 0),
                                    n=d.get("files", 0)))

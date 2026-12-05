@@ -716,6 +716,12 @@ HERE_HOST = "here"  # (New session's hosts: this machine's key; another's is its
 THIS_MACHINE = wording.say("senders.local")  # (this machine, as every host is written: by its name, which here is local)
 
 
+def picked_setting(value):
+    """What a filter's setting picks, as a list, or None for all of them: None, "all" (hostfilter's) and [] (none
+    picked: all, as the Git branch list has it) are all (BaudeInternal#541)."""
+    return sorted(value) if isinstance(value, list) and value else None
+
+
 def host_key(r):
     """The host a server's sessions are listed under (New session's hosts): this machine, for a server on it, as its
     own chats are; else the server's own."""

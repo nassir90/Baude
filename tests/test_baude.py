@@ -4319,6 +4319,12 @@ def test_sidebar_group_filter_kept_as_picked(app):
         assert widgets.load_settings().get("sidebar_groups") == sorted(known), "kept as picked, not as all"
         win.sidebar.filtered(sidebar_groups=None)
         assert widgets.load_settings().get("sidebar_groups") is None and win.sidebar.group_filter() is None
+        for every in ("all", []):  # (the groups' menu's all, and none picked: all of them, #541)
+            widgets.save_settings(sidebar_groups=every)
+            assert win.sidebar.group_filter() is None, every
+            win.sidebar.filtered(sidebar_groups=every)
+            assert widgets.load_settings().get("sidebar_groups") is None, every
+        assert win.sidebar.host_filter() is None, "every host's chats, by default"
     finally:
         widgets.save_settings(sidebar_groups=None)
         close(win)

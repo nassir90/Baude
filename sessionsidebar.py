@@ -30,6 +30,7 @@ from pickers import CheckList, TreeList, sidebar_action, ellipsize_dropdown  # n
 
 from startup import trace  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
+from sessionlist import picked_setting  # noqa: E402
 from sessionlist import (  # noqa: E402
     HERE_HOST, THIS_MACHINE, apply_desktop_index, bot_picture, chat_group, chat_groups, collapse_copies, date_group,
     desktop_index, desktop_parents, fork_tree, host_key, last_used, list_sessions, made_at, made_groups, main_folder,
@@ -408,10 +409,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         """The groups picked (settings' sidebar_groups; an empty set: none picked), or None: all of them. As they were
         picked, whatever's listed yet: one not there yet (another host's, Claude Desktop's, not listed yet after a
         start) keeps its place, and what wasn't picked stays out, never every group again (BaudeInternal#393)."""
-        shown = load_settings().get(name)
-        if not isinstance(shown, list):
-            return None
-        return set(shown)
+        shown = picked_setting(load_settings().get(name))
+        return None if shown is None else set(shown)
 
     def host_filter(self):
         """The hosts whose chats are listed (the hosts' menu: None, every one's), as sessions are keyed (host_key)."""
@@ -429,7 +428,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
 
     def filtered(self, **picked):
         """Groups picked (sidebar_groups=[names], [] for none; None: all of them, as is every one there): listed."""
-        save_settings(**{name: None if keys is None else sorted(keys) for name, keys in picked.items()})  # (all of
+        save_settings(**{name: picked_setting(None if keys is None or keys == "all" else list(keys))
+                         for name, keys in picked.items()})  # (all of
         # them only as All's said it: not every group listed so far, which may be all but one not listed yet, #393)
         self.fill_filters()
         self.fill()
@@ -441,8 +441,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             save_settings(sidebar_network=None, sidebar_groups=[old] if old else None)
         self.fill_new_hosts()
         self.show_host_state()
-        if getattr(self, "groups_menu", None) is not None:
-            self.groups_menu.fill()
+        if getattr(self, "groups_menu", None) is not None and not self.groups_menu.get_active():  # (not while it's
+            self.groups_menu.fill()                                                     # open: typed in, clicked in)
 
     def host_menu(self, x, y):
         """Right-click New session's host: Add Host…, always; and for another machine's, Deactivate, or Activate for one

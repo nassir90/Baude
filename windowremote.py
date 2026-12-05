@@ -340,8 +340,10 @@ class MeshCard(ToolCard):
             reply = None if is_error else json.loads("\n".join(texts))
         except ValueError:
             reply = None
-        if not isinstance(reply, dict) and self.bubble is not None:  # (a message that couldn't be sent: its bubble
-            self.failure = " ".join("\n".join(texts).split()) or wording.say("senders.not_sent")  # as it was, why
+        failed = is_error or isinstance(reply, dict) and isinstance(reply.get("error"), str)  # (as the tool said)
+        if failed and self.bubble is not None:  # (a message that couldn't be sent: its bubble
+            why = reply.get("error") if isinstance(reply, dict) else "\n".join(texts)
+            self.failure = " ".join(why.split()) or wording.say("senders.not_sent")  # as it was, why
             if self.asking is not None:                                                      # under it, once: #572)
                 self.answered()
             return self.set_state("error")

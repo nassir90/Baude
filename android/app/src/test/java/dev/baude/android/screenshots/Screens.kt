@@ -2472,7 +2472,7 @@ Which one leads the listing?
         dev.baude.android.took(chat.calls, chat.lines, Line("call", org.json.JSONObject().put("id", "m2")
             .put("name", "mcp__mesh__message_chat").put("input", org.json.JSONObject().put("session", other)
                 .put("text", "Can you check the roadmap's Q1 dates against the release calendar?")).toString()))
-        chat.calls.byId.getValue("m2").result("Fern's host refused it: this chat may not message that one (access)", true, emptyList())
+        chat.calls.byId.getValue("m2").result("the host went before it answered", true, emptyList())
         render("10i-chat-agent-message-failed") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
     }
     /** MCP tools named: a ToolSearch loading the mesh's tools (its input open), a mesh tool's card, and a Slack

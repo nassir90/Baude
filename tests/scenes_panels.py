@@ -2039,6 +2039,6 @@ def _(app):
                            "input": {"session": fern, "text": "Can you check the roadmap's Q1 dates against the "
                                      "release calendar?"}}])
     win.render_tool_results([{"type": "tool_result", "tool_use_id": "m2", "is_error": True,
-                              "content": "Fern's host refused it: this chat may not message that one (access)"}])
+                              "content": "the host went before it answered"}])
     T.pump(1.0)
     return win

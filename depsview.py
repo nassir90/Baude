@@ -17,7 +17,7 @@ class Missing(Gtk.ScrolledWindow):
 
     def __init__(self, again=None):
         super().__init__(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True, hexpand=True)
-        from widgets import _scales
+        from widgets import _scales, copy_button
         self.again, self.dep = again, None
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER,
                       halign=Gtk.Align.CENTER, margin_start=24, margin_end=24, margin_top=24, margin_bottom=24)
@@ -30,10 +30,8 @@ class Missing(Gtk.ScrolledWindow):
         box.append(self.title)
         self.fix = Gtk.Label(selectable=True, xalign=0, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR)
         self.fix.add_css_class("mono")
-        copy = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=wording.say("common.copy"),
-                          valign=Gtk.Align.CENTER)
-        copy.add_css_class("flat")
-        copy.connect("clicked", lambda *_: self.copy())
+        copy = copy_button(self.fix.get_label, valign=Gtk.Align.CENTER)
+        copy.connect("clicked", lambda *_: fix_copied(self, self.dep))
         self.fix_row = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER)
         self.fix_row.add_css_class("dep-fix")
         self.fix_row.append(self.fix)
@@ -58,9 +56,6 @@ class Missing(Gtk.ScrolledWindow):
         own = dep.get("where") == "app"
         self.button.set_label(wording.say("shared_settings.restart") if own else wording.say("common.try_again"))
         self.button.set_visible(own or self.again is not None)
-
-    def copy(self):
-        copy_fix(self, {**self.dep, "fix": self.fix.get_label()})
 
     def pressed(self):
         if self.dep.get("where") == "app":
@@ -101,10 +96,9 @@ def ask(where, done, msg=None):
     threading.Thread(target=run, daemon=True, name=msg["op"]).start()
 
 
-def copy_fix(widget, dep, settings=None):
-    """Copy's: the command on the clipboard, and a toast saying what to do next (Restart for the app's own; Try Again on a feature's page; in Settings, which has none, only to run it; settings: the Settings dialog a row in a dialog over it toasts on)."""
+def fix_copied(widget, dep, settings=None):
+    """Copy's toast, the command copied: what to do next (Restart for the app's own; Try Again on a feature's page; in Settings, which has none, only to run it; settings: the Settings dialog a row in a dialog over it toasts on)."""
     from widgets import toast
-    widget.get_clipboard().set(dep["fix"])
     dialog = settings or widget.get_ancestor(Adw.PreferencesDialog)  # (Settings: its toast is over its own page)
     text = wording.say("deps.copied_restart" if dep.get("where") == "app" else "deps.copied" if dialog else "kube.copied_try_again")
     if dialog is not None:
@@ -120,11 +114,11 @@ def row(dep, title=None, settings=None):
     if dep.get("present"):
         out.add_suffix(Gtk.Label(label=dep.get("ready") or wording.say("deps.installed"), css_classes=["dim-label"]))
     elif dep.get("fix"):
+        from widgets import copy_button
         fix = Gtk.Label(label=dep["fix"], selectable=True, ellipsize=Pango.EllipsizeMode.START, css_classes=["mono"])
         out.add_suffix(fix)
-        copy = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=wording.say("common.copy"),
-                          valign=Gtk.Align.CENTER, css_classes=["flat"])
-        copy.connect("clicked", lambda b: copy_fix(b, dep, settings))
+        copy = copy_button(lambda: dep["fix"], valign=Gtk.Align.CENTER)
+        copy.connect("clicked", lambda b: fix_copied(b, dep, settings))
         out.add_suffix(copy)
     elif dep.get("ready"):
         out.add_suffix(Gtk.Label(label=dep["ready"], css_classes=["dim-label"]))

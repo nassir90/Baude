@@ -23,7 +23,7 @@ import codespans  # noqa: E402
 import markdownview  # noqa: E402
 import chatparts  # noqa: E402
 from widgets import Disclosure, _card_status, _status_icon  # noqa: E402,F401
-from widgets import IMAGE_POOL, discard, ensure_icons, globe_icon, themed_icon, toast, walk  # noqa: E402,F401
+from widgets import IMAGE_POOL, copy_button, discard, ensure_icons, globe_icon, themed_icon, walk  # noqa: E402,F401
 from imageviews import IMAGE_LINK, image_link_markup, image_widget  # noqa: E402,F401
 from markdownview import ARTIFACT_TITLES, CodeBlock, diff_block, MarkdownView, link_markup, sel_label  # noqa: E402,F401
 from panels import natural_height  # noqa: E402,F401
@@ -100,11 +100,8 @@ class ArtifactChip(Adw.ActionRow):
         self.subtitle.set_ellipsize(Pango.EllipsizeMode.MIDDLE)  # (a link's start and end say which it is)
         self.open_btn = Gtk.Button(label=wording.say("common.open"), valign=Gtk.Align.CENTER, tooltip_text=info["url"])
         self.open_btn.connect("clicked", lambda *_: self.open())
-        self.copy_btn = Gtk.Button(icon_name="edit-copy-symbolic", valign=Gtk.Align.CENTER,
-                                   tooltip_text=wording.say("artifacts.copy_link"))
-        self.copy_btn.add_css_class("flat")
-        self.copy_btn.connect("clicked", lambda *_: (self.get_clipboard().set(info["url"]),
-                                                     toast(self, wording.say("tabs.link_copied"))))
+        self.copy_btn = copy_button(lambda: info["url"], "tabs.link_copied", "artifacts.copy_link",
+                                    valign=Gtk.Align.CENTER)
         self.add_suffix(self.open_btn)
         self.add_suffix(self.copy_btn)
         self.connect("activated", lambda *_: self.open())

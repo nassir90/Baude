@@ -31,7 +31,6 @@ from signaltools import SignalTools  # noqa: E402
 from signalresolve import SignalResolve  # noqa: E402
 from signalcode import SignalCode  # noqa: E402
 from signalreader import SignalChat, SignalReader  # noqa: E402
-from baudelib import paths  # noqa: E402
 
 
 class Signal(SignalTools, SignalResolve, SignalCode, Names):
@@ -1023,11 +1022,11 @@ class Signal(SignalTools, SignalResolve, SignalCode, Names):
         home = os.path.expanduser("~")
         mine = {os.path.realpath(t) for t in (self.top, *self.other_checkouts()) if t}
         for line in lines:
-            found = re.findall(r'"cwd":\s*"([^"]+)"', line[:3000])
+            paths = re.findall(r'"cwd":\s*"([^"]+)"', line[:3000])
             if re.search(r'"type":\s*"tool_use"', line) and len(line) < 500_000:
-                found += re.findall(r'(?<![\w/.~:-])((?:~|/[\w.-]+)/[^\s"\'\\:;|&)<>`,]+)', line)
-            for p in found:
-                p = paths.untilde(p)
+                paths += re.findall(r'(?<![\w/.~:-])((?:~|/[\w.-]+)/[^\s"\'\\:;|&)<>`,]+)', line)
+            for p in paths:
+                p = os.path.join(home, p[2:]) if p.startswith("~/") else p
                 d = asked = p if os.path.isdir(p) else os.path.dirname(p)
                 if d in seen["dirs"] or any(d == t or d.startswith(t + os.sep) for t in mine | set(seen["tops"])):
                     continue

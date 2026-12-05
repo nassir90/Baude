@@ -13,7 +13,6 @@ import time
 import urllib.parse
 from baudelib.claude import claude_env, claude_exe, MODELS, spent_since
 from baudelib import deps  # noqa: E402  (what a program run here needs: claude for /logout)
-from baudelib import paths  # noqa: E402
 from baudelib import claude as claudelib  # (its ClaudeProc: Baude's is it, on the GTK main loop)
 from baudelib.transcripts import find_session, history_items, session_file
 import baudelib.client  # noqa: E402  (servers on the network and their sessions: see baudelib/client.py)
@@ -764,7 +763,7 @@ class WindowRemote:
 
         def full():  # (the path typed, absolute: ~ the host's home)
             t = entry.get_text().strip() or "~"
-            return paths.untilde(t, home)
+            return home.rstrip("/") + t[1:] if t == "~" or t.startswith("~/") else t
 
         def put(path):  # (a folder gone into: its path, with a / to list what's in it)
             entry.set_text(path.rstrip("/") + "/" if path.rstrip("/") else "/")

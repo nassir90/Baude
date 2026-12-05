@@ -23,11 +23,12 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Graphene, Gsk, Gtk  # no
 
 from macos import ns_string, objc_send, set_window_frame  # noqa: E402,F401
 import fontsetup  # noqa: E402  (the code font, and its size beside the prose)
+from baudelib import paths  # noqa: E402
 from baudelib import tokens  # noqa: E402  (the measures and colours below: schema/tokens, the Android app's too)
 from baudelib import wording  # noqa: E402
 from widgets import (  # noqa: E402
     ACCENTS, INSIDE_GAP, PR_COLORS, SCALE_MAX, SCALE_MIN, SETTINGS_WAIT_MS, SHARED_SETTINGS, ZOOM_STEP, _accent,
-    _settings_path, _watch, accent_rgba, accent_text_rgba, load_settings, notifications_on, save_settings,
+    _watch, accent_rgba, accent_text_rgba, load_settings, notifications_on, save_settings,
     gone, theme_accent_rgba, walk,
 )
 from refkinds import LinkLabel  # noqa: E402
@@ -63,8 +64,8 @@ def watch_settings(changed):
         return
     _watch["seen"] = _shared_now() or {}
     try:
-        os.makedirs(os.path.dirname(_settings_path()), exist_ok=True)
-        mon = Gio.File.new_for_path(_settings_path()).monitor_file(Gio.FileMonitorFlags.NONE, None)
+        os.makedirs(os.path.dirname(paths.settings_path()), exist_ok=True)
+        mon = Gio.File.new_for_path(paths.settings_path()).monitor_file(Gio.FileMonitorFlags.NONE, None)
     except (OSError, GLib.Error):
         return
     mon.connect("changed", _settings_event)
@@ -74,7 +75,7 @@ def watch_settings(changed):
 def _shared_now():
     """The shared settings as settings.json has them now; None while it can't be read whole (being written)."""
     try:
-        with open(_settings_path()) as f:
+        with open(paths.settings_path()) as f:
             settings = json.load(f)
     except FileNotFoundError:
         return {}

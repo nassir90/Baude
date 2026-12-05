@@ -18,7 +18,8 @@ import kotlin.math.roundToInt
  * real (a mouse moved to a place, then pressed; keys one at a time), as Android delivers a mouse's and a keyboard's; a
  * page's text comes from the page itself through emission.py's own PAGE_JS (built in as an asset), and what's on it is
  * named by the refs read_page and find give. Where the phone can't do as a desktop does, the answer says so. */
-class Control(private val b: Browser, private val pageJs: String, private val replRun: String, val pointer: BotPointer,
+class Control(private val b: Browser, private val pageJs: String, private val replRun: String,
+              private val frameRun: String, private val framePage: String, val pointer: BotPointer,
               private val drawn: () -> Unit) {
     private val main = Handler(Looper.getMainLooper())
     private val scales = HashMap<String, Double>() // (each tab's last screenshot's pixels to the page's)
@@ -83,19 +84,49 @@ class Control(private val b: Browser, private val pageJs: String, private val re
      * desktop's ref_12), with what's done by the page's natives as they were when it was first put in: a hit test, a
      * promise's answer kept for this process to take (each carrying the page's secret, so one em didn't keep is
      * seen), JSON.stringify; seen and typed, what an op keeps in it between scripts. */
-    private fun em(t: Tab): String = "const K = '${t.key}', S = '${t.secret}';\n" +
-        pageJs.replace(EM_REF, "id = 'ref_p' + (++n)")
+    private fun em(t: Tab, refs: String = "id = 'ref_p' + (++n)"): String = "const K = '${t.key}', S = '${t.secret}';\n" +
+        pageJs.replace(EM_REF, refs)
             .replace(EM_MADE, "if (!Object.getOwnPropertyDescriptor(globalThis, K)) globalThis[K] = ")
             .replace(EM_BOUND, "\n" + SEAL + "\nconst em = globalThis[K];")
 
     /** What's put in a page as it starts loading (Browser's): em made then, before most of its scripts have run. */
     val early: (Tab) -> String = { t -> "(() => { ${em(t)}\n})();" }
 
+    /** body run in t's page as jsIn runs it; frame: in that frame of it instead (emissioncontrol.frame_parts, run
+     * by FRAME_RUN), its em the frame's own, a frame from another site said to be out of reach (the phone's WebView
+     * runs scripts in its top frame only). at: given the result and where the frame it ran in is on the page (CSS
+     * pixels), in place of then. */
+    private fun js(t: Tab, body: String, answer: (JSONObject) -> Unit, then: ((Any?) -> Unit)? = null, page: Boolean = false,
+                   failed: ((String) -> Unit)? = null, frame: List<String>? = null,
+                   at: ((Any?, Double, Double) -> Unit)? = null) {
+        if (frame == null) return jsIn(t, body, answer, if (at != null) { v -> at(v, 0.0, 0.0) } else then,
+            page, failed)
+        val fail = failed ?: { why: String -> answer(error(why)) }
+        val ok = then ?: { v: Any? -> answer(JSONObject().put("result", v ?: JSONObject.NULL)) }
+        val code = frameRun.replace("__SPEC__", JSONArray(frame).toString()).replace("__ROOT__", "\"\"")
+            .replace("__PATHONLY__", "$page").replace("__PAGE__", em(t, FRAME_REF)).replace("__BODY__", if (page) "" else body)
+        jsIn(t, code, answer, { v ->
+            val o = v as? JSONObject ?: throw IllegalStateException("the frame's script answered nothing")
+            val c = o.optJSONObject(FRAME_CROSS)
+            when {
+                c != null -> fail("frame ${c.optString("frame")} is ${anotherSite(c.optString("origin"))}: this system's " +
+                    "browser can't reach into another site's frame")
+                page -> jsIn(t, framePage.replace("__PATH__", o.getJSONArray(FRAME_AT).toString()).replace("__BODY__", body),
+                    answer, ok, true, failed)
+                else -> {
+                    val value = o.opt(FRAME_IN).takeIf { it != JSONObject.NULL }
+                    val off = o.optJSONArray("off")
+                    if (at != null) at(value, off?.optDouble(0) ?: 0.0, off?.optDouble(1) ?: 0.0) else ok(value)
+                }
+            }
+        }, false, failed)
+    }
+
     /** body (an async function's) run in t's page, em there (page: not in its scope, for javascript): then(its result)
      * given what it returned, or the error answered (or given to failed, if there's one). Its answer's kept by em,
      * under an id of this call's, till it's taken. */
-    private fun js(t: Tab, body: String, answer: (JSONObject) -> Unit, then: ((Any?) -> Unit)? = null, page: Boolean = false,
-                   failed: ((String) -> Unit)? = null) {
+    private fun jsIn(t: Tab, body: String, answer: (JSONObject) -> Unit, then: ((Any?) -> Unit)? = null, page: Boolean = false,
+                     failed: ((String) -> Unit)? = null) {
         if (t.closed || t.id !in b.tabs) return answer(error("tab ${t.id} has closed: tabs_context lists the open ones"))
         val waiting = b.prompts(t).filter { it.optString("kind") in listOf("alert", "confirm", "prompt") }
         if (waiting.isNotEmpty()) return answer(error(
@@ -353,7 +384,8 @@ class Control(private val b: Browser, private val pageJs: String, private val re
             val off = listOf("above", "below").mapNotNull { side -> got.optInt(side).takeIf { it > 0 }?.let { "$it $side" } }
             if (off.isNotEmpty()) text += "\n(Not listed: ${off.joinToString(" and ").replaceFirst(" ", " elements ")}, " +
                 "more than a screen from what's shown. Scroll, or find, reaches them.)"
-            val asked = listOf(t.url, msg.optString("filter"), ref ?: "", msg.optInt("max_chars", 0))
+            if (FRAME_LISTED in text) text += FRAME_NOTE
+            val asked = listOf(t.url, msg.optString("filter"), ref ?: "", msg.optString("frame"), msg.optInt("max_chars", 0))
             val seen = asked to sha1(text)
             if (reads[t.id] == seen) {
                 reads.remove(t.id)
@@ -362,7 +394,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
             }
             reads[t.id] = seen
             answer(describe(t).put("page", text))
-        })
+        }, frame = frameParts(msg))
     }
 
     private fun opFind(msg: JSONObject, answer: (JSONObject) -> Unit) {
@@ -370,7 +402,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         val q = msg.optString("query")
         require(q.isNotBlank()) { "find needs a query" }
         js(t, "return em.find(${JSONObject.quote(q)}, ${msg.optInt("limit", 0).takeIf { it > 0 } ?: 20})", answer,
-            { found -> answer(describe(t).put("found", found ?: JSONArray())) })
+            { found -> answer(describe(t).put("found", found ?: JSONArray())) }, frame = frameParts(msg))
     }
 
     private fun opGetText(msg: JSONObject, answer: (JSONObject) -> Unit) {
@@ -379,7 +411,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         js(t, "const el = document.querySelector('main, article, [role=main]') || document.body;" +
             "const t = (el.innerText || ''); return t.length > $cap ? t.slice(0, $cap) + " +
             "'\\n(… ' + (t.length - $cap) + ' more characters)' : t", answer,
-            { text -> answer(describe(t).put("text", text ?: "")) })
+            { text -> answer(describe(t).put("text", text ?: "")) }, frame = frameParts(msg))
     }
 
     /** text run in the page as a REPL runs it (its last expression's value back, await anywhere): the first of
@@ -387,16 +419,17 @@ class Control(private val b: Browser, private val pageJs: String, private val re
      * run as it is. */
     private fun opJavascript(msg: JSONObject, answer: (JSONObject) -> Unit) {
         val t = tab(msg)
+        val frame = frameParts(msg)
         if (!msg.has("text")) return js(t, msg.optString("code"), answer, { v ->
-            answer(describe(t).put("result", v ?: JSONObject.NULL)) }, page = true)
+            answer(describe(t).put("result", v ?: JSONObject.NULL)) }, page = true, frame = frame)
         val bodies = replBodies(msg.optString("text"))
         val ran = { v: Any? ->
             if (v is JSONObject && v.length() == 1 && v.has(REPL_THREW)) answer(error(v.optString(REPL_THREW)))
             else answer(describe(t).put("result", v ?: JSONObject.NULL))
         }
-        fun run(i: Int) = js(t, replRun.replace("BODY", bodies[i]), answer, ran, page = true)
+        fun run(i: Int) = js(t, replRun.replace("BODY", bodies[i]), answer, ran, page = true, frame = frame)
         fun tried(i: Int) {
-            js(t, replRun.replace("BODY", bodies[i]), answer, ran, page = true, failed = { why ->
+            js(t, replRun.replace("BODY", bodies[i]), answer, ran, page = true, frame = frame, failed = { why ->
                 if ("SyntaxError" in why && i + 1 < bodies.size) tried(i + 1) else answer(error(why))
             })
         }
@@ -423,12 +456,15 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         fun k(iw: Double) = (t.web.width / max(1.0, iw)).toFloat()
         if (ref != null) js(t, "const el = em.get(${JSONObject.quote(ref)}), c = await em.centre(el), h = em.hit(el, c.x, c.y);" +
             "return {x: h.x, y: h.y, covered: h.at ? null : h.by ? em.line(h.by, 0) : 'nothing: it is off the page'," +
-            " iw: innerWidth, ih: innerHeight}", answer, { c ->
+            " iw: innerWidth, ih: innerHeight, tw: window.top === window ? innerWidth : null}", answer, at = { c, ox, oy ->
             val o = c as JSONObject
             val iw = o.getDouble("iw")
-            then(o.getDouble("x").coerceIn(0.0, iw), o.getDouble("y").coerceIn(0.0, o.getDouble("ih")),
-                if (o.isNull("covered")) null else o.optString("covered"), k(iw))
-        })
+            val x = o.getDouble("x").coerceIn(0.0, iw) + ox
+            val y = o.getDouble("y").coerceIn(0.0, o.getDouble("ih")) + oy
+            val covered = if (o.isNull("covered")) null else o.optString("covered")
+            if (!o.isNull("tw")) then(x, y, covered, k(iw))
+            else js(t, "return innerWidth", answer, { tw -> then(x, y, covered, k((tw as Number).toDouble())) })
+        }, frame = frameParts(msg))
         else if (msg.has("x") && msg.has("y") && !msg.isNull("x") && !msg.isNull("y")) {
             val scale = if (msg.optBoolean("css")) 1.0 else scales[t.id] ?: 1.0
             val x = msg.getDouble("x") / scale
@@ -517,24 +553,26 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         val ref = msg.optString("ref").takeIf { it.isNotEmpty() }
         val focus = if (ref != null) "em.get(${JSONObject.quote(ref)}).focus();" else ""
         val left = ArrayDeque(msg.optString("text").toList())
+        val frame = frameParts(msg)
         fun readBack() = js(t, "const el = em.typed;" +
             "if (!el || !el.isConnected) return null;" +
             "const v = 'value' in el ? String(el.value) : el.textContent;" +
             "return v.length > 2000 ? v.slice(0, 2000) + '…' : v", answer, { value ->
             answer(if (value != null) describe(t).put("value", value) else describe(t).put("note", "the field's gone (the page changed)"))
-        })
+        }, frame = frame)
         fun nextChar() {
             val ch = left.removeFirstOrNull() ?: return main.postDelayed({ readBack() }, SETTLE_MS).let { }
             if (!(if (ch == '\n') Input.press(t.web, "Enter", emptyList()).let { true } else Input.type(t.web, ch)))
                 return js(t, "const ch = ${JSONObject.quote(ch.toString())}, el = em.typed;" +
-                    "if (!document.execCommand('insertText', false, ch) && el) {" +
+                    "if (!(el ? el.ownerDocument : document).execCommand('insertText', false, ch) && el) {" +
                     "  if ('value' in el) em.setValue(el, el.value + ch); else el.textContent += ch; }" +
-                    "return true", answer, { main.postDelayed({ nextChar() }, TYPE_GAP_MS) })
+                    "return true", answer, { main.postDelayed({ nextChar() }, TYPE_GAP_MS) }, frame = frame)
             main.postDelayed({ nextChar() }, TYPE_GAP_MS)
         }
-        js(t, focus + "const el = document.activeElement;" +
+        js(t, focus + FOCUSED_JS +
             "if (!em.editable(el) && !${msg.optBoolean("anywhere")}) throw new Error('nothing to type into is focused: " +
-            "click the field, or give its ref'); em.typed = em.editable(el) ? el : null; return true", answer, { nextChar() })
+            "click the field, or give its ref'); em.typed = em.editable(el) ? el : null; return true", answer, { nextChar() },
+            frame = frame)
     }
 
     private fun opKey(msg: JSONObject, answer: (JSONObject) -> Unit) {
@@ -590,30 +628,37 @@ class Control(private val b: Browser, private val pageJs: String, private val re
             val more = came.optInt("more")
             return "Came into view:\n" + lines.joinToString("\n") + if (more > 0) "\n(… and $more more: read_page lists them)" else ""
         }
+        val frame = frameParts(msg)
+        val off = doubleArrayOf(0.0, 0.0) // (where the frame is on the page: the scripts' x, y are the frame's)
         val at = { x: Double, y: Double, _: String?, k: Float ->
             pointer.add("scroll", x, y, dx = dx.toDouble(), dy = dy.toDouble(), tab = t.id)
             drawn()
-            js(t, under(x, y) + "return inner", answer, {
+            val fx = x - off[0]
+            val fy = y - off[1]
+            js(t, under(fx, fy) + "return inner", answer, {
                 Input.wheel(t.web, (x * k).toFloat(), (y * k).toFloat(), dx, dy, k)
                 main.postDelayed({
-                    js(t, under(x, y) + "await em.sleep(120);" +
+                    js(t, under(fx, fy) + "await em.sleep(120);" +
                         "const came = em.came(em.seen || new Set(), $CAME_LINES, $CAME_CHARS);" +
                         "em.seen = null;" +
                         "return {where: {x: s.scrollLeft, y: s.scrollTop, height: s.scrollHeight, inner}, came}", answer, { got ->
                         val o = got as JSONObject
                         answer(describe(t).put("scrolled", o.getJSONObject("where")).put("by", "wheel")
                             .put("in_view", inView(o.getJSONObject("came"))))
-                    })
+                    }, frame = frame)
                 }, 250)
-            })
+            }, frame = frame)
         }
         // (what's in view first: before a ref's element is scrolled to, which may bring things into view itself)
-        if (msg.optString("ref").isNotEmpty() || (msg.has("x") && !msg.isNull("x")))
-            js(t, "em.seen = new Set(em.onscreen()); return true", answer, { point(t, msg, answer, at) })
-        else js(t, "em.seen = new Set(em.onscreen()); return {x: innerWidth / 2, y: innerHeight / 2, iw: innerWidth}", answer, { c ->
-            val o = c as JSONObject
-            at(o.getDouble("x"), o.getDouble("y"), null, (t.web.width / max(1.0, o.getDouble("iw"))).toFloat())
-        })
+        js(t, "em.seen = new Set(em.onscreen()); return {x: innerWidth / 2, y: innerHeight / 2}", answer, at = { c, ox, oy ->
+            off[0] = ox
+            off[1] = oy
+            if (msg.optString("ref").isNotEmpty() || (msg.has("x") && !msg.isNull("x"))) point(t, msg, answer, at)
+            else js(t, "return innerWidth", answer, { iw ->
+                val o = c as JSONObject
+                at(o.getDouble("x") + ox, o.getDouble("y") + oy, null, (t.web.width / max(1.0, (iw as Number).toDouble())).toFloat())
+            })
+        }, frame = frame)
     }
 
     /** What the page has said in its console (and its errors), newest last: pattern, a regular expression, only those
@@ -680,7 +725,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
             "if (!['INPUT', 'TEXTAREA'].includes(el.tagName)) throw new Error(${JSONObject.quote(ref)}" +
             " + ' is a ' + el.tagName.toLowerCase() + ', not a field');" +
             "em.setValue(el, String(v ?? '')); return el.value", answer,
-            { value -> answer(describe(t).put("value", value ?: JSONObject.NULL)) })
+            { value -> answer(describe(t).put("value", value ?: JSONObject.NULL)) }, frame = frameParts(msg))
     }
 
     // (a page's own prompts: alert, confirm, prompt, a site's sign-in, files to upload)
@@ -733,6 +778,32 @@ class Control(private val b: Browser, private val pageJs: String, private val re
     configurable: false});
 }"""
         const val SEARCH = "https://duckduckgo.com/?q="
+        // (emissioncontrol.py's frame scripts' names and words: the same)
+        const val FRAME_REF = "id = __fr + '.' + (++n)"
+        const val FRAME_CROSS = "\u2063cross"
+        const val FRAME_AT = "\u2063at"
+        const val FRAME_IN = "\u2063in"
+        const val FRAME_LISTED = "- iframe "
+        const val FRAME_NOTE = "\n(What's in a frame isn't listed: give frame (its ref) to read_page, find, get_page_text, " +
+            "type, scroll or javascript_tool, and they work in it. Refs inside a frame need no frame.)"
+        const val FOCUSED_JS = """let el = document.activeElement;
+while (el && /^I?FRAME$/.test(el.tagName)) {
+  let d = null;
+  try { d = el.contentDocument; } catch (e) { d = null; }
+  if (!d || !d.activeElement || d.activeElement === d.body) break;
+  el = d.activeElement;
+}"""
+
+        /** The frames an op works in, outermost first, or null for the page itself (emissioncontrol.frame_parts): a
+         * ref's own (ref_p5.3 is in ref_p5's frame), else msg's frame (selectors or refs, " >> " between). */
+        fun frameParts(msg: JSONObject): List<String>? {
+            val ref = msg.optString("ref")
+            if (ref.isNotEmpty()) return if ('.' in ref) listOf(ref.substringBeforeLast('.')) else null
+            return msg.optString("frame").split(">>").map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { null }
+        }
+
+        fun anotherSite(origin: String) = if (origin.isNotEmpty() && origin != "null") "from another site ($origin)"
+        else "sandboxed (an origin of its own)"
 
         private fun sha1(text: String) = java.security.MessageDigest.getInstance("SHA-1").digest(text.toByteArray())
             .joinToString("") { "%02x".format(it) }

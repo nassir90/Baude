@@ -101,8 +101,8 @@ kotlin {
     jvmToolchain(17)
 }
 
-/** emissioncontrol.py's PAGE_JS and REPL_RUN, as the phone's browser runs them (assets emission/page.js,
- * emission/repl.js): read from it as the app's built, so its pages are read and driven by the one script
+/** emissioncontrol.py's PAGE_JS, REPL_RUN, FRAME_RUN and FRAME_PAGE, as the phone's browser runs them (assets
+ * emission/page.js, emission/repl.js, emission/frame.js, emission/frame-page.js): read from it as the app's built, so its pages are read and driven by the one script
  * Emission's are. */
 abstract class EmissionJs : DefaultTask() {
     @get:InputFile abstract val source: RegularFileProperty
@@ -132,6 +132,8 @@ abstract class EmissionJs : DefaultTask() {
         dir.mkdirs()
         dir.resolve("page.js").writeText(page)
         dir.resolve("repl.js").writeText(string("REPL_RUN"))
+        dir.resolve("frame.js").writeText(string("FRAME_RUN"))
+        dir.resolve("frame-page.js").writeText(string("FRAME_PAGE"))
     }
 }
 

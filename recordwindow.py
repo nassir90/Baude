@@ -200,6 +200,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         side = self.books = Adw.ToolbarView(top_bar_style=Adw.ToolbarStyle.FLAT, width_request=FixedWidth.LEAST)
         side.add_css_class("record-books")
         side.add_css_class("baude-frame")  # (the frame, as the bars and the right bar are: theming.CSS)
+        side.add_css_class("baude-sidebar")  # (a theme's CSS, and its scene's glass, as Baude's sidebar)
         side_toggle = self._sidebar_toggle()
         books = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         books.add_css_class("session-sidebar")  # (Baude's look: its group headers, its compact rows)
@@ -500,7 +501,8 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.scene_hooks = {"host": host, "stage": lambda: self.content_stack, "items": None, "open": None,
                             "shot": lambda: "home" if self.content_stack.get_visible_child_name() in ("none", "empty")
                             else "chat",
-                            "glass": lambda shot: ([(self.content_stack, 0)] if shot == "chat" else []) +
+                            "glass": lambda shot, panes=True: [(self.books, 0)] +
+                            ([(self.content_stack, 0)] if shot == "chat" and panes else []) +
                             [(self.paned.get_end_child(), 0)]}
         if (look := sys.modules.get("themelook")) is not None and (pkg := look.package()) is not None and pkg.scene:
             import themescene

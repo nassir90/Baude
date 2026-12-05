@@ -320,6 +320,7 @@ def dress_shelf(switcher):
     on = not orbs and sk is not None and bool((sk.get("shelf") or {}).get("presents"))
     (switcher.add_css_class if on else switcher.remove_css_class)("skin-shelf")
     (switcher.add_css_class if orbs else switcher.remove_css_class)("skin-orbs")
+    (switcher.add_css_class if sk is not None else switcher.remove_css_class)("skin-switcher")  # (on the scene)
     switcher.set_halign(Gtk.Align.FILL if on else Gtk.Align.CENTER)  # (the board the panel's width; the pages centred)
     stack = switcher.get_stack()
     if stack is None:
@@ -882,9 +883,9 @@ viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
 window.scene-on, window.scene-on .baude-frame, window.scene-on .baude-frame headerbar,
 window.scene-on paned.main-split, window.scene-on paned.main-split > separator,
 window.scene-on .session-sidebar, window.scene-on .side-panel {{ background: none; background-color: transparent; }}
-window.scene-on .baude-frame.over-window {{ background-color: @baude_frame; }}
-window.scene-on .baude-frame.over-window .baude-inside {{ background-color: @baude_inside; }}
 window.scene-on .baude-frame headerbar .title {{ color: {h_ink}; text-shadow: 0 1px 6px {h_shadow}; }}
+window.scene-on viewswitcher.skin-switcher:not(.skin-shelf):not(.skin-orbs) > button {{ color: {h_ink};
+  -gtk-icon-shadow: 0 1px 4px {h_shadow}; }}
 window.scene-on .baude-frame headerbar, window.scene-on .baude-frame headerbar > windowhandle,
 window.scene-on .baude-frame headerbar > windowhandle > box {{ background: none; box-shadow: none; border: none; }}
 window.scene-on .baude-frame headerbar .title {{ {title_font} font-size: {1.5 if title else 1.1}em; }}
@@ -900,5 +901,8 @@ window.scene-on.scene-home .composer-box {{ background-color: {g_fill}; box-shad
 window.scene-on.scene-home .composer-head, window.scene-on.scene-home .composer-box textview,
 window.scene-on.scene-home .composer-box text {{ background-color: transparent; }}
 window.scene-on.scene-home .status-bar {{ text-shadow: 0 1px 4px {h_shadow}; }}
+window.scene-on .over-scene {{ background-color: @baude_frame; }}
+window.scene-on .over-scene .baude-inside, window.scene-on .baude-inside.over-scene {{
+  background-color: @baude_inside; }}
 """)
     return "\n".join(parts)

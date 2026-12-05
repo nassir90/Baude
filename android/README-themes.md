@@ -150,8 +150,9 @@ kind of slot behaviour, if a theme needs logic the data can't say.
 - `postcard`: card stock (`paper`, a tiled `texture`), a perforated stamp top right (`stamp`, `stampInk`), a
   postmark (`postmark`), a rule (`divider`); its content inked `ink`.
 - `kraft`: brown paper (`paper`, `texture`, `twine`).
-- `cards`: Home's chats over a scene, a card each, by what's in it: `bot` (a Bot; default `greeting`: berry red with
-  a gold rule), `group` (a chat with one or two sub-chats, down the one card; default `postcard`), `big` (three or
+- `cards`: Home's chats over a scene, a card each, by what's in it: `bot` (a Bot; unless `blob`, each Bot on its
+  own paper (greeting, evergreen, postcard, kraft), trim (a gold rule, a ribbon with a bow, a stamp) and ornament
+  (a bauble, holly, a star, none), picked together by its id, in `gold` and the postcard's `stamp`), `group` (a chat with one or two sub-chats, down the one card; default `postcard`), `big` (three or
   more; default `letter`: ruled, a red margin), `leaf` (a chat on its own: a short card, one of these looks picked by
   its id; default `["note", "tag", "kraft", "ticket", "airmail", "evergreen"]`). Folder names are white titles over
   the scene, on no card. The Inbox's asks (`toolCard` a `postcard`) are each on the `group` card or one of the `leaf`

@@ -936,6 +936,16 @@
       ]
     },
     {
+      "said": "(BaudeInternal#455) \"Large bot cards have no real variety in the chrristmas theme.\" On the mockups, the owner picked A: each Bot's paper, trim and ornament picked by its id, in the theme's own colours",
+      "rule": "Under a theme's skin whose Bots are on paper (Christmas), every app draws each Bot's large card (the desktop's sidebar, the phone's Home) with its own paper (greeting, evergreen, postcard, kraft), trim (a gold rule inset round it, a ribbon down it with a bow on top, or a stamp past a perforated rule) and ornament (a bauble, holly, a star, or none), picked together by the same stable hash (crc32) of its session id that picks the short cards and asks' cards, so a Bot keeps its look and has it in every app. The trim and ornament are in the skin's own colours: gold on the dark papers, the stamp's red on the light; never the Bot's picture's.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#455"
+        }
+      ]
+    },
+    {
       "said": "(BaudeInternal#548, paraphrased) a chat greyed for its timeout has to be written in to bring it back; a Persist button on those rows should cancel the timeout",
       "rule": "Every app's row for a Bot's finished chat on its archive clock (greyed) has Persist, which takes it off the clock for good, as writing in it does.",
       "decided": "2026-12-04",

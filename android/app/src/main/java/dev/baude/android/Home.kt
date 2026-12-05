@@ -519,7 +519,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                             val stub = kind == "ticket"
                             Box(Modifier.fillMaxWidth().padding(horizontal = 6.dp).padding(top = if (first) (if (group) 10.dp else 6.dp) else 0.dp)
                                 .cardPiece(skin, kind, first, last, head.id.hashCode(), tint = skin.tintOf(head.id))
-                                .padding(start = if (kind == "tag") 22.dp else if (kind == "letter") 14.dp else if (kind == "blob") 10.dp else 6.dp, end = if (stamp) 42.dp else if (stub) 38.dp else 4.dp,
+                                .padding(start = if (kind == "tag") 22.dp else if (kind == "letter") 14.dp else if (kind == "blob") 10.dp else 6.dp, end = if (kind.startsWith("bot:")) 64.dp else if (stamp) 42.dp else if (stub) 38.dp else 4.dp,
                                     top = if (first) (if (group) 8.dp else 1.dp) else 0.dp,
                                     bottom = if (last) (if (group) 8.dp else 1.dp) else 0.dp)) {
                                 OnPaper(paper.ink, paper.paper) {

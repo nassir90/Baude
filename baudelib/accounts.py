@@ -27,7 +27,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from baudelib import atomicfile, wording
-from baudelib.selfupdate import settings_path
+from baudelib.paths import settings_path
 
 PROVIDERS = ("claude", "codex", "antigravity")
 _CLAUDE_KEYS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",

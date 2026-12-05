@@ -22,7 +22,7 @@ _set_up = {"font": None}  # (the code font this process set up: a change in Sett
 
 def settings():
     """Baude's settings, read as widgets.load_settings does, without GTK (this runs before it's loaded)."""
-    data = atomicfile.read_json(paths.config_dir("baude", "settings.json"))
+    data = atomicfile.read_json(paths.settings_path())
     return data if isinstance(data, dict) else {}
 
 

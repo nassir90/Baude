@@ -109,6 +109,7 @@ import baudelib.wire  # noqa: E402
 import baudelib.emissionlink  # noqa: E402
 import baudelib.transcripts  # noqa: E402
 import baudelib.models  # noqa: E402
+from baudelib import paths  # noqa: E402
 import codeview  # noqa: E402
 import feedback  # noqa: E402
 import fixes  # noqa: E402
@@ -4766,7 +4767,7 @@ def test_closed_settings_left_alone(app):
                  {"op": op, "themes": [{"name": "Mist"}]} if op == "themes" else
                  {"op": op, "deps": []} if op == "deps" else {"op": "error", "error": "gone"})
         shared = widgets.load_settings()  # (Record changing them: settings.json written, not through save_settings)
-        with open(widgets._settings_path(), "w") as f:
+        with open(paths.settings_path(), "w") as f:
             json.dump({**shared, "auto_update": not shared.get("auto_update"),
                        "meta_code_mode": not shared.get("meta_code_mode")}, f)
         theming._settings_read()
@@ -8668,7 +8669,7 @@ def test_signal_lsp(app):
     baude.save_settings(code_viewer=False, signal_reader=False)
     settings = baude.load_settings()
     settings.pop("signal_lsp", None)
-    with open(baude._settings_path(), "w") as f:
+    with open(paths.settings_path(), "w") as f:
         json.dump(settings, f)
     win = app.window(argparse.Namespace(cwd=repo, model=None, resume=None))
     try:

@@ -14,7 +14,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 
 import chatfind  # noqa: E402
 import chatparts  # noqa: E402
@@ -67,11 +67,11 @@ CHAT_STATE = frozenset((
     "resume_pending", "resume_reason", "resume_row", "resume_shown", "resumed_note", "retaken", "retrying",
     "reverting", "rotating", "run_cwd", "said_last", "scroll_glide", "scroller", "seen_told", "send_after_result",
     "send_btn", "send_said", "sender_heads", "session_id", "session_title", "shown_rotated",
-    "shown_subscription_off", "signal", "slack", "status", "status_extra", "stick_bottom", "still_timer",
-    "stop_left", "streamed_ids", "sub_tails", "swapping_draft", "switching_chat", "tabs", "tail", "task_lines",
-    "tasks", "tasks_btn", "tasks_label", "text_selection", "thumb_held", "title_label", "toggle_held", "tool_cards",
-    "tool_parent", "total_cost", "transcript", "tray", "turn_finished", "turn_sent", "unacked", "view_anchor",
-    "view_path", "waiting_cards", "working_dots",
+    "shown_subscription_off", "signal", "signal_pending", "slack", "status", "status_extra", "stick_bottom",
+    "still_timer", "stop_left", "streamed_ids", "sub_tails", "swapping_draft", "switching_chat", "tabs", "tail",
+    "task_lines", "tasks", "tasks_btn", "tasks_label", "text_selection", "thumb_held", "title_label", "toggle_held",
+    "tool_cards", "tool_parent", "total_cost", "transcript", "tray", "turn_finished", "turn_sent", "unacked",
+    "view_anchor", "view_path", "waiting_cards", "working_dots",
 ))
 # what's the window's, kept on it (set as it's made, or by WIN_METHODS)
 WIN_STATE = frozenset((
@@ -79,7 +79,7 @@ WIN_STATE = frozenset((
     "header_bar", "health_light", "hover_soon", "hovered", "inbox_selected", "inbox_tabs", "kube", "lightbox",
     "main_column", "main_menu", "main_stack", "meta_back", "meta_from", "outer", "panel", "panel_btn", "panel_slide",
     "panel_width", "pointer", "poll_source", "repaint", "repaint_wait", "scene_hooks", "schema", "settings",
-    "shared_page", "shell", "sidebar", "sidebar_btn", "sidebar_slide", "signal_btn", "signal_pending", "signal_run",
+    "shared_page", "shell", "sidebar", "sidebar_btn", "sidebar_slide", "signal_btn", "signal_run",
     "signal_run_handler", "signal_show", "signal_show_handler", "split", "split_save", "terminal", "tiles", "toasts",
     "zoom", "zoom_css", "zoom_default", "zoom_job", "zoom_timer", "zoom_toast", "zoom_wheel",
 ))
@@ -105,6 +105,7 @@ class ChatView(*MIXINS, Gtk.Box):
     def __init__(self, win, resume=None, model=None):
         Gtk.Box.__init__(self, orientation=Gtk.Orientation.VERTICAL)
         self.win = win
+        first = "chat" not in win.__dict__  # (the window's first chat)
         win.chat = self
         self.cwd = self.run_cwd = None  # set through set_cwd() once the header button exists
         self.proc = None
@@ -146,7 +147,8 @@ class ChatView(*MIXINS, Gtk.Box):
         self.history_refs = None   # its replies Signal's being given, a few at a time (queue_history_refs)
         self.history_path = None   # its transcript (subagents live in <it without .jsonl>/subagents/)
         self.sub_tails = {}        # agent id -> how far its transcript has been read
-        ARTIFACT_TITLES.clear()    # titles belong to the conversation in this window
+        if first:  # (another pane's chat leaves the others' titles)
+            ARTIFACT_TITLES.clear()    # titles belong to the conversation in this window
         self.models_info = {}      # model value -> initialize's model entry
         self.effort = None
         self.local_effort = "off"  # (a model on this Mac that thinks: its own level, Claude's effort apart; none at first)
@@ -182,6 +184,26 @@ class ChatView(*MIXINS, Gtk.Box):
                                      css_classes=["title", "baude-title"],
                                      tooltip_text=wording.say("window.rename_tip", thing="session"))
 
+    def hook_clock(self):
+        """Its frame clock's "layout" heard (on_layout, place_earlier_spin), once, while it's realized."""
+        self.unhook_clock()
+        clock = self.get_frame_clock()
+        self.clock_hooks = (clock, [clock.connect_after("layout", self.on_layout),
+                                    clock.connect_after("layout", self.place_earlier_spin)])
+
+    def unhook_clock(self):
+        if (hooks := self.__dict__.pop("clock_hooks", None)) is not None:
+            for handler in hooks[1]:
+                hooks[0].disconnect(handler)
+
+    def watch_seen(self):
+        """Seen as its tab's picked or it's scrolled (seen_chat, scrolled_chat): its own, each pane's chat."""
+        self.tabs.view.connect("notify::selected-page", lambda *_: self.seen_chat())
+        self.scroller.get_vadjustment().connect("value-changed", lambda *_: self.scrolled_chat())
+
+    TIMERS = ("dots_timer", "banner_timer", "exhausted_timer", "idle_look", "still_timer",
+              "drop_timer", "send_after_result")
+
     def close_chat(self):
         """Its pane's closed (or its window's): its turn, if one's going on, goes on without it (detach_proc), its
         claude stopped otherwise, its draft kept, what it watches let go of."""
@@ -198,6 +220,13 @@ class ChatView(*MIXINS, Gtk.Box):
         self.clear_transcript(closing=True)
         self.reset_stream_state()
         self.history = None
+        self.unhook_clock()
+        for name in self.TIMERS:  # (what's still to run for it, stopped)
+            source = self.__dict__.get(name)
+            if isinstance(source, int) and source and GLib.MainContext.default().find_source_by_id(source):
+                GLib.source_remove(source)
+            if name in self.__dict__:
+                setattr(self, name, None)
 
     def __getattr__(self, name):
         """What isn't the chat's: its window's."""
@@ -253,8 +282,8 @@ class ChatView(*MIXINS, Gtk.Box):
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", lambda *_: setattr(self, "keyed_at", time.monotonic()) or False)
         self.scroller.add_controller(keys)
-        self.connect("realize", lambda *_: (self.get_frame_clock().connect_after("layout", self.on_layout),
-                                             self.get_frame_clock().connect_after("layout", self.place_earlier_spin)))
+        self.connect("realize", lambda *_: self.hook_clock())  # (once while it's in the window: a pane moved is
+        self.connect("unrealize", lambda *_: self.unhook_clock())  # taken out and put in again)
         # (while it's scrolled: see reader_moved; the earlier chunks drawn a little a frame: see fill_frame)
         self.moved_at, self.still_timer, self.cull_at = 0.0, None, None
         self.fill_jobs, self.fill_tick, self.fill_reveal, self.estimate_tick = collections.deque(), None, 1, None

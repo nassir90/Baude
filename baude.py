@@ -328,12 +328,12 @@ class BaudeApp(Adw.Application):
         with open(path, "w") as f:
             json.dump({"windows": [w.restart_state() for w in wins], "drafts": BaudeWindow.drafts_state(),
                        "front": update.front_app(), "updated": updated}, f)
-        for w in wins:
-            if w.proc:
-                w.proc.on_exit = lambda *_: None
-                w.proc.kill()
-            for p in list(w.background.values()):  # (chats left mid-turn: their turns end here)
-                w.let_go_background(p)
+        for chat in [c for w in wins for c in getattr(w, "chats", None) or [w]]:  # (each pane's chat)
+            if chat.proc:
+                chat.proc.on_exit = lambda *_: None
+                chat.proc.kill()
+            for p in list(chat.background.values()):  # (chats left mid-turn: their turns end here)
+                chat.let_go_background(p)
         if "browserpane" in sys.modules:
             sys.modules["browserpane"].keep_places()
         save_info_cache(force=True)  # (as quitting does: exec skips do_shutdown)

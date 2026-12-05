@@ -8,6 +8,7 @@ chat in a new pane (no chat: a new one), or {"kind": "terminal" | "browser", "ho
 it (its icon, title, host, ×) and the one with the keys glows inside its edge, as a tab does whose page a Bot's acting
 in (#483)."""
 import itertools
+import sys
 
 import gi
 
@@ -213,6 +214,50 @@ class Tiles(Gtk.Box):
         self._marks()
         self._changed()
         return tile
+
+    def saved(self):
+        """The layout as a restart keeps it: each pane by what it is (its chat's id, the chat with the keys marked;
+        a terminal's or browser's host), to be opened again (restore)."""
+        def kept(node):
+            if "pane" in node:
+                tile = self.find(node["pane"])
+                out = {"kind": tile.kind, **({"host": tile.info["host"]} if tile.info.get("host") else {})}
+                if tile.kind == "chat":
+                    view = tile.info["view"]
+                    out.update({"chat": view.session_id} if view.session_id else {})
+                    out.update({"focused": True} if view is self.win.chat else {})
+                return out
+            axis = "row" if "row" in node else "column"
+            return {axis: [kept(c) for c in node[axis]], "sizes": node["sizes"]}
+        return kept(self.layout())
+
+    def restore(self, saved):
+        """The panes as a restart kept them (saved): the chat with the keys then is this window's chat; the other
+        chats opened again where they're still listed (one that isn't: left out)."""
+        def opened(node):
+            if "kind" in node:
+                if node["kind"] == "chat":
+                    if node.get("focused"):
+                        return {"pane": self.chat.id}
+                    if not node.get("chat") or self.win.sidebar.find_info(node["chat"]) is None:
+                        return None
+                    return {"kind": "chat", "chat": node["chat"]}
+                return {"kind": node["kind"], **({"host": node["host"]} if node.get("host") else {})}
+            axis = "row" if "row" in node else "column"
+            kept = [(o, s) for c, s in zip(node[axis], node.get("sizes") or [1] * len(node[axis]))
+                    if (o := opened(c)) is not None]
+            if not kept:
+                return None
+            if len(kept) == 1:
+                return kept[0][0]
+            return {axis: [o for o, _s in kept], "sizes": [s for _o, s in kept]}
+        spec = opened(saved) if isinstance(saved, dict) else None
+        if spec is None or "pane" in spec:
+            return
+        try:
+            self.set_layout(spec)
+        except ValueError as e:  # (a host gone since, say: the window as it is)
+            print(f"tiling: couldn't put the panes back: {e}", file=sys.stderr)
 
     def end_all(self):
         """Every pane but its chats' ended (its window's closing): terminals stopped, browsers let go of."""

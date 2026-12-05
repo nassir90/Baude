@@ -452,7 +452,7 @@ class WindowSignal:
             ref.links_only()  # (another window shows its links; none runs it now)
         elif ran and ref.runners:
             ref.steer((runner := next(iter(ref.runners))).ref_transcript(), runner)  # (its reader reads the chat that runs it now)
-        if markdownview.SIGNAL is ref:
+        if markdownview.SIGNAL is ref and not ref.listeners:  # (another pane's chat still showing its links: kept)
             markdownview.SIGNAL = None
 
     def git_chat(self):

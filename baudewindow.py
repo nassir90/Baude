@@ -465,15 +465,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         apply_scales(self.get_display())
         theming.apply_accent(self.get_display())  # (Settings → Accent Colour)
         theming.watch_settings(BaudeWindow.settings_changed)  # (and each as it's changed in Record, or another Baude)
-        self.connect("close-request", lambda *_: (self.proc and self.proc.kill(),
-                                                  [self.let_go_background(p) for p in list(self.background.values())],
-                                                  [sq.close() for sq in self.panel.side_questions()],
-                                                  self.drop_draft_retry(),
-                                                  self.panel.memory.stop(),  # (what's written in a Bot's memory saved)
-                                                  self.panel.browser.stop(),  # (its watch let go of)
-                                                  self.tiles.end_all(),  # (the panes' terminals and browsers)
-                                                  [c.close_chat() for c in self.chats[1:]],  # (the other panes'
-                                                  self.drop_signal(), GLib.idle_add(self.let_go)) and False)  # chats)
+        self.connect("close-request", lambda *_: self.window_closing() or False)
 
         motion = Gtk.EventControllerMotion(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         motion.connect("motion", self.on_pointer)
@@ -487,11 +479,10 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.set_signal(save=False)
         self.connect("notify::is-active", lambda *_: self.is_active() and self.links_on_focus())
         self.connect("notify::is-active", lambda *_: self.is_active() and self.seen_chat())
-        self.tabs.view.connect("notify::selected-page", lambda *_: self.seen_chat())
+        self.chat.watch_seen()  # (each chat's: its tab picked, it scrolled, it's seen: ChatView.watch_seen)
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)  # (a key, wherever: you're here)
         keys.connect("key-pressed", lambda *_: (self.acted(), False)[1])
         self.add_controller(keys)
-        self.scroller.get_vadjustment().connect("value-changed", lambda *_: self.scrolled_chat())
         meshui.watch_github(self, BaudeWindow.github_folders, BaudeWindow._github_changed)
         self.signal_run_handler = self.signal_run.connect("notify::active", lambda sw, _p: self.set_signal(on=sw.get_active()))
         self.signal_show_handler = self.signal_show.connect("notify::active",
@@ -527,12 +518,22 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             self.chat_controls.remove(old)
         self.chat_controls.append(view.controls)
         self.header_bar.set_title_widget(view.title_label)
+        view.show_title(getattr(view, "session_title", None))  # (the window's title: its)
         MarkdownView.remote, MarkdownView.base_dir = view.remote, view.run_cwd  # (links drawn from now on: its)
         self.panel.reset()
         for task in view.tasks.values():
             self.panel.update_task(task)
         for info in view.artifacts.values():
             self.panel.update_artifact(info)
+        on, links = view.chat_signal(view.session_id) if view.session_id else \
+            (view.signal_pending or view.chat_signal(None))  # (its Signal's switches, as apply_chat_signal sets them)
+        for switch, value, handler in ((self.signal_run, on, self.signal_run_handler),
+                                       (self.signal_show, links, self.signal_show_handler)):
+            switch.handler_block(handler)
+            switch.set_active(value)
+            switch.handler_unblock(handler)
+        if (action := self.lookup_action("readonly")) is not None:  # (☰ → Read-only session: its)
+            action.set_state(GLib.Variant.new_boolean(bool(view.read_only)))
         self.sidebar.fill()  # (its row picked, its Bot's pages)
 
     def open_chat_view(self, ref=None):
@@ -545,6 +546,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         view = chatview.ChatView(self)  # (the window's chat while it's made: what it reaches through the window, its)
         try:
             view.build()
+            view.watch_seen()
             view.set_cwd(was.cwd)
             self.chats.append(view)
             view.apply_full_width(bool(self.settings.get("full_width")))
@@ -580,6 +582,25 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.tiles.focused(tile)
         tile.info["view"].focus_composer()
         return True
+
+    def window_closing(self):
+        """The window's closing: each pane's chat let go of (the chats without the keys first, their turns left
+        with them), then every chat's claude stopped, a turn left mid-way ended, as one chat's always were."""
+        for view in [v for v in self.chats if v is not self.chat]:
+            view.close_chat()
+        for view in self.chats:
+            if view.proc is not None:
+                view.proc.kill()
+            for p in list(view.background.values()):
+                view.let_go_background(p)
+        for sq in self.panel.side_questions():
+            sq.close()
+        self.drop_draft_retry()
+        self.panel.memory.stop()  # (what's written in a Bot's memory saved)
+        self.panel.browser.stop()  # (its watch let go of)
+        self.tiles.end_all()  # (the panes' terminals and browsers)
+        self.drop_signal()
+        GLib.idle_add(self.let_go)
 
     def network_changed(self):
         """The network changed: told to each chat (each as it's the window's: what's the window's done once)."""
@@ -663,7 +684,11 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         adj = self.scroller.get_vadjustment()
         fixes_page = self.tabs.get(("fixes",))
         dirty = self.flush_host_draft()  # (a host's chat's typing: to its host, and kept dirty till it's taken)
+        for view in self.chats:  # (the other panes' chats: their drafts every window's, as a chat left is)
+            if view is not self.chat and (key := view.draft_key()):
+                view.keep_draft(key, view.queue_state())
         return {
+            "panes": self.tiles.saved() if len(self.tiles.tiles()) > 1 else None,  # (put back: Tiles.restore)
             "cwd": self.run_cwd, "session_id": self.session_id, "viewing": self.resume_pending,
             "cut": bool(self.busy and self.remote is None and self.proc is not None),  # (Baude's claude: cut here)
             "remote": self.remote.key if self.remote is not None else None,  # (a network session's server)
@@ -730,6 +755,8 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             # baude itself was running this session: nobody else is writing it
             self.tail.last_written, self.tail.turn_open = 0.0, False
             self.update_banner()
+        if state.get("panes"):  # (the panes as they were, once the sidebar's listed the chats in them)
+            GLib.timeout_add(800, lambda: self.tiles.restore(state["panes"]) and False)
         self.stick_bottom = bool(state.get("at_bottom", True))
         if not self.stick_bottom and not (self.history and state.get("chunk") and self.place_chunk(state["chunk"])):
             # hold the place (measured from the bottom) while the history lays out and images load

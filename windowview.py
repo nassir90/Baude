@@ -710,12 +710,19 @@ class WindowView:
                 self.follow.put(b.get_y() - hold["offset"])
 
     # ---- full width
+    def has_keys(self):
+        """Whether this is the chat with its window's keys (the one its bars and side panel show: chatview), as the
+        window itself always is."""
+        win = self.__dict__.get("win")
+        return win is None or win.__dict__.get("chat") is self
+
     def apply_full_width(self, on):
         # Adw.Clamp can't be switched off, so "off" is just a limit wider than any screen
-        self.clamp.set_maximum_size(100_000 if on else tokens.px("gap.chat-max"))
+        for chat in getattr(self, "chats", None) or [self]:  # (every chat in the window's panes)
+            chat.clamp.set_maximum_size(100_000 if on else tokens.px("gap.chat-max"))
+            chat.clamp.set_tightening_threshold(100_000 if on else tokens.px("gap.chat-tighten"))
         if (panel := getattr(self, "panel", None)) is not None:  # (Meta, in the main area as the chat is: #428)
             panel.meta.clamp.set_maximum_size(100_000 if on else tokens.px("gap.chat-max"))
-        self.clamp.set_tightening_threshold(100_000 if on else tokens.px("gap.chat-tighten"))
         import inboxview
         inboxview.full_width(on)  # (the Inbox's pages too: BaudeInternal#409)
 
@@ -1464,7 +1471,8 @@ class WindowView:
             card = self.tool_cards.get(task.get("tool_use_id"))
             if card is not None and card.state in ("running", "background"):
                 card.set_state("interrupted")
-            self.panel.update_task(task)
+            if self.has_keys():  # (the side panel's the chat with the keys')
+                self.panel.update_task(task)
         self.update_tasks_indicator()
 
     def reconcile_tasks(self, listing, only_from_file=False):

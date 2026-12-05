@@ -2485,3 +2485,50 @@ def _(app):
     assert win.chats == [win.chat] and len(win.tiles.tiles()) == 1
     assert not win.tiles.close(win.tiles.chat)
     return win
+
+
+@scene("98n-tiles-restored", "The panes as a restart keeps them, put back: the second chat opened again in its pane",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id}, {"kind": "chat"}]})
+    T.pump(1.0)
+    first, second = win.chats
+    win.tiles.focused(next(t for t in win.tiles.chats() if t.info["view"] is second))
+    T.type_and_send(second, "SUBAGENT")
+    T.wait_for(lambda: "subagent counted" in T.labels_text(second.transcript) and not second.busy, "done", 15)
+    sid = second.session_id
+    win.tiles.focused(next(t for t in win.tiles.chats() if t.info["view"] is first))
+    saved = win.tiles.saved()
+    win.tiles.close(next(t for t in win.tiles.chats() if t.info["view"] is second))
+    T.pump(0.5)
+    T.wait_for(lambda: win.sidebar.find_info(sid) is not None, "listed", 10)
+    win.tiles.restore(saved)
+    T.pump(0.5)
+    again = next(v for v in win.chats if v is not first)  # (its conversation read back as a chat's is opened: the
+    T.wait_for(lambda: again.session_id == sid, "opened", 10)  # fake host writes no transcript to read)
+    assert win.chat is first
+    assert len(win.tiles.tiles()) == 2
+    T.pump(0.5)
+    return win
+
+
+@scene("98o-tiles-panel-follows", "A subagent run in the chat without the keys stays out of the side panel; that chat "
+                                  "focused, the panel shows its subagents", size=(1500 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id}, {"kind": "chat"}]})
+    T.pump(1.0)
+    first, second = win.chats
+    assert win.chat is first
+    T.type_and_send(second, "SUBAGENT")
+    T.wait_for(lambda: "subagent counted" in T.labels_text(second.transcript) and not second.busy, "done", 15)
+    assert not win.panel.agent_rows, "the other chat's subagents in the side panel"
+    win.tiles.focused(next(t for t in win.tiles.chats() if t.info["view"] is second))
+    T.pump(0.3)
+    assert win.panel.agent_rows, "the focused chat's subagents not shown"
+    win.show_panel(True, "agents")
+    T.pump(0.8)
+    return win

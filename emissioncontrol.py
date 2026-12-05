@@ -86,6 +86,10 @@ if (!globalThis.__em) globalThis.__em = (() => {
     if (['textbox', 'searchbox', 'combobox', 'slider', 'spinbutton'].includes(r) && 'value' in el && el.value)
       s += ' value="' + clip(String(el.value), 80) + '"';
     if (el.type === 'checkbox' || el.type === 'radio') s += el.checked ? ' checked' : ' unchecked';
+    const aria = k => el.getAttribute('aria-' + k);
+    if (aria('expanded')) s += aria('expanded') === 'true' ? ' expanded' : ' collapsed';
+    if (aria('selected') === 'true') s += ' selected';
+    if (aria('pressed') === 'true') s += ' pressed';
     if (el.disabled) s += ' disabled';
     if (el === document.activeElement) s += ' focused';
     return s;
@@ -182,17 +186,94 @@ if (!globalThis.__em) globalThis.__em = (() => {
     walk(document.body);
     return out;
   };
-  const came = (before, most, max) => {
-    // (what's in the viewport now that wasn't in before, a Set of elements: at most most lines, max characters)
-    const now = onscreen().filter(el => !before.has(el)), out = [];
-    let size = 0;
-    for (const el of now) {
-      const l = line(el, 0);
-      if (out.length >= most || size + l.length > max) break;
-      out.push(l);
+  const LIVE = '[role=alert], [role=alertdialog], [role=dialog], dialog[open], [role=status], [aria-live=assertive]';
+  const watched = () => [...new Set([...onscreen(), ...[...document.querySelectorAll(LIVE)].filter(visible)])];
+  const state = el => line(el, 0).replace(/ focused$/, '');
+  const snaps = new Map();
+  const texts = () => ((document.body && document.body.innerText) || '').split('\n').map(t => t.trim()).filter(t => t);
+  const snap = () => {
+    // (what's on screen now, and what each says, for changes to compare with: its id said back, so a page come back
+    // from the history with an old snapshot isn't compared with it)
+    const at = {els: new Map(watched().map(el => [el, state(el)])), focus: document.activeElement, text: texts(),
+      id: Math.random().toString(36).slice(2), quiet: performance.now()};
+    at.obs = new MutationObserver(rs => {
+      if (rs.some(r => r.type !== 'attributes' || r.attributeName !== 'style')) at.quiet = performance.now();
+    });
+    at.obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+    for (const [k, old] of snaps) if (snaps.size > 8) { old.obs.disconnect(); snaps.delete(k); }
+    snaps.set(at.id, at);
+    return at.id;
+  };
+  const changes = async (id, most, max, came) => {
+    // (what changed on screen since snap id, once the page has been still for a moment (a second at most), said in
+    // at most most lines, max characters: what appeared, changed and went, text the page has that it hadn't, and
+    // where focus went; a page other than
+    // the one snapped, its headings; came: only what came into view, as a scroll says it)
+    const b = snaps.get(id);
+    snaps.delete(id);
+    let size = 0, left = 0;
+    const out = [];
+    const put = (head, els) => {
+      const lines = [];
+      for (const el of els) {
+        const l = line(el, 0);
+        if (out.length + lines.length >= most || size + l.length + head.length > max) { left++; continue; }
+        lines.push(l);
+        size += l.length + 1;
+      }
+      if (lines.length) { out.push(head); out.push(...lines); size += head.length + 1; }
+    };
+    if (!b) {
+      const els = onscreen(), heads = els.filter(el => role(el) === 'heading');
+      put('Headings:', heads);
+      const n = els.length - heads.length;
+      return ['A new page: ' + n + ' links, buttons and fields on screen (read_page lists them).', ...out].join('\n') +
+        (left ? '\n(… and ' + left + ' more headings)' : '');
+    }
+    const t0 = performance.now();
+    while (performance.now() - t0 < 1000 && performance.now() - b.quiet < 250) await sleep(50);
+    b.obs.disconnect();
+    const now = watched(), still = new Set(now);
+    const appeared = now.filter(el => !b.els.has(el));
+    if (came) {
+      put('Came into view:', appeared);
+      return out.length ? out.join('\n') + (left ? '\n(… and ' + left + ' more: read_page lists them)' : '')
+        : 'Nothing new came into view.';
+    }
+    put('Appeared:', appeared);
+    put('Changed:', now.filter(el => b.els.has(el) && b.els.get(el) !== state(el)));
+    put('Gone:', [...b.els.keys()].filter(el => !still.has(el)));
+    const had = new Map();  // (the page's text lines then, counted: those it has more of now are new)
+    for (const t of b.text) had.set(t, (had.get(t) || 0) + 1);
+    const said = out.join('\n'), fresh = [];
+    for (const t of texts()) {
+      if (had.get(t)) { had.set(t, had.get(t) - 1); continue; }
+      if (!said.includes(clip(t))) fresh.push(t);
+    }
+    const lines = [];
+    for (const t of fresh) {
+      const l = '- "' + clip(t, 160) + '"';
+      if (out.length + lines.length + 1 >= most || size + l.length + 6 > max) { left++; continue; }
+      lines.push(l);
       size += l.length + 1;
     }
-    return {lines: out, more: now.length - out.length};
+    if (lines.length) out.push('Text:', ...lines);
+    const f = document.activeElement;
+    if (f !== b.focus && f && f !== document.body && f !== document.documentElement) {
+      out.push('Focused: ' + state(f).slice(2));
+    }
+    if (!out.length) return 'Nothing on screen changed yet. (wait waits for text or an element to show.)';
+    return out.join('\n') + (left ? '\n(… and ' + left + ' more: read_page lists them)' : '');
+  };
+  const met = w => {
+    // (wait's condition: ref's element, a selector's, or text, shown on the page)
+    if (w.ref) { const r = refs.get(w.ref), el = r && r.deref(); return !!el && el.isConnected && visible(el); }
+    if (w.selector) {
+      let found;
+      try { found = document.querySelectorAll(w.selector); } catch (e) { return 'not a CSS selector: ' + w.selector; }
+      return [...found].some(visible);
+    }
+    return ((document.body && document.body.innerText) || '').toLowerCase().includes(String(w.text).toLowerCase());
   };
   const ROLE_WORDS = {textbox: ['textbox', 'searchbox', 'combobox', 'spinbutton'], field: ['textbox', 'searchbox',
     'combobox', 'spinbutton'], input: ['textbox', 'searchbox', 'combobox', 'spinbutton', 'checkbox', 'radio'],
@@ -290,7 +371,7 @@ if (!globalThis.__em) globalThis.__em = (() => {
     el.dispatchEvent(new Event('input', {bubbles: true}));
     el.dispatchEvent(new Event('change', {bubbles: true}));
   };
-  return {ref, get, read, onscreen, came, find, aim, centre, line, editable, setValue, sleep, visible};
+  return {ref, get, read, onscreen, snap, changes, met, find, aim, centre, line, editable, setValue, sleep, visible};
 })();
 const em = globalThis.__em;
 """
@@ -478,15 +559,40 @@ class Control:
     INPUT = {"click", "drag", "hover", "type", "key", "scroll", "form_input", "navigate", "new_tab", "close_tab",
              "select_tab", "answer_prompt", "resize", "copy", "paste"}  # (what changes the page: done in the order it came)
 
+    DIFFED = {"click", "type", "key", "form_input", "navigate", "wait"}  # (an agent's: answered with what changed)
+
     def run(self, op, msg, answer):
         fn = getattr(self, "op_" + str(op), None)
         if fn is None:
             raise ValueError(f"no such request: {op}")
+        if op in self.DIFFED and not msg.get("from_pane"):
+            fn = self.diffed(fn)
         if op not in self.INPUT:
             return fn(msg, answer)
         self.queue.append((fn, msg, answer))
         if len(self.queue) == 1:
             self.next_input()
+
+    def diffed(self, fn):
+        """fn, its answer saying what changed on screen meanwhile (changed: em.snap before it, em.changes after); if
+        the page can't say (a prompt waiting on it, the tab closed), fn's answer as it is."""
+        def run(msg, answer):
+            t = self.tab(msg)
+
+            @once
+            def start(sid):
+                def said(reply):
+                    if sid is None or "error" in reply or t.web.view is None or t not in self.win.tabs.values():
+                        return answer(reply)
+                    self.js(t, f"return await em.changes({json.dumps(sid)}, {self.CAME_LINES}, {self.CAME_CHARS})",
+                            lambda _e: answer(reply), lambda text: answer({**reply, "changed": text}),
+                            failed=lambda _w: answer(reply))
+                try:
+                    fn(msg, said)
+                except Exception as e:
+                    answer({"error": str(e) if isinstance(e, (ValueError, OSError)) else f"{type(e).__name__}: {e}"})
+            self.js(t, "return em.snap()", lambda _e: start(None), start, failed=lambda _w: start(None))
+        return run
 
     def next_input(self):
         """The first of what's waiting done (the next once it's answered, whatever the answer), once (doing): this
@@ -934,7 +1040,7 @@ class Control:
                 answer({"scrolled": [dx, dy]})
             return self.point(t, msg, answer, turned)
 
-        def at(x, y, _c):
+        def at(sid, x, y):
             self.pointed(msg, t, "scroll", x, y, dx=dx, dy=dy)
 
             def chosen(inner):
@@ -947,25 +1053,54 @@ class Control:
                     extra = f"s.scrollBy({{left: {dx}, top: {dy}, behavior: 'instant'}});"
                 GLib.timeout_add(250, guarded(lambda: self.js(
                     t, under.format(x=x, y=y) + extra + "await em.sleep(120);"
-                    f"const came = em.came(em.seen || new Set(), {self.CAME_LINES}, {self.CAME_CHARS});"
-                    "em.seen = null;"
+                    f"const came = await em.changes({json.dumps(sid)}, {self.CAME_LINES}, {self.CAME_CHARS}, true);"
                     "return {where: {x: s.scrollLeft, y: s.scrollTop, height: s.scrollHeight, inner}, came}", answer,
                     lambda got: answer({**self.describe(t), "scrolled": got["where"], "by": how,
-                                        "in_view": in_view(got["came"])})) and False, answer))
+                                        "in_view": got["came"]})) and False, answer))
             self.js(t, under.format(x=x, y=y) + "return inner", answer, chosen)
-
-        def in_view(came):
-            if not came["lines"]:
-                return "Nothing new came into view."
-            more = f"\n(… and {came['more']} more: read_page lists them)" if came["more"] else ""
-            return "Came into view:\n" + "\n".join(came["lines"]) + more
         # (what's in view first: before a ref's element is scrolled to, which may bring things into view itself)
         if msg.get("ref") or msg.get("x") is not None:
-            self.js(t, "em.seen = new Set(em.onscreen()); return true", answer,
-                    lambda _v: self.point(t, msg, answer, at))
+            self.js(t, "return em.snap()", answer,
+                    lambda sid: self.point(t, msg, answer, lambda x, y, _c: at(sid, x, y)))
         else:
-            self.js(t, "em.seen = new Set(em.onscreen()); return {x: innerWidth / 2, y: innerHeight / 2}", answer,
-                    lambda c: at(c["x"], c["y"], None))
+            self.js(t, "return {sid: em.snap(), x: innerWidth / 2, y: innerHeight / 2}", answer,
+                    lambda c: at(c["sid"], c["x"], c["y"]))
+
+    WAIT_S, WAIT_MAX_S = 10, 30  # (wait's timeout if none's given, and at most: well inside the host's wait)
+
+    def op_wait(self, msg, answer):
+        """seconds gone by; or until ref's element, a selector's or text is shown on the page (gone: until it isn't),
+        looked for every 200 ms (a page loaded meanwhile looked at too), timeout seconds at most."""
+        t = self.tab(msg)
+        want = next(({k: str(msg[k])} for k in ("ref", "selector", "text") if msg.get(k)), None)
+        started = GLib.get_monotonic_time()
+
+        def waited():
+            return round((GLib.get_monotonic_time() - started) / 1e6, 1)
+        if want is None:
+            s = min(max(float(msg["seconds"] if msg.get("seconds") is not None else 1), 0.0), self.WAIT_MAX_S)
+            GLib.timeout_add(int(s * 1000), guarded(lambda: answer({**self.describe(t), "waited": waited()})
+                                                    and False, answer))
+            return
+        timeout = float(msg.get("timeout") or 0)
+        timeout = min(timeout if timeout > 0 else self.WAIT_S, self.WAIT_MAX_S)
+        gone = bool(msg.get("gone"))
+        what = next(iter(want.values()))
+
+        def again():
+            if t.web.view is None or t not in self.win.tabs.values():
+                return answer({"error": f"tab {t.id} has closed: tabs_context lists the open ones"})
+            if waited() >= timeout:
+                return answer({"error": f"{what!r} was still there after {timeout:g} s" if gone else
+                               f"{what!r} didn't show in {timeout:g} s"})
+            GLib.timeout_add(200, guarded(lambda: check() and False, answer))
+
+        def check():
+            self.js(t, f"return em.met({json.dumps(want)})", lambda _e: again(),
+                    lambda met: answer({"error": met}) if isinstance(met, str) else
+                    answer({**self.describe(t), "waited": waited()}) if bool(met) != gone else again(),
+                    failed=lambda _w: again())
+        check()
 
     def op_console(self, msg, answer):
         """What the page has said in its console (and its errors), newest last: pattern, a regular expression, only

@@ -457,6 +457,16 @@
     },
     {
       "said": "(BaudeInternal#512, paraphrased) the browser tools should be based on online research into the most efficient browser-use protocol",
+      "rule": "A Bot's browser actions (click, type, key, form_input, navigate) and wait answer with what changed on screen, as text with refs (what appeared, changed and went, where focus went; a new page's headings), so an agent never needs a screenshot to see what an action did; wait waits a time, or until text or an element shows or goes, in place of screenshot polling; browser_batch is named in the action tools' descriptions; each answer gives the tab's id, title, address and state only when they've changed. Every app's browser (desktop and phone) answers the same.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#512"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#512, paraphrased) the browser tools should be based on online research into the most efficient browser-use protocol",
       "rule": "A Bot's browser find matches a description, not one exact substring: its words in any order, against an element's name, label, placeholder, id and link, with role words (textbox, field, button, link, checkbox, …) choosing the role, a typo forgiven; best first, and the closest when nothing matches every word, never an empty answer while something partly matches. type takes a ref or a query (as find matches) and focuses the field itself, else types into the focused field, else the only field on screen, else says which fields it could be. Every app's browser (desktop and phone) answers the same.",
       "decided": "2026-12-05",
       "source": [

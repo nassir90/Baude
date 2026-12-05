@@ -317,8 +317,8 @@ if (!globalThis.__em) globalThis.__em = (() => {
         el.id, el.getAttribute('name'), el.tagName === 'A' ? el.getAttribute('href') : ''].join(' '));
       let score = 0, hit = 0;
       for (const w of terms) {
-        const s = hay.includes(w) ? 3 : hay.some(h => h.startsWith(w) || (w.length > 3 && h.includes(w))) ? 2
-          : hay.some(h => near(w, h)) ? 1 : 0;
+        const s = hay.includes(w) || (ROLE_WORDS[w] || []).includes(r) ? 3
+          : hay.some(h => h.startsWith(w) || (w.length > 3 && h.includes(w))) ? 2 : hay.some(h => near(w, h)) ? 1 : 0;
         if (s) hit++;
         score += s;
       }
@@ -336,6 +336,7 @@ if (!globalThis.__em) globalThis.__em = (() => {
     // (type's field: ref's, else find's best editable one for q, else the focused one, else the only one on screen;
     // focused. None: an error naming those it could be)
     let el = ref ? get(ref) : null;
+    if (el && !editable(el)) throw new Error('not a field to type into: ' + line(el, 0).slice(2));
     if (!el && q) {
       const r = find(q, 50).found.map(l => get(l.match(/\[(ref_[^\]]+)\]/)[1])).find(editable);
       if (!r) throw new Error('no field for ' + JSON.stringify(q) + ': ' + (fields().map(f => line(f, 0)).join('; ') || 'none on the page'));

@@ -163,7 +163,7 @@ class LogsTab(DockTab):
             args = [*self.target(), "logs", "--previous" if previous else "-f", f"--tail={KUBE_LOG_TAIL}",
                     "-n", ns, pod, "-c", container]
             try:
-                self.tail = KubeLogTail(args, self._text, lambda t, code: self._end(t, code, ""))
+                self.tail = KubeLogTail(args, self._text, self._end)
             except OSError as e:
                 self.state.set_label(wording.say("kube.kubectl_error", error=e))
                 return

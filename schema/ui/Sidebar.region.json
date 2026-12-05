@@ -380,7 +380,7 @@
           "text": [
             "On {host} ({address})",
             ", deactivated",
-            ", gone from the network since {time}",
+            ", not reachable since {time}",
             "Group {name}",
             "Worktree {name} of {folder}",
             "{n} message(s) held for it, to send or delete in it",

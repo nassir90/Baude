@@ -297,7 +297,7 @@ open class Connection(
             tryAt = SystemClock.elapsedRealtime()
             try {
                 run()
-                if (!stopped && !cut) set("down", said.ifBlank { if (reached) "the host went" else "the link closed before the host answered" })
+                if (!stopped && !cut) set("down", said.ifBlank { if (reached) "lost the connection to the host" else "lost the connection before the host answered" })
                 if (!cut) ended(reached, why)
             } catch (e: Exception) {
                 seen = seen.copy(noRoute = e is NoRoute, error = when { // (silent: the socket closed for it, not its error)

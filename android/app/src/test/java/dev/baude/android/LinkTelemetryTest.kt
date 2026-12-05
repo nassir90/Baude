@@ -66,7 +66,7 @@ class LinkTelemetryTest {
     @Test fun rows() {
         val d = LinkReasons.Device("wifi 104", changedAgoMs = 5_000, front = false, screen = false, idle = false)
         val down = LinkReasons.ended(true, 1700000000.12345, d, "h1", "Studio", "lan",
-            LinkReasons.Seen(error = java.net.SocketException("Connection reset")), "the host went", 754.5, 0.0, 0)
+            LinkReasons.Seen(error = java.net.SocketException("Connection reset")), "lost the connection to the host", 754.5, 0.0, 0)
         assertEquals("down", down.getString("kind"))
         assertEquals(1700000000.123, down.getDouble("at"), 0.0)
         assertEquals("phone", down.getString("app"))
@@ -76,7 +76,7 @@ class LinkTelemetryTest {
         assertEquals("socket", down.getString("reason"))
         assertEquals("network_changed", down.getString("cause"))
         assertEquals("java.net.SocketException: Connection reset", down.getString("error"))
-        assertEquals("the host went", down.getString("said"))
+        assertEquals("lost the connection to the host", down.getString("said"))
         assertEquals(754.5, down.getDouble("up_seconds"), 0.0)
         assertFalse(down.has("down_seconds"))
         assertFalse(down.has("attempts"))

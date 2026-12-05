@@ -50,7 +50,7 @@ def ask(path, msg, timeout=30):
                 break
             raw += part
     if not raw:
-        raise OSError("the terminal's process went before it answered")
+        raise OSError("lost the connection to the terminal before it answered")
     got = json.loads(raw)
     if not isinstance(got, dict):
         raise ValueError("its answer wasn't one")

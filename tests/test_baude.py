@@ -3995,10 +3995,12 @@ def test_finished_bot_child_sidebar_dim(app):
         info = {"id": "child", "title": "Helper", "cwd": win.cwd, "bot_child_archive_at": time.time() + 600}
         row = win.sidebar.session_row(info, depth=1)
         assert row.tree_anchor.has_css_class("dim-label")
-        info["remote"] = host  # (a host's: Persist, to keep it off the clock, BaudeInternal#548)
+        info["remote"] = host  # (a host's: Persist, to keep it off the clock, BaudeInternal#548: in its menu, #566)
         row = win.sidebar.session_row(info, depth=1)
-        keep = next(b for b in walk(row) if isinstance(b, Gtk.Button) and b.has_css_class("row-persist"))
-        keep.emit("clicked")
+        assert not any(isinstance(b, Gtk.Button) and b.get_label() == __import__("baudelib.wording", fromlist=["say"]).say("sidebar.persist")
+                       for b in walk(row)), "not on the row"
+        assert win.sidebar.actions.lookup_action("persist") is not None
+        win.sidebar.persist(info)
         assert sent == [{"op": "persist", "session": "child"}], sent
         del info["remote"]
         info["bot_child_archive_at"] = None

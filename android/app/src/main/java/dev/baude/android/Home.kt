@@ -952,13 +952,6 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (dead) Icon(Adwaita.NoConnection, Wording.Sidebar.noConnection, tint = c.dim, modifier = Modifier.size(16.dp.icon))
             else HeldTag(s)
-            if (s.botChildArchiveAt != null && !dead && !off) // (keep it: off its archive clock, #548)
-                Text(Wording.Sidebar.persist, style = Type.caption.copy(fontWeight = Tokens.Font.bold), color = c.fg,
-                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = Wording.Sidebar.persistTip) {
-                        Mesh.ask(item.hostId, Msg.Persist(session = item.id).json()) { r -> // (gone, or refused: said)
-                            if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
-                        }
-                    }.padding(horizontal = 10.dp, vertical = 8.dp))
             model?.let { ModelTag(item.s.model.orEmpty(), it) }
             tag?.let { RowTag(it) }
             StatusDot(if (dead || off) "" else Mesh.dot(s), !dead && !off && (!s.asks.isNullOrEmpty() || Mesh.dot(s) == "waiting"))

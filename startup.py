@@ -20,10 +20,10 @@ import theming  # noqa: E402  (the logo in the accent: follow_accent, theme_logo
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; see widgets.py)
 from widgets import Ticker  # noqa: E402,F401
 from widgets import _settings_path  # noqa: E402,F401
-from pickers import _data_home  # noqa: E402,F401
 
 from baudelib import applist  # noqa: E402  (the logo's PNGs and .icns, and its launcher's drawn again: Record's too)
 from baudelib import bins  # noqa: E402  (the commands in ~/.local/bin the launchers start)
+from baudelib import paths  # noqa: E402
 from baudelib import notifier  # noqa: E402  (Baude's notifications on macOS, posted by an app of its own)
 from baudelib.applist import exec_quote as _exec_quote  # noqa: E402  (Record's and Emission's entries quoted so too)
 
@@ -146,7 +146,7 @@ def logo_icon():
     own, as Record's is. The user's theme has it only once Baude's in the application menu, and without it a title bar
     that shows the window's icon (KDE's, at the start of the header bar) had the theme's missing-image icon. Called
     again as the accent changes (follow_accent): the theme's looked through again, and the windows take it anew."""
-    return theming.theme_logo(os.path.join(_data_home(), "baude", "icons"), APP_ID, logo())
+    return theming.theme_logo(paths.data_dir("baude", "icons"), APP_ID, logo())
 
 
 def follow_accent():

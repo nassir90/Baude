@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.parse
 
-from baudelib import wording
+from baudelib import paths, wording
 from fixes import gh_path  # (the gh CLI, or None: BAUDE_GH, for tests)
 
 
@@ -382,8 +382,7 @@ class GitHub:
     # ---- the copy on disk
     @staticmethod
     def _path(repo):
-        base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-        return os.path.join(base, "baude", "github", urllib.parse.quote(repo, safe="") + ".json")
+        return paths.cache_dir("baude", "github", urllib.parse.quote(repo, safe="") + ".json")
 
     def _load(self, repo):
         r = {"listing": [], "recent": [], "open": [], "etags": {}, "looked": 0.0, "paused": 0.0, "open_due": False,
@@ -600,8 +599,7 @@ class PullStates:
     # ---- the copy on disk
     @staticmethod
     def _path(repo):
-        base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-        return os.path.join(base, "baude", "github", urllib.parse.quote(repo, safe="") + ".pulls.json")
+        return paths.cache_dir("baude", "github", urllib.parse.quote(repo, safe="") + ".pulls.json")
 
     def _save(self, repo, at, prs, out=False):
         path = self._path(repo)

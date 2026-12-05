@@ -17,7 +17,7 @@ import gi  # noqa: E402
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
-from baudelib import applist, icons, multiplexlink, wording  # noqa: E402
+from baudelib import applist, icons, multiplexlink, paths, wording  # noqa: E402
 import multiplexterm  # noqa: E402
 import terminalpane  # noqa: E402
 from multiplexterm import Terminal, Terminals  # noqa: E402
@@ -29,7 +29,7 @@ SCREEN = (1280, 800)  # (a display of its own's size, on a host with none)
 
 
 def data_home():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "multiplex")
+    return paths.data_dir("baude", "multiplex")
 
 
 def dock_icon():

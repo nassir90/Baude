@@ -79,7 +79,7 @@ import sys
 import threading
 import time
 
-from baudelib import wording
+from baudelib import paths, wording
 
 SCHEMA_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "schema")
 STRICT = os.environ.get("BAUDE_WIRE_STRICT") == "1"
@@ -876,7 +876,7 @@ def runtime_dir():
         return os.environ["BAUDE_RUNTIME_DIR"]
     if os.environ.get("XDG_RUNTIME_DIR"):
         return os.path.join(os.environ["XDG_RUNTIME_DIR"], "baude")
-    path = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "baude", "run")
+    path = paths.state_dir("baude", "run")
     if len(os.path.join(path, "host.sock.lock").encode()) <= 100:
         return path
     return f"/tmp/baude-{os.getuid()}"

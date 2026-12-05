@@ -29,6 +29,7 @@ from sessionlist import (  # noqa: E402
     HERE_HOST, background_proc, bot_picture, can_be_bot, can_rotate, chat_group, host_key, network, remote_info,
     remote_name, stopping_said,
 )
+from baudelib import paths  # noqa: E402
 
 
 class SidebarMenu:
@@ -91,6 +92,10 @@ class SidebarMenu:
         if info.get("remote") is not None and not info.get("dead") and info["remote"].state == "alive" and \
                 info.get("taken_up") is not False:  # (who in the mesh may manage it; a Claude Desktop chat only listed:
             items.insert(len(items) - 1, (wording.say("access.title"), "access"))  # the host's rule)
+        if info.get("bot_child_archive_at") and info.get("remote") is not None and not info.get("dead") and \
+                not info.get("off") and info["remote"].state == "alive":  # (its host there to keep it)
+            at = next((i for i, (_l, a) in enumerate(items) if a in ("archive", "unarchive")), len(items))
+            items.insert(at, (wording.say("sidebar.persist"), "persist"))  # (kept off its archive clock: #548, #566)
         self.actions.lookup_action("archive").set_enabled(not active)
         self.actions.lookup_action("rotate").set_enabled(not active)
         self.actions.lookup_action("demote").set_enabled(not active)
@@ -457,8 +462,7 @@ class SidebarMenu:
                 Gio.File.new_for_path(path).trash(None)
             except GLib.Error:
                 # no trash for this filesystem (e.g. /tmp): keep it recoverable in baude's own folder
-                base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-                keep = os.path.join(base, "baude", "trash")
+                keep = paths.data_dir("baude", "trash")
                 os.makedirs(keep, exist_ok=True)
                 try:
                     shutil.move(path, os.path.join(keep, os.path.basename(path)))

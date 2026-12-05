@@ -20,7 +20,7 @@ from baudelib import models  # noqa: E402
 from baudelib import providers  # noqa: E402  (every app's model names)
 from baudelib import tokens  # noqa: E402
 from baudelib import wording  # noqa: E402
-from widgets import RefIcon, WorkingDots, find_label, insert_actions, time_tip, walk  # noqa: E402
+from widgets import WorkingDots, insert_actions, ref_list, walk  # noqa: E402
 
 
 class LineGutter(Gtk.Widget):
@@ -1080,15 +1080,15 @@ class RefPaletteRow(GObject.Object):
 class RefPalette(Adw.Dialog):
     """⌘K / Ctrl+K: every name in the glossary, and every one Signal's catalogue has (files, branches, Kubernetes
     objects and contexts, running workloads, database tables: with Signal off too), searched as you type (each word,
-    in any order; the best match first), in a table as the Kubernetes view's: Name (with the logo its links have),
-    Kind, Where. Enter, or a click, opens it (on_open(item): Baude opens a looked-up name as its link does, Record
-    where it is, in its viewers); Up and Down (Page Up, Page Down) pick; Esc closes. The catalogue is made afresh if
-    it's old, and the table follows, a part at a time as it comes, dots at the bottom left till it's all in. space: a
+    in any order; the best match first), each in the row @'s list has (widgets.RefRow), the picked chat lit in the
+    left bar as @'s lights it (light(item), None as it closes). Enter, or a click, opens it (on_open(item): Baude
+    opens a looked-up name as its link does, Record where it is, in its viewers); Up and Down (Page Up, Page Down)
+    pick; Esc closes. The catalogue is made afresh if it's old, and the list follows, a part at a time as it comes, dots at the bottom left till it's all in. space: a
     lookup.SearchSpace (Baude's what @ lists: every host's chats and the chat's folder's names from its host; Record's
     its notebook's folders, the chats and the notebooks)."""
     LIMIT = lookup.SEARCH_LIMIT  # rows shown at most (a glossary has thousands)
 
-    def __init__(self, win, space, on_open):
+    def __init__(self, win, space, on_open, light=None):
         super().__init__(title=wording.say("glossary.title"), content_width=760, content_height=520)
         self.win, self.space, self.on_open = win, space, on_open
         self.signal = getattr(space, "source", None)
@@ -1104,8 +1104,10 @@ class RefPalette(Adw.Dialog):
         box.append(self.entry)
         self.store = Gio.ListStore(item_type=RefPaletteRow)
         self.selection = Gtk.SingleSelection(model=self.store, autoselect=True, can_unselect=False)
-        self.table = self.make_table(self.selection, (300, 150, 220),
-                                     lambda pos: self.choose(self.store.get_item(pos)))
+        self.table = ref_list(self.selection, lambda pos: self.choose(self.store.get_item(pos)))
+        if light is not None:  # (the picked chat lit where the left bar lists it, as @'s list has it: #476)
+            self.selection.connect("notify::selected", lambda *_: light(self.selected()))
+            self.connect("closed", lambda *_: light(None))
         self.scroll = Gtk.ScrolledWindow(child=self.table, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         box.append(self.scroll)
         # (as @'s list has it, PickList: dots at the left while more names are on their way, the count at the right)
@@ -1127,61 +1129,6 @@ class RefPalette(Adw.Dialog):
         self.fill()
         self.connect("map", lambda *_: self.entry.grab_focus())
 
-    # ---- the table (the multiple-matches popover's too)
-    @classmethod
-    def make_table(cls, model, widths, on_activate):
-        """A ColumnView of RefPaletteRows: Name (with its logo), Kind, Where, at these widths; a click activates."""
-        table = Gtk.ColumnView(model=model, show_row_separators=False, show_column_separators=False,
-                               single_click_activate=True, reorderable=False)
-        table.add_css_class("data-table")
-        table.add_css_class("kube-table")
-        for (title, cell), width in zip((("Name", cls.name_cell), ("Kind", cls.kind_cell), ("Where", cls.where_cell)),
-                                        widths):
-            f = Gtk.SignalListItemFactory()
-            f.connect("setup", cell)
-            f.connect("bind", lambda _f, li, title=title: cls.bind(li, title))
-            col = Gtk.ColumnViewColumn(title=title, factory=f, expand=title != "Kind", resizable=True)
-            col.set_fixed_width(width)
-            table.append_column(col)
-        header = table.get_first_child()  # (no headings: the columns say what they are)
-        if header is not None and header.get_css_name() == "header":
-            header.set_visible(False)
-        table.connect("activate", lambda _t, pos: on_activate(pos))
-        return table
-
-    @staticmethod
-    def name_cell(_f, li):
-        line = Gtk.Box(spacing=8)
-        line.append(RefIcon())
-        line.append(Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE))
-        li.set_child(line)
-
-    @staticmethod
-    def kind_cell(_f, li):
-        label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
-        label.add_css_class("dim-label")
-        li.set_child(label)
-
-    where_cell = kind_cell
-
-    @staticmethod
-    def bind(li, title):
-        row, w = li.get_item(), li.get_child()
-        item, words = row.item, row.words  # (what was typed: highlighted where it matched)
-        if title == "Name":
-            icon, label = w.get_first_child(), w.get_last_child()
-            icon.icon = item["icon"]
-            icon.queue_draw()
-            find_label(label, item.get("label") or item["surface"], words, letters=True)
-            label.set_tooltip_text(item["surface"] if len(item["surface"]) > 40 or item.get("label") else None)
-        else:
-            text = item["what"] if title == "Kind" else item["summary"]
-            find_label(w, text, words)
-            w.set_tooltip_text(text if len(text) > 30 else None)
-            if title != "Kind":
-                time_tip(w, item.get("at"), item.get("ago"))
-        w.set_opacity(0.6 if item["faint"] else 1.0)  # (a place's older version: fainter)
-
     # ---- filling and picking
     def catalogue_in(self):
         """What's come in listed (all of it, or a part, more on its way: waited for in turn), what's picked kept picked
@@ -1196,7 +1143,7 @@ class RefPalette(Adw.Dialog):
             at = next((i for i in range(self.store.get_n_items()) if same(self.store.get_item(i).item)), None)
             if at is not None:
                 self.selection.set_selected(at)
-                self.table.scroll_to(at, None, Gtk.ListScrollFlags.NONE, None)
+                self.table.scroll_to(at, Gtk.ListScrollFlags.NONE, None)
 
     def fill(self):
         q = self.entry.get_text().strip().lower()
@@ -1208,7 +1155,7 @@ class RefPalette(Adw.Dialog):
         self.store.splice(0, self.store.get_n_items(), [RefPaletteRow(it, q.split()) for it in shown])
         if self.store.get_n_items():
             self.selection.set_selected(0)
-            self.table.scroll_to(0, None, Gtk.ListScrollFlags.NONE, None)
+            self.table.scroll_to(0, Gtk.ListScrollFlags.NONE, None)
         self.count.set_label(wording.say("glossary.count", matched=matched, total=len(self.items)))
 
     def shown(self):
@@ -1229,7 +1176,7 @@ class RefPalette(Adw.Dialog):
             at = self.selection.get_selected()
             i = min(n - 1, max(0, (0 if at == Gtk.INVALID_LIST_POSITION else at) + step))
             self.selection.set_selected(i)
-            self.table.scroll_to(i, None, Gtk.ListScrollFlags.NONE, None)
+            self.table.scroll_to(i, Gtk.ListScrollFlags.NONE, None)
         return True
 
     def choose(self, row):

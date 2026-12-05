@@ -54,7 +54,7 @@
       "items": {
         "type": "string"
       },
-      "description": "A regular expression (Python's), or a list of them: a line of the run's output (out, err or say) one finds stops it, that line why (a saved task's: watched as well as its own). One that isn't a regular expression, or could backtrack for hours ((a+)+, (a|ab)*), is refused before the run starts. Not for a bot run."
+      "description": "A text, or a list of them: a line of the run's output (out, err or say) with one in it (as given, case and all) stops it, that line why (a saved task's: watched for as well as its own). Not for a bot run."
     },
     "inputs": {
       "type": "object",

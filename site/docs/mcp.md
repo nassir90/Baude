@@ -144,7 +144,7 @@ Make one of your tasks, or change one (by its id; a field left out kept as it wa
 | `notify_exit` | boolean |  | A run that finishes with exit 0 is told to you, for your information (default false) |
 | `timeout_s` | integer |  |  |
 | `paused` | boolean |  |  |
-| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (printed, or said) one finds stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
+| `stop_on` | string/array of string |  | A text, or a list of them: a line of the run's output (printed, or said) with one in it (as given, case and all) stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
 | `delete` | boolean |  | Delete the task (id) |
 
 ### `run_task`
@@ -157,7 +157,7 @@ Run one of your tasks now, its form filled from inputs (the rest by default). Yo
 | `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string | yes |  |
 | `inputs` | object |  |  |
-| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (printed, or said) one finds stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
+| `stop_on` | string/array of string |  | A text, or a list of them: a line of the run's output (printed, or said) with one in it (as given, case and all) stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
 | `wait` | boolean |  | Wait for the run to end. Default: false for your own task, true for another Bot's |
 
 ### `inline_task`
@@ -173,7 +173,7 @@ Run a script now, once, as one of your tasks runs, with no task saved (set_task 
 | `name` | string |  | What its run is called |
 | `inputs` | object |  |  |
 | `timeout_s` | integer |  |  |
-| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (printed, or said) one finds stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
+| `stop_on` | string/array of string |  | A text, or a list of them: a line of the run's output (printed, or said) with one in it (as given, case and all) stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
 | `wait` | boolean |  | Wait for the run to end. Default: true |
 
 ### `task_run`
@@ -1336,7 +1336,7 @@ One of a Bot's tasks run now, by hand; or, with script, a script run once as one
 | `runtime` | `python` \| `shell` \| `bot` |  | The script's runtime (python if none). |
 | `name` | string |  | What the script's run is called. |
 | `timeout_s` | integer |  | The script's run stopped after this long (the time it waits for input not counted). |
-| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (out, err or say) one finds stops it, that line why (a saved task's: watched as well as its own). One that isn't a regular expression, or could backtrack for hours ((a+)+, (a\|ab)*), is refused before the run starts. Not for a bot run. |
+| `stop_on` | string/array of string |  | A text, or a list of them: a line of the run's output (out, err or say) with one in it (as given, case and all) stops it, that line why (a saved task's: watched for as well as its own). Not for a bot run. |
 | `inputs` | object |  | Its form, filled. |
 | `waited` | boolean/null |  | Its Bot waits for the run's end in a tool call (its own run_task, wait true): it isn't told the run finished. |
 
@@ -4391,7 +4391,7 @@ One of a Bot's tasks (baudelib.tasks): a script its host runs, by hand or as a t
 | `fallback` | boolean/null |  | Notify on failure under its old name, for older heads: read when notify_failure isn't given, and sent as notify_failure is. |
 | `notify_exit` | boolean/null |  | A run that finishes, exit 0 and not stopped, is told to its Bot, with the end of its output; the Bot isn't asked to act. |
 | `timeout_s` | integer/null |  | The longest a run may take; it's stopped after. |
-| `stop_on` | array/null of string |  | Regular expressions (Python's) a run's output (its out, err and say lines) is watched for: a line one finds stops the run, that line why. A run's failure handed to its Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print nothing. A pattern that could backtrack for hours (a repeated group with a repeat or overlapping alternatives in it) is refused; a line's first 2000 characters are looked at. |
+| `stop_on` | array/null of string |  | Texts a run's output (its out, err and say lines) is watched for, as given (case and all): a line with one in it stops the run, that line why. A run's failure handed to its Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print nothing. A line's first 2000 characters are looked in. |
 | `paused` | boolean/null |  | Its triggers don't fire (it can still be run by hand). |
 | `last` | TaskRun? |  | Its latest run. |
 | `next` | number/null |  | When a schedule of its fires next. |
@@ -4474,9 +4474,9 @@ A task's run: what started it, what it was given, how it went (a run's record is
 | `skips` | integer/null |  | A skipped run's: how many firings it stands for (its trigger fired again while the same run went on: one record, not one each). |
 | `asks` | integer/null |  | How many times it asked its Bot. |
 | `handed` | boolean/null |  | Its failure was handed to its Bot. |
-| `stop_on` | array/null of string |  | The patterns its output was watched for (its task's and run_task's). |
-| `stopped_on` | object/null |  | It was stopped by one of its stop_on patterns: which, and the line it found. |
-| `stopped_on.pattern` | string | yes | The pattern that found it. |
+| `stop_on` | array/null of string |  | The texts its output was watched for (its task's and run_task's). |
+| `stopped_on` | object/null |  | It was stopped by one of its stop_on texts: which, and the line it was in. |
+| `stopped_on.pattern` | string | yes | The text found in it. |
 | `stopped_on.kind` | `out` \| `err` \| `say` | yes | The line's kind. |
 | `stopped_on.line` | string | yes | The line (its run's secrets masked). |
 | `chats` | array/null of string |  | The chats it started on its Bot's host (start's task_run), by their ids, oldest first: they go on after it's over, their states as the sessions listing has them. |

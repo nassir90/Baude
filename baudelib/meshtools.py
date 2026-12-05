@@ -28,9 +28,10 @@ BOT = {"type": "string", "description": "A Bot's session id or name (yours if no
 BOT_HOST = {"type": "string", "description": "The Bot's host's id or name; looked for on every host if none"}
 SEARCH_LIMIT, SEARCH_MAX = 20, 200  # (search_chats' hits: by default, at most)
 STOP_ON = {"type": ["string", "array"], "items": {"type": "string"},
-           "description": "A regular expression (Python's), or a list of them: a line of the run's output (printed, "
-                          "or said) one finds stops the run at once, that line given as why, and the run's record "
-                          "says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal"}
+           "description": "A text, or a list of them: a line of the run's output (printed, or said) with one in it "
+                          "(as given, case and all) stops the run at once, that line given as why, and the run's "
+                          "record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a "
+                          "refusal"}
 SCHEMAS = {
     "hosts": ("The mesh's hosts (this one first): each one's id, name, whether it's reachable now, and the models it "
               "can run (their values are what start_session's model takes).", {}, []),

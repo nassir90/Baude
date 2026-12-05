@@ -133,7 +133,7 @@
       "items": {
         "type": "string"
       },
-      "description": "The patterns its output was watched for (its task's and run_task's)."
+      "description": "The texts its output was watched for (its task's and run_task's)."
     },
     "stopped_on": {
       "type": [
@@ -143,7 +143,7 @@
       "properties": {
         "pattern": {
           "type": "string",
-          "description": "The pattern that found it."
+          "description": "The text found in it."
         },
         "kind": {
           "enum": [
@@ -164,7 +164,7 @@
         "line"
       ],
       "additionalProperties": false,
-      "description": "It was stopped by one of its stop_on patterns: which, and the line it found."
+      "description": "It was stopped by one of its stop_on texts: which, and the line it was in."
     },
     "chats": {
       "type": [

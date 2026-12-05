@@ -422,24 +422,31 @@ def watched(head, srv, rng, sid):
     """Runs watched for their output (stop_on: inline, and a saved task's with run_task's added), each with a secret:
     a line one finds (printed, to stderr, or said) stops it, that line why, the record saying so; one that finds
     none ends as it would. The secret is in nothing kept or told (its log, its error, what its Bot's told, what's
-    handed to it) once it's a secret. A pattern that isn't one is refused before anything runs."""
-    for bad in ("(", ["ok", "[a-"], [""], ["x"] * (tasks.STOP_ON_MAX + 1), 3, "a" * (tasks.STOP_ON_LEN + 1),
-                r"(a+)+$", [r"ok", r"(a|ab)*c"], r"(\w+\s?)*$", r"(x*)*y"):
+    handed to it) once it's a secret. stop_on is plain text, as given: a regular expression's characters are only
+    themselves, and its case counts. A stop_on that isn't texts within the limits is refused before anything runs."""
+    for bad in ([""], ["x"] * (tasks.STOP_ON_MAX + 1), 3, "a" * (tasks.STOP_ON_LEN + 1), ["ok", 5]):
         got = head.ask({"op": "run_task", "session": sid, "script": "print(1)", "stop_on": bad})
         assert got["op"] == "error", (bad, got)
     assert head.ask({"op": "tasks", "session": sid, "set": {"name": "Bad", "script": "print(1)",
-                                                            "stop_on": "(?P<"}})["op"] == "error"
+                                                            "stop_on": [""]}})["op"] == "error"
     saved = head.ask({"op": "tasks", "session": sid, "set": {"name": "Watched", "script": "print(1)",
                                                              "stop_on": r"^never", "notify_failure": False}})
     fits("TasksReply", saved)
     tid = saved["saved"]
-    assert head.ask({"op": "run_task", "session": sid, "id": tid, "stop_on": "("})["op"] == "error"
+    for printed, text, stops in (("b[o]+m: (a+)+$ here", r"b[o]+m: (a+)+$", True), ("boom: here", r"b[o]+m:?", False),
+                                 ("BOOM: here", "boom", False), ("x boom: here", "boom", True)):
+        started = head.ask({"op": "run_task", "session": sid, "timeout_s": 20, "stop_on": text,
+                            "script": f"import time\nprint({printed!r}, flush=True)\ntime.sleep({30 if stops else 2})\n"})
+        assert started["op"] == "task_started", started
+        rec = ended(head, sid, started["run"]["id"])["run"]
+        print(f"literal: {text!r} in {printed!r} -> {rec['status']}", flush=True)
+        assert rec["status"] == ("stopped" if stops else "done"), rec
     with srv.lock:
         st = srv.tasks.store(srv.sessions[sid])
     for n in range(6):
         hit = rng.choice(("out", "err", "say", None))
         secret = rng.choice(("hunter2-pass", "ü 💡 sesame", "12345678", "a.b*c(d)", "first-line\nsecond-line"))
-        pattern = rng.choice((r"boom", r"^boom: ", r"b[o]+m:?", [r"nothing like it", r"boom"]))
+        pattern = rng.choice(("boom", "boom: ", "m: ", ["nothing like it", "boom"]))
         script = WATCHED % {"secret": secret, "hit": HITS[hit]}
         if rng.random() < 0.5:
             head.ask({"op": "tasks", "session": sid, "set": {"id": tid, "name": "Watched", "script": script,

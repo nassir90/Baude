@@ -1452,11 +1452,10 @@ class Task(Obj):
         notify_exit (boolean or None): A run that finishes, exit 0 and not stopped, is told to its Bot, with the
             end of its output; the Bot isn't asked to act.
         timeout_s (integer or None): The longest a run may take; it's stopped after.
-        stop_on (array or None of string): Regular expressions (Python's) a run's output (its out, err and say
-            lines) is watched for: a line one finds stops the run, that line why. A run's failure handed to its
-            Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print nothing. A
-            pattern that could backtrack for hours (a repeated group with a repeat or overlapping alternatives
-            in it) is refused; a line's first 2000 characters are looked at.
+        stop_on (array or None of string): Texts a run's output (its out, err and say lines) is watched for, as
+            given (case and all): a line with one in it stops the run, that line why. A run's failure handed to
+            its Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print
+            nothing. A line's first 2000 characters are looked in.
         paused (boolean or None): Its triggers don't fire (it can still be run by hand).
         last (TaskRun or None): Its latest run.
         next (number or None): When a schedule of its fires next.
@@ -1549,9 +1548,8 @@ class TaskRun(Obj):
             the same run went on: one record, not one each).
         asks (integer or None): How many times it asked its Bot.
         handed (boolean or None): Its failure was handed to its Bot.
-        stop_on (array or None of string): The patterns its output was watched for (its task's and run_task's).
-        stopped_on (object or None): It was stopped by one of its stop_on patterns: which, and the line it
-            found.
+        stop_on (array or None of string): The texts its output was watched for (its task's and run_task's).
+        stopped_on (object or None): It was stopped by one of its stop_on texts: which, and the line it was in.
         chats (array or None of string): The chats it started on its Bot's host (start's task_run), by their
             ids, oldest first: they go on after it's over, their states as the sessions listing has them.
         command (string or None): What it runs, as a command line: its interpreter, then its script's path on
@@ -3522,6 +3520,7 @@ Obj._types.update(TYPES)
 
 
 CLI_DEFAULT = "CLI default"  # (a subscription that's its CLI's own sign-in, as every app names it: schema/copy)
+PICTURE_MAX = 20000000  # (a picture's file's bytes the host takes at most: an MP4's; it checks an image's own limit)
 
 
 class Kube(Area):
@@ -5284,10 +5283,9 @@ class Ops(Area):
             name (string): What the script's run is called.
             timeout_s (integer): The script's run stopped after this long (the time it waits for input not
                 counted).
-            stop_on (string or array of string): A regular expression (Python's), or a list of them: a line of
-                the run's output (out, err or say) one finds stops it, that line why (a saved task's: watched as
-                well as its own). One that isn't a regular expression, or could backtrack for hours ((a+)+,
-                (a|ab)*), is refused before the run starts. Not for a bot run.
+            stop_on (string or array of string): A text, or a list of them: a line of the run's output (out, err
+                or say) with one in it (as given, case and all) stops it, that line why (a saved task's: watched
+                for as well as its own). Not for a bot run.
             inputs (object): Its form, filled.
             waited (boolean or None): Its Bot waits for the run's end in a tool call (its own run_task, wait
                 true): it isn't told the run finished.

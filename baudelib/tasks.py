@@ -27,12 +27,6 @@ import uuid
 
 from baudelib import atomicfile, taskvars, wire, wording
 
-try:
-    from re import _constants, _parser
-except ImportError:  # (Python before 3.11)
-    import sre_constants as _constants
-    import sre_parse as _parser
-
 RUNTIMES = tuple(wire.DEFS["Task"]["properties"]["runtime"]["enum"])
 KINDS = tuple(wire.DEFS["TaskTrigger"]["properties"]["kind"]["enum"])
 TYPES = tuple(wire.DEFS["TaskField"]["properties"]["type"]["enum"])
@@ -59,8 +53,8 @@ _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
 INLINE = "inline"  # (the task a script run once is kept under: none of the Bot's tasks, InlineTask)
 _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")
 _BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
-STOP_ON_MAX, STOP_ON_LEN = 20, 500  # (a run's stop_on patterns, at most; each this long at most)
-STOP_ON_SEEN = 2000  # (the characters of a line its stop_on patterns look at: the first)
+STOP_ON_MAX, STOP_ON_LEN = 20, 500  # (a run's stop_on texts, at most; each this long at most)
+STOP_ON_SEEN = 2000  # (the characters of a line its stop_on texts are looked for in: the first)
 WATCHED = ("out", "err", "say")  # (the lines of a run's log its stop_on looks at)
 SECRETS_MAX, SECRET_MIN = 50, 3  # (a run's secrets, at most; each this long at least, or it's masked everywhere)
 MASK = "[secret]"
@@ -250,127 +244,14 @@ def clean(task, old=None):
 
 
 def clean_stop_on(given):
-    """stop_on as given (a regular expression, or a list of them) as it's kept: [pattern]; ValueError for one that
-    isn't one."""
+    """stop_on as given (a text, or a list of them) as it's kept: [text]; ValueError if it isn't that."""
     if given is None:
         return []
     given = [given] if isinstance(given, str) else given
     if not isinstance(given, list) or len(given) > STOP_ON_MAX or \
             not all(isinstance(p, str) and p and len(p) <= STOP_ON_LEN for p in given):
         raise ValueError(wording.say("host_errors.stop_on_list", n=STOP_ON_MAX, chars=STOP_ON_LEN))
-    for p in given:
-        try:
-            parsed = _parser.parse(p)
-            re.compile(p)
-        except re.error as e:
-            raise ValueError(wording.say("host_errors.stop_on_bad", pattern=p, why=str(e))) from None
-        if _backtracks(list(parsed)):
-            raise ValueError(wording.say("host_errors.stop_on_slow", pattern=p))
     return list(dict.fromkeys(given))
-
-
-def compiled_stop_on(patterns):
-    """(each of a run's stop_on patterns compiled, those that won't do): kept ones are checked again, as a tasks.json
-    may hold one from before a check, or written by hand."""
-    good, bad = [], []
-    for p in patterns:
-        try:
-            clean_stop_on(p)
-            good.append(re.compile(p))
-        except (ValueError, TypeError):
-            bad.append(p)
-    return good, bad
-
-
-_REPEATS = (_constants.MAX_REPEAT, _constants.MIN_REPEAT)
-_ANY = None  # (a first character that could be anything)
-
-
-def _firsts(items):
-    """(the characters a parsed pattern's items may start with, or _ANY; whether they may match nothing)."""
-    out = set()
-    for op, av in items:
-        got, empty = _first(op, av)
-        if got is _ANY:
-            return _ANY, False
-        out |= got
-        if not empty:
-            return out, False
-    return out, True
-
-
-def _first(op, av):
-    c = _constants
-    if op is c.LITERAL:
-        return {av}, False
-    if op is c.IN:
-        got = set()
-        for o, a in av:
-            if o is c.LITERAL:
-                got.add(a)
-            elif o is c.RANGE and a[1] - a[0] < 512:
-                got |= set(range(a[0], a[1] + 1))
-            else:
-                return _ANY, False
-        return got, False
-    if op is c.SUBPATTERN:
-        return _firsts(av[-1])
-    if op is c.ATOMIC_GROUP:
-        return _firsts(av)
-    if op in _REPEATS or op is c.POSSESSIVE_REPEAT:
-        got, empty = _firsts(av[2])
-        return got, empty or av[0] == 0
-    if op is c.BRANCH:
-        got, empty = set(), False
-        for b in av[1]:
-            f, e = _firsts(b)
-            if f is _ANY:
-                return _ANY, False
-            got, empty = got | f, empty or e
-        return got, empty
-    if op in (c.NOT_LITERAL, c.ANY, c.CATEGORY):
-        return _ANY, False
-    return set(), True  # (an anchor, a lookaround, a group's reference: taken as matching nothing)
-
-
-def _repeats(items):
-    """Is there a quantifier (more than once) in a parsed pattern's items?"""
-    c = _constants
-    for op, av in items:
-        if op in _REPEATS and av[1] > 1 or op is c.SUBPATTERN and _repeats(av[-1]) or \
-                op is c.BRANCH and any(_repeats(b) for b in av[1]) or op in (c.ASSERT, c.ASSERT_NOT) and _repeats(av[1]):
-            return True
-    return False
-
-
-def _overlaps(items):
-    """Has a parsed pattern's items an alternation two of whose branches may start alike (or match nothing)?"""
-    for op, av in items:
-        if op is _constants.SUBPATTERN and _overlaps(av[-1]):
-            return True
-        if op is _constants.BRANCH:
-            seen = set()
-            for b in av[1]:
-                got, empty = _firsts(b)
-                if got is _ANY or empty or got & seen:
-                    return True
-                seen |= got
-    return False
-
-
-def _backtracks(items):
-    """Might a parsed pattern take exponential time on a line that nearly matches: a quantified group with a
-    quantifier in it, or with an alternation whose branches overlap ((a+)+, (a|ab)*)? Atomic and possessive ones
-    don't."""
-    c = _constants
-    for op, av in items:
-        if op in _REPEATS:
-            if av[1] > 1 and (_repeats(av[2]) or _overlaps(av[2])) or _backtracks(av[2]):
-                return True
-        elif op is c.SUBPATTERN and _backtracks(av[-1]) or op is c.BRANCH and any(_backtracks(b) for b in av[1]) \
-                or op in (c.ASSERT, c.ASSERT_NOT) and _backtracks(av[1]):
-            return True
-    return False
 
 
 def masked(value, secrets):
@@ -1005,10 +886,10 @@ class Tasks:
                "trigger": (trigger or {}).get("id"), "kind": kind, "payload": payload or None, "inputs": inputs,
                "status": "running", "started": now, "offset": clock()["offset"], "asks": 0,
                "command": command(task, st.script_path(task))}
-        patterns = list(dict.fromkeys([*(task.get("stop_on") or []), *(stop_on or [])]))
-        compiled, skipped = compiled_stop_on(patterns)
-        if patterns:
-            run["stop_on"] = patterns
+        texts = list(dict.fromkeys(p for p in [*(task.get("stop_on") or []), *(stop_on or [])]
+                                   if isinstance(p, str) and p))  # (a tasks.json's, written by hand: texts only)
+        if texts:
+            run["stop_on"] = texts
         with self.lock:
             if task["id"] != INLINE and self.going(s.id, task["id"]):  # (inline runs: as many at once as are run)
                 last = (st.latest(task["id"], 1) or [None])[0]
@@ -1023,14 +904,12 @@ class Tasks:
             if script is not None:
                 st.put_script(task, script)
             st.put_run(run)
-            for p in skipped:
-                st.log(run["id"], "warning", wording.say("tasks.stop_on_skipped", pattern=p))
             token = secrets.token_hex(16)
             self.running[run["id"]] = {"sid": s.id, "task": task["id"], "name": task["name"], "proc": None,
                                        "started": run.get("started"),
                                        "token": token, "stop": None,
                                        "by": by if kind == "manual" else s.meta.get("started_by"), "waited": waited,
-                                       "stop_on": compiled}
+                                       "stop_on": texts}
         threading.Thread(target=self._run, args=(s.id, st, dict(task), run, token), daemon=True,
                          name=f"task-{run['id']}").start()
         self.server.changed()
@@ -1234,25 +1113,25 @@ class Tasks:
         return code, error
 
     def line(self, st, rid, kind, text, **more):
-        """A line in the run rid's log; one of WATCHED that one of its stop_on patterns finds, the run stopped, the
-        line (masked) why."""
+        """A line in the run rid's log; one of WATCHED with one of its stop_on texts in it (as given: case and all),
+        the run stopped, the line (masked) why."""
         st.log(rid, kind, text, **more)
         if kind not in WATCHED:
             return
         with self.lock:
             held = self.running.get(rid)
-            patterns = (held or {}).get("stop_on")
-        if not patterns or held.get("stop"):
+            texts = (held or {}).get("stop_on")
+        if not texts or held.get("stop"):
             return
-        seen = text[:STOP_ON_SEEN]  # (looked at with no lock held: a slow pattern holds up its own run's line only)
-        hit = next((p for p in patterns if p.search(seen)), None)
+        seen = text[:STOP_ON_SEEN]  # (looked in with no lock held)
+        hit = next((t for t in texts if t in seen), None)
         if hit is None:
             return
         with self.lock:
             if held.get("stop") or rid not in self.running:
                 return
             said = st.mask(rid, text)
-            held["stopped_on"] = {"pattern": hit.pattern, "kind": kind, "line": said[:STOP_ON_SEEN]}
+            held["stopped_on"] = {"pattern": hit, "kind": kind, "line": said[:STOP_ON_SEEN]}
             self.stop(rid, wording.say("tasks.stopped_on", line=said[:ENDING_MAX]))
 
     @staticmethod

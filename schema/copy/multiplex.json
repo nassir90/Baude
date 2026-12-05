@@ -3,7 +3,7 @@
   "messages": {
     "ended": "ended",
     "not_started": "Couldn't start: {$error}",
-    "host_gone": "The host went",
+    "host_gone": "Lost the connection to the host",
     "terminal_menu": "Terminal",
     "close": "Close the terminal (ends it)",
     "key_esc": "Esc",

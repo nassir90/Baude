@@ -713,6 +713,8 @@ class SidebarMenu:
         info = getattr(row, "info", None)
         if info is None or info.get("ghost"):
             return  # (a ghost: a chat Meta's deleted, its transcript in Baude's trash)
+        if info.get("id") and getattr(self.win, "focus_session", None) and self.win.focus_session(info["id"]):
+            return  # (open in another of the window's panes: that one's the chat with the keys)
         self.win.show_chat()  # (from the Feedback tab or a file's code: the chat picked's shown, a network one's while
         # its transcript's fetched, this one too)
         if info.get("remote") is not None and not info.get("unsaved") and info["id"] != self.win.session_id:

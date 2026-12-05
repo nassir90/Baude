@@ -1,10 +1,10 @@
-"""tiling — Baude's main area in panes (BaudeInternal#574): the chat's pane, always there, and others beside it, in
-rows and columns of any depth: a Multiplex terminal on a host, a host's Emission. Meta lays them out (its layout and
-set_layout tools: Tiles.layout, Tiles.set_layout), as Meta shell (Ctrl+/) is asked to.
+"""tiling — Baude's main area in panes (BaudeInternal#574): chats (each a full chat: chatview.ChatView), one at
+least, and beside them Multiplex terminals and hosts' Emissions, in rows and columns of any depth. Meta lays them out
+(its layout and set_layout tools: Tiles.layout, Tiles.set_layout), as Meta shell (Ctrl+/) is asked to.
 
 A layout is a tree: {"row": [node, …], "sizes": [weight, …]} (side by side), {"column": [node, …], "sizes": […]}
-(one over another), or a pane: {"pane": its id} for one open already, or {"kind": "terminal" | "browser",
-"host": a host's name} for a new one. With one pane it's the window as it always was; with more, each has a bar over
+(one over another), or a pane: {"pane": its id} for one open already, {"kind": "chat", "chat": a chat's id} for a
+chat in a new pane (no chat: a new one), or {"kind": "terminal" | "browser", "host": a host's name} for those. With one pane it's the window as it always was; with more, each has a bar over
 it (its icon, title, host, ×) and the one with the keys glows inside its edge, as a tab does whose page a Bot's acting
 in (#483)."""
 import itertools
@@ -43,7 +43,7 @@ class Tile(Gtk.Box):
         self.sub.add_css_class("dim-label")
         head.append(self.sub)
         if close is not None:
-            x = Gtk.Button(icon_name="window-close-symbolic", tooltip_text=wording.say("tiles.close"))
+            x = self.x = Gtk.Button(icon_name="window-close-symbolic", tooltip_text=wording.say("tiles.close"))
             x.add_css_class("flat")
             x.add_css_class("tile-close")
             x.connect("clicked", lambda *_: tiles.close(self))
@@ -66,8 +66,10 @@ class Tile(Gtk.Box):
             self.sub.set_label(sub)
 
     def spec(self):
+        view = self.info.get("view")
         return {"pane": self.id, "kind": self.kind, "title": self.title.get_label(),
-                **({"host": self.info["host"]} if self.info.get("host") else {})}
+                **({"host": self.info["host"]} if self.info.get("host") else {}),
+                **({"chat": view.session_id} if view is not None and view.session_id else {})}
 
 
 class BrowserHolder:
@@ -87,17 +89,35 @@ class BrowserHolder:
 
 
 class Tiles(Gtk.Box):
-    """The main area's panes (see the module): chat (the window's chat, its tabs) the first, never closed. hosts():
-    [(key, name)] of the hosts a pane can be on; remote(key): a host's Remote (None: this machine)."""
+    """The main area's panes (see the module): view (win's first chat) the first. hosts(): [(key, name)] of the hosts
+    a pane can be on; remote(key): a host's Remote (None: this machine); open_chat(ref): a new ChatView, ref's chat
+    opened in it (none: a new chat)."""
 
-    def __init__(self, win, chat, hosts, remote):
+    def __init__(self, win, view, hosts, remote, open_chat):
         super().__init__(hexpand=True, vexpand=True)
-        self.win, self.hosts, self.remote = win, hosts, remote
+        self.win, self.hosts, self.remote, self.open_chat = win, hosts, remote, open_chat
         self.add_css_class("tiles")
-        self.chat = Tile(self, "chat", chat, wording.say("chats.chat"))
-        self.root, self.current = self.chat, self.chat
+        first = self.chat_tile(view)
+        self.root, self.current = first, first
         self.listeners = []  # (told of every change to the layout: the side panel, Meta)
         self.append(self.root)
+
+    @property
+    def chat(self):
+        """The pane of the chat with the keys (the window's chat)."""
+        return next((t for t in self.tiles() if t.info.get("view") is self.win.chat), None) or \
+            next(t for t in self.tiles() if t.kind == "chat")
+
+    def chats(self):
+        return [t for t in self.tiles() if t.kind == "chat"]
+
+    def chat_tile(self, view):
+        """A pane for view (a ChatView): its tabs, its title as its own; closing it closes the chat (the last can't
+        be closed)."""
+        tile = Tile(self, "chat", view.tabs, view.title_label.get_label(), info={"view": view},
+                    close=lambda t: self.win.chat_closed(t.info["view"]))
+        view.title_label.connect("notify::label", lambda l, _p: tile.set_title(l.get_label()))
+        return tile
 
     # ---- what's open
     def tiles(self, node=None):
@@ -115,13 +135,18 @@ class Tiles(Gtk.Box):
         if self.current is not None:
             self.current.remove_css_class("tile-focus")
         self.current = tile
+        if tile.kind == "chat":
+            self.win.chat_focused(tile.info["view"])
         self._marks()
 
     def _marks(self):
         many = len(self.tiles()) > 1
         edges(self.root)
+        chats = len(self.chats())
         for t in self.tiles():
             t.head.set_visible(many)
+            if t.kind == "chat" and getattr(t, "x", None) is not None:
+                t.x.set_visible(chats > 1)  # (the last chat stays)
             if many and t is self.current:
                 t.add_css_class("tile-focus")
             else:
@@ -138,8 +163,10 @@ class Tiles(Gtk.Box):
         before = self.layout()
         old = {t.id: t for t in self.tiles()}
         named = [n["pane"] for n in walk_spec(spec) if "pane" in n]
-        if self.chat.id not in named:
-            raise ValueError(f"The chat's pane ({self.chat.id}) must stay in the layout.")
+        if not any(old.get(p) is not None and old[p].kind == "chat" for p in named) and \
+                not any(n.get("kind") == "chat" for n in walk_spec(spec)):
+            raise ValueError(f"A chat's pane must stay in the layout (the chats' panes: "
+                             f"{', '.join(t.id for t in self.chats())}).")
         if missing := [p for p in named if p not in old]:
             raise ValueError(f"No pane {', '.join(missing)}: the panes are {', '.join(old)}.")
         if len(set(named)) != len(named):
@@ -167,7 +194,8 @@ class Tiles(Gtk.Box):
             if pid not in named:
                 self._ended(t)
         if self.current not in self.tiles():
-            self.current = self.chat
+            self.current = None
+            self.focused(next(t for t in self.tiles() if t.kind == "chat"))
         self._marks()
         self._changed()
         return before
@@ -187,14 +215,14 @@ class Tiles(Gtk.Box):
         return tile
 
     def end_all(self):
-        """Every pane but the chat's ended (its window's closing): terminals stopped, browsers let go of."""
+        """Every pane but its chats' ended (its window's closing): terminals stopped, browsers let go of."""
         for t in self.tiles():
-            if t is not self.chat:
+            if t.kind != "chat":
                 self._ended(t)
 
     def close(self, tile):
-        """A pane closed (not the chat's): the panes beside it take its room."""
-        if tile is self.chat or tile not in self.tiles():
+        """A pane closed (not the last chat's): the panes beside it take its room."""
+        if tile not in self.tiles() or (tile.kind == "chat" and len(self.chats()) == 1):
             return False
         self.set_layout(prune(self.layout(), tile.id))
         return True
@@ -202,8 +230,12 @@ class Tiles(Gtk.Box):
     # ---- making it
     def _check_new(self, node):
         kind = node.get("kind")
-        if kind not in KINDS or kind == "chat":
-            raise ValueError(f"A new pane's kind is terminal or browser, not {kind!r} (the chat's pane is {self.chat.id}).")
+        if kind not in KINDS:
+            raise ValueError(f"A new pane's kind is chat, terminal or browser, not {kind!r}.")
+        if kind == "chat":
+            if (ref := node.get("chat")) and self.win.chat_pane(ref) is not None:
+                raise ValueError(f"The chat {ref} is open already, in pane {self.win.chat_pane(ref).id}.")
+            return
         if node.get("host") is not None:
             self._host(node["host"])
 
@@ -223,6 +255,10 @@ class Tiles(Gtk.Box):
         return key, label, remote
 
     def _make(self, node, made):
+        if node["kind"] == "chat":
+            tile = self.chat_tile(self.open_chat(node.get("chat")))
+            made.append(tile)
+            return tile
         key, label, remote = self._host(node.get("host"))
         holder = [None]
         if node["kind"] == "terminal":

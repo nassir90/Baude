@@ -42,7 +42,7 @@ from widgets import (  # noqa: E402,F401
 )
 from imageviews import Fade  # noqa: E402,F401
 import markdownview  # noqa: E402
-from markdownview import ARTIFACT_TITLES  # noqa: E402,F401
+from markdownview import ARTIFACT_TITLES, MarkdownView  # noqa: E402,F401
 from pickers import PALETTE_KEY, HostPicker  # noqa: E402,F401
 from theming import settings_size, settings_switch  # noqa: E402,F401
 from codeview import find_in_focus  # noqa: E402,F401
@@ -189,18 +189,8 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
 
         # header
         header = Adw.HeaderBar()
-        # None = let the CLI decide (settings / account default); shown once it reports back
-        self.model_dd = pickers.ModelPicker([], wording.say("common.model"), self.on_model_changed)
-        # (left of it: where the chat's model runs, each provider that has it by host: sync_providers)
-        self.provider_dd = HostPicker(wording.say("chat_header.provider_tip"), self.on_provider_changed, 24)
-        self.provider_dd.set_visible(False)
-        self.mode_dd = ChoiceDropDown([], wording.say("chat_header.mode_tip"), self.on_mode_changed)
-        self.effort_dd = ChoiceDropDown([], wording.say("chat_header.effort_tip"), self.on_effort_changed)
-        self.effort_dd.set_sensitive(False)
-        # (Claude's fast mode, beside the model, only while it's one that has it: on_fast_toggled, BaudeInternal#440)
-        self.fast_btn = Gtk.ToggleButton(icon_name="baude-fast-symbolic", tooltip_text=wording.say("chat_header.fast_tip"),
-                                         valign=Gtk.Align.CENTER, visible=False)
-        self.fast_btn.connect("toggled", self.on_fast_toggled)
+        # (the chat's own controls, its model, effort and mode among them, and its title: ChatView.make_header; the
+        # header shows the focused chat's: chat_focused)
         self.set_cwd(opts.cwd)
         self.sidebar_btn = Gtk.ToggleButton(icon_name="sidebar-show-symbolic",
                                             tooltip_text="Sessions sidebar (Ctrl+B)")
@@ -209,13 +199,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         from sessionlist import local_host
         self.health_light = healthlight.HealthLight(local_host, THIS_MACHINE)
         header.pack_start(self.health_light)
-        # (the chat's name in the text's own weight: a .heading's bold was the one bold thing up here. .title, a header
-        # bar's title, for a GTK theme's title bar (theming.theme_css): over libadwaita, still the text's own weight)
-        self.title_label = Gtk.Label(label=wording.say("sidebar.new_session"), max_width_chars=48,
-                                     ellipsize=Pango.EllipsizeMode.END,
-                                     css_classes=["title", "baude-title"],
-                                     tooltip_text=wording.say("window.rename_tip", thing="session"))
-        header.set_title_widget(self.title_label)
+        header.set_title_widget(self.chat.title_label)
         self.panel_btn = Gtk.ToggleButton(icon_name="sidebar-show-right-symbolic",
                                           tooltip_text=wording.say("side_panel.toggle_tip") + " (Ctrl+Alt+B)")
         # (in sections as Record's: the chat's, the view's, the views over the window, the app's)
@@ -257,11 +241,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         header.pack_end(menu_btn)
         header.pack_end(self.panel_btn)
         header.pack_end(self.signal_btn)
-        header.pack_end(self.mode_dd)
-        header.pack_end(self.effort_dd)
-        header.pack_end(self.model_dd)
-        header.pack_end(self.fast_btn)
-        header.pack_end(self.provider_dd)
+        self.chat_controls = Gtk.Box()  # (the focused chat's: ChatView.controls)
+        self.chat_controls.append(self.chat.controls)
+        header.pack_end(self.chat_controls)
         prefs = Gio.SimpleAction.new("settings", None)
         prefs.connect("activate", lambda *_: self.open_settings())
         self.add_action(prefs)
@@ -327,10 +309,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.chat.build()
         # (the chat's pane, the first of the main area's (tiling.Tiles): the inside, set into the frame the bar, the
         # sessions and the panel are, as every pane is)
-        self.tiles = tiling.Tiles(self, self.tabs, lambda: self.sidebar.new_hosts(),
-                                  lambda key: menufamily.remote_of(self, key))
-        self.tiles.chat.set_title(self.title_label.get_label())
-        self.title_label.connect("notify::label", lambda l, _p: self.tiles.chat.set_title(l.get_label()))
+        self.chats = [self.chat]
+        self.tiles = tiling.Tiles(self, self.chat, lambda: self.sidebar.new_hosts(),
+                                  lambda key: menufamily.remote_of(self, key), self.open_chat_view)
         # the Inbox: a page of its own in the main area, in place of the chat's tabs while it's shown (open_inbox),
         # with tabs of its own: the Inbox's list pinned first (✉), each ask opened in a tab after it (BaudeInternal#326)
         self.inbox_tabs = panels.MainTabs(reopen=self.reopen_tab)
@@ -380,7 +361,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             hand.connect("scroll", BaudeWindow.pane_touched)
             pane.add_controller(hand)
             pane.get_vadjustment().connect("value-changed", BaudeWindow.pane_scrolled)
-        network().listen(self.on_network)
+        network().listen(self.network_changed)
         if BaudeWindow.forget_gone not in network().listeners:  # (once, for the app)
             network().listen(BaudeWindow.forget_gone)
         providerslib.listen(self.providers_found)  # (Ollama started, a model pulled, an endpoint added: the pickers)
@@ -478,7 +459,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         drop = Gtk.DropTarget.new(GObject.TYPE_NONE, Gdk.DragAction.COPY)
         drop.set_gtypes([Gdk.FileList, Gdk.Texture])
         drop.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)  # before the TextView's own text drop
-        drop.connect("drop", self.on_drop)
+        drop.connect("drop", lambda *a: self.chat.on_drop(*a))  # (into the chat with the keys)
         self.add_controller(drop)
         self.apply_zoom()
         apply_scales(self.get_display())
@@ -491,7 +472,8 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
                                                   self.panel.memory.stop(),  # (what's written in a Bot's memory saved)
                                                   self.panel.browser.stop(),  # (its watch let go of)
                                                   self.tiles.end_all(),  # (the panes' terminals and browsers)
-                                                  self.drop_signal(), GLib.idle_add(self.let_go)) and False)
+                                                  [c.close_chat() for c in self.chats[1:]],  # (the other panes'
+                                                  self.drop_signal(), GLib.idle_add(self.let_go)) and False)  # chats)
 
         motion = Gtk.EventControllerMotion(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         motion.connect("motion", self.on_pointer)
@@ -525,7 +507,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             self.open_remote(remote_info({**r.sessions[self.session_id], "server": r}))  # (its server's, again)
         elif self.session_id and (info := find_session(self.session_id)):
             self.view_session(info["path"])
-        self.poll_source = GLib.timeout_add(1000, self.poll_tail)
+        self.poll_source = GLib.timeout_add(1000, self.poll_chats)
         if restore:
             self.apply_chat_signal()  # (the restored chat's own switches)
             self.apply_restart_state(restore)
@@ -533,6 +515,81 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             self.start_proc()
         self.apply_read_only()  # (a session opened read-only before)
         self.focus_composer()
+
+    # ---- its chats (chatview.ChatView), each in a pane of the main area (tiling.Tiles)
+    def chat_focused(self, view):
+        """view the chat with the keys: the window's bar shows its controls and title, the side panel its subagents,
+        processes and artifacts, the sidebar its row; what's asked of the window (win.chat) is asked of it."""
+        if view is self.__dict__.get("chat") or view not in self.chats:
+            return
+        self.chat = view
+        if (old := self.chat_controls.get_first_child()) is not None:
+            self.chat_controls.remove(old)
+        self.chat_controls.append(view.controls)
+        self.header_bar.set_title_widget(view.title_label)
+        MarkdownView.remote, MarkdownView.base_dir = view.remote, view.run_cwd  # (links drawn from now on: its)
+        self.panel.reset()
+        for task in view.tasks.values():
+            self.panel.update_task(task)
+        for info in view.artifacts.values():
+            self.panel.update_artifact(info)
+        self.sidebar.fill()  # (its row picked, its Bot's pages)
+
+    def open_chat_view(self, ref=None):
+        """A chat for a new pane (tiling.Tiles' open_chat): ref's (a chat's id, as the sidebar lists it) opened in
+        it, or a new one in the window's folder. Returns it, built, not yet the chat with the keys."""
+        info = self.sidebar.find_info(ref) if ref else None
+        if ref and info is None:
+            raise ValueError(f"No chat {ref!r}: Meta's app_index chats lists them, each with its id.")
+        was = self.chat
+        view = chatview.ChatView(self)  # (the window's chat while it's made: what it reaches through the window, its)
+        try:
+            view.build()
+            view.set_cwd(was.cwd)
+            self.chats.append(view)
+            view.apply_full_width(bool(self.settings.get("full_width")))
+            if info is not None:
+                if info.get("remote") is not None and not info.get("unsaved"):
+                    view.open_remote_soon(info)
+                else:
+                    view.switch_to(lambda: view.resume_session(info))
+            view.start_proc() if info is None and view.proc is None else None
+        finally:
+            self.chat = was
+        return view
+
+    def chat_closed(self, view):
+        """view's pane closed: its chat let go of (a turn going on goes on: detach_proc), its draft kept."""
+        if view not in self.chats or len(self.chats) == 1:
+            return
+        self.chats.remove(view)
+        if self.chat is view:
+            self.chat_focused(self.chats[0])
+        view.close_chat()
+
+    def chat_pane(self, ref):
+        """The pane of the chat ref (its id, or the start of it), if it's open in this window."""
+        ref = str(ref or "")
+        return next((t for t in self.tiles.chats() if ref and (t.info["view"].session_id or "").startswith(ref)),
+                    None)
+
+    def focus_session(self, sid):
+        """The pane of the chat sid focused, if it's open in this window but not the chat with the keys: True."""
+        if (tile := self.chat_pane(sid)) is None or tile.info["view"] is self.chat:
+            return False
+        self.tiles.focused(tile)
+        tile.info["view"].focus_composer()
+        return True
+
+    def network_changed(self):
+        """The network changed: told to each chat (each as it's the window's: what's the window's done once)."""
+        for view in list(self.chats):
+            view.on_network()
+
+    def poll_chats(self):
+        for view in list(self.chats):
+            view.poll_tail()
+        return True
 
     # ---- restart, keeping what's on screen
     # ---- feedback (Menu → Send Feedback…)

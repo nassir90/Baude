@@ -21,12 +21,14 @@ import chatparts  # noqa: E402
 import composerview  # noqa: E402
 import livefeed  # noqa: E402
 import panels  # noqa: E402
+import pickers  # noqa: E402
 import widgets  # noqa: E402
 from baudelib import tokens, wording  # noqa: E402
 from chatinput import AttachTray, ChatRefCompleter, SlashCompleter  # noqa: E402
 from composerview import Composer  # noqa: E402
 from imageviews import Fade  # noqa: E402
 from markdownview import ARTIFACT_TITLES  # noqa: E402
+from pickers import ChoiceDropDown, HostPicker  # noqa: E402
 from sessionlist import THIS_MACHINE  # noqa: E402
 from sidequestion import CompactMarks  # noqa: E402
 from windowdrafts import WindowDrafts  # noqa: E402
@@ -35,6 +37,7 @@ from windowremote import WindowRemote  # noqa: E402
 from windowsignal import WindowSignal  # noqa: E402
 from windowview import WindowView  # noqa: E402
 
+HEADER_SPACING = 6  # (between a header bar's widgets, as Adw.HeaderBar packs them)
 MIXINS = (WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemote, CompactMarks)
 
 # what's the chat's, kept on it (each set somewhere in the chat mixins, or as it's made)
@@ -45,40 +48,40 @@ CHAT_STATE = frozenset((
     "background", "banner", "banner_dots", "banner_kind", "banner_timer", "blocks", "box_draft", "busy", "carry_box",
     "chat_column", "chat_fade", "chat_find", "chat_sent", "chunk_slots", "clamp", "claude_model", "claude_models",
     "code_page", "compact_kept", "compact_mark", "completer", "composer", "composer_box", "composer_md",
-    "context_listed", "context_soon", "cost_label", "ctx_bar", "ctx_box", "ctx_label", "cull_at", "cut_continuing",
-    "cut_pending", "cut_row", "cwd", "desktop_chat", "dots_timer", "draft_group", "draft_head", "draft_timer",
-    "draft_wanted", "drawn_uuids", "drop_running", "drop_session", "drop_timer", "earlier_btn", "earlier_spin",
-    "earlier_spin_y", "effort", "end_heard", "enter_id", "estimate_tick", "estimated_per", "exhausted",
-    "exhausted_timer", "fast", "fast_of", "fast_quiet", "fill_frame_at", "fill_held", "fill_jobs", "fill_reveal",
-    "fill_sweeping", "fill_tick", "fill_top", "folder_dialog", "folder_parts", "follow", "gone_tree", "hd",
-    "held_after_revert", "held_turns", "history", "history_box", "history_final", "history_path", "history_refs",
-    "host_allowed", "host_error", "host_label", "hq", "idle_look", "init_info", "input", "interrupting",
-    "keep_place", "keyed_at", "left_remote", "let_go_done", "listed_begun", "local_effort", "locked", "login_asked",
-    "login_card", "login_why", "looked_in", "lsp_dialog", "mesh_cards", "missing_reason", "missing_session", "mode",
-    "model", "model_names", "model_shown", "models_info", "move_after_turn", "moved_at", "opening_remote",
-    "orphan_results", "outgrown", "own_mtimes", "pending", "place_at", "proc", "provider_index", "providers_seen",
-    "queue_box", "queue_upto", "queued", "read_at", "read_only", "ref_checkout", "ref_dialog", "ref_questions",
-    "ref_surfaces", "refs", "remaking", "remote", "remote_attaching", "remote_cwd", "remote_opened",
-    "remote_syncing", "remote_tried", "render_job", "render_target", "reply_bar", "reply_views",
-    "restart_after_turn", "restore_scroll", "resume_pending", "resume_reason", "resume_row", "resume_shown",
-    "resumed_note", "retaken", "retrying", "reverting", "rotating", "run_cwd", "said_last", "scroll_glide",
-    "scroller", "seen_told", "send_after_result", "send_btn", "send_said", "sender_heads", "session_id",
-    "session_title", "shown_rotated", "shown_subscription_off", "signal", "slack", "status", "status_extra",
-    "still_timer", "stop_left", "streamed_ids", "sub_tails", "swapping_draft", "switching_chat", "tabs", "tail",
-    "task_lines", "tasks", "tasks_btn", "tasks_label", "text_selection", "thumb_held", "toggle_held", "tool_cards",
+    "context_listed", "context_soon", "controls", "cost_label", "ctx_bar", "ctx_box", "ctx_label", "cull_at",
+    "cut_continuing", "cut_pending", "cut_row", "cwd", "desktop_chat", "dots_timer", "draft_group", "draft_head",
+    "draft_timer", "draft_wanted", "drawn_uuids", "drop_running", "drop_session", "drop_timer", "earlier_btn",
+    "earlier_spin", "earlier_spin_y", "effort", "effort_dd", "end_heard", "enter_id", "estimate_tick",
+    "estimated_per", "exhausted", "exhausted_timer", "fast", "fast_btn", "fast_of", "fast_quiet", "fill_frame_at",
+    "fill_held", "fill_jobs", "fill_reveal", "fill_sweeping", "fill_tick", "fill_top", "folder_dialog",
+    "folder_parts", "follow", "gone_tree", "hd", "held_after_revert", "held_turns", "history", "history_box",
+    "history_final", "history_path", "history_refs", "host_allowed", "host_error", "host_label", "hq", "idle_look",
+    "init_info", "input", "interrupting", "keep_place", "keyed_at", "left_remote", "let_go_done", "listed_begun",
+    "local_effort", "locked", "login_asked", "login_card", "login_why", "looked_in", "lsp_dialog", "mesh_cards",
+    "missing_reason", "missing_session", "mode", "mode_dd", "model", "model_dd", "model_names", "model_shown",
+    "models_info", "move_after_turn", "moved_at", "opening_remote", "orphan_results", "outgrown", "own_mtimes",
+    "pending", "place_at", "proc", "provider_dd", "provider_index", "providers_seen", "queue_box", "queue_upto",
+    "queued", "read_at", "read_only", "ref_checkout", "ref_dialog", "ref_questions", "ref_surfaces", "refs",
+    "remaking", "remote", "remote_attaching", "remote_cwd", "remote_opened", "remote_syncing", "remote_tried",
+    "render_job", "render_target", "reply_bar", "reply_views", "restart_after_turn", "restore_scroll",
+    "resume_pending", "resume_reason", "resume_row", "resume_shown", "resumed_note", "retaken", "retrying",
+    "reverting", "rotating", "run_cwd", "said_last", "scroll_glide", "scroller", "seen_told", "send_after_result",
+    "send_btn", "send_said", "sender_heads", "session_id", "session_title", "shown_rotated",
+    "shown_subscription_off", "signal", "slack", "status", "status_extra", "stick_bottom", "still_timer",
+    "stop_left", "streamed_ids", "sub_tails", "swapping_draft", "switching_chat", "tabs", "tail", "task_lines",
+    "tasks", "tasks_btn", "tasks_label", "text_selection", "thumb_held", "title_label", "toggle_held", "tool_cards",
     "tool_parent", "total_cost", "transcript", "tray", "turn_finished", "turn_sent", "unacked", "view_anchor",
     "view_path", "waiting_cards", "working_dots",
 ))
 # what's the window's, kept on it (set as it's made, or by WIN_METHODS)
 WIN_STATE = frozenset((
-    "add_server_dialog", "chat", "db_prefetched", "dialog", "docker", "effort_dd", "fast_btn", "feedback_draft",
+    "add_server_dialog", "chat", "chat_controls", "chats", "db_prefetched", "dialog", "docker", "feedback_draft",
     "header_bar", "health_light", "hover_soon", "hovered", "inbox_selected", "inbox_tabs", "kube", "lightbox",
-    "main_column", "main_menu", "main_stack", "meta_back", "meta_from", "mode_dd", "model_dd", "outer", "panel",
-    "panel_btn", "panel_slide", "panel_width", "pointer", "poll_source", "provider_dd", "repaint", "repaint_wait",
-    "scene_hooks", "schema", "settings", "shared_page", "shell", "sidebar", "sidebar_btn", "sidebar_slide",
-    "signal_btn", "signal_pending", "signal_run", "signal_run_handler", "signal_show", "signal_show_handler",
-    "split", "split_save", "stick_bottom", "terminal", "tiles", "title_label", "toasts", "zoom", "zoom_css",
-    "zoom_default", "zoom_job", "zoom_timer", "zoom_toast", "zoom_wheel",
+    "main_column", "main_menu", "main_stack", "meta_back", "meta_from", "outer", "panel", "panel_btn", "panel_slide",
+    "panel_width", "pointer", "poll_source", "repaint", "repaint_wait", "scene_hooks", "schema", "settings",
+    "shared_page", "shell", "sidebar", "sidebar_btn", "sidebar_slide", "signal_btn", "signal_pending", "signal_run",
+    "signal_run_handler", "signal_show", "signal_show_handler", "split", "split_save", "terminal", "tiles", "toasts",
+    "zoom", "zoom_css", "zoom_default", "zoom_job", "zoom_timer", "zoom_toast", "zoom_wheel",
 ))
 # the chat mixins' methods that are the window's own: its zoom, its side panel and Meta, the Inbox, the pointer, its
 # hosts' forms
@@ -151,6 +154,50 @@ class ChatView(*MIXINS, Gtk.Box):
         self.mode = "auto"  # until you pick another mode
         self.fast = False
         self.reset_stream_state()
+
+        self.make_header()
+
+    def make_header(self):
+        """Its controls in the window's bar while it's the chat focused (controls: its provider, fast mode, model,
+        effort and mode, as Adw.HeaderBar packs its own), and its title (title_label)."""
+        # None = let the CLI decide (settings / account default); shown once it reports back
+        self.model_dd = pickers.ModelPicker([], wording.say("common.model"), self.on_model_changed)
+        # (left of it: where the chat's model runs, each provider that has it by host: sync_providers)
+        self.provider_dd = HostPicker(wording.say("chat_header.provider_tip"), self.on_provider_changed, 24)
+        self.provider_dd.set_visible(False)
+        self.mode_dd = ChoiceDropDown([], wording.say("chat_header.mode_tip"), self.on_mode_changed)
+        self.effort_dd = ChoiceDropDown([], wording.say("chat_header.effort_tip"), self.on_effort_changed)
+        self.effort_dd.set_sensitive(False)
+        # (Claude's fast mode, beside the model, only while it's one that has it: on_fast_toggled, BaudeInternal#440)
+        self.fast_btn = Gtk.ToggleButton(icon_name="baude-fast-symbolic", tooltip_text=wording.say("chat_header.fast_tip"),
+                                         valign=Gtk.Align.CENTER, visible=False)
+        self.fast_btn.connect("toggled", self.on_fast_toggled)
+        self.controls = Gtk.Box(spacing=HEADER_SPACING)
+        for w in (self.provider_dd, self.fast_btn, self.model_dd, self.effort_dd, self.mode_dd):
+            self.controls.append(w)
+        # (the chat's name in the text's own weight: a .heading's bold was the one bold thing up here. .title, a header
+        # bar's title, for a GTK theme's title bar (theming.theme_css): over libadwaita, still the text's own weight)
+        self.title_label = Gtk.Label(label=wording.say("sidebar.new_session"), max_width_chars=48,
+                                     ellipsize=Pango.EllipsizeMode.END,
+                                     css_classes=["title", "baude-title"],
+                                     tooltip_text=wording.say("window.rename_tip", thing="session"))
+
+    def close_chat(self):
+        """Its pane's closed (or its window's): its turn, if one's going on, goes on without it (detach_proc), its
+        claude stopped otherwise, its draft kept, what it watches let go of."""
+        self.remember_own_writes()
+        if self.busy and self.proc is not None:
+            self.detach_proc()
+        elif self.remote is not None:
+            self.let_go_proc()
+        elif self.proc is not None:
+            self.proc.kill()
+            self.proc = None
+        self.tail.stop()
+        self.drop_signal()
+        self.clear_transcript(closing=True)
+        self.reset_stream_state()
+        self.history = None
 
     def __getattr__(self, name):
         """What isn't the chat's: its window's."""

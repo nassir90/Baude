@@ -59,9 +59,9 @@ a host's sessions) to Baude's trash, where undo finds them; a host's session you
 the list is grouped (by folder, by the day each chat was made, or by the day it was last used) is the setting \
 group_by.
 
-The main area is in panes: the chat's, always, and beside it any Multiplex terminals and Emission browsers the user \
-wants, in rows and columns. layout says how they're laid out now; set_layout lays them out, as the user asks ("a \
-terminal on the right", "two browsers side by side"). Do what's asked at once rather than asking first: the user says what \
+The main area is in panes: chats (each a full chat, one at least), and beside them any Multiplex terminals and \
+Emission browsers the user wants, in rows and columns. layout says how they're laid out now; set_layout lays them out, as the user asks ("a \
+terminal on the right", "chat, browser, chat"). Do what's asked at once rather than asking first: the user says what \
 to change after, and undo puts the last layout back.
 
 """ + wording.say("inbox.meta_prompt")
@@ -104,16 +104,18 @@ BAUDE_TOOLS = [
      "inputSchema": {"type": "object", "properties": {}}},
     {"name": "set_layout", "description": "Lay out the main area's panes: a tree of {\"row\": [node, …], \"sizes\": "
      "[weight, …]} (side by side, left to right), {\"column\": [node, …], \"sizes\": […]} (top to bottom), "
-     "{\"pane\": id} (one open now, kept as it is) and {\"kind\": \"terminal\" or \"browser\", \"host\": a "
-     "host's name} (a new Multiplex terminal, or that host's Emission; host left out: this machine). The chat's pane "
-     "must stay in; panes left out close. sizes are optional (equal shares).",
+     "{\"pane\": id} (one open now, kept as it is), {\"kind\": \"chat\", \"chat\": a chat's id} (that chat in a "
+     "pane of its own, a full chat; no chat: a new one) and {\"kind\": \"terminal\" or \"browser\", \"host\": a "
+     "host's name} (a new Multiplex terminal, or that host's Emission; host left out: this machine). One chat's pane "
+     "at least stays in; panes left out close (a chat's goes on, its pane's let go of). sizes are optional (equal "
+     "shares).",
      "inputSchema": {"type": "object", "required": ["layout"], "properties": {"layout": {"type": "object"}}}},
 ]
 def revivable(spec):
     """A layout kept to be laid out again (undo, redo): each pane by its id, and its kind and host, to open again by
     if it's been closed since."""
     if "pane" in spec:
-        return {k: spec[k] for k in ("pane", "kind", "host") if k in spec}
+        return {k: spec[k] for k in ("pane", "kind", "host", "chat") if k in spec}
     axis = "row" if "row" in spec else "column"
     return {axis: [revivable(c) for c in spec[axis]], **({"sizes": spec["sizes"]} if "sizes" in spec else {})}
 
@@ -122,10 +124,10 @@ def revived(spec, open_ids, chat):
     """A kept layout (revivable) as set_layout takes it now (open_ids: {id: kind}): a pane that's been closed since,
     opened again; the chat's, the chat's pane now (chat: its id, which a restart changes)."""
     if "pane" in spec:
-        if spec.get("kind") == "chat":
-            return {"pane": chat}
         if open_ids.get(spec["pane"]) == spec.get("kind"):  # (the same pane: a restart numbers them again)
             return {"pane": spec["pane"]}
+        if spec.get("kind") == "chat":  # (a chat's pane closed since: its chat in a new one, or the chat with the keys)
+            return {"kind": "chat", "chat": spec["chat"]} if spec.get("chat") else {"pane": chat}
         return {"kind": spec["kind"], **({"host": spec["host"]} if spec.get("host") else {})}
     axis = "row" if "row" in spec else "column"
     return {axis: [revived(c, open_ids, chat) for c in spec[axis]], **({"sizes": spec["sizes"]} if "sizes" in spec else {})}

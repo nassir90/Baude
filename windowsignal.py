@@ -416,7 +416,8 @@ class WindowSignal:
                         GLib.source_remove(source)
         self.tail.stop()
         self.panel.meta.close_agent()  # (Meta's session: the window's own)
-        for fn in (self.on_network, self.sidebar.on_network):  # (the network's news isn't this window's any more)
+        for fn in (getattr(self, "network_changed", None), self.on_network, self.sidebar.on_network):  # (the network's
+            # news isn't this window's any more)
             if fn in network().listeners:
                 network().listeners.remove(fn)
         providerslib.unlisten(self.providers_found)

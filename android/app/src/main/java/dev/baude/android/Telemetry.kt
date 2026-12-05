@@ -601,7 +601,7 @@ fun TelemetryPage() {
                 metrics = r
             }
             if (hostId != "phone") read(System.currentTimeMillis() / 1000.0, "local_models", null) { r ->
-                if (r.optString("op") == Op.TELEMETRY_READ) local = Msg.TelemetryReadReply.from(r).localModels.orEmpty()
+                if (r.optString("op") == Op.TELEMETRY_READ) Msg.TelemetryReadReply.from(r).localModels?.let { local = it }
             }
             delay(5_000)
         }

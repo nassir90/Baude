@@ -977,7 +977,7 @@ class Page(Adw.PreferencesPage):
         """Local Models, under Machine: a row each model loaded on the host's machine now (MLX's, Ollama's: one
         copy each, its memory after it), opening to the chats on it, each with its context and the cache it holds.
         Nothing from a host that doesn't say (an older one), or while neither telemetry nor Sample the Machine is on."""
-        if reply.get("error"):
+        if reply.get("error") or "local_models" not in reply:  # (an older host: nothing)
             return False
         self.took_state(reply)
         if not self.state or not (self.state.get("on") or self.state.get("machine")):

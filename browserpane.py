@@ -753,10 +753,6 @@ class Presence(Gtk.Widget):
             return
         x, y, w, h, sx, sy = box
         look = self.pointer.look()
-        if acting != getattr(self, "acting_now", False):  # (the tab it's at marked, or not: #483)
-            self.acting_now = acting
-            if getattr(self, "mirror", None) is not None:
-                self.sync_mirror(self.state.get("tabs") or [])
         c = widgets.accent_rgba()
         rgb = (c.red, c.green, c.blue)
         k = self.get_scale_factor() or 1
@@ -969,6 +965,7 @@ class BrowserPane(Gtk.Box):
         self.append(bar)
         tab_bar = Adw.TabBar(autohide=True)  # (same Emission tab bar as BrowserWindow, inline with no frame lines)
         tab_bar.add_css_class("inline")
+        tab_bar.add_css_class("tab-agent-glow")  # (the tab the Bot's at, glowing: #483)
         self.setup_mirror(tab_bar)
         refuse_tab_drops(tab_bar, lambda _surface: LAST_TAB_BAR["bar"] is tab_bar)
         self.tabs, self.strip = tab_bar, tab_bar
@@ -1370,6 +1367,10 @@ class BrowserPane(Gtk.Box):
         listed = (getattr(self.home, "sessions", None) or {}).get(getattr(self, "session", None)) or {}
         acting = bool(listed.get("acting")) and listed.get("state") == "working" and not self.is_out() and \
             getattr(self.home, "state", "alive") == "alive"
+        if acting != getattr(self, "acting_now", False):  # (the tab it's at glowing, or not: #483)
+            self.acting_now = acting
+            if getattr(self, "mirror", None) is not None:
+                self.sync_mirror(self.state.get("tabs") or [])
         c = widgets.accent_rgba()
         rgb = (c.red, c.green, c.blue)
         if self.here is not None and self.here.win is not None and self.get_mapped():
@@ -1503,10 +1504,10 @@ class BrowserPane(Gtk.Box):
         finally:
             self.syncing = False
 
-    def mark_acting(self, page, on):
+    @staticmethod
+    def mark_acting(page, on):
         """The tab the Bot's at its tools in glows inside its edge in the accent, as the page's edges do (theming's
-        .tab-agent-glow over libadwaita's needs-attention, its underline hidden: BaudeInternal#483)."""
-        self.add_css_class("tab-agent-glow")
+        tabbar.tab-agent-glow over libadwaita's needs-attention, its underline hidden: BaudeInternal#483)."""
         page.set_needs_attention(on)
 
     def mirror_picked(self):

@@ -51,7 +51,8 @@ SHEET = [
                "phone:inboxAsk:inbox-3-ask"]),
 ]
 SCHEMES = ("light", "dark")
-THRESHOLD = 0.002  # (a shot changed: more than this share of its pixels off by more than SHADE in a channel)
+THRESHOLD = 0.005  # (a shot changed: more than this share of its pixels off by more than SHADE in a channel;
+# under it: a tooltip, a temp folder's name, a line a shell echoed early)
 SHADE = 24
 THUMB_W = 320
 ANDROID = os.path.join(ROOT, "android")
@@ -95,6 +96,25 @@ def changed(out, name):
 
 # ------------------------------------------------------------------------------------------------ Baude's scenes --
 
+def same_names():
+    """The run's chat ids and temp folders the same each run (before tests/test_baude.py makes its own): a theme's
+    skin picks a chat's card by its id, and the folder's name is in the sidebar and the status bar."""
+    import random
+    import tempfile
+    import uuid
+    ids = random.Random(422)
+    uuid.uuid4 = lambda: uuid.UUID(int=ids.getrandbits(128), version=4)
+    names = tempfile._get_candidate_names()
+    names._rng, names._rng_pid = random.Random(422), os.getpid()
+
+
+def still():
+    """No animations and no blinking cursor (a theme's scene a still frame): each run's shots the same."""
+    from gi.repository import Gtk
+    Gtk.Settings.get_default().set_property("gtk-enable-animations", False)
+    Gtk.Settings.get_default().set_property("gtk-cursor-blink", False)
+
+
 def baude_pass(out, items, themes_wanted):
     """Baude's scenes of items under every theme, in this process: the themes it ran under."""
     import screenshots as S
@@ -105,6 +125,7 @@ def baude_pass(out, items, themes_wanted):
     from test_baude import Adw
 
     app = S.T.App()
+    still()
     scenes_themes.save_themes()
     themes.install_package(scenes_themes.LANTERNS)
     for path in themes_wanted:
@@ -156,6 +177,7 @@ def record_scenes(out, names, themes_from, wanted):
     import recordstore
     from gi.repository import Adw
     app = R.App()
+    still()
     R.SHOTS = os.path.join(out, "shots")
     win = app.win
     style = Adw.StyleManager.get_default()
@@ -314,6 +336,8 @@ def main():
         os.makedirs(os.path.join(out, d), exist_ok=True)
     items = [(i, s) for i, s in SHEET if args.k.lower() in i.lower()]
     sys.path.insert(0, HERE)
+    if "desktop" in parts:
+        same_names()
     state_file = os.path.join(out, "state.json")  # (the themes, and what each part couldn't draw)
     state = json.load(open(state_file)) if os.path.exists(state_file) else {"names": ["Default"], "failed": {}}
     if "desktop" in parts:

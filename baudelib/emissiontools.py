@@ -348,7 +348,9 @@ def serve(me=None, rfile=None, wfile=None, socket=None):
             return {"content": got, **({"isError": True} if failed else {})}
         if cancelled.is_set():
             raise Cancelled()
-        return {"content": content(name, brief(browser.said, browser.call(name, args)))}
+        result = browser.call(name, args)
+        failed = isinstance(result, dict) and bool(result.get("error"))
+        return {"content": content(name, brief(browser.said, result)), **({"isError": True} if failed else {})}
     listed = [{"name": n, **({"title": t} if (t := toolnames.TITLES[NAME].get(n)) else {}), "description": d,
                "inputSchema": {"type": "object", "properties": props, **({"required": req} if req else {})}}
               for n, (d, props, req) in SCHEMAS.items()]

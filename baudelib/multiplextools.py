@@ -89,7 +89,8 @@ def serve(me=None, rfile=None, wfile=None, socket=None):
     def call(name, args, _cancel):
         if name not in SCHEMAS:
             raise ValueError(f"no tool {name}")
-        return {"content": content(terms.call(name, args))}
+        result = terms.call(name, args)
+        return {"content": content(result), **({"isError": True} if result.get("error") else {})}
     listed = [{"name": n, "description": d, "inputSchema": {"type": "object", "properties": props,
                                                             **({"required": req} if req else {})}}
               for n, (d, props, req) in SCHEMAS.items()]

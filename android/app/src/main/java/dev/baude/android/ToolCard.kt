@@ -102,7 +102,7 @@ fun MessageChatBubble(call: Call) {
         SelectionContainer { Prose(call.input.optString("text")) }
     }
     if (call.state == "error") Text(call.outputs.firstOrNull()?.text?.trim()?.split(Regex("\\s+"))?.joinToString(" ")
-        ?.ifBlank { null }?.replaceFirstChar { it.uppercase() } ?: Wording.Senders.notSent, style = Type.caption, color = c.error,
+        ?.ifBlank { null } ?: Wording.Senders.notSent, style = Type.caption, color = c.error,
         modifier = Modifier.padding(start = 4.dp, top = 4.dp))
     // (waited for: what that chat said back, under it, as Baude's MeshCard has it)
     val said = call.outputs.firstOrNull()?.text?.let { t ->

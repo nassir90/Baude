@@ -3,6 +3,13 @@
   "type": "object",
   "description": "One of a Bot's tasks' runs and its log.",
   "properties": {
+    "pictures": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "Give the latest of the run's say() pictures' bytes too (the Bot's tools ask; the apps don't)."
+    },
     "op": {
       "const": "task_run",
       "description": "What it is."

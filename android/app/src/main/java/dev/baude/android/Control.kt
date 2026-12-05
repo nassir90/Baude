@@ -162,10 +162,13 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         "drag" to ::opDrag, "hover" to ::opHover, "type" to ::opType, "key" to ::opKey, "scroll" to ::opScroll,
         "console" to ::opConsole, "network" to ::opNetwork, "resize" to ::opResize, "form_input" to ::opFormInput,
         "prompts" to ::opPrompts, "answer_prompt" to ::opAnswerPrompt, "sites" to ::opSites,
-        "copy" to ::opCopy, "paste" to ::opPaste, "save_pdf" to ::opSavePdf)
+        "copy" to ::opCopy, "paste" to ::opPaste, "save_pdf" to ::opSavePdf, "wait" to ::opWait)
+    private val DIFFED = setOf("click", "type", "key", "form_input", "navigate", "wait") // (an agent's: answered with
+    // what changed)
 
     fun run(op: String, msg: JSONObject, answer: (JSONObject) -> Unit) {
-        val fn = OPS[op] ?: return answer(error("no such request: $op"))
+        val fn = (OPS[op] ?: return answer(error("no such request: $op"))).let {
+            if (op in DIFFED && !msg.optBoolean("from_pane")) diffed(it) else it }
         if (op !in INPUT) {
             try {
                 fn(msg, guarded(answer))
@@ -181,6 +184,28 @@ class Control(private val b: Browser, private val pageJs: String, private val re
     private fun guarded(answer: (JSONObject) -> Unit): (JSONObject) -> Unit {
         var done = false
         return { r -> if (!done) { done = true; drawn(); answer(r) } }
+    }
+
+    /** fn, its answer saying what changed on screen meanwhile (changed: em.snap before it, em.changes after); if the
+     * page can't say (a prompt waiting on it, the tab closed), fn's answer as it is. */
+    private fun diffed(fn: (JSONObject, (JSONObject) -> Unit) -> Unit): (JSONObject, (JSONObject) -> Unit) -> Unit = { msg, answer ->
+        val t = tab(msg)
+        var begun = false
+        val start = { sid: Any? ->
+            if (!begun) {
+                begun = true
+                try {
+                    fn(msg) { reply ->
+                        if (sid !is String || reply.has("error") || t.closed) answer(reply)
+                        else js(t, "return await em.changes(${JSONObject.quote(sid)}, $CAME_LINES, $CAME_CHARS)",
+                            { answer(reply) }, { text -> answer(reply.put("changed", text)) }, failed = { answer(reply) })
+                    }
+                } catch (e: Exception) {
+                    answer(error(said(e)))
+                }
+            }
+        }
+        js(t, "return em.snap()", { start(null) }, { sid -> start(sid) }, failed = { start(null) })
     }
 
     /** The first of what's waiting done (the next once it's answered, whatever the answer), once (doing). */
@@ -274,7 +299,8 @@ class Control(private val b: Browser, private val pageJs: String, private val re
     private fun opScreenshot(msg: JSONObject, answer: (JSONObject) -> Unit) {
         val t = tab(msg)
         picture(t, answer) { w, h, _ ->
-            val scale = min(1.0, SHOT_MAX / max(w, h))
+            val asked = msg.optDouble("width", 0.0).takeIf { !it.isNaN() && it > 0 }?.coerceAtLeast(100.0)
+            val scale = min(1.0, if (asked != null) asked / w else SHOT_MAX / max(w, h))
             val pw = max(1, (w * scale).roundToInt())
             val ph = max(1, (h * scale).roundToInt())
             val image = jpeg(Input.picture(t.web, 0f, 0f, t.web.width.toFloat(), t.web.height.toFloat(), pw, ph),
@@ -369,8 +395,12 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         val t = tab(msg)
         val q = msg.optString("query")
         require(q.isNotBlank()) { "find needs a query" }
-        js(t, "return em.find(${JSONObject.quote(q)}, ${msg.optInt("limit", 0).takeIf { it > 0 } ?: 20})", answer,
-            { found -> answer(describe(t).put("found", found ?: JSONArray())) })
+        js(t, "return em.find(${JSONObject.quote(q)}, ${msg.optInt("limit", 0).takeIf { it > 0 } ?: 10})", answer, { got ->
+            val o = got as JSONObject
+            answer(describe(t).put("found", o.optJSONArray("found") ?: JSONArray()).apply {
+                if (o.optBoolean("partly")) put("note", "nothing matches every word: the closest")
+            })
+        })
     }
 
     private fun opGetText(msg: JSONObject, answer: (JSONObject) -> Unit) {
@@ -514,8 +544,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
 
     private fun opType(msg: JSONObject, answer: (JSONObject) -> Unit) {
         val t = tab(msg)
-        val ref = msg.optString("ref").takeIf { it.isNotEmpty() }
-        val focus = if (ref != null) "em.get(${JSONObject.quote(ref)}).focus();" else ""
+        fun arg(k: String) = msg.optString(k).takeIf { it.isNotEmpty() }?.let { JSONObject.quote(it) } ?: "null"
         val left = ArrayDeque(msg.optString("text").toList())
         fun readBack() = js(t, "const el = em.typed;" +
             "if (!el || !el.isConnected) return null;" +
@@ -532,9 +561,10 @@ class Control(private val b: Browser, private val pageJs: String, private val re
                     "return true", answer, { main.postDelayed({ nextChar() }, TYPE_GAP_MS) })
             main.postDelayed({ nextChar() }, TYPE_GAP_MS)
         }
-        js(t, focus + "const el = document.activeElement;" +
-            "if (!em.editable(el) && !${msg.optBoolean("anywhere")}) throw new Error('nothing to type into is focused: " +
-            "click the field, or give its ref'); em.typed = em.editable(el) ? el : null; return true", answer, { nextChar() })
+        if (msg.optBoolean("anywhere")) // (the Browser page's own keys: wherever the page has them)
+            return js(t, "const el = document.activeElement; em.typed = em.editable(el) ? el : null; return true", answer,
+                { nextChar() })
+        js(t, "em.typed = em.aim(${arg("ref")}, ${arg("query")}); return true", answer, { nextChar() })
     }
 
     private fun opKey(msg: JSONObject, answer: (JSONObject) -> Unit) {
@@ -584,36 +614,62 @@ class Control(private val b: Browser, private val pageJs: String, private val re
             " el = el.parentElement;" +
             "const inner = !!el && el !== document.body && el !== document.documentElement;" +
             "const s = inner ? el : document.scrollingElement;" }
-        fun inView(came: JSONObject): String {
-            val lines = came.optJSONArray("lines").strings()
-            if (lines.isEmpty()) return "Nothing new came into view."
-            val more = came.optInt("more")
-            return "Came into view:\n" + lines.joinToString("\n") + if (more > 0) "\n(… and $more more: read_page lists them)" else ""
-        }
-        val at = { x: Double, y: Double, _: String?, k: Float ->
+        val at = { sid: Any?, x: Double, y: Double, k: Float ->
             pointer.add("scroll", x, y, dx = dx.toDouble(), dy = dy.toDouble(), tab = t.id)
             drawn()
             js(t, under(x, y) + "return inner", answer, {
                 Input.wheel(t.web, (x * k).toFloat(), (y * k).toFloat(), dx, dy, k)
                 main.postDelayed({
                     js(t, under(x, y) + "await em.sleep(120);" +
-                        "const came = em.came(em.seen || new Set(), $CAME_LINES, $CAME_CHARS);" +
-                        "em.seen = null;" +
+                        "const came = await em.changes(${JSONObject.quote(sid?.toString() ?: "")}, $CAME_LINES, $CAME_CHARS, true);" +
                         "return {where: {x: s.scrollLeft, y: s.scrollTop, height: s.scrollHeight, inner}, came}", answer, { got ->
                         val o = got as JSONObject
                         answer(describe(t).put("scrolled", o.getJSONObject("where")).put("by", "wheel")
-                            .put("in_view", inView(o.getJSONObject("came"))))
+                            .put("in_view", o.optString("came")))
                     })
                 }, 250)
             })
         }
         // (what's in view first: before a ref's element is scrolled to, which may bring things into view itself)
         if (msg.optString("ref").isNotEmpty() || (msg.has("x") && !msg.isNull("x")))
-            js(t, "em.seen = new Set(em.onscreen()); return true", answer, { point(t, msg, answer, at) })
-        else js(t, "em.seen = new Set(em.onscreen()); return {x: innerWidth / 2, y: innerHeight / 2, iw: innerWidth}", answer, { c ->
+            js(t, "return em.snap()", answer, { sid -> point(t, msg, answer) { x, y, _, k -> at(sid, x, y, k) } })
+        else js(t, "return {sid: em.snap(), x: innerWidth / 2, y: innerHeight / 2, iw: innerWidth}", answer, { c ->
             val o = c as JSONObject
-            at(o.getDouble("x"), o.getDouble("y"), null, (t.web.width / max(1.0, o.getDouble("iw"))).toFloat())
+            at(o.opt("sid"), o.getDouble("x"), o.getDouble("y"), (t.web.width / max(1.0, o.getDouble("iw"))).toFloat())
         })
+    }
+
+    /** seconds gone by; or until ref's element, a selector's or text is shown on the page (gone: until it isn't), looked
+     * for every 200 ms (a page loaded meanwhile looked at too), timeout seconds at most. */
+    private fun opWait(msg: JSONObject, answer: (JSONObject) -> Unit) {
+        val t = tab(msg)
+        val key = listOf("ref", "selector", "text").firstOrNull { msg.optString(it).isNotEmpty() }
+        val started = SystemClock.uptimeMillis()
+        fun waited() = ((SystemClock.uptimeMillis() - started) / 100) / 10.0
+        if (key == null) {
+            val s = msg.optDouble("seconds", 1.0).takeIf { !it.isNaN() }?.coerceIn(0.0, WAIT_MAX_S) ?: 1.0
+            main.postDelayed({ answer(describe(t).put("waited", waited())) }, (s * 1000).toLong())
+            return
+        }
+        val what = msg.optString(key)
+        val want = JSONObject().put(key, what)
+        val timeout = msg.optDouble("timeout", WAIT_S).takeIf { !it.isNaN() && it > 0 }?.coerceAtMost(WAIT_MAX_S) ?: WAIT_S
+        val gone = msg.optBoolean("gone")
+        lateinit var check: () -> Unit
+        val again = again@{
+            if (t.closed || t.id !in b.tabs) return@again answer(error("tab ${t.id} has closed: tabs_context lists the open ones"))
+            if (waited() >= timeout) return@again answer(error(
+                if (gone) "${JSONObject.quote(what)} was still there after ${"%.0f".format(timeout)} s"
+                else "${JSONObject.quote(what)} didn't show in ${"%.0f".format(timeout)} s"))
+            main.postDelayed({ check() }, 200)
+        }
+        check = {
+            js(t, "return em.met($want)", { again() }, { met ->
+                if (met is String) answer(error(met))
+                else if ((met == true) != gone) answer(describe(t).put("waited", waited())) else again()
+            }, failed = { again() })
+        }
+        check()
     }
 
     /** What the page has said in its console (and its errors), newest last: pattern, a regular expression, only those
@@ -703,12 +759,14 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         const val SETTLE_MS = 100L  // (the last one typed: taken in by the page before its field's read back)
         const val LOAD_S = 30.0     // (a page's load waited for this long at most)
         const val JS_S = 80.0       // (a script's answer waited for this long at most: the host waits 85 s)
-        const val SHOT_MAX = WireConstants.SHOT_MAX.toDouble() // (a screenshot's longest side: about XGA's, as computer
-        // use has it; zoom for more)
+        const val SHOT_MAX = WireConstants.SHOT_MAX.toDouble() // (a screenshot's longest side, unless its width is
+        // asked for: zoom for more)
         const val ZOOM_MAX = WireConstants.ZOOM_MAX.toDouble() // (a zoom's longest side: what a model sees whole)
         const val NEAR = 1          // (read_page: what's shown, and this many screens above and below it)
         const val CAME_LINES = 30   // (a scroll's answer: at most this much of what came into view)
         const val CAME_CHARS = 1500
+        const val WAIT_S = 10.0     // (wait's timeout if none's given, and at most: well inside the host's wait)
+        const val WAIT_MAX_S = 30.0
         val RESIZE_MAX = 1920 to 2400 // (the page's size at most: a phone draws all of it, shrunk)
         const val REPL_THREW = "⁣threw"
         const val REPL_SPLITS = 6
@@ -728,7 +786,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
   const take = id => { const r = R(MG, M, [id]); R(MD, M, [id]); return r === undefined ? null : {...r, s: S}; };
   const owns = x => x === S;
   const sealed = {...made, hit, settle, take, owns}, kept = {};
-  for (const name of ['seen', 'typed']) Object.defineProperty(sealed, name, {get: () => kept[name], set: v => { kept[name] = v; }});
+  for (const name of ['typed']) Object.defineProperty(sealed, name, {get: () => kept[name], set: v => { kept[name] = v; }});
   Object.defineProperty(globalThis, K, {value: Object.freeze(sealed), enumerable: false, writable: false,
     configurable: false});
 }"""

@@ -144,6 +144,7 @@ Make one of your tasks, or change one (by its id; a field left out kept as it wa
 | `notify_exit` | boolean |  | A run that finishes with exit 0 is told to you, for your information (default false) |
 | `timeout_s` | integer |  |  |
 | `paused` | boolean |  |  |
+| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (printed, or said) one finds stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
 | `delete` | boolean |  | Delete the task (id) |
 
 ### `run_task`
@@ -156,7 +157,24 @@ Run one of your tasks now, its form filled from inputs (the rest by default). Yo
 | `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string | yes |  |
 | `inputs` | object |  |  |
+| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (printed, or said) one finds stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
 | `wait` | boolean |  | Wait for the run to end. Default: false for your own task, true for another Bot's |
+
+### `inline_task`
+
+Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one): the same baudetask module and SDK (from baudetask_sdk import emission, terminal, chats, sessions, ops, kube, docker, db: everything your own tools reach, your browser and terminals included), its inputs as baudetask.inputs, its asks put to you. say(text, pictures=) (paths, bytes, or what emission.screenshot answered) comes back to you as images; secret(value) masks a value (a texted code, a password) as [secret] in all the run keeps from then on. For waits and fixed sequences, not where you'd look between steps. It waits until the run ends or asks you (you answer once this turn's over), unless wait is false: then you're told as it ends. Gives its record, log and the latest pictures it said; task_run reads it again. Kept in your runs as the task "inline".
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
+| `script` | string | yes |  |
+| `runtime` | `python` \| `shell` \| `bot` |  | python if none; bot: the script is a prompt you're given as a turn |
+| `name` | string |  | What its run is called |
+| `inputs` | object |  |  |
+| `timeout_s` | integer |  |  |
+| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (printed, or said) one finds stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
+| `wait` | boolean |  | Wait for the run to end. Default: true |
 
 ### `task_run`
 
@@ -1307,13 +1325,18 @@ A Bot's conversation archived as a past thread of its own ("<Bot> / <its title>"
 
 #### `run_task` (RunTask)
 
-One of a Bot's tasks run now, by hand.
+One of a Bot's tasks run now, by hand; or, with script, a script run once as one would be (InlineTask), kept with its run and no task.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
-| `id` | string | yes | The task's id. |
+| `id` | string |  | The task's id (none with script). |
+| `script` | string |  | A script to run once in place of a task (its runtime's): kept with its run, under the task "inline". |
+| `runtime` | `python` \| `shell` \| `bot` |  | The script's runtime (python if none). |
+| `name` | string |  | What the script's run is called. |
+| `timeout_s` | integer |  | The script's run stopped after this long (the time it waits for input not counted). |
+| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (out, err or say) one finds stops it, that line why (a saved task's: watched as well as its own). One that isn't a regular expression, or could backtrack for hours ((a+)+, (a\|ab)*), is refused before the run starts. Not for a bot run. |
 | `inputs` | object |  | Its form, filled. |
 | `waited` | boolean/null |  | Its Bot waits for the run's end in a tool call (its own run_task, wait true): it isn't told the run finished. |
 
@@ -1503,14 +1526,16 @@ The last part of a background task's output file, one a session's transcript nam
 
 #### `task_report` (TaskReport)
 
-A running script's line in its run's log (on the host's own socket, with its run's token).
+A running script's line in its run's log, or a secret of its run (on the host's own socket, with its run's token).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPictureData |  | Pictures with what it says (say(pictures=)): kept with the run, given back with its record. |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `run` | string | yes | Its run's id (BAUDE_TASK_RUN). |
 | `token` | string | yes | Its run's token (BAUDE_TASK_TOKEN). |
-| `say` | string | yes | The line. |
+| `say` | string |  | The line. |
+| `secret` | string |  | A value its host masks from now on in all it keeps or gives back for the run (baudetask.secret), as [secret]: its log's lines, its record, what its Bot's told or asked, its Inbox asks. One under 3 characters isn't masked: a warning in its log says so. |
 
 #### `task_run` (TaskRunGet)
 
@@ -1518,6 +1543,7 @@ One of a Bot's tasks' runs and its log.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | boolean/null |  | Give the latest of the run's say() pictures' bytes too (the Bot's tools ask; the apps don't). |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `run` | string | yes | The run's id. |
@@ -2688,6 +2714,7 @@ task_run's and task_stop's answer.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPictureData |  | The latest of the run's say() pictures, oldest first, if task_run asked for them. |
 | `session` | string | yes | The session's id. |
 | `run` | TaskRun | yes | The run. |
 | `log` | array of TaskLogLine |  | Its log (its last 2000 lines). |
@@ -4364,6 +4391,7 @@ One of a Bot's tasks (baudelib.tasks): a script its host runs, by hand or as a t
 | `fallback` | boolean/null |  | Notify on failure under its old name, for older heads: read when notify_failure isn't given, and sent as notify_failure is. |
 | `notify_exit` | boolean/null |  | A run that finishes, exit 0 and not stopped, is told to its Bot, with the end of its output; the Bot isn't asked to act. |
 | `timeout_s` | integer/null |  | The longest a run may take; it's stopped after. |
+| `stop_on` | array/null of string |  | Regular expressions (Python's) a run's output (its out, err and say lines) is watched for: a line one finds stops the run, that line why. A run's failure handed to its Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print nothing. A pattern that could backtrack for hours (a repeated group with a repeat or overlapping alternatives in it) is refused; a line's first 2000 characters are looked at. |
 | `paused` | boolean/null |  | Its triggers don't fire (it can still be run by hand). |
 | `last` | TaskRun? |  | Its latest run. |
 | `next` | number/null |  | When a schedule of its fires next. |
@@ -4412,8 +4440,9 @@ A line of a run's log.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPicture |  | A say's pictures, as they're kept with the run (task_run with pictures gives their bytes). |
 | `at` | number | yes | When. |
-| `kind` | `out` \| `err` \| `say` \| `ask` \| `answer` \| `status` \| `agent` \| `warning` | yes | What it is: the script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound variable not there as the run started. |
+| `kind` | `out` \| `err` \| `say` \| `ask` \| `answer` \| `status` \| `agent` \| `warning` | yes | What it is: the script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound variable not there as the run started, or why a say's pictures weren't kept. |
 | `text` | string | yes | What it says. |
 | `values` | object/null |  | An answer's values, from a form. |
 | `error` | boolean/null |  | An ask's: it was an error handed over. An agent's: the chat failed, or was stopped. |
@@ -4428,7 +4457,7 @@ A task's run: what started it, what it was given, how it went (a run's record is
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `id` | string | yes | Its id. |
-| `task` | string | yes | The task's id. |
+| `task` | string | yes | The task's id (inline: a script run once, of no task). |
 | `name` | string/null |  | The task's name as it ran. |
 | `version` | string/null |  | The script's version it ran. |
 | `trigger` | string/null |  | The trigger that fired it (its id), or null: run by hand. |
@@ -4441,10 +4470,15 @@ A task's run: what started it, what it was given, how it went (a run's record is
 | `ended` | number/null |  | When it ended. |
 | `seconds` | number/null |  | How long it took. |
 | `exit` | integer/null |  | Its script's exit code. |
-| `error` | string/null |  | Why it failed or was skipped. |
+| `error` | string/null |  | Why it failed, was stopped or was skipped (its run's secrets masked). |
 | `skips` | integer/null |  | A skipped run's: how many firings it stands for (its trigger fired again while the same run went on: one record, not one each). |
 | `asks` | integer/null |  | How many times it asked its Bot. |
 | `handed` | boolean/null |  | Its failure was handed to its Bot. |
+| `stop_on` | array/null of string |  | The patterns its output was watched for (its task's and run_task's). |
+| `stopped_on` | object/null |  | It was stopped by one of its stop_on patterns: which, and the line it found. |
+| `stopped_on.pattern` | string | yes | The pattern that found it. |
+| `stopped_on.kind` | `out` \| `err` \| `say` | yes | The line's kind. |
+| `stopped_on.line` | string | yes | The line (its run's secrets masked). |
 | `chats` | array/null of string |  | The chats it started on its Bot's host (start's task_run), by their ids, oldest first: they go on after it's over, their states as the sessions listing has them. |
 | `command` | string/null |  | What it runs, as a command line: its interpreter, then its script's path on its host; null: a bot task's, given its Bot as a turn. |
 | `pid` | integer/null |  | Its script's process id, as it runs. |
@@ -5082,7 +5116,7 @@ Somewhere wire.reach can go: this machine's host process, one listening on anoth
 | `PING_S` | `5` | A connection's ends each say something at least this often (ping), in seconds. |
 | `QUERY_ROWS_MAX` | `1000` | A database query's rows, at most (databases' query): the rest aren't read. |
 | `QUEUE_CHARS_MAX` | `8000000` | A chat's queue, as its host keeps it, at most, in characters of JSON (its messages' pictures and documents too): a message that would take it past this is refused, and stays the head's own. |
-| `SHOT_MAX` | `1024` | A browser screenshot's longest side, in pixels. |
+| `SHOT_MAX` | `768` | A browser screenshot's longest side, in pixels, unless its width is asked for. |
 | `SHOT_QUALITY` | `82` | A browser screenshot's JPEG quality. |
 | `SIGNED_S` | `300` | A tunnel's open: signed this near now, in seconds, either way, or it's closed where it's opened to. |
 | `SILENT_S` | `16` | Silent this long, in seconds, the other end's taken for gone. |

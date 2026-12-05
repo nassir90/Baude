@@ -18,7 +18,8 @@ Claude's are) and --no-session-persistence (a session pi doesn't keep).
 Every chat on an MLX model, in every Baude window, shares one server: `pi-claude --serve` keeps mlx_vlm.server, which
 holds one model at a time (16 GB holds no more), behind a gate on PORT: a request for the model it has goes ahead, one
 for another waits for those running to finish (a swap stops what's generating). The first chat to need it starts it;
-it unloads the model after UNLOAD_AFTER without a request, and stops IDLE after the last chat on a local model has gone.
+it unloads the model after UNLOAD_AFTER without a request, and stops IDLE after the last user has gone (a chat, or a
+request from another member of the mesh: baudelib.mlxserver).
 
 A served model's server is its own: Ollama's or the endpoint's, there or not (said as the turn's error). Ollama's model
 is loaded as the session starts, and its window is then the one Ollama loaded it with (/api/ps): pi's, and what
@@ -28,7 +29,6 @@ window, and comes next), it starts first, so the window's the one it has. A mode
 gets none, and the chat's told.
 """
 import contextlib
-import fcntl
 import http.client
 import http.server
 import json
@@ -47,15 +47,14 @@ import uuid
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))  # (baudelib, beside pi-claude/: where a served model is)
-from baudelib import paths, providers  # noqa: E402
+from baudelib import mlxserver, paths, providers  # noqa: E402
 HOME = providers.modelslib.pi_dir()
 PI = providers.modelslib.pi_path()
 MODELS = {m["value"]: m for m in providers.modelslib.mlx_list()}  # (models.json's, settings.json's, those found)
-CONTEXT = 32768  # (the window pi is told: these models take more, but not in 16 GB beside everything else)
+CONTEXT = providers.modelslib.MLX_WINDOW
 MAX_OUT = 4096
 MAX_OUT_THINKING = 16384  # (thinking and answer share it: pi's high budget, less 1024 for the answer)
 PORT = providers.modelslib.MLX_PORT
-RUN = os.path.join(HOME, "run")  # (the server's keeper: server.json; the chats using it: users/<pid>)
 IDLE = 60
 UNLOAD_AFTER = 600
 LEVELS = ("off", "minimal", "low", "medium", "high")
@@ -242,44 +241,6 @@ def result_text(result):
 
 
 # ---- the shared server (pi-claude --serve)
-
-@contextlib.contextmanager
-def run_lock():
-    os.makedirs(os.path.join(RUN, "users"), exist_ok=True)
-    with open(os.path.join(RUN, "lock"), "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
-        yield
-
-
-def pid_alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
-
-
-def keeper():
-    try:
-        with open(os.path.join(RUN, "server.json")) as f:
-            return json.load(f).get("pid")
-    except (OSError, ValueError):
-        return None
-
-
-def users():
-    """How many chats use the server: users/<pid> files of live processes (the dead ones' cleared)."""
-    n = 0
-    for name in os.listdir(os.path.join(RUN, "users")):
-        if name.isdigit() and pid_alive(int(name)):
-            n += 1
-        else:
-            with contextlib.suppress(OSError):
-                os.remove(os.path.join(RUN, "users", name))
-    return n
-
 
 class Gate:
     """Requests for the model the server has go ahead together; one for another waits for them to finish, and once
@@ -474,20 +435,20 @@ def serve():
             with contextlib.suppress(OSError):
                 urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{inner}/unload", method="POST"),
                                        timeout=30).read()
-        with run_lock():
-            if users():
+        with mlxserver.run_lock():
+            if mlxserver.users():
                 idle_since = None
                 continue
             idle_since = idle_since or time.time()
             if time.time() - idle_since < IDLE:
                 continue
-            if keeper() == os.getpid():
-                os.remove(os.path.join(RUN, "server.json"))
+            if mlxserver.keeper() == os.getpid():
+                os.remove(mlxserver.run_dir("server.json"))
             break
-    with run_lock():
-        if keeper() == os.getpid():
+    with mlxserver.run_lock():
+        if mlxserver.keeper() == os.getpid():
             with contextlib.suppress(OSError):
-                os.remove(os.path.join(RUN, "server.json"))
+                os.remove(mlxserver.run_dir("server.json"))
     proxy.server_close()
     server.stdin.close()
     server.wait(30)
@@ -497,30 +458,8 @@ def use_server():
     """Count this chat in, start the server if it isn't running, and wait until it answers."""
     if model.get("gone"):
         raise RuntimeError(f"{model['value']} isn't downloaded here now (its folder's gone, or not mounted)")
-    if not mlx_vlm_server():
-        raise RuntimeError("mlx_vlm.server isn't installed (uv tool install mlx-vlm)")
-    with run_lock():
-        open(os.path.join(RUN, "users", str(os.getpid())), "w").close()
-        pid = keeper()
-        if not (pid and pid_alive(pid)):
-            pid = subprocess.Popen([sys.executable, os.path.realpath(__file__), "--serve"], start_new_session=True,
-                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL).pid
-            with open(os.path.join(RUN, "server.json"), "w") as f:
-                json.dump({"pid": pid, "port": PORT}, f)
-            say("starting the MLX server…")
-    t0 = time.time()
-    while time.time() - t0 < 300:
-        try:
-            urllib.request.urlopen(f"http://127.0.0.1:{PORT}/v1/models", timeout=2).read()
-            return find_route()
-        except OSError:
-            if not pid_alive(pid):
-                raise RuntimeError("the MLX server stopped "
-                                   f"(see {paths.tilde(os.path.join(HOME, 'logs', 'server.log'))})")
-            time.sleep(0.25)
-    raise RuntimeError("the MLX server didn't come up in 5 minutes "
-                       f"(see {paths.tilde(os.path.join(HOME, 'logs', 'server.log'))})")
+    mlxserver.join(said=say)
+    find_route()
 
 
 ROUTE = ""  # (the path this chat's requests go by, /c/<its pid>, for the server's count of each in flight; none from a
@@ -546,8 +485,7 @@ def in_flight():
 
 
 def leave_server():
-    with contextlib.suppress(OSError):
-        os.remove(os.path.join(RUN, "users", str(os.getpid())))
+    mlxserver.leave()
 
 
 def use_served():

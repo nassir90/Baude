@@ -86,6 +86,10 @@ if (!globalThis.__em) globalThis.__em = (() => {
     if (['textbox', 'searchbox', 'combobox', 'slider', 'spinbutton'].includes(r) && 'value' in el && el.value)
       s += ' value="' + clip(String(el.value), 80) + '"';
     if (el.type === 'checkbox' || el.type === 'radio') s += el.checked ? ' checked' : ' unchecked';
+    const aria = k => el.getAttribute('aria-' + k);
+    if (aria('expanded')) s += aria('expanded') === 'true' ? ' expanded' : ' collapsed';
+    if (aria('selected') === 'true') s += ' selected';
+    if (aria('pressed') === 'true') s += ' pressed';
     if (el.disabled) s += ' disabled';
     if (el === document.activeElement) s += ' focused';
     return s;
@@ -182,31 +186,174 @@ if (!globalThis.__em) globalThis.__em = (() => {
     walk(document.body);
     return out;
   };
-  const came = (before, most, max) => {
-    // (what's in the viewport now that wasn't in before, a Set of elements: at most most lines, max characters)
-    const now = onscreen().filter(el => !before.has(el)), out = [];
-    let size = 0;
-    for (const el of now) {
-      const l = line(el, 0);
-      if (out.length >= most || size + l.length > max) break;
-      out.push(l);
+  const LIVE = '[role=alert], [role=alertdialog], [role=dialog], dialog[open], [role=status], [aria-live=assertive]';
+  const watched = () => [...new Set([...onscreen(), ...[...document.querySelectorAll(LIVE)].filter(visible)])];
+  const state = el => line(el, 0).replace(/ focused$/, '');
+  const snaps = new Map();
+  const texts = () => ((document.body && document.body.innerText) || '').split('\n').map(t => t.trim()).filter(t => t);
+  const snap = () => {
+    // (what's on screen now, and what each says, for changes to compare with: its id said back, so a page come back
+    // from the history with an old snapshot isn't compared with it)
+    const at = {els: new Map(watched().map(el => [el, state(el)])), focus: document.activeElement, text: texts(),
+      id: Math.random().toString(36).slice(2), quiet: performance.now()};
+    at.obs = new MutationObserver(rs => {
+      if (rs.some(r => r.type !== 'attributes' || r.attributeName !== 'style')) at.quiet = performance.now();
+    });
+    at.obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+    for (const [k, old] of snaps) if (snaps.size > 8) { old.obs.disconnect(); snaps.delete(k); }
+    snaps.set(at.id, at);
+    return at.id;
+  };
+  const changes = async (id, most, max, came) => {
+    // (what changed on screen since snap id, once the page has been still for a moment (a second at most), said in
+    // at most most lines, max characters: what appeared, changed and went, text the page has that it hadn't, and
+    // where focus went; a page other than
+    // the one snapped, its headings; came: only what came into view, as a scroll says it)
+    const b = snaps.get(id);
+    snaps.delete(id);
+    let size = 0, left = 0;
+    const out = [];
+    const put = (head, els) => {
+      const lines = [];
+      for (const el of els) {
+        const l = line(el, 0);
+        if (out.length + lines.length >= most || size + l.length + head.length > max) { left++; continue; }
+        lines.push(l);
+        size += l.length + 1;
+      }
+      if (lines.length) { out.push(head); out.push(...lines); size += head.length + 1; }
+    };
+    if (!b) {
+      const els = onscreen(), heads = els.filter(el => role(el) === 'heading');
+      put('Headings:', heads);
+      const n = els.length - heads.length;
+      return ['A new page: ' + n + ' links, buttons and fields on screen (read_page lists them).', ...out].join('\n') +
+        (left ? '\n(… and ' + left + ' more headings)' : '');
+    }
+    const t0 = performance.now();
+    while (performance.now() - t0 < 1000 && performance.now() - b.quiet < 250) await sleep(50);
+    b.obs.disconnect();
+    const now = watched(), still = new Set(now);
+    const appeared = now.filter(el => !b.els.has(el));
+    if (came) {
+      put('Came into view:', appeared);
+      return out.length ? out.join('\n') + (left ? '\n(… and ' + left + ' more: read_page lists them)' : '')
+        : 'Nothing new came into view.';
+    }
+    put('Appeared:', appeared);
+    put('Changed:', now.filter(el => b.els.has(el) && b.els.get(el) !== state(el)));
+    put('Gone:', [...b.els.keys()].filter(el => !still.has(el)));
+    const had = new Map();  // (the page's text lines then, counted: those it has more of now are new)
+    for (const t of b.text) had.set(t, (had.get(t) || 0) + 1);
+    const said = out.join('\n'), fresh = [];
+    for (const t of texts()) {
+      if (had.get(t)) { had.set(t, had.get(t) - 1); continue; }
+      if (!said.includes(clip(t))) fresh.push(t);
+    }
+    const lines = [];
+    for (const t of fresh) {
+      const l = '- "' + clip(t, 160) + '"';
+      if (out.length + lines.length + 1 >= most || size + l.length + 6 > max) { left++; continue; }
+      lines.push(l);
       size += l.length + 1;
     }
-    return {lines: out, more: now.length - out.length};
+    if (lines.length) out.push('Text:', ...lines);
+    const f = document.activeElement;
+    if (f !== b.focus && f && f !== document.body && f !== document.documentElement) {
+      out.push('Focused: ' + state(f).slice(2));
+    }
+    if (!out.length) return 'Nothing on screen changed yet. (wait waits for text or an element to show.)';
+    return out.join('\n') + (left ? '\n(… and ' + left + ' more: read_page lists them)' : '');
+  };
+  const met = w => {
+    // (wait's condition: ref's element, a selector's, or text, shown on the page)
+    if (w.ref) { const r = refs.get(w.ref), el = r && r.deref(); return !!el && el.isConnected && visible(el); }
+    if (w.selector) {
+      let found;
+      try { found = document.querySelectorAll(w.selector); } catch (e) { return 'not a CSS selector: ' + w.selector; }
+      return [...found].some(visible);
+    }
+    return ((document.body && document.body.innerText) || '').toLowerCase().includes(String(w.text).toLowerCase());
+  };
+  const ROLE_WORDS = {textbox: ['textbox', 'searchbox', 'combobox', 'spinbutton'], field: ['textbox', 'searchbox',
+    'combobox', 'spinbutton'], input: ['textbox', 'searchbox', 'combobox', 'spinbutton', 'checkbox', 'radio'],
+    box: ['textbox', 'searchbox', 'combobox', 'checkbox'], text: ['textbox', 'searchbox'], textarea: ['textbox'],
+    search: ['searchbox'], searchbox: ['searchbox'], button: ['button'], btn: ['button'], link: ['link'],
+    checkbox: ['checkbox', 'switch'], check: ['checkbox', 'switch'], toggle: ['switch', 'checkbox'],
+    switch: ['switch', 'checkbox'], radio: ['radio'], dropdown: ['combobox', 'listbox'], select: ['combobox', 'listbox'],
+    combobox: ['combobox'], menu: ['menu', 'menuitem', 'button'], option: ['option', 'menuitem'], tab: ['tab'],
+    slider: ['slider'], heading: ['heading'], title: ['heading'], image: ['img'], picture: ['img'], img: ['img']};
+  const ONLY_ROLE = new Set(['textbox', 'field', 'input', 'box', 'textarea', 'searchbox', 'button', 'btn', 'link',
+    'checkbox', 'check', 'toggle', 'switch', 'radio', 'dropdown', 'select', 'combobox', 'slider']);  // (the rest of
+  // ROLE_WORDS name things too: search, menu, tab, title, …)
+  const FILLER = new Set(['the', 'a', 'an', 'to', 'of', 'for', 'in', 'on', 'at', 'with', 'and', 'or', 'my', 'your',
+    'this', 'that', 'element', 'labelled', 'labeled', 'named', 'called']);
+  const words = t => (t || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w);
+  const near = (a, b) => {
+    // (a typo apart: one letter changed, added or taken out; long words only)
+    if (a.length < 5 || Math.abs(a.length - b.length) > 1) return false;
+    let i = 0, j = 0, miss = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) { i++; j++; continue; }
+      if (++miss > 1) return false;
+      if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+    }
+    return miss + (a.length - i) + (b.length - j) <= 1;
   };
   const find = (q, limit) => {
-    q = q.toLowerCase();
-    const out = [];
+    // (elements ranked by how well they answer q, words in any order: each word found in an element's name, label,
+    // placeholder, id, name or link (whole, as a prefix, or a typo apart), its role named (textbox, field, button,
+    // link, …), the whole of q in its name; those on screen first among equals. Nothing matching every word: those
+    // matching most, so there's always something to try; a role named, only that role's if any match)
+    const ws = words(q).filter(w => !FILLER.has(w));
+    const roles = new Set(ws.flatMap(w => ROLE_WORDS[w] || []));
+    const terms = ws.filter(w => !ONLY_ROLE.has(w) || ws.every(x => ONLY_ROLE.has(x)));
+    const phrase = terms.join(' '), H = innerHeight, got = [];
     for (const el of document.querySelectorAll('*')) {
-      if (out.length >= limit) break;
       const r = role(el);
       if (!(r || acts(el)) || !visible(el)) continue;
-      const hay = [r, name(el), el.getAttribute('placeholder'), el.id, el.getAttribute('name'),
-        el.tagName === 'A' ? el.getAttribute('href') : ''].join(' ').toLowerCase();
-      if (hay.includes(q)) out.push(line(el, 0));
+      const nm = name(el).toLowerCase();
+      const hay = words([nm, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'),
+        el.id, el.getAttribute('name'), el.tagName === 'A' ? el.getAttribute('href') : ''].join(' '));
+      let score = 0, hit = 0;
+      for (const w of terms) {
+        const s = hay.includes(w) || (ROLE_WORDS[w] || []).includes(r) ? 3
+          : hay.some(h => h.startsWith(w) || (w.length > 3 && h.includes(w))) ? 2 : hay.some(h => near(w, h)) ? 1 : 0;
+        if (s) hit++;
+        score += s;
+      }
+      if (roles.size) score += roles.has(r) ? 2 : terms.length ? -1 : -99;
+      if (phrase && nm.includes(phrase)) score += 2;
+      if (score <= 0 || (terms.length && !hit)) continue;
+      const b = el.getBoundingClientRect();
+      got.push({el, score, all: hit === terms.length && (!roles.size || roles.has(r)), on: b.bottom > 0 && b.top < H});
     }
-    return out;
+    got.sort((a, b) => (b.all - a.all) || (b.score - a.score) || (b.on - a.on));
+    const all = got.filter(g => g.all);
+    return {found: (all.length ? all : got).slice(0, limit).map(g => line(g.el, 0)), partly: !all.length && !!got.length};
   };
+  const aim = (ref, q) => {
+    // (type's field: ref's, else find's best editable one for q, else the focused one, else the only one on screen;
+    // focused. None: an error naming those it could be)
+    let el = ref ? get(ref) : null;
+    if (el && !editable(el)) throw new Error('not a field to type into: ' + line(el, 0).slice(2));
+    if (!el && q) {
+      const r = find(q, 50).found.map(l => get(l.match(/\[(ref_[^\]]+)\]/)[1])).find(editable);
+      if (!r) throw new Error('no field for ' + JSON.stringify(q) + ': ' + (fields().map(f => line(f, 0)).join('; ') || 'none on the page'));
+      el = r;
+    }
+    if (!el && editable(document.activeElement)) el = document.activeElement;
+    if (!el) {
+      const on = fields().filter(f => { const b = f.getBoundingClientRect(); return b.bottom > 0 && b.top < innerHeight; });
+      if (on.length === 1) el = on[0];
+      else throw new Error((on.length ? 'which field? ' : 'nothing to type into is focused, and no field is on screen') +
+        (on.length ? on.slice(0, 8).map(f => line(f, 0)).join('; ') : '') + ' (give its ref, or query)');
+    }
+    if (el !== document.activeElement) el.focus();
+    return el;
+  };
+  const fields = () => [...document.querySelectorAll('input, textarea, [contenteditable]')].filter(f => editable(f) &&
+    visible(f) && !f.disabled && !f.readOnly);
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const centre = async el => {
     el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
@@ -225,7 +372,7 @@ if (!globalThis.__em) globalThis.__em = (() => {
     el.dispatchEvent(new Event('input', {bubbles: true}));
     el.dispatchEvent(new Event('change', {bubbles: true}));
   };
-  return {ref, get, read, onscreen, came, find, centre, line, editable, setValue, sleep, visible};
+  return {ref, get, read, onscreen, snap, changes, met, find, aim, centre, line, editable, setValue, sleep, visible};
 })();
 const em = globalThis.__em;
 """
@@ -321,7 +468,7 @@ class Control:
     TYPE_GAP_MS = 12  # (between characters typed: xdotool type's own pace)
     LOAD_S = 30  # (a page's load waited for this long at most)
     JS_S = 120  # (a script's end waited for this long at most: past what a Bot's tools wait for an answer)
-    SHOT_MAX = wire.CONSTANTS["SHOT_MAX"]  # (a screenshot's longest side: about XGA's, as computer use has it; zoom for
+    SHOT_MAX = wire.CONSTANTS["SHOT_MAX"]  # (a screenshot's longest side, unless its width is asked for: zoom for
     # more)
     ZOOM_MAX = wire.CONSTANTS["ZOOM_MAX"]  # (a zoom's longest side: what a model sees whole)
     NEAR = 1  # (read_page: what's shown, and this many screens above and below it)
@@ -413,15 +560,40 @@ class Control:
     INPUT = {"click", "drag", "hover", "type", "key", "scroll", "form_input", "navigate", "new_tab", "close_tab",
              "select_tab", "answer_prompt", "resize", "copy", "paste"}  # (what changes the page: done in the order it came)
 
+    DIFFED = {"click", "type", "key", "form_input", "navigate", "wait"}  # (an agent's: answered with what changed)
+
     def run(self, op, msg, answer):
         fn = getattr(self, "op_" + str(op), None)
         if fn is None:
             raise ValueError(f"no such request: {op}")
+        if op in self.DIFFED and not msg.get("from_pane"):
+            fn = self.diffed(fn)
         if op not in self.INPUT:
             return fn(msg, answer)
         self.queue.append((fn, msg, answer))
         if len(self.queue) == 1:
             self.next_input()
+
+    def diffed(self, fn):
+        """fn, its answer saying what changed on screen meanwhile (changed: em.snap before it, em.changes after); if
+        the page can't say (a prompt waiting on it, the tab closed), fn's answer as it is."""
+        def run(msg, answer):
+            t = self.tab(msg)
+
+            @once
+            def start(sid):
+                def said(reply):
+                    if sid is None or "error" in reply or t.web.view is None or t not in self.win.tabs.values():
+                        return answer(reply)
+                    self.js(t, f"return await em.changes({json.dumps(sid)}, {self.CAME_LINES}, {self.CAME_CHARS})",
+                            lambda _e: answer(reply), lambda text: answer({**reply, "changed": text}),
+                            failed=lambda _w: answer(reply))
+                try:
+                    fn(msg, said)
+                except Exception as e:
+                    answer({"error": str(e) if isinstance(e, (ValueError, OSError)) else f"{type(e).__name__}: {e}"})
+            self.js(t, "return em.snap()", lambda _e: start(None), start, failed=lambda _w: start(None))
+        return run
 
     def next_input(self):
         """The first of what's waiting done (the next once it's answered, whatever the answer), once (doing): this
@@ -553,7 +725,7 @@ class Control:
 
         def shot(pic, view):
             w, h = view["w"], view["h"]
-            scale = min(1.0, self.SHOT_MAX / max(w, h))
+            scale = min(1.0, max(100.0, float(msg["width"])) / w if msg.get("width") else self.SHOT_MAX / max(w, h))
             pw, ph = max(1, round(w * scale)), max(1, round(h * scale))
             image = self.jpeg_of(pic, 0, 0, pic.get_width(), pic.get_height(), pw, ph,
                                  wire.CONSTANTS["SHOT_QUALITY"])
@@ -624,8 +796,9 @@ class Control:
         t = self.tab(msg)
         if not str(msg.get("query") or "").strip():
             raise ValueError("find needs a query")
-        self.js(t, f"return em.find({json.dumps(str(msg['query']))}, {int(msg.get('limit') or 20)})",
-                answer, lambda found: answer({**self.describe(t), "found": found}))
+        self.js(t, f"return em.find({json.dumps(str(msg['query']))}, {int(msg.get('limit') or 10)})",
+                answer, lambda got: answer({**self.describe(t), "found": got["found"], **(
+                    {"note": "nothing matches every word: the closest"} if got["partly"] else {})}))
 
     def op_get_text(self, msg, answer):
         t = self.tab(msg)
@@ -737,10 +910,10 @@ class Control:
                                                      GLib.timeout_add(80, lambda: answer(self.describe(t)) and False)))
 
     def op_type(self, msg, answer):
-        """text typed into the focused field (or ref's, focused first), a key press a character at a time, as a
-        keyboard would type it (a character no key here makes: put in as the page's own editing would)."""
+        """text typed into a field (em.aim: ref's, query's, the focused one, the only one on screen; focused first), a
+        key press a character at a time, as a keyboard would type it (a character no key here makes: put in as the
+        page's own editing would)."""
         t, text = self.tab(msg), str(msg.get("text") or "")
-        focus = f"em.get({json.dumps(msg['ref'])}).focus();" if msg.get("ref") else ""
         left = list(text)
 
         def read_back():
@@ -769,10 +942,11 @@ class Control:
         def ready(_v):
             if next_char():
                 GLib.timeout_add(self.TYPE_GAP_MS, next_char)
-        anywhere = json.dumps(bool(msg.get("anywhere")))
-        self.js(t, focus + "const el = document.activeElement;"
-                f"if (!em.editable(el) && !{anywhere}) throw new Error('nothing to type into is focused: click the "
-                "field, or give its ref'); em.typed = em.editable(el) ? el : null; return true", answer, ready)
+        if msg.get("anywhere"):  # (the Browser page's own keys: wherever the page has them)
+            return self.js(t, "const el = document.activeElement; em.typed = em.editable(el) ? el : null; return true",
+                           answer, ready)
+        self.js(t, f"em.typed = em.aim({json.dumps(msg.get('ref') or None)}, {json.dumps(msg.get('query') or None)});"
+                   "return true", answer, ready)
 
     def op_copy(self, msg, answer):
         """The text for a watcher's own clipboard (its ⌘C or Ctrl+C): what the page's own copy (cut: cut) handler
@@ -867,7 +1041,7 @@ class Control:
                 answer({"scrolled": [dx, dy]})
             return self.point(t, msg, answer, turned)
 
-        def at(x, y, _c):
+        def at(sid, x, y):
             self.pointed(msg, t, "scroll", x, y, dx=dx, dy=dy)
 
             def chosen(inner):
@@ -880,25 +1054,54 @@ class Control:
                     extra = f"s.scrollBy({{left: {dx}, top: {dy}, behavior: 'instant'}});"
                 GLib.timeout_add(250, guarded(lambda: self.js(
                     t, under.format(x=x, y=y) + extra + "await em.sleep(120);"
-                    f"const came = em.came(em.seen || new Set(), {self.CAME_LINES}, {self.CAME_CHARS});"
-                    "em.seen = null;"
+                    f"const came = await em.changes({json.dumps(sid)}, {self.CAME_LINES}, {self.CAME_CHARS}, true);"
                     "return {where: {x: s.scrollLeft, y: s.scrollTop, height: s.scrollHeight, inner}, came}", answer,
                     lambda got: answer({**self.describe(t), "scrolled": got["where"], "by": how,
-                                        "in_view": in_view(got["came"])})) and False, answer))
+                                        "in_view": got["came"]})) and False, answer))
             self.js(t, under.format(x=x, y=y) + "return inner", answer, chosen)
-
-        def in_view(came):
-            if not came["lines"]:
-                return "Nothing new came into view."
-            more = f"\n(… and {came['more']} more: read_page lists them)" if came["more"] else ""
-            return "Came into view:\n" + "\n".join(came["lines"]) + more
         # (what's in view first: before a ref's element is scrolled to, which may bring things into view itself)
         if msg.get("ref") or msg.get("x") is not None:
-            self.js(t, "em.seen = new Set(em.onscreen()); return true", answer,
-                    lambda _v: self.point(t, msg, answer, at))
+            self.js(t, "return em.snap()", answer,
+                    lambda sid: self.point(t, msg, answer, lambda x, y, _c: at(sid, x, y)))
         else:
-            self.js(t, "em.seen = new Set(em.onscreen()); return {x: innerWidth / 2, y: innerHeight / 2}", answer,
-                    lambda c: at(c["x"], c["y"], None))
+            self.js(t, "return {sid: em.snap(), x: innerWidth / 2, y: innerHeight / 2}", answer,
+                    lambda c: at(c["sid"], c["x"], c["y"]))
+
+    WAIT_S, WAIT_MAX_S = 10, 30  # (wait's timeout if none's given, and at most: well inside the host's wait)
+
+    def op_wait(self, msg, answer):
+        """seconds gone by; or until ref's element, a selector's or text is shown on the page (gone: until it isn't),
+        looked for every 200 ms (a page loaded meanwhile looked at too), timeout seconds at most."""
+        t = self.tab(msg)
+        want = next(({k: str(msg[k])} for k in ("ref", "selector", "text") if msg.get(k)), None)
+        started = GLib.get_monotonic_time()
+
+        def waited():
+            return round((GLib.get_monotonic_time() - started) / 1e6, 1)
+        if want is None:
+            s = min(max(float(msg["seconds"] if msg.get("seconds") is not None else 1), 0.0), self.WAIT_MAX_S)
+            GLib.timeout_add(int(s * 1000), guarded(lambda: answer({**self.describe(t), "waited": waited()})
+                                                    and False, answer))
+            return
+        timeout = float(msg.get("timeout") or 0)
+        timeout = min(timeout if timeout > 0 else self.WAIT_S, self.WAIT_MAX_S)
+        gone = bool(msg.get("gone"))
+        what = next(iter(want.values()))
+
+        def again():
+            if t.web.view is None or t not in self.win.tabs.values():
+                return answer({"error": f"tab {t.id} has closed: tabs_context lists the open ones"})
+            if waited() >= timeout:
+                return answer({"error": f"{what!r} was still there after {timeout:g} s" if gone else
+                               f"{what!r} didn't show in {timeout:g} s"})
+            GLib.timeout_add(200, guarded(lambda: check() and False, answer))
+
+        def check():
+            self.js(t, f"return em.met({json.dumps(want)})", lambda _e: again(),
+                    lambda met: answer({"error": met}) if isinstance(met, str) else
+                    answer({**self.describe(t), "waited": waited()}) if bool(met) != gone else again(),
+                    failed=lambda _w: again())
+        check()
 
     def op_console(self, msg, answer):
         """What the page has said in its console (and its errors), newest last: pattern, a regular expression, only

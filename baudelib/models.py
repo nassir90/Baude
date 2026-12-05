@@ -255,6 +255,7 @@ def pi_path():
 
 
 MLX_PORT = int(os.environ.get("BAUDE_MLX_PORT") or 48151)  # (where pi-claude keeps MLX's server, behind its gate)
+MLX_WINDOW = 32768  # (the window an MLX model's said to have: they take more, but not in 16 GB beside everything else)
 
 
 def mlx_server():

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "One of a Bot's tasks run now, by hand.",
+  "description": "One of a Bot's tasks run now, by hand; or, with script, a script run once as one would be (InlineTask), kept with its run and no task.",
   "properties": {
     "op": {
       "const": "run_task",
@@ -24,7 +24,37 @@
     },
     "id": {
       "type": "string",
-      "description": "The task's id."
+      "description": "The task's id (none with script)."
+    },
+    "script": {
+      "type": "string",
+      "description": "A script to run once in place of a task (its runtime's): kept with its run, under the task \"inline\"."
+    },
+    "runtime": {
+      "enum": [
+        "python",
+        "shell",
+        "bot"
+      ],
+      "description": "The script's runtime (python if none)."
+    },
+    "name": {
+      "type": "string",
+      "description": "What the script's run is called."
+    },
+    "timeout_s": {
+      "type": "integer",
+      "description": "The script's run stopped after this long (the time it waits for input not counted)."
+    },
+    "stop_on": {
+      "type": [
+        "string",
+        "array"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "A regular expression (Python's), or a list of them: a line of the run's output (out, err or say) one finds stops it, that line why (a saved task's: watched as well as its own). One that isn't a regular expression, or could backtrack for hours ((a+)+, (a|ab)*), is refused before the run starts. Not for a bot run."
     },
     "inputs": {
       "type": "object",
@@ -40,8 +70,7 @@
   },
   "required": [
     "op",
-    "session",
-    "id"
+    "session"
   ],
   "additionalProperties": false
 }

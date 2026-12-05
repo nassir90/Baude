@@ -685,6 +685,7 @@ class SlashCompleter:
     def _bind(self, i, row):
         c = self.matches[i]
         icon, name, about = row.icon, row.name, row.about
+        name.add_css_class("heading")  # (a command's name in bold, as it's typed)
         icon.icon = "claude" if c.get("builtin") else "cli"
         name.set_text("/" + c["name"])
         desc = (c.get("description") or "").strip()

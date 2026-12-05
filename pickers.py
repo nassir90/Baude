@@ -1081,9 +1081,9 @@ class RefPalette(Adw.Dialog):
     """⌘K / Ctrl+K: every name in the glossary, and every one Signal's catalogue has (files, branches, Kubernetes
     objects and contexts, running workloads, database tables: with Signal off too), searched as you type (each word,
     in any order; the best match first), each in the row @'s list has (widgets.RefRow), the picked chat lit in the
-    left bar as @'s lights it (light(item), None as it closes). Enter, or a click, opens it (on_open(item): Baude opens a looked-up name as its link does, Record
-    where it is, in its viewers); Up and Down (Page Up, Page Down) pick; Esc closes. The catalogue is made afresh if
-    it's old, and the table follows, a part at a time as it comes, dots at the bottom left till it's all in. space: a
+    left bar as @'s lights it (light(item), None as it closes). Enter, or a click, opens it (on_open(item): Baude
+    opens a looked-up name as its link does, Record where it is, in its viewers); Up and Down (Page Up, Page Down)
+    pick; Esc closes. The catalogue is made afresh if it's old, and the list follows, a part at a time as it comes, dots at the bottom left till it's all in. space: a
     lookup.SearchSpace (Baude's what @ lists: every host's chats and the chat's folder's names from its host; Record's
     its notebook's folders, the chats and the notebooks)."""
     LIMIT = lookup.SEARCH_LIMIT  # rows shown at most (a glossary has thousands)

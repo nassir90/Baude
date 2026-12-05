@@ -28,7 +28,7 @@ import markdownview  # noqa: E402
 import pickers  # noqa: E402
 import videos  # noqa: E402
 from baudelib import providers as providerslib  # noqa: E402
-from baudelib import tokens, toolnames, wire, wording  # noqa: E402
+from baudelib import imagehead, tokens, toolnames, wire, wording  # noqa: E402
 from baudelib.client import chat_name, unseen as turn_unseen  # noqa: E402
 from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
 import widgets  # noqa: E402
@@ -440,7 +440,7 @@ def still_texture(data, scale):
     if tex is not None:
         _STILLS.move_to_end(key)
         return tex
-    dims = widgets.image_dims(data)
+    dims = imagehead.size_of(data)
     tex = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data)) if dims and max(dims) <= edge else \
         widgets.scaled_texture(data, STILL_EDGE, scale)
     _STILLS[key] = tex

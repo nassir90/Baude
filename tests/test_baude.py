@@ -109,7 +109,7 @@ import baudelib.wire  # noqa: E402
 import baudelib.emissionlink  # noqa: E402
 import baudelib.transcripts  # noqa: E402
 import baudelib.models  # noqa: E402
-from baudelib import paths  # noqa: E402
+from baudelib import imagehead, paths  # noqa: E402
 import codeview  # noqa: E402
 import feedback  # noqa: E402
 import fixes  # noqa: E402
@@ -9554,7 +9554,7 @@ def test_git_avatar_checks():
     # what's a picture
     png, gif = _avatar_png(), base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
     jpeg = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 6, 3).save_to_bufferv("jpeg", [], [])[1]
-    assert gitview.avatar_size(png) == (4, 4) and gitview.avatar_size(gif) == (1, 1) and gitview.avatar_size(jpeg) == (6, 3)
+    assert imagehead.size_of(png) == (4, 4) and imagehead.size_of(gif) == (1, 1) and imagehead.size_of(jpeg) == (6, 3)
     for data in (png, gif, jpeg):
         assert isinstance(gitview.avatar_picture(data), Gdk.Texture), data[:8]
     wide = _avatar_png(width=gitview.AVATAR_MAX_SIDE + 1, height=1)

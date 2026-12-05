@@ -14,7 +14,7 @@ import uuid
 
 from baudelib.rpcsession import RpcSession
 from baudelib.models import ANTIGRAVITY_NATIVE, antigravity_choices, antigravity_exe
-from baudelib import accounts, toolnames
+from baudelib import accounts, mcpserver, toolnames
 
 
 def content_blocks(content):
@@ -28,8 +28,7 @@ def content_blocks(content):
             source = block.get("source") or {}
             if source.get("type") != "base64":
                 raise ValueError("Antigravity images must contain base64 data")
-            blocks.append({"type": "image", "mimeType": source.get("media_type") or "image/png",
-                           "data": source.get("data")})
+            blocks.append(mcpserver.image(source.get("data"), source.get("media_type") or "image/png"))
         else:
             raise ValueError(f"Antigravity cannot send a {block.get('type')} attachment")
     return blocks

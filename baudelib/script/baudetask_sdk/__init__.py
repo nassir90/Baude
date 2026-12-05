@@ -402,9 +402,12 @@ class Emission(generated.Emission):
     def batch(self, actions, *, host=None):
         """The browser_batch tool's: actions, [{name, input}] (each a browser tool's name and its input as that tool
         takes it, tabId and ref_id as they are), done in order till one fails: their answers, a list. One that fails:
-        Refused, saying which, its done the answers before it."""
+        Refused, saying which, its done the answers before it. At most BATCH_MAX actions, as browser_batch takes;
+        javascript_tool is one a script's batch may have (a script can call it anyway), though a model's may not."""
         if not isinstance(actions, list) or not actions:
             raise ValueError("batch needs actions: a list of {name, input}")
+        if len(actions) > generated.BATCH_MAX:
+            raise ValueError(f"a batch takes {generated.BATCH_MAX} actions at most")
         steps = []
         for i, a in enumerate(actions, 1):
             name = a.get("name") if isinstance(a, dict) else None

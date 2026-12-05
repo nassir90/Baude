@@ -656,7 +656,7 @@ class Control:
                              " [tabindex]'); if (f && f.focus) f.focus(); return true", lambda *_: None)
             k = 1.0 if msg.get("css") else self.scales.get(t.id, 1.0)  # (said in the screenshot's pixels, as asked)
             self.settle(t, msg, answer, {"clicked": [round(x * k), round(y * k)],
-                                    **({"covered_by": covered} if covered else {})}, started)
+                                         **({"covered_by": covered} if covered else {})}, started)
         self.point(t, msg, answer, at)
 
     def op_drag(self, msg, answer):

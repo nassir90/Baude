@@ -8,6 +8,7 @@ and turns in chatparts.py; the box a message is written in, in composerview.py; 
 panels.py; the large view in lightbox.py; a chat's selection and ⌘F in chatfind.py; dropdowns, pickers and ⌘K in
 pickers.py; the CSS, the theme and the accent in theming.py; the mesh's dialogs in meshui.py.
 """
+import datetime
 import glob
 import math
 import os
@@ -1525,6 +1526,14 @@ def time_ago(at, now=None):
         if secs >= n:
             return said(secs // n)
     return wording.say("time.just_now")
+
+
+def clock_when(at):
+    """When something was, by the clock: 09:12 today, Mon 09:12 in the week before, else 3 Nov."""
+    at, today = datetime.datetime.fromtimestamp(at), datetime.date.today()
+    if at.date() == today:
+        return f"{at:%H:%M}"
+    return f"{at:%a %H:%M}" if (today - at.date()).days < 7 else f"{at.day} {at:%b}"
 
 
 def say_time(label, at, before="", after="", markup=False):

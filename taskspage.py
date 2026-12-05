@@ -42,7 +42,7 @@ def kind_icon(kind):
     return {"schedule": "alarm-symbolic", "git_push": branch_icon()}.get(kind)
 
 
-def when(t):
+def trigger_said(t):
     """What fires a trigger, said: every 2 hours; weekdays at 09:00; push to main in ~/site."""
     if t.get("kind") == "git_push":
         return wording.say("tasks.push_to", branch=t.get("branch") or "", repo=paths.tilde(t.get("repo") or ""))
@@ -405,7 +405,7 @@ class TasksPage(Gtk.Box):
         else:
             lb = self.listbox(g)
             for tr in t["triggers"]:
-                row = Adw.ActionRow(title=GLib.markup_escape_text(when(tr)))
+                row = Adw.ActionRow(title=GLib.markup_escape_text(trigger_said(tr)))
                 row.add_prefix(Gtk.Image(icon_name=kind_icon(tr["kind"])))
                 if tr.get("error"):
                     warn = Gtk.Image(icon_name="dialog-warning-symbolic", tooltip_text=tr["error"])

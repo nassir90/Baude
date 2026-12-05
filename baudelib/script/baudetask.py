@@ -41,6 +41,7 @@ baude-mcp, run by the script, start their chats under its Bot too (BAUDE_SPAWNED
 BAUDE_TASK_INPUTS, or a JSON object as the first argument."""
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -221,10 +222,10 @@ def _pictures(pictures):
     """Pictures ({name: a path, bytes or a screenshot}, or a list of them, a path named by its file's name; a
     screenshot: what emission.screenshot or zoom answered, or one alone) as the wire has them."""
     import base64
-    if isinstance(pictures, dict) and "image" in pictures:
+    if _shot(pictures):
         pictures = [pictures]
     items = pictures.items() if isinstance(pictures, dict) else \
-        ((f"picture-{i}.{_ext(p)}" if _shot(p) else os.path.basename(str(p)), p) for i, p in enumerate(pictures, 1))
+        ((f"picture-{i}.{_ext(p)}" if _shot(p) else _named(p), p) for i, p in enumerate(pictures, 1))
     out = []
     for name, p in items:
         if _shot(p):
@@ -238,7 +239,14 @@ def _pictures(pictures):
 
 
 def _shot(p):
-    return isinstance(p, dict) and isinstance(p.get("image"), str)
+    """Is p what emission.screenshot or zoom answered (its picture's data, with its mime or size)?"""
+    return isinstance(p, dict) and isinstance(p.get("image"), str) and any(k in p for k in ("mime", "width"))
+
+
+def _named(path):
+    """A picture's name from its path's file name, as the host takes names (letters, digits, _ . -)."""
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(str(path))).lstrip(".-")[:100]
+    return name or "picture"
 
 
 def _ext(p):

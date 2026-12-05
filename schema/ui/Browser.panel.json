@@ -406,6 +406,16 @@
           "issue": "BaudeInternal#531"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#430, paraphrased) switching tabs on a remote, streamed Emission is extremely slow",
+      "rule": "A streamed browser's tab switches as soon as its tab is picked, whatever is loading: what the Browser page asks (from_pane: address, back, forward, reload, new tab, keys, clicks) is answered as soon as it's done, its page's loading shown in the frames, and Emission's input queue waits only while input is being done, never on a page loading after it (a Bot's own requests are still answered once their page has loaded).",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#430"
+        }
+      ]
     }
   ]
 }

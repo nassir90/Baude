@@ -349,8 +349,13 @@ class Control:
                 "loading": bool(st.get("loading")), "selected": t is self.win.current(),
                 **({"prompts": got} if (got := self.win.prompts(t)) else {})}
 
-    def settle(self, t, answer, extra=None, started=None):
-        """answer(describe(t) + extra) once t's page has loaded (or LOAD_S has gone), after a moment to start."""
+    def settle(self, t, msg, answer, extra=None, started=None):
+        """answer(describe(t) + extra) once t's page has loaded (or LOAD_S has gone), after a moment to start; the
+        Browser page's own (from_pane) at once, its frames showing the rest. The input after it isn't held
+        meanwhile: what was asked is done, only its answer waits on the page."""
+        if msg.get("from_pane"):
+            return answer({**self.describe(t), **(extra or {})})
+        self.go_on()
         started = started or GLib.get_monotonic_time()
 
         @guarded_by(answer)
@@ -426,7 +431,14 @@ class Control:
                 return
             except Exception as e:  # (said, and the next done)
                 answer({"error": str(e) if isinstance(e, (ValueError, OSError)) else f"{type(e).__name__}: {e}"})
-                self.queue.pop(0)
+                if self.queue and self.queue[0] is self.doing:
+                    self.queue.pop(0)
+
+    def go_on(self):
+        """The input being done let go of before it's answered (its page loading, settle): the next begun."""
+        if self.queue and self.queue[0] is self.doing:
+            self.queue.pop(0)
+            GLib.idle_add(lambda: self.next_input() and False)
 
     def op_tabs(self, msg, answer):
         answer({"profile": self.win.profile, "tabs": [self.describe(t) for t in self.win.tabs.values()],
@@ -437,7 +449,7 @@ class Control:
 
     def op_new_tab(self, msg, answer):
         t = self.win.open(address(msg.get("url") or "about:blank"))
-        self.settle(t, answer)
+        self.settle(t, msg, answer)
 
     def op_close_tab(self, msg, answer):
         t = self.tab(msg)
@@ -452,7 +464,7 @@ class Control:
         t, url = self.tab(msg), msg.get("url") or ""
         {"back": t.web.back, "forward": t.web.forward, "reload": t.web.reload}.get(
             url, lambda: t.web.load(address(url)))()
-        self.settle(t, answer)
+        self.settle(t, msg, answer)
 
     # (looking)
 
@@ -642,11 +654,9 @@ class Control:
                 t.web.run_js(PAGE_JS + f"const el = document.elementFromPoint({x}, {y});"
                              "const f = el && el.closest('input, textarea, select, [contenteditable], button, a[href],"
                              " [tabindex]'); if (f && f.focus) f.focus(); return true", lambda *_: None)
-            if msg.get("quick"):  # (the Browser page's own click: answered done, its page seen in the frames)
-                return answer({"clicked": [round(x), round(y)]})
             k = 1.0 if msg.get("css") else self.scales.get(t.id, 1.0)  # (said in the screenshot's pixels, as asked)
-            self.settle(t, answer, {"clicked": [round(x * k), round(y * k)],
-                                    **({"covered_by": covered} if covered else {})}, started)
+            self.settle(t, msg, answer, {"clicked": [round(x * k), round(y * k)],
+                                         **({"covered_by": covered} if covered else {})}, started)
         self.point(t, msg, answer, at)
 
     def op_drag(self, msg, answer):
@@ -659,13 +669,11 @@ class Control:
         started = GLib.get_monotonic_time()
         self.pointed(msg, t, "drag", *path[0], path=path)
         t.web.drag(path)
-        if msg.get("quick"):
-            return answer({"dragged": len(path)})
-        self.settle(t, answer, {"dragged": len(path)}, started)
+        self.settle(t, msg, answer, {"dragged": len(path)}, started)
 
     def op_hover(self, msg, answer):
         t = self.tab(msg)
-        if msg.get("quick"):
+        if msg.get("from_pane"):
             return self.point(t, msg, answer, lambda x, y, _c: (t.web.move(x, y), answer({"hovered": True})))
         self.point(t, msg, answer, lambda x, y, _c: (self.pointed(msg, t, "hover", x, y), t.web.move(x, y),
                                                      GLib.timeout_add(80, lambda: answer(self.describe(t)) and False)))
@@ -767,7 +775,7 @@ class Control:
 
         def press():
             if not presses:
-                self.settle(t, answer, None, started)
+                self.settle(t, msg, answer, None, started)
                 return False
             k, mods = presses.pop(0)
             try:
@@ -791,8 +799,8 @@ class Control:
                  " el = el.parentElement;"
                  "const inner = !!el && el !== document.body && el !== document.documentElement;"
                  "const s = inner ? el : document.scrollingElement;")
-        if msg.get("quick") and msg.get("x") is not None:  # (the Browser page's own wheel: turned, nothing waited for;
-            def turned(x, y, _c):                               # with no display of its own, by script, as below)
+        if msg.get("from_pane") and msg.get("x") is not None:  # (the Browser page's own wheel: turned, nothing
+            def turned(x, y, _c):  # waited for; with no display of its own, by script, as below)
                 try:
                     t.web.wheel(x, y, dx, dy, quick=True)
                 except OSError:

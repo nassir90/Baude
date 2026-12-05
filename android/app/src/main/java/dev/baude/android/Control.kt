@@ -24,6 +24,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
     private val scales = HashMap<String, Double>() // (each tab's last screenshot's pixels to the page's)
     private val reads = HashMap<String, Pair<List<Any>, String>>() // (each tab's last read_page: what was asked, its hash)
     private val queue = ArrayList<Triple<(JSONObject, (JSONObject) -> Unit) -> Unit, JSONObject, (JSONObject) -> Unit>>()
+    private var doing: Any? = null // (the one of them begun: nextInput)
 
     private fun error(why: String) = JSONObject().put("error", why)
 
@@ -50,8 +51,13 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         return a
     }
 
-    /** answer(describe(t) + extra) once t's page has loaded (or LOAD_S has gone), after a moment to start. */
-    private fun settle(t: Tab, answer: (JSONObject) -> Unit, extra: JSONObject? = null, started: Long = SystemClock.uptimeMillis()) {
+    /** answer(describe(t) + extra) once t's page has loaded (or LOAD_S has gone), after a moment to start; the Browser
+     * page's own (from_pane) at once, its frames showing the rest. The input after it isn't held meanwhile: what was
+     * asked is done, only its answer waits on the page. */
+    private fun settle(t: Tab, msg: JSONObject, answer: (JSONObject) -> Unit, extra: JSONObject? = null,
+                       started: Long = SystemClock.uptimeMillis()) {
+        if (msg.optBoolean("from_pane")) return answer(merged(describe(t), extra))
+        goOn()
         main.postDelayed(object : Runnable {
             override fun run() {
                 val waited = (SystemClock.uptimeMillis() - started) / 1000.0
@@ -177,9 +183,10 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         return { r -> if (!done) { done = true; drawn(); answer(r) } }
     }
 
-    /** The first of what's waiting done (the next once it's answered, whatever the answer). */
+    /** The first of what's waiting done (the next once it's answered, whatever the answer), once (doing). */
     private fun nextInput() {
-        while (queue.isNotEmpty()) {
+        while (queue.isNotEmpty() && queue[0] !== doing) {
+            doing = queue[0]
             val (fn, msg, answer) = queue[0]
             val done = guarded { reply ->
                 answer(reply)
@@ -193,8 +200,16 @@ class Control(private val b: Browser, private val pageJs: String, private val re
                 return
             } catch (e: Exception) {
                 answer(error(said(e)))
-                queue.removeAt(0)
+                if (queue.isNotEmpty() && queue[0] === doing) queue.removeAt(0)
             }
+        }
+    }
+
+    /** The input being done let go of before it's answered (its page loading, settle): the next begun. */
+    private fun goOn() {
+        if (queue.isNotEmpty() && queue[0] === doing) {
+            queue.removeAt(0)
+            main.post { nextInput() }
         }
     }
 
@@ -208,7 +223,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
     private fun opSelectTab(msg: JSONObject, answer: (JSONObject) -> Unit) = answer(describe(tab(msg)))
 
     private fun opNewTab(msg: JSONObject, answer: (JSONObject) -> Unit) =
-        settle(b.open(address(msg.optString("url").ifEmpty { "about:blank" })), answer)
+        settle(b.open(address(msg.optString("url").ifEmpty { "about:blank" })), msg, answer)
 
     private fun opCloseTab(msg: JSONObject, answer: (JSONObject) -> Unit) {
         val t = tab(msg)
@@ -227,7 +242,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
             "reload" -> t.web.reload()
             else -> t.web.loadUrl(address(url))
         }
-        settle(t, answer)
+        settle(t, msg, answer)
     }
 
     // (looking)
@@ -412,10 +427,8 @@ class Control(private val b: Browser, private val pageJs: String, private val re
             pointer.add("click", x, y, count = if (press > 0) 1 else count, tab = t.id)
             drawn()
             Input.click(t.web, (x * k).toFloat(), (y * k).toFloat(), msg.optString("button"), if (press > 0) 1 else count, mods) {
-                if (msg.optBoolean("quick")) return@click answer(JSONObject().put("clicked",
-                    JSONArray(listOf(x.roundToInt(), y.roundToInt()))))
                 val s = if (msg.optBoolean("css")) 1.0 else scales[t.id] ?: 1.0
-                settle(t, answer, JSONObject().put("clicked", JSONArray(listOf((x * s).roundToInt(), (y * s).roundToInt())))
+                settle(t, msg, answer, JSONObject().put("clicked", JSONArray(listOf((x * s).roundToInt(), (y * s).roundToInt())))
                     .apply { if (covered != null) put("covered_by", covered) }, started)
             }
         }
@@ -435,7 +448,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
             pointer.add("drag", path[0].first, path[0].second, path = path, tab = t.id)
             drawn()
             Input.drag(t.web, path.map { (it.first * k).toFloat() to (it.second * k).toFloat() }) {
-                settle(t, answer, JSONObject().put("dragged", path.size), started)
+                settle(t, msg, answer, JSONObject().put("dragged", path.size), started)
             }
         })
     }
@@ -527,7 +540,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         })
         val started = SystemClock.uptimeMillis()
         fun press() {
-            val (k, mods) = presses.removeFirstOrNull() ?: return settle(t, answer, null, started)
+            val (k, mods) = presses.removeFirstOrNull() ?: return settle(t, msg, answer, null, started)
             try {
                 Input.press(t.web, k, mods)
             } catch (e: Exception) {

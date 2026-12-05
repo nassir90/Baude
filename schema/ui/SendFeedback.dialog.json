@@ -130,12 +130,10 @@
     },
     {
       "name": "Mark regions dialog",
-      "shows": "A large dialog (1100 x 760) titled \"Mark regions\": Clear at the left of its header, Done (suggested) at the right; under the header a dimmed centred hint that depends on where the note will go: \"Drag over what you mean · those words go in the note's GitHub issue on <repo> · right-click a region to remove it\" (repo known), \"... go in the note's GitHub issue · ...\" (repository known but not signed in), or \"... those words stay with the note · ...\" (nowhere to file). Below, the capture fitted whole (not cropped) and centred, crosshair pointer; each marked region is outlined in the accent colour (rounded, 2 px) with its number in a small accent-coloured tab on its top-right corner, just above it (inside only at the very top of the image).",
+      "shows": "A large dialog (1100 x 760) titled \"Mark regions\": Clear at the left of its header, Done (suggested) at the right; under the header a dimmed centred hint, \"Drag over what you mean\". Below, the capture fitted whole (not cropped) and centred, crosshair pointer; each marked region is outlined in the accent colour (rounded, 2 px) with its number in a small accent-coloured tab on its top-right corner, just above it (inside only at the very top of the image).",
       "copy": [
         "feedback_regions.title",
-        "feedback_regions.hint_repo",
-        "feedback_regions.hint_issue",
-        "feedback_regions.hint_note",
+        "feedback_regions.hint",
         "common.clear",
         "common.done"
       ],
@@ -156,7 +154,8 @@
           "by": "click Done or key Esc",
           "does": "closes; when it was a fresh capture, the Feedback dialog reopens with it added"
         }
-      ]
+      ],
+      "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app leaves out lines that explain how something works or what is plain from the screen: the Kubernetes foot's metrics note (only \"no metrics API\" when it's missing), a compaction's \"Tools used before\" count (the names on its heading's tooltip), a backgrounded call's \"running in background\" (its spinner and the status bar say it), Send Feedback's hint past \"Drag over what you mean\", a Bot's browser on a phone as just \"Shown on a phone\", the share banner's sentence (just \"Share\"), Record's empty-page pitches, and Emission's history rows' full address (its domain; the address in the tooltip).", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
     }
   ],
   "states": [

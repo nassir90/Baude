@@ -63,7 +63,6 @@
     "reading": "Reading {$kind} on {$context}…",
     "cant_watch": "can't watch {$kind} ({$why}): read every {$seconds} s instead",
     "owner_missing": "{$owner} isn't in {$kind} on {$context}",
-    "metrics": "CPU and memory from the metrics API, every {$seconds} s",
     "no_metrics": "no metrics API on this cluster (CPU and memory N/A)",
     "only_namespace": "Only {$namespace}'s",
     "logs": "Logs",

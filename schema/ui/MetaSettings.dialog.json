@@ -27,8 +27,8 @@
     },
     {
       "name": "Intelligence",
-      "shows": "A row with the title 'Intelligence' (no subtitle), and at the end a picker button showing the picked model's family icon and name (ellipsised past 30 characters) with a drop-down arrow. The list holds Claude's models first, then every other model in the mesh (this machine's first, then the other hosts'), one entry per kind: the same model on two hosts, or served two ways, is one entry; two different models that share a name are told apart. Meta's own model stays listed even if its host is gone and no other has it. Pressing the row opens the picker.",
-      "copy": ["meta_settings.intelligence"],
+      "shows": "A row with the title 'Model' (no subtitle), and at the end a picker button showing the picked model's family icon and name (ellipsised past 30 characters) with a drop-down arrow. The list holds Claude's models first, then every other model in the mesh (this machine's first, then the other hosts'), one entry per kind: the same model on two hosts, or served two ways, is one entry; two different models that share a name are told apart. Meta's own model stays listed even if its host is gone and no other has it. Pressing the row opens the picker.",
+      "copy": ["common.model"],
       "parts": [
         {
           "name": "model picker popover",
@@ -42,7 +42,7 @@
           ]
         }
       ],
-      "decisions": [{"said": "Asked to be able to change the model Meta runs with, any model runnable where the app is bound.", "rule": "Every app lets the user pick the model Meta thinks with (Settings → Meta → Intelligence), from every model its host can run, with where it runs (Provider) and how hard it thinks (Effort).", "decided": "2026-11-13", "source": [{"issue": "BaudeInternal#56"}]}]
+      "decisions": [{"said": "Asked to be able to change the model Meta runs with, any model runnable where the app is bound.", "rule": "Every app lets the user pick the model Meta thinks with (Settings → Meta → Intelligence), from every model its host can run, with where it runs (Provider) and how hard it thinks (Effort).", "decided": "2026-11-13", "source": [{"issue": "BaudeInternal#56"}]}, {"said": "Why are you removing stuff like what host is running instead of useless crap like: \"Inteligence: The model meta thinks as\" and replacing that shit with just \"Model\", going through a round about way jsut to shove in a subtext?", "rule": "Every app names a setting plainly in its title so it needs no subtitle: Meta's model row is \"Model\", not \"Intelligence\" with a line explaining it.", "decided": "2026-12-05", "source": [{"session": "2e0c8852-3da1-4e6f-8d96-ffb6307007bc", "message": "d57d02dc-de24-4e10-88a3-f9cc2ba1140b"}]}]
     },
     {
       "name": "Provider",

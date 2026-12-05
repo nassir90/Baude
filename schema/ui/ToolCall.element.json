@@ -83,7 +83,7 @@
           "actions": [
             {
               "by": "click Background",
-              "does": "Asks the chat's agent to move that call to the background (Claude Code's background_tasks, by the call's tool_use_id). The command or subagent keeps running there; the call's result says so, the card reads \"running in background\" with its spinner going until the task ends, and the turn goes on, so a message sent or queued meanwhile reaches the agent. If the agent says nothing was moved (the call ended first), or refuses, a quiet note in the chat says so and Background comes back while the call still runs. Tooltip \"Send to background: it keeps running, and the turn goes on, so a message you send reaches the agent\".",
+              "does": "Asks the chat's agent to move that call to the background (Claude Code's background_tasks, by the call's tool_use_id). The command or subagent keeps running there; the call's result says so, the card keeps its spinner going until the task ends, and the turn goes on, so a message sent or queued meanwhile reaches the agent. If the agent says nothing was moved (the call ended first), or refuses, a quiet note in the chat says so and Background comes back while the call still runs. Tooltip \"Send to background: it keeps running, and the turn goes on, so a message you send reaches the agent\".",
               "decisions": [
                 {
                   "said": "Where an agent (pi, claude, codex) supports it I should be able to click a button to send a task to the background if I want a messagse to go through to the model.",
@@ -118,9 +118,8 @@
         },
         {
           "name": "summary",
-          "shows": "Plain weight, first line only, at most 120 characters, then cut with … to fit. What it is: Claude's description if the input has one; else the first of command, file_path, notebook_path, pattern, url, query, prompt, path, skill that's set. A command (Bash) without a description shows nothing here: a description on this line is always Claude's, never Baude's words. Grep/Glob's pattern is in monospace. A ToolSearch whose query selects tools (\"select:a,b\") shows them by name, comma-separated (\"Mesh / Tasks, Mesh / Task run\"), never the raw query; its input view lists them a line each. Then, dimmed at 55% after \"  · \": \"running in background\", \"interrupted\", and/or \"denied\". AskUserQuestion: its first question (+\" (+N more)\"), and once answered \"<header>: <answer> · <header>: <answer>\". Mesh / Answer task (a Bot's answer to its task's ask): its answer's fields, \"<field> = <value>\" joined by \" · \" (text as it is, a number or true/false as written), or its text's first line. The summary is selectable (to copy) and updates live as the input streams in.",
+          "shows": "Plain weight, first line only, at most 120 characters, then cut with … to fit. What it is: Claude's description if the input has one; else the first of command, file_path, notebook_path, pattern, url, query, prompt, path, skill that's set. A command (Bash) without a description shows nothing here: a description on this line is always Claude's, never Baude's words. Grep/Glob's pattern is in monospace. A ToolSearch whose query selects tools (\"select:a,b\") shows them by name, comma-separated (\"Mesh / Tasks, Mesh / Task run\"), never the raw query; its input view lists them a line each. Then, dimmed at 55% after \"  · \": \"interrupted\" and/or \"denied\". AskUserQuestion: its first question (+\" (+N more)\"), and once answered \"<header>: <answer> · <header>: <answer>\". Mesh / Answer task (a Bot's answer to its task's ask): its answer's fields, \"<field> = <value>\" joined by \" · \" (text as it is, a number or true/false as written), or its text's first line. The summary is selectable (to copy) and updates live as the input streams in.",
           "copy": [
-            "tool_calls.running_in_background",
             "meta.interrupted",
             "tool_calls.denied",
             "tool_calls.mcp"
@@ -276,7 +275,8 @@
     },
     {
       "name": "background",
-      "shows": "The CLI moved the call to a background task: the spinner keeps going and \"· running in background\" follows the summary until the task ends (see BackgroundTask)."
+      "shows": "The CLI moved the call to a background task: the spinner keeps going until the task ends (see BackgroundTask).",
+      "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app leaves out lines that explain how something works or what is plain from the screen: the Kubernetes foot's metrics note (only \"no metrics API\" when it's missing), a compaction's \"Tools used before\" count (the names on its heading's tooltip), a backgrounded call's \"running in background\" (its spinner and the status bar say it), Send Feedback's hint past \"Drag over what you mean\", a Bot's browser on a phone as just \"Shown on a phone\", the share banner's sentence (just \"Share\"), Record's empty-page pitches, and Emission's history rows' full address (its domain; the address in the tooltip).", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
     },
     {
       "name": "asking permission",

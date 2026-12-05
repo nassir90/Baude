@@ -195,7 +195,6 @@ private fun header(call: Call, c: BaudeColors): AnnotatedString {
         ?: summary(call.name, call.input)
     val dim = SpanStyle(color = c.fg.copy(alpha = c.fg.alpha * 0.55f))
     val marks = listOfNotNull(when (call.state) {
-        "background" -> Wording.ToolCalls.runningInBackground
         "interrupted" -> Wording.Meta.interrupted
         else -> null
     }, if (call.decision == "denied") Wording.ToolCalls.denied else null)

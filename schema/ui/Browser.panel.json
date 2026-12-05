@@ -239,11 +239,10 @@
     },
     {
       "name": "status page",
-      "shows": "A centred placeholder (web-browser icon, a title, a description) in place of the page whenever there is no page frame. Text by case: 'No pages open' (nothing there yet or no tab); 'Connecting…' while the watch is starting; 'On a phone' with \"<Bot name>'s browser is on a phone now, and shown there. It's back here once the phone closes it.\" (the Bot's browser is on a phone: nothing is watched here and every control is greyed); \"Couldn't open the browser\" with the reason (the browser never showed); 'The browser stopped' with 'It restarts when you open this page again.' (or, in an Emission window, 'It restarts in a moment, or when you come back to this window.').",
+      "shows": "A centred placeholder (web-browser icon, a title, a description) in place of the page whenever there is no page frame. Text by case: 'No pages open' (nothing there yet or no tab); 'Connecting…' while the watch is starting; 'Shown on a phone' (the Bot's browser is on a phone: nothing is watched here and every control is greyed); \"Couldn't open the browser\" with the reason (the browser never showed); 'The browser stopped' with 'It restarts when you open this page again.' (or, in an Emission window, 'It restarts in a moment, or when you come back to this window.').",
       "copy": [
         "bot_browser.no_pages",
         "bot_browser.connecting",
-        "bot_browser.on_phone_title",
         "bot_browser.on_phone",
         "bot_browser.the_bot",
         "bot_browser.couldnt_open",
@@ -363,7 +362,8 @@
     },
     {
       "name": "on a phone",
-      "shows": "Status page 'On a phone'; controls greyed; back to the pane once the phone closes it."
+      "shows": "Status page 'Shown on a phone'; controls greyed; back to the pane once the phone closes it.",
+      "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app leaves out lines that explain how something works or what is plain from the screen: the Kubernetes foot's metrics note (only \"no metrics API\" when it's missing), a compaction's \"Tools used before\" count (the names on its heading's tooltip), a backgrounded call's \"running in background\" (its spinner and the status bar say it), Send Feedback's hint past \"Drag over what you mean\", a Bot's browser on a phone as just \"Shown on a phone\", the share banner's sentence (just \"Share\"), Record's empty-page pitches, and Emission's history rows' full address (its domain; the address in the tooltip).", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
     },
     {
       "name": "stopped",

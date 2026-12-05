@@ -699,14 +699,14 @@ class KubeState(val hostId: String) {
         fault?.let { return "$ctx: ${it.title}" }
         val p = tablePage ?: return ""
         val fresh0 = note?.takeIf { it.second > SystemClock.elapsedRealtime() }?.first
-        if (p.source == "summary") return listOfNotNull(fresh0, if (metrics == true) Wording.Kube.metrics(KUBE_REFRESH_S)
-            else Wording.Kube.noMetrics).joinToString(" · ")
+        if (p.source == "summary") return listOfNotNull(fresh0, if (metrics == true) null else Wording.Kube.noMetrics)
+            .joinToString(" · ")
         val what = p.title.orEmpty().lowercase()
         var count = if (shown != rows.size) Wording.Kube.countOf(shown, what, rows.size) else Wording.Kube.count(shown, what)
         if (nsShown != null && p.namespaced == true) count = Wording.Kube.inNamespaces(count, nsSummary())
         val fresh = note?.takeIf { it.second > SystemClock.elapsedRealtime() }?.first
         val m = if (p.resource == "pods" || p.resource == "nodes") {
-            if (metrics == true) Wording.Kube.metrics(KUBE_REFRESH_S) else Wording.Kube.noMetrics
+            if (metrics == true) null else Wording.Kube.noMetrics // (only when it's missing: kubeview)
         } else null
         return listOfNotNull(fresh, count, m)
             .filter { it.isNotEmpty() }.joinToString(" · ")

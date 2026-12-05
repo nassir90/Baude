@@ -391,9 +391,7 @@ class ThumbRegions(Gtk.Widget):
 def region_hint():
     """What marking regions says: where their words go, whatever gh says just now (a note's filed when it can be:
     keep_filing), to the repository feedback goes to, as far as that's known without asking gh. None: nowhere to file it."""
-    repo = known_submit_issue_target()
-    return wording.say("feedback_regions.hint_repo", repo=repo) if repo else \
-        wording.say("feedback_regions.hint_issue") if code_repo() else wording.say("feedback_regions.hint_note")
+    return wording.say("feedback_regions.hint")
 
 
 class RegionEditor(Adw.Dialog):

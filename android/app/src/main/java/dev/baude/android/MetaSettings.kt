@@ -99,7 +99,7 @@ fun IntelligenceRow(fallback: String? = null, extra: (@Composable () -> Unit)? =
     val list = metaModels(h)
     val wanted = Settings.metaModel.value ?: "haiku"
     val entry = metaEntry(wanted, list, h)
-    ActionRow(Wording.MetaSettings.intelligence, null, suffix = {
+    ActionRow(Wording.Common.model, null, suffix = {
         ModelPicker(entry?.name ?: wanted, list, entry?.value ?: wanted) { v -> putMetaModel(ctx, v) }
         extra?.invoke()
     })

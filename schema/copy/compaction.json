@@ -12,7 +12,6 @@
     "unfinished": "Compaction didn't finish",
     "failed": "Compaction failed",
     "failed_because": "Compaction failed: {$error}",
-    "summary": "Summary of the earlier conversation",
-    "tools_before": "Tools used before: {$count :number}"
+    "summary": "Summary of the earlier conversation"
   }
 }

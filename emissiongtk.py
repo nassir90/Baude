@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import time
+import urllib.parse
 
 import gi  # noqa: E402
 
@@ -826,10 +827,10 @@ class Chrome:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=2, margin_bottom=2)
             box.append(Gtk.Label(label=item["title"] or item["url"], xalign=0, ellipsize=Pango.EllipsizeMode.END,
                                  css_classes=["heading"] if item["title"] else []))
-            if item["title"]:
-                box.append(Gtk.Label(label=item["url"], xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE,
-                                     css_classes=["caption", "dim-label"]))
-            row = Gtk.ListBoxRow(child=box, can_focus=False)
+            if item["title"]:  # (the site's domain tells same-titled pages apart; the address in full under the pointer)
+                box.append(Gtk.Label(label=urllib.parse.urlsplit(item["url"]).hostname or item["url"], xalign=0,
+                                     ellipsize=Pango.EllipsizeMode.MIDDLE, css_classes=["caption", "dim-label"]))
+            row = Gtk.ListBoxRow(child=box, can_focus=False, tooltip_text=item["url"])
             row.url = item["url"]
             self.offers.append(row)
         if got:

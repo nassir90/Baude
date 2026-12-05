@@ -37,12 +37,13 @@
     },
     {
       "name": "Share banner",
-      "shows": "A bar over the home screen while a share waits: \"Choose a Bot or session to send this to\" with a close button.",
+      "shows": "A bar over the home screen while a share waits: \"Share\" with a close button.",
       "copy": [
-        "common.cancel"
+        "common.cancel",
+          "file_view.share"
       ],
       "text": [
-        "Choose a Bot or session to send this to"
+        "Share"
       ],
       "actions": [
         {
@@ -53,7 +54,8 @@
           "by": "tap close, or back",
           "does": "drops the share and returns to the app it was shared from"
         }
-      ]
+      ],
+      "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app leaves out lines that explain how something works or what is plain from the screen: the Kubernetes foot's metrics note (only \"no metrics API\" when it's missing), a compaction's \"Tools used before\" count (the names on its heading's tooltip), a backgrounded call's \"running in background\" (its spinner and the status bar say it), Send Feedback's hint past \"Drag over what you mean\", a Bot's browser on a phone as just \"Shown on a phone\", the share banner's sentence (just \"Share\"), Record's empty-page pitches, and Emission's history rows' full address (its domain; the address in the tooltip).", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
     },
     {
       "name": "Kept across a restart",

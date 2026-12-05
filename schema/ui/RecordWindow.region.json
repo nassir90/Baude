@@ -142,7 +142,7 @@
   "states": [
     {
       "name": "no notebook",
-      "shows": "Middle shows a status page: people icon, title \"Make a Notebook\", text \"A Notebook is your notes on a subject; Meta, in the right bar, reads them and AI prose with you, and organises them.\" and a pill-shaped suggested button \"New Notebook\" (makes one, as Ctrl+N). Meta still works (there are tools to add a notebook, open a host)."
+      "shows": "Middle shows a status page: people icon, title \"Make a Notebook\" and a pill-shaped suggested button \"New Notebook\" (makes one, as Ctrl+N). Meta still works (there are tools to add a notebook, open a host)."
     },
     {
       "name": "notebook open, no tabs",
@@ -183,5 +183,6 @@
       ]
     }
   ],
-  "scenes": []
+  "scenes": [],
+  "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app leaves out lines that explain how something works or what is plain from the screen: the Kubernetes foot's metrics note (only \"no metrics API\" when it's missing), a compaction's \"Tools used before\" count (the names on its heading's tooltip), a backgrounded call's \"running in background\" (its spinner and the status bar say it), Send Feedback's hint past \"Drag over what you mean\", a Bot's browser on a phone as just \"Shown on a phone\", the share banner's sentence (just \"Share\"), Record's empty-page pitches, and Emission's history rows' full address (its domain; the address in the tooltip).", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
 }

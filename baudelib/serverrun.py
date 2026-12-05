@@ -16,14 +16,18 @@ import uuid
 from pathlib import Path
 
 from baudelib import (
-    access, accounts, agentproxy, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
-    hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, telemetry, themes,
+    access, accounts, agentproxy, atomicfile, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
+    hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, telemetry, themes, transcripts,
     wire, wording, worktree,
 )
 from baudelib.serverstate import (
-    APPS, BOT_PICTURE_MAX, Conn, FRAME_KEYS, Session, _mtime, _write_json, _write_text, bot_dir, bot_folder_name, clean_bot_of, clean_env,
+    APPS, BOT_PICTURE_MAX, Conn, FRAME_KEYS, Session, _mtime, bot_dir, bot_folder_name, clean_bot_of, clean_env,
 )
+from baudelib import paths
 
+PEEK_W, PEEK_H, PEEK_WAIT_S = 240, 150, 3  # (peek's browser frame: at most this big, waited for this long)
+PEEK_FRESH_S = 2.5  # (a peek of a chat given every head that asks this soon after: peek_cached)
+PEEK_LINES, PEEK_COLS = 5, 60  # (peek's terminal: its last lines, cut to this wide)
 GRACE_S = 10  # (how long a stopping host gives its agents to go, its whole stop, before it kills them: stop_procs)
 
 
@@ -40,6 +44,8 @@ class BackgroundRunning(ValueError):
         super().__init__(wording.say("host_errors.background_running"))
         self.whats = [w for w in whats if w] or ["?"]
 
+ROTATE_SLOW_S = 1.0  # (a rotation or demote taking longer: logged with where its time went)
+
 class ServerRunning:
     """Server's running: serving its socket, shutting down, a head's requests, feedback, tasks and Bots."""
 
@@ -47,6 +53,7 @@ class ServerRunning:
     def serve_forever(self):
         """Take connections till it's shut down."""
         threading.Thread(target=self._watch, daemon=True, name="watch").start()
+        self.health.start(pids=self.agent_pids)  # (its machine's health, looked at every 15 s: the light)
         threading.Thread(target=self._emissions, daemon=True, name="emissions").start()
         threading.Thread(target=self._multiplexes, daemon=True, name="multiplexes").start()
         self.mesh.start()
@@ -309,6 +316,11 @@ class ServerRunning:
         s.meta["cut"] = time.time()
         self.save(s)
 
+    def agent_pids(self):
+        """The process ids of the agents running here now (hosthealth's: their memory)."""
+        return [p.p.pid for s in list(self.sessions.values()) if (p := s.proc) is not None
+                and isinstance(getattr(getattr(p, "p", None), "pid", None), int)]
+
     def stop_procs(self, procs, again=False):
         """(shutdown's second half, once halt's stopped it) Its connections, claudes and socket let go of. How far
         along, kept (quitting) and said as it goes, each claude that's stopped (said_quitting): in the menu bar's item
@@ -370,6 +382,7 @@ class ServerRunning:
                 os.unlink(self.socket_path)
         except OSError:
             pass
+        self.health.stop()  # (stopped cleanly: its next start doesn't take this run for one OOM killed)
         os.close(self.lock_file)
         self.closed.set()
 
@@ -471,11 +484,76 @@ class ServerRunning:
             err["trace"] = trace
         self.telemetry.note(err)
 
+    def peek_cached(self, sid, peeks, browser):
+        """peek's, for a chat, shared by every head that asks within PEEK_FRESH_S, and one at a time: one asked while
+        another's fetching gets the last there was (a browser's page is a capture of its whole window). Fetched again
+        when it's asked for more than was fetched."""
+        cache = self.__dict__.setdefault("peeked", {})
+        with self.lock:
+            had = cache.get(sid)
+            if had is not None and (had["busy"] or time.monotonic() - had["at"] < PEEK_FRESH_S and
+                                    set(peeks) <= had["kinds"]):
+                return dict(had["out"])
+            cache[sid] = {"busy": True, "at": time.monotonic(), "kinds": set(), "out": (had or {}).get("out") or {}}
+        out = {}
+        try:
+            out = self.peek(peeks, browser)
+        finally:
+            with self.lock:
+                cache[sid] = {"busy": False, "at": time.monotonic(), "kinds": set(peeks), "out": out}
+                for old in [k for k, v in cache.items() if time.monotonic() - v["at"] > 60]:
+                    del cache[old]
+        return dict(out)
+
+    def peek(self, peeks, browser):
+        """What a chat's turn's tools look at now (peeks: Session.peeks', of this turn), small: its browser's page (a
+        frame of its Emission's, if that's running: never started for this) and the last lines of the terminal it's
+        at. {browser: {jpeg, w, h} or None, terminal: [lines] or None}."""
+        out = {"browser": None, "terminal": None}
+        if "browser" in peeks:
+            path = emissionlink.profile_socket(emissionlink.bot_profile_id(browser["id"]))
+            try:
+                end = time.monotonic() + PEEK_WAIT_S
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:  # (a watcher till its first frame:
+                    sock.settimeout(PEEK_WAIT_S)                                 # its state's said before it)
+                    sock.connect(path)
+                    sock.sendall((json.dumps({"op": "watch", "from_pane": False, "max_w": PEEK_W, "max_h": PEEK_H})
+                                  + "\n").encode())
+                    buffer = b""
+                    while out["browser"] is None and len(buffer) < 8 << 20 and (left := end - time.monotonic()) > 0:
+                        sock.settimeout(left)
+                        if not (part := sock.recv(1 << 20)):
+                            break
+                        buffer += part
+                        while b"\n" in buffer:
+                            line, buffer = buffer.split(b"\n", 1)
+                            try:
+                                said = json.loads(line)
+                            except ValueError:
+                                continue
+                            if isinstance(said, dict) and isinstance(said.get("jpeg"), str):
+                                out["browser"] = {k: said[k] for k in ("jpeg", "w", "h") if k in said}
+                                break
+            except (OSError, ValueError):
+                pass  # (not running, or nothing to show: no picture)
+        if "terminal" in peeks:
+            try:
+                screen = multiplexlink.call({"op": "read", "terminal": peeks["terminal"]["id"]})
+                text = screen.get("screen") if isinstance(screen.get("screen"), str) else ""
+                lines = [line.rstrip() for line in str(text).splitlines() if line.strip()]
+                out["terminal"] = [line[:PEEK_COLS] for line in lines[-PEEK_LINES:]]
+            except (OSError, ValueError):
+                pass
+        return out
+
     def emission_watch(self, conn, req, bot, msg):
         """A Bot's Emission here (started if it isn't; bot None: Emission's own window on its Default profile)
         watched for conn: its frames (as JPEG) and state, a message each (emission_frame), till either end goes
         (emission_watch_end)."""
         size = {k: int(msg[k]) for k in ("max_w", "max_h") if isinstance(msg.get(k), int)}
+        if msg.get("lazy") and bot is not None and emissionlink.idle_browser(bot["id"]):  # (it'd be a blank page:
+            conn.send({"op": "emission_watch_end", "req": req, "idle": True})  # not started for that, #484)
+            return
         try:
             if bot is None:  # (Emission's own window here, on its Default profile: ☰ → Browser elsewhere)
                 path = emissionlink.default_window(emissiontools.HOST_WAIT_S)
@@ -594,8 +672,7 @@ class ServerRunning:
 
     def _file_feedback(self, fixes, note, text, context, captures, title, mark, token, repo, reply):
         """(the note claimed) Filed, unless an issue of its own is there already (found by its id)."""
-        folder = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
-                              "baude", "feedback", f"android-{note}")
+        folder = paths.data_dir("baude", "feedback", f"android-{note}")
         os.makedirs(folder, exist_ok=True)
         lines = [f"# Feedback {time.strftime('%Y-%m-%d %H:%M')}", "", text.strip(), ""]
         if context:
@@ -604,12 +681,14 @@ class ServerRunning:
             with open(os.path.join(folder, f"capture-{n}.png"), "wb") as f:
                 f.write(png)
             lines += [f"## Capture {n}", "", f"![capture {n}](capture-{n}.png)", ""]
-        _write_text(os.path.join(folder, "feedback.md"), "\n".join(lines))
-        _write_json(os.path.join(folder, "captures.json"), [
+        atomicfile.write(os.path.join(folder, "feedback.md"), "\n".join(lines), strict=True)
+        atomicfile.write_json(os.path.join(folder, "captures.json"), [
             {"image": f"capture-{n}.png", "size": [width, height], "regions": regions, "text": []}
-            for n, (_, width, height, regions) in enumerate(captures, 1)])
+            for n, (_, width, height, regions) in enumerate(captures, 1)], strict=True, indent=1)
+        shown = fixes.upload_note_pictures(folder, repo, f"baude-note-{note}") if captures else {}
         body = (text.strip() or "(no text)")[:60000] + ("\n\n## Context\n" + "\n".join(f"- {c[:300]}" for c in context[:20]) if context
-                                        else "") + "".join(f"\n\n## Capture {n}\n\n_(Capture {n}: kept with the note in Baude, not uploaded.)_"
+                                        else "") + "".join(f"\n\n## Capture {n}\n\n![capture {n}]({shown[n]})" if n in shown else
+                                                           f"\n\n## Capture {n}\n\n_(Capture {n}: kept with the note in Baude, not uploaded.)_"
                                                            for n in range(1, len(captures) + 1)) + "\n\n" + mark + "\n"
         ok, out = fixes.gh("issue", "list", "--repo", repo, "--state", "all", "--limit", "5", "--search",
                            f'"baude-note-{note}" in:body', "--json", "number,url,body", feature="fixes.send_feedback")
@@ -629,8 +708,9 @@ class ServerRunning:
             made = {"url": url, "number": number}
         with self.feedback_lock:
             self.feedback_filed[note] = {"url": made["url"], "number": made.get("number")}
-            _write_json(os.path.join(self.state_dir, "feedback-filed.json"), self.feedback_filed)
-        _write_json(os.path.join(folder, "issue.json"), {"url": made["url"], "number": made.get("number"), "repo": repo})
+            atomicfile.write_json(os.path.join(self.state_dir, "feedback-filed.json"), self.feedback_filed, indent=1)
+        atomicfile.write_json(os.path.join(folder, "issue.json"), {"url": made["url"], "number": made.get("number"),
+                                                                   "repo": repo}, indent=1)
         self.log(f"feedback {note} filed on {repo}: {made['url']}")
         reply("feedback_filed", url=made["url"], number=made.get("number"), repo=repo)
 
@@ -888,6 +968,8 @@ class ServerRunning:
             except OSError as e:
                 return reply("error", error=str(e))
             return reply("telemetry_kept")
+        if op == "search_chats":  # (meshtools' search_chats: its chats' transcripts searched here, those conn may read)
+            return self.search_chats(conn, msg, reply)
         if op in ("telemetry_read", "telemetry_set"):  # (any head's, from anywhere in the mesh: on a thread of its own)
             def tell():
                 try:
@@ -907,6 +989,12 @@ class ServerRunning:
                     reply("error", error=f"{type(e).__name__}: {e}")
             threading.Thread(target=read, daemon=True, name=op).start()
             return None
+        if op == "usage_alert_dismiss":  # (a head's dismissed a usage alert: gone from every head's Warnings)
+            self.usage_alerts.dismiss(msg.get("key"), msg.get("window"), msg.get("resets"))
+            return reply("accepted")
+        if op == "health_seen":  # (a head's shown an OOM kill's report: it goes, and every head's light with it)
+            self.health.seen(msg.get("kind"))
+            return reply("accepted")
         if op == "feedback":  # (a head with no gh of its own: its feedback filed by this host's; on a thread of its own)
             def feedback():
                 try:
@@ -1164,6 +1252,46 @@ class ServerRunning:
                     s.proc.close_stdin()
                 self.changed()
                 return reply("cwd_set", session=s.id, cwd=cwd)
+            if op == "nest":  # (cut and pasted under a Bot of this host: its chat now, as one it started is, #525)
+                b = self.sessions.get(msg.get("under") or "")
+                if b is not None and not self.access.allowed(conn, "manage_write", b):
+                    return conn.send(self.access.refused(req, "manage_write"))
+                seen, cur = set(), b  # (not under itself, nor under a chat of its own)
+                while cur is not None and cur.id not in seen:
+                    seen.add(cur.id)
+                    cur = self.sessions.get(cur.meta.get("spawned_by") or "")
+                if b is None or not b.meta.get("bot") or s.id in seen:
+                    return reply("error", error=wording.say("host_errors.no_bot_to_nest"))
+                s.meta["spawned_by"] = b.id
+                new_of = {"id": b.id, "name": b.meta["bot"].get("name") or "Bot", "host": self.me["id"]}
+                s.meta["bot_of"] = new_of
+                kids, done = [s.id], {s.id}  # (its own chats, and theirs, the Bot's now too: not a Bot's of their own)
+                while kids:
+                    pid = kids.pop()
+                    for c in self.sessions.values():
+                        if c.meta.get("spawned_by") == pid and c.id not in done:
+                            done.add(c.id)
+                            if not c.meta.get("bot"):
+                                c.meta["bot_of"] = new_of
+                                self.save(c)
+                                kids.append(c.id)
+                self.bot_child_spoken_to(s)  # (kept as it is: not on a finished chat's clock)
+                s.meta["bot_child_reused"] = True
+                self.save(s)
+                self.changed()
+                return reply("nested", session=s.id, under=b.id)
+            if op == "persist":  # (a finished Bot child kept: off its archive clock for good, as a message to it does)
+                self.bot_child_spoken_to(s)
+                self.save(s)
+                self.changed()
+                return reply("persisted", session=s.id)
+            if op == "trust_folder":  # (Claude told to trust the chat's folder, its rules taken: BaudeInternal#545)
+                from baudelib import claudetrust
+                try:
+                    claudetrust.trust(msg.get("folder") or "", msg.get("config") or "", s.meta.get("cwd"))
+                except (ValueError, OSError) as e:
+                    return reply("error", error=str(e))
+                return reply("trusted", session=s.id)
             if op in ("archive", "unarchive"):  # (archived: its claude stopped, and listed only if asked for)
                 if op == "archive" and s.proc is not None:
                     s.proc.stopping = True
@@ -1185,6 +1313,18 @@ class ServerRunning:
                 if (have := self.senders(s)) is None:
                     return reply("error", error=wording.say("host_errors.senders_unreadable"))
                 return reply("senders", session=s.id, senders=dict(have), rev=s.meta.get("senders") or 0)
+            if op == "peek":  # (what its turn's tools look at, small, for Running's pictures: #492)
+                peeks = {k: dict(v) for k, v in s.peeks.items() if v["at"] >= (s.turn_began or 0)} \
+                    if s.busy and not s.asks else {}
+                shown = {k for k, cap in (("browser", "browser_read"), ("terminal", "shell"))  # (its page: who may
+                         if k in peeks and self.access.allowed(conn, cap)}  # watch its browser; its terminal: a shell)
+                browser = s.browser_as()
+
+                def look():
+                    got = self.peek_cached(s.id, {k: peeks[k] for k in shown}, browser)
+                    reply("peek", session=s.id, **{k: got.get(k) if k in shown else None for k in ("browser", "terminal")})
+                threading.Thread(target=look, daemon=True, name="peek").start()
+                return None
             if op == "chat_size":  # (worked out from its transcript as it is, on a thread of its own: never kept)
                 path = s.transcript()
 
@@ -1303,6 +1443,42 @@ class ServerRunning:
         self.log(f"refused: no op {op!r} here")  # (one the schema has that no host takes here: a reply's, say)
         return conn.send(wire.refused(wire.UNSUPPORTED, req, f"no op {op!r} here"))
 
+    def search_chats(self, conn, msg, reply):
+        """search_chats: the messages of its chats here (those conn may read; Bots' only, if msg says so) that match
+        msg's query, the newest first, on a thread of its own: {hits: [{session, title, bot, offset, at, who, text}]}."""
+        query, limit = msg.get("query") or "", max(1, min(int(msg.get("limit") or 20), 200))
+        if msg.get("regex") and conn.member is not None:  # (a pattern can take for ever, holding the whole host: only
+            return reply("error", error=wording.say("host_errors.search_regex_here"))  # this machine's user's)
+        try:
+            pattern = re.compile(query if msg.get("regex") else re.escape(query), re.I)
+        except re.error as e:
+            return reply("error", error=f"query: {e}")
+        with self.lock:
+            chats = [(s, s.listing(), s.transcript()) for s in self.sessions.values()
+                     if self.access.allowed(conn, "manage_read", s) and (s.meta.get("bot") or not msg.get("bots"))]
+        chats = sorted(((s, li, p) for s, li, p in chats if p), key=lambda c: _mtime(c[2]) or 0, reverse=True)
+
+        def look():
+            try:
+                hits = searched()
+            except Exception as e:  # noqa: BLE001 (anything gone wrong: still answered)
+                return reply("error", error=f"{type(e).__name__}: {e}")
+            reply("search_chats", hits=hits[:limit])
+
+        def searched():
+            hits = []
+            match = lambda text: (m := pattern.search(text)) and m.span()  # noqa: E731
+            for s, li, path in chats:
+                if msg.get("since") and (_mtime(path) or 0) / 1e9 < msg["since"]:
+                    break  # (the rest older still)
+                for h in transcripts.search(path, match, limit, msg.get("since")):
+                    hits.append({"session": s.id, "title": li.get("title"),
+                                 **({"bot": b} if (b := (s.meta.get("bot") or {}).get("name")) else {}), **h})
+            hits.sort(key=lambda h: transcripts.ref_epoch(h.get("at")) or 0, reverse=True)
+            return hits
+        threading.Thread(target=look, daemon=True, name="search-chats").start()
+        return None
+
     def save_draft(self, conn, s, msg):
         """(lock held) draft_save of a chat's box: s's draft kept as drafts.save has it, and told every other head
         attached that may write it (draft_changed); the reply's op and fields."""
@@ -1416,19 +1592,19 @@ class ServerRunning:
             else:
                 folder = self.name_bot_folder(s, name)
             s.meta["bot"] = {"name": name, "since": (was or {}).get("since") or time.time()}
+            for key in ("bot_child_done", "bot_child_archive_at"):  # (a Bot's chat promoted: off its archive clock)
+                s.meta.pop(key, None)
             docs = self.docs_folder(folder)
             if was is None:
                 docsreview.Review(docs)
             if not os.path.exists(os.path.join(folder, "memory.seen.md")):
-                _write_text(os.path.join(folder, "memory.seen.md"), "")
+                atomicfile.write(os.path.join(folder, "memory.seen.md"), "")
             pic = os.path.join(folder, "picture")
             if bot.get("picture") == "":
                 if os.path.exists(pic):
                     os.remove(pic)
             elif data is not None:
-                with open(pic + ".new", "wb") as f:
-                    f.write(data)
-                os.replace(pic + ".new", pic)
+                atomicfile.write(pic, data, strict=True)
         self.save(s)
         now = s.meta.get("bot")
         if (was or {}).get("name") != (now or {}).get("name"):
@@ -1525,6 +1701,12 @@ class ServerRunning:
         one left half done is undone or finished as the host next starts (settle_rotations), or at once if a step
         fails here. The thread: the new session, as it's kept."""
         bot = s.meta.get("bot")
+        took, at = [], time.monotonic()  # (each step's time: logged when it's slow, BaudeInternal#438)
+
+        def step(name):
+            nonlocal at
+            took.append((name, time.monotonic() - at))
+            at = time.monotonic()
         self.can_rotate(s, anyway)
         if anyway:  # (what it's listed as running: let go of, as its agent goes too)
             self.forget_session_commands(s)
@@ -1532,6 +1714,7 @@ class ServerRunning:
         if s.transcript() is None:
             raise ValueError(wording.say("host_errors.nothing_to_rotate"))
         self.rescan(s)  # (its title as its transcript has it now)
+        step("read")
         listed = s.listing()
         meta = copy.deepcopy(s.meta)
         for key in ("bot", "autofix", "held", "waits_on", "follow_ups", "routines", "task_run", "spawned_by",
@@ -1565,6 +1748,7 @@ class ServerRunning:
             s.meta.update(said=listed.get("said"), rotated=time.time(), senders=(s.meta.get("senders") or 0) + 1,
                           last_thread=thread.id)  # (its place in the list kept: what's next said in it moves it up)
             self.save(s)  # (3: the Bot afresh: from here the thread's its own)
+            step("saved")
         except Exception:
             s.meta = was
             self.undo_rotation(s.id, thread.id)
@@ -1581,13 +1765,21 @@ class ServerRunning:
         except OSError as e:
             self.log(f"rotating {s.id}: {thread.id} not marked done yet: {e}")
         self.sessions[thread.id] = thread
+        # (the thread's transcript the Bot's as it was just read: what's read of it carried over, not read again from
+        # its start under the lock, as a long Bot's tens of MB were, #438)
+        thread.scan, thread.info, thread.stat, thread.agents = s.scan, s.info, s.stat, s.agents
         self.rescan(thread)
-        thread.agents = thread.subagent_files()
+        if thread.agents is None:
+            thread.agents = thread.subagent_files()
+        step("thread")
         s.scan = s.info = s.stat = s.agents = None
         s.senders, s.outputs, s.outputs_at, s.context_asked = {}, set(), 0, 0.0
         s.rewinds.clear()
         s.reverting.clear()
         self.rescan(s)
+        step("bot")
+        if sum(t for _n, t in took) > ROTATE_SLOW_S:
+            self.log(f"rotating {s.id} took " + ", ".join(f"{n} {t:.2f}s" for n, t in took))
         if emit:
             self.log(f"rotated {s.id}: its conversation archived as {thread.id}")
             self.changed()
@@ -1737,9 +1929,9 @@ class ServerRunning:
             if "base_mtime" in base and _mtime(path) != base["base_mtime"]:
                 return {"refused": wording.say("host_errors.memory_changed"), **self.memory_now(path, seen_path)}
             os.makedirs(folder, mode=0o700, exist_ok=True)
+            atomicfile.write(path, str(text), strict=True)  # (not kept: said, not taken for written: #537)
             if seen is not None:
-                _write_text(seen_path, str(seen))
-            _write_text(path, str(text))
+                atomicfile.write(seen_path, str(seen), strict=True)
         self.version_docs(folder)
         return self.memory_now(path, seen_path)
 
@@ -1755,7 +1947,7 @@ class ServerRunning:
         home = Path(docs, docsreview.MEMORY)
         folded = [docsreview.fold_memory(Path(d, docsreview.OLD_MEMORY), home) for d in (docs, folder)]
         if not os.path.lexists(home):
-            _write_text(str(home), "")
+            atomicfile.write(str(home), "")
         if any(folded):
             ServerRunning.version_docs(folder)
         return docs
@@ -1882,7 +2074,7 @@ class ServerRunning:
         except FileNotFoundError:
             seen = text
             if os.path.isdir(os.path.dirname(seen_path)):
-                _write_text(seen_path, seen)
+                atomicfile.write(seen_path, seen)
         return {"text": text, "seen": seen, "mtime": _mtime(path), "path": path}
 
     @staticmethod

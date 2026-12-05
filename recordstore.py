@@ -21,7 +21,7 @@ import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos
 import refkinds  # noqa: E402
 import markdownview  # noqa: E402
 import chatparts  # noqa: E402
-from baudelib import models, wording  # noqa: E402  (what runs a model; its words, Baude's: schema/copy)
+from baudelib import atomicfile, fileuri, models, paths, wording  # noqa: E402  (what runs a model; its words, Baude's: schema/copy)
 from baudelib.transcripts import (  # noqa: E402
     ref_epoch, rewind_mark, started_outside, strip_reminders, task_notification, typed_at,
 )
@@ -138,7 +138,7 @@ def md_link_page(here, uri, pages=(), docs_dir=None, aliases=()):
     is_file = uri.lower().startswith("file:")
     if re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) and not is_file:
         return None
-    raw = re.sub(r"^file://(?:localhost)?", "", uri, flags=re.I).split("#", 1)[0]
+    raw = fileuri.strip(uri).split("#", 1)[0]
     if not raw.lower().endswith(".md"):
         return None
     path = urllib.parse.unquote(raw)
@@ -502,8 +502,8 @@ class Store:
         self.unzipped = True  # (saved since that zip was made)
         self.reading = None  # (the chat last shown, whichever notebook's open: {path, title, cwd}; Window.open_chat)
         self.chats = []  # (the chats open, a tab each, in their order: [{path, title, cwd}])
-        self.pages_folded = self.books_folded = self.bots_folded = False  # (the pages' list, the notebooks', the
-        # Bots', folded away)
+        self.pages_folded = self.books_folded = False  # (the pages' list, the notebooks/Bots drawer, folded away)
+        self.books_tab = "notebooks"  # ("notebooks" or "bots": active tab in the Notebooks/Bots drawer)
         self.markup = "line"  # (the notes' formatting shown: "line", the caret's; "none"; "all", all but links')
         self.books_width = None  # (the notebooks' column, dragged; None: as it comes)
         self.zoom = self.zoom_default = 1.0  # (Ctrl/⌘ + − 0: the notes', the chat's and the conversation's text)
@@ -531,7 +531,7 @@ class Store:
                               if isinstance(c, dict) and c.get("path")]
                 self.pages_folded = bool(saved.get("pages_folded"))
                 self.books_folded = bool(saved.get("books_folded"))
-                self.bots_folded = bool(saved.get("bots_folded"))
+                self.books_tab = saved.get("books_tab") if saved.get("books_tab") in ("notebooks", "bots") else "notebooks"
                 self.markup = saved.get("markup") if saved.get("markup") in MARKUP_MODES else "line"
                 if isinstance(saved.get("meta"), dict):
                     self.meta = {**saved["meta"], "messages": list(saved["meta"].get("messages") or [])}
@@ -882,11 +882,7 @@ class Store:
             if self.mirrored.get(path) != text:
                 self.mirrored.pop(path, None)
                 try:
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    with open(path + ".tmp", "w", encoding="utf-8", errors="replace") as f:
-                        f.write(text)
-                    os.replace(path + ".tmp", path)
-                    os.chmod(path, 0o444)
+                    atomicfile.write(path, text.encode("utf-8", "replace"), mode=0o444, strict=True)
                     self.mirrored[path] = text
                 except OSError as e:
                     failed = e
@@ -922,19 +918,14 @@ class Store:
             GLib.source_remove(self._pending)
             self._pending = None
         self.backup()
-        tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump({"records": self.local, "host": self.picked, "host_name": self.picked_name, "notes": "markdown", "full_width": self.full_width, "zoom": self.zoom,
-                       "zoom_default": self.zoom_default, "reading": self.reading, "chats": self.chats,
-                       "pages_folded": self.pages_folded, "books_folded": self.books_folded,
-                       "bots_folded": self.bots_folded,
-                       "markup": self.markup, "books_width": self.books_width, "backup_all": self.backup_all,
-                       "spell_check": self.spell_check, "meta": self.meta, "edit_decisions": self.decisions,
-                       "edit_moves": self._moves_kept()},
-                      f, indent=1)
-            f.flush()
-            os.fsync(f.fileno())  # (on the disk before it takes the file's place)
-        os.replace(tmp, self.path)
+        atomicfile.write_json(self.path, {
+            "records": self.local, "host": self.picked, "host_name": self.picked_name, "notes": "markdown", "full_width": self.full_width, "zoom": self.zoom,
+            "zoom_default": self.zoom_default, "reading": self.reading, "chats": self.chats,
+            "pages_folded": self.pages_folded, "books_folded": self.books_folded,
+            "books_tab": self.books_tab,
+            "markup": self.markup, "books_width": self.books_width, "backup_all": self.backup_all,
+            "spell_check": self.spell_check, "meta": self.meta, "edit_decisions": self.decisions,
+            "edit_moves": self._moves_kept()}, sync=True, strict=True, indent=1)  # (sync: on the disk before it takes the file's place)
         self.unzipped = True
         self.mirror_pages()
         for host in list(self.remote):  # (each host's, changed here: Meta's tools change any host's)
@@ -1245,9 +1236,8 @@ def projects_dirs():
 def desktop_sessions_dir():
     """Where the Claude desktop app keeps its Code tab's chats: a JSON file each (local_*.json), under its account's
     folders."""
-    base = (os.path.expanduser("~/Library/Application Support") if sys.platform == "darwin"
-            else os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"))
-    return os.path.join(base, "Claude", "claude-code-sessions")
+    from baudelib import desktopchats
+    return os.path.join(desktopchats.claude_desktop_dir(), "claude-code-sessions")
 
 
 _REPLACED = {}  # (a desktop chat's file: (its mtime, its size, the transcripts it left behind))
@@ -1266,11 +1256,8 @@ def replaced_transcripts():
             continue
         known = _REPLACED.get(f)
         if known is None or known[:2] != (st.st_mtime, st.st_size):
-            try:
-                with open(f, encoding="utf-8") as fh:
-                    ids = json.load(fh).get("priorCliSessionIds") or []
-            except (OSError, ValueError, AttributeError):
-                ids = []
+            kept = atomicfile.read_json(f)
+            ids = (kept.get("priorCliSessionIds") or []) if isinstance(kept, dict) else []
             known = _REPLACED[f] = (st.st_mtime, st.st_size, frozenset(i for i in ids if isinstance(i, str)))
         out |= known[2]
     return out
@@ -1302,10 +1289,9 @@ def recent_sessions(limit=80):
 def short_dir(d):
     if not d:
         return ""
-    home = os.path.expanduser("~")
     if "scratch-workspaces" in d:
         return wording.say("chats.no_folder_desktop")
-    return "~" + d[len(home):] if d.startswith(home) else d
+    return paths.tilde(d)
 
 
 # ---------------------------------------------------------------- the logo

@@ -118,6 +118,7 @@ def apply(pkg):
         _state["provider"].load_from_string(css(pkg))
     for win in Gtk.Window.list_toplevels():
         if (sb := getattr(win, "sidebar", None)) is not None and hasattr(sb, "list"):
+            sb.card_kinds = {}  # (another skin's cards: none kept)
             dress_sidebar(sb)
         if (panel := getattr(win, "panel", None)) is not None and hasattr(panel, "switcher"):
             dress_shelf(panel.switcher)
@@ -184,12 +185,23 @@ def dress_sidebar(sb):
             groups[-1].append(row)
         else:
             groups.append([row])
+    # (searching: a chat found is on the card its family's on unfiltered, kept as the list was last drawn whole)
+    search = getattr(sb, "search", None)
+    searching = search is not None and bool(search.get_text().strip())
+    if getattr(sb, "card_kinds", None) is None:
+        sb.card_kinds = {}
+    kept = sb.card_kinds
     for g in groups:
         if not g:
             continue
         head = g[0]
         info = head.info or {}
         kind = card_for(sk, info.get("id") or "", len(g) - 1, bool(info.get("bot")) and not info.get("dead"))
+        if searching:
+            kind = kept.get(info.get("id") or "", kind)
+        else:
+            for row in g:
+                kept[(getattr(row, "info", None) or {}).get("id") or ""] = kind
         if kind not in KINDS or kind == "blob" and not sk.get("blob"):
             continue
         tints = (sk.get("blob") or {}).get("tints") or []
@@ -603,13 +615,16 @@ viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
 window.scene-on, window.scene-on .baude-frame, window.scene-on .baude-frame headerbar,
 window.scene-on paned.main-split, window.scene-on paned.main-split > separator,
 window.scene-on .session-sidebar, window.scene-on .side-panel {{ background: none; background-color: transparent; }}
+window.scene-on .baude-frame.over-window {{ background-color: @baude_frame; }}
+window.scene-on .baude-frame.over-window .baude-inside {{ background-color: @baude_inside; }}
 window.scene-on .baude-frame headerbar .title {{ color: {h_ink}; text-shadow: 0 1px 6px {h_shadow}; }}
 window.scene-on .baude-frame headerbar, window.scene-on .baude-frame headerbar > windowhandle,
 window.scene-on .baude-frame headerbar > windowhandle > box {{ background: none; box-shadow: none; border: none; }}
 window.scene-on .baude-frame headerbar .title {{ {title_font} font-size: {1.5 if title else 1.1}em; }}
 window.scene-on .baude-inside tabbar tab label {{ {title_font} font-size: {1.25 if title else 1}em; }}
 window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, {pane}); border-color: {g_edge}; }}
-window.scene-on .side-panel {{ background-color: alpha(@window_bg_color, 0.55); }}
+window.scene-on .baude-sidebar, window.scene-on .side-panel > stack {{ background-color: alpha(@view_bg_color, {pane});
+  box-shadow: inset 0 0 0 1px {g_edge}; }}
 window.scene-on.scene-home .baude-inside{inbox_clear} {{ background-color: transparent; border-color: transparent; }}
 window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box,
 window.scene-on .baude-frame tabbar, window.scene-on .baude-frame tabbar .box {{ background: none;

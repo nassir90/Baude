@@ -20,7 +20,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from baudelib import wire, wording
+from baudelib import atomicfile, wire, wording
 
 FILE = "deciders.json"
 MAX = 32  # (a member's deciders taken from its record)
@@ -116,11 +116,7 @@ class Deciders:
         self.path = os.path.join(state_dir, FILE)
         self.lock = threading.Lock()
         self.status = {}  # (id -> {reachable, model, error, at})
-        try:
-            with open(self.path, encoding="utf-8") as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            kept = []
+        kept = atomicfile.read_json(self.path, [])
         self.kept = []
         for e in kept if isinstance(kept, list) else []:
             url = clean_url(e.get("url")) if isinstance(e, dict) else None
@@ -128,10 +124,7 @@ class Deciders:
                 self.kept.append({"id": e["id"], "name": str(e.get("name") or e["id"])[:64], "url": url})
 
     def save(self):
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self.kept, f, indent=1)
-        os.replace(tmp, self.path)
+        atomicfile.write_json(self.path, self.kept, indent=1)
 
     def entries(self):
         with self.lock:

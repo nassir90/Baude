@@ -398,7 +398,7 @@ fun sections(query: String): List<Section> {
 fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit = {},
          settings: () -> Unit = {}, mesh: () -> Unit = {}, changelog: () -> Unit = {}, fixes: () -> Unit = {},
          tool: (String, String) -> Unit = { _, _ -> }, subscriptions: () -> Unit = {}, inbox: () -> Unit = {},
-         note: @Composable () -> Unit = {}) {
+         meta: () -> Unit = {}, note: @Composable () -> Unit = {}) {
     val c = LocalBaude.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { HomePrefs.load(ctx) }
@@ -431,7 +431,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     Box(Modifier.fillMaxSize().background(if (over) androidx.compose.ui.graphics.Color.Transparent else c.frame).sceneTouches()) {
     CompositionLocalProvider(LocalOverScene provides over) {
     Column(Modifier.fillMaxSize()) {
-        Bar("Baude", left = true, end = {
+        Bar("Baude", left = true, start = { HealthLight() }, end = {
             IconButton(Adwaita.Phone, Wording.ThisPhone.title, onClick = phone) // (its own agents: PhoneScreen)
             HomeMenu(settings, changelog, mesh, feedback, fixes, tool, subscriptions)
         })
@@ -453,6 +453,8 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 if (said != null) toast(said) else choosing = h
             }
             InboxRow(inbox) // (right over the search: what's waiting on you, Inbox.kt)
+            SidebarAction(Adwaita.Meta, Wording.MetaSettings.title, Modifier.fillMaxWidth()) { meta() } // (Meta, under the
+            // Inbox, opened full screen: BaudeInternal#428)
             Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 SearchField(query, { query = it }, Wording.Sidebar.search, Modifier.weight(1f))
@@ -495,6 +497,8 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 // (over a scene: each chat a card, its sub-chats down it; the card's first row starts it)
                 val starts = if (skin == null) null else IntArray(rows.size).also { a ->
                     var at = 0; rows.forEachIndexed { k, r -> if (r.depth == 0) at = k; a[k] = at } }
+                // (searching: a chat found is on the card its family's on unfiltered, as themeskin.dress_sidebar's)
+                val whole = if (skin != null && query.isNotBlank()) wholeCardKinds(skin) else null
                 itemsIndexed(rows, key = { _, it -> sec.key + "/" + it.hostId + "/" + it.id }) { i, item ->
                     val kids = rows.getOrNull(i + 1)?.let { it.depth > item.depth } == true
                     CompositionLocalProvider(LocalOpenChat provides open, LocalSearched provides query.trim()) {
@@ -504,7 +508,8 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                             val head = rows[starts[i]]
                             val kidsOf = (starts[i] + 1 until rows.size).takeWhile { starts[it] == starts[i] }.count()
                             val group = isBot(head) || kidsOf > 0
-                            val kind = skin.cardFor(head.id, kidsOf, isBot(head))
+                            val drawn = skin.cardFor(head.id, kidsOf, isBot(head))
+                            val kind = whole?.get(head.id) ?: drawn
                             val paper = skin.paperOf(kind)
                             val stamp = kind == "postcard"
                             val stub = kind == "ticket"
@@ -922,7 +927,8 @@ private fun Modifier.pressed(at: (Offset) -> Unit, onClick: () -> Unit, onLong: 
 /** A chat's row (Baude's session_row): its title on one line, nested under its parent with its parents' lines
  * (underBot: the top one comes down from a Bot's picture), its status dot; a long-press: its menu. A host that's gone or deactivated: its title dim, and a crossed-out cloud if it's gone. */
 @Composable
-internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: String? = null, onClick: () -> Unit) {
+internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: String? = null, model: String? = null,
+                        onClick: () -> Unit) {
     val c = LocalBaude.current
     val s = item.s
     val off = off(item.hostId)
@@ -946,11 +952,24 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (dead) Icon(Adwaita.NoConnection, Wording.Sidebar.noConnection, tint = c.dim, modifier = Modifier.size(16.dp.icon))
             else HeldTag(s)
+            model?.let { ModelTag(item.s.model.orEmpty(), it) }
             tag?.let { RowTag(it) }
             StatusDot(if (dead || off) "" else Mesh.dot(s), !dead && !off && (!s.asks.isNullOrEmpty() || Mesh.dot(s) == "waiting"))
             MarkNote(mark)
         }
         RowMenu(item, menu, pressed, height) { menu = false }
+    }
+}
+
+/** A model as a row says what runs it (inboxview.model_tag): its family's logo, then its name, quiet, not in a pill
+ * (BaudeInternal#557). */
+@Composable
+fun ModelTag(value: String, name: String) {
+    val c = LocalBaude.current
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        modelLogo(value, name)?.let { Icon(it, null, tint = c.dim, modifier = Modifier.size(14.dp)) }
+        Text(name, style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 90.dp))  // (the title keeps most of a phone's row)
     }
 }
 
@@ -961,7 +980,7 @@ private val BOT_START = Tokens.Rows.padH + Tokens.Rows.botStart
 /** A Bot's row (Baude's bot_row): its picture, its name (nothing else of its chat's), its status dot; a long-press: its
  * menu. kids: the line to the chats under it starts under its picture. */
 @Composable
-internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, onClick: () -> Unit) {
+internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, model: String? = null, onClick: () -> Unit) {
     val c = LocalBaude.current
     val contact = Contact(item.hostId, item.s)
     var menu by remember { mutableStateOf(false) }
@@ -982,6 +1001,7 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, onClick: () 
             Text(foundIn(markedName(contact.name, mark?.how, mark != null)), style = Type.bold, color = if (item.greyed) c.dim else c.fg, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             HeldTag(item.s)
+            model?.let { ModelTag(item.s.model.orEmpty(), it) }
             tag?.let { RowTag(it) }
             StatusDot(Mesh.dot(item.s), contact.asking)
             MarkNote(mark)
@@ -1157,4 +1177,23 @@ fun Menu(items: List<Pair<String, () -> Unit>>) {
             for ((label, go) in items) MenuChoice(label, false) { open = false; go() }
         }
     }
+}
+
+
+/** The card each chat's drawn on with home unfiltered (its family's: a chat and its sub-chats one card), by id. */
+private fun wholeCardKinds(skin: Skin): Map<String, String> {
+    val out = HashMap<String, String>()
+    for (sec in sections("")) {
+        val rows = sec.rows
+        var k = 0
+        while (k < rows.size) {
+            val head = rows[k]
+            var end = k + 1
+            while (end < rows.size && rows[end].depth > 0) end++
+            val kind = skin.cardFor(head.id, end - k - 1, head.bot != null && head.depth == 0 && !dead(head.hostId))
+            for (j in k until end) out[rows[j].id] = kind
+            k = end
+        }
+    }
+    return out
 }

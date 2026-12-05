@@ -80,7 +80,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from baudelib import ed25519, models, selfupdate, wire, wording
+from baudelib import atomicfile, ed25519, models, selfupdate, wire, wording
 
 RETRY_S = (2, 10, 30, 120, 300)  # a link that's dropped, or couldn't be made, is tried again after these
 OFF_S = 30  # (one the other end's deactivated this host on: tried again this often)
@@ -670,11 +670,7 @@ def own_key(folder):
     except (OSError, ValueError):
         pass
     secret = ed25519.new_secret()
-    os.makedirs(folder, exist_ok=True)
-    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(secret.hex())
-    os.replace(path + ".tmp", path)
+    atomicfile.write(path, secret.hex(), mode=0o600, strict=True)
     return secret
 
 
@@ -711,21 +707,14 @@ class Mesh:
         threading.Thread(target=self._count, daemon=True, name="mesh-versions").start()
         self.secret = own_key(server.state_dir)  # (this member's key: what it signs its tunnels' opens with)
         self.key = base64.b64encode(ed25519.public(self.secret)).decode()
-        try:
-            with open(os.path.join(server.state_dir, PINS), encoding="utf-8") as f:
-                pins = json.load(f)
-        except (OSError, ValueError):
-            pins = {}
+        pins = atomicfile.read_json(os.path.join(server.state_dir, PINS), {})
         self.pins = {k: v for k, v in (pins if isinstance(pins, dict) else {}).items() if wire.is_id(k) and is_key(v)}
         self.nonces = {}  # (the opens' nonces seen lately, and when: one seen again is closed)
         self.records[self.id] = {"rec": self.mine(), "got": time.time()}
-        try:
-            with open(os.path.join(server.state_dir, LINKS), encoding="utf-8") as f:
-                saved = json.load(f)
-            kept, off, found, unlinked = (v if isinstance(v := saved.get(k), list) else []
-                                          for k in ("links", "inactive", "found", "unlinked"))
-        except (OSError, ValueError, AttributeError):
-            kept, off, found, unlinked = [], [], [], []
+        saved = atomicfile.read_json(os.path.join(server.state_dir, LINKS))
+        saved = saved if isinstance(saved, dict) else {}
+        kept, off, found, unlinked = (v if isinstance(v := saved.get(k), list) else []
+                                      for k in ("links", "inactive", "found", "unlinked"))
         self.inactive = {x for x in off if wire.is_id(x)}  # (members deactivated here: deactivate)
         self.unlinked = {x for x in unlinked if wire.is_id(x)}  # (members unlinked here: not linked to straight)
         self.remembered = {}  # (member id -> {name, names, seen}: those linked to straight, Found's)
@@ -984,9 +973,7 @@ class Mesh:
         path = os.path.join(self.server.state_dir, PINS)
         with self.lock:
             try:
-                with open(path + ".tmp", "w", encoding="utf-8") as f:
-                    json.dump(self.pins, f)
-                os.replace(path + ".tmp", path)
+                atomicfile.write_json(path, self.pins)
             except OSError as e:
                 self.log(f"mesh: {path}: {e}")
 
@@ -1038,11 +1025,9 @@ class Mesh:
         path = os.path.join(self.server.state_dir, LINKS)
         with self.lock:
             try:
-                with open(path + ".tmp", "w", encoding="utf-8") as f:
-                    json.dump({"links": [o.kept() for o in self.outs], "inactive": sorted(self.inactive),
-                               "found": [{"id": k, **r} for k, r in sorted(self.remembered.items())],
-                               "unlinked": sorted(self.unlinked)}, f)
-                os.replace(path + ".tmp", path)
+                atomicfile.write_json(path, {"links": [o.kept() for o in self.outs], "inactive": sorted(self.inactive),
+                                             "found": [{"id": k, **r} for k, r in sorted(self.remembered.items())],
+                                             "unlinked": sorted(self.unlinked)})
             except OSError as e:
                 self.log(f"mesh: {path}: {e}")
 
@@ -1264,11 +1249,8 @@ class Mesh:
             self.told = (eps, agents, proxy)
             path = self.endpoints_path()
             try:
-                fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump({"pid": os.getpid(), "endpoints": eps, "agents": agents, "proxy": proxy,
-                               "me": {"id": self.id, "name": self.server.me.get("name")}}, f)
-                os.replace(path + ".tmp", path)
+                atomicfile.write_json(path, {"pid": os.getpid(), "endpoints": eps, "agents": agents, "proxy": proxy,
+                                             "me": {"id": self.id, "name": self.server.me.get("name")}}, mode=0o600)
             except OSError as e:
                 self.log(f"mesh: {path}: {e}")
 

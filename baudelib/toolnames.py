@@ -5,6 +5,7 @@ them in its initialize and tools/list, as MCP's title); the servers a host's cla
 mcp_servers, by their names as configured: "claude.ai Slack"), which the host keeps and says in its info's tool_names
 for its heads; and only then the name itself made words. No GTK."""
 import json
+import os
 import re
 
 # (Baude's own MCP servers, by the name each is configured as: its title)
@@ -275,3 +276,33 @@ def selected(query):
     if not isinstance(query, str) or not query.startswith("select:"):
         return None
     return [n.strip() for n in query[len("select:"):].split(",") if n.strip()]
+
+
+def call_summary(name, inp):
+    """What a call of a tool was for, in a line (a tool card's header, Running's lines): the file read or changed, the
+    pattern, the command's first line, the page, the search; any other tool's arguments, joined."""
+    inp = inp if isinstance(inp, dict) else {}
+    short = lambda v: ", ".join(map(str, v)) if isinstance(v, list) else str(v)  # noqa: E731
+    first = lambda text: next((line for line in str(text or "").splitlines() if line.strip()), "")  # noqa: E731
+    if name in ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit"):
+        return os.path.basename(str(inp.get("file_path") or inp.get("notebook_path") or "").rstrip(os.sep))
+    if name in ("Grep", "Glob"):
+        return str(inp.get("pattern") or "")
+    if name in ("Bash", "PowerShell"):
+        return first(inp.get("command"))
+    if name == "WebFetch":
+        return str(inp.get("url") or "")
+    if name == "WebSearch":
+        return str(inp.get("query") or "")
+    return " · ".join(short(v) for v in inp.values() if v not in (None, "", [], {}))[:200]
+
+
+def doing(name, inp):
+    """A call of a tool in plain words, as Running says what a chat's doing (BaudeInternal#492): its own description
+    if it has one (a command's), else its tool's name and what it was for."""
+    name, inp = normalize_call(name, inp)
+    inp = inp if isinstance(inp, dict) else {}
+    if isinstance(inp.get("description"), str) and inp["description"].strip():
+        return " ".join(inp["description"].split())[:200]
+    what = " ".join(call_summary(name, inp).split())
+    return f"{label(name)} {what}".strip()[:200]

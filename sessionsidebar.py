@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-from baudelib import tokens  # noqa: E402  (Baude's measures: schema/tokens, the Android app's too)
+from baudelib import tokens, wire  # noqa: E402  (Baude's measures: schema/tokens, the Android app's too)
 from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 
 import gi
@@ -30,6 +30,7 @@ from pickers import CheckList, TreeList, sidebar_action, ellipsize_dropdown  # n
 
 from startup import trace  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
+from sessionlist import picked_setting  # noqa: E402
 from sessionlist import (  # noqa: E402
     HERE_HOST, THIS_MACHINE, apply_desktop_index, bot_picture, chat_group, chat_groups, collapse_copies, date_group,
     desktop_index, desktop_parents, fork_tree, host_key, last_used, list_sessions, made_at, made_groups, main_folder,
@@ -132,42 +133,51 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         # inboxview.InboxRow)
         self.inbox_row = InboxRow(lambda: self.win.open_inbox())
         top.append(self.inbox_row)
+        # (under it: Meta, opened in the main area as the Inbox is, its row lit while it's there: BaudeInternal#428)
+        self.meta_row = sidebar_action("baude-meta-symbolic", wording.say("meta_settings.title"), wording.say("meta.row_tip"),
+                                       lambda: self.win.show_meta())
+        self.meta_row.set_margin_top(2)
+        top.append(self.meta_row)
         find_row = Gtk.Box(spacing=2, margin_top=6)
         self.search = Gtk.SearchEntry(placeholder_text=wording.say("sidebar.search"), hexpand=True)
         self.search.connect("search-changed", lambda *_: self.fill())
         find_row.append(self.search)
-        # (⋮: Group by, a choice of three; then Groups, which sessions are listed, a check each and one over them all,
-        # as the Kubernetes page's Namespaces (pickers.CheckList), filled by fill_filters; a right-click on a group:
-        # Rename Group…, Delete Group. Which host's: New session's dropdown, host_filter)
-        view = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        heading = Gtk.Label(label=wording.say("sidebar.group_by"), xalign=0, css_classes=["heading", "dim-label"])
+        top.append(find_row)
+        # (under it, quiet, as the Inbox's: which hosts' chats, which groups' (hostfilter: a click picks one, Shift or
+        # ⌘ and a click adds one, none picked shows them all: every host's chats by default, BaudeInternal#541). The
+        # groups' menu ends with Group by and New Group…, and a group right-clicked there: Rename Group…, Delete Group)
+        import hostfilter
+        self.hosts_menu = hostfilter.HostsFilter(win, "sidebar_hosts", self.fill, every=True, quiet=True)
+        self.groups_menu = hostfilter.HostsFilter(
+            win, "sidebar_groups", lambda: (self.fill_filters(), self.fill()), every=True,
+            items=lambda _w: [(key, key, label) for key, label, _note in self.known_groups()],
+            words={"tip": wording.say("sidebar.groups_tip"), "all": wording.say("sidebar.all_groups"),
+                   "none": wording.say("sidebar.no_groups"), "search": wording.say("sidebar.search_groups")},
+            faces=lambda *_: Gtk.Image(icon_name="folder-symbolic"), menu=self.group_menu, quiet=True)
+        view = self.groups_menu.box
+        view.append(Gtk.Separator(margin_top=4))
+        heading = Gtk.Label(label=wording.say("sidebar.group_by"), xalign=0, css_classes=["heading", "dim-label"],
+                            margin_top=4)
         view.append(heading)
         for by_key, label in (("folder", "common.folder"), ("created", "sidebar.created"),
                               ("updated", "sidebar.updated")):
             choice = Gtk.CheckButton(label=wording.say(label), action_name="sb.group",
                                      action_target=GLib.Variant.new_string(by_key))
             view.append(choice)
-        view.append(Gtk.Separator())
-        self.group_list = CheckList(wording.say("sidebar.groups"),
-                                    lambda keys: self.filtered(sidebar_groups=keys), self.group_menu,
-                                    heading=True)
-        view.append(self.group_list)
-        view.append(Gtk.Separator())
         new_group = Gtk.Button(label=wording.say("sidebar.new_group_ellipsis"), css_classes=["flat"])  # (no chat
         # moved to it: ask_new_group)
         new_group.get_child().set_xalign(0)
         new_group.get_child().add_css_class("body")
-        new_group.connect("clicked", lambda *_: (pop.popdown(), self.ask_new_group(None)))
+        new_group.connect("clicked", lambda *_: (self.groups_menu.popdown(), self.ask_new_group(None)))
         view.append(new_group)
-        pop = Gtk.Popover(child=view)
-        self.view_btn = Gtk.MenuButton(icon_name="view-more-symbolic", popover=pop, valign=Gtk.Align.CENTER,
-                                       tooltip_text=wording.say("sidebar.group_by_tip"))
-        self.view_btn.add_css_class("flat")
+        filters = Gtk.Box(spacing=2, margin_top=2)
+        for menu in (self.hosts_menu, self.groups_menu):  # (drawn as the Inbox's Bots and Hosts: hostfilter's)
+            filters.append(menu)
         # (opened, or the window come forward: the network looked at again now, for a server started a moment ago)
-        self.view_btn.connect("notify::active", lambda b, _p: b.get_active() and network().look())
+        self.hosts_menu.connect("notify::active", lambda b, _p: b.get_active() and network().look())
         win.connect("notify::is-active", lambda w, _p: w.is_active() and network().look())
-        find_row.append(self.view_btn)
-        top.append(find_row)
+        self.view_btn = self.groups_menu  # (what was ⋮: Group by and the groups)
+        top.append(filters)
         self.append(top)
         self.top_box = top  # (on glass under a theme's skin: themeskin.dress_sidebar)
         # (the host picked isn't there, or is deactivated: said over its chats, as they were last seen: show_host_state)
@@ -176,6 +186,13 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         self.list = TreeList(selection_mode=Gtk.SelectionMode.SINGLE)
         self.list.add_css_class("navigation-sidebar")
         self.list.connect("row-activated", self.on_activate)
+        # (several chats picked, as a file manager's: Ctrl (⌘) and a click adds one or takes it out, Shift and a click
+        # the run from the last picked; right-clicked, the menu's for them all; cut ones dim till pasted under a Bot:
+        # BaudeInternal#525)
+        self.chosen, self.cut, self.pick_anchor = [], [], None
+        picking = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY, propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        picking.connect("pressed", self.pick_pressed)
+        self.list.add_controller(picking)
         self.scroller = Gtk.ScrolledWindow(child=self.list, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.append(self.scroller)
         # (at the foot, under a rule from the chats: Update, while a new version waits: show_update_bars; each host's
@@ -189,10 +206,13 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         keys.connect("key-pressed", self.on_key)
         self.list.add_controller(keys)
         actions = Gio.SimpleActionGroup()
-        for name, fn in (("rename", self.ask_rename), ("archive", self.archive), ("unarchive", self.unarchive),
+        for name, fn in (("bulk_archive", self.archive_picked), ("bulk_trash", self.ask_trash_picked),
+                         ("cut", self.cut_picked), ("paste", self.paste_cut),
+                         ("rename", self.ask_rename), ("archive", self.archive), ("unarchive", self.unarchive),
                          ("trash", self.ask_trash), ("hide", self.hide_remote), ("stop", self.stop_remote),
                          ("make_bot", self.ask_bot), ("unbot", self.unbot), ("rotate", self.rotate), ("demote", self.demote),
-                         ("access", self.ask_access), ("new_session", self.new_agent_session)):
+                         ("access", self.ask_access), ("new_session", self.new_agent_session),
+                         ("persist", self.persist)):
             act = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
             act.connect("activate", lambda _a, v, fn=fn: fn(self.find_info(v.get_string())))
             actions.add_action(act)
@@ -214,7 +234,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         for name, fn in (("new_group", lambda sid: self.ask_new_group(sid or None)),
                          ("rename_group", self.ask_rename_group), ("delete_group", self.delete_group_with_undo)):
             act = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
-            act.connect("activate", lambda _a, v, fn=fn: (pop.popdown(), fn(v.get_string())))
+            act.connect("activate", lambda _a, v, fn=fn: (self.groups_menu.popdown(), fn(v.get_string())))
             actions.add_action(act)
         insert_actions(self, "sb", actions)
         self.actions = actions
@@ -390,14 +410,13 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         """The groups picked (settings' sidebar_groups; an empty set: none picked), or None: all of them. As they were
         picked, whatever's listed yet: one not there yet (another host's, Claude Desktop's, not listed yet after a
         start) keeps its place, and what wasn't picked stays out, never every group again (BaudeInternal#393)."""
-        shown = load_settings().get(name)
-        if not isinstance(shown, list):
-            return None
-        return set(shown)
+        shown = picked_setting(load_settings().get(name))
+        return None if shown is None else set(shown)
 
     def host_filter(self):
-        """{the one host whose chats are listed}: New session's (shown_host)."""
-        return {self.shown_host()}
+        """The hosts whose chats are listed (the hosts' menu: None, every one's), as sessions are keyed (host_key)."""
+        picked = self.hosts_menu.picked() if getattr(self, "hosts_menu", None) is not None else "all"
+        return None if picked == "all" else {HERE_HOST if k == "local" else k for k in picked}
 
     def group_filter(self):
         return self.picked("sidebar_groups", self.known_groups())
@@ -410,7 +429,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
 
     def filtered(self, **picked):
         """Groups picked (sidebar_groups=[names], [] for none; None: all of them, as is every one there): listed."""
-        save_settings(**{name: None if keys is None else sorted(keys) for name, keys in picked.items()})  # (all of
+        save_settings(**{name: picked_setting(None if keys is None or keys == "all" else list(keys))
+                         for name, keys in picked.items()})  # (all of
         # them only as All's said it: not every group listed so far, which may be all but one not listed yet, #393)
         self.fill_filters()
         self.fill()
@@ -422,8 +442,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             save_settings(sidebar_network=None, sidebar_groups=[old] if old else None)
         self.fill_new_hosts()
         self.show_host_state()
-        self.group_list.fill([(key, label) for key, label, _note in self.known_groups()],
-                             None if (picked := self.group_filter()) is None else sorted(picked))
+        if getattr(self, "groups_menu", None) is not None and not self.groups_menu.get_active():  # (not while it's
+            self.groups_menu.fill()                                                     # open: typed in, clicked in)
 
     def host_menu(self, x, y):
         """Right-click New session's host: Add Host…, always; and for another machine's, Deactivate, or Activate for one
@@ -446,8 +466,13 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
             network().deactivate(r, off)
             toast(self, wording.say("hosts.now_deactivated" if off else "hosts.now_activated", host=remote_name(r)))
 
+    def persist(self, info):
+        """A Bot's finished chat kept: off its archive clock (its menu's Persist: BaudeInternal#548, #566)."""
+        if info is not None and info.get("remote") is not None:
+            info["remote"].request({"op": "persist", "session": info["id"]})
+
     def group_menu(self, key, check, x, y):
-        """Right-click a group (⋮ → Groups): Rename Group…, Delete Group. No group and Desktop (Claude Desktop's chats,
+        """Right-click a group (the groups' menu): Rename Group…, Delete Group. No group and Desktop (Claude Desktop's chats,
         put there by what they are) have none."""
         if not key or key == desktop_group():
             return
@@ -635,7 +660,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         ids = frozenset(i for s in network().sessions() for i in (s["id"], s.get("cli_id")) if i)
         # (only what the rows show: a server says so every time a transcript grows, and a refill drops a menu open on a row)
         # (and the host listed: this machine's again while the one picked is gone)
-        seen = (sorted(hosts), sorted((s["id"], s.get("title"), s.get("state"), s["server"].state, s.get("cwd"),
+        seen = (None if hosts is None else sorted(hosts), sorted((s["id"], s.get("title"), s.get("state"), s["server"].state, s.get("cwd"),
                                        s.get("said"), s.get("group"), bool(s.get("archived")), len(s.get("held") or []),
                                        str(s.get("bot")), s.get("bot_child_archive_at"),
                                        s.get("spawned_by"), s.get("fork_from"))  # (a Bot made, renamed, reparented,
@@ -802,7 +827,8 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
                 home.pop(info["id"], None)
                 archived_ids.discard(info["id"])
         while moved := [(k, i) for k, (_label, _folder, items) in groups.items() for i in items
-                        if i.get("spawned_by") in archived_ids]:
+                        if i.get("spawned_by") in archived_ids and not i.get("bot")]:  # (a sub-Bot: its own,
+            # listed as a Bot, #451)
             for key, info in moved:
                 groups[key][2].remove(info)
                 gone.append(info)
@@ -1025,6 +1051,137 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         row.folder, row.key = folder, key
         return row
 
+    def light_ref(self, item):
+        """A chat picked in @'s list (the chat's box's or Meta's), its row lit here while it's picked; another
+        item, or none, and none is (BaudeInternal#476)."""
+        sid = item.get("id") if item and item.get("kind") == "chat" else None
+        if sid == getattr(self, "ref_lit", None):
+            return
+        self.ref_lit = sid
+        row = self.list.get_first_child()
+        while row is not None:
+            if isinstance(row, Gtk.ListBoxRow):
+                lit = sid is not None and (getattr(row, "info", None) or {}).get("id") == sid
+                (row.add_css_class if lit else row.remove_css_class)("ref-lit")
+            row = row.get_next_sibling()
+
+    def main_shown(self, name):
+        """What the main area shows ("chat", "inbox", "meta"): the Inbox's or Meta's row lit while it's theirs."""
+        for row, mine in ((self.inbox_row, "inbox"), (self.meta_row, "meta")):
+            (row.add_css_class if name == mine else row.remove_css_class)("current")
+
+    def chat_rows(self):
+        """The rows that are chats (each with its info), as listed."""
+        row = self.list.get_first_child()
+        while row is not None:
+            if isinstance(row, Gtk.ListBoxRow) and (getattr(row, "info", None) or {}).get("id"):
+                yield row
+            row = row.get_next_sibling()
+
+    def pick_pressed(self, gesture, _n, _x, y):
+        """A click on a chat: with Ctrl (⌘) it's picked or let go of, with Shift the run from the last one picked to
+        it, the chat open left as it is; a plain click lets them all go (it opens the chat, as ever)."""
+        row = self.list.get_row_at_y(int(y))
+        sid = (getattr(row, "info", None) or {}).get("id") if row is not None else None
+        mods = gesture.get_current_event_state()
+        if not sid or not mods & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.META_MASK |
+                                  Gdk.ModifierType.SHIFT_MASK):
+            self.pick_anchor = sid  # (a Shift-click's run from here next)
+            if self.chosen:
+                self.chosen = []
+                self.mark_picked()
+            return
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        if not self.chosen and self.win.session_id and self.win.session_id != sid:
+            self.chosen = [self.win.session_id]  # (the open chat the first of them, as a list's selection is)
+        if mods & Gdk.ModifierType.SHIFT_MASK and self.pick_anchor:
+            ids = [r.info["id"] for r in self.chat_rows()]
+            if self.pick_anchor in ids:
+                a, b = sorted((ids.index(self.pick_anchor), ids.index(sid)))
+                self.chosen = list(dict.fromkeys(self.chosen + ids[a:b + 1]))
+        elif sid in self.chosen:
+            self.chosen.remove(sid)
+        else:
+            self.chosen.append(sid)
+        self.pick_anchor = sid
+        self.mark_picked()
+
+    def mark_picked(self):
+        """Each row lit if it's picked, dimmed if it's cut (and waiting to be pasted)."""
+        for row in self.chat_rows():
+            (row.add_css_class if row.info["id"] in self.chosen else row.remove_css_class)("picked")
+            (row.add_css_class if row.info["id"] in self.cut else row.remove_css_class)("cut")
+
+    def chosen_infos(self):
+        return [i for i in (self.find_info(sid) for sid in self.chosen) if i is not None]
+
+    def can_act(self, info):
+        """Can a picked chat be archived or trashed now: its host there, and (to archive) not at work."""
+        r = info.get("remote")
+        return not info.get("dead") and (r is None or r.state == "alive")
+
+    def at_work(self, info):
+        from sessionlist import background_proc
+        if info["id"] == self.win.session_id and self.win.session_state() in ("working", "waiting"):
+            return True
+        return info.get("remote_state") in ("working", "waiting") or \
+            background_proc(info.get("id"), type(self.win)) is not None
+
+    def archive_picked(self, _info=None):
+        """Every picked chat archived, but those at work or whose host isn't there (said, left picked)."""
+        left = []
+        for info in self.chosen_infos():
+            if not self.can_act(info) or self.at_work(info):
+                left.append(info["id"])
+                continue
+            self.archive(info)
+        self.chosen = left
+        self.mark_picked()
+        if left:
+            toast(self, wording.say("sidebar.bulk_left", n=len(left)))
+
+    def ask_trash_picked(self, _info=None):
+        infos = [i for i in self.chosen_infos() if self.can_act(i)]  # (a host not there: left, as its menu has
+        if not infos:  # only Delete)
+            return
+        dlg = Adw.AlertDialog(heading=wording.say("sidebar.trash_n_heading", n=len(infos)),
+                              body=wording.say("sidebar.trash_n_body"), default_response="cancel",
+                              close_response="cancel")
+        dlg.add_response("cancel", wording.say("common.cancel"))
+        dlg.add_response("trash", wording.say("trash.move"))
+        dlg.set_response_appearance("trash", Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def gone(*_):
+            for info in infos:
+                self.trash(info)
+            self.chosen = []
+            self.mark_picked()
+        dlg.connect("response", lambda d, r: r == "trash" and gone())
+        self.dialog = dlg
+        dlg.present(self.win)
+
+    def cut_picked(self, _info=None):
+        self.cut, self.chosen = list(self.chosen), []
+        self.mark_picked()
+
+    def paste_cut(self, bot):
+        """The chats cut, put under a Bot (its host's nest): only those on its host; the rest said, left cut."""
+        if bot is None or not bot.get("bot"):
+            return
+        r, moved, away = bot.get("remote"), [], []
+        for info in [i for i in (self.find_info(sid) for sid in self.cut) if i is not None]:
+            if info.get("remote") is not r or r is None:
+                away.append(info["id"])
+                continue
+            moved.append(info["id"])
+            r.request({"op": "nest", "session": info["id"], "under": bot["id"]},
+                      lambda reply: reply.get("op") == "error" and toast(self, wording.say(
+                          "trash.host_refused", host=remote_name(r), op="nest", why=wire.said(reply))))
+        self.cut = away
+        self.mark_picked()
+        if away:
+            toast(self, wording.say("sidebar.paste_other_host", n=len(away), bot=bot["bot"].get("name") or "Bot"))
+
     def meta_marks(self):
         """{session id: (how, note, action)}: the chats Meta's changed and that aren't kept so yet, and those it's
         highlighted (BaudeMeta.marks)."""
@@ -1064,6 +1221,11 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         row = Gtk.ListBoxRow(child=box, tooltip_text="\n".join(t for t in tip if t), css_classes=["chat-row"])
         row.add_css_class("bot-row")
         row.info, row.dot, row.depth, row.tree_anchor = info, dot, 0, avatar
+        if info["id"] == getattr(self, "ref_lit", None):
+            row.add_css_class("ref-lit")
+        for kind, ids in (("picked", self.chosen), ("cut", self.cut)):  # (picked, or cut: as it's listed again)
+            if info["id"] in ids:
+                row.add_css_class(kind)
         if (mark := getattr(self, "marks", {}).get(info["id"])) is not None:  # (Meta's change: metalook.mark_row)
             metalook.mark_row(row, ("chat", info["id"]), mark, self.win.panel.meta, title)
         self.shade_found(title)  # (over a Meta mark's colour, if it has one)
@@ -1103,6 +1265,12 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         is_open = info.get("unsaved") or info["id"] == self.win.session_id
         dot = StatusDot(self.win.session_state() if is_open else self.file_state(info))
         label = info.get("fork_label") if depth else None
+        sub_bot = info.get("bot") if depth and not info.get("dead") else None  # (a sub-Bot, under its Bot: #451)
+        if sub_bot:  # (its picture before its name, shaded as a Bot's is, a chat row's height)
+            label = sub_bot.get("name") or wording.say("sidebar.bot")
+            face = Adw.Avatar(size=tokens.px("gap.sub-avatar"), text=label, show_initials=True, valign=Gtk.Align.CENTER)
+            box.append(imageviews.shaded_picture(face))
+            bot_picture(info, lambda tex: tex is not None and not gone(box) and face.set_custom_image(tex))
         # (a title too long for the row fades out where it's cut: pickers.FadeLabel)
         title = pickers.FadeLabel(label=label or chat_name(info) or wording.say("common.untitled"), xalign=0,
                                   hexpand=True)
@@ -1124,7 +1292,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         tip = [chat_name(info) or "", info.get("cwd") or "", self.held_tip(info)]
         if r is not None:
             gone = ", deactivated" if info.get("off") else \
-                f", gone from the network since {time_ago(r.seen)}" if info.get("dead") and r.seen else ""
+                f", not reachable since {time_ago(r.seen)}" if info.get("dead") and r.seen else ""
             tip.append(f"On {remote_name(r)} ({r.host}){gone}")
         if group := chat_group(info, self.assigned):
             tip.append(f"Group {group}")
@@ -1137,6 +1305,11 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         row = Gtk.ListBoxRow(child=box, tooltip_text="\n".join(t for t in tip if t),
                              css_classes=["chat-row"] + (["sub-row"] if depth else []))  # (for a theme's CSS: a chat, not a heading)
         row.info, row.dot, row.depth, row.tree_anchor = info, dot, depth, title
+        if info["id"] == getattr(self, "ref_lit", None):  # (picked in @'s list: light_ref)
+            row.add_css_class("ref-lit")
+        for kind, ids in (("picked", self.chosen), ("cut", self.cut)):  # (picked, or cut: as it's listed again)
+            if info["id"] in ids:
+                row.add_css_class(kind)
         if (mark := getattr(self, "marks", {}).get(info["id"])) is not None:  # (Meta's change: metalook.mark_row)
             metalook.mark_row(row, ("chat", info["id"]), mark, self.win.panel.meta, title)
         self.shade_found(title)  # (over a Meta mark's colour, if it has one)

@@ -24,6 +24,7 @@ gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib  # noqa: E402
 
 import widgets  # noqa: E402
+from baudelib import atomicfile, paths  # noqa: E402
 
 KEPT_BYTES = 48 << 20  # (textures kept, newest first, up to this many bytes of pixels)
 _kept, _kept_bytes, _lock = OrderedDict(), [0], threading.Lock()
@@ -207,7 +208,7 @@ FAIL_DIR = "baude-1"
 
 
 def cache_root():
-    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "thumbnails")
+    return paths.cache_dir("thumbnails")
 
 
 def file_uri(path):
@@ -279,19 +280,12 @@ def run_thumbnailer(exec_line, path, uri, px):
 def save(pb, folder, name, uri, mtime):
     """Into the cache as the spec has it: written aside, its permissions the owner's alone, then moved into place."""
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    final = os.path.join(folder, name)
-    fd, tmp = tempfile.mkstemp(prefix=".baude-", suffix=".png", dir=folder)
-    os.close(fd)
     try:
-        pb.savev(tmp, "png", ["tEXt::Thumb::URI", "tEXt::Thumb::MTime", "tEXt::Software"],
-                 [uri, str(mtime), "Baude"])
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, final)
+        _ok, png = pb.save_to_bufferv("png", ["tEXt::Thumb::URI", "tEXt::Thumb::MTime", "tEXt::Software"],
+                                      [uri, str(mtime), "Baude"])
+        atomicfile.write(os.path.join(folder, name), png, mode=0o600)
     except (OSError, GLib.Error):
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+        pass
 
 
 def freedesktop(path, px, st):

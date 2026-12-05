@@ -2,7 +2,7 @@
   "description": "Who a message passed to a chat is from (a Bot, a chat, a subagent, a host, and where), and where a host is, as the chats' bubbles and the hosts list say it.",
   "messages": {
     "bot": "{$name}, a Bot",
-    "bot_unnamed": "a Bot, a Bot",
+    "bot_unnamed": "a Bot",
     "chat": "“{$name}”",
     "chat_unnamed": "a chat",
     "subagent": "subagent “{$name}”",
@@ -10,9 +10,13 @@
     "host_unnamed": "a host",
     "another": "another",
     "on": "{$who} on {$where}",
+    "to_who": "to {$who}",
+    "waiting_answer": "waiting for its answer",
+    "sending": "sending",
     "through_mesh": "through the mesh",
     "local": "local",
     "task_run": "{$task} run",
-    "run_waiting": "its run is waiting for this answer"
+    "run_waiting": "its run is waiting for this answer",
+    "not_sent": "couldn't send"
   }
 }

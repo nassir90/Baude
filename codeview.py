@@ -32,7 +32,7 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
-from baudelib import wording  # noqa: E402
+from baudelib import fileuri, paths, wording  # noqa: E402
 import lookup  # noqa: E402,F401
 import widgets  # noqa: E402
 import chatfind  # noqa: E402
@@ -55,37 +55,15 @@ import widgets  # noqa: E402
 
 CODE_LIMIT = 4 * 1024 * 1024  # bigger files open in the editor instead
 REMOTE_PROBE_LIMIT = 64 * 1024  # initial chunk fetched when opening a remote file link
-_REMOTE_URI_RE = re.compile(r"(?:file://(?:localhost)?)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?$")
-
-
-def format_size(n):
-    """Human-readable byte size (e.g. '420 B', '14.2 KB', '3.8 MB')."""
-    if n is None:
-        return "?"
-    v = float(max(0, int(n)))
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if v < 1024 or unit == "TB":
-            return f"{int(v)} {unit}" if unit == "B" else f"{v:.1f} {unit}"
-        v /= 1024
 
 
 def resolve_remote_uri(uri, cwd, home="/"):
     """(absolute path, line) for a link in a remote chat, or None if it is a non-file URL."""
-    if re.match(r"[a-z][a-z0-9+.-]*:", uri, re.I) and not uri.lower().startswith("file:"):
+    if (got := fileuri.split(uri)) is None:
         return None
-    m = _REMOTE_URI_RE.fullmatch(uri)
-    if not m:
-        return None
-    raw = urllib.parse.unquote(m[1])
-    base_home = (home or "/").rstrip("/") or "/"
-    if raw == "~":
-        raw = base_home
-    elif raw.startswith("~/"):
-        raw = base_home + raw[1:]
-    base = cwd or base_home
-    path = os.path.normpath(os.path.join(base, raw))
-    line = int(m[2] or m[3]) if (m[2] or m[3]) else None
-    return path, line
+    written, line = got
+    raw = urllib.parse.unquote(written)
+    return os.path.normpath(os.path.join(cwd or home or "/", paths.untilde(raw, home or "/"))), line
 
 
 def _say_remote_error(win, text):
@@ -125,8 +103,8 @@ def download_remote_file(win, r, path, *, session=None, first=None, size=None, h
             if prog_toast is None or now - last_update[0] < 0.2:
                 return
             last_update[0] = now
-            title = wording.say("file_view.downloading_progress", name=name, done=format_size(done),
-                                total=format_size(total)) if total else wording.say("file_view.downloading", name=name)
+            title = wording.say("file_view.downloading_progress", name=name, done=wording.format_bytes(done),
+                                total=wording.format_bytes(total)) if total else wording.say("file_view.downloading", name=name)
             GLib.idle_add(lambda t=title: (prog_toast.set_title(GLib.markup_escape_text(t)), False)[1])
 
         def worker():

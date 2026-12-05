@@ -253,6 +253,16 @@ fun ago(at: Long): String {
     return Wording.Time.justNow
 }
 
+/** A length of time said short, to the nearest second (wording.span): 45s, 2m 5s, 1h 12m. */
+fun span(seconds: Double): String {
+    val s = Math.rint(seconds).toLong()
+    return when {
+        s >= 3600 -> Wording.Time.hoursMinutes(hours = s / 3600, minutes = s % 3600 / 60)
+        s >= 60 -> Wording.Time.minutesSeconds(minutes = s / 60, seconds = s % 60)
+        else -> Wording.Time.seconds(seconds = s)
+    }
+}
+
 private fun Msg.Commit.withParents(parents: List<String>) = Msg.Commit(sha = sha, parents = parents, author = author, email = email,
     at = at, refs = refs, subject = subject, ct = ct, title = title, files = files, added = added, removed = removed)
 

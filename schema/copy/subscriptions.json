@@ -86,6 +86,7 @@
     "add_heading": "Add a Subscription",
     "not_installed": "Not installed on {$host}",
     "hosts": "Hosts",
+    "search_hosts": "Search hosts",
     "all_hosts": "All hosts",
     "no_hosts": "No hosts",
     "group_by": "Group By",

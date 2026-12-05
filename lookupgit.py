@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.parse
 
-from baudelib import wording
+from baudelib import atomicfile, paths, wording
 from fixes import gh_path  # (the gh CLI, or None: BAUDE_GH, for tests)
 
 
@@ -382,8 +382,7 @@ class GitHub:
     # ---- the copy on disk
     @staticmethod
     def _path(repo):
-        base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-        return os.path.join(base, "baude", "github", urllib.parse.quote(repo, safe="") + ".json")
+        return paths.cache_dir("baude", "github", urllib.parse.quote(repo, safe="") + ".json")
 
     def _load(self, repo):
         r = {"listing": [], "recent": [], "open": [], "etags": {}, "looked": 0.0, "paused": 0.0, "open_due": False,
@@ -399,13 +398,9 @@ class GitHub:
         return r
 
     def _save(self, repo, r):
-        path = self._path(repo)
-        new = f"{path}.{os.getpid()}.new"  # (Baude and Record may both be at it)
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(new, "w", encoding="utf-8") as f:
-                json.dump({"recent": r["recent"], "open": r["open"], "etags": r["etags"], "pulls": r["pulls"]}, f)
-            os.replace(new, path)
+        try:  # (Baude and Record may both be at it)
+            atomicfile.write_json(self._path(repo), {"recent": r["recent"], "open": r["open"], "etags": r["etags"],
+                                                     "pulls": r["pulls"]})
         except OSError:
             pass  # (only the next start's wait)
 
@@ -600,17 +595,11 @@ class PullStates:
     # ---- the copy on disk
     @staticmethod
     def _path(repo):
-        base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-        return os.path.join(base, "baude", "github", urllib.parse.quote(repo, safe="") + ".pulls.json")
+        return paths.cache_dir("baude", "github", urllib.parse.quote(repo, safe="") + ".pulls.json")
 
     def _save(self, repo, at, prs, out=False):
-        path = self._path(repo)
-        new = f"{path}.{os.getpid()}.new"  # (Baude and Record may both be at it)
-        try:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(new, "w", encoding="utf-8") as f:
-                json.dump({"at": at, "prs": list(prs.values()), "out": out}, f)
-            os.replace(new, path)
+        try:  # (Baude and Record may both be at it)
+            atomicfile.write_json(self._path(repo), {"at": at, "prs": list(prs.values()), "out": out})
         except OSError:
             pass  # (only the next start's wait)
 

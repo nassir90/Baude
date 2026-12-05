@@ -106,7 +106,7 @@ fun newChildSession(h: String, s: Msg.Session, open: (String, String) -> Unit) {
 
 /** A session row's menu (Baude's show_menu; a Bot's in its bot_menu's groups), opened at the finger by a long-press: a
  * Bot's New session, Bot Settings…, Edit ▸ (Rename…, Change Photo…), Turn Back into a Chat; Demote, Rotate; a chat's
- * Rename…, Make Bot…; then Move to Group ▸ (its list in place of the items, a back row first), Access…, Stop; Archive,
+ * Rename…, Promote…; then Move to Group ▸ (its list in place of the items, a back row first), Access…, Stop; Archive,
  * Move to Trash…; Delete alone while its host's gone. at: where it was pressed, in the row. */
 @Composable
 fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
@@ -174,7 +174,8 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
         } else {
             if (!gone) MenuChoice(Wording.Common.rename, false) { dismiss(); renaming = true }
             if (!gone) MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newChildSession(h, s, openChat) }
-            if (!gone && canBot && top) MenuChoice(Wording.BotSettings.makeBot, false) { dismiss(); botting = true }
+            if (!gone && canBot && (top || s.botOf?.id != null && !archived)) // (a Bot's chat promoted: a sub-Bot, under it: #451)
+                MenuChoice(Wording.BotSettings.promote, false) { dismiss(); botting = true }
         }
         MenuDivider()
         MenuRow(Wording.Sidebar.moveToGroup) { page = "groups" }
@@ -189,6 +190,12 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
                 Mesh.conn(h)?.request(Msg.Stop(session = sid).json()) {}
             }
             MenuDivider()
+            if (s.botChildArchiveAt != null) MenuChoice(Wording.Sidebar.persist, false) { // (a Bot's finished chat kept:
+                dismiss()                                                                     // off its archive clock, #566)
+                Mesh.ask(h, Msg.Persist(session = sid).json()) { r ->
+                    if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
+                }
+            }
             if (archived) MenuChoice(Wording.Sidebar.unarchive, false) {
                 dismiss()
                 Mesh.ask(h, Msg.Unarchive(session = sid).json()) { r ->

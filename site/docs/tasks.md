@@ -120,7 +120,7 @@ Besides the generated calls below:
 
 ### `emission.tabs(...)`
 
-Your browser's tabs (started if need be) and recent downloads; sites: the sites it's signed in to. A tab's id is the tabId the tools take (none: the front tab). Each host has its own browser and sign-ins. (the `tabs_context` tool)
+Your browser's tabs (started if need be) and recent downloads; sites: the sites it's signed in to. A tab's id is the tabId the tools take (none: the tab you last used, else the front one; other chats of the Bot use the same browser, each its own tabs). Each host has its own browser and sign-ins. (the `tabs_context` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
@@ -141,7 +141,7 @@ Go to url (an address, a search, or back, forward, reload) and wait for it to lo
 | Argument | Type | What it is |
 |---|---|---|
 | `url` | string (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.close(...)`
 
@@ -149,7 +149,7 @@ Close a tab. (the `tabs_close` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string (required) | tabs_context's |
+| `tab` | string (required) | tabs_context's; none: the one you last used |
 
 ### `emission.screenshot(...)`
 
@@ -157,7 +157,7 @@ A picture of the page, for what text can't show: layout, images, a canvas, how i
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.zoom(...)`
 
@@ -166,7 +166,7 @@ The page as it is now, at full detail, in region [x0, y0, x1, y1] of the last sc
 | Argument | Type | What it is |
 |---|---|---|
 | `region` | array of number (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.read_page(...)`
 
@@ -174,7 +174,7 @@ How to read a page: its elements on screen and a screen above and below (links, 
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 | `filter` | 'interactive' \| 'all' |  |
 | `ref` | string |  |
 | `max_chars` | number |  |
@@ -186,7 +186,7 @@ Elements anywhere on the page matching words (role, name, placeholder, id, link)
 | Argument | Type | What it is |
 |---|---|---|
 | `query` | string (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.text(...)`
 
@@ -194,7 +194,7 @@ The page's text (its main part's, if it has one). (the `get_page_text` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 | `max_chars` | number |  |
 
 ### `emission.click(...)`
@@ -206,7 +206,7 @@ Click ref's element (its middle) or x, y, as a person would (x, y: the last scre
 | `ref` | string | ref_12: from read_page, find or scroll |
 | `x` | number |  |
 | `y` | number |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 | `button` | 'left' \| 'right' |  |
 | `count` | number |  |
 | `modifiers` | array of 'shift' \| 'ctrl' \| 'alt' \| 'cmd' |  |
@@ -218,7 +218,7 @@ Drag along path [[x, y], ...] (x, y: the last screenshot's pixels, CSS ones befo
 | Argument | Type | What it is |
 |---|---|---|
 | `path` | array of array of number (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.hover(...)`
 
@@ -229,7 +229,7 @@ Move the mouse over ref's element or x, y (x, y: the last screenshot's pixels, C
 | `ref` | string | ref_12: from read_page, find or scroll |
 | `x` | number |  |
 | `y` | number |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.type(...)`
 
@@ -239,7 +239,7 @@ Type text, key by key, into the focused field (or ref's, focused first). (the `t
 |---|---|---|
 | `text` | string (required) |  |
 | `ref` | string | ref_12: from read_page, find or scroll |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.key(...)`
 
@@ -248,7 +248,7 @@ Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, 
 | Argument | Type | What it is |
 |---|---|---|
 | `keys` | string (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.scroll(...)`
 
@@ -261,7 +261,7 @@ Turn the mouse wheel over ref's element, x, y (x, y: the last screenshot's pixel
 | `ref` | string | ref_12: from read_page, find or scroll |
 | `x` | number |  |
 | `y` | number |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.form_input(...)`
 
@@ -271,7 +271,7 @@ Set ref's field: a select's option (value or text), a checkbox or radio (true, f
 |---|---|---|
 | `ref` | string (required) | ref_12: from read_page, find or scroll |
 | `value` | any (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.javascript(...)`
 
@@ -280,7 +280,7 @@ Run text in the page as a REPL does: top-level await works, and the last express
 | Argument | Type | What it is |
 |---|---|---|
 | `text` | string (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.console(...)`
 
@@ -288,7 +288,7 @@ The page's console messages and errors, newest last: pattern, a regex they match
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 | `pattern` | string |  |
 | `onlyErrors` | boolean |  |
 | `limit` | number |  |
@@ -300,7 +300,7 @@ What the page loaded: each URL, its kind, status, time and size; urlPattern: wor
 
 | Argument | Type | What it is |
 |---|---|---|
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 | `urlPattern` | string |  |
 | `limit` | number |  |
 | `clear` | boolean |  |
@@ -313,7 +313,7 @@ Make the page's viewport width by height CSS pixels. (the `resize_window` tool)
 |---|---|---|
 | `width` | number (required) |  |
 | `height` | number (required) |  |
-| `tab` | string | tabs_context's |
+| `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.prompts(...)`
 
@@ -728,10 +728,10 @@ Every request a host takes, as the schema has it: one method each, named as its 
 
 Their fields are the wire's, listed in [mcp.md](mcp.md#the-wire).
 
-`access`, `access_set`, `accounts`, `activate`, `agent`, `always_allow`, `answer_task`, `archive`, `attach`, `autofix`, `bot`, `bot_docs`, `bot_picture`, `browser_open`, `catalogue`, `chat_size`, `close`, `databases`, `deactivate`, `decide`, `deciders`, `delete`, `deps`, `detach`, `docker`, `docker_follow`, `draft_save`, `edit_adopt`, `edit_decide`, `edit_propose`, `edit_revise`, `edit_withdraw`, `edits`, `emission`, `emission_answer`, `emission_serve`, `emission_watch`, `emission_watch_say`, `feedback`, `files`, `fixes`, `git`, `held`, `in_`, `inbox`, `inbox_dismiss`, `inbox_picture`, `inbox_press`, `inbox_raise`, `inbox_remove`, `inbox_revise`, `inbox_route`, `inbox_say`, `inbox_send_now`, `inbox_wait`, `inbox_withdraw`, `infer`, `input`, `kill`, `kube`, `kube_follow`, `link`, `list_dir`, `login`, `login_code`, `mcp`, `mcp_close`, `mcp_line`, `mcp_relay`, `memory`, `multiplex`, `notes`, `queue`, `quit`, `read_file`, `rename`, `restart`, `resume_cancel`, `rotate`, `run_task`, `seen`, `senders`, `set_cwd`, `signal_names`, `start`, `stop`, `subagents`, `subscribe`, `task`, `task_ask`, `task_bind`, `task_choices`, `task_output`, `task_report`, `task_run`, `task_stop`, `tasks`, `telemetry`, `telemetry_read`, `telemetry_set`, `terminal`, `terminal_close`, `terminal_in`, `terminal_resize`, `terminals`, `theme_file`, `theme_remove`, `theme_save`, `themes`, `transcript`, `unarchive`, `unlink`, `update`, `waits_on`
+`access`, `access_set`, `accounts`, `activate`, `agent`, `always_allow`, `answer_task`, `archive`, `attach`, `autofix`, `bot`, `bot_docs`, `bot_picture`, `browser_open`, `catalogue`, `chat_size`, `close`, `databases`, `deactivate`, `decide`, `deciders`, `delete`, `deps`, `detach`, `docker`, `docker_follow`, `draft_save`, `edit_adopt`, `edit_decide`, `edit_propose`, `edit_revise`, `edit_withdraw`, `edits`, `emission`, `emission_answer`, `emission_serve`, `emission_watch`, `emission_watch_say`, `feedback`, `files`, `fixes`, `git`, `health_seen`, `held`, `in_`, `inbox`, `inbox_dismiss`, `inbox_picture`, `inbox_press`, `inbox_raise`, `inbox_remove`, `inbox_revise`, `inbox_route`, `inbox_say`, `inbox_send_now`, `inbox_thread_reply`, `inbox_wait`, `inbox_withdraw`, `infer`, `input`, `kill`, `kube`, `kube_follow`, `link`, `list_dir`, `login`, `login_code`, `mcp`, `mcp_close`, `mcp_line`, `mcp_relay`, `memory`, `multiplex`, `nest`, `notes`, `peek`, `persist`, `queue`, `quit`, `read_file`, `rename`, `restart`, `resume_cancel`, `rotate`, `run_task`, `search_chats`, `seen`, `senders`, `set_cwd`, `signal_names`, `start`, `stop`, `subagents`, `subscribe`, `task`, `task_ask`, `task_bind`, `task_choices`, `task_output`, `task_report`, `task_run`, `task_stop`, `tasks`, `telemetry`, `telemetry_read`, `telemetry_set`, `terminal`, `terminal_close`, `terminal_in`, `terminal_resize`, `terminals`, `theme_file`, `theme_remove`, `theme_save`, `themes`, `transcript`, `trust_folder`, `unarchive`, `unlink`, `update`, `usage_alert_dismiss`, `waits_on`
 
 ## Objects
 
 What the calls answer with: each a `dict`, its fields attributes too. Their fields are the wire's entities' and answers', listed in [mcp.md](mcp.md#entities).
 
-`Accepted`, `AccessChat`, `AccessMember`, `AccessReply`, `AccessRule`, `AccessRules`, `AccessSetReply`, `AccessState`, `Account`, `AccountsReply`, `Activated`, `AgentStarted`, `Allowed`, `Archived`, `Ask`, `Attached`, `AutofixPull`, `AutofixReply`, `BotDocsReply`, `BotFields`, `BotListing`, `BotOf`, `BotPictureReply`, `BotRef`, `BotSetReply`, `Branch`, `BrowserOpened`, `Busy`, `CallbackPage`, `CatalogueReply`, `ChatDraft`, `ChatLogin`, `ChatQueue`, `ChatSizeReply`, `Clock`, `Command`, `Commit`, `ContextCategory`, `ContextUsage`, `CwdSet`, `DatabasesReply`, `DbColumn`, `DbLink`, `DbServer`, `DbTable`, `Deactivated`, `DecideQuestion`, `Decided`, `Decider`, `DecidersReply`, `Decision`, `Deleted`, `Dep`, `DepsReply`, `Dir`, `DirEntry`, `DockerColumn`, `DockerContext`, `DockerEnd`, `DockerFault`, `DockerPage`, `DockerReply`, `DockerRow`, `DockerSection`, `DockerText`, `DraftSaved`, `Edit`, `EditReply`, `EditsReply`, `EmissionFrame`, `EmissionReply`, `EmissionServing`, `EmissionWatchEnd`, `EmissionWatching`, `Error`, `FeedbackFiled`, `FeedbackTarget`, `File`, `FixesReply`, `FoundLink`, `GitFound`, `GitMade`, `GitParent`, `GitReply`, `Gone`, `GoneFolder`, `Head`, `HeldMessage`, `HeldReply`, `HelloReply`, `HostHello`, `InboxAnswer`, `InboxAnswered`, `InboxAsk`, `InboxButton`, `InboxDone`, `InboxPicture`, `InboxPictureData`, `InboxPictureReply`, `InboxProposal`, `InboxRaised`, `InboxReply`, `InboxVersion`, `InferData`, `InferEnd`, `InferHead`, `Info`, `Joined`, `KubeColumn`, `KubeContainer`, `KubeContext`, `KubeContexts`, `KubeEnd`, `KubeFault`, `KubePage`, `KubeRef`, `KubeReply`, `KubeRow`, `KubeRows`, `KubeSample`, `KubeSection`, `KubeShare`, `KubeShareColumn`, `KubeSummary`, `KubeText`, `KubeUse`, `Linking`, `LoginEnd`, `LoginSaid`, `Member`, `MemberInfo`, `MemoryReply`, `MeshView`, `MultiplexReply`, `Notebook`, `NotesReply`, `OutLink`, `PageNow`, `PointerEvent`, `Provider`, `ProviderModel`, `Proxy`, `PullInfo`, `PullLink`, `QueueReply`, `QueuedMessage`, `Quitting`, `Record`, `Relayed`, `Relaying`, `Renamed`, `RestartBlocker`, `RestartPending`, `RestartState`, `ResumeCancelled`, `Rotated`, `Running`, `SeenSet`, `Sender`, `SendersReply`, `Session`, `SignalNamesReply`, `SignalRef`, `Started`, `Stopped`, `StoredSender`, `SubagentFile`, `SubagentsReply`, `Tab`, `Task`, `TaskAnswer`, `TaskAnswered`, `TaskBinding`, `TaskChoice`, `TaskChoicesReply`, `TaskField`, `TaskLogLine`, `TaskReply`, `TaskReported`, `TaskRun`, `TaskRunRef`, `TaskRunReply`, `TaskStarted`, `TaskTrigger`, `TaskVariable`, `TasksReply`, `TelemetryCount`, `TelemetryCounters`, `TelemetryCrumb`, `TelemetryDay`, `TelemetryError`, `TelemetryEvent`, `TelemetryFront`, `TelemetryHeld`, `TelemetryKept`, `TelemetryLine`, `TelemetryLink`, `TelemetryMemory`, `TelemetryModel`, `TelemetryPick`, `TelemetryProc`, `TelemetryProfile`, `TelemetryProfiling`, `TelemetryReadReply`, `TelemetrySample`, `TelemetrySender`, `TelemetrySetReply`, `TelemetrySite`, `TelemetryState`, `TelemetryTotal`, `TelemetryUsage`, `TerminalEnd`, `TerminalInfo`, `TerminalOpened`, `TerminalOut`, `TerminalsReply`, `Theme`, `ThemeCompat`, `ThemeFileReply`, `ThemeFiles`, `ThemePackage`, `ThemeRemoved`, `ThemeSaved`, `ThemesReply`, `ToolNames`, `Trace`, `TraceFrom`, `TranscriptReply`, `TurnEnd`, `Unarchived`, `Unlinked`, `Update`, `Updating`, `UsageLimit`, `UsageReading`, `WaitTarget`, `WaitsOnReply`, `WatchSay`, `WatchState`, `Where`
+`Accepted`, `AccessChat`, `AccessMember`, `AccessReply`, `AccessRule`, `AccessRules`, `AccessSetReply`, `AccessState`, `Account`, `AccountsReply`, `Activated`, `AgentStarted`, `Allowed`, `Archived`, `Ask`, `Attached`, `AutofixPull`, `AutofixReply`, `BotDocsReply`, `BotFields`, `BotListing`, `BotOf`, `BotPictureReply`, `BotRef`, `BotSetReply`, `Branch`, `BrowserOpened`, `Busy`, `CallbackPage`, `CatalogueReply`, `ChatDraft`, `ChatLogin`, `ChatQueue`, `ChatSizeReply`, `Clock`, `Command`, `Commit`, `ContextCategory`, `ContextUsage`, `CwdSet`, `DatabasesReply`, `DbColumn`, `DbLink`, `DbServer`, `DbTable`, `Deactivated`, `DecideQuestion`, `Decided`, `Decider`, `DecidersReply`, `Decision`, `Deleted`, `Dep`, `DepsReply`, `Dir`, `DirEntry`, `DockerColumn`, `DockerContext`, `DockerEnd`, `DockerFault`, `DockerPage`, `DockerReply`, `DockerRow`, `DockerSection`, `DockerText`, `DraftSaved`, `Edit`, `EditReply`, `EditsReply`, `EmissionFrame`, `EmissionReply`, `EmissionServing`, `EmissionWatchEnd`, `EmissionWatching`, `Error`, `FeedbackFiled`, `FeedbackTarget`, `File`, `FixesReply`, `FoundLink`, `GitFound`, `GitMade`, `GitParent`, `GitReply`, `Gone`, `GoneFolder`, `Head`, `Health`, `HealthItem`, `HeldMessage`, `HeldReply`, `HelloReply`, `HostHello`, `InboxAnswer`, `InboxAnswered`, `InboxAsk`, `InboxButton`, `InboxDone`, `InboxPicture`, `InboxPictureData`, `InboxPictureReply`, `InboxProposal`, `InboxRaised`, `InboxReply`, `InboxVersion`, `InferData`, `InferEnd`, `InferHead`, `Info`, `Joined`, `KubeColumn`, `KubeContainer`, `KubeContext`, `KubeContexts`, `KubeEnd`, `KubeFault`, `KubePage`, `KubeRef`, `KubeReply`, `KubeRow`, `KubeRows`, `KubeSample`, `KubeSection`, `KubeShare`, `KubeShareColumn`, `KubeSummary`, `KubeText`, `KubeUse`, `Linking`, `LoginEnd`, `LoginSaid`, `Member`, `MemberInfo`, `MemoryReply`, `MeshView`, `MultiplexReply`, `Nested`, `Notebook`, `NotesReply`, `OutLink`, `PageNow`, `PeekReply`, `Persisted`, `PointerEvent`, `Provider`, `ProviderModel`, `Proxy`, `PullInfo`, `PullLink`, `QueueReply`, `QueuedMessage`, `Quitting`, `Record`, `Relayed`, `Relaying`, `Renamed`, `RestartBlocker`, `RestartPending`, `RestartState`, `ResumeCancelled`, `Rotated`, `Running`, `SearchChatsReply`, `SeenSet`, `Sender`, `SendersReply`, `Session`, `SignalNamesReply`, `SignalRef`, `Started`, `Stopped`, `StoredSender`, `SubagentFile`, `SubagentsReply`, `Tab`, `Task`, `TaskAnswer`, `TaskAnswered`, `TaskBinding`, `TaskChoice`, `TaskChoicesReply`, `TaskField`, `TaskLogLine`, `TaskReply`, `TaskReported`, `TaskRun`, `TaskRunRef`, `TaskRunReply`, `TaskStarted`, `TaskTrigger`, `TaskVariable`, `TasksReply`, `TelemetryCount`, `TelemetryCounters`, `TelemetryCrumb`, `TelemetryDay`, `TelemetryError`, `TelemetryEvent`, `TelemetryFront`, `TelemetryHeld`, `TelemetryKept`, `TelemetryLine`, `TelemetryLink`, `TelemetryMemory`, `TelemetryModel`, `TelemetryPick`, `TelemetryProc`, `TelemetryProfile`, `TelemetryProfiling`, `TelemetryReadReply`, `TelemetrySample`, `TelemetrySender`, `TelemetrySetReply`, `TelemetrySite`, `TelemetryState`, `TelemetryTotal`, `TelemetryUsage`, `TerminalEnd`, `TerminalInfo`, `TerminalOpened`, `TerminalOut`, `TerminalsReply`, `Theme`, `ThemeCompat`, `ThemeFileReply`, `ThemeFiles`, `ThemePackage`, `ThemeRemoved`, `ThemeSaved`, `ThemesReply`, `ToolNames`, `Trace`, `TraceFrom`, `TranscriptReply`, `Trusted`, `TurnEnd`, `Unarchived`, `Unlinked`, `Update`, `Updating`, `UsageAlert`, `UsageLimit`, `UsageReading`, `WaitTarget`, `WaitsOnReply`, `WatchSay`, `WatchState`, `Where`

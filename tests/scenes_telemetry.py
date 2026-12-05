@@ -187,3 +187,20 @@ def _(app):
        size=(1200 + SIDEBAR, H + 100))
 def _(app):
     return settings(app, profile=False, scrolled=True)
+
+
+@scene("39k-telemetry-machine", "Settings → Telemetry at Machine: its load, memory, its disk and disk activity, and its "
+                                "battery where it has one (#549)", size=(1200 + SIDEBAR, H + 100))
+def _(app):
+    win = settings(app)
+    from gi.repository import Graphene, Gtk
+    import telemetryview
+    dialog = win.open_settings()
+    page = next(p for p in T.find(dialog, telemetryview.Page))
+    sw = T.find(page, Gtk.ScrolledWindow)[0]
+    for _ in range(3):
+        T.pump(0.5)
+        ok, pt = page.made["machine"].compute_point(sw.get_child(), Graphene.Point())
+        sw.get_vadjustment().set_value(pt.y - 40)
+    T.pump(0.5)
+    return win

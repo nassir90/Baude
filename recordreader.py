@@ -789,7 +789,7 @@ class Reader(Gtk.Box):
             if getattr(self, "end_heard", (None,))[0] != told:
                 self.end_heard = (told, now)
             adj = self.scroll.get_vadjustment()
-            if self.tail.offset < end.get("size", 0) or adj.get_value() + adj.get_page_size() < adj.get_upper() - 1:
+            if self.tail.offset < end.get("size", 0) or not widgets.at_end(adj):
                 return
             present = widgets.user_present()
             if present is False:

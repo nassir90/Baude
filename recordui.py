@@ -3,6 +3,7 @@
 Unexplained, a view's place through a zoom (ZoomPlace), the notes' text (NotesView), a page's Undo (PageHistory), an
 edit's Accept and Reject (EditControls) and what a DiaryEditor needs of its window (EditorHost).
 """
+import io
 import itertools
 import json
 import os
@@ -23,12 +24,14 @@ gi.require_version("Graphene", "1.0")
 gi.require_version("Gsk", "4.0")
 from gi.repository import Adw, Gdk, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402
 
+import composerview  # noqa: E402
 import lookup  # noqa: E402  (⌘K's engine: what a chat's folder has; beside this file)
 import lookupgit  # noqa: E402
 import pointers  # noqa: E402  (the pointer's shape: beside this file)
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; beside this file)
 import panels  # noqa: E402
-from baudelib import tokens  # noqa: E402  (its measures, Baude's: schema/tokens)
+from baudelib import atomicfile, tokens  # noqa: E402  (its measures, Baude's: schema/tokens)
+from baudelib import paths  # noqa: E402
 from baudelib import wording  # noqa: E402  (its words, Baude's: schema/copy)
 import baudelib.client  # noqa: E402  (the hosts, as Baude has them: another's notebooks, through its host process)
 import baudelib.hosts  # noqa: E402  (this machine's host process started again: Restart Daemon)
@@ -65,8 +68,9 @@ CSS = EDITOR_CSS + tokens.css("""
 .reader-assistant label.prose { font-size: 1.02em; }
 .pending-bar { background: alpha(@success_color, 0.12); border-radius: 8px; padding: 1px 2px 1px 10px; }
 .pending-bar button { min-height: 24px; min-width: 24px; padding: 0; }  /* (edits waiting: RecordChat._pending_bar) */
-.quote-in-bubble { border-left: 3px solid alpha(@view_fg_color, 0.25); padding-left: 8px; font-size: 0.92em;
-                   opacity: 0.8; }  /* (a quote as Baude's chat has one: .md-quote) */
+.quote-in-bubble { border-left: {markdown.quote-rule} solid alpha(@view_fg_color, {markdown.quote-rule-opacity});
+                   padding-left: {markdown.quote-pad}; font-size: 0.92em; opacity: {markdown.quote-opacity}; }
+/* (a quote as Baude's chat has one: .md-quote) */
 .quote-in-bubble.quote-chip { border-left-color: @accent_bg_color; opacity: 1; color: alpha(@card_fg_color, 0.8); }
 /* (one to send, its bar as bright as the accent: RecordChat.quote_box) */
 button.quote-drop { min-width: 24px; min-height: 24px; padding: 0; border-radius: 0; }
@@ -79,6 +83,16 @@ paned.notes-split > separator { background: none; background-image: none; box-sh
 .ref-card contents { padding: 6px 8px; }  /* (a name's card, just under the pointer: Window.ref_card) */
 .page-placeholder { font-style: italic; }
 .unknown-chip { padding: 2px 10px; border-radius: 99px; font-size: 0.9em; }
+.books-tabs { border-top: 1px solid alpha(@window_fg_color, 0.08); padding-top: 6px; padding-bottom: 2px; }
+.books-tabs button.folder-arrow { min-width: 18px; min-height: 20px; padding: 0; opacity: 0.55; }
+.books-tabs button.folder-arrow:hover { opacity: 0.9; }
+.session-sidebar button.books-tab { min-height: 22px; min-width: 0; padding: 1px 6px; border-radius: 5px;
+                                    font-size: {font.small}em; font-weight: {font.bold}; opacity: 0.55;
+                                    background: transparent; transition: none; }
+.session-sidebar button.books-tab:hover { opacity: 0.85; background: alpha(@window_fg_color, 0.06); }
+.session-sidebar button.books-tab.active { opacity: 1; background: alpha(@window_fg_color, 0.10); }
+.session-sidebar button.books-tab.solo { padding-left: 2px; background: transparent; opacity: 0.6; }
+.session-sidebar button.books-tab.solo:hover { background: transparent; opacity: 0.85; }
 """)
 
 # The zoom's sizes, a class for each (Window.apply_zoom). A class changes only what has it and what's in it; loading a
@@ -178,7 +192,7 @@ def search_space(folder):
 
 def backup_zip():
     """The rolling backup (Window.roll_backup), in a .local folder, on a Mac too."""
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "record", "notebooks-backup.zip")
+    return paths.data_dir("record", "notebooks-backup.zip")
 
 
 def conversation_text(notebook):
@@ -260,23 +274,16 @@ def export_zip(path, notebooks, extras=False):
     notebooks: a copy, this is to run off the main loop: it reads every chat a notebook has to do with, and they can be large."""
     transcripts = [(p, *session_info(p)) for p in chat_transcripts()] if extras else None
     texts = {}  # (a chat of two notebooks: read once)
-    tmp = path + ".tmp"
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    try:
-        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
-            for name, text in zip_entries(notebooks, transcripts):
-                if isinstance(text, tuple):
-                    if text[0] not in texts:
-                        texts[text[0]] = chat_text(*text)
-                    text = texts[text[0]]
-                if text.strip():
-                    z.writestr(name.replace(os.sep, "/"), text.encode("utf-8", "replace"))
-        with open(tmp, "rb") as f:
-            os.fsync(f.fileno())  # (on the disk before it takes the last one's place)
-        os.replace(tmp, path)
-    finally:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+    out = io.BytesIO()  # (smaller than the texts it's made of, which are in memory already)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in zip_entries(notebooks, transcripts):
+            if isinstance(text, tuple):
+                if text[0] not in texts:
+                    texts[text[0]] = chat_text(*text)
+                text = texts[text[0]]
+            if text.strip():
+                z.writestr(name.replace(os.sep, "/"), text.encode("utf-8", "replace"))
+    atomicfile.write(path, out.getvalue(), sync=True, strict=True)  # (sync: on the disk before it takes the last one's place)
 
 
 _ZIPPED = {}  # (a transcript's path: [its mtime, size and whether it can be read; its (title, cwd); what its chat comes to in a zip]: zip_sizes)
@@ -337,13 +344,7 @@ def zip_sizes(notebooks, stop=None):
 
 def size_said(n):
     """A number of bytes in words: 412 bytes, 3.4 KB, 12 KB, 3.4 MB, 177 MB."""
-    if n < 1000:
-        return f"{n} bytes"
-    for unit in ("KB", "MB", "GB", "TB"):
-        n /= 1000
-        if n < 999.5 or unit == "TB":
-            break
-    return f"{n:.1f} {unit}" if n < 9.95 else f"{round(n)} {unit}"
+    return wording.format_bytes(n, "decimal")
 
 
 class Spaces(lookup.SearchSpace):
@@ -602,6 +603,9 @@ def notes_first(items):
     return sorted(items, key=notes_rank)
 
 
+lookup.REF_ICON_KINDS.update(page="page", notebook="notebook", chat="claude")
+
+
 class ReaderNames:
     """What Baude's markdown (markdownview.MarkdownView, through markdownview.SIGNAL) asks of a Signal to link a reply's
     names, from the notebook's search (Record has no Signal, and looks nothing up): a name its folders have is a link
@@ -628,6 +632,9 @@ class ReaderNames:
                     refs[f"PR #{it['label']}"] = refs[s]
             elif (ref := self._looked_up(s)) is not None:  # (one Baude's Signal looked up: its glossary's)
                 refs[s] = ref
+            elif it.get("kind") in (*NotesNames.KINDS, "chat"):
+                note = " · ".join(x for x in (it.get("what"), it.get("summary")) if x)
+                refs[s] = lookup.Ref(s, it["kind"], "resolved", s, data={"note": note})
         self.refs, self.catalogue = refs, catalogue
 
     def _looked_up(self, surface):
@@ -886,7 +893,7 @@ class ZoomPlace:
         where _hold put it, or pushed back to the end of what's laid out (no hand did that: messages are hidden), it
         stands as it was."""
         job, adj = self.job, self.scroll.get_vadjustment()
-        value, at_end = adj.get_value(), adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1
+        value, at_end = adj.get_value(), widgets.at_end(adj)
         if (kept := job["kept"]) is not None and (abs(value - kept) <= 0.5 or value < kept and at_end):
             return
         job["bottom"] = at_end
@@ -974,7 +981,7 @@ class ZoomPlace:
             return
         mark, to = job.get("mark"), None
         if job["bottom"]:
-            to = adj.get_upper() - adj.get_page_size()
+            to = widgets.scroll_end(adj)
         elif mark is not None and mark[0].get_mapped() and (y := self._char_y(mark[0], mark[1])) is not None:
             to = y - mark[2]  # (the line that was at the top, where it was)
         elif job["through"] is not None and (at := self.extent(job["anchor"])) is not None:
@@ -1021,7 +1028,7 @@ class ZoomPlace:
         through = (adj.get_value() - at[0]) / at[1] if at and at[1] > 0 else None
         for unit in near:
             self._hide(unit)
-        self.away = anchor, above, below, near, (adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1, through)
+        self.away = anchor, above, below, near, (widgets.at_end(adj), through)
 
 
 class DiaryPlace(ZoomPlace):
@@ -1068,7 +1075,8 @@ class NotesView(Gtk.TextView):
 
     def __init__(self, **kw):
         super().__init__(**kw)
-        self.logos, self.marks, self.blocks = [], [], []
+        self.logos, self.marks, self.blocks, self.quotes = [], [], [], []
+        self.rule_rgba = Gdk.RGBA()
         self.spell = None  # (the spelling's squiggles, drawn over the text: spelling.SpellCheck)
         self.restyled = None  # (told when its style's changed: the text's size or colour, DiaryEditor._heading_looks)
         self.resized, self.width_was = None, None  # (told when its width's changed)
@@ -1119,8 +1127,12 @@ class NotesView(Gtk.TextView):
 
     def do_snapshot_layer(self, layer, snapshot):
         if layer == Gtk.TextViewLayer.BELOW_TEXT:
-            if self.blocks:
-                self._snapshot_blocks(snapshot, self.in_view())
+            if self.blocks or self.quotes:
+                view = self.in_view()
+                if self.blocks:
+                    self._snapshot_blocks(snapshot, view)
+                if self.quotes:
+                    composerview.draw_quote_rules(self, snapshot, self.quotes, self.rule_rgba, (view[2], view[3]))
             return
         if layer != Gtk.TextViewLayer.ABOVE_TEXT:
             return

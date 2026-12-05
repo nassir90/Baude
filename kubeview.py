@@ -8,7 +8,6 @@ import html
 import itertools
 import json
 import math
-import os
 import re
 import shutil
 import socket
@@ -35,11 +34,13 @@ from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, GObject, Graphene, Gsk
 import lookup  # noqa: E402,F401
 from lookupkube import (  # noqa: E402,F401  (⌘K's engine: what a folder has)
     KUBE_BROKEN_TRIES, _km, _ks, kube_config_broken, kube_contexts, kube_contexts_watch, kube_fault, kube_fmt_age,
-    kube_get, kube_key, kube_local, kube_removed, kube_run, kube_seconds, kube_target, kube_tool, kubeconfig_paths,
+    kube_get, kube_key, kube_local, kube_removed, kube_run, kube_seconds, kube_target, kube_tool, kube_watch_events,
+    kubeconfig_paths, read_text,
 )
 from widgets import (  # noqa: E402,F401
+    over_window,
     WorkerPool, ensure_icons, find_label, full_time, inside, load_settings, paned_grip, pretty_path, save_settings,
-    insert_actions, time_tip, toast, view_bar, _scales,
+    copy_button, insert_actions, scroll_end, time_tip, view_bar, _scales,
 )
 from imageviews import Fade, RefreshButton  # noqa: E402,F401
 from pickers import CheckList, ContextPicker, ellipsize_dropdown  # noqa: E402,F401
@@ -82,126 +83,59 @@ from kubedata import (  # noqa: E402,F401  (the data the view shows, with no GTK
 from kubedata import kube_cell_tone, kube_delete, kube_secret_yaml  # noqa: E402,F401
 
 
-class KubeLogTail:
-    """kubectl logs (args), followed: what it writes read on a thread of its own and handed to on_text(tail, text) on
-    the main thread in batches, however fast lines come; on_end(tail, exit code) once it exits by itself. stop()
-    ends it: kubectl is terminated (killed if it lingers) and reaped, and nothing more is handed on."""
-    BATCH_MS = 100
+class KubeProc:
+    """kubectl (args), run: what it writes read on a thread of its own (parse: a read's text as the items it holds) and
+    handed to on_items(proc, [item]) on the main thread BATCH_MS's worth at a time, however fast it comes; on_end(proc,
+    exit code, what it wrote to stderr) once it exits by itself. stop() ends it: kubectl is terminated (killed if it
+    lingers) and reaped, and nothing more is handed on."""
+    BATCH_MS, STDERR, NAME = 100, subprocess.PIPE, "baude-kube"
 
-    def __init__(self, args, on_text, on_end):
-        self.on_text, self.on_end, self.args = on_text, on_end, args
-        self.pending, self.lock, self.scheduled, self.stopped = [], threading.Lock(), False, False
-        self.proc = subprocess.Popen([kube_tool("kubectl"), *args], stdout=subprocess.PIPE,
-                                     stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
-        threading.Thread(target=self._read, daemon=True, name="baude-kube-logs").start()
-
-    def _read(self):
-        import codecs
-        decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
-        fd = self.proc.stdout.fileno()
-        while True:
-            try:
-                chunk = os.read(fd, 65536)
-            except OSError:
-                chunk = b""
-            if not chunk:
-                break
-            with self.lock:
-                self.pending.append(decode(chunk))
-                if not self.scheduled:
-                    self.scheduled = True
-                    GLib.timeout_add(self.BATCH_MS, self._flush)
-        self.proc.stdout.close()
-        code = self.proc.wait()
-        GLib.idle_add(self._ended, code)
-
-    def _flush(self):
-        with self.lock:
-            text, self.pending, self.scheduled = "".join(self.pending), [], False
-        if text and not self.stopped:
-            self.on_text(self, text)
-        return False
-
-    def _ended(self, code):
-        self._flush()  # (what came last, before saying it ended)
-        if not self.stopped:
-            self.stopped = True
-            self.on_end(self, code)
-        return False
-
-    def stop(self):
-        self.stopped = True
-        if self.proc.poll() is None:
-            try:
-                self.proc.terminate()
-            except OSError:
-                pass
-            GLib.timeout_add(3000, lambda: (self.proc.poll() is None and self.proc.kill()) and False)
-
-
-class KubeWatch:
-    """A kind's objects, watched as Freelens watches them (its KubeObjectStore): kubectl lists them and then watches
-    from that list's version (`get --watch --output-watch-events -o json`, so nothing falls between the two), and the
-    events it writes are handed to on_events(watch, [event]) on the main thread a second's worth at a time, however
-    fast they come (Freelens' eventsBuffer, flushed after 1000 ms). on_end(watch, exit code, all kubectl wrote) once
-    it exits by itself (the API server ends a watch after a while: it's started again). stop() ends it."""
-    BATCH_MS = 1000
-
-    def __init__(self, args, on_events, on_end):
-        self.on_events, self.on_end, self.args = on_events, on_end, args
+    def __init__(self, args, on_items, on_end):
+        self.on_items, self.on_end, self.args = on_items, on_end, args
         self.pending, self.lock, self.scheduled, self.stopped, self.seen = [], threading.Lock(), False, False, 0
-        if (fault := kube_fault("kubectl")) is not None:  # (BAUDE_KUBE_FAULT: it fails as kubectl would)
+        if (fault := self.fault()) is not None:
             self.proc = None
             GLib.idle_add(self._ended, 1, fault)
             return
-        self.proc = subprocess.Popen([kube_tool("kubectl"), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        self.proc = subprocess.Popen([kube_tool("kubectl"), *args], stdout=subprocess.PIPE, stderr=self.STDERR,
                                      stdin=subprocess.DEVNULL)
-        threading.Thread(target=self._read, daemon=True, name="baude-kube-watch").start()
+        threading.Thread(target=self._read, daemon=True, name=self.NAME).start()
+
+    def fault(self):
+        """What kubectl fails with instead of running (BAUDE_KUBE_FAULT), or None."""
+        return None
+
+    def parse(self, text):
+        return [text]
 
     def _read(self):
-        import codecs
-        decode, parse = codecs.getincrementaldecoder("utf-8")(errors="replace").decode, json.JSONDecoder().raw_decode
-        fd, buf = self.proc.stdout.fileno(), ""
-        while True:
-            try:
-                chunk = os.read(fd, 65536)
-            except OSError:
-                chunk = b""
-            if not chunk:
-                break
-            buf += decode(chunk)
-            events = []
-            while True:  # (kubectl writes each event as indented JSON: one can straddle two reads)
-                buf = buf.lstrip()
-                try:
-                    event, end = parse(buf)
-                except ValueError:
-                    break
-                buf = buf[end:]
-                if isinstance(event, dict) and event.get("type"):
-                    events.append(event)
-            if events:
-                with self.lock:
-                    self.pending += events
-                    if not self.scheduled:
-                        self.scheduled = True
-                        GLib.timeout_add(self.BATCH_MS, self._flush)
+        read_text(self.proc.stdout.fileno(), self._got)
         self.proc.stdout.close()
-        said = (self.proc.stderr.read() or b"").decode(errors="replace").strip()
-        self.proc.stderr.close()
+        said = ""
+        if self.proc.stderr is not None:
+            said = (self.proc.stderr.read() or b"").decode(errors="replace").strip()
+            self.proc.stderr.close()
         code = self.proc.wait()
         GLib.idle_add(self._ended, code, said)
 
+    def _got(self, text):
+        if items := self.parse(text):
+            with self.lock:
+                self.pending += items
+                if not self.scheduled:
+                    self.scheduled = True
+                    GLib.timeout_add(self.BATCH_MS, self._flush)
+
     def _flush(self):
         with self.lock:
-            events, self.pending, self.scheduled = self.pending, [], False
-        if events and not self.stopped:
-            self.seen += len(events)
-            self.on_events(self, events)
+            items, self.pending, self.scheduled = self.pending, [], False
+        if items and not self.stopped:
+            self.seen += len(items)
+            self.on_items(self, items)
         return False
 
     def _ended(self, code, said):
-        self._flush()
+        self._flush()  # (what came last, before saying it ended)
         if not self.stopped:
             self.stopped = True
             self.on_end(self, code, said)
@@ -215,6 +149,35 @@ class KubeWatch:
             except OSError:
                 pass
             GLib.timeout_add(3000, lambda: (self.proc.poll() is None and self.proc.kill()) and False)
+
+
+class KubeLogTail(KubeProc):
+    """kubectl logs (args), followed: its text handed to on_text(tail, text) (what it writes to stderr among it, so
+    on_end's said is empty)."""
+    STDERR, NAME = subprocess.STDOUT, "baude-kube-logs"
+
+    def __init__(self, args, on_text, on_end):
+        super().__init__(args, lambda tail, texts: on_text(tail, "".join(texts)), on_end)
+
+
+class KubeWatch(KubeProc):
+    """A kind's objects, watched as Freelens watches them (its KubeObjectStore): kubectl lists them and then watches
+    from that list's version (`get --watch --output-watch-events -o json`, so nothing falls between the two), and the
+    events it writes are handed to on_items(watch, [event]) a second's worth at a time, however fast they come
+    (Freelens' eventsBuffer, flushed after 1000 ms). It exits by itself after a while (the API server ends a watch:
+    it's started again)."""
+    BATCH_MS, NAME = 1000, "baude-kube-watch"
+
+    def __init__(self, args, on_items, on_end):
+        self.buf = ""
+        super().__init__(args, on_items, on_end)
+
+    def fault(self):
+        return kube_fault("kubectl")  # (BAUDE_KUBE_FAULT: it fails as kubectl would)
+
+    def parse(self, text):
+        events, self.buf = kube_watch_events(self.buf + text)
+        return events
 
 
 class KubeRow(GObject.Object):
@@ -466,52 +429,41 @@ class ColumnFilters:
         self.changed()
 
 
-class KubeView(Gtk.Box):
-    """☰ → Kubernetes…: a cluster's objects, as Freelens lays them out (see "kubernetes" above). The top bar: your
-    kubeconfig's context, the namespaces shown (any set of them; a pod's namespace, clicked, shows only that one), a
-    filter (Ctrl+F), Refresh. The sidebar: Freelens' categories (Nodes only when there's more than one). The table:
-    the kind's objects with Freelens' columns; click a column to sort by it, again to reverse; a pod's row ends with
-    its logs and a menu to delete it. Selecting a row shows its YAML (a Secret: only its keys' names); a pod's logs
-    show under the table, followed. Esc closes the logs, then the YAML, then the view."""
+class ResourceView(Gtk.Box):
+    """What the Kubernetes view and the Docker view (dockerview.DockerView) are both made of: the top bar (the title,
+    the host, the view's pickers, a filter (Ctrl+F), Refresh), the sidebar of pages, a page's objects in a table (its
+    column filters, sorted by any column, its status line; or why it can't be read, or what's missing on the host), the
+    object selected shown beside it, logs and shells in the dock under them, and the host's contexts as they're read,
+    switched and let go of. Each view adds its own: its pickers (pickers), its pages beside the table's (add_pages),
+    its cells (cell_widget, bind_cell, cell_tip, cell_tone), a row's buttons (row_buttons) and their actions
+    (actions). Esc closes the picked dock tab, then what's beside the table, then the view."""
+    TITLE = OUTPUT = COLUMN_SETTING = ACTIONS = None  # (wording keys: the view's name, what its tool wrote; its
+    # column filters' setting; its actions' group)
+    REFRESH_S = KUBE_REFRESH_S  # (the list read again this often while it isn't watched)
+    PAGE_KEY = "resource"  # (what a page is known by: its column filters are remembered by it)
+    DETAILS_SHARE = 0.65  # (the table's share of the width as what's beside it opens)
+    CHARS = (80, 48)  # (a cell's widest, in characters: a name's, another's)
 
     def __init__(self, win):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, visible=False, focusable=True)
-        self.add_css_class("baude-frame")  # (the bar and the sidebar: theming.CSS; the rest the inside, set into it)
+        over_window(self)  # (the bar and the sidebar: theming.CSS; the rest the inside, set into it)
         ensure_icons()
-        self.win, self.contexts, self.context, self.server = win, [], None, None  # (the context shown, its server)
-        self.removed = None  # (the context shown when it went from the kubeconfig: what the view says, till another's picked)
-        self.none_yet = False  # (the kubeconfig had no context when it was read: the first one added is shown)
-        self.following = None  # (the kubeconfig's contexts, followed while the view's open: watch_contexts)
-        self.ns_shown, self.ns_by_context, self.ns_checks = None, {}, {}  # (None: all of them; by kube_key)
-        self.page, self.table_page, self.resources, self.namespaces = KUBE_HOME, None, None, []
-        self.generation, self.loading, self.timer, self.syncing = 0, False, None, False
-        self.store = self.filter = self.selection = self.table = self.table_cols = None
-        self.col_filters = ColumnFilters("kube_hidden", self.refilter)  # (a column's values, ticked: col_filters)
-        self.pending_pick = None  # (name, namespace) to select once the page is in (an owner clicked)
-        # the page's objects by uid, as last read or watched; how its rows were made (now, metrics); the watch
-        self.objects, self.ctx, self.watch, self.watch_fails = {}, {"now": 0, "metrics": None, "node_metrics": None}, None, 0
-        self.watch_broken = 0  # (watches run again at once for a kubeconfig caught half written: KUBE_BROKEN_TRIES)
-        self.metrics_note, self.node_count, self.note, self.dialog = "", 0, None, None
+        self.win, self.contexts, self.context = win, [], None
+        self.generation, self.loading, self.timer, self.syncing, self.note = 0, False, None, False, None
+        self.store = self.filter = self.selection = self.table = self.table_page = self.table_cols = None
+        self.watch, self.details_shown, self.metrics_note = None, None, ""  # (the object shown beside the table)
+        self.col_filters = ColumnFilters(self.COLUMN_SETTING, self.refilter)  # (a column's values, ticked)
         self.found = weakref.WeakKeyDictionary()  # the table's labels and their text (find_label)
         self.host = kubehost.Host(None, {"via": "local"}, wording.say("senders.local"))  # (where it reads: open)
-        self.last_context = {}  # (by host: the context it showed last, its kube_key; this machine's is in the settings)
+        self.last_context = {}  # (by host: the context it showed last; this machine's is in the settings)
         bar = view_bar()
-        title = Gtk.Label(label=wording.say("window.kubernetes"))
+        title = Gtk.Label(label=wording.say(self.TITLE))
         title.add_css_class("heading")
         bar.append(title)
         self.host_label = viewwindow.host_label()
         bar.append(self.host_label)
-        self.context_pick = ContextPicker(wording.say("kube.context_tip"), self.pick_context, 32)
-        bar.append(self.context_pick)
-        # the namespaces shown: a check each, any set of them at once (Freelens' multi-select), or all of them
-        self.ns_label = Gtk.Label(label=wording.say("kube.all_namespaces"), ellipsize=Pango.EllipsizeMode.END,
-                                  max_width_chars=24)
-        pick = self.ns_pick = CheckList(wording.say("kube.all_namespaces"), self.show_namespaces)  # (the sidebar's
-        # ⋮ → Groups too)
-        self.ns_all = pick.all
-        self.ns_btn = Gtk.MenuButton(child=self.ns_label, always_show_arrow=True, popover=Gtk.Popover(child=pick),
-                                     tooltip_text=wording.say("kube.namespaces_tip"))
-        bar.append(self.ns_btn)
+        for w in self.pickers():
+            bar.append(w)
         self.search = Gtk.SearchEntry(placeholder_text=wording.say("kube.filter"), width_chars=22,
                                      tooltip_text=wording.say("kube.filter_tip"))
         self.search.connect("search-changed", lambda *_: self.refilter())
@@ -519,15 +471,483 @@ class KubeView(Gtk.Box):
         bar.append(self.search)
         bar.append(Gtk.Box(hexpand=True))
         self.refresh_btn = RefreshButton(tooltip_text=wording.say("common.read_again"))
-        self.refresh_btn.connect("clicked", lambda *_: self.load(fresh=True))
+        self.refresh_btn.connect("clicked", lambda *_: self.reload())
         bar.append(self.refresh_btn)
-        self.out = viewwindow.Out(self, bar, wording.say("window.kubernetes"), self.search)  # (out to a window of
-        # its own, as ☰ → Terminal's goes; its close)
+        self.out = viewwindow.Out(self, bar, wording.say(self.TITLE), self.search)  # (out to a window of its own,
+        # as ☰ → Terminal's goes; its close)
         self.append(Gtk.WindowHandle(child=bar))  # (dragged, it moves the window; double-clicked, maximizes)
-        # the sidebar: Freelens' categories (a category of one kind is just that kind: Nodes, Namespaces, Events)
         self.side = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE)
         self.side.add_css_class("navigation-sidebar")
         self.side.add_css_class("kube-side")
+        self.side.connect("row-selected", self.on_side)
+        side_scroll = Gtk.ScrolledWindow(child=self.side, hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                         width_request=tokens.px("kube.sidebar-width"))
+        # the table, its status line; the selected object beside it
+        self.table_scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        self.fade = Fade(self.table_scroll)  # (another context or page: the table fades until it's in)
+        self.status = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        self.status.add_css_class("kube-status-line")
+        table_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.table_stack = Gtk.Stack(vexpand=True, hexpand=True)  # (the table, or why it can't be read)
+        self.table_stack.add_named(self.table_scroll, "table")
+        self.table_stack.add_named(self.build_error(), "error")
+        import depsview
+        self.missing = depsview.Missing(again=self.read_contexts)  # (its tool isn't on the host: show_missing)
+        self.table_stack.add_named(self.missing, "missing")
+        self.add_pages(self.table_stack)
+        table_box.append(self.table_stack)
+        table_box.append(self.status)
+        self.details = CodeView()
+        self.details_fade = Fade(self.details)  # (read again: what's shown goes grey until the new one's in)
+        head = Gtk.Box(spacing=6, margin_start=10, margin_end=6, margin_top=6)
+        self.details_title = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
+        self.details_title.add_css_class("heading")
+        head.append(self.details_title)
+        for w in self.details_extras():
+            head.append(w)
+        hide = Gtk.Button(icon_name="window-close-symbolic", tooltip_text=wording.say("kube.hide"))
+        hide.add_css_class("flat")
+        hide.connect("clicked", lambda *_: self.hide_details())
+        head.append(hide)
+        self.details_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False, width_request=360)
+        self.details_box.append(head)
+        self.details_box.append(self.details)
+        self.right = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=table_box,
+                                          end_child=self.details_box, resize_start_child=True,
+                                          resize_end_child=False, shrink_end_child=False))
+        # logs and shells under the table and what's beside it, the width of both, as Freelens docks them (a log's
+        # lines are long): a tab each, on a strip in the frame's grey
+        self.dock = KubeDock()
+        self.lower = inside(self.right)
+        self.dock_split = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, start_child=self.lower,
+                                               end_child=self.dock, resize_start_child=True, resize_end_child=False,
+                                               shrink_end_child=False))
+        self.dock_split.add_css_class("main-split")  # (on the frame: its rule unseen, still dragged)
+        body = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=side_scroll,
+                                    end_child=self.dock_split, resize_start_child=False, shrink_start_child=False,
+                                    vexpand=True))
+        body.add_css_class("main-split")  # (its rule unseen: the inside's edge is the line; still dragged)
+        self.append(body)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", lambda _c, kv, _k, _s: (self.escape(), True)[1] if kv == Gdk.KEY_Escape else False)
+        self.add_controller(keys)
+        actions = Gio.SimpleActionGroup()  # (a row's buttons: the view's actions, the row its target)
+        for name, fn in self.actions():
+            act = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
+            act.connect("activate", lambda _a, target, fn=fn: fn(target.get_string()))
+            actions.add_action(act)
+        insert_actions(self, self.ACTIONS, actions)
+
+    # ---- what a view adds
+    def pickers(self):
+        """The bar's widgets between the host and the filter."""
+        return []
+
+    def details_extras(self):
+        """The widgets at the end of the heading over what's beside the table, before its close."""
+        return []
+
+    def add_pages(self, stack):
+        """Pages of the view's own in the table's place."""
+
+    def actions(self):
+        """A row's buttons' actions: (name, fn(target))."""
+        return []
+
+    def build_error(self):
+        """What's shown instead of the table when the page can't be read: what went wrong, the command that fixes it
+        (a sign-in, starting Docker) to copy, Try Again, and all its tool wrote, folded away."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER,
+                      halign=Gtk.Align.CENTER, margin_start=24, margin_end=24, margin_top=24, margin_bottom=24)
+        box.add_css_class("kube-error")
+        icon = Gtk.Image(icon_name="dialog-warning-symbolic", pixel_size=2 * _scales["icon_px"])
+        icon.add_css_class("dim-label")
+        box.append(icon)
+        self.error_title = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
+        self.error_title.add_css_class("title-3")
+        box.append(self.error_title)
+        self.error_why = Gtk.Label(wrap=True, selectable=True, justify=Gtk.Justification.CENTER, max_width_chars=72)
+        self.error_why.add_css_class("dim-label")
+        box.append(self.error_why)
+        self.error_fix = Gtk.Label(selectable=True, xalign=0)
+        self.error_fix.add_css_class("mono")
+        copy = copy_button(self.error_fix.get_label, "kube.copied_try_again")
+        self.error_fix_row = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER)
+        self.error_fix_row.add_css_class("kube-error-fix")
+        self.error_fix_row.append(self.error_fix)
+        self.error_fix_row.append(copy)
+        box.append(self.error_fix_row)
+        again = Gtk.Button(label=wording.say("common.try_again"), halign=Gtk.Align.CENTER)
+        again.add_css_class("pill")
+        again.connect("clicked", lambda *_: self.try_again())
+        box.append(again)
+        self.error_said = Gtk.Label(selectable=True, xalign=0, yalign=0, wrap=True,
+                                    wrap_mode=Pango.WrapMode.WORD_CHAR)
+        self.error_said.add_css_class("mono")
+        self.error_more = Gtk.Expander(label=wording.say(self.OUTPUT), child=Gtk.ScrolledWindow(
+            child=self.error_said, propagate_natural_height=True, max_content_height=220,
+            hscrollbar_policy=Gtk.PolicyType.NEVER))
+        box.append(self.error_more)
+        return Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER)
+
+    def show_error(self, fault, said=None):
+        """The page can't be read: why (fault: its title, why, fix, and what the tool said unless said is), instead of
+        the table, and a word of it in the status line."""
+        said = fault.get("said") or "" if said is None else said
+        why = fault.get("why") or ""
+        self.error_title.set_label(fault.get("title") or "")
+        self.error_why.set_label(why)
+        self.error_why.set_visible(bool(why))
+        self.error_fix.set_label(fault.get("fix") or "")
+        self.error_fix_row.set_visible(bool(fault.get("fix")))
+        self.error_said.set_label(said)
+        self.error_more.set_visible(bool(said) and said.strip() != why)
+        self.table_stack.set_visible_child_name("error")
+        self.say(f"{self.context}: {fault.get('title') or ''}")
+
+    def try_again(self):
+        self.load(switch=True)
+
+    def reload(self):
+        """Refresh, clicked."""
+        self.load()
+
+    # ---- the sidebar
+    def same_page(self, a, b):
+        return a is b
+
+    def on_page(self):
+        """Another page picked (before it's read)."""
+
+    def on_side(self, _box, row):
+        if self.syncing or row is None or not hasattr(row, "page") or self.same_page(row.page, self.page):
+            return
+        self.page = row.page
+        self.hide_details()
+        self.on_page()
+        if self.context:
+            self.load(switch=True)
+
+    def select_page_row(self, page):
+        self.on_page()
+        row = self.side.get_first_child()
+        while row is not None and not (hasattr(row, "page") and self.same_page(row.page, page)):
+            row = row.get_next_sibling()
+        if row is not None:
+            self.syncing = True
+            self.side.select_row(row)
+            self.syncing = False
+
+    # ---- opening and closing
+    def present(self, asked):
+        """Shown, on the host picked in the window's host dropdown (as ☰ → Terminal's new tabs are; another host's:
+        nothing of the last one's shown). Out in a window of its own: that window brought up, and False if it's the
+        same host and nothing else is asked for (asked)."""
+        host = kubehost.picked(self.win)
+        same_host = host.key() == self.host.key()
+        if not same_host:
+            self.leave_host()
+        self.host = host
+        self.host_label.set_label(host.name)
+        if self.out.present():
+            if same_host and not asked:
+                return False
+        else:
+            self.set_visible(True)
+            self.grab_focus()
+        if self.timer is None:
+            self.timer = GLib.timeout_add_seconds(self.REFRESH_S, self.tick)
+        return True
+
+    def show_missing(self, dep, host=None):
+        """The view's tool (dep, a Dep) isn't on the host: what's missing and how it's installed, in the table's
+        place."""
+        if host is not None and host is not self.host:
+            return
+        self.generation += 1  # (nothing read before this shown over it)
+        self.loading = False
+        self.refresh_btn.set_loading(False)
+        self.stop_watch()
+        if self.store is not None:
+            self.store.remove_all()
+        self.fade.done()
+        self.missing.show(dep, self.TITLE)
+        self.table_stack.set_visible_child_name("missing")
+        self.say("")
+
+    def leave_host(self):
+        """Another host picked: the last one's contexts let go of (its watch, its logs and shells, its table)."""
+        self.dock.close_all()
+        self.stop_watch()
+        self.hide_details()
+        self.generation += 1
+        self.context, self.contexts = None, []
+        self.forget_host()
+        if self.store is not None:
+            self.store.remove_all()
+        self.table_stack.set_visible_child_name("table")
+
+    def forget_host(self):
+        """What else the view let go of with the last host (its pickers' contexts)."""
+
+    def close(self):
+        self.set_visible(False)
+        self.dock.close_all()
+        self.stop_watch()
+        if self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        self.win.input.grab_focus()
+
+    def escape(self):
+        if self.dock.get_visible():
+            self.dock.close_current()
+        elif self.details_box.get_visible():
+            self.hide_details()
+        elif self.out.window is None:  # (out in a window of its own: that window's to close)
+            self.close()
+
+    def find(self):
+        """Ctrl+F while the view is open: its filter, focused, its text selected to type over. The window's Ctrl+F asks
+        here first, as the view covers the window (so not the find bar of a Code page under it); in what's beside the
+        table, its own Ctrl+F finds in it. False if the view is closed, or out in a window of its own (its own
+        Ctrl+F)."""
+        if not self.out.here():
+            return False
+        self.search.grab_focus()
+        self.search.select_region(0, -1)
+        return True
+
+    def tick(self):
+        if self.get_visible() and not self.loading and self.context:
+            self.refresh()
+        return True
+
+    def refresh(self):
+        """Every REFRESH_S while the view is open and nothing's being read: the list read again."""
+        self.load(quiet=True)
+
+    def say(self, text):
+        self.status.set_label(text)
+
+    def stop_watch(self):
+        if self.watch is not None:
+            self.watch.stop()
+            self.watch = None
+
+    # ---- a page's objects
+    def what(self, page):
+        """What a page lists, in a word or two (the status line's)."""
+        return page.get("what") or page["title"].lower()
+
+    def reading(self, quiet, switch):
+        """A read of the page begun (switch: another context or page, so the table fades till it's in): its
+        generation, newer than any read before."""
+        self.stop_watch()  # (read again: watched again from what's read)
+        if switch:
+            self.fade.hold()
+        gen = self.generation = self.generation + 1
+        self.loading = True
+        if not quiet:
+            self.say(wording.say("kube.reading", kind=self.what(self.page), context=self.context))
+            self.refresh_btn.set_loading(True)
+        return gen
+
+    def build_table(self, page, cols):
+        """The table for a page, with these columns (its own; a custom resource's, as the cluster declares them)."""
+        self.store = Gio.ListStore(item_type=KubeRow)
+        self.filter = Gtk.CustomFilter.new(self.row_visible, None)
+        cv = Gtk.ColumnView(show_row_separators=False, show_column_separators=False)
+        cv.add_css_class("data-table")
+        cv.add_css_class("kube-table")
+        columns = [self.make_column(i, col) for i, col in enumerate(cols)]
+        for c in columns:
+            cv.append_column(c)
+        if (buttons := self.row_buttons(page)) is not None:
+            cv.append_column(buttons)
+            header = cv.get_first_child()  # (its heading has nothing to say or sort by: not a button to press)
+            last = header.get_last_child() if header is not None and header.get_css_name() == "header" else None
+            if last is not None:
+                last.set_can_target(False)
+        sorted_model = Gtk.SortListModel(model=Gtk.FilterListModel(model=self.store, filter=self.filter),
+                                         sorter=cv.get_sorter())
+        self.selection = Gtk.SingleSelection(model=sorted_model, autoselect=False, can_unselect=True)
+        self.selection.set_selected(Gtk.INVALID_LIST_POSITION)
+        self.selection.connect("notify::selected-item", self.on_select)
+        cv.set_model(self.selection)
+        self.col_filters.attach(cv, [(col.get("title") or "", col.get("kind")) for col in cols], page[self.PAGE_KEY],
+                                self.store, self.shows)
+        if columns:
+            cv.sort_by_column(next((c for c, col in zip(columns, cols) if col.get("kind") == "name"), columns[0]),
+                              Gtk.SortType.ASCENDING)
+        self.table, self.table_page, self.columns, self.table_cols = cv, page, columns, cols
+        self.table_scroll.set_child(cv)
+        self.table_built(cv)
+
+    def table_built(self, cv):
+        """A table just built, and set in its place."""
+
+    def row_buttons(self, page):
+        """A row's last column on a page (its buttons), or None."""
+        return None
+
+    def cell_widget(self, col):
+        """A cell of the column col that isn't text (a link, a pod's containers), or None."""
+        return None
+
+    def bind_cell(self, w, row, i, col, text):
+        """A cell of cell_widget's shown for row: True if it was."""
+        return False
+
+    def cell_tip(self, row, i, col, text):
+        tips = row.obj.get("tips") or []
+        return (tips[i] if i < len(tips) else "") or (text if len(text) > (30 if col.get("kind") == "name" else 40)
+                                                      else None)
+
+    def cell_tone(self, row, i, col, text):
+        """The cell's tone (ok, warn, bad), or None."""
+        tones = row.obj.get("tones") or []
+        return tones[i] if i < len(tones) else None
+
+    def make_column(self, i, col):
+        f = Gtk.SignalListItemFactory()
+        kind, title = col.get("kind"), col.get("title") or ""
+
+        def setup(_f, item):
+            item.set_child(self.cell_widget(col) or Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                                                              max_width_chars=self.CHARS[kind != "name"]))
+
+        def bind(_f, item):
+            row, w = item.get_item(), item.get_child()
+            text = row.texts[i] if i < len(row.texts) else ""
+            if self.bind_cell(w, row, i, col, text):
+                return
+            self.find_label(w, text)
+            w.set_tooltip_text(self.cell_tip(row, i, col, text))
+            if kind == "age":  # (what it sorts by: how old, when the row was made)
+                age = row.keys[i] if i < len(row.keys) else None
+                time_tip(w, row.obj["now"] - age if isinstance(age, (int, float)) else None)
+            for t in ("ok", "warn", "bad"):
+                w.remove_css_class(f"kube-{t}")
+            if tone := self.cell_tone(row, i, col, text):
+                w.add_css_class(f"kube-{tone}")
+        f.connect("setup", setup)
+        f.connect("bind", bind)
+        c = Gtk.ColumnViewColumn(title=title, factory=f, resizable=True,
+                                 expand=kind == "name" or title in ("Message", "Rules"))
+        # (fixed: the cells that matter most aren't squeezed, and the table scrolls sideways. A name and a namespace
+        # no wider than this: the Pods table's Restarts is still in sight beside the YAML in a laptop's window)
+        if width := {"name": tokens.px("kube.name-width"), "namespace": tokens.px("kube.namespace-width")}.get(kind) \
+                or {"Message": 420, "Rules": 320, "Involved Object": 260}.get(title):
+            c.set_fixed_width(width)
+        c.set_sorter(Gtk.CustomSorter.new(lambda a, b, _d: _KUBE_ORDER[kube_order(
+            a.keys[i] if i < len(a.keys) else None, b.keys[i] if i < len(b.keys) else None)], None))
+        return c
+
+    def row_visible(self, row, _data=None):
+        return self.shows(row) and self.col_filters.visible(row)
+
+    def shows(self, row):
+        """Whether the filter box keeps a row."""
+        text = self.search.get_text().strip().lower()
+        return not text or any(text in t.lower() for t in row.texts)
+
+    def refilter(self):
+        if self.filter is not None:
+            self.filter.changed(Gtk.FilterChange.DIFFERENT)
+        q = self.search.get_text().strip()
+        for label, text in list(self.found.items()):  # (the cells already shown: what's typed highlighted in them)
+            find_label(label, text, q)
+        self.update_status()
+
+    def find_label(self, label, text):
+        """A cell's text, with the filter's text highlighted in it; kept, to highlight again as the filter changes."""
+        self.found[label] = text
+        find_label(label, text, self.search.get_text().strip())
+
+    def noted(self):
+        """The note set_note said, while it's fresh."""
+        return self.note and self.note[1] > time.monotonic() and self.note[0]
+
+    def counted(self, shown):
+        """The status line's count of the rows shown (shown), as the view words it."""
+        return shown
+
+    def update_status(self):
+        if self.selection is None:
+            return
+        n, total = self.selection.get_n_items(), self.store.get_n_items()
+        what = self.what(self.table_page)
+        shown = wording.say("kube.count_of", n=n, what=what, total=total) if n != total else \
+            wording.say("kube.count", n=n, what=what)
+        self.say(" · ".join(b for b in (self.noted(), self.counted(shown), self.metrics_note) if b))
+
+    def set_note(self, text, seconds=30):
+        """Say text first in the status line for a while, through the refreshes meanwhile (what a delete did)."""
+        self.note = (text, time.monotonic() + seconds)
+        if self.selection is not None:
+            self.update_status()
+        else:
+            self.say(text)
+
+    # ---- an object, shown beside the table
+    def show_details(self, title):
+        self.details_title.set_label(title)
+        self.details_box.set_visible(True)
+        if self.right.get_position() < 200 or self.right.get_position() > self.right.get_width() - 200:
+            # (the table keeps two thirds: the Pods table's Restarts stays in sight in a 1280-wide window)
+            self.right.set_position(max(320, int(self.right.get_width() * self.DETAILS_SHARE)))
+
+    def hide_details(self):
+        self.details_box.set_visible(False)
+        self.details_shown = None
+        if self.selection is not None:
+            self.selection.set_selected(Gtk.INVALID_LIST_POSITION)
+
+    # ---- logs and shells: a tab each in the dock (kubedock)
+    def show_dock(self):
+        """The dock's place under the table, half the view's height as it opens."""
+        if not self.dock.get_visible():
+            self.dock.set_visible(True)
+            self.dock_split.set_position(max(160, self.dock_split.get_height() // 2))
+
+    @property
+    def logs(self):
+        """The log shown (the picked tab's, if it's a log's), or None."""
+        tab = self.dock.current()
+        return tab.logs if isinstance(tab, LogsTab) else None
+
+    @property
+    def shell_term(self):
+        """The terminal shown (the picked tab's, if it's a shell's), or None."""
+        tab = self.dock.current()
+        return tab.term if isinstance(tab, ShellTab) else None
+
+
+class KubeView(ResourceView):
+    """☰ → Kubernetes…: a cluster's objects, as Freelens lays them out (see "kubernetes" above). The top bar: your
+    kubeconfig's context, the namespaces shown (any set of them; a pod's namespace, clicked, shows only that one), a
+    filter (Ctrl+F), Refresh. The sidebar: Freelens' categories (Nodes only when there's more than one). The table:
+    the kind's objects with Freelens' columns; click a column to sort by it, again to reverse; a pod's row ends with
+    its logs and a menu to delete it. Selecting a row shows its YAML (a Secret: only its keys' names); a pod's logs
+    show under the table, followed. Esc closes the logs, then the YAML, then the view."""
+
+    TITLE, OUTPUT, COLUMN_SETTING, ACTIONS = "window.kubernetes", "kube.kubectl_output", "kube_hidden", "kube"
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.server = None  # (the context shown's server)
+        self.removed = None  # (the context shown when it went from the kubeconfig: what the view says, till another's picked)
+        self.none_yet = False  # (the kubeconfig had no context when it was read: the first one added is shown)
+        self.following = None  # (the kubeconfig's contexts, followed while the view's open: watch_contexts)
+        self.ns_shown, self.ns_by_context, self.ns_checks = None, {}, {}  # (None: all of them; by kube_key)
+        self.page, self.resources, self.namespaces = KUBE_HOME, None, []
+        self.pending_pick = None  # (name, namespace) to select once the page is in (an owner clicked)
+        # the page's objects by uid, as last read or watched; how its rows were made (now, metrics); the watch
+        self.objects, self.ctx, self.watch_fails = {}, {"now": 0, "metrics": None, "node_metrics": None}, 0
+        self.watch_broken = 0  # (watches run again at once for a kubeconfig caught half written: KUBE_BROKEN_TRIES)
+        self.node_count, self.dialog = 0, None
+        # the sidebar: Freelens' categories (a category of one kind is just that kind: Nodes, Namespaces, Events)
         self.page_rows, self.head_rows = {}, {}
         # a category folds its kinds away (click its heading), as Freelens' do; which are folded is remembered
         self.folded = set(load_settings().get("kube_folded") or [])
@@ -551,110 +971,33 @@ class KubeView(Gtk.Box):
                 self.add_page_row(pages[0], nested=False, icon=icon)
         self.show_heads()
         self.update_nodes_row()
-        self.side.connect("row-selected", self.on_side)
         self.side.connect("row-activated", lambda _b, row: hasattr(row, "section") and not hasattr(row, "page")
                           and self.fold(row.section, row.section not in self.folded))
-        side_scroll = Gtk.ScrolledWindow(child=self.side, hscrollbar_policy=Gtk.PolicyType.NEVER,
-                                       width_request=tokens.px("kube.sidebar-width"))
-        # the table, its status line; the selected object's YAML beside it
-        self.table_scroll = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
-        self.fade = Fade(self.table_scroll)  # (another context, kind or namespace: the table fades until it's in)
-        self.status = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
-        self.status.add_css_class("kube-status-line")
-        table_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.table_stack = Gtk.Stack(vexpand=True, hexpand=True)  # (the table, or why it can't be read)
-        self.table_stack.add_named(self.table_scroll, "table")
-        self.table_stack.add_named(self.build_error(), "error")
+
+    def pickers(self):
+        """Your kubeconfig's context; the namespaces shown: a check each, any set of them at once (Freelens'
+        multi-select), or all of them."""
+        self.context_pick = ContextPicker(wording.say("kube.context_tip"), self.pick_context, 32)
+        self.ns_label = Gtk.Label(label=wording.say("kube.all_namespaces"), ellipsize=Pango.EllipsizeMode.END,
+                                  max_width_chars=24)
+        pick = self.ns_pick = CheckList(wording.say("kube.all_namespaces"), self.show_namespaces)  # (the sidebar's
+        # ⋮ → Groups too)
+        self.ns_all = pick.all
+        self.ns_btn = Gtk.MenuButton(child=self.ns_label, always_show_arrow=True, popover=Gtk.Popover(child=pick),
+                                     tooltip_text=wording.say("kube.namespaces_tip"))
+        return [self.context_pick, self.ns_btn]
+
+    def add_pages(self, stack):
         self.home = KubeHome(self.set_namespace)  # (Home: the stack's CPU and memory, in the table's place)
         self.home_key, self.home_history = None, []  # (Home's samples so far, and whose: host, context, namespaces)
-        self.table_stack.add_named(self.home, "home")
-        import depsview
-        self.missing = depsview.Missing(again=self.read_contexts)  # (kubectl isn't on the host: show_missing)
-        self.table_stack.add_named(self.missing, "missing")
-        self.table_stack.add_named(self.build_removed(), "removed")
-        table_box.append(self.table_stack)
-        table_box.append(self.status)
-        self.details = CodeView()
-        self.details_fade = Fade(self.details)  # (read again: the YAML shown goes grey until the new one's in)
-        self.details_shown = None  # (the object whose YAML is shown, and its version)
-        head = Gtk.Box(spacing=6, margin_start=10, margin_end=6, margin_top=6)
-        self.details_title = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.MIDDLE)
-        self.details_title.add_css_class("heading")
-        head.append(self.details_title)
-        hide = Gtk.Button(icon_name="window-close-symbolic", tooltip_text=wording.say("kube.hide"))
-        hide.add_css_class("flat")
-        hide.connect("clicked", lambda *_: self.hide_details())
-        head.append(hide)
-        self.details_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, visible=False, width_request=360)
-        self.details_box.append(head)
-        self.details_box.append(self.details)
-        right = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=table_box,
-                                     end_child=self.details_box, resize_start_child=True, resize_end_child=False,
-                                     shrink_end_child=False))
-        self.right = right
-        # pods' logs and shells under the table and the YAML, the width of both, as Freelens docks them (a log's lines
-        # are long): a tab each, on a strip in the frame's grey
-        self.dock = KubeDock()
-        self.lower = inside(right)
-        self.dock_split = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.VERTICAL, start_child=self.lower,
-                                               end_child=self.dock, resize_start_child=True, resize_end_child=False,
-                                               shrink_end_child=False))
-        self.dock_split.add_css_class("main-split")  # (on the frame: its rule unseen, still dragged)
-        body = paned_grip(Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL, start_child=side_scroll,
-                                    end_child=self.dock_split, resize_start_child=False, shrink_start_child=False,
-                                    vexpand=True))
-        body.add_css_class("main-split")  # (its rule unseen: the inside's edge is the line; still dragged)
-        self.append(body)
-        keys = Gtk.EventControllerKey()
-        keys.connect("key-pressed", lambda _c, kv, _k, _s: (self.escape(), True)[1] if kv == Gdk.KEY_Escape else False)
-        self.add_controller(keys)
-        # a pod's row: its logs, deleting it (targets: "namespace/name"; a row's buttons hold no pod of their own)
-        actions = Gio.SimpleActionGroup()
-        for name, fn in (("logs", self.show_logs), ("shell", self.show_shell), ("delete", lambda key: self.ask_delete(key, False)),
-                         ("force-delete", lambda key: self.ask_delete(key, True))):
-            act = Gio.SimpleAction.new(name, GLib.VariantType.new("s"))
-            act.connect("activate", lambda _a, target, fn=fn: fn(target.get_string()))
-            actions.add_action(act)
-        insert_actions(self, "kube", actions)
+        stack.add_named(self.home, "home")
+        stack.add_named(self.build_removed(), "removed")
 
-    def build_error(self):
-        """What's shown instead of the table when the cluster can't be read: what went wrong (kube_diagnose), the
-        command that fixes it (a sign-in, say) to copy, Try Again, and all kubectl wrote, folded away."""
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER,
-                      halign=Gtk.Align.CENTER, margin_start=24, margin_end=24, margin_top=24, margin_bottom=24)
-        box.add_css_class("kube-error")
-        icon = Gtk.Image(icon_name="dialog-warning-symbolic", pixel_size=2 * _scales["icon_px"])
-        icon.add_css_class("dim-label")
-        box.append(icon)
-        self.error_title = Gtk.Label(wrap=True, justify=Gtk.Justification.CENTER)
-        self.error_title.add_css_class("title-3")
-        box.append(self.error_title)
-        self.error_why = Gtk.Label(wrap=True, selectable=True, justify=Gtk.Justification.CENTER, max_width_chars=72)
-        self.error_why.add_css_class("dim-label")
-        box.append(self.error_why)
-        self.error_fix = Gtk.Label(selectable=True, xalign=0)
-        self.error_fix.add_css_class("mono")
-        copy = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=wording.say("common.copy"))
-        copy.add_css_class("flat")
-        copy.connect("clicked", lambda *_: (self.get_clipboard().set(self.error_fix.get_label()),
-                                            toast(self.win, wording.say("kube.copied_try_again"))))
-        self.error_fix_row = Gtk.Box(spacing=4, halign=Gtk.Align.CENTER)
-        self.error_fix_row.add_css_class("kube-error-fix")
-        self.error_fix_row.append(self.error_fix)
-        self.error_fix_row.append(copy)
-        box.append(self.error_fix_row)
-        again = Gtk.Button(label=wording.say("common.try_again"), halign=Gtk.Align.CENTER)
-        again.add_css_class("pill")
-        again.connect("clicked", lambda *_: self.try_again())
-        box.append(again)
-        self.error_said = Gtk.Label(selectable=True, xalign=0, yalign=0, wrap=True,
-                                    wrap_mode=Pango.WrapMode.WORD_CHAR)
-        self.error_said.add_css_class("mono")
-        self.error_more = Gtk.Expander(label=wording.say("kube.kubectl_output"), child=Gtk.ScrolledWindow(
-            child=self.error_said, propagate_natural_height=True, max_content_height=220,
-            hscrollbar_policy=Gtk.PolicyType.NEVER))
-        box.append(self.error_more)
-        return Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER)
+    def actions(self):
+        """A pod's row: its logs, a shell, deleting it (targets: "namespace/name"; a row's buttons hold no pod of their
+        own)."""
+        return (("logs", self.show_logs), ("shell", self.show_shell), ("delete", lambda key: self.ask_delete(key, False)),
+                ("force-delete", lambda key: self.ask_delete(key, True)))
 
     def build_removed(self):
         """What's shown instead of the table when the context shown goes from the kubeconfig (a tool deleted its
@@ -673,23 +1016,14 @@ class KubeView(Gtk.Box):
         box.append(self.removed_pick)
         return Gtk.ScrolledWindow(child=box, hscrollbar_policy=Gtk.PolicyType.NEVER)
 
-    def show_error(self, diag, said):
-        """The cluster can't be read: why, instead of the table (and a word of it in the status line)."""
-        self.error_title.set_label(diag["title"])
-        self.error_why.set_label(diag["why"])
-        self.error_why.set_visible(bool(diag["why"]))
-        self.error_fix.set_label(diag["fix"] or "")
-        self.error_fix_row.set_visible(bool(diag["fix"]))
-        self.error_said.set_label(said or "")
-        self.error_more.set_visible(bool(said) and said.strip() != diag["why"])
-        self.table_stack.set_visible_child_name("error")
-        self.say(f"{self.context}: {diag['title']}")
-
     def try_again(self):
         if self.resources is None:  # (it never connected: from the start)
             self.switch_context(self.context, self.ns_shown)
         else:
             self.load(switch=True)
+
+    def reload(self):
+        self.load(fresh=True)
 
     def add_page_row(self, page, nested=True, after=None, icon=None, section=None):
         label = Gtk.Label(label=page["title"], xalign=0, ellipsize=Pango.EllipsizeMode.END)
@@ -727,29 +1061,17 @@ class KubeView(Gtk.Box):
 
     # ---- opening and closing
     def open(self, context=None, page=None, search=None, namespace=None):
-        """Show the view, on the host picked in the window's host dropdown (as ☰ → Terminal's new tabs are; its
-        kubeconfig, its kubectl): on context (else the one used last there, else its kubeconfig's current one), at page
-        (Pods by default), filtered by search, in namespace (else the namespaces shown in that context last). Out in a
-        window of its own: that window brought up."""
-        host = kubehost.picked(self.win)
-        same_host = host.key() == self.host.key()
-        if not same_host:  # (another host's clusters: nothing of the last one's shown)
-            self.leave_host()
-        self.host = host
-        self.host_label.set_label(host.name)
-        if self.out.present():
-            if same_host and context is page is search is namespace is None:
-                return
-        else:
-            self.set_visible(True)
-            self.grab_focus()
+        """Show the view, on the host picked in the window's host dropdown (its kubeconfig, its kubectl): on context
+        (else the one used last there, else its kubeconfig's current one), at page (Pods by default), filtered by
+        search, in namespace (else the namespaces shown in that context last). Out in a window of its own: that window
+        brought up."""
+        if not self.present(not context is page is search is namespace is None):
+            return
         if search is not None:
             self.search.set_text(search)
         if page is not None:
             self.page = page
         self.select_page_row(self.page)
-        if self.timer is None:
-            self.timer = GLib.timeout_add_seconds(KUBE_REFRESH_S, self.tick)
         self.read_contexts(context, namespace)
         if self.following is None:
             self.watch_contexts()
@@ -770,21 +1092,6 @@ class KubeView(Gtk.Box):
         self.say(wording.say("kube.connecting", context=host.name))
         host.ask("kube", {"what": "contexts"}, lambda r: self.show_missing(r["missing"], host) if r.get("missing") else
                  self._contexts(host, r.get("contexts") or [], r.get("where") or "", context, namespace, r.get("error")))
-
-    def show_missing(self, dep, host=None):
-        """kubectl (dep, a Dep) isn't on the host: what's missing and how it's installed, in the table's place."""
-        if host is not None and host is not self.host:
-            return
-        self.generation += 1  # (nothing read before this shown over it)
-        self.loading = False
-        self.refresh_btn.set_loading(False)
-        self.stop_watch()
-        if self.store is not None:
-            self.store.remove_all()
-        self.fade.done()
-        self.missing.show(dep, "window.kubernetes")
-        self.table_stack.set_visible_child_name("missing")
-        self.say("")
 
     def _contexts(self, host, contexts, where, context, namespace, error=None):
         """The host's kubeconfig contexts are in: the one wanted picked and read."""
@@ -913,61 +1220,22 @@ class KubeView(Gtk.Box):
             self.cluster_removed()
         return False
 
-    def leave_host(self):
-        """Another host picked: the last one's clusters let go of (its watch, its logs and shells, its table)."""
-        self.dock.close_all()
-        self.stop_watch()
-        self.hide_details()
-        self.generation += 1
+    def forget_host(self):
         self.unwatch_contexts()
-        self.context, self.server, self.removed, self.contexts, self.resources = None, None, None, [], None
-        self.ns_by_context = {}
+        self.server, self.removed, self.resources, self.ns_by_context = None, None, None, {}
         for pick in (self.context_pick, self.removed_pick):
             pick.set_contexts([])
             pick.select(None)
-        if self.store is not None:
-            self.store.remove_all()
-        self.table_stack.set_visible_child_name("table")
 
     def close(self):
-        self.set_visible(False)
-        self.dock.close_all()
-        self.stop_watch()
         self.unwatch_contexts()
-        if self.timer is not None:
-            GLib.source_remove(self.timer)
-            self.timer = None
-        self.win.input.grab_focus()
+        super().close()
 
-    def escape(self):
-        if self.dock.get_visible():
-            self.dock.close_current()
-        elif self.details_box.get_visible():
-            self.hide_details()
-        elif self.out.window is None:  # (out in a window of its own: that window's to close)
-            self.close()
-
-    def find(self):
-        """Ctrl+F while the view is open: its filter, focused, its text selected to type over. The window's Ctrl+F asks
-        here first, as the view covers the window (so not the find bar of a Code page under it); in the YAML, the
-        YAML's own Ctrl+F finds in it. False if the view is closed, or out in a window of its own (its own Ctrl+F)."""
-        if not self.out.here():
-            return False
-        self.search.grab_focus()
-        self.search.select_region(0, -1)
-        return True
-
-    def tick(self):  # (the pods' CPU and memory read again while the view is open; the list too, if it isn't watched)
-        if self.get_visible() and not self.loading and self.context:
-            if self.watch is not None:
-                if self.host.here:  # (another host's watch reads them there)
-                    self.refresh_metrics()
-            else:
-                self.load(quiet=True)
-        return True
-
-    def say(self, text):
-        self.status.set_label(text)
+    def refresh(self):  # (the pods' CPU and memory read again while the view is open; the list too, if it isn't watched)
+        if self.watch is None:
+            self.load(quiet=True)
+        elif self.host.here:  # (another host's watch reads them there)
+            self.refresh_metrics()
 
     # ---- picking a context, namespaces, a kind
     def key(self):
@@ -1088,23 +1356,7 @@ class KubeView(Gtk.Box):
                 if self.col_filters.hidden.get("Node"):  # (its filter goes with it, and comes back with it)
                     self.refilter()
 
-    def on_side(self, _box, row):
-        if row is None or self.syncing or not hasattr(row, "page"):
-            return
-        if row.page is not self.page:
-            self.page = row.page
-            self.hide_details()
-            self.update_nodes_row()
-            if self.context:
-                self.load(switch=True)
-
-    def select_page_row(self, page):
-        row = self.page_rows.get(id(page))
-        self.update_nodes_row()
-        if row is not None:
-            self.syncing = True
-            self.side.select_row(row)
-            self.syncing = False
+    on_page = update_nodes_row
 
     def fill_namespaces(self):
         """The namespace list: the cluster's namespaces, and any shown that it didn't list (one opened from a link),
@@ -1207,15 +1459,7 @@ class KubeView(Gtk.Box):
         from what the host kept or while it waits to try a failing cluster again."""
         if not self.context:
             return
-        self.stop_watch()  # (read again: watched again from what's read)
-        if switch:
-            self.fade.hold()
-        page, context = self.page, self.context
-        gen = self.generation = self.generation + 1
-        self.loading = True
-        if not quiet:
-            self.say(wording.say("kube.reading", kind=page['title'].lower(), context=context))
-            self.refresh_btn.set_loading(True)
+        page, context, gen = self.page, self.context, self.reading(quiet, switch)
         if page is KUBE_HOME:
             return self.read_summary(gen, context, fresh)
         if not self.host.here:
@@ -1336,11 +1580,6 @@ class KubeView(Gtk.Box):
         self.watch = KubeWatch(args + ["--watch", "--output-watch-events", "-o", "json"],
                                lambda w, events: self._watched(w, gen, page, events),
                                lambda w, code, said: self._watch_ended(w, gen, page, code, said))
-
-    def stop_watch(self):
-        if self.watch is not None:
-            self.watch.stop()
-            self.watch = None
 
     def _watched(self, w, gen, page, events):
         """Changes, a second's worth: each object put in, replaced or taken out by its uid; one that's the same version
@@ -1468,103 +1707,47 @@ class KubeView(Gtk.Box):
         self.fade.done()
         return False
 
-    def build_table(self, page, cols):
-        """The table for a page, with these columns (its own; a custom resource's, as the cluster declares them)."""
-        self.store = Gio.ListStore(item_type=KubeRow)
-        self.filter = Gtk.CustomFilter.new(self.row_visible, None)
-        cv = Gtk.ColumnView(show_row_separators=False, show_column_separators=False)
-        cv.add_css_class("data-table")
-        cv.add_css_class("kube-table")
-        columns = [self.make_column(i, col) for i, col in enumerate(cols)]
-        for c in columns:
-            cv.append_column(c)
-        if page is KUBE_PODS:
-            cv.append_column(self.make_pod_buttons())
-            header = cv.get_first_child()  # (its heading has nothing to say or sort by: not a button to press)
-            last = header.get_last_child() if header is not None and header.get_css_name() == "header" else None
-            if last is not None:
-                last.set_can_target(False)
-        sorted_model = Gtk.SortListModel(model=Gtk.FilterListModel(model=self.store, filter=self.filter),
-                                         sorter=cv.get_sorter())
-        self.selection = Gtk.SingleSelection(model=sorted_model, autoselect=False, can_unselect=True)
-        self.selection.set_selected(Gtk.INVALID_LIST_POSITION)
-        self.selection.connect("notify::selected-item", self.on_select)
-        cv.set_model(self.selection)
+    def table_built(self, cv):
         cv.connect("activate", self.on_activate)
-        self.col_filters.attach(cv, [(col["title"], col["kind"]) for col in cols], page["resource"], self.store,
-                                self.shows)
-        first = next((c for c, col in zip(columns, cols) if col["kind"] == "name"), columns[0])
-        if page["resource"] == "events":  # (the latest first)
-            first = next(c for c in columns if c.get_title() == "Last Seen")
-        cv.sort_by_column(first, Gtk.SortType.ASCENDING)
-        self.table, self.table_page, self.columns, self.table_cols = cv, page, columns, cols
-        self.table_scroll.set_child(cv)
+        if self.table_page["resource"] == "events":  # (the latest first)
+            cv.sort_by_column(next(c for c in self.columns if c.get_title() == "Last Seen"), Gtk.SortType.ASCENDING)
         self.update_nodes_row()
 
-    def make_column(self, i, col):
-        tones = ("kube-ok", "kube-warn", "kube-bad")
-        f = Gtk.SignalListItemFactory()
+    def row_buttons(self, page):
+        return self.make_pod_buttons() if page is KUBE_PODS else None
 
-        def setup(_f, item):
-            if col["kind"] == "namespace":  # (a namespace is a link: only its objects)
-                btn = Gtk.Button(halign=Gtk.Align.START, child=Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END))
-                btn.add_css_class("flat")
-                btn.add_css_class("kube-link")
-                btn.ns = None
-                btn.connect("clicked", lambda b: b.ns and self.set_namespace(b.ns))
-                item.set_child(btn)
-            elif col["kind"] == "owner":  # (an owner is a link: it, or what controls it in turn)
-                btn = Gtk.Button(halign=Gtk.Align.START, child=Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END))
-                btn.add_css_class("flat")
-                btn.add_css_class("kube-link")
-                btn.owner = btn.ns = None
-                btn.connect("clicked", lambda b: b.owner and self.go_to_owner(*b.owner))
-                item.set_child(btn)
-            elif col["kind"] == "containers":
-                item.set_child(KubeSquares())
-            else:
-                item.set_child(Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END,
-                                         max_width_chars=80 if col["kind"] == "name" else 48))
+    def cell_widget(self, col):
+        if col["kind"] in ("namespace", "owner"):  # (a namespace is a link: only its objects; an owner, it, or what
+            # controls it in turn)
+            btn = Gtk.Button(halign=Gtk.Align.START, child=Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END))
+            btn.add_css_class("flat")
+            btn.add_css_class("kube-link")
+            btn.owner = btn.ns = None
+            btn.connect("clicked", lambda b: b.owner and self.go_to_owner(*b.owner) if col["kind"] == "owner" else
+                        b.ns and self.set_namespace(b.ns))
+            return btn
+        return KubeSquares() if col["kind"] == "containers" else None
 
-        def bind(_f, item):
-            text, w = item.get_item().texts[i], item.get_child()
-            if col["kind"] == "owner":
-                obj = item.get_item().obj
-                ref = (obj["owner"] if obj["raw"] is None else kube_controller(obj["raw"])) or {}
-                self.find_label(w.get_child(), text)
-                w.owner = (ref["kind"], ref["name"], obj["namespace"]) if ref.get("kind") and ref.get("name") else None
-                return
-            if isinstance(w, Gtk.Button):
-                self.find_label(w.get_child(), text)
-                w.ns = text
-                w.set_tooltip_text(wording.say("kube.only_namespace", namespace=text) if text else None)
-                return
-            if isinstance(w, KubeSquares):
-                w.set_containers(self.pod_look(item.get_item().obj)[0])
-                return
-            self.find_label(w, text)
-            w.set_tooltip_text(text if len(text) > (30 if col["kind"] == "name" else 40) else None)
-            if col["kind"] == "age":  # (what it sorts by: how old, when the row was made)
-                age = item.get_item().keys[i]
-                time_tip(w, item.get_item().obj["now"] - age if isinstance(age, (int, float)) else None)
-            if col["kind"] == "status":
-                for t in tones:
-                    w.remove_css_class(t)
-                obj = item.get_item().obj
-                if tone := (obj["tones"][i] if obj["raw"] is None and i < len(obj["tones"]) else
-                            None if obj["raw"] is None else kube_cell_tone(col, text)):
-                    w.add_css_class(f"kube-{tone}")
-        f.connect("setup", setup)
-        f.connect("bind", bind)
-        c = Gtk.ColumnViewColumn(title=col["title"], factory=f, resizable=True,
-                                 expand=col["kind"] == "name" or col["title"] in ("Message", "Rules"))
-        # (fixed: the cells that matter most aren't squeezed, and the table scrolls sideways. A name and a namespace
-        # no wider than this: the Pods table's Restarts is still in sight beside the YAML in a laptop's window)
-        if width := {"name": tokens.px("kube.name-width"), "namespace": tokens.px("kube.namespace-width")}.get(col["kind"]) or {"Message": 420, "Rules": 320,
-                                                                        "Involved Object": 260}.get(col["title"]):
-            c.set_fixed_width(width)
-        c.set_sorter(Gtk.CustomSorter.new(lambda a, b, _d: _KUBE_ORDER[kube_order(a.keys[i], b.keys[i])], None))
-        return c
+    def bind_cell(self, w, row, i, col, text):
+        if col["kind"] == "owner":
+            obj = row.obj
+            ref = (obj["owner"] if obj["raw"] is None else kube_controller(obj["raw"])) or {}
+            self.find_label(w.get_child(), text)
+            w.owner = (ref["kind"], ref["name"], obj["namespace"]) if ref.get("kind") and ref.get("name") else None
+        elif isinstance(w, Gtk.Button):
+            self.find_label(w.get_child(), text)
+            w.ns = text
+            w.set_tooltip_text(wording.say("kube.only_namespace", namespace=text) if text else None)
+        elif isinstance(w, KubeSquares):
+            w.set_containers(self.pod_look(row.obj)[0])
+        else:
+            return False
+        return True
+
+    def cell_tone(self, row, i, col, text):
+        if col["kind"] != "status":
+            return None
+        return super().cell_tone(row, i, col, text) if row.obj["raw"] is None else kube_cell_tone(col, text)
 
     def make_pod_buttons(self):
         """The Pods table's last column, as Freelens ends a pod's row: its logs (four lines of text), a shell in it, and
@@ -1601,47 +1784,27 @@ class KubeView(Gtk.Box):
         f.connect("bind", bind)
         return Gtk.ColumnViewColumn(title="", factory=f, resizable=False)
 
-    def row_visible(self, row, _data=None):
-        return self.shows(row) and self.col_filters.visible(row)
-
     def shows(self, row):
         """Whether the namespaces picked and the filter box keep a row."""
         if self.ns_shown is not None and self.table_page is not None and self.table_page["namespaced"] and \
                 row.obj["namespace"] not in self.ns_shown:
             return False
-        text = self.search.get_text().strip().lower()
-        return not text or any(text in t.lower() for t in row.texts)
+        return super().shows(row)
 
     def refilter(self):
         self.home.refilter(self.search.get_text())
-        if self.filter is not None:
-            self.filter.changed(Gtk.FilterChange.DIFFERENT)
-        q = self.search.get_text().strip()
-        for label, text in list(self.found.items()):  # (the cells already shown: what's typed highlighted in them)
-            find_label(label, text, q)
-        self.update_status()
+        super().refilter()
 
-    def find_label(self, label, text):
-        """A cell's text, with the filter's text highlighted in it; kept, to highlight again as the filter changes."""
-        self.found[label] = text
-        find_label(label, text, self.search.get_text().strip())
+    def counted(self, shown):
+        if self.ns_shown is not None and self.table_page["namespaced"]:
+            return wording.say("kube.in_namespaces", shown=shown, namespaces=self.ns_summary())
+        return shown
 
     def update_status(self):
-        if self.page is KUBE_HOME:  # (a fresh note, and the metrics note)
-            if self.table_stack.get_visible_child_name() == "home":
-                bits = [self.note and self.note[1] > time.monotonic() and self.note[0], self.metrics_note]
-                self.say(" · ".join(b for b in bits if b))
-            return
-        if self.selection is None:
-            return
-        n, total = self.selection.get_n_items(), self.store.get_n_items()
-        what = self.table_page["title"].lower()
-        shown = wording.say("kube.count_of", n=n, what=what, total=total) if n != total else \
-            wording.say("kube.count", n=n, what=what)
-        if self.ns_shown is not None and self.table_page["namespaced"]:
-            shown = wording.say("kube.in_namespaces", shown=shown, namespaces=self.ns_summary())
-        bits = [self.note and self.note[1] > time.monotonic() and self.note[0], shown, self.metrics_note]
-        self.say(" · ".join(b for b in bits if b))
+        if self.page is not KUBE_HOME:
+            return super().update_status()
+        if self.table_stack.get_visible_child_name() == "home":  # (a fresh note, and the metrics note)
+            self.say(" · ".join(b for b in (self.noted(), self.metrics_note) if b))
 
     # ---- an object: its YAML; a namespace or a custom resource's definition, opened
     def selected_obj(self):
@@ -1654,11 +1817,7 @@ class KubeView(Gtk.Box):
             return
         page, obj, context = self.table_page, item.obj, self.context
         kind = page["title"][:-1] if page["title"].endswith("s") else page["title"]
-        self.details_title.set_label(f"{kind} {obj['name']}" + (f" · {obj['namespace']}" if obj["namespace"] else ""))
-        self.details_box.set_visible(True)
-        if self.right.get_position() < 200 or self.right.get_position() > self.right.get_width() - 200:
-            # (the table keeps two thirds: the Pods table's Restarts stays in sight in a 1280-wide window)
-            self.right.set_position(max(320, int(self.right.get_width() * 0.65)))
+        self.show_details(f"{kind} {obj['name']}" + (f" · {obj['namespace']}" if obj["namespace"] else ""))
         if not self.host.here:  # (read there, as it's listed there: a Secret's keys' names only, too)
             return self.host_yaml(page, obj, context)
         if page["source"] in ("secrets", "helm"):
@@ -1717,7 +1876,7 @@ class KubeView(Gtk.Box):
         if file == "object.yaml":
             self.details.set_links(kube_yaml_refs(text, ns), self.open_ref)
         if at:
-            GLib.idle_add(lambda: adj.set_value(min(at, adj.get_upper() - adj.get_page_size())) and False)
+            GLib.idle_add(lambda: adj.set_value(min(at, scroll_end(adj))) and False)
         self.details_fade.done()
         return False
 
@@ -1728,12 +1887,6 @@ class KubeView(Gtk.Box):
             self.set_namespace(name)
         else:
             self._go_to(self.context, kind, name, ns)
-
-    def hide_details(self):
-        self.details_box.set_visible(False)
-        self.details_shown = None
-        if self.selection is not None:
-            self.selection.set_selected(Gtk.INVALID_LIST_POSITION)
 
     def on_activate(self, _cv, position):
         row = self.selection.get_item(position)
@@ -1763,14 +1916,6 @@ class KubeView(Gtk.Box):
             if (o["namespace"], o["name"]) == (ns, name):
                 return o
         return None
-
-    def set_note(self, text, seconds=30):
-        """Say text first in the status line for a while, through the refreshes meanwhile (what a delete did)."""
-        self.note = (text, time.monotonic() + seconds)
-        if self.selection is not None:
-            self.update_status()
-        else:
-            self.say(text)
 
     # ---- pods' logs, followed, and shells in pods: a tab each in the dock (kubedock)
     def pod_look(self, obj):
@@ -1822,24 +1967,6 @@ class KubeView(Gtk.Box):
     def hide_shell(self):
         """Every shell's tab closed: kubectl, and the shell in the pod with it, ended (never left running)."""
         self.dock.close_all(ShellTab)
-
-    def show_dock(self):
-        """The dock's place under the table, half the view's height as it opens."""
-        if not self.dock.get_visible():
-            self.dock.set_visible(True)
-            self.dock_split.set_position(max(160, self.dock_split.get_height() // 2))
-
-    @property
-    def logs(self):
-        """The log shown (the picked tab's, if it's a log's), or None."""
-        tab = self.dock.current()
-        return tab.logs if isinstance(tab, LogsTab) else None
-
-    @property
-    def shell_term(self):
-        """The terminal shown (the picked tab's, if it's a shell's), or None."""
-        tab = self.dock.current()
-        return tab.term if isinstance(tab, ShellTab) else None
 
     # ---- deleting a pod: the view's only writes, each confirmed first
     def ask_delete(self, key, force):

@@ -889,6 +889,7 @@ abstract class Screens(private val theme: String) {
             val now = System.currentTimeMillis() / 1000.0
             val rng = java.util.Random(7)
             val state = org.json.JSONObject().put("on", true).put("line_profiler", profiler).put("line_profiling", true)
+                .put("machine", true)
                 .apply { if (memory) put("trace_memory", false) }
                 .put("profiling", org.json.JSONArray(listOf(org.json.JSONObject().put("app", "host").put("default", true)
                     .put("functions", org.json.JSONArray(listOf("baudelib.telemetry.Telemetry.sample"))))))
@@ -988,6 +989,8 @@ abstract class Screens(private val theme: String) {
                     .put("load", org.json.JSONArray(listOf(2.41, 2.10, 1.98))).put("memory_total", 17_179_869_184L)
                     .put("memory_used", 11_811_160_064L)
                     .put("swap_total", 3_221_225_472L).put("swap_used", 1_288_490_188L).put("memory_pressure", "normal")
+                    .put("disk_total", 494_332_366_848L).put("disk_used", 374_833_721_344L).put("disk_read", 3_355_443L)
+                    .put("disk_write", 1_153_433L).put("battery", 84).put("battery_charging", false) // (#549)
                     .put("memory_stall", org.json.JSONObject.NULL).put("procs", org.json.JSONArray(listOf(
                         org.json.JSONObject().put("app", "host").put("pid", 101).put("cpu", 1.4).put("rss", 148_897_792L),
                         org.json.JSONObject().put("app", "baude").put("pid", 102).put("cpu", 6.2).put("rss", 642_777_088L),
@@ -1321,7 +1324,7 @@ abstract class Screens(private val theme: String) {
         render("41-home-phone") { HomeScreen() }
     }
 
-    @Test fun makeBot() { // (a chat on workshop, its row's Make Bot: the Bot's name, its chat's title to keep or type over)
+    @Test fun makeBot() { // (a chat on workshop, its row's Promote: the Bot's name, its chat's title to keep or type over)
         show { BotSettings(Item("h1", Mesh.sessions.getValue("h1")[1], 0)) {} }
         screen("42-make-bot")
     }
@@ -1367,6 +1370,31 @@ abstract class Screens(private val theme: String) {
         show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
         laidOut()
         screen("inbox-waiting")
+    }
+
+    // (Running: a working chat with what it's doing under its row, its latest tool calls, the older dimmed: #492)
+    @Test fun inboxRunningDoing() {
+        inboxFixture()
+        dev.baude.android.Inbox.clear()
+        val now = System.currentTimeMillis() / 1000.0
+        Mesh.sessions["h1"] = listOf(
+            Msg.Session(id = "r", title = "Speed up the tokenizer's hot loop", state = "working", said = now,
+                doing = listOf(org.json.JSONObject().put("text", "Ran cargo bench --bench tokenize").put("at", now - 20),
+                    org.json.JSONObject().put("text", "Edit fast.rs").put("at", now)),
+                peeks = org.json.JSONArray().put("browser").put("terminal")))
+        val shot = java.io.ByteArrayOutputStream().also { out -> // (its browser's page, as peek gives it: a JPEG)
+            android.graphics.Bitmap.createBitmap(240, 150, android.graphics.Bitmap.Config.ARGB_8888).apply {
+                eraseColor(0xFF2F5D3A.toInt())
+                android.graphics.Canvas(this).drawRect(20f, 40f, 140f, 110f, android.graphics.Paint().apply { color = 0xFFF5EFE0.toInt() })
+            }.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+        }.toByteArray()
+        dev.baude.android.Inbox.peeked["h1/r"] = org.json.JSONObject()
+            .put("op", "peek").put("session", "r")
+            .put("browser", org.json.JSONObject().put("jpeg", android.util.Base64.encodeToString(shot, android.util.Base64.NO_WRAP)).put("w", 240).put("h", 150))
+            .put("terminal", org.json.JSONArray().put("$ cargo bench --bench tokenize").put("tokenize  time: [2.12 s 2.14 s]").put("change: -29.1%"))
+        show { dev.baude.android.InboxScreen({}, { _, _ -> }, { _, _ -> }) }
+        laidOut()
+        screen("inbox-running-doing")
     }
 
     // ---- a theme package's skin over its scene (the sample, Lanterns, given postcards, foil and Home's cards; the
@@ -1472,11 +1500,29 @@ abstract class Screens(private val theme: String) {
         screen("inbox-3-ask")
     }
 
+    // (an ask's thread (#478): what you asked under it, as a bubble, and the asking Bot's reply (reply_ask) as a normal
+    // thread's message: its name over its text, no bubble; the ask waiting on your press again)
+    @Test @Config(qualifiers = "+h1600dp") fun inboxAskThreadReply() {
+        inboxFixture()
+        val asks = dev.baude.android.Inbox.asks.getValue("h1").toMutableList()
+        val i = asks.indexOfFirst { it.id == "deploy" }
+        val at = (asks[i].versions!!.last().at?.toDouble() ?: 0.0) + 60
+        asks[i] = Msg.InboxAsk.from(asks[i].json().put("comments", org.json.JSONArray()
+            .put(org.json.JSONObject().put("id", "q").put("text", "Does 2.5 include the /cart change, or is that still on staging only?")
+                .put("at", at).put("pending", false))
+            .put(org.json.JSONObject().put("id", "r").put("by", "Juniper").put("at", at + 30).put("pending", false)
+                .put("text", "Yes: `/cart`'s free delivery over £30 is in 2.5. Staging has had it since 08:10 with no errors."))))
+        dev.baude.android.Inbox.asks["h1"] = asks
+        show { dev.baude.android.AskScreen("h1", "deploy", {}) }
+        laidOut()
+        screen("inbox-ask-thread-reply")
+    }
+
     @Test @Config(qualifiers = "+h1300dp") fun inboxAskRoute() {
         inboxFixture()
         show { dev.baude.android.AskScreen("h1", "deploy", {}) }
         laidOut()
-        tap(dev.baude.android.Wording.Inbox.routeTo)
+        tap(dev.baude.android.Wording.Inbox.forwardMenu)  // (Forward…, as Route to… was: #436)
         layOut()
         withMenus("inbox-4-route")
     }
@@ -2264,7 +2310,7 @@ Which one leads the listing?
         screen("09c-home-session-menu")
     }
 
-    @Test fun homeCodexSessionMenu() { // (a Codex chat's long-press menu: Make Bot too)
+    @Test fun homeCodexSessionMenu() { // (a Codex chat's long-press menu: Promote too)
         Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
             if (it.title == "Why the build is slow") Msg.Session.from(it.json().put("model", "codex/default")) else it
         }
@@ -2391,6 +2437,44 @@ Which one leads the listing?
         layOut()
         screen("10f-chat-read-only-member-menu")
     }
+    /** Initials centred in their circles at every size a picture's drawn at, one letter and two. */
+    @Test fun avatarInitials() = render("90-avatar-initials") {
+        androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.padding(16.dp),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+            for (size in listOf(16, 18, 20, 24, 32, 48)) androidx.compose.foundation.layout.Row(
+                horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                for (n in listOf("Release QA", "Fern", "Morning digest", "Juniper")) dev.baude.android.Avatar(n, null, size.dp)
+            }
+        }
+    }
+    /** A message between agents, the same bubble at both ends (BaudeInternal#427): this chat's message_chat to another
+     * at the left, "to" it at its top; one it was sent "from" another at the right; a long one cut, Show more. */
+    @Test fun chatAgentMessages() {
+        val chat = Mesh.openChat("h1", "a")
+        settle()
+        chat.lines.clear()
+        val other = Mesh.sessions["h1"]?.firstOrNull { it.id != "a" }?.id ?: "b"
+        dev.baude.android.took(chat.calls, chat.lines, Line("call", org.json.JSONObject().put("id", "m1")
+            .put("name", "mcp__mesh__message_chat").put("input", org.json.JSONObject().put("session", other)
+                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?").put("wait", false)).toString()))
+        chat.calls.byId.getValue("m1").result("{\"sent\": true}", false, emptyList())
+        chat.lines.add(Line("you", "Can you re-run the nightly build with profiling on and send me the slowest five steps? ".repeat(10), "u1"))
+        chat.senders["u1"] = Msg.StoredSender(kind = "bot", name = "Juniper", host = "h1", session = other)
+        render("10h-chat-agent-messages") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
+    /** A message to another chat that couldn't be sent (#572): its bubble as ever, "couldn't send" on its line, why
+     * under it, once, in the error colour; not a red card naming the chat again. */
+    @Test fun chatAgentMessageFailed() {
+        val chat = Mesh.openChat("h1", "a")
+        settle()
+        chat.lines.clear()
+        val other = Mesh.sessions["h1"]?.firstOrNull { it.id != "a" }?.id ?: "b"
+        dev.baude.android.took(chat.calls, chat.lines, Line("call", org.json.JSONObject().put("id", "m2")
+            .put("name", "mcp__mesh__message_chat").put("input", org.json.JSONObject().put("session", other)
+                .put("text", "Can you check the roadmap's Q1 dates against the release calendar?")).toString()))
+        chat.calls.byId.getValue("m2").result("lost the connection to the host before it answered", true, emptyList())
+        render("10i-chat-agent-message-failed") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
     /** MCP tools named: a ToolSearch loading the mesh's tools (its input open), a mesh tool's card, and a Slack
      * connector's tool asking to run, the host's info saying how its tools are named. */
     @Test fun chatMcpNames() {
@@ -2415,7 +2499,7 @@ Which one leads the listing?
         laidOut()
         screen("10g-chat-mcp-names")
     }
-    @Test fun chatMeta() = chatAt("11-chat-meta", "meta")
+    @Test fun chatMeta() = render("11-chat-meta") { dev.baude.android.MetaScreen({}, { _, _ -> }) } // (Meta on its own, from Home: #428)
     @Test fun chatSubagents() = chatAt("12-chat-subagents", "agents")
     // (Meta's forms, cards in its conversation: one brought up, filled by Meta, submitted; another scrolled past,
     // pinned at the top, its long-press menu, and unpinned)
@@ -2442,7 +2526,7 @@ Which one leads the listing?
         val id = tools.forms.keys.first()
         val chat = Mesh.openChat("h1", "a")
         fill(chat)
-        show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "meta") }
+        show { dev.baude.android.MetaScreen({}, { _, _ -> }) }
         screen("100-meta-form-open")
         called("fill_form", org.json.JSONObject().put("id", id).put("values", org.json.JSONObject().put("name", "Seedlings")))
         m.chat.lines.add(Line("bot", "The form is up with the name. Press Create to make it."))
@@ -2476,7 +2560,7 @@ Which one leads the listing?
     // (the phone turned on its side: the chat, and Meta, their pickers in the bar; then side by side, the bar's
     // side panel toggle pressed: Meta, or the Subagents page, beside the chat)
     @Test @Config(qualifiers = "+land") fun landChat() = chatAt("30-land-chat", "chat")
-    @Test @Config(qualifiers = "+land") fun landMeta() = chatAt("31-land-meta", "meta")
+    @Test @Config(qualifiers = "+land") fun landMeta() = render("31-land-meta") { dev.baude.android.MetaScreen({}, { _, _ -> }) }
     @Test @Config(qualifiers = "+land") fun landSplit() = chatAt("32-land-split-meta", "chat", split = true)
     @Test @Config(qualifiers = "+land") fun landSplitAgents() = chatAt("33-land-split-subagents", "agents", split = true)
     @Test @Config(qualifiers = "+land") fun landSplitInset() { // (3-button navigation down the right edge, a camera hole at the left)

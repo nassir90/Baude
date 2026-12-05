@@ -22,7 +22,7 @@ import os
 import re
 import threading
 
-from baudelib import wire, wording
+from baudelib import atomicfile, wire, wording
 
 RULES = tuple(wire.DEFS["AccessRules"]["properties"])
 SIDES = ("_read", "_write")
@@ -117,6 +117,7 @@ def _tasks(msg):
 
 OPS = {  # (the rule each op is checked for, before it's taken (a function: msg's, by its fields); FOUND's as it's found)
     **dict.fromkeys(("terminal", "terminal_in", "terminal_resize", "terminal_close", "terminals", "multiplex"), "shell"),
+    "trust_folder": "shell",  # (a folder's own hooks and permission rules let in: a shell's worth, as Bash allowed is)
     "emission_watch": _watch,
     "emission_watch_say": "browser_read",
     **dict.fromkeys(("emission", "emission_serve", "emission_answer", "browser_open"), "browser_write"),
@@ -134,6 +135,8 @@ OPS = {  # (the rule each op is checked for, before it's taken (a function: msg'
     **dict.fromkeys(("login", "login_code"), "subscriptions_write"),
     "access": "access_read",
     "telemetry_read": "access_read",  # (the host's own, as telemetry_set's)
+    "usage_alert_dismiss": "access_read",  # (a usage alert dismissed: what every head lists, nothing changed by it)
+    "health_seen": "access_read",  # (an OOM kill's report seen: the host's own, and harmless)
     "fixes": _fixes,  # (Ongoing Feedback, acted on with the host's gh: the host's own, as feedback's)
     "notes": _notes,  # (Record's notebooks here, and the edits waiting on their pages: as its chats' are)
     "edits": "manage_read",
@@ -142,14 +145,14 @@ OPS = {  # (the rule each op is checked for, before it's taken (a function: msg'
                      "theme_save", "theme_remove", "feedback"), "access_write"),  # (the rules, and the host's own)
     "list_dir": "manage_read",  # (any folder's entries: as much as a chat's, which could list them)
     # (a chat's, or a chat's folder's: checked as it's found)
-    **dict.fromkeys(("detach", "transcript", "chat_size", "subagents", "senders", "bot_picture", "task", "task_run",
+    **dict.fromkeys(("detach", "transcript", "chat_size", "peek", "subagents", "senders", "bot_picture", "task", "task_run",
                      "task_output", "read_file", "git", "signal_names", "catalogue", "task_choices"), "manage_read"),
     "attach": _attach,
     "memory": _memory,
     "bot_docs": _bot_docs,
     "tasks": _tasks,
     "autofix": _autofix,  # (no on: only as it is)
-    **dict.fromkeys(("input", "held", "stop", "rename", "archive", "unarchive", "delete", "set_cwd", "always_allow",
+    **dict.fromkeys(("input", "held", "stop", "rename", "archive", "unarchive", "persist", "nest", "delete", "set_cwd", "always_allow",
                      "bot", "rotate", "run_task", "task_stop", "task_bind", "answer_task", "waits_on", "seen",
                      "draft_save", "queue", "resume_cancel"), "manage_write"),
     # (seen: what every head shows of it changed, as memory's seen is a write; a draft: a write)
@@ -301,8 +304,7 @@ class Access:
         self.server = server
         self.path = os.path.join(server.state_dir, FILE)
         self.lock = threading.Lock()
-        from baudelib.serverstate import _read_json
-        whole = _read_json(self.path)
+        whole = atomicfile.read_json(self.path)
         kept = whole.get("rules") if isinstance(whole, dict) and isinstance(whole.get("rules"), dict) else {}
         try:  # (its groups of hosts, which its rules can name: BaudeInternal#319)
             self.groups = clean_groups(whole.get("groups") or {}) if isinstance(whole, dict) else {}
@@ -400,20 +402,26 @@ class Access:
         if name not in RULES:
             raise ValueError(wording.say("access.bad_rule"))
         rule = clean(rule)
-        from baudelib.serverstate import _write_json
         with self.lock:
             self.rules[name] = rule
             kept_together(self.rules, name)
-            _write_json(self.path, {"rules": self.rules, "groups": self.groups})
+            self._keep()
 
     def set_groups(self, groups):
         """The host's groups of hosts set (groups: {name: member ids}), and kept: ValueError if they can't be. A rule
         naming a group that's gone lets none of it in."""
         groups = clean_groups(groups)
-        from baudelib.serverstate import _write_json
         with self.lock:
             self.groups = groups
-            _write_json(self.path, {"rules": self.rules, "groups": self.groups})
+            self._keep()
+
+    def _keep(self):
+        """(lock held) The rules and groups written: ValueError if they can't be (a full disk), not kept quietly
+        in memory only to be lost (BaudeInternal#537)."""
+        try:
+            atomicfile.write_json(self.path, {"rules": self.rules, "groups": self.groups}, strict=True, indent=1)
+        except OSError as e:
+            raise ValueError(f"{os.path.basename(self.path)}: {e.strerror or e}") from None
 
     def set_own(self, meta, name, rule):
         """A chat's own rule name (manage_read or manage_write) set in its meta (rule None: the host's again), its

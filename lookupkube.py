@@ -1034,6 +1034,36 @@ KUBE_FAULTS = {
 }
 
 
+def read_text(fd, got):
+    """What a process writes to fd, read till it ends and handed to got(text) as it comes (a character split between
+    two reads kept whole)."""
+    import codecs
+    decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
+    while True:
+        try:
+            chunk = os.read(fd, 65536)
+        except OSError:
+            chunk = b""
+        if not chunk:
+            return
+        got(decode(chunk))
+
+
+def kube_watch_events(buf):
+    """The watch events whole in what kubectl get --watch --output-watch-events -o json wrote so far (buf), and what's
+    left of it: kubectl writes each event as indented JSON, so one can straddle two reads."""
+    events, parse = [], json.JSONDecoder().raw_decode
+    while True:
+        buf = buf.lstrip()
+        try:
+            event, end = parse(buf)
+        except ValueError:
+            return events, buf
+        buf = buf[end:]
+        if isinstance(event, dict) and event.get("type"):
+            events.append(event)
+
+
 def kube_fault(tool):
     """The failure BAUDE_KUBE_FAULT injects into kubectl (what it writes), or None."""
     name = os.environ.get("BAUDE_KUBE_FAULT")

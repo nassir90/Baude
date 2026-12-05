@@ -64,8 +64,12 @@ def change(server, conn, s, msg):
     upto = msg["upto"] if isinstance(msg.get("upto"), str) else q.get("upto")
     if turns != q["turns"] or upto != q.get("upto"):
         put(server, s, turns, upto, conn)
-    if not s.busy and (added and not getattr(s, "queue_left", False) or isinstance(msg.get("upto"), str)):
-        send(server, s, kept(s).get("upto"))  # (none going: at once)
+    if turns and paused(s):
+        s.meta["queue_paused"] = True  # (what's queued waits for the subscription: send_ready, as it's back)
+    if not s.busy and (added and not getattr(s, "queue_left", False) and not paused(s) or
+                       isinstance(msg.get("upto"), str) and not s.subscription_off()):
+        send(server, s, kept(s).get("upto"))  # (none going: at once; its subscription out: once it's back, send_ready;
+        # a send-now goes while it's only exhausted, its limit's reset maybe not known yet)
     return "queue", {"session": s.id, "queue": kept(s)}
 
 
@@ -84,7 +88,7 @@ def turn_over(server, s, proc):
     if held or s.busy or server.stopped.is_set() or s.deleting or getattr(proc, "stopping", False):
         return
     if kept(s)["turns"]:
-        send(server, s, kept(s).get("upto"))
+        wait_or_send(server, s)
 
 
 def exited(server, s):
@@ -92,7 +96,7 @@ def exited(server, s):
     held, s.queue_held = getattr(s, "queue_held", False), False
     s.queue_left = held and bool(kept(s)["turns"])
     if not held and kept(s)["turns"]:
-        send(server, s, kept(s).get("upto"))
+        wait_or_send(server, s)
 
 
 def content(turns):
@@ -143,19 +147,33 @@ def send(server, s, upto=None):
             return
 
 
+def paused(s):
+    """(lock held) Whether s's subscription is out (disabled, or exhausted till it resets): its queue waits, sent once
+    it's back (send_ready), a fuel banner on every head saying so (BaudeInternal#424)."""
+    return s.subscription_off() or s.subscription_exhausted() is not None
+
+
+def wait_or_send(server, s):
+    """(lock held) s's queue sent now, or kept for its subscription to be back (paused: send_ready sends it then)."""
+    if paused(s):
+        s.meta["queue_paused"] = True
+        server.save(s)
+    else:
+        send(server, s, kept(s).get("upto"))
+
+
+def send_ready(server):
+    """(lock held) Each chat's queue that waited for its subscription sent, now it's back (enabled again, or its
+    window reset): as at a turn's end, where no turn's going (the watch's, each look)."""
+    for s in list(server.sessions.values()):
+        if kept(s)["turns"] and not s.busy and not s.deleting and not getattr(s, "queue_left", False) and \
+                s.meta.get("queue_paused") and not paused(s):
+            s.meta.pop("queue_paused", None)
+            send(server, s, kept(s).get("upto"))
+
+
 def send_left(server):
     """(lock held) Each chat's queue a restart cut short sent now, as at a turn's end, where no turn's going."""
     for s in list(server.sessions.values()):
         if kept(s)["turns"] and not s.busy and not s.deleting:
-            send(server, s, kept(s).get("upto"))
-
-
-def hold(server, s):
-    """(lock held) A chat's queue moved to its held messages (its subscription's disabled), sent by its user once it's
-    back."""
-    turns = kept(s)["turns"]
-    if not turns:
-        return
-    s.meta["held"] = (s.meta.get("held") or []) + [
-        {"id": t["id"], "text": t["text"], "shown": None, "sender": t.get("sender"), "at": t.get("at")} for t in turns]
-    put(server, s, [], None)
+            wait_or_send(server, s)

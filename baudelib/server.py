@@ -15,7 +15,6 @@ What it's made of (its settings, a head's connection, a session) is in serversta
 down, a head's requests) in serverrun.py (ServerRunning), and its sessions in serversessions.py (ServerSessions)."""
 import fcntl
 import itertools
-import json
 import os
 import queue
 import socket
@@ -25,12 +24,12 @@ import time
 import uuid
 
 from baudelib import (
-    access, accounts, antigravity, codex, deciders, desktopchats, emissionlink, inbox, mesh, multiplexlink, phonebrowser, models, notes, providers,
+    access, accounts, antigravity, atomicfile, codex, deciders, desktopchats, emissionlink, hosthealth, inbox, mesh, multiplexlink, phonebrowser, models, notes, providers, usagealerts,
     selfupdate, tasks, telemetry, toolnames, wire,
     wording,
 )
 from baudelib.serverstate import (
-    AlreadyRunning, DRAFT_S, EMISSIONS_S, MULTIPLEX_S, EPHEMERAL_S, EXIT_S, IDLE_S, Session, _read_json, _write_json, bot_dir,
+    AlreadyRunning, DRAFT_S, EMISSIONS_S, MULTIPLEX_S, EPHEMERAL_S, EXIT_S, IDLE_S, Session, bot_dir,
     kept_sessions, lock_path, state_home, trash,
 )
 from baudelib.serverrun import GRACE_S, ServerRunning
@@ -86,17 +85,13 @@ class Server(ServerRunning, ServerSessions):
         self.antigravity_cli_authed = False
         self.antigravity_cli_checked = threading.Event()
         me = os.path.join(self.state_dir, "server.json")
-        try:
-            with open(me, encoding="utf-8") as f:
-                self.me = json.load(f)
-        except (OSError, ValueError):
-            self.me = {}
+        self.me = atomicfile.read_json(me, {})
         if not self.me.get("id"):
             self.me["id"] = str(uuid.uuid4())
         self.me["name"] = name or self.me.get("name") or host
         self.me["group"] = group or self.me.get("group") or self.me["name"]
         self.me.pop("advertise", None)  # (said on the network, once: nothing is now)
-        _write_json(me, self.me)
+        atomicfile.write_json(me, self.me, indent=1)
         providers.found()  # (this machine's inference providers looked for now: there by the time a head says hello)
         self.sessions = {}
         self.limit_said = {}  # (subscription key: when the usage limit a turn ended on resets: hostresume.exhausted)
@@ -138,7 +133,7 @@ class Server(ServerRunning, ServerSessions):
         # info's heads, and this host's record's for the mesh); when each commit was made, as git here has it
         self.made_at, self.heads, self.emissions = {}, [], []
         self.made = self.made_of(self.commit)
-        self.feedback_filed = _read_json(os.path.join(self.state_dir, "feedback-filed.json")) or {}  # (feedback's
+        self.feedback_filed = atomicfile.read_json(os.path.join(self.state_dir, "feedback-filed.json")) or {}  # (feedback's
         # notes filed, by id, kept: found before GitHub's search finds them, and after a restart)
         self.feedback_claims, self.feedback_lock = {}, threading.Lock()  # (notes being filed now: .filing's, here)
         # stopping, how far along (stop_procs): {"left": claudes still to stop, "total", "restart": to start again},
@@ -154,6 +149,10 @@ class Server(ServerRunning, ServerSessions):
         self.telemetry = telemetry.Telemetry(self.state_dir, self.me["id"], changed=self.changed, log=self.log,
                                              found=self.found_procs, commit=self.commit)  # (its machine's chat events, samples and line
         # profiles: baudelib/telemetry.py)
+        atomicfile.log = self.log  # (a full disk's failed writes said in the host's log: BaudeInternal#537)
+        self.health = hosthealth.Health(self.state_dir, changed=self.changed, log=self.log)  # (its machine's: the light)
+        self.usage_alerts = usagealerts.UsageAlerts(self, self.state_dir, changed=self.changed)  # (Inbox's Warnings)
+        self.health.watch.append(self.usage_alerts.look)
         self.access = access.Access(self)  # (who in the mesh may use what of its: baudelib/access.py)
         self.tasks = tasks.Tasks(self)  # (its Bots' tasks: baudelib/tasks.py)
         self.inbox = inbox.Inbox(self)  # (what its Bots' tasks ask of a person: baudelib/inbox.py)
@@ -212,7 +211,7 @@ class Server(ServerRunning, ServerSessions):
         claudes = [m for m in said or [] if models.model_program(m.get("value")) == "claude"] if fresh else []
         if claudes and claudes != self.me.get("claude_models"):
             self.me["claude_models"] = claudes
-            _write_json(os.path.join(self.state_dir, "server.json"), self.me)
+            atomicfile.write_json(os.path.join(self.state_dir, "server.json"), self.me, indent=1)
         codex_models = self.codex_models()
         return (claudes or self.me.get("claude_models") or []) + codex_models + self.antigravity_models() + models.runnable_models()
 
@@ -379,6 +378,8 @@ class Server(ServerRunning, ServerSessions):
                 "edits": self.edits_seen,  # (the edits proposed to their pages, as written last: notes.edits_stamp)
                 "telemetry": self.telemetry.state(),  # (on or off, and what each process here profiles: its apps follow it)
                 "front": self.telemetry.front(),  # (the chats in front on this machine: no head anywhere notifies of them)
+                "health": self.health.state(),  # (what's wrong on its machine: every head's light, hosthealth)
+                "usage_alerts": self.usage_alerts.state(),  # (its subscriptions near a limit: Inbox Warnings)
                 "tool_names": toolnames.table(self.me.get("mcp_servers") or ())}  # (how its MCP tools are named)
 
     def made_of(self, commit):
@@ -555,7 +556,7 @@ class Server(ServerRunning, ServerSessions):
     def save(self, s):
         # (one deleted, a side question's, a new chat's not written in yet, or a Desktop chat only listed: not kept)
         if not s.deleted and not s.meta.get("ephemeral") and not s.meta.get("draft") and not s.meta.get("listed_only"):
-            _write_json(os.path.join(self.state_dir, "sessions", f"{s.id}.json"), s.meta)
+            atomicfile.write_json(os.path.join(self.state_dir, "sessions", f"{s.id}.json"), s.meta, indent=1)
 
     def listing(self, archived=False):
         """Its sessions, newest first; those archived only if asked for (archived); never a side question's

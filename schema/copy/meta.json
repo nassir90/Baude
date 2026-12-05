@@ -3,6 +3,8 @@
   "messages": {
     "clear_tip": "Clear the conversation (or ask clear, /clear)",
     "copy_tip": "Copy the conversation, with its model, tools and context, to paste into an issue",
+    "rotate_tip": "A new conversation with Meta; this one's kept, as a Bot's past ones are",
+    "row_tip": "Meta: Baude's helper, for your chats, hosts, Bots and settings (Ctrl+M)",
     "copied": "Conversation copied",
     "send_tip": "Ask Meta ({$model}) ({$shortcut})\nNew line: Enter\n@: a chat, a file…\nclear or /clear: a new conversation",
     "with_commands": "{$model}, runs commands",

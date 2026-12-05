@@ -24,9 +24,10 @@ gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib, Gtk, Pango  # noqa: E402
 
 import meta  # noqa: E402  (Meta, the helper in the side panel: Record's too; see meta.py)
+import panels  # noqa: E402
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; see widgets.py)
 import telemetryview  # noqa: E402  (its chats' activity, told to this machine's host)
-from chatparts import QueuedTurn, SenderTurn, UserTurn  # noqa: E402
+from chatparts import AgentBubble, QueuedTurn, SenderTurn, UserTurn  # noqa: E402
 from widgets import discard, load_settings, save_settings  # noqa: E402,F401
 import markdownview  # noqa: E402
 from markdownview import ARTIFACT_TITLES, GIT_SCHEME, MarkdownView  # noqa: E402,F401
@@ -42,6 +43,21 @@ from composerview import ComposerMarkdown  # noqa: E402
 import boxdraft  # noqa: E402  (a box's draft, as its host keeps it)
 from boxdraft import BoxDraft  # noqa: E402
 
+
+
+def chat_listing(sid):
+    """A chat on a host of the mesh, as it lists it, for its picture if it's a Bot (remote_info's), else None."""
+    if not sid:
+        return None
+    from sessionlist import network, remote_info
+    r = network().find(sid)
+    listed = r.sessions.get(sid) if r is not None else None
+    return remote_info({**listed, "server": r}) if listed is not None and listed.get("bot") else None
+
+
+def sender_listing(sender):
+    """Who a message is from (its host's sender store's), as chat_listing has it."""
+    return chat_listing(sender.get("session"))
 
 class WindowDrafts:
     """What each chat keeps: its draft, its model, providers, the protocol, compaction, its title,
@@ -570,9 +586,14 @@ class WindowDrafts:
         its Bot's Tasks page), if it names one; a chat a task's run started, then its run (a link to it) and how its
         turn ended: "from subagent “Why” · Deploy site run · finished"; a task's ask (uuid said) whose run waits for
         its answer, then that it does, while it does (sender_waits)."""
-        bubble = self.user_bubble(text, atts)
-        bubble.add_css_class("sender-bubble")
-        head = Gtk.Label(xalign=1, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, halign=Gtk.Align.END)
+        inner = self.user_bubble(text, atts)  # (its words, attachments, an Inbox answer's card: in an AgentBubble,
+        inner.remove_css_class("user-bubble")  # its sender's picture over them, cut if long: BaudeInternal#427)
+        inner.set_halign(Gtk.Align.FILL)
+        bubble = AgentBubble(inner)
+        head = bubble.who
+        bot = sender.get("kind") == "bot"  # (a Bot's picture; a chat, a subagent, the Inbox: none, #568 #570)
+        bubble.set_face((sender.get("name") or baudelib.wire.sender_name(sender)) if bot and sender.get("session")
+                        else None, sender_listing(sender) if bot else None)
         head.sender, head.said, head.waits = sender, said, None
         if sender.get("session"):
             head.connect("activate-link", lambda _l, uri: self.open_sender(sender, uri == "run") or True)
@@ -581,7 +602,6 @@ class WindowDrafts:
         if said and sender.get("run"):
             head.chat = self.session_id
             self.sender_heads = [h for h in getattr(self, "sender_heads", ()) if h.chat == self.session_id] + [head]
-        bubble.prepend(head)
         return bubble
 
     def task_asks(self):
@@ -984,6 +1004,52 @@ class WindowDrafts:
             self.effort_dd.set_tooltip_text(wording.say("meta_settings.no_effort", model=self.model_dd.label() or
                                                         wording.say("chat_header.this_model")))
         self.effort_dd.set_sensitive(bool(levels))
+        self.sync_fast()
+
+    def fast_here(self):
+        """Has the picked model fast mode (its CLI says so)?"""
+        return bool(self.models_info.get(self.model_dd.value() or "", {}).get("supportsFastMode"))
+
+    def fast_param(self):
+        """start's fast, for a new chat: on, if it's on and the model has it."""
+        return {"fast": True} if self.fast and self.fast_here() else {}
+
+    def sync_fast(self):
+        """The fast mode toggle: shown for a model that has it, on as the open chat's host keeps it (a chat it
+        doesn't list as fast, or none open yet: as it's toggled here, for the next new chat); a model without it, off
+        (and the chat told, if it was on)."""
+        listed = (self.remote.sessions.get(self.session_id) or {}) if self.remote is not None and self.session_id else None
+        if listed is not None and self.session_id != getattr(self, "fast_of", None):  # (another chat: its own)
+            self.fast = bool(listed.get("fast"))
+        self.fast_of = self.session_id
+        if self.fast and not self.fast_here():
+            self.set_fast(False)
+        self.fast_quiet = True
+        self.fast_btn.set_active(self.fast)
+        self.fast_quiet = False
+        self.fast_btn.set_visible(self.fast_here())
+
+    def on_fast_toggled(self, btn):
+        if getattr(self, "fast_quiet", False):
+            return
+        self.set_fast(btn.get_active(), say=True)
+
+    def set_fast(self, on, say=False):
+        """Fast mode on or off for the open chat (apply_flag_settings), and as it's listed here till its host says so;
+        refused: back as it was, and why said."""
+        was, self.fast = self.fast, on
+        if self.remote is not None and self.session_id and (listed := self.remote.sessions.get(self.session_id)):
+            listed["fast"] = on
+        if not self.proc:
+            return
+
+        def refused(error):
+            self.fast = was
+            self.sync_fast()
+            self.note(wording.say("chat_header.fast_refused", why=error))
+        self.request({"subtype": "apply_flag_settings", "settings": {"fastMode": on}},
+                     lambda _r: say and self.note(wording.say("chat_header.fast_on" if on else "chat_header.fast_off")),
+                     refused)
 
     def sync_effort(self, effort):
         if effort and effort in self.effort_dd.values:
@@ -1669,7 +1735,38 @@ class WindowDrafts:
 
     def h_stderr(self, msg):
         own = model_program(self.model) != "claude"  # (apple-claude and pi-claude say things there for the chat)
+        from baudelib import claudetrust
+        if not own and (said := claudetrust.untrusted(msg["text"])) is not None:
+            return self.untrusted_note(*said)
         self.note(msg["text"] if own else wording.say("chat_notes.stderr", text=msg["text"]))
+
+    def untrusted_note(self, folder, config, n):
+        """Claude ignoring a folder's permission rules as it isn't trusted (BaudeInternal#545): said plainly, Trust This
+        Folder beside it, which tells Claude to (its host's, for a host's chat), not a line telling you to edit JSON."""
+        label = self.note(wording.say("chat_notes.untrusted", folder=folder, n=n))  # (the folder named: what's trusted)
+        go = Gtk.Button(label=wording.say("chat_notes.trust"), css_classes=["flat"], halign=Gtk.Align.START)
+        sid, remote = self.session_id, self.remote
+
+        def trusted(reply=None):
+            if reply is not None and reply.get("op") == "error":
+                return self.note(reply.get("error") or "")
+            go.set_sensitive(False)
+            go.set_label(wording.say("chat_notes.trusted_next"))
+
+        def press(_b):
+            if remote is not None:
+                remote.request({"op": "trust_folder", "session": sid, "folder": folder, "config": config},
+                               lambda r: GLib.idle_add(lambda: trusted(r) and False))
+                return
+            from baudelib import claudetrust
+            try:
+                claudetrust.trust(folder, config, self.run_cwd)
+            except (ValueError, OSError) as e:
+                return self.note(str(e))
+            trusted()
+        go.connect("clicked", press)
+        self.add(go)
+        return label
 
     def h_system(self, msg):
         st = msg.get("subtype")
@@ -1827,9 +1924,11 @@ class WindowDrafts:
         parts = ([wording.say("status_bar.processes", n=procs)] if procs else []) + \
                 ([wording.say("status_bar.subagents", n=agents)] if agents else [])
         self.tasks_btn.set_visible(bool(running))
-        self.tasks_btn.set_label(wording.say("status_bar.running", tasks=" · ".join(parts)) if running else "")
-        self.tasks_btn.set_tooltip_text("\n".join(t.get("description") or t["task_id"] for t in running)
-                                        + "\n" + wording.say("status_bar.open_panel"))
+        said = wording.say("status_bar.running", tasks=" · ".join(parts)) if running else ""
+        self.tasks_label.set_label(said)
+        self.tasks_btn.set_tooltip_text("\n".join([said] + [t.get("description") or t["task_id"] for t in running]
+                                                  + [wording.say("status_bar.open_panel")]) if running else None)
+        # (all of it, as it's cut short however narrow the chat: BaudeInternal#516)
 
     def stop_task(self, task_id):
         self.request({"subtype": "stop_task", "task_id": task_id}, lambda _r: None)
@@ -1900,40 +1999,50 @@ class WindowDrafts:
             self.panel.show_page(page or ("agents" if any(t.get("task_type") == "local_agent"
                                                           for t in self.running_tasks()) else "processes"))
 
+    def toggle_maximised(self):
+        """The chat alone in the window (Ctrl+Shift+Enter, ☰ → Maximise): panels.toggle_maximised's."""
+        panels.toggle_maximised(self, (self.sidebar_slide, self.panel_slide))
+
     def toggle_meta(self):
         """Ctrl+M (widgets.META_KEY), from anywhere in the window: Meta shown (show_meta), or closed if it's open
         already (close_meta)."""
-        if self.panel_slide.target and self.panel.stack.get_visible_child_name() == "meta" \
-                and self.capture_cover() is None:
+        if self.main_stack.get_visible_child_name() == "meta" and self.capture_cover() is None:
             self.close_meta()
         else:
             self.show_meta()
 
     def show_meta(self):
-        """Meta's page of the side panel, the panel shown if it was hidden, and the focus in Meta's box."""
+        """Meta in the main area, as the Inbox's page is (its row under the Inbox lit: SessionSidebar.main_shown),
+        and the focus in Meta's box (BaudeInternal#428)."""
         cover = self.capture_cover()  # (the large image, the Kubernetes or the database view: over Meta too)
         if cover is not None:
             cover.close()
         if self.completer.visible():
             self.completer.hide()  # (/'s or @'s list, not left over the chat's box)
         self.refs.forget()
-        self.show_panel(True, "meta")
+        if (shown := self.main_stack.get_visible_child_name()) != "meta":
+            self.meta_back = shown  # (where closing it goes back to: the chat's tabs as they were, or the Inbox)
+            self.main_stack.set_visible_child_name("meta")
+            self.inbox_header(True, meta.NAME)
         self.panel.meta.composer.grab_focus()
 
     def _focus_moved(self, _pspec):
         focus = self.get_focus()
-        if focus is not None and not focus.is_ancestor(self.panel):
+        if focus is not None and not focus.is_ancestor(self.panel.meta):
             self.meta_from = focus
 
     def close_meta(self):
-        """The side panel hidden, Meta's @ list with it, and the focus, if it was in the panel, back where it was last
-        outside it if that's still on screen, else in what the tab shown has to type in or scroll: the chat's box,
-        the transcript (the box hidden: read-only), a file's code."""
+        """Meta gone from the main area, the chat back, Meta's @ list with it, and the focus, if it was in Meta, back
+        where it was last outside it if that's still on screen, else in what the tab shown has to type in or scroll:
+        the chat's box, the transcript (the box hidden: read-only), a file's code."""
         meta_chat, focus = self.panel.meta, self.get_focus()
         if meta_chat.refs.visible():
             meta_chat.refs.hide()
-        self.show_panel(False)
-        if focus is not None and not focus.is_ancestor(self.panel):
+        if self.main_stack.get_visible_child_name() == "meta":  # (what was there before it, as it was: its tab)
+            back = getattr(self, "meta_back", "chat")
+            self.main_stack.set_visible_child_name(back)
+            self.inbox_header(back == "inbox")
+        if focus is not None and not focus.is_ancestor(meta_chat):
             return
         page = self.tabs.current()
         if not (widgets.focus_shown(self.meta_from) or widgets.focus_shown(self.input)

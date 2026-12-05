@@ -26,7 +26,7 @@ import threading
 import time
 import uuid
 
-from baudelib import drafts, models, providers, wire, wording
+from baudelib import atomicfile, drafts, models, providers, wire, wording
 from baudelib.tasks import FIELDS_MAX, _field_said, answered, clean_field
 
 STYLES = tuple(wire.DEFS["InboxButton"]["properties"]["style"]["enum"])
@@ -36,10 +36,12 @@ BUTTONS_MAX = 30
 LABEL_MAX = 200
 PICTURES_MAX = 24
 PICTURE_MAX = wire.CONSTANTS["IMAGE_BYTES_MAX"]  # (one picture's bytes, at most)
+ATTACHMENTS_MOST, ATTACHMENT_MAX = 10, 10_000_000  # (what one reply may carry: images and PDFs, #546)
 VIDEO_MAX = 20_000_000  # (one short ask video)
 FRESH_S = 120  # (seconds a picture just kept is safe from save() while its ask is made)
 VERSIONS_MAX = 50  # (an ask's versions kept: the oldest go, its first kept)
 TEXT_MAX = 20_000  # (what a person writes to the asking Bot)
+REPLY_MAX = 4000  # (the asking chat's reply in an ask's thread: short text, BaudeInternal#478)
 WAIT_MAX_S = 600  # (a chat's model waiting on its ask in one call, at most)
 DONE_KEEP_S = 7 * 86400  # (a chat's ask answered or withdrawn: kept this long for its model to read, across restarts)
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
@@ -48,6 +50,7 @@ _KINDS = (  # (a picture's kind, by how its bytes begin)
     (b"GIF89a", "image/gif"))
 SCRIPT_OPS = ("inbox_raise", "inbox_withdraw", "inbox_wait")  # (a task's script's, on the host's own socket)
 OPS = ("inbox", "inbox_press", "inbox_route", "inbox_say", "inbox_dismiss", "inbox_send_now", "inbox_remove", "inbox_picture", "inbox_revise",
+       "inbox_thread_reply",
        *SCRIPT_OPS)
 
 
@@ -173,6 +176,69 @@ def is_chats(ask):
     return not ask.get("run")
 
 
+def _options(q):
+    opts = q.get("options") if isinstance(q.get("options"), list) else []
+    return [o if isinstance(o, dict) else {"label": str(o)} for o in opts if o]
+
+
+def question_version(inp):
+    """An AskUserQuestion's questions as an Inbox ask (title, body, buttons, form), or None if it has none: one
+    question of one answer, its options as buttons; more, or one of several answers, a form (each a choice, or a box
+    per option, and Other to write one's own), Answer and Skip (BaudeInternal#477)."""
+    qs = [q for q in inp.get("questions") or [] if isinstance(q, dict) and isinstance(q.get("question"), str)
+          and q["question"].strip()]
+    if not qs:
+        return None
+    if len(qs) == 1 and not qs[0].get("multiSelect"):  # (the question's its title, not said again under it)
+        opts = [o for o in _options(qs[0]) if str(o.get("label") or "").strip()]
+        if not opts or len(opts) > 30:  # (nothing to press, or more than an ask's buttons: answered in its chat)
+            return None
+        body = "\n".join(f"- **{o.get('label', '')}**" + (f": {o['description']}" if o.get("description") else "")
+                         for o in opts) or qs[0]["question"]
+        return {"title": qs[0]["question"], "body": body, "buttons": [{"label": str(o.get("label") or "?")}
+                                                                       for o in opts] or [wording.say("asks.answer")],
+                "form": []}
+    form, parts = [], []
+    for i, q in enumerate(qs):
+        opts = _options(q)
+        parts.append(f"**{q['question']}**\n\n" + "\n".join(
+            f"- **{o.get('label', '')}**" + (f": {o['description']}" if o.get("description") else "") for o in opts))
+        label = q.get("header") or q["question"]
+        if q.get("multiSelect"):
+            form += [{"name": f"q{i}_{j}", "type": "bool", "label": f"{label}: {o.get('label', '')}"}
+                     for j, o in enumerate(opts)]
+        elif opts:
+            form.append({"name": f"q{i}", "type": "choice", "label": label,
+                         "choices": [str(o.get("label") or "?") for o in opts]})
+        form.append({"name": f"q{i}_other", "type": "text", "label": f"{label}: {wording.say('common.other')}"})
+    return {"title": wording.say("asks.has_question", name="Claude") if len(qs) > 1 else qs[0]["question"],
+            "body": "\n\n".join(parts), "form": form,
+            "buttons": [{"label": wording.say("asks.answer"), "style": "primary"}, {"label": wording.say("asks.skip")}]}
+
+
+def question_answers(inp, version, button, values):
+    """What an AskUserQuestion's call is given for a press of its ask (question_version's): {question: answer}, or
+    None for Skip."""
+    qs = [q for q in inp.get("questions") or [] if isinstance(q, dict) and isinstance(q.get("question"), str)
+          and q["question"].strip()]
+    if not version["form"]:  # (its option's own label, as the call gave it, not the button's as cut)
+        opts = _options(qs[0]) if qs else []
+        return {qs[0]["question"]: str(opts[button].get("label") or "")} if button < len(opts) else {}
+    if button == 1:
+        return None
+    out = {}
+    for i, q in enumerate(qs):
+        other = str(values.get(f"q{i}_other") or "").strip()
+        if q.get("multiSelect"):
+            picked = [str(o.get("label") or "") for j, o in enumerate(_options(q)) if values.get(f"q{i}_{j}")]
+            said = ", ".join(picked + ([other] if other else []))
+        else:
+            said = other or str(values.get(f"q{i}") or "")
+        if said:
+            out[q["question"]] = said
+    return out
+
+
 def chat_of(s):
     """What a chat's called, as an ask from it says: its Bot's name, else its title."""
     if s is None:
@@ -241,11 +307,12 @@ def said(ask, version=None):
     return "\n".join(lines)
 
 
+SLOW_S = 1.0  # (an answer taking longer: logged with where its time went)
+
 class Inbox:
     """A host's asks: kept, told every head that may see them as they change, answered, routed and waited for."""
 
     def __init__(self, server):
-        from baudelib.serverstate import _read_json
         self.server = server
         self.lock = threading.RLock()  # (taken after the server's lock, never before)
         self.cv = threading.Condition(self.lock)  # (an ask changed: inbox_wait's waits look again)
@@ -255,7 +322,7 @@ class Inbox:
         self.waiters = {}  # (a chat's ask's id: how many of its model's inbox_waits wait on it, which it's told by)
         self.turns = {}  # (a chat's id: how many of its turns have ended, or its agent gone: a wait ends with its turn)
         self.untold = {}  # (a chat's ask's id: why it couldn't be sent its answer, as last logged)
-        kept = _read_json(os.path.join(self.folder, "asks.json")) or {}
+        kept = atomicfile.read_json(os.path.join(self.folder, "asks.json")) or {}
         self.asks = {}
         for a in kept.get("asks") or []:
             if not isinstance(a, dict) or not wire.is_id(a.get("id") or "") or not a.get("versions"):
@@ -264,7 +331,8 @@ class Inbox:
             if a.get("status") in ("answered", "withdrawn") and not dismissed(a) and not (  # (its run's gone with
                     chat is not None and (a.get("_tell") or time.time() - (a.get("_done") or 0) < DONE_KEEP_S)):
                 continue  # collect it; a chat's, its model may yet read, or be told)
-            if a.get("status") == "waiting" and (not is_chats(a) or chat is None or chat.meta.get("archived")):
+            if a.get("status") == "waiting" and (not is_chats(a) or chat is None or chat.meta.get("archived") or
+                                                 a.get("question")):  # (a question's: its call went with the host)
                 a["status"] = "stopped"  # (its run ended as the host stopped; its chat's gone meanwhile)
             if a.get("status") == "answered" and a.get("_tell") and chat is not None and chat.meta.get("archived"):
                 a.pop("_tell")
@@ -276,12 +344,12 @@ class Inbox:
 
     # ---- kept
     def save(self):
-        from baudelib.serverstate import _write_json
         with self.lock:
-            _write_json(os.path.join(self.folder, "asks.json"), {"asks": list(self.asks.values())})
+            atomicfile.write_json(os.path.join(self.folder, "asks.json"), {"asks": list(self.asks.values())}, indent=1)
             now = time.monotonic()
             self.fresh = {k: t for k, t in self.fresh.items() if now - t < FRESH_S}
-            used = {p["sha"] for a in self.asks.values() for v in a["versions"] for p in v["pictures"]} | set(self.fresh)
+            used = {p["sha"] for a in self.asks.values() for v in a["versions"] for p in v["pictures"]} | set(self.fresh) | \
+                {x["sha"] for a in self.asks.values() for c in a.get("comments") or [] for x in c.get("attachments") or []}
             folder = os.path.join(self.folder, "pictures")
             for n in os.listdir(folder) if os.path.isdir(folder) else ():
                 if n not in used:
@@ -289,6 +357,17 @@ class Inbox:
                         os.unlink(os.path.join(folder, n))
                     except OSError:
                         pass
+
+    def _keep(self, data):
+        """data kept under pictures/ by its hash (once: the same bytes sent again are the file there): its sha."""
+        sha = hashlib.sha256(data).hexdigest()[:16]
+        path = os.path.join(self.folder, "pictures", sha)
+        with self.lock:
+            self.fresh[sha] = time.monotonic()
+            if not os.path.exists(path):
+                os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+                atomicfile.write(path, data, strict=True)
+        return sha
 
     def _picture(self, p, at=None):
         """A picture given ({name, mime?, data}): its bytes kept, its listing ({name, mime, size, width, height,
@@ -306,15 +385,7 @@ class Inbox:
         limit = VIDEO_MAX if mime == "video/mp4" else PICTURE_MAX
         if len(data) > limit:
             raise ValueError(wording.say("inbox.too_big", name=name, max=limit))
-        sha = hashlib.sha256(data).hexdigest()[:16]
-        path = os.path.join(self.folder, "pictures", sha)
-        with self.lock:
-            self.fresh[sha] = time.monotonic()
-            if not os.path.exists(path):
-                os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-                with open(path + ".tmp", "wb") as f:
-                    f.write(data)
-                os.replace(path + ".tmp", path)
+        sha = self._keep(data)
         w, h = size_of(data, mime)
         return {"name": name, "mime": mime, "size": len(data), "width": w, "height": h, "sha": sha}
 
@@ -612,6 +683,9 @@ class Inbox:
             whole = not is_chats(a) and bool((a.get("answer") or {}).get("text")) and \
                 a.get("_said_version") != a["versions"][-1].get("n")  # (a task's Bot: the ask once a version)
             content = answer_said(a, whole)
+            sent = [x for c in a.get("comments") or [] if c.get("pending") for x in c.get("attachments") or []]
+            if sent:  # (what the person attached, as a chat's are sent: the words, then each image or PDF, #546)
+                content = [{"type": "text", "text": content}, *filter(None, (self._block(x) for x in sent))]
         try:  # (its uuid the answer's: one taken already isn't taken twice)
             srv.take_input(None, s, {"type": "user", "uuid": said_id,
                                      "message": {"role": "user", "content": content}},
@@ -697,7 +771,11 @@ class Inbox:
             s = srv.sessions.get(ask["session"])
             sent = srv.sessions.get(ask.get("sent_to") or "")
             rule = "manage_write" if write else "manage_read"
-            if not srv.access.allowed(conn, rule, s) and not (sent is not None and conn.acting == sent.id):
+            forwarded = ask.get("sent_to") and msg.get("as") == ask["sent_to"] and ask.get("_sent_to_host") and \
+                ask["_sent_to_host"] in (getattr(conn, "origin", None), getattr(conn, "member", None))  # (a Bot on
+            # another host it's forwarded to, through its host: its answer, #436)
+            if not srv.access.allowed(conn, rule, s) and not (sent is not None and conn.acting == sent.id) and \
+                    not forwarded:
                 raise ValueError(wording.say("inbox.no_ask", ask=str(msg.get("ask"))))
         return ask, s
 
@@ -730,8 +808,76 @@ class Inbox:
         with open(os.path.join(self.folder, "pictures", p["sha"]), "rb") as f:
             return {"mime": p["mime"], "data": base64.b64encode(f.read()).decode()}
 
+    def question(self, s, rid, inp):
+        """(server's lock held) A chat's model asked the person questions (its AskUserQuestion call, waiting as
+        permission request rid): an ask of the chat's for them, answered here or in the chat (BaudeInternal#477)."""
+        msg = question_version(inp)
+        if msg is None:
+            return
+        version = self.version(msg)
+        bot = (s.meta.get("bot") or {}).get("name") or None
+        ask = {"id": uuid.uuid4().hex[:16], "session": s.id, "bot": bot, "chat": chat_of(s), "task": None,
+               "task_name": None, "run": None, "at": version["at"], "status": "waiting", "versions": [version],
+               "proposal": None, "sent_to": None, "sent_to_name": None, "answer": None, "question": rid,
+               "_question_input": inp}
+        with self.lock:
+            self.asks[ask["id"]] = ask
+        self.save()
+        self.tell(ask)
+
+    def question_closed(self, sid, rid, answered):
+        """(server's lock held) A chat's questions answered (answered) in the chat, or gone unanswered (its turn
+        over, its agent gone, nobody there in time): its ask so too."""
+        with self.lock:
+            ask = next((a for a in self.asks.values() if a.get("question") == rid and a["session"] == sid
+                        and a["status"] == "waiting"), None)
+            if ask is None:
+                return
+            now = time.time()
+            if answered:
+                ask["answer"] = {"button": -1, "label": wording.say("asks.answered_in_chat"), "values": {}, "by": None,
+                                 "at": now}
+            ask.update(status="answered" if answered else "stopped", proposal=None, sent_to=None, sent_to_name=None,
+                       _done=now)
+        self.save()
+        self.tell(ask)
+
+    def _answer_question(self, ask, msg):
+        """A press of a question's ask: its chat's call given the answers (Skip: declined), then answered here."""
+        with self.lock:
+            if ask["status"] != "waiting":
+                raise ValueError(wording.say("inbox.not_waiting"))
+            v, n, values = self._picked(ask, msg)
+        answers = question_answers(ask.get("_question_input") or {}, v, n, values)
+        self.server.answer_question(ask["session"], ask["question"], answers)
+        with self.lock:
+            ask["answer"] = {"button": n, "label": v["buttons"][n]["label"], "values": values, "by": None,
+                             "at": time.time()}
+            ask.update(status="answered", proposal=None, sent_to=None, sent_to_name=None, _done=ask["answer"]["at"])
+        self.save()
+        self.tell(ask)
+        return {"ask": ask["id"]}
+
+    def _picked(self, ask, msg):
+        """(lock held) The version pressed, its button and its form's values, or ValueError."""
+        v = ask["versions"][-1]
+        if msg.get("version") is not None and msg["version"] != v.get("n", len(ask["versions"])):
+            raise ValueError(wording.say("inbox.changed"))
+        n = msg.get("button")
+        if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n < len(v["buttons"]):
+            raise ValueError(wording.say("inbox.no_button", n=str(n)))
+        values = {}
+        if v["form"]:
+            given = {**{f["name"]: f["default"] for f in v["form"] if "default" in f}, **(msg.get("values") or {})}
+            values, wrong = answered(given, v["form"])
+            if wrong:
+                raise ValueError(wrong)
+        return v, n, values
+
     def press(self, conn, msg):
         ask, _s = self._find(conn, msg)
+        if ask.get("question"):  # (the person's, or a Bot's it was routed to: its chat's call answered, as one)
+            return self._answer_question(ask, msg)
         by = None
         if msg.get("as") is not None:  # (a Bot's answer_ask: the asking task's Bot, or one it's been sent to)
             if msg["as"] not in (ask["session"], ask.get("sent_to")) or \
@@ -739,22 +885,12 @@ class Inbox:
                 raise ValueError(wording.say("inbox.no_ask", ask=ask["id"]))
             with self.server.lock:
                 b = self.server.sessions.get(msg["as"])
-                by = ((b.meta.get("bot") or {}).get("name") if b is not None else None) or "Bot"
+                by = ((b.meta.get("bot") or {}).get("name") if b is not None else None) or \
+                    (ask.get("sent_to_name") if msg["as"] == ask.get("sent_to") else None) or "Bot"
         with self.lock:
             if ask["status"] != "waiting":
                 raise ValueError(wording.say("inbox.not_waiting"))
-            v = ask["versions"][-1]
-            if msg.get("version") is not None and msg["version"] != v.get("n", len(ask["versions"])):
-                raise ValueError(wording.say("inbox.changed"))
-            n = msg.get("button")
-            if not isinstance(n, int) or isinstance(n, bool) or not 0 <= n < len(v["buttons"]):
-                raise ValueError(wording.say("inbox.no_button", n=str(n)))
-            values = {}
-            if v["form"]:
-                given = {**{f["name"]: f["default"] for f in v["form"] if "default" in f}, **(msg.get("values") or {})}
-                values, wrong = answered(given, v["form"])
-                if wrong:
-                    raise ValueError(wrong)
+            v, n, values = self._picked(ask, msg)
             if by is not None and msg["as"] != ask.get("sent_to"):  # (the asking Bot's, after a person wrote to it:
                 ask["proposal"] = {"model": by, "name": by, "status": "ready", "button": n,  # a proposal, for the
                                    "values": values, "text": None}  # person to confirm, as a model's is)
@@ -781,6 +917,8 @@ class Inbox:
         if msg.get("run") is not None:
             ask, _held, _st = self._run_ask(msg)
             by = None
+        elif (self.asks.get(msg.get("ask")) or {}).get("question"):
+            raise ValueError("a chat's questions are its model's call's: they aren't revised")
         else:
             ask, s = self._find(conn, msg)
             by = ((s.meta.get("bot") or {}).get("name") if s is not None else None) or None
@@ -801,6 +939,35 @@ class Inbox:
         self.tell(ask)
         return {"ask": ask["id"], "version": n, **({"answered": before} if before else {})}
 
+    def thread_reply(self, conn, msg):
+        """The asking chat's answer to what the person wrote under its ask (its reply_ask tool, BaudeInternal#478): a
+        short text in the ask's thread, the ask waiting on their press again, as it was. Only the asking chat's own,
+        and only to words the person wrote: an agent never starts a thread."""
+        ask, s = self._find(conn, msg)
+        text = msg.get("text") if isinstance(msg.get("text"), str) else ""
+        if not text.strip():
+            raise ValueError("nothing to reply")
+        if ask.get("question") or not is_chats(ask) or conn.acting != ask["session"] or conn.task is not None:
+            raise ValueError(wording.say("inbox.reply_not_yours"))
+        with self.server.lock:
+            by = ((s.meta.get("bot") or {}).get("name") or s.listing().get("title")) if s is not None else None
+        with self.lock:
+            if ask["status"] not in ("waiting", "answered") or not any(
+                    not c.get("by") for c in ask.get("comments") or []):
+                raise ValueError(wording.say("inbox.reply_nothing_written"))
+            if any(c.get("pending") for c in ask["comments"]) or ask["status"] == "answered" and \
+                    (ask.get("answer") or {}).get("button", -1) != -1:  # (words of theirs it's yet to take, or a press:
+                raise ValueError(wording.say("inbox.reply_answered_since"))  # theirs comes first, never lost to it)
+            now = time.time()
+            ask["comments"].append({"id": str(uuid.uuid4()), "text": text[:REPLY_MAX], "at": now, "pending": False,
+                                    "by": by or "?"})
+            ask.update(status="waiting", answer=None, proposal=None)  # (theirs to press again)
+            for k in ("_tell", "_comment", "replied"):
+                ask.pop(k, None)
+        self.save()
+        self.tell(ask)
+        return {"ask": ask["id"]}
+
     def remove(self, conn, msg):
         ask, _s = self._find(conn, msg)
         with self.lock:
@@ -813,13 +980,37 @@ class Inbox:
 
     def say(self, conn, msg):
         """What a person wrote in an ask's box: sent the asking task's Bot as their message, the ask under it."""
+        started = time.monotonic()  # (how long each part took, logged when it's slow: BaudeInternal#560)
         ask, s = self._find(conn, msg)
         text = msg.get("text") if isinstance(msg.get("text"), str) else ""
-        if not text.strip():
+        if ask.get("question"):  # (its questions answered in words: its chat's call told them, not answered)
+            if not text.strip():
+                raise ValueError("nothing to send")
+            if ask["status"] != "waiting":
+                raise ValueError(wording.say("inbox.not_waiting"))
+            self.server.answer_question(ask["session"], ask["question"], None, said=text[:TEXT_MAX])
+            with self.lock:
+                now = time.time()
+                ask["answer"] = {"button": -1, "label": "", "values": {}, "text": text[:TEXT_MAX], "by": None,
+                                 "at": now}
+                ask.update(status="answered", proposal=None, sent_to=None, sent_to_name=None, _done=now)
+            self.save()
+            self.tell(ask)
+            return {"ask": ask["id"]}
+        blocks = (msg.get("attachments") or [])[:ATTACHMENTS_MOST]  # (#546)
+        if any(isinstance(b, dict) and b.get("type") == "document" for b in blocks):
+            with self.server.lock:  # (a PDF only to a chat whose agent reads one: Claude's; Codex's and the rest's
+                asking = self.server.sessions.get(ask["session"])  # take images only, the answer stuck otherwise)
+            if asking is not None and models.model_program(asking.meta.get("model")) != "claude":
+                raise ValueError("this chat's model takes images, not PDFs")
+        kept = [self._attachment(b) for b in blocks]
+        if not text.strip() and not kept:
             raise ValueError("nothing to send")
         n = ask["versions"][-1].get("n")
         srv = self.server
+        waited = time.monotonic()
         with srv.lock:
+            waited = time.monotonic() - waited
             s = srv.sessions.get(ask["session"])
             if s is None or s.deleting:
                 raise ValueError(wording.say("host_errors.no_task"))
@@ -834,7 +1025,8 @@ class Inbox:
                 raise ValueError(wording.say("inbox.not_waiting"))
             cid = str(uuid.uuid4())
             comments = ask.setdefault("comments", [])
-            comments.append({"id": cid, "text": text[:TEXT_MAX], "at": now, "pending": True})
+            comments.append({"id": cid, "text": text[:TEXT_MAX], "at": now, "pending": True,
+                             **({"attachments": kept} if kept else {})})
             combined = "\n\n".join(c["text"] for c in comments if c.get("pending") and c.get("text"))[:TEXT_MAX]
             ask["replied"] = n
             ask["answer"] = {"button": -1, "label": "", "values": {}, "text": combined, "by": None, "at": now}
@@ -843,12 +1035,61 @@ class Inbox:
         st = srv.tasks.stores.get(ask["session"])
         if st is not None and ask.get("run") in st.runs:
             st.log(ask["run"], "answer", text[:200])
+        saving = time.monotonic()
         self.save()
+        telling = time.monotonic()
         self.tell(ask)
+        done = time.monotonic()
+        if done - started > SLOW_S:
+            srv.log(f"inbox_say {ask['id']}: {done - started:.2f}s (the host's lock waited {waited:.2f}s, saved "
+                    f"{telling - saving:.2f}s, heads told {done - telling:.2f}s)")
         srv.woken.set()  # (told once its asker's idle: deliver)
         if not busy:
-            self.deliver()
+            self.deliver_soon()
         return {"ask": ask["id"]}
+
+    def deliver_soon(self):
+        """deliver, after the request that answered an ask's been answered: a chat started for it (the host's lock
+        held while its agent starts) doesn't hold up the person's reply (BaudeInternal#560)."""
+        def go():
+            try:
+                self.deliver()
+            except Exception as e:  # noqa: BLE001 (the watch tries again: said in the host's log, not lost)
+                self.server.log(f"inbox: delivering answers: {type(e).__name__}: {e}")
+        threading.Thread(target=go, daemon=True, name="inbox-deliver").start()
+
+    def _attachment(self, block):
+        """An image or PDF a person attached to what they wrote (a chat box's content block, base64): its bytes kept
+        with the asks' pictures, {kind, media_type, name, sha, size}; ValueError for anything else, or too big."""
+        src = block.get("source") if isinstance(block, dict) else None
+        kind = block.get("type") if isinstance(block, dict) else None
+        if kind not in ("image", "document") or not isinstance(src, dict) or src.get("type") != "base64":
+            raise ValueError("only images and PDFs can be attached here")
+        mime = src.get("media_type") or ""
+        if kind == "image" and not mime.startswith("image/") or kind == "document" and mime != "application/pdf":
+            raise ValueError("only images and PDFs can be attached here")
+        if not isinstance(src.get("data"), str) or len(src["data"]) > ATTACHMENT_MAX * 4 // 3 + 4:  # (before it's
+            raise ValueError(wording.say("inbox.too_big", name=block.get("title") or kind, max=ATTACHMENT_MAX))  # read)
+        try:
+            data = base64.b64decode(src.get("data") or "", validate=True)
+        except (ValueError, TypeError):
+            raise ValueError("an attachment that isn't base64") from None
+        if len(data) > ATTACHMENT_MAX:
+            raise ValueError(wording.say("inbox.too_big", name=block.get("title") or kind, max=ATTACHMENT_MAX))
+        sha = self._keep(data)
+        return {"kind": kind, "media_type": src.get("media_type") or "", "name": block.get("title") or "",
+                "sha": sha, "size": len(data)}
+
+    def _block(self, kept):
+        """A kept attachment as its agent's sent it (a content block), None if its bytes are gone."""
+        try:
+            with open(os.path.join(self.folder, "pictures", kept["sha"]), "rb") as f:
+                data = base64.b64encode(f.read()).decode()
+        except OSError:
+            return None
+        src = {"type": "base64", "media_type": kept.get("media_type") or "", "data": data}
+        return {"type": kept["kind"], "source": src, **({"title": kept["name"]} if kept["kind"] == "document" and
+                                                            kept.get("name") else {})}
 
     def dismiss(self, conn, msg):
         """An ask the person's dismissed, unanswered: out of the Inbox's top (Dismissed), its asker told so, and that
@@ -856,6 +1097,11 @@ class Inbox:
         quiet: its asker never told (to it, it's still waiting: asker_sees)."""
         ask, _s = self._find(conn, msg)
         now, hush = time.time(), bool(msg.get("quiet"))
+        if ask.get("question"):  # (its chat's questions: declined, as Skip does; nothing to tell it after)
+            if ask["status"] != "waiting":
+                raise ValueError(wording.say("inbox.not_waiting"))
+            self.server.answer_question(ask["session"], ask["question"], None)
+            hush = True
         with self.lock:
             if ask["status"] != "waiting":
                 raise ValueError(wording.say("inbox.not_waiting"))
@@ -870,7 +1116,7 @@ class Inbox:
         self.save()
         self.tell(ask)
         self.server.woken.set()
-        self.deliver()
+        self.deliver_soon()
         return {"ask": ask["id"]}
 
     def delivered(self, s, ids=None, before=None):
@@ -919,8 +1165,10 @@ class Inbox:
         with self.lock:
             if ask["status"] != "waiting":
                 raise ValueError(wording.say("inbox.not_waiting"))
+        if msg.get("bot") and msg.get("bot_host") and msg["bot_host"] != self.server.me["id"]:
+            return self._forwarded(ask, msg)  # (a Bot on another host: the head delivers it there, #436)
         if msg.get("bot"):
-            return self._to_bot(conn, ask, msg["bot"])
+            return self._to_bot(conn, ask, msg["bot"], note=msg.get("note"))
         if msg.get("model"):
             return self._to_model(ask, msg["model"], msg.get("effort"))
         with self.lock:
@@ -929,21 +1177,38 @@ class Inbox:
         self.tell(ask)
         return {"ask": ask["id"]}
 
-    def _to_bot(self, conn, ask, sid):
+    def _sent_text(self, ask, note=None, host=None):
+        """What a Bot an ask's forwarded to is told: the person's note, the ask, and how to answer it (host: the ask's,
+        for a Bot on another)."""
+        srv = self.server
+        head = wording.say("inbox.chat_sent", chat=ask.get("chat") or "", ask=ask["id"]) if is_chats(ask) else \
+            wording.say("inbox.bot_sent", task=ask["task_name"], ask=ask["id"], bot=ask.get("bot") or "Bot")
+        if host:
+            head += " " + wording.say("inbox.sent_host", host=srv.me["name"], id=srv.me["id"])
+        return "\n\n".join([*([wording.say("inbox.forward_note", note=note.strip())] if (note or "").strip() else []),
+                              head, said(ask)])
+
+    def _forwarded(self, ask, msg):
+        """An ask forwarded to a Bot on another host: kept as sent to it (its answer_ask, with this host, answers it);
+        the text it's to be told given back for the head to deliver there."""
+        with self.lock:
+            ask.update(sent_to=msg["bot"], sent_to_name=msg.get("bot_name") or "Bot", _sent_to_host=msg["bot_host"])
+        self.save()
+        self.tell(ask)
+        return {"ask": ask["id"], "deliver": self._sent_text(ask, msg.get("note"), host=True)}
+
+    def _to_bot(self, conn, ask, sid, note=None):
         srv = self.server
         with srv.lock:
             b = srv.sessions.get(sid)
             if b is None or b.deleting or not b.meta.get("bot") or not srv.access.allowed(conn, "manage_write", b):
                 raise ValueError(f"no Bot {sid} here")
             name = (b.meta.get("bot") or {}).get("name") or "Bot"
+            text = self._sent_text(ask, note)
             if is_chats(ask):
-                text = "\n\n".join((wording.say("inbox.chat_sent", chat=ask.get("chat") or "", ask=ask["id"]),
-                                     said(ask)))
                 sender = {"kind": "bot" if ask.get("bot") else "chat", "name": ask.get("chat") or "",
                           "host": srv.me["id"], "host_name": srv.me["name"], "session": ask["session"]}
             else:
-                text = "\n\n".join((wording.say("inbox.bot_sent", task=ask["task_name"], ask=ask["id"],
-                                                bot=ask.get("bot") or "Bot"), said(ask)))
                 sender = {"kind": "host", "name": wording.say("tasks.sender", name=ask["task_name"]),
                           "host": srv.me["id"], "host_name": srv.me["name"], "session": ask["session"],
                           "task": ask["task"], "run": ask["run"]}
@@ -1069,6 +1334,7 @@ class Inbox:
             return reply(kind, **fields)
         table = {"inbox_raise": (lambda: self.raise_(conn, msg), "inbox_raised"),
                  "inbox_revise": (lambda: self.revise(conn, msg), "inbox_raised"),
+                 "inbox_thread_reply": (lambda: self.thread_reply(conn, msg), "inbox_done"),
                  "inbox_withdraw": (lambda: self.withdraw(conn, msg), "inbox_done"),
                  "inbox_wait": (lambda: self.wait(conn, msg), "inbox_answered"),
                  "inbox_press": (lambda: self.press(conn, msg), "inbox_done"),

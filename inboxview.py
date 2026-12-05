@@ -8,7 +8,6 @@ row: PictureGrid, AskView.picture_button) and Route to…, a model's answer to c
 """
 import base64
 import collections
-import datetime
 import hashlib
 import os
 import re
@@ -29,19 +28,20 @@ import markdownview  # noqa: E402
 import pickers  # noqa: E402
 import videos  # noqa: E402
 from baudelib import providers as providerslib  # noqa: E402
-from baudelib import tokens, toolnames, wording  # noqa: E402
-from baudelib.client import chat_name  # noqa: E402
-from baudelib.tasks import number_of  # noqa: E402
+from baudelib import tokens, toolnames, wire, wording  # noqa: E402
+from baudelib.client import chat_name, unseen as turn_unseen  # noqa: E402
 from sessionlist import bot_picture, date_group, network, remote_info  # noqa: E402
 import widgets  # noqa: E402
 from boxdraft import BoxDraft  # noqa: E402  (its box's draft, as its host keeps it)
-from widgets import Spinner, discard, ensure_icons, load_settings, save_settings, toast  # noqa: E402
+from widgets import Spinner, clock_when, discard, ensure_icons, load_settings, save_settings, toast, walk  # noqa: E402
 
 HEAD_INSET = 18  # (px a heading's in from the cards' edge: where their text, and Pending's rows', start)
 CUT = 160  # (px of an ask's body shown in the Inbox's list before Show more)
 FADE = 48  # (px the cut fades over)
 PICTURE_BUTTON = 240  # (a picture button, at least, wide: as many to a row as fit, PICTURE_ROW at most)
 PICTURE_ROW = 3
+PEEK_S, PEEK_W, PEEK_H, PEEK_COLS = 3, 96, 60, 28  # (Running's pictures, #492: fetched again this often; its
+# browser's page this wide and its terminal this high, that many characters wide)
 PICTURE_TALL = 1.25  # (a picture button's picture, at most, this many times as tall as it's wide)
 PREVIEW_TALL = 88  # (a cut ask's pictures, a taste of them in a row by its Show more: this tall)
 PREVIEWS, PREVIEWS_PORTRAIT = 3, 4  # (that many of them at most: four where they're all portrait)
@@ -76,7 +76,6 @@ def css():
     border-radius: {tokens.px("radius.card")}px; }}  /* (in its chat: drawn as a tool call is, the inside's colour in it
     and the rule's border, as Meta's settings are Settings' turned inside out) */
 .ask-picture {{ border-radius: 12px; }}
-.sender-from link {{ color: inherit; text-decoration: none; }}  /* (#378: opens its chat, as it's clicked; not drawn as a link) */
 .ask-picture-frame {{ border-radius: 12px; border: 1px solid alpha(currentColor, 0.12); }}
 .ask-preview {{ border-radius: 10px; border: 1px solid alpha(currentColor, 0.12); }}
 .ask-number {{ min-width: 20px; min-height: 20px; padding: 0; border-radius: 99px; font-size: 0.85em;
@@ -98,17 +97,6 @@ button.ask-suggested {{ outline: 2px solid alpha(@accent_color, 0.8); outline-of
     Gtk.StyleContext.add_provider_for_display(display, p, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 2)
 
 
-def when(t):
-    """When an ask came, as the list says it: 09:12 today, Mon 09:12 this week, else 3 Nov."""
-    at = datetime.datetime.fromtimestamp(t)
-    now = datetime.datetime.now()
-    if at.date() == now.date():
-        return at.strftime("%H:%M")
-    if (now.date() - at.date()).days < 7:
-        return at.strftime("%a %H:%M")
-    return f"{at.day} {at.strftime('%b')}"
-
-
 def latest(ask):
     return ask["versions"][-1]
 
@@ -124,12 +112,58 @@ def title_of(version):
     return titled(version)
 
 
+ALERTS_SAID = set()  # (the usage alerts a toast's said, this run: each said once)
+
+
+def usage_alerts():
+    """Every reached host's usage alerts (baudelib.usagealerts: its subscriptions at 95% of a whole window, not
+    dismissed), with their host: [(remote, alert)]."""
+    return [(r, a) for r in network().remotes() if getattr(r, "state", None) == "alive"
+            for a in (getattr(r, "info", None) or {}).get("usage_alerts") or []]
+
+
+def usage_alert_line(alert, chats=True):
+    """An alert in words: Work is at 96% of its weekly limit · resets Fri 06:00 · 2 chats on it."""
+    import subscriptionparts
+    words = [wording.say("usage_alerts.five_hour" if alert.get("window") == "five_hour" else "usage_alerts.seven_day",
+                         name=alert.get("name") or "", percent=alert.get("percent"))]
+    if (resets := alert.get("resets")) is not None:
+        when = GLib.DateTime.new_from_unix_local(int(resets))
+        today = when.format("%Y-%m-%d") == GLib.DateTime.new_now_local().format("%Y-%m-%d")
+        clock = "%H:%M" if subscriptionparts.clock_24h() else "%-I:%M %p"
+        words.append(wording.say("usage_alerts.resets", time=when.format(clock if today else "%a " + clock)))
+    if chats:
+        words.append(wording.say("usage_alerts.chats", n=alert.get("chats") or 0))
+    return " · ".join(words)
+
+
+def asked_here(s):
+    """A chat waiting only on its model's questions, which its host has as an ask of the Inbox (BaudeInternal#477):
+    listed as that ask, not again under Pending."""
+    asks = s.get("asks") or []
+    return bool(asks) and all(a.get("tool") == "AskUserQuestion" for a in asks) and any(
+        a.get("question") and a.get("session") == s["id"] and a.get("server") is s.get("server") and
+        a.get("status") == "waiting" for a in network().asks())
+
+
 def waiting_count():
     """How many asks and chats wait on you across the mesh."""
     from baudelib.inbox import needs_you
     return sum(needs_you(a) for a in network().asks()) + sum(
         bool(s.get("state") == "waiting" or s.get("asks") or s.get("cut")) for s in network().sessions()
-        if not s.get("archived") and not s.get("draft"))
+        if not s.get("archived") and not s.get("draft") and not asked_here(s))
+
+
+def comment_item(comment, spacing):
+    """One of an ask's thread's messages: the person's words as a bubble, as they're drawn in a chat; the asking chat's
+    reply (by: reply_ask, BaudeInternal#478) as a normal thread's message, its name over its text, plain."""
+    if not comment.get("by"):
+        return markdownview.message_bubble(comment.get("text") or "", "ask-comment", spacing=spacing)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing, halign=Gtk.Align.FILL,
+                  css_classes=["ask-reply"])
+    box.append(Gtk.Label(label=comment["by"], xalign=0, css_classes=["heading"]))
+    box.append(markdownview.MarkdownView(comment.get("text") or ""))
+    return box
 
 
 def find_ask(key, aid):
@@ -620,77 +654,58 @@ class Previews(Gtk.Widget):
             x += box.width + self.GAP
 
 
-def field_rows(form):
-    """An ask's form as setting rows: {name: (row, read(), write(value))}. A text field fills its row's width (its
-    label in it); a number's entry at the row's end; on/off a check before its label (widgets.check_row); a
-    choice a drop-down."""
-    out = {}
-    for f in form:
-        title = f.get("label") or f["name"]
-        default = f.get("default")
-        if f["type"] == "bool":
-            row, check = widgets.check_row(title, default)
-            out[f["name"]] = (row, check.get_active, lambda v, check=check: check.set_active(bool(v)))
-        elif f["type"] == "choice":
-            choices = f.get("choices") or [""]
-            row = Adw.ComboRow(title=title, use_markup=False, model=Gtk.StringList.new(choices))
-            if default in choices:
-                row.set_selected(choices.index(default))
-            out[f["name"]] = (row, lambda row=row, c=choices: c[row.get_selected()],
-                              lambda v, row=row, c=choices: v in c and row.set_selected(c.index(v)))
-        elif f["type"] == "number":
-            entry = Gtk.Entry(valign=Gtk.Align.CENTER, width_request=150, input_purpose=Gtk.InputPurpose.NUMBER,
-                              text="" if default is None else str(default))
-            row = Adw.ActionRow(title=title, use_markup=False, activatable_widget=entry)
-            row.add_suffix(entry)
+def forward_popover(ask, request, done=None):
+    """Forward…'s popover (BaudeInternal#436): every Bot in the mesh (its picture, its name, its host after it,
+    narrowed as it's searched, as the Inbox's filters are, not under headings), a message to go with it, Forward. A Bot
+    on the ask's host is sent it by that host; one on another, by this head: its host told the ask's sent to it (what
+    to tell it, its answer), then that Bot's chat sent it (input). request(msg, then): the ask's host's."""
+    import uuid
+    from sessionlist import remote_name
+    pop = pickers.Palette(wording.say("inbox.search_bots"), lambda row: row.words, lambda _row: forward(),
+                          max_content_height=320)
+    box, lst = pop.box, pop.list
+    box.set_size_request(320, -1)
+    bots = sorted((s for s in network().sessions() if s.get("bot") and not s.get("archived")),
+                  key=lambda s: (chat_name(s) or "").lower())
+    for s in bots:
+        r, name = s["server"], chat_name(s) or wording.say("sidebar.bot")
+        row = Gtk.ListBoxRow()
+        line = Gtk.Box(spacing=8, margin_top=4, margin_bottom=4, margin_start=4, margin_end=8)
+        line.append(avatar(remote_info(s), name, size=24))
+        line.append(Gtk.Label(label=name, xalign=0, hexpand=True))
+        line.append(Gtk.Label(label=remote_name(r), css_classes=["dim-label", "caption"]))
+        row.set_child(line)
+        row.s, row.words = s, f"{name} {remote_name(r)}".lower()
+        lst.append(row)
+    note = Gtk.Entry(placeholder_text=wording.say("inbox.forward_note_hint"))
+    box.append(note)
+    go = Gtk.Button(label=wording.say("browser.forward"), css_classes=["suggested-action"], sensitive=False,
+                    halign=Gtk.Align.END)
+    lst.connect("row-selected", lambda _l, row: go.set_sensitive(row is not None))
+    box.append(go)
 
-            def read(entry=entry):
-                try:
-                    return number_of(entry.get_text())
-                except ValueError:
-                    return entry.get_text()
-            out[f["name"]] = (row, read, lambda v, entry=entry: entry.set_text("" if v is None else str(v)))
-        else:
-            row = Adw.EntryRow(title=title, use_markup=False, text="" if default is None else str(default))
-            out[f["name"]] = (row, row.get_text, lambda v, row=row: row.set_text("" if v is None else str(v)))
-    return out
+    def forward(*_):
+        row = lst.get_selected_row()
+        if row is None:
+            return
+        s, here, win = row.s, ask["server"], pop.get_root()  # (its window: said there, after it's gone)
+        msg = {"op": "inbox_route", "ask": ask["id"], "bot": s["id"], **({"note": t} if (t := note.get_text().strip()) else {})}
+        if s["server"] is not here:  # (another host's Bot: delivered there by this head)
+            msg |= {"bot_host": (s["server"].info or {}).get("id") or s["server"].key, "bot_name": chat_name(s) or ""}
 
-
-def route_menu(ask, pick_model, pick_bot):
-    """Route to…'s popover: Send to a Bot (that host's Bots), then Have a model answer (the ask's host's models, as the
-    model picker names them)."""
-    r = ask["server"]
-    view = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=6, margin_bottom=6)
-    pop = Gtk.Popover(child=view, has_arrow=False)
-
-    def heading(text):
-        view.append(Gtk.Label(label=text, xalign=0, css_classes=["heading", "dim-label"], margin_start=12,
-                              margin_end=12, margin_top=4, margin_bottom=2))
-
-    def item(icon, text, fn):
-        box = Gtk.Box(spacing=8)
-        box.append(icon)
-        box.append(Gtk.Label(label=text, xalign=0, css_classes=["body"]))
-        b = Gtk.Button(child=box, css_classes=["flat"])
-        b.connect("clicked", lambda *_: (pop.popdown(), fn()))
-        view.append(b)
-
-    bots = sorted((s for s in r.sessions.values() if s.get("bot") and not s.get("archived")),
-                  key=lambda s: ((s.get("bot") or {}).get("name") or "").lower())
-    if bots:  # (the Bots first: BaudeInternal#360)
-        heading(wording.say("inbox.send_to_bot"))
-        for s in bots:
-            name = (s.get("bot") or {}).get("name") or chat_name(s) or "Bot"
-            item(avatar(remote_info({**s, "server": r}), name), name, lambda s=s: pick_bot(s["id"]))
-        view.append(Gtk.Separator(margin_top=4, margin_bottom=4))
-    listed = r.info.get("models") or []
-    models = [m for m in listed if isinstance(m, dict) and isinstance(m.get("value"), str)
-              and m["value"] not in providerslib.DEFAULTS]
-    heading(wording.say("inbox.have_model_answer"))
-    for m in models[:12]:
-        name = providerslib.model_name(m["value"], listed)
-        icon = Gtk.Image(icon_name=pickers.model_icon(m["value"], name) or "baude-model-claude-symbolic")
-        item(icon, name, lambda m=m: pick_model(m["value"]))
+        def sent(reply):
+            if reply.get("deliver"):  # (told there: refused or gone, said, to forward it again)
+                name, where = chat_name(s) or wording.say("sidebar.bot"), remote_name(s["server"])
+                s["server"].request({"op": "input", "session": s["id"], "msg": {
+                    "type": "user", "uuid": str(uuid.uuid4()),
+                    "message": {"role": "user", "content": reply["deliver"]}}},
+                    lambda r: r.get("op") == "error" and win is not None and toast(win, wording.say(
+                        "inbox.forward_failed", bot=name, host=where, why=r.get("error") or "")))
+            if done is not None:
+                done(reply)
+        pop.popdown()
+        request(msg, sent)
+    go.connect("clicked", forward)
     return pop
 
 
@@ -779,7 +794,7 @@ class AskView(Gtk.Box):
             self.more.set_visible(False)
         self.top.set_visible(not self.no_sender or self.state.get_visible())
         if key != self.drawn:
-            kept = {name: read() for name, (_row, read, _w) in self.fields.items()}
+            kept = self.values()
             self.drawn = key
             self.draw_body()
             self.draw_form(kept)
@@ -812,8 +827,8 @@ class AskView(Gtk.Box):
             box.remove(child)
         since = self.ask["versions"][-1].get("at") or 0  # (what you wrote to this version: the rest's in its thread)
         for comment in [c for c in self.ask.get("comments") or [] if (c.get("at") or 0) >= since]:
-            bubble = markdownview.message_bubble(comment["text"], "ask-comment", spacing=4)
-            if comment.get("pending"):
+            bubble = comment_item(comment, spacing=4)
+            if comment.get("pending") and not comment.get("by"):
                 bubble.append(self._pending_row(self.ask, comment["id"]))
             box.append(bubble)
 
@@ -821,10 +836,7 @@ class AskView(Gtk.Box):
         menu, hist = Gio.Menu(), Gio.Menu()
         for n in range(len(self.ask["versions"]), 0, -1):
             v = self.ask["versions"][n - 1]
-            when_ = datetime.datetime.fromtimestamp(v["at"])
-            day = wording.say("sidebar.today").lower() if when_.date() == datetime.date.today() else \
-                when_.strftime("%a")
-            item = Gio.MenuItem.new(wording.say("inbox.version_at", n=str(n), when=f"{day} {when_:%H:%M}"), None)
+            item = Gio.MenuItem.new(wording.say("inbox.version_at", n=str(n), when=clock_when(v["at"])), None)
             item.set_action_and_target_value("ask.version", GLib.Variant.new_string(str(n)))
             hist.append_item(item)
         if not getattr(self, "threaded", False):  # (an ask's own tab: its versions a thread above or below it)
@@ -902,12 +914,12 @@ class AskView(Gtk.Box):
             self.form_box.remove(c)
             discard(c)
         form = self.ask["versions"][self.shown_n - 1]["form"]
-        self.fields = field_rows(form)
+        self.fields = {f["name"]: widgets.field_row(f, wide_text=True) for f in form}
         if not form:
             self.form_box.set_visible(False)
             return
         group = Adw.PreferencesGroup()
-        for name, (row, _read, write) in self.fields.items():
+        for name, (row, _read, write, _valid, _entry) in self.fields.items():
             group.add(row)
             if name in kept:
                 write(kept[name])
@@ -953,12 +965,10 @@ class AskView(Gtk.Box):
             self.pictures_row.append(grid)
         self.show_pictures()
         self.buttons_row.append(wrap)
-        route = Gtk.MenuButton(label=wording.say("inbox.route_to"), css_classes=["flat"], valign=Gtk.Align.START,
-                               tooltip_text=wording.say("inbox.route_tip"), always_show_arrow=True)
-        route.set_create_popup_func(lambda m: m.set_popover(route_menu(
-            self.ask, lambda model: self.request({"op": "inbox_route", "ask": self.ask["id"], "model": model}),
-            lambda bot: self.request({"op": "inbox_route", "ask": self.ask["id"], "bot": bot}))))
-        self.route = route
+        route = Gtk.MenuButton(label=wording.say("inbox.forward_menu"), css_classes=["flat"], valign=Gtk.Align.START,
+                               tooltip_text=wording.say("inbox.forward_tip"), always_show_arrow=True)
+        route.set_create_popup_func(lambda m: m.set_popover(forward_popover(self.ask, self.request)))
+        self.route = route  # (Forward…, in place of Route to…: #436)
         def dismissed(quiet):
             self.request({"op": "inbox_dismiss", "ask": self.ask["id"], **({"quiet": True} if quiet else {})},
                          lambda r: r.get("op") != "error" and self.concluded is not None and self.concluded())
@@ -1053,7 +1063,7 @@ class AskView(Gtk.Box):
 
     # ---- the form
     def values(self):
-        return {name: read() for name, (_row, read, _w) in self.fields.items()}
+        return {name: f[1]() for name, f in self.fields.items()}
 
     def fill(self, values):
         """values written into the form (a model's answer, Meta's fill_ask): what didn't fit, {name: why}."""
@@ -1107,7 +1117,7 @@ class AskCard(Gtk.Box):
     """An ask in the Inbox's list: its title, when and the waiting dot (a stopped one: struck through, and Not
     answered — the task stopped), then the ask itself, cut a few lines down."""
 
-    def __init__(self, win, ask, opened):
+    def __init__(self, win, ask, opened, reply=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, css_classes=["card", "ask-card"])
         from sessionsidebar import StatusDot
         self.win, self.ask = win, ask
@@ -1123,6 +1133,15 @@ class AskCard(Gtk.Box):
         head.append(self.at)
         self.dot = StatusDot("waiting")
         head.append(self.dot)
+        if reply is not None:  # (in its chat: answered in words from the chat's own box, BaudeInternal#499)
+            go = Gtk.Button(css_classes=["flat", "ask-reply"], valign=Gtk.Align.CENTER,
+                            tooltip_text=wording.say("inbox.reply_tip"))
+            inner = Gtk.Box(spacing=5)
+            inner.append(Gtk.Image.new_from_icon_name("mail-reply-sender-symbolic"))
+            inner.append(Gtk.Label(label=wording.say("inbox.reply")))
+            go.set_child(inner)
+            go.connect("clicked", lambda *_: reply(self.ask))
+            head.append(go)
         self.append(head)
         self.view = AskView(win, ask, cut=True)
         self.append(self.view)
@@ -1133,16 +1152,29 @@ class AskCard(Gtk.Box):
         self.add_controller(touch)
         self.update(ask)
 
+    query = ""  # (the Inbox's search: shaded in the title, #471)
+
+    def draw_title(self, query=None):
+        """Its title (a stopped one's struck through), what the Inbox's searched for shaded in it as the sidebar's
+        search shades it (BaudeInternal#471)."""
+        import chatfind
+        if query is not None:
+            self.query = query
+        ask = self.ask
+        title = title_of(latest(ask)) or asker(ask)
+        if ask.get("status") == "stopped":
+            self.title_label.set_markup(f"<s>{GLib.markup_escape_text(title)}</s>")
+        else:
+            self.title_label.set_attributes(None)
+            self.title_label.set_label(title)
+        self.title.set_tooltip_text(title)
+        chatfind.shade_found(self.title_label, self.query)
+
     def update(self, ask):
         self.ask = ask
         gone = ask.get("status") == "stopped"
-        title = title_of(latest(ask)) or asker(ask)
-        if gone:
-            self.title_label.set_markup(f"<s>{GLib.markup_escape_text(title)}</s>")
-        else:
-            self.title_label.set_label(title)
-        self.title.set_tooltip_text(title)
-        self.at.set_label(when(ask["at"]))
+        self.draw_title()
+        self.at.set_label(clock_when(ask["at"]))
         self.at.set_visible(not gone)
         done = ask.get("status") in ("answered", "withdrawn")
         if done:
@@ -1196,6 +1228,18 @@ class InboxPage(Gtk.ScrolledWindow):
         self.win, self.cards = win, {}
         self.col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin_top=18, margin_bottom=18,
                            margin_start=28, margin_end=28)
+        # (at its top left: words to find, which Bots', which hosts': its asks, Pending and Running alike, the words
+        # shaded where they're found, as the sidebar's search shades them, BaudeInternal#471)
+        bar = Gtk.Box(spacing=6, halign=Gtk.Align.START)
+        self.search = Gtk.SearchEntry(placeholder_text=wording.say("inbox.search"), width_chars=26)
+        self.search.connect("search-changed", lambda *_: self.refilter())
+        bar.append(self.search)
+        same = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.VERTICAL)  # (the filters as tall as the search box)
+        same.add_widget(self.search)
+        for f in (self.bots_filter(), self.running_hosts()):
+            same.add_widget(f)
+            bar.append(f)
+        self.col.append(bar)
         self.asks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (what waits on you: no heading)
         self.col.append(self.asks_box)
         self.pending_label = Gtk.Box(css_classes=["session-sidebar"], visible=False)  # (Queued: headed as the rest)
@@ -1236,10 +1280,92 @@ class InboxPage(Gtk.ScrolledWindow):
     def open_ask(self, ask):
         self.win.open_ask(ask["server"].key, ask["id"])
 
-    def open_chat(self, info, tasks=False):
+    def doing_row(self, s, info):
+        """What a working chat in Running is doing, under its row (BaudeInternal#492): its turn's latest tool calls in
+        plain words, the newest last and the older dimmed, a line each; at their right, small, what its tools look at
+        (peek: its browser's page, its terminal's last lines), fetched again every PEEK_S while it's shown. Opening it
+        opens the chat; its browser's picture, the chat with its Browser page."""
+        row = Gtk.ListBoxRow(activatable=True)
+        outer = Gtk.Box(spacing=8, margin_start=10 + pickers.TreeList.INDENT, margin_end=10, margin_bottom=4)
+        lines = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True, valign=Gtk.Align.START,
+                        css_classes=["running-doing"])
+        doing = s.get("doing") or []
+        for i, d in enumerate(doing):
+            line = Gtk.Label(label=d.get("text") or "", xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                             css_classes=["caption"] + (["dim-label"] if i < len(doing) - 1 else []))
+            line.set_tooltip_text(d.get("text") or "")
+            lines.append(line)
+        outer.append(lines)
+        pics = Gtk.Box(spacing=6, valign=Gtk.Align.START)
+        outer.append(pics)
+        row.set_child(outer)
+        row.info = info
+        remote = s.get("server")
+        if s.get("peeks") and remote is not None and wire.takes(getattr(remote, "info", None), "peek"):
+            row.peek = (remote, s["id"], pics, info)
+            self.peek(row)
+            if getattr(self, "peeking", None) is None:
+                self.peeking = GLib.timeout_add_seconds(PEEK_S, self.peek_all)
+        return row
+
+    def peek_all(self):
+        """Every Running row with pictures fetched again, while the Inbox is shown (BaudeInternal#492)."""
+        rows = [r for r in self.others if getattr(r, "peek", None) is not None]
+        if not rows:
+            self.peeking = None
+            return False
+        if self.get_mapped():
+            for r in rows:
+                self.peek(r)
+        return True
+
+    def peek(self, row):
+        remote, sid, pics, info = row.peek
+        remote.request({"op": "peek", "session": sid}, lambda r: self.peeked(pics, info, r))
+
+    def peeked(self, pics, info, reply):
+        """peek's answer drawn at a Running row's right, small: its browser's page, its terminal's last lines; each
+        made once and changed in place as the next answer comes (never blank between)."""
+        if reply.get("op") != "peek" or pics.get_root() is None:
+            return
+        from imageviews import FixedPicture
+        from widgets import fit_size, scaled_texture, screen_scale
+        b, term = reply.get("browser") or {}, reply.get("terminal")
+        try:
+            data = base64.b64decode(b["jpeg"]) if b.get("jpeg") else None
+            tex = scaled_texture(data, PEEK_W, screen_scale(pics)) if data else None
+        except (ValueError, GLib.Error):
+            tex = None
+        pic, label = getattr(pics, "page_pic", None), getattr(pics, "term_label", None)
+        if tex is not None and pic is None:
+            pic = pics.page_pic = FixedPicture(size=fit_size(tex.get_width(), tex.get_height(), PEEK_W),
+                                               load=lambda _scale: pics.page_tex)
+            pic.add_css_class("running-peek")
+            pic.set_tooltip_text(wording.say("inbox.peek_browser"))
+            click = Gtk.GestureClick()
+            click.connect("released", lambda *_: self.open_chat(info, page="browser"))
+            pic.add_controller(click)
+            pics.prepend(pic)
+        if pic is not None:
+            pics.page_tex = tex
+            Gtk.Picture.set_paintable(pic, tex)
+            pic.set_visible(tex is not None)
+        if term and label is None:
+            label = pics.term_label = Gtk.Label(xalign=0, yalign=0, ellipsize=Pango.EllipsizeMode.END,
+                                                max_width_chars=PEEK_COLS,
+                                                css_classes=["monospace", "running-peek", "running-peek-terminal"])
+            label.set_size_request(-1, PEEK_H)
+            pics.append(label)
+        if label is not None:
+            label.set_label("\n".join((term or [])[-3:]))
+            label.set_visible(bool(term))
+
+    def open_chat(self, info, tasks=False, page=None):
+        """A chat opened from the Inbox; page: a page of its side panel beside it (a task's run: its Bot's Tasks; a
+        Running picture of its browser: Browser)."""
         self.win.show_chat()
-        if tasks:  # (a task's run: its Bot's Tasks page beside its chat)
-            self.win.show_panel(True, "tasks")
+        if tasks or page:
+            self.win.show_panel(True, "tasks" if tasks else page)
         if info["id"] == self.win.session_id:
             return
         self.win.open_remote_soon(info)
@@ -1277,10 +1403,24 @@ class InboxPage(Gtk.ScrolledWindow):
                 gone.append(card)
             else:
                 prev[group] = card
-        self.pending_label.set_visible(prev[self.pending_box] is not None)
+        q = self.search.get_text().strip()
+        for card in self.cards.values():  # (the filters: hidden, not made again, a card keeps what's open in it;
+            a = card.ask                   # the words searched for shaded in its title, #471)
+            card.set_visible(self.wanted("local" if getattr(a["server"], "mine", False) else a["server"].key,
+                                         asker(a) if a.get("bot") or a.get("run") else None, title_of(latest(a)),
+                                         latest(a).get("body"), asker(a)))
+            if card.query != q:
+                card.draw_title(q)
+
+        self.pending_label.set_visible(any(c.get_parent() is self.pending_box and c.get_visible()
+                                           for c in self.cards.values()))
         self.fill_dismissed(gone)
         self.fill_others()
-        self.empty.set_visible(not asks and self.others.get_first_child() is None)
+        shown = any(c.get_visible() for c in self.cards.values()) or self.others.get_first_child() is not None
+        self.empty.set_label(wording.say("inbox.nothing") if not asks or not self.search.get_text().strip() and
+                             self.bots_filter().picked() == "all" and self.running_hosts().picked() == "all"
+                             else wording.say("find.no_matches"))  # (all of it filtered away: said, #471)
+        self.empty.set_visible(not shown)
 
     def toggle_dismissed(self):
         self.dismissed_open = not self.dismissed_open
@@ -1318,34 +1458,65 @@ class InboxPage(Gtk.ScrolledWindow):
         self.dismissed_label.set_visible(bool(gone))
         self.dismissed_box.set_visible(bool(gone) and self.dismissed_open)
 
+    def bots_filter(self):
+        """Which Bots' asks and chats are shown (hostfilter's menu, its things the Bots asking or listed)."""
+        if getattr(self, "bots", None) is None:
+            import hostfilter
+            self.bots = hostfilter.HostsFilter(self.win, "inbox_bots", self.refilter, every=True, items=inbox_bots,
+                                               words={"tip": wording.say("inbox.bots_tip"),
+                                                      "all": wording.say("inbox.all_bots"),
+                                                      "none": wording.say("inbox.no_bots"),
+                                                      "search": wording.say("inbox.search_bots")},
+                                               faces=bot_face, adds=True, quiet=True)  # (as the model picker: #565)
+        return self.bots
+
+    def wanted(self, host, bot, *texts):
+        """Whether something's shown under the filters: its host's key, its Bot's name (None: not a Bot's), and its
+        words, any of which may have the words searched for."""
+        hosts, bots = self.running_hosts().picked(), self.bots_filter().picked()
+        q = self.search.get_text().strip().lower() if getattr(self, "search", None) is not None else ""
+        return (hosts == "all" or host in hosts) and (bots == "all" or bot in bots) and \
+            (not q or any(q in (t or "").lower() for t in texts))
+
     def running_hosts(self):
         """Running's host filter (hostfilter's, kept as inbox_running_hosts): made once, as Running's first drawn."""
-        if getattr(self, "hosts_filter", None) is None:
+        if getattr(self, "hosts_filter", None) is None:  # (the whole Inbox's now, at its top: #471)
             import hostfilter
-            self.hosts_filter = hostfilter.HostsFilter(self.win, "inbox_running_hosts", self.refilter, every=True)
-            self.hosts_filter.add_css_class("flat")
-            self.hosts_filter.add_css_class("dim-label")  # (quiet beside the heading, as its own words are)
-            self.hosts_filter.add_css_class("caption")
+            self.hosts_filter = hostfilter.HostsFilter(self.win, "inbox_running_hosts", self.refilter, every=True,
+                                                       adds=True, quiet=True)  # (a click adds a host, as the Bots': #565)
         return self.hosts_filter
 
     def refilter(self):
         self.others_key = None
-        self.fill_others()
+        self.refresh()
 
     def fill_others(self):
         listed = [s for s in network().sessions() if not s.get("archived") and not s.get("draft")]
-        pending = [s for s in listed if s.get("state") == "waiting" or s.get("asks") or s.get("cut")]
-        every = self.running_hosts().picked() == "all"
-        shown = {key for key, _where, _name in self.running_hosts().shown()}
+        # (and each chat whose last turn's end nobody's seen yet: its blue dot at the right, gone as it's opened and
+        # read, BaudeInternal#442: what its notification's about is here too)
+        pending = [s for s in listed if s.get("state") == "waiting" or s.get("asks") or s.get("cut") or
+                   turn_unseen(s) and s.get("state") != "working" and
+                   getattr(s.get("server"), "state", None) == "alive"]  # (a gone host's: not known to be unread now)
+        shown = lambda s: self.wanted(host_key_of(s), chat_name(s) if s.get("bot") else None, chat_name(s))  # noqa: E731
         at_work = [s for s in listed if (s.get("state") == "working" or s.get("task_runs")) and s not in pending]
-        running = [s for s in at_work if every or host_key_of(s) in shown]  # (filtered to none: its heading stays)
+        pending = [s for s in pending if shown(s) and not asked_here(s)]  # (the Inbox's filters: #471)
+        running = [s for s in at_work if shown(s)]  # (filtered to none: its heading stays)
         def up(s):  # (its host there now or not: rows drawn while it was gone drawn again as it's back, #376)
             return getattr(s.get("server") or s.get("remote"), "state", None)
-        key = tuple((s["id"], s.get("state"), s.get("cut"), up(s),
+        key = tuple((s["id"], s.get("state"), s.get("cut"), up(s), turn_unseen(s),
                      tuple((a.get("request_id"), a.get("tool"), str(a.get("input"))) for a in s.get("asks") or []))
                     for s in pending) + \
-            ("|", bool(at_work)) + tuple((s["id"], up(s), s.get("state"), s.get("model"), str(s.get("task_runs")))
-                                         for s in running)
+            ("|", bool(at_work)) + tuple((s["id"], up(s), s.get("state"), s.get("model"), str(s.get("task_runs")),
+                                          str(s.get("doing")))
+                                         for s in running) + ("|", self.search.get_text().strip())
+        alerts = usage_alerts()
+        key += ("|",) + tuple((r.key, a.get("key"), a.get("window"), a.get("percent"), a.get("resets"), a.get("chats"))
+                              for r, a in alerts)
+        for r, a in alerts:  # (a new one said once in a toast too, BaudeInternal#543)
+            said = (r.key, a.get("key"), a.get("window"), a.get("resets"))
+            if said not in ALERTS_SAID:
+                ALERTS_SAID.add(said)
+                toast(self, usage_alert_line(a, chats=False))
         if key == self.others_key:
             return
         self.others_key = key
@@ -1354,15 +1525,19 @@ class InboxPage(Gtk.ScrolledWindow):
             discard(row)
         sidebar = getattr(self.win, "sidebar", None)
         folded = set(load_settings().get("inbox_folded") or ())  # (Pending, Running: folded as the person left them)
+        if alerts and sidebar is not None:  # (Warnings: its subscriptions near a limit, each dismissed for everyone)
+            box = markdownview.group_header(wording.say("usage_alerts.warnings"), "warnings" in folded,
+                                            lambda: self.fold("warnings"))
+            box.set_margin_top(tokens.px("rows.header-top"))
+            box.set_margin_start(tokens.px("rows.header-start"))
+            self.others.append(Gtk.ListBoxRow(child=box, activatable=False, selectable=False))
+            for r, a in alerts if "warnings" not in folded else ():
+                self.others.append(self.alert_row(r, a))
         for name, heading, group in (("pending", wording.say("inbox.pending_requests"), pending),
                                      ("running", wording.say("signal.running"), running)):
-            if not (group or group is running and at_work) or sidebar is None:  # (Running filtered to none: its heading,
-                continue                                                         # and its filter, still there)
+            if not group or sidebar is None:  # (none shown: no heading; the filters are at the Inbox's top, #471)
+                continue
             box = markdownview.group_header(heading, name in folded, lambda name=name: self.fold(name))
-            if group is running:  # (which hosts' it lists: #519)
-                if (f := self.running_hosts()).get_parent() is not None:
-                    f.get_parent().remove(f)
-                box.append(f)
             box.set_margin_top(tokens.px("rows.header-top"))
             box.set_margin_start(tokens.px("rows.header-start"))
             self.others.append(Gtk.ListBoxRow(child=box, activatable=False, selectable=False))
@@ -1399,20 +1574,47 @@ class InboxPage(Gtk.ScrolledWindow):
                                             css_classes=["flat"])
                             go.connect("clicked", lambda _b, session=s, host=remote: self.continue_cut(host, session))
                             row.get_child().append(go)
-                    row.dot.set_state("waiting")
+                    row.dot.set_state("waiting" if s.get("cut") or s.get("state") == "waiting" or s.get("asks")
+                                      else "done")
                 else:
                     row.dot.set_state("working" if s.get("state") == "working" else "inactive")
-                    tag = Gtk.Label(label=running_said(s), valign=Gtk.Align.CENTER, ellipsize=Pango.EllipsizeMode.END,
-                                    max_width_chars=34)  # (its model and host: what runs it, where, #519)
-                    tag.add_css_class("row-tag")
-                    before_dot(row, tag)
+                    model, host = running_said(s)  # (what runs it, where: #519; the model by its icon, #557)
+                    if model:
+                        before_dot(row, model_tag(s.get("model") or "", model))
+                    if host:
+                        tag = Gtk.Label(label=host, valign=Gtk.Align.CENTER, ellipsize=Pango.EllipsizeMode.END,
+                                        max_width_chars=20)
+                        tag.add_css_class("row-tag")
+                        before_dot(row, tag)
                 row.info = info
+                if q := self.search.get_text().strip():  # (the words searched for shaded, as in the sidebar)
+                    import chatfind
+                    if (title := next((w for w in walk(row) if isinstance(w, pickers.FadeLabel)), None)) is not None:
+                        chatfind.shade_found(title, q)
                 self.others.append(row)
+                if group is running and s.get("state") == "working" and (s.get("doing") or s.get("peeks")):
+                    self.others.append(self.doing_row(s, info))  # (what it's doing, and looks at: #492)
                 for run in s.get("task_runs") or [] if group is running else []:  # (its tasks' runs under it: #530)
                     self.others.append(task_run_row(run, row, info))
 
+    def alert_row(self, remote, alert):
+        """A usage alert: its sign, its words (whose, how far, when it resets, how many chats are on it), Dismiss."""
+        box = Gtk.Box(spacing=8, margin_start=tokens.px("rows.header-start"), margin_end=6, margin_top=2, margin_bottom=2)
+        box.append(Gtk.Image.new_from_icon_name("dialog-warning-symbolic"))
+        line = Gtk.Label(label=usage_alert_line(alert), xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
+        line.set_tooltip_text(line.get_label())
+        box.append(line)
+        go = Gtk.Button(label=wording.say("code_apart.dismiss"), valign=Gtk.Align.CENTER, css_classes=["flat"],
+                        tooltip_text=wording.say("usage_alerts.dismiss_tip"))
+        go.connect("clicked", lambda _b: remote.request({"op": "usage_alert_dismiss", "key": alert.get("key"),
+                                                         "window": alert.get("window"), "resets": alert.get("resets")}))
+        box.append(go)
+        row = Gtk.ListBoxRow(child=box, activatable=False, selectable=False)
+        row.add_css_class("usage-alert")
+        return row
+
     def fold(self, name):
-        """Pending's or Running's arrow: that section folded, or opened, and kept so."""
+        """Warnings', Pending's or Running's arrow: that section folded, or opened, and kept so."""
         folded = set(load_settings().get("inbox_folded") or ())
         folded ^= {name}
         save_settings(inbox_folded=sorted(folded))
@@ -1438,6 +1640,19 @@ class InboxPage(Gtk.ScrolledWindow):
                        lambda reply: toast(self, wording.say("inbox.not_waiting")) if reply.get("op") == "error" else None)
 
 
+def inbox_bots(_win=None):
+    """The Bots the Inbox can show the asks and chats of, [(name, None, name)]: those asking, and those listed."""
+    names = {asker(a) for a in network().asks() if a.get("bot") or a.get("run")}
+    names |= {chat_name(s) for s in network().sessions() if s.get("bot") and not s.get("archived")}
+    return [(n, None, n) for n in sorted(n for n in names if n)]
+
+
+def bot_face(_key, _where, name):
+    """A Bot's picture at its left in the Inbox's Bots filter (its initials till it comes)."""
+    s = next((s for s in network().sessions() if s.get("bot") and not s.get("archived") and chat_name(s) == name), None)
+    return avatar(remote_info(s) if s is not None else None, name, size=18)
+
+
 def host_key_of(s):
     """The key a listed chat's host goes by in a hosts filter (hostfilter's): local for this machine's."""
     r = s.get("server") or s.get("remote")
@@ -1445,11 +1660,21 @@ def host_key_of(s):
 
 
 def running_said(s):
-    """What a running chat runs on, as Running's rows say it: its model, then its host."""
+    """What a running chat runs on, as Running's rows say it: (its model's name, its host's)."""
     from sessionlist import THIS_MACHINE, remote_name
     r = s.get("server") or s.get("remote")
     model = providerslib.model_name(s.get("model") or "", ((r.info or {}).get("models") if r is not None else None) or ())
-    return " · ".join(x for x in (model, THIS_MACHINE if r is None or r.mine else remote_name(r)) if x)
+    return model, THIS_MACHINE if r is None or r.mine else remote_name(r)
+
+
+def model_tag(value, name):
+    """A model as a row says what runs it: its family's icon, then its name, quiet, not in a pill (BaudeInternal#557)."""
+    box = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER, css_classes=["row-model"])
+    if (icon := pickers.model_icon(value, name)) is not None:
+        box.append(Gtk.Image.new_from_icon_name(icon))
+    box.append(Gtk.Label(label=name, ellipsize=Pango.EllipsizeMode.END, max_width_chars=22,
+                         css_classes=["dim-label", "caption"]))
+    return box
 
 
 def task_run_row(run, under, info):
@@ -1552,7 +1777,14 @@ class AskPage(Gtk.Box):
         self.scroll = Gtk.ScrolledWindow(child=clamped(col), vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.append(self.scroll)
         bot = asker(ask) if not ask.get("run") else ask.get("bot") or "Bot"  # (the asking chat, or task's Bot)
-        self.writing = composerview.Composer(send_tip=wording.say("inbox.send_to", bot=bot))
+        attach = Gtk.Button(icon_name="list-add-symbolic", tooltip_text=wording.say("attachments.attach_tip"),
+                            css_classes=["flat"])  # (images and PDFs with what's written, as a chat's box: #546)
+        self.writing = composerview.Composer(buttons=[attach], send_tip=wording.say("inbox.send_to", bot=bot))
+        from chatinput import AttachTray
+        self.tray = AttachTray(self.writing.input, note=lambda t: toast(self, t), only=("image", "pdf"))
+        attach.connect("clicked", lambda *_: self.tray.pick(self.get_root()))
+        self.writing.input.connect("paste-clipboard", lambda v: self.tray.paste() and v.stop_emission_by_name(
+            "paste-clipboard"))
         self.writing.set_margin_start(20)
         self.writing.set_margin_end(20)
         self.writing.set_margin_bottom(10)
@@ -1560,6 +1792,8 @@ class AskPage(Gtk.Box):
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._key)
         self.writing.input.add_controller(keys)
+        self.tray.strip.set_margin_start(20)
+        self.append(self.tray.strip)
         self.append(self.writing)
         buf = self.writing.input.get_buffer()
         self.putting, self.enter_id = False, None
@@ -1654,7 +1888,8 @@ class AskPage(Gtk.Box):
 
     def send(self):
         text = self.writing.text().strip()
-        if not text or self.writing.gates:
+        atts = [b for a in self.tray.items if (b := a.block()) is not None]
+        if not text and not atts or self.writing.gates:
             return
         buf = self.writing.input.get_buffer()
 
@@ -1666,9 +1901,12 @@ class AskPage(Gtk.Box):
                 buf.set_text("")
             finally:
                 self.enter_id = None
+            if reply.get("op") != "error":
+                self.tray.set_items([])
             if own and reply.get("op") != "error":
                 self.conclude()
-        self.view.request({"op": "inbox_say", "ask": self.aid, "text": text}, done)
+        self.view.request({"op": "inbox_say", "ask": self.aid, "text": text,
+                           **({"attachments": atts} if atts else {})}, done)
 
     def draw_thread(self, ask):
         """Its thread, oldest first, under Changes | Whole (for every version at once): each earlier version, what it
@@ -1693,8 +1931,9 @@ class AskPage(Gtk.Box):
             self.thread.append(toggles)
         for _at, kind, it in sorted(items, key=lambda x: x[0]):
             if kind == "comment":
-                bubble = markdownview.message_bubble(it.get("text") or "", "ask-comment", spacing=2)
-                bubble.append(Gtk.Label(label=when(it.get("at") or 0), xalign=1, css_classes=["dim-label", "caption"]))
+                bubble = comment_item(it, spacing=2)
+                bubble.append(Gtk.Label(label=clock_when(it.get("at") or 0), xalign=0 if it.get("by") else 1,
+                                        css_classes=["dim-label", "caption"]))
                 self.thread.append(bubble)
             else:
                 self.thread.append(self.version_item(ask, it, mode))
@@ -1713,7 +1952,7 @@ class AskPage(Gtk.Box):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, css_classes=["ask-thread-item"])
         head = Gtk.Box(spacing=8)
         head.append(Gtk.Label(label=wording.say("inbox.version_n", n=str(n)), css_classes=["heading"]))
-        head.append(Gtk.Label(label=when(v["at"]), css_classes=["dim-label", "caption"], hexpand=True, xalign=0))
+        head.append(Gtk.Label(label=clock_when(v["at"]), css_classes=["dim-label", "caption"], hexpand=True, xalign=0))
         box.append(head)
         if mode == "changes" and n > 1:
             box.append(botmemory.review(self.win, ask["versions"][n - 2]["body"], v["body"]))
@@ -1808,13 +2047,42 @@ def run_log(ask, limit=60):
     return "\n".join(lines)
 
 
+class ReplyBar(Gtk.Box):
+    """Over a chat's box while what's written there answers one of its asks (AskCard's Reply, BaudeInternal#499): the
+    reply sign and the ask's subject, quiet, as Discord's and Slack's say what's replied to; × and what's sent goes to
+    the chat again."""
+
+    def __init__(self):
+        super().__init__(spacing=6, visible=False, css_classes=["reply-bar"])
+        self.ask = None
+        self.append(Gtk.Image.new_from_icon_name("mail-reply-sender-symbolic"))
+        self.subject = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
+                                 css_classes=["caption", "reply-subject"])
+        self.append(self.subject)
+        off = Gtk.Button(icon_name="window-close-symbolic", css_classes=["flat", "circular", "reply-off"],
+                         valign=Gtk.Align.CENTER, tooltip_text=wording.say("inbox.reply_off"))
+        off.connect("clicked", lambda *_: self.clear())
+        self.append(off)
+
+    def set_ask(self, ask):
+        self.ask = ask
+        self.subject.set_label(ask_tab_title(ask))  # (its subject, as its tab says it)
+        self.set_visible(True)
+
+    def clear(self):
+        self.ask = None
+        self.set_visible(False)
+
+
 class AskInChat(Gtk.Box):
     """An ask a chat's agent made (its ask_user or revise_ask call), shown in the chat as the Inbox shows it (AskCard:
     its title, its body cut, its form and buttons, live), under the call's card; once it's answered, or gone from the
     Inbox, Answered in its place. Followed while it's in the window (the network's changes)."""
 
-    def __init__(self, aid, shown=None):
+    def __init__(self, aid, shown=None, question=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=["ask-in-chat"])
+        # (question: (host, chat, request id) of its model's AskUserQuestion call, whose ask its host made: #477)
+        self.question = question
         self.aid, self.card, self.seen, self.shown = aid, None, False, shown  # (shown(on): its card in the call's
         # place, or not: the call's own then, as it's out of the Inbox, answered)
         self.done = Gtk.Label(xalign=0, css_classes=["dim-label"], visible=False,
@@ -1825,6 +2093,10 @@ class AskInChat(Gtk.Box):
 
     def find(self):
         """The ask, while it waits on the person (answered, or Dismissed: the call's own card, Answered)."""
+        if self.question is not None:
+            r, sid, rid = self.question
+            return next((a for a in network().asks() if a.get("question") == rid and a.get("session") == sid and
+                         a.get("server") is r and a.get("status") == "waiting"), None)
         return next((a for a in network().asks() if a.get("id") == self.aid and a.get("status") in
                      ("waiting", "stopped")), None)
 
@@ -1868,14 +2140,22 @@ class AskInChat(Gtk.Box):
         if ask is not None:
             self.seen = True
             if self.card is None:
-                self.card = AskCard(win, ask, lambda a: win.open_ask(a["server"].key, a["id"]))
-                self.cut_card(self.card)
+                self.card = AskCard(win, ask, lambda a: win.open_ask(a["server"].key, a["id"]),
+                                    reply=getattr(win, "reply_to_ask", None))
+                if self.question is not None:  # (its model's questions: whole, their form and buttons in sight)
+                    self.card.view.no_sender = True
+                    self.card.view.draw()
+                else:
+                    self.cut_card(self.card)
                 self.prepend(self.card)
             elif self.card.ask != ask:
                 self.card.update(ask)
         elif self.card is not None:  # (answered: out of the Inbox)
+            gone_id = self.aid if self.question is None else (self.card.ask or {}).get("id")
             self.remove(self.card)
             self.card = None
+            if (bar := getattr(win, "reply_bar", None)) is not None and (bar.ask or {}).get("id") == gone_id:
+                bar.clear()  # (answered elsewhere while it was being replied to)
         self.done.set_visible(ask is None and self.seen)
         if self.shown is not None:
             self.shown(self.card is not None)

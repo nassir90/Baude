@@ -1,18 +1,20 @@
 package dev.baude.android
 
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -201,13 +203,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val mentionShown = if (mention != null && found!!.first.isEmpty() && " " in mention.second) { marks.at = -1; null } else mention
     val caretLine = field.text.substring(0, field.selection.end.coerceIn(0, field.text.length)).count { it == '\n' }
     val atRange = mentionShown?.let { it.first until field.selection.end }
-    val quoteIndent = with(LocalDensity.current) { Tokens.Markdown.quotePad.toSp() }
-    val look = remember(field.text, caretLine, atRange, known, c, quoteIndent) {
-        ComposerLook(caretLine, known, atRange, c.fg, Tokens.Color.reference, Tokens.Color.referenceTint,
-            Type.body.fontSize * Tokens.Markdown.h1.toFloat(), Type.body.fontSize * Tokens.Markdown.h2.toFloat(),
-            androidx.compose.ui.text.SpanStyle(fontFamily = CodeFont.family, fontSize = Tokens.Font.mono),
-            quoteIndent)
-    }
+    val look = rememberComposerLook(field.text, caretLine, known, atRange)
     var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     var fieldX by remember { mutableStateOf(0f) }
     var boxX by remember { mutableStateOf(0f) }
@@ -344,7 +340,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     Column(Modifier.fillMaxSize().inside(c)) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxX = it.positionInRoot().x }) {
         val side = if (Settings.fullWidth.value) 0.dp else (maxWidth - chatColumn(maxWidth)) / 2
-        LazyColumn(Modifier.fillMaxSize().alpha(if (placed) 1f else 0f).nestedScroll(reader).onSizeChanged {
+        LazyColumn(Modifier.fillMaxSize().alpha(if (placed) 1f else 0f).nestedScroll(reader)
+            .selectionAutoScroll(list) { follow = it }.onSizeChanged {
             CodeBlocks.maxHeight = CodeBlocks.forChat(with(density) { it.height.toDp() })
         }, state = list,
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Gap.chatH + side, vertical = Gap.chatV),
@@ -392,6 +389,9 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             if (session?.resumeAt != null && chat.sender == null) item(key = "limit-resume") { ResumeLine(chat) }
         }
         SummaryPin(list, Gap.chatH + side, Modifier.align(Alignment.TopStart))
+        if (placed && !follow) EndStrip(list, Gap.chatH + side, Modifier.align(Alignment.BottomCenter)) {
+            placed = true; restored = true; follow = true // (back at its newest, following them again: the follow loop)
+        }
         over?.invoke(this, list, Gap.chatH + side)
         if (finding) FindBar(chat, matches, Modifier.align(Alignment.TopCenter).onSizeChanged { findBarHeight = with(density) { it.height.toDp() } })
         // the / list or the @ list over the box: its left side on the / or @ that started it, a gap above the box
@@ -445,21 +445,29 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             val busy = isWorking(chat)
             val gone = chat.sender == null && Stopping.line(chat.hostId) != null // (its host not reached: what's sent waits
                                                                                   // in its queue till it is)
+            // (its subscription out, disabled or exhausted: what's sent waits in its queue, sent once it's back by its
+            // host, under the fuel banner, BaudeInternal#424)
+            val paused = chat.sender == null && (exhausted(chat) || subscriptionOff(chat))
             val ready = !chat.busy.value && chat.preparing.value == 0 && !gone && !chat.chrome.missing.value &&
-                !(chat.sender == null && (exhausted(chat) || subscriptionOff(chat))) && reverting?.asked != true
-            val sendable = ready || (chat.sender == null && isLocal(text))
+                reverting?.asked != true
+            val sendable = ready || (chat.sender == null && isLocal(text)) ||
+                Replying.of(chat) != null && reverting == null // (an ask answered while its chat's at work, #499)
             val send = {
                 val typed = text.trim()
                 val local = host && localCommand(chat, typed, busy, { Mesh.boxSent(chat); text = ""; marks.at = -1 }, openPage, open)
                 if (!local) {
                     val r = reverting
                     val markdown = toMarkdown(text)
-                    if (r != null && own != null) {
+                    if (Replying.of(chat) != null && r == null && !typed.startsWith("/")) {
+                        Replying.send(chat, markdown) { back -> if (text.isBlank()) text = back }
+                        Mesh.boxSent(chat)
+                        text = ""
+                    } else if (r != null && own != null) {
                         own.commit(r, markdown)
                         text = ""
                     } else if (r != null) commitRevert(chat, r, markdown, files.toList()) { ok -> if (ok) text = "" }
                     else {
-                        Queue.submit(chat, busy, markdown, files.toList())
+                        Queue.submit(chat, busy || paused, markdown, files.toList())
                         Mesh.boxSent(chat) // (a send of its own: its host's draft emptied, and nothing from before it back)
                         text = ""
                         files.clear()
@@ -504,6 +512,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                 if (sends && (text.isNotBlank() || files.isNotEmpty()) && sendable) send() // (while a turn runs it queues)
                 return sends
             }
+            ReplyBar(chat) // (replying to one of its asks: what's sent goes to it, #499)
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.weight(1f).heightIn(min = Gap.composerButton, max = line * 9 + pad * 2)
                     .padding(vertical = pad)) {
@@ -561,7 +570,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
 /** A file attached in the box (attachment_widget): a picture a square thumbnail, centre-cropped, a tap on it opens the
  * viewer; any other a logo and its name (the middle left out past 22 characters); and a small × to take it off. */
 @Composable
-private fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
+internal fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
     val c = LocalBaude.current
     val px = with(LocalDensity.current) { Tokens.Composer.thumb.toPx() }.toInt()
     val key = "picked:" + System.identityHashCode(f)
@@ -597,9 +606,12 @@ private fun Attached(f: Picked, remove: () -> Unit, view: () -> Unit) {
 
 /** Files picked (or shared from another app) attached to the chat's message: read, and pictures made small, off the
  * main thread; why one can't be, said. */
-fun take(ctx: Context, chat: Chat, uris: List<Uri>) {
+fun take(ctx: Context, chat: Chat, uris: List<Uri>) = take(ctx, chat.files, uris, chat.preparing)
+
+/** take's, into any box's files (an Inbox reply's too, BaudeInternal#468): preparing counts those still being read. */
+fun take(ctx: Context, files: MutableList<Picked>, uris: List<Uri>, preparing: androidx.compose.runtime.MutableState<Int>? = null) {
     val main = android.os.Handler(android.os.Looper.getMainLooper())
-    chat.preparing.value += uris.size
+    preparing?.let { it.value += uris.size }
     kotlin.concurrent.thread(name = "pick", isDaemon = true) { // (read, and pictures made small, off the main thread)
         for (uri in uris) {
             val (picked, why) = try {
@@ -608,9 +620,9 @@ fun take(ctx: Context, chat: Chat, uris: List<Uri>) {
                 null to "That file couldn't be read"
             }
             main.post {
-                chat.preparing.value -= 1
-                if (picked != null) chat.files.add(picked)
-                if (why != null) Toast.makeText(ctx, why, Toast.LENGTH_SHORT).show()
+                preparing?.let { it.value -= 1 }
+                if (picked != null) files.add(picked)
+                if (why != null) toast(why, ctx = ctx)
             }
         }
     }
@@ -801,6 +813,38 @@ object ChatPlaces {
     }
 }
 
+/** Over the foot of a chat scrolled up past half a screen from its end, as Discord's and Slack's are: a fade from the
+ * chat's own colour and "End", in its text colour; tapped, the chat's at its newest and follows them again
+ * (BaudeInternal#472; the phone's alone: a desktop has its scrollbar, #558). Not while the chat follows its end (go: what follows it again). */
+@Composable
+fun EndStrip(list: androidx.compose.foundation.lazy.LazyListState, end: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier,
+             go: () -> Unit) {
+    val c = LocalBaude.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val away by remember(list) {
+        androidx.compose.runtime.derivedStateOf {
+            val info = list.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull() ?: return@derivedStateOf false
+            val view = info.viewportEndOffset - info.viewportStartOffset
+            last.index < info.totalItemsCount - 1 ||
+                last.offset + last.size + info.afterContentPadding - info.viewportEndOffset > view / 2
+        }
+    }
+    if (!away) return
+    Row(modifier.fillMaxWidth().background(androidx.compose.ui.graphics.Brush.verticalGradient(
+        0f to c.inside.copy(alpha = 0f), 0.6f to c.inside)).padding(top = 18.dp, end = end - 8.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.End) {
+        Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = Wording.ChatTurns.endTip) {
+            go()
+            scope.launch { toEnd(list, glide = true) } // (there now, whatever the follow loop's waiting on)
+        }
+            .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(Wording.ChatTurns.end, style = Type.caption, color = c.fg, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
+            androidx.compose.material3.Icon(Adwaita.GoBottom, null, Modifier.padding(start = 2.dp).size(16.dp), tint = c.fg)
+        }
+    }
+}
+
 /** A chat's list taken to its end (livefeed.FollowEnd's): a line or two, or a whole chat, there at once; between, a
  * glide over 200 ms, easing out (not glide: there at once, as a chat opening is). */
 suspend fun toEnd(list: androidx.compose.foundation.lazy.LazyListState, glide: Boolean) {
@@ -831,19 +875,52 @@ fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, rev
          unacked: Boolean = false) {
     val c = LocalBaude.current
     when {
-        from != null -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Column(Modifier.padding(start = 48.dp).clip(RoundedCornerShape(Gap.bubbleRadius)).background(c.raised)
-                .padding(horizontal = Gap.bubbleH, vertical = Gap.bubbleV), horizontalAlignment = Alignment.End) {
-                FromLine(from, waits)
-                SelectionContainer {
-                    val shown = SAID_BY.replace(from.shown ?: line.text, "").trim()
-                    val reply = inboxReply(shown) // (an Inbox answer: a card, not its markup)
-                    if (reply != null) InboxReplyCard(reply, under = c.raised.compositeOver(c.inside))
-                    else Prose(shown, under = c.raised.compositeOver(c.inside))
-                }
+        from != null -> AgentBubble(false, from.session?.ifBlank { null }?.let { sid ->
+            from.host?.ifBlank { null }?.let { h -> (Mesh.connOfHost(h) ?: h).let { cid -> Mesh.session(cid, sid)
+                ?.takeIf { it.bot != null }?.let { Contact(cid, it) } } } },
+            from.name.takeIf { !from.session.isNullOrBlank() && from.kind == "bot" }, // (a Bot's only: #568 #570)
+            head = { FromLine(from, waits) }) {
+            SelectionContainer {
+                val shown = SAID_BY.replace(from.shown ?: line.text, "").trim()
+                val reply = inboxReply(shown) // (an Inbox answer: a card, not its markup)
+                if (reply != null) InboxReplyCard(reply, under = c.raised.compositeOver(c.inside))
+                else Prose(shown, under = c.raised.compositeOver(c.inside))
             }
         }
         else -> SaidLine(line, revert, unacked)
+    }
+}
+
+/** A message between agents, the same at both ends (BaudeInternal#427, as Baude's AgentBubble): grey, as a message
+ * from another than you is; at its top the other's picture (face's, a Bot's; else faceName's initials; neither: none)
+ * and who (head); its words cut CUT down, Show more under them, as they run long. outgoing: the sender's, at the left,
+ * where its agent's words are; else at the right, where yours are. */
+@Composable
+fun AgentBubble(outgoing: Boolean, face: Contact?, faceName: String?, head: @Composable () -> Unit,
+                body: @Composable () -> Unit) {
+    val c = LocalBaude.current
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) } // (kept as it scrolls away)
+    var tall by remember { mutableStateOf(false) }
+    val cut = with(androidx.compose.ui.platform.LocalDensity.current) { 160.dp.roundToPx() }
+    LaunchedEffect(face?.pictureKey) { face?.let { Mesh.picture(it) } }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (outgoing) Arrangement.Start else Arrangement.End) {
+        Column(Modifier.padding(start = if (outgoing) 0.dp else 48.dp, end = if (outgoing) 48.dp else 0.dp)
+            .clip(RoundedCornerShape(Gap.bubbleRadius)).background(c.raised)
+            .padding(horizontal = Gap.bubbleH, vertical = Gap.bubbleV),
+            horizontalAlignment = if (outgoing) Alignment.Start else Alignment.End) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (faceName != null) Avatar(faceName, face?.let { Mesh.pictures[it.pictureKey] }, size = 18.dp.icon)
+                head()
+            }
+            Box(Modifier.clipToBounds().layout { m, cons ->
+                val p = m.measure(cons.copy(maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
+                if ((p.height > cut) != tall) tall = p.height > cut
+                val h = if (!open && p.height > cut) cut else p.height
+                layout(p.width, h) { p.place(0, 0) }
+            }) { body() }
+            if (tall) Text(if (open) Wording.Inbox.showLess else Wording.Git.showMore, style = Type.bold, color = c.fg,
+                modifier = Modifier.padding(top = 6.dp).clickable { open = !open })
+        }
     }
 }
 
@@ -858,7 +935,7 @@ fun FromLine(from: Msg.StoredSender, waits: Boolean = false) {
     val session = from.session?.ifBlank { null }
     val run = from.run?.ifBlank { null }
     val bot = from.bot?.ifBlank { null } ?: session
-    val link = TextLinkStyles(SpanStyle(color = c.accent, textDecoration = TextDecoration.Underline))
+    val link = TextLinkStyles(SpanStyle(color = c.dim)) // (drawn as text, a link all the same: as Baude's, #378/#427)
     val text = buildAnnotatedString {
         val who = Wording.Common.fromWho(author = senderName(from))
         if (host != null && session != null) {

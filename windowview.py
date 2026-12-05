@@ -37,6 +37,8 @@ from sessionlist import main_folder, remote_info  # noqa: E402
 from windowremote import MESH_CHAT_TOOLS, MeshCard  # noqa: E402
 
 
+READ_HOLD_S = 0.5  # (scrolled this lately, a reflow leaves the view where the reader put it)
+
 class WindowView:
     """A window's chat as it's shown: its parts, scrolling, the history drawn, text zoom, full width."""
 
@@ -261,6 +263,7 @@ class WindowView:
 
     def on_reader_scroll(self, *_):
         self.restore_scroll = None  # the reader is scrolling: a restart's saved place no longer applies
+        self.read_at = time.monotonic()  # (a reflow just now doesn't put their place back over it: hold_view_anchor)
         return False
 
     def on_layout(self, _clock):
@@ -286,7 +289,7 @@ class WindowView:
             if time.monotonic() > until:
                 self.restore_scroll = None
             else:
-                self.follow.put(max(0.0, adj.get_upper() - adj.get_page_size() - from_bottom))
+                self.follow.put(max(0.0, widgets.scroll_end(adj) - from_bottom))
                 # (following the end only if that's where it's held: GTK clamping the view while earlier parts are
                 # drawn above it could have said otherwise, and the end would be jumped to once the hold was over)
                 self.follow.stick = from_bottom <= 1
@@ -397,8 +400,17 @@ class WindowView:
             return
         top, _page = self.view_top()
         msg, b = self.item_below(top + 1) if top is not None else (None, None)
-        if msg is not None:
-            self.view_anchor = (msg, b.get_y(), self.transcript.get_width())
+        if msg is not None:  # (and how far into it the view's top is: kept as the chat's width changes and it reflows)
+            self.view_anchor = (msg, b.get_y(), self.transcript.get_width(), self.into(top, b))
+
+    def into(self, top, b):
+        """How far into its message (bounds b) the view's top is, to put it back there once the chat's reflowed: a
+        fraction of it for one shorter than the view, so the same words are at the top however it wraps; in pixels,
+        as a 1-tuple, for a taller one, where a fraction would land lines away (#559)."""
+        page = self.scroller.get_height()
+        if b.get_height() <= 0:
+            return 0.0
+        return (top - b.get_y(),) if b.get_height() > page > 0 else (top - b.get_y()) / b.get_height()
 
     def hold_view_anchor(self):
         """The view moved by as much as the message noted at its top has (note_view_anchor): True if it was moved,
@@ -406,18 +418,34 @@ class WindowView:
         anchor = getattr(self, "view_anchor", None)
         if anchor is None:
             return None
-        msg, y, width = anchor
-        if self.stick_bottom or width != self.transcript.get_width() or not msg.is_ancestor(self.transcript):
+        msg, y, width, into = anchor
+        if self.stick_bottom or not msg.is_ancestor(self.transcript):
             self.view_anchor = None
             return None
         ok, b = msg.compute_bounds(self.transcript)
         if not ok:
             self.view_anchor = None
             return None
+        now = self.transcript.get_width()
+        if width != now:  # (narrower or wider, the side panel opened, the window resized: what was at the top's still
+            # there, as far into its message as it was, the message reflowed: BaudeInternal#559)
+            if time.monotonic() - getattr(self, "read_at", 0.0) < READ_HOLD_S:  # (they're scrolling meanwhile: where
+                self.view_anchor = None                                          #  they go's theirs, noted again)
+                return None
+            top, _page = self.view_top()
+            if top is None or b.get_height() <= 0:
+                self.view_anchor = None
+                return None
+            want = b.get_y() + (into * b.get_height() if isinstance(into, float) else min(into[0], b.get_height()))
+            self.view_anchor = (msg, b.get_y(), now, into)
+            if abs(want - top) < 0.5:
+                return False
+            self.hold_value(self.scroller.get_vadjustment().get_value() + want - top)
+            return True
         if abs(b.get_y() - y) < 0.5:
             return False
         self.hold_value(self.scroller.get_vadjustment().get_value() + b.get_y() - y)
-        self.view_anchor = (msg, b.get_y(), width)  # (held to it till the view's laid out where it's been moved)
+        self.view_anchor = (msg, b.get_y(), width, into)  # (held to it till the view's laid out where it's been moved)
         return True
 
     def hold_toggle(self, toggle):
@@ -432,8 +460,7 @@ class WindowView:
             return
         self.follow.stop_glide()
         self.stick_bottom, self.restore_scroll, self.toggle_held = False, None, toggle
-        adj = self.scroller.get_vadjustment()
-        below = adj.get_upper() - adj.get_page_size() - adj.get_value()  # (what's below the view)
+        below = widgets.from_end(self.scroller.get_vadjustment())  # (what's below the view)
         if toggle.expanded and toggle.revealer is not None and toggle.revealer.get_height() > below + 0.5:
             self.set_slack(self.transcript.get_height() - below)
 
@@ -454,8 +481,7 @@ class WindowView:
         if self.transcript.get_height() > height or self.transcript.get_width() != width or self.zoom_job is not None:
             self.set_slack(None)
             return
-        adj = self.scroller.get_vadjustment()
-        below = adj.get_upper() - adj.get_page_size() - adj.get_value()
+        below = widgets.from_end(self.scroller.get_vadjustment())
         if below >= 1:
             self.set_slack(height - below)
         elif self.toggle_held is None:  # (not while one opens into it: that's held, not followed)
@@ -467,8 +493,7 @@ class WindowView:
         if held is None or here and held.sliding():
             return
         self.toggle_held = None
-        adj = self.scroller.get_vadjustment()
-        if here and adj.get_value() + adj.get_page_size() >= adj.get_upper() - 1:
+        if here and widgets.at_end(self.scroller.get_vadjustment()):
             self.stick_bottom = True
 
     def hold_value(self, value):
@@ -548,6 +573,7 @@ class WindowView:
             self.zoom_toast.set_title(title)
             return
         self.zoom_toast = Adw.Toast(title=title, timeout=1)
+        self.zoom_toast.baude_unlogged = True  # (a zoom level: not a notice to go back to)
         self.zoom_toast.connect("dismissed", lambda *_: setattr(self, "zoom_toast", None))
         self.toasts.add_toast(self.zoom_toast)
 
@@ -628,7 +654,7 @@ class WindowView:
         is from the top of the view."""
         hold, adj = self.zoom_job, self.scroller.get_vadjustment()
         value = adj.get_value()
-        hold["bottom"] = value + adj.get_page_size() >= adj.get_upper() - 1
+        hold["bottom"] = widgets.at_end(adj)
         hold["offset"] = None
         if hold["anchor"] is not None:
             ok, b = hold["anchor"].compute_bounds(self.transcript)
@@ -687,6 +713,8 @@ class WindowView:
     def apply_full_width(self, on):
         # Adw.Clamp can't be switched off, so "off" is just a limit wider than any screen
         self.clamp.set_maximum_size(100_000 if on else tokens.px("gap.chat-max"))
+        if (panel := getattr(self, "panel", None)) is not None:  # (Meta, in the main area as the chat is: #428)
+            panel.meta.clamp.set_maximum_size(100_000 if on else tokens.px("gap.chat-max"))
         self.clamp.set_tightening_threshold(100_000 if on else tokens.px("gap.chat-tighten"))
         import inboxview
         inboxview.full_width(on)  # (the Inbox's pages too: BaudeInternal#409)
@@ -710,7 +738,7 @@ class WindowView:
         adj = self.scroller.get_vadjustment()
         if adj.get_page_size() <= 0:
             return None
-        from_bottom = max(0.0, adj.get_upper() - adj.get_page_size() - adj.get_value())
+        from_bottom = max(0.0, widgets.from_end(adj))
         at_end = self.stick_bottom or from_bottom <= 1
         return {"from_bottom": from_bottom, "at_end": at_end, "chunk": None if at_end else self.view_chunk()}
 
@@ -758,7 +786,9 @@ class WindowView:
         return True
 
     def remember_place(self):
-        """The open chat's place remembered (chat_place), as it's left for another."""
+        """The open chat's place remembered (chat_place), as it's left for another (and no reply to its ask kept)."""
+        if getattr(self, "reply_bar", None) is not None:
+            self.reply_bar.clear()
         if self.session_id and (place := self.chat_place()) is not None:
             self.PLACES.pop(self.session_id, None)
             self.PLACES[self.session_id] = place

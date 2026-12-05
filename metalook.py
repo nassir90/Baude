@@ -147,17 +147,6 @@ def mark_row(row, key, mark, chat, name_label, inline=True):
         row.get_child().append(said)
 
 
-class SaidLabel(refkinds.LinkLabel):
-    """What you wrote to Meta (MetaChat._said): a LinkLabel whose logos are in the @names' colour, as a page draws
-    them, not the text's."""
-
-    COLOR = Gdk.RGBA()
-    COLOR.parse(REF_COLOR)
-
-    def get_color(self):
-        return self.COLOR
-
-
 class RefCompleter:
     """@'s list over Meta's box: what space() lists (Record's: its notebooks and pages, the folders' names, the chats;
     Baude's: its chats and its chat's names), as Baude's / is over its composer (SlashCompleter). An @ typed at a word's
@@ -165,9 +154,14 @@ class RefCompleter:
     @name, or @{a name} with spaces), Esc leaves it, a new line, the caret back before the @, or words that find
     nothing. With nothing typed yet, first(item) puts items in priority order."""
 
-    def __init__(self, space, view, anchor, first=None):
+    def __init__(self, space, view, anchor, first=None, light=None):
         self.space, self.view, self.anchor, self.first = space, view, anchor, first
         self.picks = widgets.PickList(anchor, self._bind, self.accept, position=Gtk.PositionType.TOP)
+        # (the picked item shown where else it's listed: a chat's row lit in the left bar, light(item), None as the
+        # list goes; #476)
+        self.light = light
+        if light is not None:
+            self.picks.sel.connect("notify::selected", lambda *_: self._light())
         self.pop = self.picks.pop
         self.pop.set_halign(Gtk.Align.START)  # (its left side on the @'s: PickList.over)
         self.pop.set_offset(0, -10)
@@ -238,6 +232,8 @@ class RefCompleter:
         self.picks.fit(self.anchor)
         self.picks.show(len(shown), (at or 0) if shown else None, note,
                         widgets.PickList.over(self.view, word[0], self.anchor), coming=space.busy)
+        if self.light is not None:  # (the first pick, as the list comes up, and whatever's at its place once relisted)
+            self._light()
 
     def _catalogued(self):
         space = self.space()  # (some of it in, more on its way: waited for in turn, the list up or not)
@@ -284,10 +280,16 @@ class RefCompleter:
     def visible(self):
         return self.picks.visible()
 
+    def _light(self):
+        i = self.picks.picked() if self.picks.visible() else None
+        self.light(self.shown[i] if i is not None and i < len(self.shown) else None)
+
     def hide(self):
         self.moved = False
         self._last = None
         self.picks.hide()
+        if self.light is not None:
+            self.light(None)
 
     def handle_key(self, keyval, state=0):
         """True if the key was the list's."""

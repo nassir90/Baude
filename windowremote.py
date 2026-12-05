@@ -13,12 +13,14 @@ import time
 import urllib.parse
 from baudelib.claude import claude_env, claude_exe, MODELS, spent_since
 from baudelib import deps  # noqa: E402  (what a program run here needs: claude for /logout)
+from baudelib import paths  # noqa: E402
 from baudelib import claude as claudelib  # (its ClaudeProc: Baude's is it, on the GTK main loop)
 from baudelib.transcripts import find_session, history_items, session_file
 import baudelib.client  # noqa: E402  (servers on the network and their sessions: see baudelib/client.py)
 import baudelib.hosts  # noqa: E402  (this machine's host process, started when it's wanted: see baudelib/hosts.py)
 from baudelib import worktree as worktreelib  # noqa: E402  (a chat's worktree that's gone: made again from its branch)
 from baudelib import providers as providerslib  # noqa: E402  (every app's model names)
+from baudelib.meshtools import NEW_SESSION  # noqa: E402  (a session an agent starts: asked about, #453)
 from baudelib import toolnames  # noqa: E402
 from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 from baudelib.models import model_program  # noqa: E402,F401
@@ -36,7 +38,7 @@ import meshui  # noqa: E402  (a daemon's pending restart and what it waits for: 
 import metalook  # noqa: E402
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; see widgets.py)
 import telemetryview  # noqa: E402  (its chats' activity, told to this machine's host)
-from chatparts import fmt_tokens  # noqa: E402,F401
+from chatparts import AgentBubble, fmt_tokens  # noqa: E402,F401
 from widgets import load_settings, pretty_path, save_settings, toast  # noqa: E402,F401
 from markdownview import MarkdownView, sel_label  # noqa: E402,F401
 from startup import trace  # noqa: E402
@@ -107,6 +109,17 @@ def folder_keys(keyval, held, complete, pick, picked, into, up, home, hidden):
     return True
 
 
+def new_session_line(inp, remote=None):
+    """What a session an agent would start says, asked about (Do Here or New Session): its title (else its task's
+    first line), its model and its host."""
+    task = str(inp.get("prompt") or "").strip()
+    what = str(inp.get("title") or "").strip() or (task.splitlines()[0][:80] if task else "")
+    listed = ((remote.info or {}).get("models") or []) if remote is not None else []
+    model = providerslib.model_name(inp["model"], listed) if inp.get("model") else wording.say("asks.its_default_model")
+    host = str(inp.get("host") or "").strip() or (remote_name(remote) if remote is not None else "") or \
+        wording.say("asks.this_host")
+    return wording.say("asks.wants_new_session", what=what, model=model, host=host)
+
 class MeshCard(ToolCard):
     """A call of the mesh's tools (baudelib/meshtools.py) that starts a subagent on a host of the mesh, or messages a
     chat there: a line as a subagent's row in the side panel is, [mark] its title over its host and model, ›, the
@@ -114,6 +127,7 @@ class MeshCard(ToolCard):
     call's); under it, once it's come, what the chat said back. Prompt (Message) opens what it was given."""
 
     def __init__(self, name, tool_id):
+        self.bubble = None  # (message_chat's: AgentBubble, set before anything draws its header)
         self.reply, self.answer_view, self.mark, self.began = {}, None, None, time.time()  # (began: as it's
         super().__init__(name, tool_id)                                                     # made, a live call's start)
         self.add_css_class("mesh-card")
@@ -147,6 +161,16 @@ class MeshCard(ToolCard):
         self.grid.set_margin_start(10)
         self.grid.set_margin_end(10)
         self.grid.set_column_homogeneous(True)  # (what opens under the line as wide as the card: its line's gone)
+        self.frame = frame
+        if self.base == "message_chat":  # (a message to another chat: drawn as that chat draws it, the same bubble,
+            # "to" it at its top and at the left, where this chat's agent's words are: BaudeInternal#427)
+            self.said_view = MarkdownView("")
+            self.bubble = AgentBubble(self.said_view, outgoing=True)
+            self.bubble.who.connect("activate-link", lambda *_: self.open_chat() or True)
+            frame.remove_css_class("tool-card")
+            head.set_visible(False)
+            frame.prepend(self.bubble)
+            self.input_toggle.set_visible(False)
         click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
         click.connect("released", lambda g, _n, x, y: g.get_widget().contains(x, y) and self.open_chat())
         head.add_controller(click)
@@ -230,9 +254,34 @@ class MeshCard(ToolCard):
         elif reply.get("exited") is not None:
             bits.append(f"its claude exited ({reply['exited']})")
         elif reply.get("lost"):
-            bits.append("its host went before it answered")
+            bits.append("lost the connection to its host before it answered")
         self.title.set_markup(f"<b>{html.escape(title)}</b>")
         self.sub.set_text(" · ".join(bits))
+        if self.bubble is not None:
+            plain = self.asking is None  # (asked about: its card's frame and line back, its buttons in it, as any
+            (self.frame.remove_css_class if plain else self.frame.add_css_class)("tool-card")  # call's; failed: the
+            self.head.set_visible(not plain)  # bubble alone, why under it, BaudeInternal#572)
+            failure = getattr(self, "failure", None)
+            if failure is not None:
+                bits.append(wording.say("senders.not_sent"))
+                if getattr(self, "failure_label", None) is None:
+                    self.failure_label = Gtk.Label(label=failure, xalign=0, wrap=True, selectable=True,
+                                                   wrap_mode=Pango.WrapMode.WORD_CHAR, css_classes=["error", "caption"],
+                                                   margin_start=4)
+                    self.frame.append(self.failure_label)
+                self.failure_label.set_label(failure)
+                self.remove_css_class("error")  # (its words as they were: only why it failed in the error colour)
+            if self.state == "running":
+                bits.append(wording.say("senders.waiting_answer") if self.input.get("wait", True) is not False
+                            else wording.say("senders.sending"))
+            to = wording.say("senders.to_who", who=f'<a href="chat">{html.escape(title)}</a>')
+            self.bubble.who.set_markup(" · ".join([wording.say("senders.on", who=to, where=html.escape(host)) if host else to] +
+                                                  [html.escape(b) for b in bits[1:]]))
+            listed_bot = (listed or {}).get("bot")
+            self.bubble.set_face(title if listed_bot else None, remote_info(listed) if listed_bot else None)
+            said = str(self.input.get("text") or "")
+            if said != self.said_view.text:
+                self.said_view.set_text(said)
         self.sub.set_tooltip_text(slug if self.base in STARTS_SESSION else None)
         self.head_tip(listed, host)
 
@@ -263,6 +312,11 @@ class MeshCard(ToolCard):
     def ask(self, buttons):
         super().ask(buttons)
         buttons.set_margin_bottom(8)
+        self.refresh_header()  # (a message's bubble: its card's frame and line back while it's asked about)
+
+    def answered(self):
+        super().answered()
+        self.refresh_header()
 
     def build_input(self):
         fresh = self.input_box is None
@@ -287,6 +341,13 @@ class MeshCard(ToolCard):
             reply = None if is_error else json.loads("\n".join(texts))
         except ValueError:
             reply = None
+        failed = is_error or isinstance(reply, dict) and isinstance(reply.get("error"), str)  # (as the tool said)
+        if failed and self.bubble is not None:  # (a message that couldn't be sent: its bubble
+            why = reply.get("error") if isinstance(reply, dict) else "\n".join(texts)
+            self.failure = " ".join(str(why).split()) or wording.say("senders.not_sent")  # as it was, why
+            if self.asking is not None:                                                      # under it, once: #572)
+                self.answered()
+            return self.set_state("error")
         if not isinstance(reply, dict):  # (refused, or failed: as the tool said it, under Error)
             return super().set_result(content, is_error)
         if self.asking is not None:
@@ -720,7 +781,7 @@ class WindowRemote:
 
         def full():  # (the path typed, absolute: ~ the host's home)
             t = entry.get_text().strip() or "~"
-            return home.rstrip("/") + t[1:] if t == "~" or t.startswith("~/") else t
+            return paths.untilde(t, home)
 
         def put(path):  # (a folder gone into: its path, with a / to list what's in it)
             entry.set_text(path.rstrip("/") + "/" if path.rstrip("/") else "/")
@@ -1109,7 +1170,7 @@ class WindowRemote:
             save_settings(remote_folders={**(load_settings().get("remote_folders") or {}), r.key: folder})
         r.request({"op": "start", "prompt": "", "cwd": folder or (load_settings().get("remote_folders") or {}).get(r.key) or "~",
                    "model": model, "effort": self.effort if model else None, "mode": "auto", "group": group,
-                   "draft": True, **({"env": claudelib.claude_env()} if r.mine else {})},
+                   **self.fast_param(), "draft": True, **({"env": claudelib.claude_env()} if r.mine else {})},
                   lambda reply: self.remote_started(r, reply))
 
     def remote_new_conversation(self, model):
@@ -1439,7 +1500,8 @@ class WindowRemote:
         if hasattr(self, "composer_box"):
             self.composer_box.gate("network", dropped)
             self.composer_box.gate("host", gone or missing or bool(host_err and host_err[2] and self.proc is None))
-            self.composer_box.gate("disabled", off)
+            self.composer_box.gate("disabled", off and self.remote is None)  # (a host's chat, its subscription out:
+            # what's sent's queued there, send_box; one this window runs itself has no queue to wait in)
         self.show_composer()
 
     def tail_lines(self, lines):
@@ -1835,6 +1897,10 @@ class WindowRemote:
                 if tool_use_id in self.tool_cards:  # (its card says what was answered)
                     self.tool_cards[tool_use_id].set_input({**inp, "answers": always})
                 behavior, always = "allow", False
+            elif behavior == "here":  # (Do Here: no new session; this chat does it, #453)
+                proc.respond(rid, {"behavior": "deny", "message": "The user wants this done here, in this chat, not "
+                                   "in a new session: do it yourself now."})
+                behavior = "deny"
             elif asking:
                 proc.respond(rid, {"behavior": "deny", "message": "The user chose not to answer. Carry on without "
                                    "their answers, or ask in your reply."})
@@ -1847,10 +1913,11 @@ class WindowRemote:
             self.waiting_cards.discard(waiting)
             self.update_session_state()
             decision = ("always allowed" if always else "allowed") if behavior == "allow" else \
-                "not answered" if asking else "denied"
+                "not answered" if asking else "done here" if name == NEW_SESSION else "denied"
             if tool_use_id in self.tool_cards:
                 self.tool_cards[tool_use_id].set_decision(decision)  # keeps tool groups together
-            elif behavior != "allow":  # (allowed, it runs: nothing to say)
+            elif behavior != "allow" and decision != "done here":  # (allowed, it runs: nothing to say; Do Here:
+                # the chat goes on with it)
                 self.note(wording.say("tool_calls.denied_tool" if decision == "denied" else "tool_calls.not_answered_tool",
                                       tool=tool_label(name)))
 
@@ -1859,11 +1926,23 @@ class WindowRemote:
                    (wording.say("common.deny"), "deny", False, "destructive-action")]
         if model_program(self.model) != "claude" and not self.host_lists("always_allow"):  # (Apple's model, or one on
             del choices[1]  # this Mac: each call asked, no always; a host's that keeps it, as a phone's: offered)
+        if name == NEW_SESSION:  # (a session it'd start that the person didn't ask for: Do Here or New Session, one
+            # line saying what, on which model and host, as Claude Code's own choice is: BaudeInternal#453)
+            choices = [(wording.say("asks.do_here"), "here", False, "suggested-action"),
+                       (wording.say("asks.new_session"), "allow", False, "flat")]
+            row.append(Gtk.Label(label=wording.say("asks.wants_a_session") if card is not None else  # (its card
+                                 new_session_line(inp, self.remote), xalign=0, hexpand=True, wrap=True,  # says what,
+                                 css_classes=["dim-label"]))  # on which model and host: not said twice)
         if asking:  # (claude's questions: answered in a form, sent back as the call's answers)
             choices = []
             row.set_orientation(Gtk.Orientation.VERTICAL)
-            row.append(QuestionForm(inp["questions"], lambda answers: decide(None, "answer", answers),
-                                    lambda: decide(None, "deny")))
+            form = QuestionForm(inp["questions"], lambda answers: decide(None, "answer", answers),
+                                lambda: decide(None, "deny"))
+            row.append(form)
+            if self.remote is not None and self.session_id:  # (its host's ask for them, as the Inbox shows it, in the
+                import inboxview  # form's place once it's there: one form, answered here or in the Inbox, #477)
+                row.append(inboxview.AskInChat(None, lambda on: form.set_visible(not on),
+                                               question=(self.remote, self.session_id, rid)))
         row.set_sensitive(self.writes_chat())  # (one its host lets this head only read: nothing to answer with)
         for label, beh, always, css in choices:
             b = Gtk.Button(label=label)

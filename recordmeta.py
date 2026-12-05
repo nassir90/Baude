@@ -14,23 +14,6 @@ from recordstore import HOME, QUOTE_LIMIT, REF_RE, full_name, page_paths, plain_
 from recordui import chat_text
 
 
-# ---------------------------------------------------------------- markdown → Pango
-
-_name_link, _inline, md_markup, set_md = meta._name_link, meta._inline, meta.md_markup, meta.set_md
-
-
-def paned_grip(paned):
-    """paned, its rule picked before its end child (as Baude's paned_grip): over the 6px either side of the rule that a
-    press drags it from, the pointer is the resize arrows, the end child's side too."""
-    ends = (paned.get_start_child(), paned.get_end_child())
-    handle = paned.get_first_child()
-    while handle is not None and handle in ends:
-        handle = handle.get_next_sibling()
-    if handle is not None and ends[1] is not None:
-        handle.insert_after(paned, ends[1])
-    return paned
-
-
 # ---------------------------------------------------------------- Meta, in Record
 # Record's helper is Meta (meta.py, Baude's too), in the right bar: its conversation is the window's (RecordChat, a
 # metachat.MetaChat), whichever notebook's open, one session kept for it, and a new one (another chat's folder, Record

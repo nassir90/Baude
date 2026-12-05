@@ -5,13 +5,12 @@ how, for Baude and the headless server alike (launch). Where the models besides 
 baudelib.providers."""
 import contextlib
 import glob
-import json
 import os
 import re
 import shutil
 import time
 
-from baudelib import icons, wording
+from baudelib import atomicfile, icons, paths, wording
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # (apple-claude/ and pi-claude/ are beside baudelib/)
 
@@ -44,11 +43,8 @@ def _entry(m):
         (EFFORT if m.get("thinking") else {})
 
 
-try:
-    with open(os.path.join(PI_CLAUDE, "models.json")) as f:
-        MLX_OWN = [m for m in json.load(f) if isinstance(m, dict) and m.get("value") and m.get("repo")]
-except (OSError, ValueError):
-    MLX_OWN = []
+MLX_OWN = [m for m in atomicfile.read_json(os.path.join(PI_CLAUDE, "models.json"), [])
+           if isinstance(m, dict) and m.get("value") and m.get("repo")]
 LOCAL_MODELS = [_entry(m) for m in MLX_OWN]  # (models.json's: mlx_models has settings.json's and those found too)
 _ADDED = {"at": None, "list": []}
 
@@ -62,11 +58,8 @@ def mlx_added():
     except OSError:
         at = None
     if at != _ADDED["at"]:
-        try:
-            with open(settings_path()) as f:
-                found = json.load(f).get("mlx_models") or []
-        except (OSError, ValueError, AttributeError):
-            found = []
+        kept = atomicfile.read_json(settings_path())
+        found = (kept.get("mlx_models") or []) if isinstance(kept, dict) else []
         own = {m["value"] for m in MLX_OWN}
         _ADDED.update(at=at, list=[m | {"displayName": m["displayName"].removesuffix(" (MLX)") or m["displayName"]}
                                    for m in found if isinstance(m, dict) and isinstance(m.get("value"), str) and
@@ -91,8 +84,7 @@ def mlx_models():
 def hf_hub():
     """Where huggingface_hub keeps what it downloads (its HF_HUB_CACHE, HF_HOME, XDG_CACHE_HOME)."""
     return os.environ.get("HF_HUB_CACHE") or os.path.join(
-        os.environ.get("HF_HOME") or os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
-                                                  "huggingface"), "hub")
+        os.environ.get("HF_HOME") or paths.cache_dir("huggingface"), "hub")
 
 
 _DIRS = {"at": None, "list": []}
@@ -109,11 +101,8 @@ def mlx_dirs():
     except OSError:
         at = None
     if at != _DIRS["at"]:
-        try:
-            with open(settings_path()) as f:
-                extra = json.load(f).get("mlx_dirs") or []
-        except (OSError, ValueError, AttributeError):
-            extra = []
+        kept = atomicfile.read_json(settings_path())
+        extra = kept.get("mlx_dirs") if isinstance(kept, dict) else None
         _DIRS.update(at=at, list=[os.path.expanduser(d) for d in extra if isinstance(d, str) and d.strip()]
                      if isinstance(extra, list) else [])
     out = [os.environ.get("LMSTUDIO_MODELS_DIR") or "", os.path.expanduser("~/.lmstudio/models"),
@@ -130,30 +119,21 @@ def talks(snap):
     """Whether a downloaded model is one to talk to: it has a chat template (a speech or embedding model hasn't)."""
     if glob.glob(os.path.join(snap, "chat_template.*")):
         return True
-    try:
-        with open(os.path.join(snap, "tokenizer_config.json")) as f:
-            return bool(json.load(f).get("chat_template"))
-    except (OSError, ValueError, AttributeError):
-        return False
+    kept = atomicfile.read_json(os.path.join(snap, "tokenizer_config.json"))
+    return isinstance(kept, dict) and bool(kept.get("chat_template"))
 
 
 def mlx_folder(snap):
     """A model's folder as MLX loads it, if it's one to talk to with its weights there in full: {"size" (bytes),
     "vision"}, else None. Any safetensors model with a config and a chat template: mlx-vlm's server loads an MLX
     conversion and the original alike (GGUF, PyTorch's .bin: not MLX's)."""
-    try:
-        with open(os.path.join(snap, "config.json")) as f:
-            config = json.load(f)
-    except (OSError, ValueError):
-        return None
+    config = atomicfile.read_json(os.path.join(snap, "config.json"))
     if not isinstance(config, dict) or not talks(snap):
         return None
     weights = [w for w in glob.glob(os.path.join(snap, "*.safetensors")) if os.path.exists(w)]
-    try:
-        with open(os.path.join(snap, "model.safetensors.index.json")) as f:
-            shards = set((json.load(f).get("weight_map") or {}).values())
-    except (OSError, ValueError, AttributeError):
-        shards = set()
+    index = atomicfile.read_json(os.path.join(snap, "model.safetensors.index.json"))
+    shards = set(index["weight_map"].values()) if isinstance(index, dict) and isinstance(index.get("weight_map"), dict) \
+        else set()
     have = {os.path.basename(w) for w in weights}
     if not have or not shards <= have:  # (none, or some still downloading)
         return None
@@ -564,7 +544,7 @@ SAID_WINDOWS = {"at": None, "windows": {}}
 
 
 def said_windows_path():
-    return os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "baude", "windows.json")
+    return paths.cache_dir("baude", "windows.json")
 
 
 def said_windows():
@@ -576,11 +556,7 @@ def said_windows():
     except OSError:
         at = None
     if at != SAID_WINDOWS["at"]:
-        try:
-            with open(path) as f:
-                got = json.load(f)
-        except (OSError, ValueError):
-            got = {}
+        got = atomicfile.read_json(path, {})
         SAID_WINDOWS["windows"] = {k: v for k, v in got.items() if isinstance(v, int) and v > 0} \
             if isinstance(got, dict) else {}
         SAID_WINDOWS["at"] = at
@@ -598,15 +574,8 @@ def remember_window(value, tokens):
             or said_window(value) == tokens:
         return
     path = said_windows_path()
-    part = f"{path}.{os.getpid()}"  # (written whole, then put in its place: Baude and Record both keep it)
-    try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(part, "w") as f:
-            json.dump(said_windows() | {value: tokens}, f)
-        os.replace(part, path)
-    except (OSError, TypeError, ValueError):
-        with contextlib.suppress(OSError):
-            os.remove(part)  # (none left half written)
+    with contextlib.suppress(OSError, TypeError, ValueError):  # (whole, then in its place: Baude and Record keep it)
+        atomicfile.write_json(path, said_windows() | {value: tokens})
 
 
 def launch(model, mode, effort, session_id=None, resumed=False):
@@ -630,3 +599,10 @@ def launch(model, mode, effort, session_id=None, resumed=False):
     return {"program": p["name"], "exe": exe, "missing": bool(p["exe"]) and exe is None,
             "mode": mode if p["modes"] else "default",
             "effort": effort if p["effort"] else None, "resume": resume, "extra": extra}
+
+
+def fast_capable(model):
+    """Might Claude's fast mode be on for model (an Opus, or the CLI's default, which is one), so its claude is started
+    with it: the CLI's own supportsFastMode says for sure, as the window's toggle shows it (BaudeInternal#440)."""
+    m = str(model or "default").lower()
+    return model_program(model) == "claude" and (m in ("default", "opus") or "opus" in m)

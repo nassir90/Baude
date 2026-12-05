@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 
-from baudelib import detached
+from baudelib import atomicfile, detached, paths
 
 PROFILE_SPACE = uuid.UUID("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11")  # (a profile named before ids: its name's uuid)
 DEFAULT = "Default"
@@ -23,17 +23,14 @@ START_S = 30  # (a Bot's Emission started: its socket waited for this long)
 
 
 def data_home():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "emission")
+    return paths.data_dir("baude", "emission")
 
 
 # ------------------------------------------------------------------ profiles --
 
 def _read_profiles():
-    try:
-        with open(os.path.join(data_home(), "profiles.json"), encoding="utf-8") as f:
-            raw = json.load(f).get("profiles") or []
-    except (OSError, ValueError, AttributeError):
-        raw = []
+    kept = atomicfile.read_json(os.path.join(data_home(), "profiles.json"))
+    raw = (kept.get("profiles") or []) if isinstance(kept, dict) else []
     out = []
     for p in raw:
         if isinstance(p, str):
@@ -49,12 +46,7 @@ def _read_profiles():
 
 
 def _write_profiles(items):
-    os.makedirs(data_home(), exist_ok=True)
-    path = os.path.join(data_home(), "profiles.json")
-    tmp = f"{path}.{os.getpid()}.{time.monotonic_ns()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({"profiles": items}, f, indent=1)
-    os.replace(tmp, path)
+    atomicfile.write_json(os.path.join(data_home(), "profiles.json"), {"profiles": items}, indent=1)
 
 
 class _Changing:
@@ -135,34 +127,26 @@ def forget_profile(name):
 def blocks_tracking(pid):
     """Whether pid's profile blocks cross-site cookies and storage as Safari does (tracking prevention). Off unless
     it's been turned on: a developer's previews on other hosts sign in, as in a browser that lets them."""
-    try:
-        with open(os.path.join(data_home(), "tracking.json"), encoding="utf-8") as f:
-            return pid in (json.load(f).get("blocked") or [])
-    except (OSError, ValueError, AttributeError, TypeError):
-        return False
+    return pid in _tracking_blocked()
+
+
+def _tracking_blocked():
+    kept = atomicfile.read_json(os.path.join(data_home(), "tracking.json"))
+    blocked = kept.get("blocked") if isinstance(kept, dict) else None
+    return [str(i) for i in blocked] if isinstance(blocked, list) else []
 
 
 def set_blocks_tracking(pid, on):
     with changing():
-        path = os.path.join(data_home(), "tracking.json")
-        try:
-            with open(path, encoding="utf-8") as f:
-                blocked = [str(i) for i in json.load(f).get("blocked") or []]
-        except (OSError, ValueError, AttributeError, TypeError):
-            blocked = []
-        blocked = [i for i in blocked if i != pid] + ([pid] if on else [])
-        tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"blocked": blocked}, f)
-        os.replace(tmp, path)
+        blocked = [i for i in _tracking_blocked() if i != pid] + ([pid] if on else [])
+        atomicfile.write_json(os.path.join(data_home(), "tracking.json"), {"blocked": blocked})
 
 
 def leftovers():
     path = os.path.join(data_home(), "removed.json")
     try:
-        with open(path, encoding="utf-8") as f:
-            return [str(uuid.UUID(str(i))) for i in json.load(f)]
-    except (OSError, ValueError, TypeError):
+        return [str(uuid.UUID(str(i))) for i in atomicfile.read_json(path, [])]
+    except (ValueError, TypeError):
         return []
 
 
@@ -222,21 +206,14 @@ def open_pages(pid, urls=None, why=None, selected=0):
     none to open again (its last tab closed)."""
     path = os.path.join(data_home(), "profiles", pid + ".open")
     if urls is None:
-        try:
-            with open(path, encoding="utf-8") as f:
-                had = json.load(f)
-            had = had if isinstance(had, dict) else {"urls": had}
-            urls = [u for u in had.get("urls") or [] if isinstance(u, str)]
-            at = had.get("selected")
-            return urls, at if isinstance(at, int) and 0 <= at < len(urls) else 0, had.get("why")
-        except (OSError, ValueError, AttributeError):
-            return [], 0, None
+        had = atomicfile.read_json(path)
+        had = had if isinstance(had, dict) else {"urls": had}
+        urls = [u for u in had.get("urls") or [] if isinstance(u, str)]
+        at = had.get("selected")
+        return urls, at if isinstance(at, int) and 0 <= at < len(urls) else 0, had.get("why")
     try:
         if urls:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path + ".new", "w", encoding="utf-8") as f:
-                json.dump({"urls": urls, "selected": selected, "why": why}, f)
-            os.replace(path + ".new", path)
+            atomicfile.write_json(path, {"urls": urls, "selected": selected, "why": why})
         elif os.path.exists(path):
             os.unlink(path)
     except OSError:
@@ -316,7 +293,7 @@ def call(pid, msg, timeout=60):
                 break
             raw += part
     if not raw:
-        raise OSError("Emission went before it answered")
+        raise OSError("lost the connection to the browser before it answered")
     got = json.loads(raw)
     if not isinstance(got, dict):
         raise ValueError("Emission's answer wasn't one")
@@ -439,6 +416,20 @@ def default_window(wait_s):
         from baudelib import wording
         raise OSError(wording.say("host_errors.browser_default_bots"))
     return profile_socket(pid)
+
+
+def idle_browser(bot_id):
+    """Would a Bot's browser here only be a blank page if it were started now: no Emission has its profile, and it
+    has no pages to open again? (Its Browser page doesn't start one for that: BaudeInternal#484.)"""
+    pid = bot_profile_id(bot_id)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(2)
+            s.connect(profile_socket(pid))
+        return False
+    except OSError:
+        pass
+    return not open_pages(pid)[0]
 
 
 def call_bot(bot_id, name, msg, timeout=60):

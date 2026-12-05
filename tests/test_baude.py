@@ -966,6 +966,10 @@ def test_file_links(app):
         assert markup.count(f'href="{TMP}') == 3, markup
         assert f'href="{f}:12"' in markup and "missing.py</a>" not in markup and "2.1.296</a>" not in markup
         assert 'href="https://x.io/src/app.py"' in markup, "URLs stay URLs"
+        uri = baude.MarkdownView(f"Open `file://{f}`, `file://{f}#L2` or file://{f}#L1 (BaudeInternal#556)")
+        win.transcript.append(uri)
+        said = find(uri, Gtk.Label)[0].get_label()
+        assert f'href="{f}"' in said and f'href="{f}:2"' in said and f'href="file://{f}#L1"' in said, said
         launched, opened = [], []
         orig = (subprocess.Popen, Gtk.FileLauncher.launch, shutil.which)
         subprocess.Popen = lambda cmd, **kw: launched.append(cmd)
@@ -2342,7 +2346,7 @@ def test_sidebar_show_more_keeps_scroll(app):
     win = app.window(argparse.Namespace(cwd=folder, model=None, resume=None))
     try:
         wait_for(lambda: any(r[0] == "more" for r in sidebar_rows(win)), "a Show more row")
-        pump(0.3)
+        pump(0.8)  # (every host's chats listed: the network's first word filled it again, laid out by now)
         adj = win.sidebar.scroller.get_vadjustment()
         more = next(r[3] for r in sidebar_rows(win) if r[0] == "more")
         y = more.compute_bounds(win.sidebar.list)[1].get_y()
@@ -3087,6 +3091,195 @@ def test_follow_binds_only_at_bottom(app):
         close(win)
 
 
+def test_chat_ask_reply_answers_it(app):
+    """A chat's own ask answered in words from the chat's box: Reply, then Send goes to the ask (inbox_say), not
+    the chat; × or another chat and what's sent goes to the chat again (BaudeInternal#499)."""
+    win = app.window()
+    try:
+        sent = []
+
+        class Host:
+            key = "h1"
+
+            def request(self, msg, cb=None):
+                sent.append(msg)
+                if cb:
+                    cb({"op": "inbox_done"})
+        ask = {"id": "a1", "server": Host(), "versions": [{"title": "Keep the merge rewrite?", "body": "x"}]}
+        win.reply_to_ask(ask)
+        assert win.reply_bar.get_visible() and win.reply_bar.subject.get_label() == "Keep the merge rewrite?"
+        win.input.get_buffer().set_text("Keep it")
+        win.on_send()
+        assert sent == [{"op": "inbox_say", "ask": "a1", "text": "Keep it"}], sent
+        assert not win.reply_bar.get_visible() and win.reply_bar.ask is None
+        buf = win.input.get_buffer()
+        assert buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True) == ""
+        win.reply_to_ask(ask)
+        win.reply_bar.clear()
+        assert not win.reply_bar.get_visible()
+        win.reply_to_ask(ask)
+        win.clear_transcript()
+        assert win.reply_bar.ask is None, "another chat: not replying"
+    finally:
+        close(win)
+
+
+def test_emission_page_shows_a_dialog_through_it(app):
+    """A dialog open over Emission's native page (macOS): the page stays, only the dialog's sheet cut out of it, not
+    the whole page hidden (BaudeInternal#479; the maths GTK's, tested here)."""
+    import emissionmac
+    win = app.window()
+    try:
+        pump(0.3)
+        ok, page = win.compute_bounds(win)
+        assert emissionmac.dialog_hole(win, page) is None
+        dialog = Adw.Dialog(content_width=400, content_height=300, child=Gtk.Label(label="Send Feedback"))
+        dialog.present(win)
+        pump(0.8)
+        x, y, w, h, r = emissionmac.dialog_hole(win, page)
+        assert (w, h) == (400, 300) and r == emissionmac.DIALOG_RADIUS, (x, y, w, h)
+        assert 0 < x < win.get_width() - w and 0 < y < win.get_height() - h, "the sheet, not the whole window"
+        dialog.force_close()
+        pump(0.5)
+        assert emissionmac.dialog_hole(win, page) is None
+    finally:
+        close(win)
+
+
+def test_reading_place_kept_as_the_panel_opens(app):
+    """Scrolled up and reading, the bottom bar's processes/agents opening the side panel (the chat narrower, its text
+    reflowed): what was at the view's top stays there, not pushed out of sight (BaudeInternal#559)."""
+    win = app.window()
+    try:
+        for i in range(30):
+            win.render_assistant([{"type": "text", "text": f"para {i}\n\n" + "words " * 60}])
+        pump(0.6)
+        adj = win.scroller.get_vadjustment()
+        adj.set_value(adj.get_upper() / 3)
+        pump(0.4)
+
+        def at_top():  # (the first message in view)
+            c = win.transcript.get_first_child()
+            while c is not None:
+                ok, b = c.compute_bounds(win.scroller)
+                if ok and b.get_y() + b.get_height() > 0:
+                    return c, b
+                c = c.get_next_sibling()
+        msg, b = at_top()
+        was = b.get_y()  # (where it is in the view: kept there, give or take the gap between messages)
+        win.on_tasks_changed([{"task_id": "t1", "task_type": "local_bash", "description": "npm test",
+                               "status": "running"}])
+        pump(0.3)
+        width = win.scroller.get_width()
+        win.tasks_btn.emit("clicked")
+        pump(1.2)
+        assert win.scroller.get_width() < width, "the panel opened beside it"
+        ok, nb = msg.compute_bounds(win.scroller)
+        assert ok and abs(nb.get_y() - was) < 40, (was, nb.get_y())
+    finally:
+        close(win)
+
+
+def test_maximise_the_chat_and_back(app):
+    """Maximise (Ctrl+Shift+Enter, from the box too): both bars away; again, the ones that were shown back. A bar opened
+    meanwhile: it maximises again from there (BaudeInternal#523)."""
+    win = app.window()
+    try:
+        win.show_panel(True)
+        pump(0.6)
+        was = (win.sidebar_slide.target, win.panel_slide.target)
+        assert was[1], was
+        win.activate_action("win.maximise", None)
+        pump(0.6)
+        assert not win.sidebar_slide.target and not win.panel_slide.target
+        assert win.lookup_action("maximise").get_state().get_boolean()
+        win.input.grab_focus()  # (the key from the box: maximise, not Send)
+        win.input.get_buffer().set_text("not sent")
+        sent = len(win.sent_messages()) if hasattr(win, "sent_messages") else None
+        for ctl in list(win.observe_controllers()):
+            if isinstance(ctl, Gtk.ShortcutController) and ctl.get_propagation_phase() == Gtk.PropagationPhase.CAPTURE:
+                for i in range(ctl.get_n_items()):
+                    sc = ctl.get_item(i)
+                    if sc.get_trigger().to_string() == "<Shift><Control>Return":
+                        sc.get_action().activate(Gtk.ShortcutActionFlags.EXCLUSIVE, win, None)
+        pump(0.6)
+        assert (win.sidebar_slide.target, win.panel_slide.target) == was, "back as it was"
+        assert win.input.get_buffer().get_text(*win.input.get_buffer().get_bounds(), True) == "not sent"
+        assert not win.lookup_action("maximise").get_state().get_boolean()
+        win.toggle_maximised()
+        pump(0.4)
+        win.show_panel(True)  # (a bar opened while maximised: maximised again from here)
+        pump(0.4)
+        win.toggle_maximised()
+        pump(0.4)
+        assert not win.panel_slide.target and not win.sidebar_slide.target
+    finally:
+        close(win)
+
+
+def test_hosts_filter_picks_as_git_branches(app):
+    """Every hosts filter, the Inbox's Bots' too: picked as the Git page's branches are, no checks: a click picks one
+    alone and closes the menu, Shift or Ctrl (⌘) and a click adds one or takes it out, none picked is all (no All row);
+    the picked first, a rule, then the rest, as the menu opens; the search narrows them (BaudeInternal#544, #565)."""
+    import hostfilter
+    win = app.window()
+    items = lambda _w: [("a", None, "Ada"), ("b", None, "Bea"), ("c", None, "Cy")]  # noqa: E731
+    try:
+        seen = []
+        f = hostfilter.HostsFilter(win, "test_hosts_pick", lambda: seen.append(1), every=True, items=items)
+        assert f.picked() == "all" and not any(r.get_active() for r in f.checks.values())
+
+        class Click:
+            def __init__(self, state):
+                self.state = state
+
+            def get_current_event_state(self):
+                return self.state
+        plain, shift = Click(Gdk.ModifierType(0)), Click(Gdk.ModifierType.SHIFT_MASK)
+        f.clicked(plain, "b")
+        assert f.picked() == ["b"] and seen and f.alone and f.checks["b"].get_active()
+        f.alone_done()
+        assert not f.alone
+        f.clicked(shift, "c")
+        assert f.picked() == ["b", "c"] and not f.alone
+        f.clicked(shift, "b")
+        f.clicked(shift, "c")
+        assert f.picked() == "all", f.picked()
+        f.pick(["c"])
+        f.arrange()
+        rows = [r for r in baude.walk(f.list) if isinstance(r, hostfilter.Item)]
+        assert [r.key for r in rows] == ["c", "a", "b"], [r.key for r in rows]
+        assert isinstance(f.checks["a"].get_header(), Gtk.Separator)
+        f.search.set_text("ad")
+        pump(0.5)  # (a search entry's own delay)
+        assert f.checks["a"].get_visible() and not f.checks["c"].get_visible()
+        f.search.set_text("")
+        pump(0.5)
+        assert isinstance(f.checks["a"].get_header(), Gtk.Separator), "the rule back as the search is emptied"
+        import subscriptionpage
+        assert subscriptionpage.hosts_here is hostfilter.hosts_here, "one list of hosts"
+    finally:
+        baude.save_settings(test_hosts_pick=None)
+        close(win)
+
+
+def test_untrusted_folder_said_plainly(app):
+    """Claude's stderr saying a workspace isn't trusted (its rules ignored): a plain note and Trust This Folder, not
+    the raw line (BaudeInternal#545)."""
+    win = app.window()
+    try:
+        line = ('Ignoring 1 permissions.allow entry from .claude/settings.json: this workspace has not been trusted. '
+                'Run Claude Code interactively here once and accept the trust dialog, or set projects["/w"].'
+                'hasTrustDialogAccepted: true in /nowhere/.claude.json.')
+        win.h_stderr({"type": "_stderr", "text": line})
+        pump(0.2)
+        texts = [l.get_label() for l in find(win.transcript, Gtk.Label)]
+        assert any("trust /w yet" in x for x in texts) and not any("Stderr:" in x for x in texts), texts
+        assert any(b.get_label() == "Trust This Folder" for b in find(win.transcript, Gtk.Button))
+    finally:
+        close(win)
+
+
 def test_own_session_is_not_active_elsewhere(app):
     """Back to a chat baude itself just ran: its fresh writes aren't another program's."""
     folder = os.path.join(TMP, "own")
@@ -3519,36 +3712,34 @@ def test_subscriptions_host_filter(app):
     """Settings → Subscriptions (BaudeInternal#318, #371): the host picked beside New session's by default; All hosts,
     or two picked, a section each, named; Group By Provider, still a section per host; ticking a host leaves the menu
     as it is (made once); the pick and the view kept."""
+    import hostfilter
     import subscriptionpage
     import widgets
     win = app.window()
     hosts = [("local", {"via": "local"}, "local"), ("lab", {"via": "ssh", "dest": "lab"}, "Lab")]
-    old = subscriptionpage.hosts_here
-    subscriptionpage.hosts_here = lambda _w: hosts
+    old = hostfilter.hosts_here, subscriptionpage.hosts_here  # (one list: the Hosts filter's, #544)
+    hostfilter.hosts_here = subscriptionpage.hosts_here = lambda _w: hosts
     widgets.save_settings(subscription_hosts=None, subscription_view=None)
     try:
         page = subscriptionpage.Page(win)
         assert [s.host for s in page.sections] == ["local"] and not page.sections[0].named
         popover = page.hosts_btn.get_popover()
-        page.checks["lab"].set_active(True)
+        page.hosts_btn.checks["lab"].set_active(True)
         assert page.hosts_btn.get_popover() is popover, "the menu made once: left open as it's ticked"
         assert [s.host for s in page.sections] == ["local", "Lab"] and page.sections[1].named
         page.by_provider.emit("clicked")
         assert [s.host for s in page.sections] == ["local", "Lab"], "a section a host, grouped by provider all the same"
-        page.every.set_active(True)
+        page.hosts_btn.pick("all")
         assert page.hosts_btn.get_label() == "All hosts"
-        assert all(c.get_sensitive() for c in page.checks.values()), "All hosts locks none of them (#383)"
-        page.checks["lab"].set_active(False)
-        assert page.picked() == ["local"] and not page.every.get_active(), "unticked from all: the rest picked"
-        page.checks["lab"].set_active(True)
-        assert page.picked() == "all", "every one ticked: All hosts"
-        page.every.set_active(False)
-        assert page.picked() == [] and page.sections == [], "all, unticked: none"
-        page.every.set_active(True)
+        assert not any(c.get_active() for c in page.hosts_btn.checks.values()), "all: none lit (#565)"
+        page.hosts_btn.checks["lab"].set_active(True)
+        assert page.hosts_btn.picked() == ["lab"], "one picked from all: just it"
+        page.hosts_btn.checks["lab"].set_active(False)
+        assert page.hosts_btn.picked() == "all", "none picked: all"
         again = subscriptionpage.Page(win)
-        assert again.picked() == "all" and again.view() == "provider", "kept"
+        assert again.hosts_btn.picked() == "all" and again.view() == "provider", "kept"
     finally:
-        subscriptionpage.hosts_here = old
+        hostfilter.hosts_here, subscriptionpage.hosts_here = old
         widgets.save_settings(subscription_hosts=None, subscription_view=None)
         close(win)
 
@@ -3796,9 +3987,22 @@ def test_finished_bot_child_sidebar_dim(app):
     """A finished Bot child is dimmed while its archive clock runs, then looks normal when spoken to."""
     win = app.window()
     try:
+        sent = []
+        from sessionlist import local_host
+        wait_for(lambda: local_host() is not None, "this machine's host")
+        host = local_host()
+        host.request = lambda msg, cb=None: sent.append(msg)  # (not sent: what's sent, looked at)
         info = {"id": "child", "title": "Helper", "cwd": win.cwd, "bot_child_archive_at": time.time() + 600}
         row = win.sidebar.session_row(info, depth=1)
         assert row.tree_anchor.has_css_class("dim-label")
+        info["remote"] = host  # (a host's: Persist, to keep it off the clock, BaudeInternal#548: in its menu, #566)
+        row = win.sidebar.session_row(info, depth=1)
+        assert not any(isinstance(b, Gtk.Button) and b.get_label() == __import__("baudelib.wording", fromlist=["say"]).say("sidebar.persist")
+                       for b in walk(row)), "not on the row"
+        assert win.sidebar.actions.lookup_action("persist") is not None
+        win.sidebar.persist(info)
+        assert sent == [{"op": "persist", "session": "child"}], sent
+        del info["remote"]
         info["bot_child_archive_at"] = None
         row = win.sidebar.session_row(info, depth=1)
         assert not row.tree_anchor.has_css_class("dim-label")
@@ -4042,6 +4246,22 @@ def test_bot_docs_breadcrumb_and_tree(app):
         snapshot(win, "bot_docs_home_tree")
         heights = {r.get_height() for r in iter_children(page.tree)}
         assert max(heights) <= 30, heights  # (Record's compact rows, not libadwaita's tall ones)
+        # (the main sidebar's PaneSlide: a rule to drag, folded and opened again at its width, BaudeInternal#441)
+        assert isinstance(page.split, Gtk.Paned) and page.split.get_start_child() is page.tree_scroll
+        opened = page.split.get_position()
+        assert opened >= 150, opened
+        page.split.set_position(-400)  # (dragged leftwards past its bounds: the bounds stay)
+        pump(0.2)
+        assert page.split.get_position() >= page.tree_scroll.measure(Gtk.Orientation.HORIZONTAL, -1)[0] > 0
+        page.split.set_position(opened)
+        pump(0.1)
+        page.tree_btn.set_active(False)
+        pump(0.6)
+        assert not page.tree_scroll.get_visible()
+        page.tree_btn.set_active(True)
+        pump(0.6)
+        assert page.tree_scroll.get_visible() and page.split.get_position() >= 150, page.split.get_position()
+        snapshot(win, "bot_docs_home_tree_again")
         page.pick("Guides:Style")
         pump(0.3)
         assert page.editor.kept() == "# Style" and page.doc == "Guides:Style"
@@ -4101,6 +4321,12 @@ def test_sidebar_group_filter_kept_as_picked(app):
         assert widgets.load_settings().get("sidebar_groups") == sorted(known), "kept as picked, not as all"
         win.sidebar.filtered(sidebar_groups=None)
         assert widgets.load_settings().get("sidebar_groups") is None and win.sidebar.group_filter() is None
+        for every in ("all", []):  # (the groups' menu's all, and none picked: all of them, #541)
+            widgets.save_settings(sidebar_groups=every)
+            assert win.sidebar.group_filter() is None, every
+            win.sidebar.filtered(sidebar_groups=every)
+            assert widgets.load_settings().get("sidebar_groups") is None, every
+        assert win.sidebar.host_filter() is None, "every host's chats, by default"
     finally:
         widgets.save_settings(sidebar_groups=None)
         close(win)
@@ -5819,6 +6045,34 @@ def test_side_bars_settle_as_the_drag_ends(app):
                 assert pane.get_visible() and slide.target and button.get_active()
     finally:
         panels.SLIDE_MS = saved
+        close(win)
+
+
+def test_fast_mode_toggle(app):
+    """Claude's fast mode beside the model: shown for a model that has it, switched in the running chat with
+    apply_flag_settings, gone for one that hasn't (BaudeInternal#440)."""
+    win = app.window()
+    try:
+        wait_for(lambda: win.model_dd.values, "models")
+        win.model_dd.select("opus")
+        win.sync_effort_choices()
+        pump(0.2)
+        assert win.fast_btn.get_visible()
+        sent = []
+        proc = win.proc
+        if proc is not None:
+            control = proc.control
+            proc.control = lambda m: (sent.append(m), control(m))
+        win.fast_btn.set_active(True)
+        pump(0.2)
+        assert win.fast
+        if proc is not None:
+            assert {"subtype": "apply_flag_settings", "settings": {"fastMode": True}} in sent, sent
+        win.model_dd.select("claude-haiku-4-5")
+        win.sync_effort_choices()
+        pump(0.2)
+        assert not win.fast_btn.get_visible()
+    finally:
         close(win)
 
 
@@ -7650,6 +7904,17 @@ def test_status_bar_dots_say_its_working(app):
         close(win)
 
 
+def test_views_over_the_window_stay_whole_over_a_scene(app):
+    """Kubernetes, Databases, Docker and Terminal cover the window: drawn as its frame is, and kept so over a theme
+    package's scene, where the window's own frame is see-through (BaudeInternal#422)."""
+    win = app.window()
+    try:
+        for view in (win.kube, win.schema, win.docker, win.terminal):
+            assert view.has_css_class("baude-frame") and view.has_css_class("over-window"), view
+    finally:
+        close(win)
+
+
 def test_status_bar_has_no_session_id(app):
     """The bar along the bottom says what's going on, the folder and what it's cost, and not the session's id. (#103)"""
     win = app.window()
@@ -7659,6 +7924,21 @@ def test_status_bar_has_no_session_id(app):
         said = win.status.get_text()
         assert "session" not in said and "abcdef12" not in said, said
         assert said.startswith(win.short_cwd()) and win.cost_label.get_text().startswith("$"), said
+    finally:
+        close(win)
+
+
+def test_status_bar_never_holds_the_chat_wide(app):
+    """The bar along the bottom gives way as the chat narrows: what's running in the background, however much, is cut
+    short (its whole in its tooltip), so the side panel can be dragged out over it (BaudeInternal#516)."""
+    win = app.window()
+    try:
+        least = win.main_stack.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+        win.tasks_label.set_label("⚙ 12 background processes running · 4 background agents running · 3 tasks")
+        win.tasks_btn.set_visible(True)
+        pump(0.2)
+        held = win.main_stack.measure(Gtk.Orientation.HORIZONTAL, -1)[0]
+        assert held <= least + 80, (least, held)  # (its few letters and …, no more)
     finally:
         close(win)
 

@@ -14,7 +14,7 @@ import threading
 import time
 import urllib.parse
 
-from baudelib import accounts, autofix, desktopchats, emissiontools, models, transcripts, wire
+from baudelib import accounts, atomicfile, autofix, desktopchats, emissiontools, fileuri, models, paths, transcripts, wire
 
 
 IDLE_S = 30 * 60
@@ -69,7 +69,7 @@ def _what(description, command=None):
 
 
 def state_home():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "server")
+    return paths.data_dir("baude", "server")
 
 
 def kept_sessions(state_dir=None):
@@ -78,11 +78,7 @@ def kept_sessions(state_dir=None):
     folder = os.path.join(state_dir or state_home(), "sessions")
     out = []
     for entry in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
-        try:
-            with open(os.path.join(folder, entry), encoding="utf-8") as f:
-                meta = json.load(f)
-        except (OSError, ValueError):
-            continue
+        meta = atomicfile.read_json(os.path.join(folder, entry))
         if isinstance(meta, dict) and wire.is_id(meta.get("id")):
             out.append(meta)
     return out
@@ -92,13 +88,9 @@ def kept_session(sid, state_dir=None):
     """The settings this machine's host process keeps for a session (kept_sessions), by its id or claude's (cli_id),
     or None: not one of its own."""
     if wire.is_id(sid or ""):
-        try:
-            with open(os.path.join(state_dir or state_home(), "sessions", f"{sid}.json"), encoding="utf-8") as f:
-                meta = json.load(f)
-            if isinstance(meta, dict) and meta.get("id") == sid:
-                return meta
-        except (OSError, ValueError):
-            pass
+        meta = atomicfile.read_json(os.path.join(state_dir or state_home(), "sessions", f"{sid}.json"))
+        if isinstance(meta, dict) and meta.get("id") == sid:
+            return meta
     return next((m for m in kept_sessions(state_dir) if sid and m.get("cli_id") == sid), None)
 
 
@@ -160,11 +152,10 @@ def trash(path):
     import datetime
     import shutil
     name = os.path.basename(path.rstrip("/"))
-    data = os.environ.get("XDG_DATA_HOME")
-    if sys.platform == "darwin" and not data:
+    if sys.platform == "darwin" and not os.environ.get("XDG_DATA_HOME"):
         folder, info = os.path.expanduser("~/.Trash"), None
     else:
-        base = os.path.join(data or os.path.expanduser("~/.local/share"), "Trash")
+        base = paths.data_dir("Trash")
         folder, info = os.path.join(base, "files"), os.path.join(base, "info")
         os.makedirs(info, mode=0o700, exist_ok=True)
     os.makedirs(folder, mode=0o700, exist_ok=True)
@@ -179,23 +170,6 @@ def trash(path):
                     f"DeletionDate={datetime.datetime.now().strftime('%Y-%m-%dT%H:%M:%S')}\n")
     shutil.move(path, target)
     return target
-
-
-def _write_json(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
-    os.replace(tmp, path)
-
-
-def _read_json(path):
-    """A JSON file's data, or None if it isn't there or isn't JSON."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
 
 
 class Conn:
@@ -301,6 +275,8 @@ class Session:
         # their tasks running, task_id -> their Agent call's id; each Agent call, id -> (the call it's in, run in the
         # background); and those running in the background, by call id (what runs in one outlives a turn's result)
         self.calls, self.tasks, self.agent_tasks, self.agent_calls, self.background_agents = {}, {}, {}, {}, set()
+        self.doing = []  # (its turn's latest tool calls in plain words, the newest last: Running's lines, #492)
+        self.peeks = {}  # (what its turn's tools looked at, Running's pictures, #492: browser, terminal: {at, id?})
         self.outputs, self.outputs_at = set(), 0  # (the output files its transcript names, and how far it's read for them)
         self.linked, self.linked_at, self._linked_lock = set(), 0, threading.Lock()  # (file paths linked in transcript)
 
@@ -391,6 +367,7 @@ class Session:
         Returns the task_ids of background tasks and subagents that were running."""
         ended = self.running_tasks()
         self.calls, self.tasks, self.agent_tasks, self.agent_calls, self.background_agents = {}, {}, {}, {}, set()
+        self.doing, self.peeks = [], {}
         return ended
 
     def in_background_agent(self, tool):
@@ -449,6 +426,21 @@ class Session:
         except (OSError, TypeError):
             pass
         return out
+
+    def parent_bot(self):
+        """A sub-Bot's parent Bot (bot_of's {id, name, host}): the Bot up its spawned_by chain, or its bot_of as the
+        chat that started it said it; None for a Bot of no Bot's, or a chat that isn't a Bot (BaudeInternal#451)."""
+        if not self.meta.get("bot"):
+            return None
+        seen, cur = {self.id}, self
+        while (pid := cur.meta.get("spawned_by") or "") and pid not in seen:
+            seen.add(pid)
+            cur = self.server.sessions.get(pid)
+            if cur is None:
+                break
+            if cur.meta.get("bot"):
+                return clean_bot_of({"id": cur.id, "name": cur.meta["bot"].get("name") or "Bot"}, self.server.me["id"])
+        return clean_bot_of(self.meta.get("bot_of"), self.server.me["id"])
 
     def bot_of(self):
         """The Bot this chat is of ({id, name, host}): its own, a Bot's; else the one it was started under (bot_of, as
@@ -545,6 +537,7 @@ class Session:
         prompt = " ".join((self.meta.get("prompt") or "").split())
         return {"id": self.id, "title": self.meta.get("title") or info.get("title") or prompt[:90] or None,
                 "cwd": self.meta.get("cwd"), "model": self.meta.get("model"), "effort": self.meta.get("effort"),
+                "fast": bool(self.meta.get("fast")),
                 "mode": self.meta.get("mode"), "group": self.meta.get("group"), "created": self.made(),
                 "said": max(info.get("said") or 0, self.meta.get("said") or 0) or self.meta.get("created"),
                 "updated": mtime or self.meta.get("created"), "size": size, "state": self.state(),
@@ -560,10 +553,15 @@ class Session:
                 "task_runs": self.server.tasks.runs_of(self.id) if self.meta.get("bot") else [],
                 "autofix": autofix.listing(self.meta.get("autofix")),
                 "acting": self.acting and self.busy and not self.asks,
+                "doing": [d for d in self.doing if d["at"] >= (self.turn_began or 0)] if self.busy and not self.asks
+                else [],  # (this turn's only, while it works)
+                "peeks": sorted(k for k, v in self.peeks.items() if v["at"] >= (self.turn_began or 0))
+                if self.busy and not self.asks else [],  # (what peek can show of this turn's)
                 "context": context_listing(self.meta.get("context_usage")),
                 "on_phone": self.server.phones.phone(self.id) is not None,
                 "fork_from": self.meta.get("fork_from"), "spawned_by": self.meta.get("spawned_by"),
-                "bot_of": None if self.meta.get("bot") else self.bot_of(),  # (a Bot's subchat: its Bot's Memory page)
+                "bot_of": self.parent_bot() if self.meta.get("bot") else self.bot_of(),  # (a Bot's subchat: its Bot's
+                # Memory page; a sub-Bot: its parent Bot, #451)
                 "browser": self.browser_as(),  # (whose browser its tools drive: a head's Browser page watches it)
                 "bot_child_archive_at": self.meta.get("bot_child_archive_at"),
                 "task_run": {k: v for k, v in self.meta["task_run"].items() if k in ("bot", "task", "run", "name")}
@@ -681,10 +679,11 @@ def bot_system(name, memory_path, memory):
             "read and edit it too.\n"
             "Changes of yours the user rejects disappear from the file: don't put them back unless they ask you to "
             "(memory.seen.md in the Bot folder is their copy of what they've accepted: leave it as it is).\n"
-            "What the person does with your tasks' asks in their Inbox comes to you as a <baude-inbox ask=… title=… "
-            "task=…> block: <pressed> (a button) with its <field>s, or <wrote> (their words, which answer it as a "
-            "button would: it's out of the Inbox); <ask> holds the ask itself the first time you're told of it. Act "
-            "on it; to ask them again, your task raises it again, or revise it with mcp__mesh__revise_ask.\n\n"
+            "When the person answers an ask in their Inbox, it comes to you as a <baude-inbox ask=… title=… task=…> "
+            "block: <pressed> (a button) with its <field>s, or <wrote> (their own words, which answer it as a button "
+            "would); <ask> holds the ask itself the first time. Act on it, and don't raise again what they've "
+            "answered. Asks you raised with ask_user are revised with mcp__chat__revise_ask; asks your tasks raised, "
+            "with mcp__mesh__revise_ask.\n\n"
             + ("Your memory as this run starts:\n<memory>\n" + told + "\n</memory>" + rest if told
                else "Your memory is empty so far."))
 
@@ -695,20 +694,15 @@ _BARE_PATH_RE = re.compile(r"(?<![\w/.:~@-])("
                            r"(?:~|\.{1,2})?/(?:[\w.@+-]+/)*[\w.@+-]+"
                            r"|(?:[\w.@+-]+/)*[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,8}"
                            r")(?::\d+(?::\d+)?)?(?![\w/])")
-_SCHEME_RE = re.compile(r"[a-z][a-z0-9+.-]*:", re.I)
-_TARGET_RE = re.compile(r"(?:file://(?:localhost)?)?(.+?)(?:#L?\d+(?:-L?\d+)?|:\d+(?::\d+)?)?$")
 
 
 def _norm_candidate(raw, cwd):
     """Normalized absolute path(s) from a link target or path string raw (relative to cwd, ~ expanded)."""
-    raw = (raw or "").strip()
-    if not raw or (_SCHEME_RE.match(raw) and not raw.lower().startswith("file:")):
-        return ()
-    m = _TARGET_RE.fullmatch(raw)
-    if not m:
+    got = fileuri.split((raw or "").strip()) if (raw or "").strip() else None
+    if got is None:
         return ()
     out = []
-    for part in dict.fromkeys((m[1], urllib.parse.unquote(m[1]))):
+    for part in fileuri.spellings(got[0]):
         p = os.path.expanduser(part)
         if not os.path.isabs(p):
             if not cwd:
@@ -769,13 +763,6 @@ def _mtime(path):
         return os.stat(path).st_mtime_ns
     except FileNotFoundError:
         return None
-
-
-def _write_text(path, text):
-    """A file's text replaced whole (written beside it, then moved over it: never half there)."""
-    with open(path + ".new", "w") as f:
-        f.write(text)
-    os.replace(path + ".new", path)
 
 
 class AlreadyRunning(OSError):

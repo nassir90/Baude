@@ -18,7 +18,7 @@ import threading
 import time
 import urllib.parse
 
-from baudelib import claude, counters, errorbook, mesh, selfupdate, toolnames, wire, wording
+from baudelib import atomicfile, claude, counters, errorbook, mesh, paths, selfupdate, toolnames, wire, wording
 
 FORGET_S = 7 * 86400
 RETRY_S = (1, 2, 5, 10, 30)  # a dead host is tried again after these, then every last one
@@ -29,7 +29,7 @@ UNREACHED = ("the server isn't there", "the server didn't answer", "the server's
 
 
 def network_home():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "network")
+    return paths.data_dir("baude", "network")
 
 
 def _subagent_file(name):
@@ -648,10 +648,7 @@ class Remote:
                     with open(path, "ab") as fh:
                         fh.write(data)
             elif data or f.get("offset") != at or name not in had:  # (new, changed, or shorter there)
-                os.makedirs(folder, exist_ok=True)
-                with open(os.path.join(folder, f".{name}.tmp"), "wb") as fh:
-                    fh.write(data)
-                os.replace(os.path.join(folder, f".{name}.tmp"), path)
+                atomicfile.write(path, data, strict=True)
             if isinstance(f.get("mtime"), int) and os.path.exists(path) and \
                     (not data or (f.get("next") or 0) >= (f.get("size") or 0)):  # (as it is there, all of it)
                 os.utime(path, ns=(f["mtime"], f["mtime"]))
@@ -1105,13 +1102,7 @@ class Network:
         """(save_lock held) servers.json written as data, at once."""
         target = os.path.join(self.home, "servers.json")
         try:
-            os.makedirs(self.home, exist_ok=True)
-            # (another process's or thread's write at once: not into the same file)
-            tmp = f"{target}.{os.getpid()}.{threading.get_ident()}.tmp"
-            text = json.dumps(data)  # (C's encoder: json.dump writes it in Python, a hundred thousand writes a save)
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write(text)
-            os.replace(tmp, target)
+            atomicfile.write_json(target, data)  # (each process's and thread's its own temporary file)
         except OSError:
             pass
 

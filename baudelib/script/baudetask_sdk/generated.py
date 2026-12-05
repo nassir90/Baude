@@ -607,6 +607,30 @@ class Head(Obj):
     """
 
 
+class Health(Obj):
+    """A host's health (baudelib.hosthealth): what's wrong on its machine now, and the memory it and its agents take.
+    Every head shows it in the light at its window's top left, Memory pressure, Disk pressure and OOM Killed as its
+    items.
+
+        items (array of HealthItem): What's wrong now, oldest first; none: nothing.
+        memory (object): Bytes: the machine's memory (total), the host process's (host) and its agents'
+            (agents), each null if it can't be told.
+    """
+    _refs = {"items": "HealthItem"}
+
+
+class HealthItem(Obj):
+    """One thing wrong on a host's machine (Health's).
+
+        kind ('memory' | 'disk' | 'oom'): memory: memory pressure now (macOS's pressure level, Linux's PSI);
+            disk: less than 1 GB free where the host keeps its state; oom: its last run was killed for memory
+            (there till a head says it's seen it: health_seen).
+        level (string or None): memory's: warning or critical.
+        free (integer or None): disk's: bytes free.
+        at (number or None): oom's: when (seconds since the epoch, its last heartbeat).
+    """
+
+
 class HeldMessage(Obj):
     """A message held for a session: one its host had for it while nobody was there to say whether it should go (a
     subagent's answer after a restart, say).
@@ -672,11 +696,14 @@ class InboxAsk(Obj):
         versions (array of InboxVersion): Every version of it, oldest first: the last is what's answered.
         proposal (InboxProposal or None): A model's answer waiting to be confirmed, if one was asked for.
         sent_to (string or None): The Bot it's been sent to answer (its session id), till it does.
+        question (string or None): Its chat's model's AskUserQuestion call it's for (the permission request's
+            id), answered as it's pressed: the call's questions put as an ask (BaudeInternal#477).
         sent_to_name (string or None): That Bot's name.
         answer (InboxAnswer or None): How it was answered.
         replied (integer or None): The version the person last wrote back to in its box (inbox_say): not needing
             them again till a newer version's put (BaudeInternal#362).
-        comments (array of object): What the person wrote in this ask's bottom box, oldest first.
+        comments (array of object): The ask's thread, oldest first: what the person wrote in its bottom box, and
+            the asking chat's replies (by).
         draft (ChatDraft or None): What's written in its box and not sent, as its host keeps it (draft_save's
             ask), told a head that may write back to it (null: nothing written yet; not there: a host that
             doesn't keep it, or a head that may only read it).
@@ -787,11 +814,14 @@ class Info(Obj):
         front (array of TelemetryFront): The chats in front on its machine now, as its apps' telemetry says
             (each one's last chat_front, till its chat_left or the app's gone): none while its telemetry's off.
             No head notifies of a chat in front on any machine of the mesh.
+        health (Health): Its machine's health, as every head's light shows it (hosthealth).
+        usage_alerts (array of UsageAlert): Its subscriptions at 95% or more of a whole window, not dismissed:
+            every head's Inbox Warnings (usagealerts).
         tool_names (ToolNames): How its MCP tools are named: what every head shows for one ("Mesh / Tasks").
     """
     _refs = {"heads": "Head", "update": "Update", "restart": "RestartState", "providers": "Provider",
-             "mesh": "MeshView", "telemetry": "TelemetryState", "front": "TelemetryFront",
-             "tool_names": "ToolNames"}
+             "mesh": "MeshView", "telemetry": "TelemetryState", "front": "TelemetryFront", "health": "Health",
+             "usage_alerts": "UsageAlert", "tool_names": "ToolNames"}
 
 
 class KubeColumn(Obj):
@@ -1226,6 +1256,7 @@ class Session(Obj):
         title (string or None): Its title: given, its agent's, or its prompt's start.
         cwd (string or None): The folder its agent runs in.
         model (string or None): Its model.
+        fast (boolean): Claude's fast mode is on for it (BaudeInternal#440).
         effort (string or None): Its effort.
         mode (string or None): Its permission mode.
         group (string or None): Its group.
@@ -1258,6 +1289,11 @@ class Session(Obj):
             as it changes.
         autofix (AutofixPull or None): Its Auto-fix: the pull request its host follows for it; null while it's
             off.
+        peeks (array of 'browser' | 'terminal'): While it works: what its turn's tools have looked at (its
+            browser, a terminal), which peek shows small (the Inbox's Running's pictures, BaudeInternal#492);
+            none otherwise.
+        doing (array of object): While it works: its turn's latest tool calls in plain words, the newest last
+            (the Inbox's Running says them under its row, BaudeInternal#492); none otherwise.
         acting (boolean): Whether its turn is at its browser's tools (Emission's), its own or a subagent's: from
             the start of a call of Emission's till another tool's call or text starts after it (in each agent's
             own messages; on while any agent is at one), the turn ends or its agent goes; only while it's
@@ -1928,6 +1964,13 @@ class TelemetrySample(Obj):
             it has no level (Linux).
         memory_stall (number or None): The share of the last 10 seconds, in percent, some task stalled waiting
             on memory (Linux's pressure stall information, some avg10); null where it has none.
+        disk_total (integer or None): The size of the disk the home folder is on, in bytes (#549).
+        disk_used (integer or None): What's used of it, in bytes.
+        disk_read (integer or None): Its disks' bytes read a second since the sample before (none the first
+            time, or where it can't be told).
+        disk_write (integer or None): Its disks' bytes written a second since the sample before.
+        battery (integer or None): Its battery's charge, in percent (none: no battery).
+        battery_charging (boolean or None): Whether its battery's charging (or charged, on power).
         procs (array of TelemetryProc): The host process, each app on its machine that told it telemetry (Baude,
             Record, the phone's app), and each Emission and Multiplex running there (the host finds those
             itself). Left out of a sample its processes weren't taken in.
@@ -1976,6 +2019,8 @@ class TelemetryState(Obj):
         trace_memory (boolean): Memory traced: each process's memory snapshots keep the lines that allocated
             most (off unless switched on; an older host says nothing).
         profiling (array of TelemetryProfiling): Each process's: the host's, Baude's, Record's.
+        machine (boolean): Sample the Machine: its load, memory, disks and battery sampled each minute even
+            while telemetry's off (#473).
     """
     _refs = {"profiling": "TelemetryProfiling"}
 
@@ -2127,6 +2172,21 @@ class Update(Obj):
         waiting (array of Running): The commands it waits for.
     """
     _refs = {"waiting": "Running"}
+
+
+class UsageAlert(Obj):
+    """A subscription in use on a host at 95% or more of one of its whole windows (baudelib.usagealerts): every head
+    lists it in its Inbox's Warnings, till it's dismissed (usage_alert_dismiss) or the window resets.
+
+        key (string): The subscription's usage key (accounts.usage_key: an account's id, "" for Claude's CLI
+            sign-in).
+        provider (string): Whose subscription it is (claude, codex).
+        name (string): The subscription as it's named (its account's name, else its provider's).
+        window (string): Which window: five_hour or seven_day.
+        percent (number): How much of it is used, in percent (whole).
+        resets (number): When it resets, in seconds since 1970 (left out where it isn't known).
+        chats (integer): How many of the host's chats are running on it now.
+    """
 
 
 class UsageLimit(Obj):
@@ -2593,7 +2653,10 @@ class EmissionServing(Obj):
 
 
 class EmissionWatchEnd(Obj):
-    """emission_watch's last answer: the watch is over."""
+    """emission_watch's last answer: the watch is over.
+
+        idle (boolean): Not watched, as lazy asked: it isn't running and would be a blank page.
+    """
 
 
 class EmissionWatching(Obj):
@@ -2768,6 +2831,8 @@ class InboxAnswered(Obj):
 class InboxDone(Obj):
     """inbox_withdraw's, inbox_press's, inbox_route's, inbox_say's and inbox_remove's answer: done.
 
+        deliver (string): For an ask forwarded to a Bot on another host: what it's to be told, for the head to
+            send its chat (input).
         ask (string): The ask's id.
     """
 
@@ -2944,6 +3009,14 @@ class MultiplexReply(Obj):
     """
 
 
+class Nested(Obj):
+    """A chat put under a Bot (nest's answer).
+
+        session (string): The session's id.
+        under (string): The Bot it's under now.
+    """
+
+
 class NotesReply(Obj):
     """notes's answer: listed {notebooks, ids}, or written {done, by}.
 
@@ -2954,6 +3027,22 @@ class NotesReply(Obj):
         error (string): What's wrong.
     """
     _refs = {"notebooks": "Notebook"}
+
+
+class PeekReply(Obj):
+    """peek's answer: what's there to show now (none, for what isn't running or wasn't looked at this turn).
+
+        session (string): The session's id.
+        browser (any): Its browser's page, small.
+        terminal (any): The last lines of the terminal it's at.
+    """
+
+
+class Persisted(Obj):
+    """A Bot's finished chat kept (persist): it won't be archived when its time's up.
+
+        session (string): The session's id.
+    """
 
 
 class QueueReply(Obj):
@@ -3012,6 +3101,13 @@ class Rotated(Obj):
             under the Bot); null if it was only moved onto another model, nothing said yet.
     """
     _refs = {"session": "Session", "thread": "Session"}
+
+
+class SearchChatsReply(Obj):
+    """search_chats' answer: the messages that match, the newest first.
+
+        hits (array of object):
+    """
 
 
 class SeenSet(Obj):
@@ -3264,6 +3360,13 @@ class TranscriptReply(Obj):
     """
 
 
+class Trusted(Obj):
+    """The chat's folder trusted: Claude takes its permission rules from its next start.
+
+        session (string): The session's id.
+    """
+
+
 class Unarchived(Obj):
     """unarchive's answer.
 
@@ -3306,12 +3409,12 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "DockerContext": DockerContext, "DockerFault": DockerFault, "DockerPage": DockerPage,
          "DockerRow": DockerRow, "DockerSection": DockerSection, "Edit": Edit, "FoundLink": FoundLink,
          "GitFound": GitFound, "GitMade": GitMade, "GitParent": GitParent, "Gone": Gone, "GoneFolder": GoneFolder,
-         "Head": Head, "HeldMessage": HeldMessage, "HostHello": HostHello, "InboxAnswer": InboxAnswer,
-         "InboxAsk": InboxAsk, "InboxButton": InboxButton, "InboxPicture": InboxPicture,
-         "InboxPictureData": InboxPictureData, "InboxProposal": InboxProposal, "InboxVersion": InboxVersion,
-         "Info": Info, "KubeColumn": KubeColumn, "KubeContainer": KubeContainer, "KubeContext": KubeContext,
-         "KubeFault": KubeFault, "KubePage": KubePage, "KubeRef": KubeRef, "KubeRow": KubeRow,
-         "KubeSample": KubeSample, "KubeSection": KubeSection, "KubeShare": KubeShare,
+         "Head": Head, "Health": Health, "HealthItem": HealthItem, "HeldMessage": HeldMessage,
+         "HostHello": HostHello, "InboxAnswer": InboxAnswer, "InboxAsk": InboxAsk, "InboxButton": InboxButton,
+         "InboxPicture": InboxPicture, "InboxPictureData": InboxPictureData, "InboxProposal": InboxProposal,
+         "InboxVersion": InboxVersion, "Info": Info, "KubeColumn": KubeColumn, "KubeContainer": KubeContainer,
+         "KubeContext": KubeContext, "KubeFault": KubeFault, "KubePage": KubePage, "KubeRef": KubeRef,
+         "KubeRow": KubeRow, "KubeSample": KubeSample, "KubeSection": KubeSection, "KubeShare": KubeShare,
          "KubeShareColumn": KubeShareColumn, "KubeSummary": KubeSummary, "KubeUse": KubeUse, "Member": Member,
          "MemberInfo": MemberInfo, "MeshView": MeshView, "Notebook": Notebook, "OutLink": OutLink,
          "PageNow": PageNow, "PointerEvent": PointerEvent, "Provider": Provider, "ProviderModel": ProviderModel,
@@ -3331,38 +3434,39 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetryTotal": TelemetryTotal, "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo,
          "Theme": Theme, "ThemeCompat": ThemeCompat, "ThemeFiles": ThemeFiles, "ThemePackage": ThemePackage,
          "ToolNames": ToolNames, "Trace": Trace, "TraceFrom": TraceFrom, "TurnEnd": TurnEnd, "Update": Update,
-         "UsageLimit": UsageLimit, "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay,
-         "WatchState": WatchState, "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply,
-         "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply, "Activated": Activated,
-         "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived, "Attached": Attached,
-         "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply, "BotPictureReply": BotPictureReply,
-         "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened, "Busy": Busy, "CatalogueReply": CatalogueReply,
-         "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet, "DatabasesReply": DatabasesReply,
-         "Deactivated": Deactivated, "Decided": Decided, "DecidersReply": DecidersReply, "Deleted": Deleted,
-         "DepsReply": DepsReply, "Dir": Dir, "DockerEnd": DockerEnd, "DockerReply": DockerReply,
-         "DockerText": DockerText, "DraftSaved": DraftSaved, "EditReply": EditReply, "EditsReply": EditsReply,
-         "EmissionFrame": EmissionFrame, "EmissionReply": EmissionReply, "EmissionServing": EmissionServing,
-         "EmissionWatchEnd": EmissionWatchEnd, "EmissionWatching": EmissionWatching, "Error": Error,
-         "FeedbackFiled": FeedbackFiled, "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply,
-         "GitReply": GitReply, "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered,
-         "InboxDone": InboxDone, "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised,
-         "InboxReply": InboxReply, "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead,
-         "Joined": Joined, "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply,
-         "KubeRows": KubeRows, "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd,
-         "LoginSaid": LoginSaid, "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply,
-         "NotesReply": NotesReply, "QueueReply": QueueReply, "Quitting": Quitting, "Relayed": Relayed,
-         "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
-         "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SeenSet": SeenSet, "SendersReply": SendersReply,
-         "SignalNamesReply": SignalNamesReply, "Started": Started, "Stopped": Stopped,
-         "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer, "TaskAnswered": TaskAnswered,
-         "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply, "TaskReported": TaskReported,
-         "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted, "TasksReply": TasksReply,
-         "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
+         "UsageAlert": UsageAlert, "UsageLimit": UsageLimit, "UsageReading": UsageReading, "WaitTarget": WaitTarget,
+         "WatchSay": WatchSay, "WatchState": WatchState, "Where": Where, "Accepted": Accepted,
+         "AccessReply": AccessReply, "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply,
+         "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived,
+         "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
+         "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened,
+         "Busy": Busy, "CatalogueReply": CatalogueReply, "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet,
+         "DatabasesReply": DatabasesReply, "Deactivated": Deactivated, "Decided": Decided,
+         "DecidersReply": DecidersReply, "Deleted": Deleted, "DepsReply": DepsReply, "Dir": Dir,
+         "DockerEnd": DockerEnd, "DockerReply": DockerReply, "DockerText": DockerText, "DraftSaved": DraftSaved,
+         "EditReply": EditReply, "EditsReply": EditsReply, "EmissionFrame": EmissionFrame,
+         "EmissionReply": EmissionReply, "EmissionServing": EmissionServing, "EmissionWatchEnd": EmissionWatchEnd,
+         "EmissionWatching": EmissionWatching, "Error": Error, "FeedbackFiled": FeedbackFiled,
+         "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply, "GitReply": GitReply,
+         "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered, "InboxDone": InboxDone,
+         "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised, "InboxReply": InboxReply,
+         "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead, "Joined": Joined,
+         "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply, "KubeRows": KubeRows,
+         "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd, "LoginSaid": LoginSaid,
+         "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "Nested": Nested, "NotesReply": NotesReply,
+         "PeekReply": PeekReply, "Persisted": Persisted, "QueueReply": QueueReply, "Quitting": Quitting,
+         "Relayed": Relayed, "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
+         "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SearchChatsReply": SearchChatsReply,
+         "SeenSet": SeenSet, "SendersReply": SendersReply, "SignalNamesReply": SignalNamesReply, "Started": Started,
+         "Stopped": Stopped, "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer,
+         "TaskAnswered": TaskAnswered, "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply,
+         "TaskReported": TaskReported, "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted,
+         "TasksReply": TasksReply, "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
          "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeFileReply": ThemeFileReply,
          "ThemeRemoved": ThemeRemoved, "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply,
-         "TranscriptReply": TranscriptReply, "Unarchived": Unarchived, "Unlinked": Unlinked, "Updating": Updating,
-         "WaitsOnReply": WaitsOnReply}
+         "TranscriptReply": TranscriptReply, "Trusted": Trusted, "Unarchived": Unarchived, "Unlinked": Unlinked,
+         "Updating": Updating, "WaitsOnReply": WaitsOnReply}
 Obj._types.update(TYPES)
 
 
@@ -3699,8 +3803,8 @@ class Emission(Area):
 
     def tabs(self, *, sites=None, host=None):
         """Your browser's tabs (started if need be) and recent downloads; sites: the sites it's signed in to. A tab's
-        id is the tabId the tools take (none: the front tab). Each host has its own browser and sign-ins. (the
-        tabs_context tool)
+        id is the tabId the tools take (none: the tab you last used, else the front one; other chats of the Bot use
+        the same browser, each its own tabs). Each host has its own browser and sign-ins. (the tabs_context tool)
 
             sites (boolean):
         """
@@ -3717,14 +3821,14 @@ class Emission(Area):
         """Go to url (an address, a search, or back, forward, reload) and wait for it to load. (the navigate tool)
 
             url (string, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "navigate", "url": url, "tab": tab}, host)
 
     def close(self, *, tab=None, host=None):
         """Close a tab. (the tabs_close tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "close_tab", "tab": tab}, host)
 
@@ -3733,7 +3837,7 @@ class Emission(Area):
         get_page_text read pages for less. Its pixels are click, hover, drag, scroll and zoom's x, y. (the
         screenshot tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "screenshot", "tab": tab}, host)
 
@@ -3742,7 +3846,7 @@ class Emission(Area):
         y stay in). (the zoom tool)
 
             region (array of number, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "zoom", "region": region, "tab": tab}, host)
 
@@ -3751,7 +3855,7 @@ class Emission(Area):
         filter all: the rest, text too), each with its role, name and ref; refs stay the same between reads. ref_id:
         only that element's part. (the read_page tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
             filter ('interactive' | 'all'):
             ref (string):
             max_chars (number):
@@ -3763,14 +3867,14 @@ class Emission(Area):
         """Elements anywhere on the page matching words (role, name, placeholder, id, link), with refs. (the find tool)
 
             query (string, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "find", "query": query, "tab": tab}, host)
 
     def text(self, *, tab=None, max_chars=None, host=None):
         """The page's text (its main part's, if it has one). (the get_page_text tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
             max_chars (number):
         """
         return self._tool("emission", {"op": "get_text", "tab": tab, "max_chars": max_chars}, host)
@@ -3782,7 +3886,7 @@ class Emission(Area):
             ref (string): ref_12: from read_page, find or scroll
             x (number):
             y (number):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
             button ('left' | 'right'):
             count (number):
             modifiers (array of 'shift' | 'ctrl' | 'alt' | 'cmd'):
@@ -3795,7 +3899,7 @@ class Emission(Area):
         text, move a slider, drag into place. (the drag tool)
 
             path (array of array of number, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "drag", "path": path, "tab": tab}, host)
 
@@ -3806,7 +3910,7 @@ class Emission(Area):
             ref (string): ref_12: from read_page, find or scroll
             x (number):
             y (number):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "hover", "ref": ref, "x": x, "y": y, "tab": tab}, host)
 
@@ -3815,7 +3919,7 @@ class Emission(Area):
 
             text (string, required):
             ref (string): ref_12: from read_page, find or scroll
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "type", "text": text, "ref": ref, "tab": tab}, host)
 
@@ -3824,7 +3928,7 @@ class Emission(Area):
         End, PageUp, PageDown, a character, or a combination like cmd+a. (the key tool)
 
             keys (string, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "key", "keys": keys, "tab": tab}, host)
 
@@ -3838,7 +3942,7 @@ class Emission(Area):
             ref (string): ref_12: from read_page, find or scroll
             x (number):
             y (number):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "scroll", "dy": dy, "dx": dx, "ref": ref, "x": x, "y": y,
                                        "tab": tab}, host)
@@ -3849,7 +3953,7 @@ class Emission(Area):
 
             ref (string, required): ref_12: from read_page, find or scroll
             value (any, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "form_input", "ref": ref, "value": value, "tab": tab}, host)
 
@@ -3858,7 +3962,7 @@ class Emission(Area):
         return needed). Its coordinates are CSS pixels, not the screenshot's. (the javascript_tool tool)
 
             text (string, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "javascript", "text": text, "tab": tab}, host)
 
@@ -3866,7 +3970,7 @@ class Emission(Area):
         """The page's console messages and errors, newest last: pattern, a regex they match; onlyErrors; clear: forget
         them after. (the read_console_messages tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
             pattern (string):
             onlyErrors (boolean):
             limit (number):
@@ -3879,7 +3983,7 @@ class Emission(Area):
         """What the page loaded: each URL, its kind, status, time and size; urlPattern: words in the URL; clear: forget
         them after. (the read_network_requests tool)
 
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
             urlPattern (string):
             limit (number):
             clear (boolean):
@@ -3892,7 +3996,7 @@ class Emission(Area):
 
             width (number, required):
             height (number, required):
-            tab (string): tabs_context's
+            tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "resize", "width": width, "height": height, "tab": tab}, host)
 
@@ -4475,7 +4579,7 @@ class Ops(Area):
         """
         return self._call("emission_serve", {"bot": bot, "on": on, "urls": urls, "note": note}, host, Obj)
 
-    def emission_watch(self, *, bot=None, default=None, max_w=None, max_h=None, host=None):
+    def emission_watch(self, *, bot=None, default=None, max_w=None, max_h=None, lazy=None, host=None):
         """emission_watch (EmissionWatch): A Bot's browser here watched (Baude's Browser pane): one a connection.
 
             bot (BotRef): The Bot.
@@ -4484,9 +4588,11 @@ class Ops(Area):
                 for browser_write.
             max_w (integer): The pane's width.
             max_h (integer): The pane's height.
+            lazy (boolean): Not started if it isn't running and has no pages to open again (it'd be a blank
+                page): emission_watch_end with idle instead (#484).
         """
-        return self._call("emission_watch", {"bot": bot, "default": default, "max_w": max_w,
-                                             "max_h": max_h}, host, Obj)
+        return self._call("emission_watch", {"bot": bot, "default": default, "max_w": max_w, "max_h": max_h,
+                                             "lazy": lazy}, host, Obj)
 
     def emission_watch_say(self, *, line=None, host=None):
         """emission_watch_say (EmissionWatchSay): What the pane says back: a frame taken, its new size.
@@ -4560,6 +4666,14 @@ class Ops(Area):
                                   "path": path, "session": session, "revs": revs, "follow": follow, "every": every,
                                   "first_parent": first_parent, "fetch": fetch, "then": then, "repo": repo,
                                   "head": head, "people": people, "fresh": fresh, "github": github}, host, GitReply)
+
+    def health_seen(self, *, kind=None, host=None):
+        """health_seen (HealthSeen): A head has shown a host's health item (an OOM kill's report): it goes. Answered
+        with accepted.
+
+            kind ('oom'): The item seen.
+        """
+        return self._call("health_seen", {"kind": kind}, host, Obj)
 
     def held(self, *, session=None, id=None, send=None, host=None):
         """held (HeldOp): A message held for a session dropped, or sent as input would send it, from its sender.
@@ -4676,26 +4790,36 @@ class Ops(Area):
         return self._call("inbox_revise", {"ask": ask, "run": run, "token": token, "title": title, "body": body,
                                            "pictures": pictures, "buttons": buttons, "form": form}, host, Obj)
 
-    def inbox_route(self, *, ask=None, model=None, effort=None, bot=None, host=None):
+    def inbox_route(self, *, bot_host=None, bot_name=None, note=None, ask=None, model=None, effort=None, bot=None,
+                    host=None):
         """inbox_route (InboxRoute): A waiting ask handed on: model, a model of the host's asked to answer it (its
         answer shown for confirming: proposal); bot, a Bot sent it to answer (its answer_ask tool). Neither: a
         model's answer let go of.
 
+            bot_host (string): The Bot's host's id, if it's another's than the ask's: the ask kept as forwarded
+                to it, and what it's to be told given back (deliver) for the head to send it
+                (BaudeInternal#436).
+            bot_name (string): That Bot's name, as the ask says it's been sent to.
+            note (string): The person's message with it (Forward…'s), told the Bot first.
             ask (string): The ask's id.
             model (string or None): A model's value, as the host lists it.
             effort (string or None): Its effort.
             bot (string or None): A Bot's session id, on this host.
         """
-        return self._call("inbox_route", {"ask": ask, "model": model, "effort": effort, "bot": bot}, host, Obj)
+        return self._call("inbox_route", {"bot_host": bot_host, "bot_name": bot_name, "note": note, "ask": ask,
+                                          "model": model, "effort": effort, "bot": bot}, host, Obj)
 
-    def inbox_say(self, *, ask=None, text=None, host=None):
+    def inbox_say(self, *, ask=None, text=None, attachments=None, host=None):
         """inbox_say (InboxSay): What a person wrote in an ask's box, sent the asking task's Bot as a message (with the
         ask): it may answer the ask or put a new version of it.
 
             ask (string): The ask's id.
             text (string): What they wrote.
+            attachments (array of object): Images and PDFs attached to what's written (BaudeInternal#546): each
+                a chat box's content block, {type: image|document, source: {type: base64, media_type, data},
+                title?}; at most 10, each at most 10 MB.
         """
-        return self._call("inbox_say", {"ask": ask, "text": text}, host, Obj)
+        return self._call("inbox_say", {"ask": ask, "text": text, "attachments": attachments}, host, Obj)
 
     def inbox_send_now(self, *, ask=None, comment=None, host=None):
         """inbox_send_now (InboxSendNow): Interrupt the asking chat so a pending Inbox comment can reach its model now.
@@ -4704,6 +4828,15 @@ class Ops(Area):
             comment (string):
         """
         return self._call("inbox_send_now", {"ask": ask, "comment": comment}, host, Obj)
+
+    def inbox_thread_reply(self, *, ask=None, text=None, host=None):
+        """inbox_thread_reply (InboxThreadReply): The asking chat's reply in its ask's thread, to what the person wrote
+        under it (reply_ask): the ask waits on their press again (BaudeInternal#478).
+
+            ask (string): The ask's id.
+            text (string): What it says: short text, Markdown.
+        """
+        return self._call("inbox_thread_reply", {"ask": ask, "text": text}, host, Obj)
 
     def inbox_wait(self, *, ask=None, session=None, run=None, token=None, timeout=None, host=None):
         """inbox_wait (InboxWait): An ask's answer, waited for: a task's script's (run, token), till it's answered (or
@@ -4923,6 +5056,15 @@ class Ops(Area):
         """
         return self._call("multiplex", {"bot": bot, "call": call}, host, MultiplexReply)
 
+    def nest(self, *, session=None, under=None, host=None):
+        """nest (Nest): A chat put under a Bot of the same host (cut and pasted in the sidebar, BaudeInternal#525):
+        that Bot's chat now, as one it started is, never on a finished chat's archive clock.
+
+            session (string): The session's id.
+            under (string): The Bot's session id it goes under.
+        """
+        return self._call("nest", {"session": session, "under": under}, host, Obj)
+
     def notes(self, *, action=None, have=None, changes=None, moved=None, host=None):
         """notes (Notes): Record's notebooks here, for another machine's Record: listed, or changed.
 
@@ -4934,6 +5076,22 @@ class Ops(Area):
         """
         return self._call("notes", {"action": action, "have": have, "changes": changes,
                                     "moved": moved}, host, NotesReply)
+
+    def peek(self, *, session=None, host=None):
+        """peek (Peek): What a working chat's turn's tools look at now, small (the Inbox's Running's pictures,
+        BaudeInternal#492): its browser's page and the last lines of its terminal.
+
+            session (string): The session's id.
+        """
+        return self._call("peek", {"session": session}, host, PeekReply)
+
+    def persist(self, *, session=None, host=None):
+        """persist (Persist): A finished chat a Bot started kept: off its archive clock for good (BaudeInternal#548),
+        as a message to it would take it off.
+
+            session (string): The session's id.
+        """
+        return self._call("persist", {"session": session}, host, Obj)
 
     def queue(self, *, session=None, add=None, drop=None, upto=None, host=None):
         """queue (QueueOp): A chat's queue changed (a change to the chat: Agent Management's write): messages added at
@@ -5029,6 +5187,19 @@ class Ops(Area):
         """
         return self._call("run_task", {"session": session, "id": id, "inputs": inputs, "waited": waited}, host, Obj)
 
+    def search_chats(self, *, query=None, regex=None, bots=None, since=None, limit=None, host=None):
+        """search_chats (SearchChats): The chats' transcripts here searched (meshtools' search_chats): those the asker
+        may read.
+
+            query (string): The text looked for, any case; a regular expression if regex.
+            regex (boolean): query is a regular expression (this machine's own only: a member's is refused).
+            bots (boolean): Only Bots' chats.
+            since (number): An epoch: messages before it left out.
+            limit (integer): How many hits at most (20 if none).
+        """
+        return self._call("search_chats", {"query": query, "regex": regex, "bots": bots, "since": since,
+                                           "limit": limit}, host, SearchChatsReply)
+
     def seen(self, *, session=None, upto=None, host=None):
         """seen (Seen): A session seen: a head shows it on screen (its window the one in front, its chat shown; the
         phone's app in front, on its chat), up to upto. Its last turn's end is seen once upto reaches it, and every
@@ -5065,16 +5236,17 @@ class Ops(Area):
         return self._call("signal_names", {"cwd": cwd, "session": session,
                                            "cli_id": cli_id}, host, SignalNamesReply)
 
-    def start(self, *, prompt=None, cwd=None, model=None, effort=None, account=None, mode=None, group=None,
-              title=None, attach=None, answers=None, spawned_by=None, bot_of=None, task_run=None, system=None,
-              add_dirs=None, allowed_tools=None, disallowed_tools=None, fork_from=None, ask_timeout=None,
-              ask_default=None, draft=None, ephemeral=None, adopt=None, env=None, start_key=None, app_tools=None,
-              grace=None, as_meta=None, as_=None, bot=None, host=None):
+    def start(self, *, prompt=None, cwd=None, model=None, fast=None, effort=None, account=None, mode=None,
+              group=None, title=None, attach=None, answers=None, spawned_by=None, bot_of=None, task_run=None,
+              system=None, add_dirs=None, allowed_tools=None, disallowed_tools=None, fork_from=None,
+              ask_timeout=None, ask_default=None, draft=None, ephemeral=None, adopt=None, env=None, start_key=None,
+              app_tools=None, grace=None, as_meta=None, as_=None, bot=None, host=None):
         """start (Start): A new session. Its prompt is sent once it's begun.
 
             prompt (string): The first message.
             cwd (string): Its folder (default: the forked session's, else home).
             model (string or None): Its model.
+            fast (boolean): Start it in Claude's fast mode (a model that has it; BaudeInternal#440).
             effort (string or None): Its effort.
             account (string): The subscription its agent runs under, one of the host's accounts for its model's
                 provider (Claude's or Codex's: Account's id or name; "" for the CLI's own sign-in), in place of
@@ -5119,7 +5291,7 @@ class Ops(Area):
             as (string): As input's, for the prompt.
             bot (BotFields): A Bot made of it as it starts (a phone's host takes it; picture left out).
         """
-        return self._call("start", {"prompt": prompt, "cwd": cwd, "model": model, "effort": effort,
+        return self._call("start", {"prompt": prompt, "cwd": cwd, "model": model, "fast": fast, "effort": effort,
                                     "account": account, "mode": mode, "group": group, "title": title,
                                     "attach": attach, "answers": answers, "spawned_by": spawned_by,
                                     "bot_of": bot_of, "task_run": task_run, "system": system, "add_dirs": add_dirs,
@@ -5291,7 +5463,7 @@ class Ops(Area):
                                              "limit": limit}, host, TelemetryReadReply)
 
     def telemetry_set(self, *, on=None, line_profiling=None, trace_memory=None, app=None, functions=None,
-                      default=None, host=None):
+                      default=None, machine=None, host=None):
         """telemetry_set (TelemetrySet): A host's telemetry switched on or off, its line profiling or memory tracing
         switched on or off, or what a process on its machine profiles named (or its defaults again), at run time:
         kept by the host, and told to its machine's apps (Info's telemetry).
@@ -5308,10 +5480,11 @@ class Ops(Area):
                 and modules by their dotted names; empty: nothing (null: as it is).
             default (boolean or None): True: what app's process profiles is its defaults again (Baude's own
                 pick, lineprofile.DEFAULTS), what was named in their place dropped.
+            machine (boolean): Sample the Machine switched on or off.
         """
         return self._call("telemetry_set", {"on": on, "line_profiling": line_profiling,
                                             "trace_memory": trace_memory, "app": app, "functions": functions,
-                                            "default": default}, host, TelemetrySetReply)
+                                            "default": default, "machine": machine}, host, TelemetrySetReply)
 
     def terminal(self, *, argv=None, cwd=None, title=None, columns=None, rows=None, attach=None, host=None):
         """terminal (Terminal): A terminal on this host (Multiplex's, baudelib.hostterminal): a program run in a pty
@@ -5395,6 +5568,18 @@ class Ops(Area):
         return self._call("transcript", {"session": session, "offset": offset,
                                          "limit": limit}, host, TranscriptReply)
 
+    def trust_folder(self, *, session=None, folder=None, config=None, host=None):
+        """trust_folder (TrustFolder): Claude Code told to trust a chat's folder (its .claude.json's
+        projects[folder].hasTrustDialogAccepted), as its stderr asked when it ignored the folder's permission rules
+        (BaudeInternal#545): the config one of the host's Claude configs, the folder the chat's or one it's in.
+        Answered with trusted.
+
+            session (string): The chat's id.
+            folder (string): The folder to trust, as Claude named it.
+            config (string): The .claude.json Claude named, to write it in.
+        """
+        return self._call("trust_folder", {"session": session, "folder": folder, "config": config}, host, Obj)
+
     def unarchive(self, *, session=None, host=None):
         """unarchive (Unarchive): A session listed to all again.
 
@@ -5416,6 +5601,16 @@ class Ops(Area):
         a head's Restart Daemon's), and the apps on its machine told (apps_update).
         """
         return self._call("update", {}, host, Obj)
+
+    def usage_alert_dismiss(self, *, key=None, window=None, resets=None, host=None):
+        """usage_alert_dismiss (UsageAlertDismiss): A usage alert dismissed: gone from every head's Warnings till its
+        window resets. Answered with accepted.
+
+            key (string): The alert's key.
+            window (string): The alert's window.
+            resets (number or None): The alert's resets (null where it had none).
+        """
+        return self._call("usage_alert_dismiss", {"key": key, "window": window, "resets": resets}, host, Obj)
 
     def waits_on(self, *, session=None, on=None, done=None, host=None):
         """waits_on (WaitsOnOp): A session's agent waits on another chat's answer, or (done) no longer. Kept with the

@@ -32,9 +32,9 @@ COMMANDS = [
 LEVELS = ["low", "medium", "high", "xhigh", "max"]
 MODELS = [
     {"value": "default", "resolvedModel": "claude-opus-5-5", "displayName": "Default (recommended)",
-     "supportsEffort": True, "supportedEffortLevels": LEVELS},
+     "supportsEffort": True, "supportedEffortLevels": LEVELS, "supportsFastMode": True},
     {"value": "opus", "resolvedModel": "claude-opus-5-5", "displayName": "Opus 5.5",
-     "supportsEffort": True, "supportedEffortLevels": LEVELS},
+     "supportsEffort": True, "supportedEffortLevels": LEVELS, "supportsFastMode": True},
     {"value": "sonnet", "resolvedModel": "claude-sonnet-5-5", "displayName": "Sonnet 5.5",
      "supportsEffort": True, "supportedEffortLevels": LEVELS[:4]},
     {"value": "claude-haiku-4-5", "resolvedModel": "claude-haiku-4-5", "displayName": "Haiku 4.5"},
@@ -1127,7 +1127,9 @@ def main():
             keep("user", msg["message"], **({"uuid": msg["uuid"]} if msg.get("uuid") else {}))  # (as claude: its uuid)
             turns += 1
             state["messages"] += 1
-            text = msg["message"]["content"] if isinstance(msg["message"]["content"], str) else ""
+            content = msg["message"]["content"]  # (blocks, an image's beside the words: the words read, as claude does)
+            text = content if isinstance(content, str) else " ".join(
+                b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
             # "BACKGROUND" / "SUBAGENT" scripts; "...HOLD" keeps the task running until stopped; "SUBAGENT OPEN" keeps
             # the turn going after the subagent starts, until an interrupt
             delay = None if "HOLD" in text else 0.6

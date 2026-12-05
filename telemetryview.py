@@ -396,11 +396,7 @@ def turn_sent(win):
 
 # ---- Settings → Telemetry
 def said_size(n):
-    if n is None:
-        return "–"
-    if n >= 1 << 30:
-        return wording.say("telemetry.size_gb", gb=f"{n / (1 << 30):.1f}")
-    return wording.say("images.size_mb", mb=f"{n / (1 << 20):.0f}")
+    return wording.format_bytes(n, "memory")
 
 
 def said_pressure(s):
@@ -628,9 +624,7 @@ def proc_table(procs, history, sort, resort):
 
 def said_bytes(n):
     """A size, a change in one too: kB under a MB."""
-    sign = "+" if n > 0 else "−" if n < 0 else ""
-    n = abs(n)
-    return sign + (said_size(n) if n >= 1 << 20 else wording.say("images.size_kb", kb=f"{n / 1024:.1f}" if n < 10240 else f"{n / 1024:.0f}"))
+    return wording.format_bytes(n, "memory", signed=True)
 
 
 def memory_said(p):
@@ -695,17 +689,8 @@ def picked_said(k):
     from (the last day, till it was picked) where its pick says it."""
     if isinstance(k.get("from"), (int, float)) and isinstance(k.get("to"), (int, float)):
         return wording.say("telemetry.picked_window", seconds=f"{k['seconds']:.1f}",
-                           span=said_span(k["to"] - k["from"]), ago=widgets.time_ago(k["to"]))
+                           span=wording.span(k["to"] - k["from"]), ago=widgets.time_ago(k["to"]))
     return wording.say("telemetry.picked_by", seconds=f"{k['seconds']:.1f}")
-
-
-def said_span(seconds):
-    s = int(seconds)
-    if s >= 3600:
-        return wording.say("time.hours_minutes", hours=s // 3600, minutes=s % 3600 // 60)
-    if s >= 60:
-        return wording.say("time.minutes_seconds", minutes=s // 60, seconds=s % 60)
-    return wording.say("time.seconds", seconds=s)
 
 
 def count_row(c, slow=False):
@@ -714,7 +699,7 @@ def count_row(c, slow=False):
     if slow:
         values.insert(0, wording.say("telemetry.average_ms", ms=f"{1000 * c['seconds'] / c['count']:.1f}"))
     elif c.get("kind") == "screen" and c.get("seconds"):
-        values.insert(0, said_span(c["seconds"]))
+        values.insert(0, wording.span(c["seconds"]))
     r = fit_row(count_title(c), *values, mono=c.get("kind") in ("op", "callback", "function", "subprocess"))
     r.add_prefix(logo(c.get("app")))
     r.set_tooltip_text(f"{c.get('kind')}: {c.get('name')}")
@@ -786,12 +771,12 @@ def link_said(r):
     went (its place, how long it was up, the tries, what the device was doing, the error as it was)."""
     name, kind = r.get("name") or r.get("host") or "–", r.get("kind")
     if kind == "up":
-        title = wording.say("telemetry.link_up", name=name, down=said_span(r.get("down_seconds") or 0))
+        title = wording.say("telemetry.link_up", name=name, down=wording.span(r.get("down_seconds") or 0))
     else:
         title = wording.say("telemetry.link_down" if kind == "down" else "telemetry.link_failed", name=name,
                             reason=r.get("reason") or "–")
     bits = [r.get("place"),
-            wording.say("telemetry.link_was_up", span=said_span(r["up_seconds"])) if kind == "down" and
+            wording.say("telemetry.link_was_up", span=wording.span(r["up_seconds"])) if kind == "down" and
             r.get("up_seconds") is not None else None,
             wording.say("telemetry.link_tries", count=r["attempts"]) if kind != "down" and r.get("attempts") else None,
             r.get("cause"), (r.get("error") or "")[:80] or None]
@@ -853,6 +838,10 @@ class Page(Adw.PreferencesPage):
         self.collect = Adw.SwitchRow(title=wording.say("telemetry.collect"), sensitive=False)
         self.collect.connect("notify::active", lambda *_: self.switched())
         top.add(self.collect)
+        self.sample_machine = Adw.SwitchRow(title=wording.say("telemetry.sample_machine"),  # (#473: alone, cheap)
+                                            subtitle=wording.say("telemetry.sample_machine_tip"), sensitive=False)
+        self.sample_machine.connect("notify::active", lambda *_: self.switched_machine())
+        top.add(self.sample_machine)
         self.add(top)
         self.made, self.rows = {}, {}
         for key in GROUPS:  # (made once, in their order, shown as they're answered: never taken out and put back,
@@ -872,6 +861,11 @@ class Page(Adw.PreferencesPage):
         self.ask()
 
     def tick(self):
+        if self.get_mapped() and self.state and not self.state.get("on") and self.state.get("machine") and \
+                self.ticks % (60 // REFRESH_S or 1) == 0:  # (the machine alone: sampled each minute)
+            self.read({"from": time.time() - 180, "what": ["metrics"], "limit": 5}, self.took_metrics)
+        if self.get_mapped() and self.state and not self.state.get("on"):
+            self.ticks += 1
         if self.get_mapped() and self.state and self.state.get("on"):
             now = time.time()
             self.read({"from": max(self.sampled or 0, now - 3 * REFRESH_S), "what": ["metrics"], "limit": 20},
@@ -1056,9 +1050,13 @@ class Page(Adw.PreferencesPage):
         self.taking = True
         self.collect.set_active(bool(self.state.get("on")))
         self.collect.set_sensitive(True)
+        self.sample_machine.set_active(self.state.get("machine") is not False)
+        self.sample_machine.set_sensitive("machine" in self.state)  # (an older host: it's as telemetry is)
+        self.sample_machine.set_visible("machine" in self.state)
         self.taking = False
         if not self.state.get("on"):
-            self.group("machine", None, [row(wording.say("telemetry.off"), sensitive=False)])
+            if not self.state.get("machine") or "machine" not in self.groups:
+                self.group("machine", None, [row(wording.say("telemetry.off"), sensitive=False)])
             self.drop("processes")
         self.show_profiling()
         if self.trace_row is not None:
@@ -1068,6 +1066,13 @@ class Page(Adw.PreferencesPage):
             self.trace_row.set_sensitive(bool(self.state.get("on")))
             self.trace_row.set_visible("trace_memory" in self.state)
         return False
+
+    def switched_machine(self):
+        if not self.taking:
+            self.sample_machine.set_sensitive(False)
+            self.set({"machine": self.sample_machine.get_active()})
+            GLib.timeout_add_seconds(3, lambda: self.read({"from": time.time() - 180, "what": ["metrics"], "limit": 5},
+                                                          self.took_metrics) and False)  # (its first sample: at once)
 
     def switched(self):
         if not self.taking:
@@ -1117,7 +1122,7 @@ class Page(Adw.PreferencesPage):
         if self.failed(reply):
             return False
         self.took_state(reply)
-        if not self.state or not self.state.get("on"):
+        if not self.state or not (self.state.get("on") or self.state.get("machine")):
             return False
         samples = reply.get("metrics") or []
         if not samples:
@@ -1135,6 +1140,16 @@ class Page(Adw.PreferencesPage):
                 "telemetry.memory_of", used=said_size(s.get("swap_used")), total=said_size(s["swap_total"]))))
         if s.get("memory_pressure") or s.get("memory_stall") is not None:
             rows.append(row(wording.say("telemetry.memory_pressure"), said_pressure(s)))
+        if s.get("disk_total"):  # (the home folder's disk, and its disks' reads and writes: #549)
+            rows.append(row(wording.say("telemetry.disk"), wording.say(
+                "telemetry.memory_of", used=said_size(s.get("disk_used")), total=said_size(s["disk_total"]))))
+        if s.get("disk_read") is not None and s.get("disk_write") is not None:
+            rows.append(row(wording.say("telemetry.disk_activity"), wording.say(
+                "telemetry.disk_rates", read=said_size(s["disk_read"]), written=said_size(s["disk_write"]))))
+        if s.get("battery") is not None:
+            rows.append(row(wording.say("telemetry.battery"), wording.say(
+                "telemetry.battery_charging" if s.get("battery_charging") else "telemetry.battery_level",
+                n=s["battery"])))
         self.group("machine", wording.say("telemetry.machine"), rows)
         with_procs = [x for x in samples if "procs" in x]  # (they're taken less often than the machine)
         if not with_procs:

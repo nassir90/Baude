@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.Base64
 import android.os.Build
-import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -163,12 +162,7 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
     val composer = remember { ComposerState() }
     var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     val caretLine = field.text.substring(0, field.selection.end.coerceIn(0, field.text.length)).count { it == '\n' }
-    val quoteIndent = with(LocalDensity.current) { Tokens.Markdown.quotePad.toSp() }
-    val look = remember(field.text, caretLine, c, quoteIndent) {
-        ComposerLook(caretLine, { false }, null, c.fg, Tokens.Color.reference, Tokens.Color.referenceTint,
-            Type.body.fontSize * Tokens.Markdown.h1.toFloat(), Type.body.fontSize * Tokens.Markdown.h2.toFloat(),
-            SpanStyle(fontFamily = CodeFont.family, fontSize = Tokens.Font.mono), quoteIndent)
-    }
+    val look = rememberComposerLook(field.text, caretLine)
     val id = FeedbackDraft.id
     Mesh.tick.value
     val up = Mesh.reached("feedback").filter { (h, _) -> Mesh.hosts.any { it.id == h } } // (a host of yours that files it)
@@ -181,7 +175,8 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
             if (r.optString("op") == Op.FEEDBACK_TARGET) target = Msg.FeedbackTarget.from(r).repo.orEmpty()
         }
     }
-    val full = context + listOf("phone: Baude for Android ${version(ctx)} on Android ${Build.VERSION.RELEASE} (${Build.MODEL})")
+    val full = context + listOf("phone: Baude for Android ${version(ctx)} on Android ${Build.VERSION.RELEASE} (${Build.MODEL})") +
+        listOfNotNull(Settings.theme.value?.let { "theme: $it" }) // (a look's complaint says which theme it's under)
     val ready = text.isNotBlank() || FeedbackDraft.captures.isNotEmpty()
     fun save() {
         val app = Mesh.app
@@ -190,12 +185,12 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
         Outbox.keep(id, toMarkdown(text), full, h ?: "", FeedbackDraft.captures.toList())
         FeedbackDraft.clear()
         back()
-        Toast.makeText(app, if (h != null) Wording.Feedback.savedFiling else Wording.Feedback.saved, Toast.LENGTH_LONG).show()
+        toast(if (h != null) Wording.Feedback.savedFiling else Wording.Feedback.saved, long = true, ctx = app)
         if (h != null) Outbox.send(id, h) { r ->
             if (r.optString("op") == Op.FEEDBACK_FILED) {
-                Toast.makeText(app, Wording.Feedback.filed(repo = Msg.FeedbackFiled.from(r).repo.orEmpty()), Toast.LENGTH_LONG).show()
+                toast(Wording.Feedback.filed(repo = Msg.FeedbackFiled.from(r).repo.orEmpty()), long = true, ctx = app)
             } else if (!repo.isNullOrBlank()) {
-                Toast.makeText(app, Wording.Feedback.notFiledWhy(repo = repo, why = said(Msg.Error.from(r))), Toast.LENGTH_LONG).show()
+                toast(Wording.Feedback.notFiledWhy(repo = repo, why = said(Msg.Error.from(r))), long = true, ctx = app)
             }
         }
     }

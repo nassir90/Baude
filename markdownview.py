@@ -23,8 +23,8 @@ from gi.repository import Adw, Gio, GLib, Gtk, Pango  # noqa: E402,F401
 
 import lookupgit  # noqa: E402
 from lookup import _CATALOGUE_TOKEN, catalogue_shaped, ref_icon, ref_key  # noqa: E402,F401
-from baudelib import wording  # noqa: E402
-from widgets import IMAGE_POOL, WrapLabel, code_markup_size, discard, load_settings, save_settings  # noqa: E402
+from baudelib import fileuri, paths, wording  # noqa: E402
+from widgets import IMAGE_POOL, WrapLabel, code_markup_size, copy_button, discard, load_settings, save_settings  # noqa: E402
 from refkinds import (  # noqa: E402
     LinkLabel, REF_SCHEME, _REF_PLAIN, pill_code_scale, pr_pill_markup, pr_title, ref_cloud_provider, ref_icon_slot,
     ref_quiet,
@@ -107,14 +107,14 @@ def _remote_exists(remote, path):
 def resolve_path(text):
     """(absolute path, line) if text names an existing file or folder, else None."""
     global _checked_since
-    m = _PATH.fullmatch(text.strip())
+    m = _PATH.fullmatch(fileuri.as_path(text))  # (file:///tmp/x.html#L3 as /tmp/x.html:3: BaudeInternal#556)
     if not m or len(m.group(1)) < 3:
         return None
     raw, line = m.group(1), int(m.group(2)) if m.group(2) else None
     r = MarkdownView.remote
     if r is not None:
         home = (r.info or {}).get("home") or "/"
-        path = home.rstrip("/") + raw[1:] if raw == "~" or raw.startswith("~/") else raw
+        path = paths.untilde(raw, home)
         if not path.startswith("/"):
             path = os.path.join(MarkdownView.base_dir or home, path)
         path = os.path.normpath(path)
@@ -139,16 +139,13 @@ def resolve_link(url):
     """(absolute path, line) for a [link](target) whose target is a file or folder, relative to the chat's folder
     (a #L12 or :12 after it is the line), else None. A link says it's a path: unlike one in prose, it needs no
     extension or folder (Dockerfile, Makefile)."""
-    if re.match(r"[a-z][a-z0-9+.-]*:(?!\d+(?::\d+)?$)", url, re.I) and not url.startswith("file:"):
+    if (got := fileuri.split(url)) is None:
         return None  # (a URL)
-    m = re.fullmatch(r"(?:file://(?:localhost)?)?(.+?)(?:#L?(\d+)(?:-L?\d+)?|:(\d+)(?::\d+)?)?", url)
-    if not m:
-        return None
-    line = m[2] or m[3]
-    for raw in dict.fromkeys((m[1], urllib.parse.unquote(m[1]))):  # (a path as it is first: one with a % in its name)
+    written, line = got
+    for raw in fileuri.spellings(written):  # (a path as it is first: one with a % in its name)
         path = os.path.normpath(os.path.join(MarkdownView.base_dir, os.path.expanduser(raw)))
         if os.path.exists(path):
-            return path, int(line) if line else None
+            return path, line
     return None
 
 
@@ -747,6 +744,100 @@ def in_code(text, offset, tildes=True):
 _TABLE_RULE = re.compile(r":?-{2,}:?")
 
 
+def table_cells(line):
+    """Split a Markdown pipe-table row into cell strings, respecting `code` spans, [[wiki|labels]] and \\| escapes.
+    Returns None if line isn't a table row."""
+    s = line.strip()
+    if "|" not in s or s.startswith((">", "#")):
+        return None
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith(r"\|"):
+        s = s[:-1]
+    if not s.strip():
+        return None
+    cells, cur, i, n, ticks, wiki = [], [], 0, len(s), 0, False
+    while i < n:
+        ch = s[i]
+        if ch == "\\" and i + 1 < n and s[i + 1] == "|" and not ticks:
+            cur.append("|")
+            i += 2
+            continue
+        if ch == "`":
+            j = i
+            while j < n and s[j] == "`":
+                j += 1
+            run = j - i
+            if not ticks:
+                ticks = run
+            elif ticks == run:
+                ticks = 0
+            cur.append(s[i:j])
+            i = j
+            continue
+        if not ticks:
+            if s[i:i + 2] == "[[":
+                wiki = True
+                cur.append("[[")
+                i += 2
+                continue
+            if wiki and s[i:i + 2] == "]]":
+                wiki = False
+                cur.append("]]")
+                i += 2
+                continue
+            if ch == "|" and not wiki:
+                cells.append("".join(cur).strip())
+                cur = []
+                i += 1
+                continue
+        cur.append(ch)
+        i += 1
+    cells.append("".join(cur).strip())
+    return cells
+
+
+def is_table_sep(line, cells=None):
+    """Whether line is a Markdown table separator row (|---|---| or :---:|---:)."""
+    if cells is None:
+        cells = table_cells(line)
+    if not cells:
+        return False
+    s = line.strip()
+    piped = s.startswith("|") and s.endswith("|") and len(s) > 1
+    return (piped or len(cells) >= 2) and all(_TABLE_RULE.fullmatch(c) for c in cells)
+
+
+def table_spans(lines, in_block=()):
+    """Markdown pipe tables in lines outside in_block: [(first, last, row_lines, rows)].
+    A table is a header row followed by a |---| separator row and zero or more body rows; consecutive tables with no
+    blank line between them split when a new header + separator begins."""
+    out, i, n = [], 0, len(lines)
+    while i + 1 < n:
+        if i in in_block or (i + 1) in in_block:
+            i += 1
+            continue
+        head = table_cells(lines[i])
+        sep = table_cells(lines[i + 1]) if head is not None else None
+        if head is not None and not is_table_sep(lines[i], head) and sep is not None and is_table_sep(lines[i + 1], sep):
+            rows, row_lines, j = [head], [i], i + 2
+            while j < n and j not in in_block and lines[j].strip():
+                cells = table_cells(lines[j])
+                if cells is None:
+                    break
+                if j + 1 < n and (j + 1) not in in_block and not is_table_sep(lines[j], cells) and is_table_sep(lines[j + 1]):
+                    break
+                if not is_table_sep(lines[j], cells):
+                    rows.append(cells)
+                    row_lines.append(j)
+                j += 1
+            out.append((i, j - 1, row_lines, rows))
+            i = j
+            continue
+        i += 1
+    return out
+
+
 _HEADING = re.compile(r"^(#{1,6})\s+(.*)")
 
 
@@ -809,11 +900,10 @@ def markdown_parse(md, since=None, message=None):
             code, lang = [], fence.group(1)
             continue
         stripped = line.strip()
-        if stripped.startswith("|") and stripped.endswith("|") and len(stripped) > 1:
+        if stripped.startswith("|") and stripped.endswith("|") and len(stripped) > 1 and (cells := table_cells(line)) is not None:
             if para:
                 flush()
-            cells = [c.strip() for c in stripped[1:-1].split("|")]
-            if not all(_TABLE_RULE.fullmatch(c) for c in cells):  # skip the |---| rule
+            if not is_table_sep(line, cells):  # skip the |---| rule
                 table.append(cells)
             continue
         if table:
@@ -977,6 +1067,17 @@ class CodeBlock(Gtk.Overlay):
     live = weakref.WeakSet()
     styled = False  # (the theme watched: a block's colours follow it)
 
+    BUBBLES = ("user-bubble", "ask-comment")  # (a message's bubble: as wide as what's in it, its code too)
+
+    @staticmethod
+    def _in_bubble(block):
+        """In a message's bubble (BaudeInternal#434): the code as wide as its lines need, the bubble with it (to the
+        width there is, then scrolled sideways), not as narrow as the words around it."""
+        w = block.get_parent()
+        while w is not None and not any(w.has_css_class(c) for c in CodeBlock.BUBBLES):
+            w = w.get_parent()
+        block.scroll.set_propagate_natural_width(w is not None)
+
     @classmethod
     def set_max_height(cls, h):
         h = max(160, int(h))
@@ -1006,6 +1107,7 @@ class CodeBlock(Gtk.Overlay):
         (self.add_css_class if wrap else self.remove_css_class)("wrapped")
         scroll.add_css_class("code-scroll")
         self.scroll = scroll
+        self.connect("map", CodeBlock._in_bubble)
         CodeBlock.live.add(self)
         self.set_child(scroll)
         corner = Gtk.Box(spacing=4, halign=Gtk.Align.END, valign=Gtk.Align.START)
@@ -1014,10 +1116,8 @@ class CodeBlock(Gtk.Overlay):
             tag = Gtk.Label(label=lang)
             tag.add_css_class("code-lang")
             corner.append(tag)
-        copy = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=wording.say("common.copy"))
-        copy.add_css_class("flat")
+        copy = copy_button(lambda: self.code)
         copy.add_css_class("code-copy")
-        copy.connect("clicked", lambda *_: self.get_clipboard().set(self.code))
         corner.append(copy)
         self.add_overlay(corner)
         if self.how is not None:

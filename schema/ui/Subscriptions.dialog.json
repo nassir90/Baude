@@ -31,7 +31,8 @@
     "baudelib/accounts.py:set_switch",
     "baudelib/accounts.py:exhausted",
     "baudelib/serversessions.py:subscription_disabled",
-    "baudelib/accounts.py:set_auto_resume"
+    "baudelib/accounts.py:set_auto_resume",
+    "hostfilter.py:HostsFilter"
   ],
   "copy": [
     "subscriptions",
@@ -327,7 +328,7 @@
     },
     {
       "name": "Add Claude account dialog",
-      "shows": "On a host with claude: heading \"Add Claude account\"; \"Account name\"; a three-way switcher, Login (picked), Token and Folder; under Token only, a password entry \"Paste a token from claude setup-token or an API key\" and the accent button Add account (usable once something is typed), which adds the account on the host with that token (a setup token, sk-ant-oat…, or an Anthropic API key, sk-ant-api…; anything else is refused with \"Enter a Claude setup token or an Anthropic API key\" under the fields); under Folder only, \"Signed-in Claude folder\"; the accent button Sign in under Login (Use signed-in folder under Folder); Close. Sign in runs claude auth login on the host with a new folder of the account's own, shown as the Claude sign-in card (the button gone, the fields and switcher greyed while it runs): \"Signing in to Claude…\" / dimmed \"Starting the sign-in…\" and Cancel; once the host has the page, \"Open the sign-in page to sign in.\" (a link), a box \"If the page shows a code, paste it here\" with Continue (the accent button, usable once a code is typed), which passes the code to the login on the host, and under it, dimmed, \"Checking the code…\" then what claude says of it (\"Invalid code…\"); Cancel. The dialog closes once it's signed in; else the card says \"Sign-in didn't finish\" / dimmed why, with Try Again (the accent button) and the fields usable again; picking the other tab then lets go of the card and puts the dialog's own button back. Cancel stops it and gives back the fields and button; Close stops it. On a host without claude: \"Account name\", a password entry \"Paste a token from claude setup-token or an API key\", Add account (usable once something is typed), Close. Tab goes from \"Account name\" to the box picked under the switcher (else the dialog's button), then the switcher, then Close.",
+      "shows": "On a host with claude: heading \"Add Claude account\"; \"Account name\"; a three-way switcher, Login (picked), Token and Folder; under Token only, a password entry \"Paste a token from claude setup-token or an API key\" and the accent button Add account (usable once something is typed), which adds the account on the host with that token (a setup token, sk-ant-oat…, or any other key as an Anthropic API key, sk-ant-usr… and sk-ant-api… among them, for Anthropic to judge; only an empty entry is refused with \"Enter a Claude setup token or an Anthropic API key\" under the fields); under Folder only, \"Signed-in Claude folder\"; the accent button Sign in under Login (Use signed-in folder under Folder); Close. Sign in runs claude auth login on the host with a new folder of the account's own, shown as the Claude sign-in card (the button gone, the fields and switcher greyed while it runs): \"Signing in to Claude…\" / dimmed \"Starting the sign-in…\" and Cancel; once the host has the page, \"Open the sign-in page to sign in.\" (a link), a box \"If the page shows a code, paste it here\" with Continue (the accent button, usable once a code is typed), which passes the code to the login on the host, and under it, dimmed, \"Checking the code…\" then what claude says of it (\"Invalid code…\"); Cancel. The dialog closes once it's signed in; else the card says \"Sign-in didn't finish\" / dimmed why, with Try Again (the accent button) and the fields usable again; picking the other tab then lets go of the card and puts the dialog's own button back. Cancel stops it and gives back the fields and button; Close stops it. On a host without claude: \"Account name\", a password entry \"Paste a token from claude setup-token or an API key\", Add account (usable once something is typed), Close. Tab goes from \"Account name\" to the box picked under the switcher (else the dialog's button), then the switcher, then Close.",
       "copy": [
         "subscriptions.add_claude",
         "subscriptions.name_hint",
@@ -679,6 +680,16 @@
       "source": [
         {
           "issue": "BaudeInternal#294"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#544, paraphrased) the host selector in the subscriptions menu and other settings is finicky, especially to go to just this machine; maybe back to a shift-select UI",
+      "rule": "Every Hosts filter (Subscriptions, Dependencies, Access, the Inbox's Running: one, hostfilter.HostsFilter) picks a clicked host alone and closes; Shift or Ctrl (⌘) and a click adds or takes away one, the menu left open.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#544"
         }
       ]
     }

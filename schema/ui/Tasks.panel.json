@@ -142,6 +142,16 @@
                   "message": "ac39f1b5-2d5e-43fe-800a-2fff32a7fc8c"
                 }
               ]
+            },
+            {
+              "said": "(BaudeInternal#529, paraphrased) tasks, while running, should feel more like dumb subagents: hide raw stdout/stderr, give a standard way to publish important messages, maybe Inbox-like formatting; on the mockups: ticks only as guidance to the model writing the script, not enforced; remove \"It said nothing: its output, as it came\"; otherwise fine",
+              "rule": "A run's page (every app) shows what its script says (baudetask.say) as messages, in order, Markdown as an Inbox ask's body is (tables, bold, links), with the Bot's asks and the chats it started among them; no ticks or steps drawn by the app (a script's author may write them). Its raw output and errors are folded under Output · N lines at the foot, as a subagent's thinking is: opened by itself when the run failed or its script said nothing (no line saying so), and left as the person sets it once they open or close it.",
+              "decided": "2026-12-04",
+              "source": [
+                {
+                  "issue": "BaudeInternal#529"
+                }
+              ]
             }
           ]
         },

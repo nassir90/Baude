@@ -14,7 +14,7 @@ import uuid
 
 import lookup
 from baudelib.claude import claude_exe
-from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
+from baudelib import atomicfile, wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 from lookup import CATALOGUE_TTL
 
 import gi
@@ -34,9 +34,10 @@ from markdownview import open_code  # noqa: E402,F401
 
 from baudelib.client import chat_name  # noqa: E402
 from sessionlist import (  # noqa: E402
-    HERE_HOST, THIS_MACHINE, chat_group, chat_groups, host_key, is_desktop, last_used, made_groups, network,
-    remote_info, remote_name, remote_path,
+    HERE_HOST, THIS_MACHINE, bot_picture, chat_group, chat_groups, host_key, is_desktop, last_used, made_groups,
+    network, remote_info, remote_name, remote_path,
 )
+from baudelib import paths  # noqa: E402
 
 
 # ------------------------------------------------------------- side panel --
@@ -95,23 +96,21 @@ BAUDE_TOOLS = [
          "chats": {"type": "array", "items": {"type": "string"}}}}},
 ]
 META_KEEP = 400  # messages and actions kept in meta.json, each (the oldest go)
+PAST_KEEP = 20  # (Meta's conversations rotated away, kept: the newest)
 _META = []
 
 
 def meta_path():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "meta.json")
+    return paths.data_dir("baude", "meta.json")
 
 
 def meta_store():
     """Baude's conversation with Meta: its messages and its actions (the journal undo works from), one for the app,
     every window's, kept in Baude's data folder's meta.json."""
     if not _META:
-        try:
-            with open(meta_path()) as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            kept = {}
-        _META.append({"messages": list(kept.get("messages") or []), "actions": list(kept.get("actions") or [])})
+        kept = atomicfile.read_json(meta_path(), {})
+        _META.append({"messages": list(kept.get("messages") or []), "actions": list(kept.get("actions") or []),
+                      "past": list(kept.get("past") or [])})  # (conversations rotated away: keep_past)
     return _META[0]
 
 
@@ -119,11 +118,9 @@ def save_meta_store():
     store, path = meta_store(), meta_path()
     for key in ("messages", "actions"):
         del store[key][:-META_KEEP]
+    del store.setdefault("past", [])[:-PAST_KEEP]
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path + ".tmp", "w") as f:
-            json.dump(store, f, ensure_ascii=False)
-        os.replace(path + ".tmp", path)
+        atomicfile.write_json(path, store, ensure_ascii=False)
     except OSError as e:
         print(f"baude: Meta's conversation not kept: {e}", file=sys.stderr)
 
@@ -131,7 +128,7 @@ def save_meta_store():
 def meta_trash():
     """Where Meta's delete_chats puts transcripts: Baude's own trash folder (Move to Trash's, where there's no
     system trash), a folder each."""
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "trash")
+    return paths.data_dir("baude", "trash")
 
 
 def all_chats(sidebar):
@@ -264,13 +261,22 @@ class MetaNames(lookup.SearchSpace):
                     wording.say("chats.no_folder")
                 if host != HERE_HOST:  # (another host's: by its name, as the status line says it)
                     where = f"{remote_name(r)} · {where}"
+                bot = bool(info.get("bot"))
                 items.append({"surface": name, "canonical": "", "icon": "claude",
-                              "what": wording.say("chats.chat"),
+                              "what": wording.say("sidebar.bot") if bot else wording.say("chats.chat"),
+                              # (a Bot's picture in the logo's place, its initials till it comes: #476)
+                              "face": (lambda avatar, info=info: self._bot_face(avatar, info)) if bot else None,
                               "kind": "chat", "at": at, "ago": (ago := time_ago(at)), "where": where,
                               "summary": f"{where} · {ago}", "path": info.get("path"), "id": info["id"], "line": None,
                               "entry": None, "faint": False, "host": host})
             self._chats = (sessions, net, items, self._index_by(items), self._build_rows(items))
         return self._chats
+
+    @staticmethod
+    def _bot_face(avatar, info):
+        avatar.face_of = info["id"]
+        bot_picture(info, lambda tex: tex is not None and getattr(avatar, "face_of", None) == info["id"] and
+                    avatar.set_custom_image(tex))
 
     def chat_items(self):
         return self._chat_cache()[2]
@@ -322,6 +328,9 @@ class BaudeMeta(metachat.MetaChat):
     # ---- what metachat.MetaChat asks of Baude
     def messages(self):
         return meta_store()["messages"]
+
+    def keep_past(self, messages):
+        meta_store().setdefault("past", []).append({"at": time.time(), "messages": messages})
 
     def actions(self):
         return meta_store()["actions"]
@@ -423,6 +432,10 @@ class BaudeMeta(metachat.MetaChat):
                                             "the days they were last used")
 
         return out
+
+    def light_ref(self, item):
+        if (sidebar := getattr(self.win, "sidebar", None)) is not None:
+            sidebar.light_ref(item)
 
     def marks_changed(self):
         if (sidebar := getattr(self.win, "sidebar", None)) is not None:
@@ -610,9 +623,10 @@ class BaudeMeta(metachat.MetaChat):
             if str(n).strip().lower() not in by_name:
                 raise ValueError(f"No {said} {n!r}: they're {', '.join(name for _k, name, _n in known)}.")
             keys.append(by_name[str(n).strip().lower()])
-        before = load_settings().get(key)
+        from sessionlist import picked_setting
+        before = picked_setting(load_settings().get(key))
         self.win.sidebar.filtered(**{key: sorted(set(keys)) or None})
-        now = load_settings().get(key)
+        now = picked_setting(load_settings().get(key))
         if now == before:
             return {"text": "That's what's listed already."}
         a = self.act(turn, wording.say("meta_chats.listed", names=", ".join(map(str, names))) if keys else
@@ -706,7 +720,8 @@ class BaudeMeta(metachat.MetaChat):
     def apply_app(self, kind, data):
         sidebar = self.win.sidebar
         st = load_settings()
-        names, picked = made_groups(st), st.get("sidebar_groups") if isinstance(st.get("sidebar_groups"), list) else None
+        from sessionlist import picked_setting
+        names, picked = made_groups(st), picked_setting(st.get("sidebar_groups"))
         if kind == "move_chats":
             if "before" in data:  # (undone: each chat back where it was, while it's still where it was moved to)
                 assigned = self._entries_back(data["before"], data["group"])
@@ -746,7 +761,8 @@ class BaudeMeta(metachat.MetaChat):
         elif kind == "filter":
             if data["key"] != "sidebar_groups":  # (an old show_hosts': the host listed is New session's now)
                 raise ValueError("hosts aren't picked in ⋮ any more: the one listed is New session's")
-            if load_settings().get(data["key"]) != data["expect"]:
+            from sessionlist import picked_setting
+            if picked_setting(load_settings().get(data["key"])) != picked_setting(data["expect"]):
                 raise ValueError("what's listed changed since")
             sidebar.filtered(**{data["key"]: data["value"]})
         elif kind == "archive":
@@ -809,7 +825,7 @@ class BaudeMeta(metachat.MetaChat):
         hosts, groups = sidebar.host_filter(), sidebar.group_filter()
         lines.append("hosts: " + ", ".join(name + (f" ({note})" if note else "") for _k, name, note in
                                            sidebar.known_hosts()) +
-                     f" · listed: {', '.join(n for k, n, _n in sidebar.known_hosts() if k in hosts)}")
+                     f" · listed: {', '.join(n for k, n, _n in sidebar.known_hosts() if hosts is None or k in hosts)}")
         lines.append("groups: " + ", ".join(f"{label} {counts.get(k, 0)}" for k, label, _n in sidebar.known_groups()) +
                      " · listed: " + ("all" if groups is None else
                                       ", ".join(g or "No group" for g in sorted(groups)) or "none"))

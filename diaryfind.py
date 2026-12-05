@@ -47,10 +47,17 @@ class DiaryFind:
         FindInText.clear_matches(self)
         self.title_hits, self.on_title = [], None
         self._paint_title()
+        if not self.search_bar.get_search_mode() and getattr(self, "_search_tables", None):
+            self._search_tables = set()
+            self._highlight(find=False)
 
     def find(self, text, scroll=True, near=None):
         """What's found in the text, and in the title, which comes before it: the title's the first if the page is at its
         top as the search is typed, or if that's the one it was on."""
+        want_tables = self._tables_matching(text) if text else set()
+        if want_tables != getattr(self, "_search_tables", set()):
+            self._search_tables = want_tables
+            self._highlight(find=False)
         on_title = self.on_title
         hits = [m.span() for m in re.finditer(re.escape(text), self.title.get_text(), re.IGNORECASE)] if text else []
         at_top = self.scroll.get_vadjustment().get_value() <= 0
@@ -157,12 +164,21 @@ class DiaryFind:
 
     def _caret_line(self):
         """The caret (or the selection) on other lines: their markup shown, the last ones' hidden again."""
-        if self.win.store.markup != "line":  # (shown on every line, or none: nothing changes as the caret goes)
+        mode = self.win.store.markup
+        if mode == "all" or (mode != "line" and not getattr(self, "_table_spans", None)):
             return
         a = self.buf.get_iter_at_mark(self.buf.get_insert()).get_line()
         b = self.buf.get_iter_at_mark(self.buf.get_selection_bound()).get_line()
-        if (min(a, b), max(a, b) + 1) != getattr(self, "_shown_lines", None):
-            self._highlight()
+        now = (min(a, b), max(a, b) + 1)
+        was = getattr(self, "_shown_lines", None)
+        if now != was:
+            if mode == "line":
+                self._highlight()
+            else:
+                def in_tables(span):
+                    return {t for t in self._table_spans if span is not None and span[0] <= t[1] and span[1] > t[0]}
+                if in_tables(now) != in_tables(was):
+                    self._highlight()
 
     def _prefix_px(self, prefix):
         """How wide an item's marker (or box) is as it's written, its spaces after it too."""
@@ -462,6 +478,8 @@ class DiaryFind:
         a selection. Elsewhere, the text view's, but the caret it puts at the end of a line's text goes past the
         markup hidden after it (_past_markup)."""
         self.pressed = None
+        if self._over_table(x, y):
+            return
         if gesture.get_current_button() != 1 or n != 1 or \
                 gesture.get_current_event_state() & (Gdk.ModifierType.ALT_MASK | Gdk.ModifierType.SHIFT_MASK):
             return
@@ -675,6 +693,10 @@ class DiaryFind:
     def github_changed(self):
         """What the names are has changed (the catalogue's in, or GitHub's lists are new)."""
         self._highlight()  # (the @names' logos, now they're known)
+        if getattr(self, "_tables", None):
+            as_signal = getattr(self.win, "as_chat_signal", None)
+            relink = lambda: [markdownview.relink_table(t["scroll"]) for t in self._tables]  # noqa: E731
+            as_signal(relink) if as_signal is not None else relink()
         if self.pop.get_visible() and self.token is not None:
             self._fill_pop()
 

@@ -60,8 +60,10 @@ class Stream:
     """A watch of a Bot's Emission, read on a thread of its own: frame(texture, w, h, view, shown), state(state) and
     ended(why) run on the main loop as they come, never after stop(); shown() acks the frame once it's on screen."""
 
-    def __init__(self, remote, bot, size, frame, state, ended):
-        self.remote, self.bot, self.size = remote, bot, size
+    IDLE = "idle"  # (ended(why): not watched, as lazy asked: it'd be a blank page, #484)
+
+    def __init__(self, remote, bot, size, frame, state, ended, lazy=False):
+        self.remote, self.bot, self.size, self.lazy = remote, bot, size, lazy
         self.on_frame, self.on_state, self.on_ended = frame, state, ended
         self.stopped, self.lock, self.sock, self.ch = False, threading.Lock(), None, None
         self.memories, self.mem_lock = {}, threading.Lock()  # (shared memory Emission writes frames in, by name)
@@ -73,7 +75,8 @@ class Stream:
     def run(self):
         why = None
         try:
-            (self.run_here if self.remote.mine and not self.bot.get("default") else self.run_there)()
+            if (self.run_here if self.remote.mine and not self.bot.get("default") else self.run_there)() is Stream.IDLE:
+                why = Stream.IDLE
         except Exception as e:  # (said in the pane: it can be tried again)
             why = str(e) if isinstance(e, (OSError, ValueError)) else f"{type(e).__name__}: {e}"
         finally:
@@ -92,6 +95,8 @@ class Stream:
                 sock.close()
                 if attempt:
                     raise OSError("its Emission didn't open")
+                if self.lazy and emissionlink.idle_browser(self.bot["id"]):  # (it'd be a blank page: not started)
+                    return Stream.IDLE
                 got = self.remote.call({"op": "emission", "bot": self.bot, "call": {"op": "tabs", "from_pane": True}},
                                        timeout=90)
                 if got.get("op") == "error":  # (started by its host, as the Bot's tools would start it)
@@ -113,14 +118,19 @@ class Stream:
         if self.stopped:
             return
         whose = {"default": True} if self.bot.get("default") else {"bot": self.bot}  # (default: Emission's own window
-        ch.send({"op": "emission_watch", "req": 1, **whose, "max_w": self.size[0], "max_h": self.size[1]})  # there)
+        ch.send({"op": "emission_watch", "req": 1, **whose, "max_w": self.size[0], "max_h": self.size[1],  # there)
+                 **({"lazy": True} if self.lazy and not self.bot.get("default") else {})})
         threading.Thread(target=self.ping, daemon=True, name="browser-ping").start()
         ch.sock.settimeout(wire.SILENT_S)  # (it pings: silent this long, it's gone without saying so)
         while not self.stopped and (msg := ch.reply()) is not None:
+            if msg.get("op") == "error" and self.lazy and "lazy" in (wire.said(msg) or ""):  # (a host from before
+                self.lazy = False                                                      # it: watched as it was)
+                ch.send({"op": "emission_watch", "req": 1, **whose, "max_w": self.size[0], "max_h": self.size[1]})
+                continue
             if msg.get("op") == "error":
                 raise OSError(wire.said(msg) or wording.say("bot_browser.host_said_no"))
             if msg.get("op") == "emission_watch_end":
-                return
+                return Stream.IDLE if msg.get("idle") else None
             if msg.get("op") == "emission_frame":
                 self.took(msg)
 
@@ -243,6 +253,7 @@ IDLE_TAKE_S = 5  # (a Bot's own Emission taken into Baude only once it's been th
 RELEASED = {}  # (a profile's id: when Baude let go of it, for someone's Emission window: not taken back till it's had it)
 RELEASED_S = 15
 BUSY_RETRY_S = 10  # (a Bot busy in its own Emission, watched streamed: tried here again this often)
+IDLE_S = 5  # (a browser not started as it'd be a blank page: looked at again this often while it's shown, #484)
 OFF_S = 60  # (a Bot whose browser couldn't be had here: streamed, and tried here again after this long)
 RETRY_S = 3  # (a BrowserWindow's browser that's stopped, the window in front: watched again after this long)
 ADDRESS_PX = 74  # (the side panel's address at its narrowest: the bar, every button shown, fits the panel)
@@ -836,6 +847,8 @@ class BrowserPane(Gtk.Box):
         self.hover_source, self.size_source, self.pointer, self.drag = None, None, None, None
         self.asks, self.hosts, self.sized_to = Asks(), [], None  # (sized_to: the size a streamed Bot's page was
         # last laid out at, here)
+        self.woken, self.idle_timer, self.idle = False, None, False  # (started though it'd be blank: an address
+        # typed; its look again, each IDLE_S; it's not started now: #484)
         self.here, self.here_poll, self.here_off, self.here_busy = None, None, {}, None  # (here: the Here shown;
         # here_off: Bots whose browser couldn't be had here, streamed instead; here_busy: one busy in its own
         # Emission, streamed till the page is shown again)
@@ -961,10 +974,26 @@ class BrowserPane(Gtk.Box):
         self.append(widgets.inside(over, start=False))  # (set into the frame, as the panel's other panes are)
         self.append(self.said)
 
+    def suggest_address(self, typed):
+        """What the Bot's browser has been to that has typed (emissionhistory), where it keeps its history here."""
+        if self.sid is None or self.remote is None or not getattr(self.remote, "mine", False):
+            return []
+        import emissionhistory
+        h = emissionhistory.History(emissionlink.data_home(), emissionlink.bot_profile_id(self.sid))
+        try:
+            return h.suggest(typed)
+        finally:
+            h.close()
+
     def submit_address(self, entry):
         url = entry.get_text().strip()
         if not url:
             return
+        if not self.woken and self.here is None:  # (not started, #484: this starts it)
+            self.woken = True
+            self.stop_idle()
+            if self.stream is None:
+                GLib.timeout_add(500, lambda: self.watch_if_shown() and False)
         self.ask({"op": "navigate", "url": url, "tab": self.tab()})
         if self.here is not None and (tab := self.here.current()) is not None:
             tab.web.focus()
@@ -993,6 +1022,7 @@ class BrowserPane(Gtk.Box):
         self.address.connect("activate", self.submit_address)
         self.new.connect("clicked", lambda *_: self.ask({"op": "new_tab", "url": "about:blank"}))
         chrome.who.set_sensitive(False)  # (the Bot's own profile: shown, not changed here)
+        chrome.suggest = self.suggest_address  # (its history, where its browser's on this machine: #533)
         chrome.bar.pack_end(self.read_only)
         chrome.bar.pack_end(self.native)
         self.setup_mirror(chrome.tab_bar)
@@ -1021,6 +1051,8 @@ class BrowserPane(Gtk.Box):
         if sid == self.sid and (not bot or info.get("remote") is self.home):
             return
         self.stop()
+        self.stop_idle()
+        self.woken = False  # (another's browser: not started till it's more than a blank page, #484)
         self.phoned = False  # (another Bot's: where its browser is, looked at again; its drives as read-only has them)
         import emissionpointer
         self.presence.pointer, self.pointer_seen = emissionpointer.BotPointer(), None  # (another Bot's: its own
@@ -1131,12 +1163,14 @@ class BrowserPane(Gtk.Box):
         if had is not None and (had.win is not None or had.why is None) and not off:
             return self.show_here()
         if can_host(self.remote) and ours and not off and self.sid != self.here_busy:
+            if had is None and not self.woken and emissionlink.idle_browser(self.sid):  # (it'd be a blank page:
+                return self.show_idle()                                                # not started, #484)
             return self.show_here()
         self.native.set_visible(can_host(self.remote))
         self.say_status(wording.say("bot_browser.connecting"), "")
         self.pointer_seen = None  # (its moves before this watch: not played)
         self.stream = Stream(self.remote, self.whose(), self.wanted_size(), self.got_frame,
-                             self.set_state, self.ended)
+                             self.set_state, self.ended, lazy=not self.woken)
 
     def on_phone(self):
         """Whether the Bot's browser on its chat's host is on a phone now (its host's listing: phonebrowser)."""
@@ -1164,6 +1198,7 @@ class BrowserPane(Gtk.Box):
         if self.here_poll is not None:
             GLib.source_remove(self.here_poll)
             self.here_poll = None
+        self.stop_idle()
         if not keep:
             self.native.set_visible(False)  # (another Bot's, or none: offered again if it's hostable)
         if self.here is not None and self.here.win is not None:
@@ -1177,8 +1212,35 @@ class BrowserPane(Gtk.Box):
             self.picture.set_paintable(None)
             self.body.set_visible_child_name("status")
 
+    def show_idle(self):
+        """Its browser not started, as it'd only be a blank page (BaudeInternal#484): said quietly, its address there
+        to type in (which starts it), and looked at again every IDLE_S while it's shown (an agent's using it, now)."""
+        self.picture.set_paintable(None)  # (no page from before left over it)
+        self.native.set_visible(False)  # (Restart as Native would start it)
+        self.said.set_visible(False)
+        self.say_status(wording.say("bot_browser.not_started"), wording.say("bot_browser.not_started_tip"))
+        self.idle = True
+        if self.idle_timer is None:
+            def again():
+                if not self.get_mapped() or not self.idle or self.stream is not None or self.woken:
+                    self.idle_timer = None
+                    return False
+                self.idle = False  # (looked at again: idle again only if it still would be blank)
+                self.watch_if_shown()
+                return True
+            self.idle_timer = GLib.timeout_add_seconds(IDLE_S, again)
+
+    def stop_idle(self):
+        """No longer waiting on a browser not started (another chat's shown, or this one's let go of)."""
+        self.idle = False
+        if self.idle_timer is not None:
+            GLib.source_remove(self.idle_timer)
+            self.idle_timer = None
+
     def ended(self, why):
         self.stream = None
+        if why == Stream.IDLE:
+            return self.show_idle()
         again = wording.say("bot_browser.restarts_soon") if self.bound is not None else \
             wording.say("bot_browser.restarts_on_open")
         if self.bound is not None:  # (in front: tried again soon, as it is when it's come back to)

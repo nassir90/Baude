@@ -167,12 +167,7 @@ def kube_bytes(q):
 
 
 def kube_fmt_bytes(n):
-    if n is None:
-        return "N/A"
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if n < 1024 or unit == "TiB":
-            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
-        n /= 1024
+    return wording.format_bytes(n, "iec")
 
 
 def kube_pod_status(pod):

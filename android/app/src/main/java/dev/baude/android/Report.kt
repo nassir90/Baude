@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -48,7 +47,7 @@ fun copyReport(ctx: Context, hostId: String, sid: String) {
         Handler(Looper.getMainLooper()).post {
             app.getSystemService(ClipboardManager::class.java)
                 .setPrimaryClip(ClipData.newPlainText(Wording.Window.copyTranscript, text))
-            Toast.makeText(app, Wording.Window.transcriptCopied, Toast.LENGTH_SHORT).show()
+            toast(Wording.Window.transcriptCopied, ctx = app)
         }
     }
 }
@@ -114,10 +113,7 @@ fun compactText(meta: JSONObject?): String {
     if (pre != null && pre > 0) parts.add(if (post != null && post > 0)
         Wording.Compaction.tokensBeforeAfter(pre = fmtTokens(pre.toInt()), post = fmtTokens(post.toInt()))
         else Wording.Compaction.tokensBefore(pre = fmtTokens(pre.toInt())))
-    if (took != null && took >= 1000) {
-        val secs = Math.round(took / 1000.0)
-        parts.add(if (secs >= 60) Wording.Time.minutesSeconds(minutes = (secs / 60).toString(), seconds = (secs % 60).toString()) else Wording.Time.seconds(seconds = secs.toString()))
-    }
+    if (took != null && took >= 1000) parts.add(span(took / 1000.0))
     return parts.joinToString(" · ")
 }
 

@@ -55,6 +55,18 @@ def _(app):
     return win
 
 
+@scene("15c-new-session-asked", "An agent starting a session the person didn't ask for: one line, what and on which "
+                               "model and host, Do Here or New Session (BaudeInternal#453)", size=(1000 + SIDEBAR, 360))
+def _(app):
+    win = app.window(opts())
+    win.render_assistant([{"type": "text", "text": "I'll start by profiling the build."}])
+    ask_permission(win, "mcp__mesh__start_session", {
+        "prompt": "Profile the nightly build and report the slowest steps", "title": "Profile the nightly build",
+        "model": "claude-sonnet-5-5", "host": "studio"}, "s1")
+    T.pump(0.6)
+    return win
+
+
 @scene("15-question-asking", "claude's AskUserQuestion: its questions and options, one picked, Other typed")
 def _(app):
     win = app.window(opts())
@@ -1370,3 +1382,249 @@ def _(app):
     T.wait_for(lambda: win.session_id == sid, "the chat")
     T.pump(1.5)
     return win
+
+
+def health_window(app, open_list):
+    """The light at the top left: this machine's host short of memory, low on disk and OOM killed at 14:02 (its info's
+    health, as the host would say it), and three notices shown lately, one with its Open button."""
+    import time as _t
+    from gi.repository import Adw
+    from sessionlist import local_host
+    win = app.window(opts())
+    T.wait_for(lambda: local_host() is not None, "this machine's host")
+    r = local_host()
+    killed = _t.mktime(_t.localtime()[:3] + (14, 2, 0, 0, 0, -1))
+    said = {"items": [{"kind": "memory", "level": "warning"}, {"kind": "disk", "free": 820 << 20},
+                      {"kind": "oom", "at": killed}],
+            "memory": {"total": 16 << 30, "host": 1288 << 20, "agents": 3650 << 20}}
+    win.health_light.health = lambda: said  # (as the host would say it: this machine's is well)
+    r.request = lambda msg, done=None: None  # (health_seen: not sent to the scene's real host)
+    win.health_light.look()
+    for text in ("Copied the chat's link", "Daemon restarted"):
+        baude.toast(win.sidebar, text)
+    filed = Adw.Toast(title="Feedback filed: BaudeInternal#561", button_label="Open", timeout=3)
+    win.toasts.add_toast(filed)
+    T.pump(0.8)
+    getattr(win.toasts, "dismiss_all", lambda: None)()  # (the notices gone from the window: kept in Recent)
+    T.pump(0.6)
+    if open_list:
+        win.health_light.popup()
+        win.keep = win.health_light.get_popover()
+    T.pump(0.8)
+    return win
+
+
+@scene("58-health-light", "The light at the top left: this machine's host's health (Memory pressure, Disk pressure, "
+                         "OOM Killed with its time), quiet in the header's colour", size=(1000 + SIDEBAR, 360))
+def _(app):
+    return health_window(app, False)
+
+
+@scene("58b-health-light-open", "The light clicked: the host's health, its memory, and Recent, the notices shown "
+                                "lately, each with its button", size=(1000 + SIDEBAR, 620))
+def _(app):
+    return health_window(app, True)
+
+
+@scene("59-subscription-out-queues", "A chat whose subscription is disabled: the banner says so (#562), and a "
+                                     "message sent is queued, sent once it's back", size=(1000 + SIDEBAR, 460))
+def _(app):
+    from baudelib import serverstate
+    was = serverstate.Session.subscription_off
+    win = app.window(opts())
+    T.type_and_send(win, "hello")
+    T.wait_for(lambda: T.button(win, "Allow"), "permission")
+    T.button(win, "Allow").emit("clicked")
+    T.wait_for(lambda: not win.busy, "turn end")
+    serverstate.Session.subscription_off = lambda self: True  # (its host's: the subscription disabled)
+    win.connect("destroy", lambda *_: setattr(serverstate.Session, "subscription_off", was))
+    win.subscription_off = lambda: True
+    win.update_banner()
+    win.input.get_buffer().set_text("Then tidy the README and push it")
+    win.on_send()
+    T.pump(1.5)
+    return win
+
+
+@scene("61-bot-child-persist", "A Bot's finished chat on its archive clock: greyed (Persist, to keep it, in its menu: #566)",
+       size=(320, 120))
+def _(app):
+    import time as _t
+    from sessionlist import local_host
+    win = app.window(opts())
+    T.wait_for(lambda: local_host() is not None, "this machine's host")
+    r = local_host()
+    r.request = lambda msg, done=None: None  # (not sent to the scene's real host)
+    rows = Gtk.ListBox(css_classes=["navigation-sidebar"], selection_mode=Gtk.SelectionMode.NONE, width_request=300)
+    for i, (title, done) in enumerate((("Summarise yesterday's logs", True), ("Check the deploy", False))):
+        info = {"id": f"c{i}", "title": title, "cwd": win.cwd, "remote": r,
+                "bot_child_archive_at": _t.time() + 600 if done else None}
+        rows.append(win.sidebar.session_row(info, depth=1, last=i == 1))
+    box = Gtk.Box(css_classes=["session-sidebar", "baude-sidebar"], margin_top=12, margin_bottom=12)
+    box.append(rows)
+    shown = Gtk.Window(child=box, application=win.get_application(), default_width=320, default_height=120)
+    shown.present()
+    T.pump(0.6)
+    win.close()
+    return shown
+
+
+@scene("61b-sub-bot", "A Bot's chat promoted to a sub-Bot, under its Bot: its picture (shaded, its initials till "
+                     "it has one) and its name, a chat row's height; its own chats under it (BaudeInternal#451)",
+       size=(320, 240))
+def _(app):
+    from sessionlist import local_host
+    win = app.window(opts())
+    T.wait_for(lambda: local_host() is not None, "this machine's host")
+    r = local_host()
+    r.request = lambda msg, done=None: None  # (not sent to the scene's real host)
+    rows = Gtk.ListBox(css_classes=["navigation-sidebar"], selection_mode=Gtk.SelectionMode.NONE, width_request=300)
+    for i, (info, depth, last) in enumerate(((
+            {"id": "b0", "title": "Plan the release", "bot": {"name": "Juniper"}}, 0, False),
+            ({"id": "c1", "title": "Summarise yesterday's logs"}, 1, False),
+            ({"id": "b1", "title": "Check the installs", "bot": {"name": "Release QA"}}, 1, False),
+            ({"id": "c2", "title": "Check 2.5's install on the Pi"}, 2, False),
+            ({"id": "c3", "title": "Re-run the smoke tests"}, 2, True),
+            ({"id": "c4", "title": "Tidy the changelog"}, 1, True))):
+        rows.append(win.sidebar.session_row({**info, "cwd": win.cwd, "remote": r}, depth=depth, last=last))
+    box = Gtk.Box(css_classes=["session-sidebar", "baude-sidebar"], margin_top=12, margin_bottom=12)
+    box.append(rows)
+    shown = Gtk.Window(child=box, application=win.get_application(), default_width=320, default_height=240)
+    shown.present()
+    T.pump(0.6)
+    win.close()
+    return shown
+
+
+@scene("62-reading-place-panel", "Reading partway up a chat, the bottom bar's running processes clicked: the side panel "
+                                 "opens beside it and what was being read stays at the top", size=(760 + SIDEBAR, 560))
+def _(app):
+    win = app.window(opts())
+    text = "\n\n".join(f"**Step {i}.** Checked the {w} module and its tests; nothing changed there, so it's left as it "
+                       f"was and the next one's looked at." for i, w in enumerate(
+                           ["parser", "lexer", "router", "store", "cache", "auth", "billing", "search", "ui", "api",
+                            "cli", "jobs", "mail", "export", "import", "sync", "audit", "metrics", "queue", "admin"], 1))
+    for part in ("A", "B", "C"):  # (each its own: which one's at the top shows whether the place was kept)
+        win.render_assistant([{"type": "text", "text": text.replace("**Step ", f"**Part {part}, step ")}])
+    T.pump(1.0)
+    adj = win.scroller.get_vadjustment()
+    adj.set_value(adj.get_upper() / 3)
+    T.pump(0.6)
+    win.on_tasks_changed([{"task_id": "t1", "task_type": "local_bash", "description": "npm test", "status": "running"}])
+    T.pump(0.3)
+    win.tasks_btn.emit("clicked")
+    T.pump(1.2)
+    return win
+
+
+@scene("63-file-uri-links", "file:// links in a reply, in code and in prose, link to the file they name",
+       size=(1000 + SIDEBAR, 300))
+def _(app):
+    folder = os.path.join(T.TMP, "mockups")
+    os.makedirs(folder, exist_ok=True)
+    page = os.path.join(folder, "index.html")
+    with open(page, "w") as f:
+        f.write("<h1>Mockups</h1>\n")
+    win = app.window(opts())
+    win.render_assistant([{"type": "text", "text": f"The mockups are at `file://{page}`, and the stylesheet's beside "
+                                                   f"it: file://{folder}/index.html#L1."}])
+    T.pump(0.8)
+    return win
+
+
+@scene("64-chat-maximised", "Ctrl+Shift+Enter (☰ → Maximise): the chat alone, both bars slid away; again, "
+                            "back as it was", size=(1100 + SIDEBAR, 460))
+def _(app):
+    win = app.window(opts())
+    win.render_assistant([{"type": "text", "text": "The tokenizer's hot loop is 2.4× faster; the table and the chart "
+                                                   "are in bench/."}])
+    win.show_panel(True)
+    T.pump(0.8)
+    win.toggle_maximised()
+    T.pump(0.8)
+    return win
+
+
+@scene("65-untrusted-folder", "Claude ignoring a folder's permission rules as it isn't trusted: said plainly, with "
+                              "Trust This Folder", size=(1000 + SIDEBAR, 300))
+def _(app):
+    win = app.window(opts())
+    win.render_assistant([{"type": "text", "text": "I'll list the build folder."}])
+    win.h_stderr({"type": "_stderr", "text": 'Ignoring 1 permissions.allow entry from .claude/settings.json: this '
+                  'workspace has not been trusted. Run Claude Code interactively here once and accept the trust '
+                  'dialog, or set projects["/Users/you/projects/app"].hasTrustDialogAccepted: true in '
+                  '/Users/you/.config/baude/accounts/claude-0b10/.claude.json.'})
+    T.pump(0.6)
+    return win
+
+
+@scene("66-meta-main-area", "Meta from its row under the Inbox (Ctrl+M): in the main area as the Inbox is, its row lit; "
+                            "Rotate under its box (BaudeInternal#428)")
+def _(app):
+    import baudemeta
+    win = app.window(opts())
+    now = time.time()
+    baudemeta.meta_store()["messages"][:] = [
+        {"role": "user", "text": "Which of my chats are still running on lab-mac?", "t": now - 120},
+        {"role": "meta", "text": "Two: **Speed up the tokenizer's hot loop** and **List the files in the build "
+         "folder**. Both are on Opus 5.5.", "t": now - 110}]
+    win.panel.meta.render()
+    win.show_meta()
+    T.pump(0.8)
+    return win
+
+
+@scene("38z-bubble-wide-code", "A short message with a wide code block under it: the bubble as wide as the code needs, "
+                             "to the width there is, then scrolled sideways (BaudeInternal#434)")
+def _(app):
+    win = app.window(opts())
+    T.type_and_send(win, "Look:\n```\nkubectl -n shop rollout restart deployment/orders-api && kubectl -n shop rollout status deployment/orders-api --timeout=120s\n```")
+    T.pump(1.5)
+    return win
+
+
+def over_scene(app, open_view):
+    """A view over the window (☰ → Kubernetes, Databases) under the sample theme package, its scene behind the window:
+    drawn whole, not see-through to the scene and the window under it (BaudeInternal#422)."""
+    import themelook
+    from baudelib import themes
+    from scenes_themes import LANTERNS
+    themelook.pick(themes.install_package(LANTERNS))
+    win = open_view(app)
+    win.connect("unrealize", lambda *_: themelook.pick(None))  # (the scenes after it: Baude's own look)
+    T.wait_for(lambda: getattr(win, "scene_backdrop", None) is not None, "the scene")
+    T.pump(1.0)
+    return win
+
+
+@scene("38e-kubernetes-theme-package", "Kubernetes over the window under a theme package with a scene (Lanterns): "
+                                       "drawn whole, the scene and the chat not showing through it (#422)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    def open_view(app):
+        win, kv = kube_window(app)
+        kv.show_namespaces(["shop", "jobs"])
+        return win
+    return over_scene(app, open_view)
+
+
+@scene("38c-schema-theme-package", "Database schemas over the window under a theme package with a scene (Lanterns): "
+                                   "drawn whole (#422)", size=(1300 + SIDEBAR, H))
+def _(app):
+    def open_view(app):
+        win = app.window(opts())
+        sv = win.schema
+        sv.set_visible(True)
+        sv.schema, sv.database, sv.focus_column = schema_sample(), "builds", None
+        sv.servers, sv.dbs = [{"container": "builds-postgres-1", "user": "postgres", "version": "18"}], \
+            {"builds-postgres-1": ["builds"]}
+        sv.syncing = True
+        sv.server_dd.set_model(Gtk.StringList.new(["builds-postgres-1 (Postgres 18)"]))
+        sv.db_dd.set_model(Gtk.StringList.new(["builds"]))
+        sv.syncing = False
+        sv.show_namespace("public")
+        T.wait_for(lambda: sv.canvas.get_width() > 0 and sv.canvas.cards, "laid out")
+        T.pump(0.3)
+        sv.canvas.fit()
+        return win
+    return over_scene(app, open_view)

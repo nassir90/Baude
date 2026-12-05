@@ -22,6 +22,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
+import panels  # noqa: E402
 import reviewbar  # noqa: E402
 import widgets  # noqa: E402
 from baudelib import wire, wording  # noqa: E402
@@ -310,25 +311,38 @@ class BotMemory(Gtk.Box):
                                            hscrollbar_policy=Gtk.PolicyType.EXTERNAL, propagate_natural_height=True))
         self.tree_btn = Gtk.ToggleButton(icon_name="view-list-symbolic", css_classes=["flat"],
                                          tooltip_text=wording.say("bot_memory.all_docs"), valign=Gtk.Align.CENTER)
-        self.tree_btn.connect("toggled", lambda b: self.show_pages(b.get_active()))
         record = Gtk.Button(icon_name="document-open-symbolic", css_classes=["flat"], valign=Gtk.Align.CENTER,
                             tooltip_text=wording.say("bot_memory.open_in_record"))
         record.connect("clicked", lambda *_: self.open_in_record())
         self.bar.append(record)
         self.bar.append(self.tree_btn)
         self.append(self.bar)
-        body = Gtk.Box(vexpand=True)
         import pickers
         self.tree = pickers.TreeList(selection_mode=Gtk.SelectionMode.SINGLE, css_classes=["navigation-sidebar"])
         self.tree.connect("row-activated", lambda _l, row: self.pick(row.page))  # (Record's list of pages: PagesList)
-        self.tree_scroll = Gtk.ScrolledWindow(child=self.tree, width_request=200, visible=False,
+        self.tree_scroll = Gtk.ScrolledWindow(child=self.tree, width_request=150, visible=False,
                                               hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.tree_scroll.add_css_class("session-sidebar")  # (Baude's and Record's compact rows: recordwindow's books)
-        body.append(self.tree_scroll)
         self.main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
         widgets.inside(self.main, start=False)  # (the dark inside a subagent's chat and a Record page are read in; the
-        body.append(self.main)                  # bar and the pages on the side panel's own colour, as a sidebar is)
-        self.append(body)
+                                                # bar and the pages on the side panel's own colour, as a sidebar is)
+        self.split = widgets.paned_grip(Gtk.Paned(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            start_child=self.tree_scroll,
+            end_child=self.main,
+            resize_start_child=False,
+            resize_end_child=True,
+            shrink_start_child=False,
+            shrink_end_child=False,
+            wide_handle=False,
+            vexpand=True,
+        ))
+        self.split.add_css_class("main-split")
+        self.split.add_css_class("inside-after")
+        self.tree_slide = panels.PaneSlide(self.split, self.tree_scroll, [self.tree_btn], end=False)
+        self.tree_slide.open_size = 200
+        self.tree_scroll.connect("notify::visible", lambda *_: self._sync_pages())
+        self.append(self.split)
         self.offline = Gtk.Label(wrap=True, xalign=0, visible=False)  # (its host not reached: said above the memory,
         self.offline.add_css_class("memory-offline")                # greyed below it, as it was last read)
         grey = Gtk.CssProvider()
@@ -430,8 +444,7 @@ class BotMemory(Gtk.Box):
         self.review.update()
         self.offline.set_visible(False)
         self.bar.set_visible(False)
-        self.tree_btn.set_active(False)
-        self.show_pages(False)
+        self.tree_scroll.set_visible(False)
         self.base, self.again, self.sending = None, False, 0
         if self.editor is not None:
             self.notebook["pages"][PAGE] = ""
@@ -669,7 +682,7 @@ class BotMemory(Gtk.Box):
         if reply.get("op") != "bot_docs":
             if not self.entries:
                 self.bar.set_visible(False)
-                self.show_pages(False)
+                self.tree_scroll.set_visible(False)
             return
         self.listed_docs = True
         self.review_docs = "changes" in reply
@@ -687,11 +700,14 @@ class BotMemory(Gtk.Box):
         self.draw_crumbs()
         self.draw_tree()
 
-    def show_pages(self, on):
-        """The list of pages beside the page, or not (☰)."""
-        self.tree_scroll.set_visible(on)
+    def _sync_pages(self):
+        on = self.tree_scroll.get_visible()
         self.review.compact(on)
         self.main.set_margin_start(widgets.INSIDE_GAP if on else 0)
+
+    def show_pages(self, on):
+        """The list of pages beside the page, or not (☰)."""
+        self.tree_slide.set_shown(on)
 
     def shown_page(self):
         return self.doc or MEMORY

@@ -949,3 +949,50 @@ def read_history(path, limit=400):
         return [], 0
     skipped = max(0, len(items) - limit) if limit else 0
     return items[skipped:], skipped
+
+
+def said(rec):
+    """What a transcript record says, as a chat's reader takes it: (who: user or assistant, its text, tool: a tool's
+    call or result is in it, at: its ISO time); None for a record that isn't a message."""
+    if not isinstance(rec, dict) or rec.get("type") not in ("user", "assistant"):
+        return None
+    message = rec.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+    text = content if isinstance(content, str) else "\n".join(
+        b["text"] for b in blocks if b.get("type") == "text" and isinstance(b.get("text"), str) and b["text"])
+    return rec["type"], text, any(b.get("type") in ("tool_use", "tool_result") for b in blocks), rec.get("timestamp")
+
+
+SNIPPET = 160  # (characters either side of a match a search hit shows)
+
+
+def search(path, match, limit, since=None):
+    """The messages of a transcript a search matches, the newest first (search_chats): [{offset (its line's, in
+    bytes: read_chat reads on from there), at, who, text (the match, with SNIPPET characters either side)}], at most
+    limit. match(text): the match's (start, end), or None. since: an epoch; messages before it left out."""
+    hits, at = [], 0
+    try:
+        f = open(path, "rb")
+    except OSError:
+        return hits
+    with f:
+        for raw in f:
+            offset, at = at, at + len(raw)
+            if b'"user"' not in raw and b'"assistant"' not in raw:
+                continue
+            try:
+                got = said(json.loads(raw))
+            except ValueError:
+                continue
+            if got is None or not got[1].strip():
+                continue
+            who, text, _tool, when = got
+            if since and (ref_epoch(when) or 0) < since:
+                continue
+            if (m := match(text)) is None:
+                continue
+            start, end = max(0, m[0] - SNIPPET), min(len(text), m[1] + SNIPPET)
+            hits.append({"offset": offset, "at": when, "who": who,
+                         "text": ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")})
+    return hits[::-1][:limit]

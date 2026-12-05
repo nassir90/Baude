@@ -13,6 +13,7 @@ onto a new version. Merging a fix sends it to everyone, through update.py. No GT
 without a display."""
 import argparse
 import importlib.util
+import base64
 import json
 import os
 import re
@@ -47,7 +48,7 @@ STALE_S = ROUND_TIMEOUT_S + 5 * 60  # (a round said to be running for longer tha
 # (all it has: nothing that runs anything or goes out. None pre-approved, as a bare rule would approve every path: edits
 # in its folder are acceptEdits', and asking for anything outside it, with nobody to ask, is refused)
 TOOLS = ("Read", "Edit", "Write", "Glob", "Grep")
-from baudelib import deps  # noqa: E402
+from baudelib import atomicfile, deps, paths  # noqa: E402
 from baudelib.claude import HOST_SESSION_ENV, claude_exe  # noqa: E402  (what claude_env leaves out: baudelib's, and so ours)
 # (no prompt: no terminal, no password asked of a terminal or a window; as update.py's)
 GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "SSH_ASKPASS_REQUIRE": "never", "GCM_INTERACTIVE": "never"}
@@ -113,6 +114,67 @@ def gh(*args, body=None, timeout=60, feature="window.ongoing_feedback"):
     except (OSError, subprocess.TimeoutExpired) as e:
         return False, str(e)
     return r.returncode == 0, (r.stdout if r.returncode == 0 else r.stderr or r.stdout).strip()
+
+
+NOTE_PICTURES_BRANCH = "feedback-shots"  # (the branch of the issues' own repo a note's captures go on, by its mark)
+
+
+def upload_note_pictures(folder, repo, mark):
+    """A note's captures in folder (each one's marked picture if it has regions drawn on it) put on repo's
+    NOTE_PICTURES_BRANCH under its mark, the repo its issue's filed on: the pictures go where the note does, never to
+    another repo (BaudeInternal#520). {capture number: its address}, those that went; none if the branch can't be
+    made. Baude's and Record's Send Feedback, and a host filing a phone's."""
+    files = {}
+    for n in sorted(int(m.group(1)) for n in os.listdir(folder) if (m := re.fullmatch(r"capture-(\d+)\.png", n))):
+        name = f"capture-{n}-marked.png" if os.path.exists(os.path.join(folder, f"capture-{n}-marked.png")) else \
+            f"capture-{n}.png"
+        try:
+            with open(os.path.join(folder, name), "rb") as f:
+                files[name] = f.read()
+        except OSError:
+            continue
+    return upload_pictures(files, repo, mark)
+
+
+def upload_pictures(files, repo, mark):
+    """upload_note_pictures' pictures given ({capture-N[-marked].png: its bytes}: a note's that couldn't be saved,
+    BaudeInternal#537, as a saved one's are read): {capture number: its address}, those that went."""
+    made = {}
+    if repo == code_repo():  # (a note filed on the code's own repo, public, as no private one's seen: its pictures not)
+        return made
+    pics = {int(m.group(1)): name for name in files if (m := re.fullmatch(r"capture-(\d+)(?:-marked)?\.png", name))
+            and (name.endswith("-marked.png") or f"capture-{m.group(1)}-marked.png" not in files)}
+    if not pics or not _note_pictures_branch(repo):
+        return made
+    for n, name in sorted(pics.items()):
+        data = base64.b64encode(files[name]).decode()
+        path = f"{mark}/{name}"
+        ok, out = gh("api", "-X", "PUT", f"repos/{repo}/contents/{path}", "--input", "-", feature="fixes.send_feedback",
+                     body=json.dumps({"message": f"{mark}: {name}", "content": data, "branch": NOTE_PICTURES_BRANCH}))
+        if ok or "wasn't supplied" in (out or ""):  # (there already: a note filed again; "sha" wasn't supplied)
+            made[n] = f"https://github.com/{repo}/blob/{NOTE_PICTURES_BRANCH}/{path}?raw=true"
+    return made
+
+
+def _note_pictures_branch(repo):
+    """repo's NOTE_PICTURES_BRANCH, made from its default branch's head if it isn't there yet: whether it's there now."""
+    ok, _out = gh("api", f"repos/{repo}/git/ref/heads/{NOTE_PICTURES_BRANCH}", feature="fixes.send_feedback")
+    if ok:
+        return True
+    ok, default = gh("api", f"repos/{repo}", "--jq", ".default_branch", feature="fixes.send_feedback")
+    if not ok or not default:
+        return False
+    ok, sha = gh("api", f"repos/{repo}/git/ref/heads/{default}", "--jq", ".object.sha", feature="fixes.send_feedback")
+    if not ok and "empty" in (sha or "").lower():  # (an issues-only repo, no commit yet: its first, a word on what for)
+        readme = base64.b64encode(b"Pictures of notes filed by Baude's Send Feedback, on the feedback-shots branch.\n")
+        gh("api", "-X", "PUT", f"repos/{repo}/contents/README.md", "--input", "-", feature="fixes.send_feedback",
+           body=json.dumps({"message": "Pictures of Send Feedback's notes", "content": readme.decode()}))
+        ok, sha = gh("api", f"repos/{repo}/git/ref/heads/{default}", "--jq", ".object.sha", feature="fixes.send_feedback")
+    if not ok or not sha:
+        return False
+    ok, _out = gh("api", "-X", "POST", f"repos/{repo}/git/refs", "-f", f"ref=refs/heads/{NOTE_PICTURES_BRANCH}", "-f", f"sha={sha}",
+                  feature="fixes.send_feedback")
+    return ok or gh("api", f"repos/{repo}/git/ref/heads/{NOTE_PICTURES_BRANCH}", feature="fixes.send_feedback")[0]
 
 
 def must_gh(*args, body=None, timeout=60):
@@ -443,7 +505,7 @@ def reply(repo, item, text, claude=None):
 # ---------------------------------------------------------------- this machine's --
 
 def fixes_home():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "fixes")
+    return paths.data_dir("baude", "fixes")
 
 
 def list_path():
@@ -453,22 +515,15 @@ def list_path():
 def save_list(repo, data):
     """What load read, kept for the next time the page opens (last_list): whole, or not at all."""
     try:
-        os.makedirs(fixes_home(), exist_ok=True)
-        with open(list_path() + ".new", "w", encoding="utf-8") as f:
-            json.dump({**data, "repo": repo, "read": time.time()}, f, default=str)
-        os.replace(list_path() + ".new", list_path())
+        atomicfile.write_json(list_path(), {**data, "repo": repo, "read": time.time()}, default=str)
     except OSError:
         pass  # (it's only to have something to show the next time)
 
 
 def last_list():
     """What was last read: {items, can_write, repo, read (a time)}; None if nothing has been, or it can't be read."""
-    try:
-        with open(list_path(), encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) and isinstance(data.get("items"), list) else None
-    except (OSError, ValueError):
-        return None
+    data = atomicfile.read_json(list_path())
+    return data if isinstance(data, dict) and isinstance(data.get("items"), list) else None
 
 
 def fix_dir(number):
@@ -480,23 +535,13 @@ def machine():
 
 
 def read_state(number):
-    try:
-        with open(os.path.join(fix_dir(number), "fix.json"), encoding="utf-8") as f:
-            state = json.load(f)
-        return state if isinstance(state, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    state = atomicfile.read_json(os.path.join(fix_dir(number), "fix.json"))
+    return state if isinstance(state, dict) else {}
 
 
 def write_state(number, **changes):
     """fix.json: this machine's round running (pid) and its claude's session (kept to carry on from)."""
-    folder = fix_dir(number)
-    os.makedirs(folder, exist_ok=True)
-    state = {**read_state(number), **changes}
-    tmp = os.path.join(folder, f"fix.json.{os.getpid()}.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f)
-    os.replace(tmp, os.path.join(folder, "fix.json"))
+    atomicfile.write_json(os.path.join(fix_dir(number), "fix.json"), {**read_state(number), **changes}, strict=True)
 
 
 def running_here(number):
@@ -600,11 +645,7 @@ def shoot(checkout, scene, out):
 
 def wanted_shots(src):
     """What the fix's claude said to show: [{scene, label}], at most MAX_SHOTS."""
-    try:
-        with open(os.path.join(src, SHOTS_FILE), encoding="utf-8") as f:
-            wanted = json.load(f)
-    except (OSError, ValueError):
-        return []
+    wanted = atomicfile.read_json(os.path.join(src, SHOTS_FILE))
     return [{"scene": w["scene"], "label": str(w.get("label") or w["scene"])}
             for w in wanted if isinstance(w, dict) and re.fullmatch(r"[\w.-]+", str(w.get("scene") or ""))
             ][:MAX_SHOTS] if isinstance(wanted, list) else []
@@ -687,11 +728,7 @@ def shot_bytes(path):
             check=False)
         data = git(ROOT, "show", spec, check=False, binary=True)
     if data:
-        os.makedirs(os.path.dirname(kept), exist_ok=True)
-        tmp = f"{kept}.{os.getpid()}.{threading.get_ident()}.tmp"
-        with open(tmp, "wb") as f:
-            f.write(data)
-        os.replace(tmp, kept)
+        atomicfile.write(kept, data, strict=True)
     return data
 
 

@@ -11,12 +11,21 @@
     },
     {
       "name": "Notebooks header",
-      "shows": "A group header: an arrow, the word \"Notebooks\", a host dropdown, then a + button on the right. The arrow folds the list away (kept); the pages section then takes the room. The + tooltip is \"New Notebook (Ctrl+N)\".",
-      "text": ["Notebooks", "New Notebook (Ctrl+N)"],
+      "shows": "A single collapsible drawer header at the bottom of the left column: a quiet collapse arrow on the left, a \"Notebooks\" tab (and a \"Bots\" tab beside it whenever the host has Bots; when there are no Bots, \"Notebooks\" appears as a plain header), and a + button on the right (shown on the Notebooks tab, tooltip \"New Notebook (Ctrl+N)\"). Switching between Notebooks and Bots uses a fixed-height stack so the header never shifts under the pointer; collapsing folds the drawer so the pages section takes the spare room.",
+      "text": ["Notebooks", "Bots", "New Notebook (Ctrl+N)"],
       "actions": [
-        {"by": "click the arrow or the header", "does": "Folds or unfolds the notebooks list."},
-        {"by": "click +", "does": "New notebook. See \"New Notebook\" under states."},
+        {"by": "click the arrow", "does": "Folds or unfolds the Notebooks/Bots drawer (kept across restarts)."},
+        {"by": "click Notebooks or Bots tab", "does": "Switches between the host's notebooks and its Bots' docs (unfolding the drawer if collapsed; kept across restarts). When there are no Bots, clicking Notebooks folds or unfolds the list."},
+        {"by": "click +", "does": "New notebook (switches to the Notebooks tab and unfolds if collapsed). See \"New Notebook\" under states."},
         {"by": "key Ctrl+N", "does": "Same as +."}
+      ],
+      "decisions": [
+        {
+          "said": "The stacked moving toggles in Record's Notebooks and Bots sections felt too jittery; prefer a tab-based section that can still collapse.",
+          "rule": "Record's notebooks/Bots sidebar drawer uses one stationary collapsible header with Notebooks and Bots tabs (hiding the Bots tab when none exist) over a homogeneous-height stack so switching tabs never shifts controls under the pointer.",
+          "decided": "2026-12-04",
+          "source": [{"issue": "BaudeInternal#551"}]
+        }
       ]
     },
     {

@@ -29,6 +29,7 @@ from sessionlist import (  # noqa: E402
     HERE_HOST, background_proc, bot_picture, can_be_bot, can_rotate, chat_group, host_key, network, remote_info,
     remote_name, stopping_said,
 )
+from baudelib import paths  # noqa: E402
 
 
 class SidebarMenu:
@@ -43,6 +44,16 @@ class SidebarMenu:
 
     def show_menu(self, row, x, y):
         info, sid = row.info, GLib.Variant.new_string(row.info["id"])
+        if info["id"] in self.chosen and len(self.chosen) > 1:  # (several picked: the menu's for them all, #525)
+            n, menu = len(self.chosen), Gio.Menu()
+            for label, action in ((wording.say("sidebar.archive_n", n=n), "bulk_archive"),
+                                  (wording.say("sidebar.trash_n", n=n), "bulk_trash"),
+                                  (wording.say("sidebar.cut"), "cut")):
+                item = Gio.MenuItem.new(label, None)
+                item.set_action_and_target_value(f"sb.{action}", sid)
+                menu.append_item(item)
+            self.menu = self.menu_at(menu, row, x, y)
+            return
         top = not getattr(row, "depth", 0) and not info.get("fork_parent")  # (a Bot's a top-level chat)
         menu = Gio.Menu()
         active = (info["id"] == self.win.session_id and self.win.session_state() in ("working", "waiting")) or \
@@ -64,10 +75,12 @@ class SidebarMenu:
                 ([(wording.say("common.stop"), "stop")] if active else []) + \
                 [(wording.say("trash.move"), "trash")]
         items.insert(1 if items[0][1] == "rename" else 0, (wording.say("sidebar.move_to_group"), None))  # (any chat's, on a host or not)
-        if can_be_bot(info) and (top or info.get("bot")):  # (a Bot lives on its chat's host: one there, only)
+        if can_be_bot(info) and (top or info.get("bot") or info.get("bot_of") and not info.get("archived") and
+                                 not info.get("thread_of")):  # (a Bot lives on its chat's host:
+            # one there, only; a Bot's chat promoted is a sub-Bot, under it: #451)
             items[1:1] = [(wording.say("bot_settings.settings"), "make_bot"),
                                 (wording.say("sidebar.unbot"), "unbot")] if info.get("bot") else \
-                [(wording.say("bot_settings.make_bot"), "make_bot")]
+                [(wording.say("bot_settings.promote"), "make_bot")]
         if info.get("bot") and can_rotate(info):
             # (after Bot Settings…; greyed out while at a turn, as Archive is)
             at = next((i + 1 for i, (_label, action) in enumerate(items) if action == "make_bot"), 1)
@@ -79,9 +92,16 @@ class SidebarMenu:
         if info.get("remote") is not None and not info.get("dead") and info["remote"].state == "alive" and \
                 info.get("taken_up") is not False:  # (who in the mesh may manage it; a Claude Desktop chat only listed:
             items.insert(len(items) - 1, (wording.say("access.title"), "access"))  # the host's rule)
+        if info.get("bot_child_archive_at") and info.get("remote") is not None and not info.get("dead") and \
+                not info.get("off") and info["remote"].state == "alive":  # (its host there to keep it)
+            at = next((i for i, (_l, a) in enumerate(items) if a in ("archive", "unarchive")), len(items))
+            items.insert(at, (wording.say("sidebar.persist"), "persist"))  # (kept off its archive clock: #548, #566)
         self.actions.lookup_action("archive").set_enabled(not active)
         self.actions.lookup_action("rotate").set_enabled(not active)
         self.actions.lookup_action("demote").set_enabled(not active)
+        if info.get("bot") and self.cut and info.get("remote") is not None and \
+                baudelib.wire.takes(info["remote"].info, "nest"):  # (chats cut: put under this Bot, #525)
+            items.insert(1, (wording.say("sidebar.paste_n", n=len(self.cut)), "paste"))
         if info.get("bot") and any(a == "make_bot" for _l, a in items):  # (a Bot's: in groups, BaudeInternal#385)
             self.menu = self.menu_at(self.bot_menu(info, sid, dict((a, l) for l, a in items if a)), row, x, y)
             return
@@ -120,6 +140,7 @@ class SidebarMenu:
                 item = Gio.MenuItem.new(label, None)
                 item.set_action_and_target_value(f"sb.{action}", sid)
                 edit.append_item(item)
+        section(["paste"])
         section(["new_session", "make_bot",
                  *([Gio.MenuItem.new_submenu(wording.say("bot_memory.edit"), edit)] if edit.get_n_items() else []),
                  "unbot"])
@@ -181,7 +202,7 @@ class SidebarMenu:
         entry.grab_focus()
 
     def ask_bot(self, info):
-        """Make Bot… (or Bot Settings…): a name and a picture for a chat on a host, which then lists it as a Bot, gives
+        """Promote… (or Bot Settings…): a name and a picture for a chat on a host, which then lists it as a Bot, gives
         its agent its name and its memory each time it starts, and keeps both there."""
         if info is None or info.get("remote") is None:
             return
@@ -233,11 +254,11 @@ class SidebarMenu:
         body.append(imageviews.shaded_picture(avatar))
         body.append(buttons)
         body.append(entry)
-        dlg = Adw.AlertDialog(heading=wording.say("bot_settings.settings") if bot else wording.say("bot_settings.make_bot"),
+        dlg = Adw.AlertDialog(heading=wording.say("bot_settings.settings") if bot else wording.say("bot_settings.promote"),
                               body=None if bot else wording.say("bot_settings.body"),
                               extra_child=body, default_response="save", close_response="cancel")
         dlg.add_response("cancel", wording.say("common.cancel"))
-        dlg.add_response("save", wording.say("common.save") if bot else wording.say("bot_settings.make_bot"))
+        dlg.add_response("save", wording.say("common.save") if bot else wording.say("bot_settings.promote"))
         dlg.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
 
         def typed(e):
@@ -325,7 +346,7 @@ class SidebarMenu:
         dlg.present(self.win)
 
     def bot_set(self, info, reply):
-        """A host answered Make Bot…, Bot Settings…, a Bot's Rename… or Turn Back into a Chat: listed as it answered
+        """A host answered Promote…, Bot Settings…, a Bot's Rename… or Turn Back into a Chat: listed as it answered
         (as renamed_remote lists a rename), not as it was till the host next says what it has."""
         if reply.get("op") == "error":
             return self.win.note(wording.say("bot_settings.failed", why=baudelib.wire.said(reply)))
@@ -441,8 +462,7 @@ class SidebarMenu:
                 Gio.File.new_for_path(path).trash(None)
             except GLib.Error:
                 # no trash for this filesystem (e.g. /tmp): keep it recoverable in baude's own folder
-                base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-                keep = os.path.join(base, "baude", "trash")
+                keep = paths.data_dir("baude", "trash")
                 os.makedirs(keep, exist_ok=True)
                 try:
                     shutil.move(path, os.path.join(keep, os.path.basename(path)))

@@ -294,8 +294,8 @@ def _(app):
     return _restart_details(_restart_pending(app, False, RESTART_BLOCKERS[:1]))
 
 
-@scene("55-network-group-menu", "⋮ beside the search: Group by, then which groups are listed: each "
-                                "group the sessions are in. Here lab-mac's (New session's host), in Lab")
+@scene("55-network-group-menu", "All groups ▾ under the search: which groups are listed (each group the sessions are "
+                                "in), then Group by and New Group… (BaudeInternal#541)")
 def _(app):
     win = network_window(app)
     win.sidebar.view_btn.popup()
@@ -472,8 +472,8 @@ def _(app):
     return win
 
 
-@scene("55l-network-hosts", "New session's host, lab-mac, picked: lab-mac's sessions listed, in every group; ⋮ "
-                            "has the groups")
+@scene("55l-network-hosts", "Every host's sessions listed under All hosts ▾ and All groups ▾ (as the Inbox's "
+                            "filters), the groups' menu open (BaudeInternal#541)")
 def _(app):
     win = network_window(app, None)
     win.sidebar.view_btn.popup()
@@ -557,7 +557,7 @@ BOTS = {"Write the release notes for 2.4": "Juniper", "Plan the Q1 roadmap": "Fe
 
 
 def lab_bots(win):
-    """Two of lab-mac's chats made Bots (Juniper and Fern), as Make Bot makes them, and the sidebar showing them; made
+    """Two of lab-mac's chats made Bots (Juniper and Fern), as Promote makes them, and the sidebar showing them; made
     chats again as the window goes, for the next scene."""
     server = NET["lab"][0]
 
@@ -582,7 +582,21 @@ def _(app):
     return win
 
 
-@scene("55w-network-make-bot", "Right-click a chat on lab-mac → Make Bot: its picture, Choose Picture, and the "
+@scene("55x-network-chat-refs", "@ in a chat's box: its list of chats, a Bot's with its picture and \"Bot\", and the "
+                                "one picked lit where the left bar lists it (BaudeInternal#476)")
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    buf = win.input.get_buffer()
+    buf.insert_at_cursor("Ask ")
+    buf.insert_at_cursor("@")
+    T.wait_for(lambda: win.refs.visible() and win.refs.shown, "@'s list")
+    win.refs.picks.move(next(i for i, it in enumerate(win.refs.shown) if it["surface"] == "Juniper"))
+    T.pump(0.8)
+    return win
+
+
+@scene("55w-network-make-bot", "Right-click a chat on lab-mac → Promote: its picture, Choose Picture, and the "
                                "Bot's name, the chat's title to keep or type over")
 def _(app):
     win = network_window(app, None)
@@ -692,7 +706,7 @@ def _(app):
     return win
 
 
-@scene("53e2-desktop-group-menu", "⋮: Desktop first among the groups, while there are Desktop chats")
+@scene("53e2-desktop-group-menu", "All groups ▾: Desktop first among the groups, while there are Desktop chats")
 def _(app):
     win = app.window(opts(cwd=desktop_chats()))
     T.wait_for(lambda: sidebar_row(win, "Review the pricing page") is not None, "Desktop's chats")
@@ -1791,4 +1805,240 @@ def _(app):
     tasks.open_run({"id": rid, "name": "Translate notes", "status": "done"})
     T.wait_for(lambda: tasks.log, "the run's log")
     T.pump(2)
+    return win
+
+
+def feedback_disk_full(app, repo):
+    """Send with the disk full (BaudeInternal#537): the note kept in memory; filed straight from there (repo), or the
+    dialog kept open with what's written in it."""
+    import errno
+    import feedback as fb
+    win = app.window(opts())
+    dlg = win.open_feedback()
+    dlg.text.get_buffer().set_text("The send button does nothing after a long paste")
+    dlg.repo = repo
+    real = os.replace
+
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    os.replace = full
+    was = fb.file_unsaved
+    fb.file_unsaved = lambda note, repo: __import__("time").sleep(20)  # (filing: still going as it's drawn)
+    try:
+        dlg.sync() if hasattr(dlg, "sync") else None
+        dlg.save()
+    finally:
+        os.replace = real
+        T.GLib.timeout_add(100, lambda: setattr(fb, "file_unsaved", was) or False)
+    T.pump(0.6)
+    return win
+
+
+@scene("94c-feedback-disk-full-kept", "Send with the disk full and nowhere to file it: said so, the note kept open "
+                                      "with what's written in it")
+def _(app):
+    return feedback_disk_full(app, None)
+
+
+@scene("94d-feedback-disk-full-filing", "Send with the disk full: not saved here, filed straight to the issues repo "
+                                        "from memory")
+def _(app):
+    return feedback_disk_full(app, "example/notes")
+
+
+@scene("57e-agent-messages", "A message between agents, the same bubble at both ends: the sender's message_chat drawn "
+                             "\"to Fern\" at the left with Fern's picture, and the message Fern got \"from Juniper\" at "
+                             "the right with Juniper's; a long one cut, Show more under it (BaudeInternal#427)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    jun, fern = NET["ids"]["Write the release notes for 2.4"], NET["ids"]["Plan the Q1 roadmap"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, jun))
+    T.wait_for(lambda: win.session_id == jun, "Juniper open")
+    text = ("Can you re-run the nightly build with profiling on and send me the slowest five steps? "
+            "Use the same flags as last week. ") * 12
+    win.render_assistant([{"type": "tool_use", "id": "m1", "name": "mcp__mesh__message_chat",
+                           "input": {"session": fern, "text": "Can you check the roadmap's Q1 dates against the "
+                                     "release calendar?", "wait": False}}])
+    win.render_tool_results([{"type": "tool_result", "tool_use_id": "m1",
+                              "content": json.dumps({"session": fern, "sent": True})}])
+    bubble = win.sender_bubble({"kind": "bot", "name": "Juniper", "session": jun, "host": NET["lab"][1].info.get("id")},
+                               text)
+    win.transcript.append(bubble)
+    T.pump(1.0)
+    return win
+
+
+@scene("55y-network-pick-cut-paste", "Two chats picked with Ctrl (lit), right-clicked: the menu for both (Archive, Move "
+                                     "to Trash, Cut); one cut and pasted under Fern: its host puts it under her "
+                                     "(BaudeInternal#525)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    server = NET["lab"][0]
+    a, b = NET["ids"]["List the files in the build folder"], NET["ids"]["Speed up the tokenizer's hot loop"]
+    fern = NET["ids"]["Plan the Q1 roadmap"]
+    sb = win.sidebar
+    sb.cut = [a]
+    sb.paste_cut(sb.find_info(fern))
+    T.wait_for(lambda: server.sessions[a].meta.get("spawned_by") == fern, "pasted under Fern", 20)
+    T.pump(1.0)
+    sb.chosen = [b, a]
+    sb.mark_picked()
+    T.pump(0.3)
+    row = sidebar_row(win, "Speed up the tokenizer's hot loop")
+    sb.show_menu(row, 40, 10)
+    T.pump(0.8)
+    win.keep = sb.menu
+    return win
+
+
+REPORT_SCRIPT = '''import sys, baudetask
+baudetask.say("Benchmarked **main @ 8f3c2a1** against last night's run.")
+for i in range(40):
+    print(f"bench tokenize: iteration {i} 2.1{i % 10} s")
+print("warning: parse is 1.8% slower", file=sys.stderr)
+baudetask.say("| Bench | Last night | Tonight |\\n|---|---|---|\\n| tokenize | 3.02 s | **2.14 s** |\\n| parse | 1.10 s | 1.12 s |")
+baudetask.say("**tokenize is 29% faster** (the flat merge array). Nothing slower than 5%.")
+'''
+FAILED_SCRIPT = '''import baudetask
+baudetask.say("Built **2.5**")
+for i in range(12):
+    print(f"upload: {i + 1}/48 files")
+print("HTTP 403 Forbidden: the deploy token expired")
+raise SystemExit(1)
+'''
+
+
+def task_run_of(win, name, script):
+    """A task of Juniper's run once by hand (script: its Python): (the Bot, its run's id), gone with the window."""
+    server = NET["lab"][0]
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    with server.lock:
+        s = server.sessions[bot]
+        st = server.tasks.store(s)
+        task, kept = baude.baudelib.tasks.clean({"name": name, "runtime": "python", "script": script})
+        st.put_script(task, kept)
+        st.tasks.append(task)
+        st.save()
+        rid = server.tasks.start(s, task, None, "manual", {})["id"]
+    T.wait_for(lambda: st.runs[rid]["status"] not in ("running", "asking"), "the run", 30)
+
+    def gone(*_):
+        with server.lock:
+            st.tasks = [t for t in st.tasks if t["id"] != task["id"]]
+            st.forget(task["id"])
+            st.save()
+    win.connect("unrealize", gone)
+    return bot, rid, st.runs[rid]["status"]
+
+
+def task_run_scene(app, name, script):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot, rid, status = task_run_of(win, name, script)
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot and win.panel.tasks.sid == bot, "Juniper open")
+    win.show_panel(True, "tasks")
+    tasks = win.panel.tasks
+    T.wait_for(lambda: any(t.get("name") == name for t in tasks.tasks), "the task")
+    tasks.open_run({"id": rid, "name": name, "status": status})
+    T.wait_for(lambda: tasks.log, "the run's log")
+    T.pump(2)
+    return win
+
+
+@scene("57j-task-run-report", "A run whose script says what it found (baudetask.say: Markdown, a table), in order, as "
+                              "a subagent's messages are; its raw output and errors folded under Output (#529)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_run_scene(app, "Nightly benchmarks", REPORT_SCRIPT)
+
+
+@scene("57k-task-run-failed", "A run that failed: what it said, then Output opened by itself on its raw output (#529)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    return task_run_scene(app, "Deploy site", FAILED_SCRIPT)
+
+
+@scene("72c-panel-dragged-over-busy-chat", "The side panel dragged as far left as it goes over a chat with three commands "
+                                           "running: the bar along the bottom gives way (what's running cut short), "
+                                           "the chat as narrow as it can be (BaudeInternal#516)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    T.type_and_send(win, "BACKGROUND HOLD")
+    T.wait_for(lambda: "bg1" in win.panel.proc_rows, "row")
+    win.show_panel(True, "processes")
+    win.tasks_label.set_label("⚙ 3 background processes running")
+    win.tasks_btn.set_visible(True)
+    for _ in range(4):
+        T.pump(0.4)
+        win.split.set_position(0)
+    T.pump(0.5)
+    return win
+
+
+@scene("72d-panel-browser-not-started", "A Bot's Browser page while its browser isn't running and has no pages to open "
+                                        "again: not started for a blank page, said quietly, its address there to start "
+                                        "it (BaudeInternal#484)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot, "Juniper open")
+    win.show_panel(True, "browser")
+    T.pump(4)
+    return win
+
+
+@scene("72e-browser-address-history", "Emission's address bar, something typed: what the browser's been to that has it, "
+                                      "under it (its site that begins with it first, then the most and most lately "
+                                      "visited), Up and Down to pick, Enter to go (BaudeInternal#533)", size=(1000, 520))
+def _(app):
+    import tempfile
+    import time
+    import emissiongtk
+    import emissionhistory
+    from gi.repository import Gtk
+    win = app.window(opts())
+    h = emissionhistory.History(tempfile.mkdtemp(), "p")
+    now = time.time()
+    for url, title, n, ago in (("https://github.com/nassir90/Baude/pulls", "Pull requests · nassir90/Baude", 6, 1),
+                               ("https://github.com/", "GitHub", 12, 0),
+                               ("https://docs.github.com/en/actions", "GitHub Actions documentation", 2, 10),
+                               ("https://news.ycombinator.com/item?id=4242", "Show HN: a gitless wiki", 1, 40)):
+        for _ in range(n):
+            h.note(url, title, now - ago * 86400)
+    chrome = emissiongtk.Chrome("Juniper")
+    chrome.suggest = h.suggest
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.append(chrome.head)
+    box.append(Gtk.Box(vexpand=True, css_classes=["view"]))
+    win.main_stack.add_named(box, "mock-533")
+    win.main_stack.set_visible_child_name("mock-533")
+    T.pump(0.5)
+    chrome.entry.grab_focus()
+    chrome.entry.set_text("git")
+    chrome.entry.set_position(-1)
+    T.pump(0.8)
+    return win
+
+
+@scene("57f-agent-message-failed", "A message to another chat that couldn't be sent: the same bubble, \"to Fern on "
+                                   "lab-mac · couldn't send\", and why under it, once (BaudeInternal#572)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    jun, fern = NET["ids"]["Write the release notes for 2.4"], NET["ids"]["Plan the Q1 roadmap"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, jun))
+    T.wait_for(lambda: win.session_id == jun, "Juniper open")
+    win.render_assistant([{"type": "tool_use", "id": "m2", "name": "mcp__mesh__message_chat",
+                           "input": {"session": fern, "text": "Can you check the roadmap's Q1 dates against the "
+                                     "release calendar?"}}])
+    win.render_tool_results([{"type": "tool_result", "tool_use_id": "m2", "is_error": True,
+                              "content": "lost the connection to the host before it answered"}])
+    T.pump(1.0)
     return win

@@ -32,7 +32,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.parse
 import weakref
 
 import gi
@@ -43,8 +42,6 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 
 import fontsetup  # noqa: E402
-import lookup  # noqa: E402
-import lookupgit  # noqa: E402
 import update  # noqa: E402
 import widgets  # noqa: E402
 import chatparts  # noqa: E402
@@ -367,80 +364,6 @@ def label(text="", css=(), wrap=True, select=False, xalign=0.0, markup=False):
     for c in css:
         lb.add_css_class(c)
     return lb
-
-
-def _name_link(name, shown):
-    return f'<a href="ref:{urllib.parse.quote(name, safe="")}">{shown}</a>'
-
-
-def _inline(s, names=()):
-    """A line's inline markdown as Pango markup, the names (from SearchSpace.mentions) linked as ref:name."""
-    out = []
-    for part in re.split(r"(`[^`\n]+`)", s):
-        if len(part) > 1 and part.startswith("`") and part.endswith("`"):
-            code = '<span font_family="monospace" size="' + widgets.code_markup_size() + '" background="#8882">' + \
-                html.escape(part[1:-1], False) + "</span>"
-            name = next((n for n in (part[1:-1], lookup.ref_key(part[1:-1])) if n in names), None)
-            out.append(_name_link(name, code) if name else code)
-            continue
-        found = []  # (the names in prose, kept out of the formatting as \0n\0, put back linked)
-        if names:
-            keep = lambda m: m[0] if m[0] not in names else (found.append(m[0]) or f"\0{len(found) - 1}\0")  # noqa: E731
-            part = lookup._CATALOGUE_TOKEN.sub(keep, lookupgit.GITHUB_NAME.sub(keep, part))
-        t = html.escape(part, False)
-        t = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)",
-                   lambda m: f'<a href="{html.escape(m.group(2))}">{m.group(1)}</a>', t)
-        t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t)
-        t = re.sub(r"(?<![\w*])\*(?![\s*])(.+?)(?<![\s*])\*(?![\w*])", r"<i>\1</i>", t)
-        t = re.sub(r"(?<!\w)_(?!\s)(.+?)(?<!\s)_(?!\w)", r"<i>\1</i>", t)
-        t = re.sub(r"\0(\d+)\0", lambda m: _name_link(found[int(m[1])], html.escape(found[int(m[1])], False)), t)
-        out.append(t)
-    return "".join(out)
-
-
-def md_markup(text, names=()):
-    """Markdown as Pango markup: headings, lists, quotes, code (a block, monospace), rules; names linked."""
-    lines, out, code = text.split("\n"), [], None
-    mono = lambda t: '<span font_family="monospace" size="' + widgets.code_markup_size() + '">' + \
-        html.escape(t, False) + "</span>"  # noqa: E731
-    for line in lines:
-        if line.lstrip().startswith("```"):
-            if code is None:
-                code = []
-            else:
-                out.append(mono("\n".join(code)))
-                code = None
-            continue
-        if code is not None:
-            code.append(line)
-            continue
-        m = re.match(r"(#{1,6})\s+(.*)", line)
-        if m:
-            size = "x-large" if len(m.group(1)) == 1 else "large" if len(m.group(1)) == 2 else "medium"
-            out.append(f'<span size="{size}" weight="bold">{_inline(m.group(2), names)}</span>')
-        elif re.match(r"\s*([-*+])\s+", line):
-            ind = len(line) - len(line.lstrip())
-            out.append("   " * (ind // 2) + " •  " + _inline(re.sub(r"^\s*[-*+]\s+", "", line), names))
-        elif line.lstrip().startswith("|"):
-            out.append(mono(line))
-        elif line.startswith(">"):
-            out.append("<i>" + _inline(line.lstrip("> "), names) + "</i>")
-        elif re.fullmatch(r"\s*([-*_])\1{2,}\s*", line):
-            out.append("―――")
-        else:
-            out.append(_inline(line, names))
-    if code is not None:
-        out.append(mono("\n".join(code)))
-    return "\n".join(out)
-
-
-def set_md(lb, text, names=()):
-    markup = md_markup(text, names)
-    try:  # (checked as Pango has it: <a> is the label's own, which Pango doesn't know)
-        Pango.parse_markup(re.sub(r"</?a\b[^>]*>", "", markup), -1, "\0")
-        lb.set_markup(markup)
-    except GLib.Error:
-        lb.set_text(text)
 
 
 def plain_ref(surface):

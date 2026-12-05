@@ -25,6 +25,10 @@
         "$ref": "TelemetryProfiling.json"
       },
       "description": "Each process's: the host's, Baude's, Record's."
+    },
+    "machine": {
+      "type": "boolean",
+      "description": "Sample the Machine: its load, memory, disks and battery sampled each minute even while telemetry's off (#473)."
     }
   },
   "required": [

@@ -39,8 +39,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -69,7 +67,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.layout.ContentScale
@@ -77,12 +74,12 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import org.json.JSONObject
 import java.io.File
@@ -203,11 +200,13 @@ object Inbox {
     private val fetching = HashSet<String>()
     val failed = mutableStateMapOf<String, Boolean>() // (pictures that couldn't be fetched)
     val versions = mutableStateMapOf<String, Int>() // ("host/ask": the version ⋯ → History shows, by index; none: the last)
+    val peeked = mutableStateMapOf<String, org.json.JSONObject>() // ("host/chat": peek's last answer, Running's pictures: #492)
     var shown: Pair<String, String>? = null // (the ask open, or last opened: host, ask id)
     var openAsk: ((String, String) -> Unit)? = null // (an ask's own screen opened: MainActivity's)
     var openChat: ((String, String) -> Unit)? = null // (a chat opened: MainActivity's, the From line's, #625)
 
-    /** An ask's comments (what the person wrote in its box, inbox.say's) not yet taken by its model (#639). */
+    /** An ask's comments (what the person wrote in its box, inbox.say's) not yet taken by its model (#639); the asking
+ * chat's replies (by) are never pending. */
     fun pending(a: Msg.InboxAsk) = a.comments.orEmpty().any { it.optBoolean("pending") }
 
     fun key(host: String, id: String?) = "$host/${id.orEmpty()}"
@@ -345,28 +344,13 @@ object Inbox {
         val m = forms.getOrPut(key(host, a.id)) { mutableStateMapOf() }
         for (f in v.form.orEmpty()) {
             val n = f.name ?: continue
-            if (n in m) continue
-            m[n] = when (f.type) {
-                "bool" -> f.default == true
-                "choice" -> defaultText(f).ifBlank { f.choices.orEmpty().firstOrNull().orEmpty() }
-                else -> defaultText(f)
-            }
+            if (n !in m) m[n] = fieldDefault(f)
         }
         return m
     }
 
     /** The form's values as they're sent: a number as the number it is (none while it's empty), on/off as true or false. */
-    fun sent(v: Msg.InboxVersion, values: Map<String, Any>): JSONObject = JSONObject().apply {
-        for (f in v.form.orEmpty()) {
-            val n = f.name ?: continue
-            val x = values[n] ?: continue
-            when (f.type) {
-                "bool" -> put(n, x == true)
-                "number" -> numberOf(x.toString())?.let { put(n, it) }
-                else -> put(n, x.toString())
-            }
-        }
-    }
+    fun sent(v: Msg.InboxVersion, values: Map<String, Any>): JSONObject = fieldValuesJson(v.form.orEmpty(), values)
 
     /** values put in the ask's form where they fit its fields: what didn't, said (none: all of it did). */
     fun fill(host: String, a: Msg.InboxAsk, v: Msg.InboxVersion, values: JSONObject): List<String> {
@@ -567,28 +551,59 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     LaunchedEffect(Unit) { HomePrefs.load(ctx) }
     Mesh.tick.value
     val asks = Inbox.all()
-    val pending = chatsWhere { Mesh.dot(it) == "waiting" || !it.asks.isNullOrEmpty() }
+    // (and each chat whose last turn's end nobody's seen yet: its blue dot, gone as it's read, BaudeInternal#442)
+    // (its host reached: a gone host's, kept from before, isn't known to be unread now, as on the desktop)
+    val pending = chatsWhere { Mesh.dot(it) == "waiting" || Mesh.dot(it) == "done" || !it.asks.isNullOrEmpty() }
+        .filter { Mesh.dot(it.s) != "done" || !it.s.asks.isNullOrEmpty() || Mesh.reach(it.hostId) == "up" }
     val atWork = chatsWhere { (it.state == "working" || !it.taskRuns.isNullOrEmpty()) && Mesh.dot(it) != "waiting" &&
-        it.asks.isNullOrEmpty() } // (a Bot whose task is running too: its run under it, #530)
+        it.asks.isNullOrEmpty() }.filter { w -> pending.none { it.hostId == w.hostId && it.s.id == w.s.id } } // (a Bot with a run whose turn ended unseen: Pending's) // (a Bot whose task is running too: its run under it, #530)
     val runHosts = Mesh.sessions.keys.toList()
+    // (at its top: words to find, which Bots', which hosts': its asks, Pending and Running alike, the words shaded
+    // where they're found, as the home list's search shades them: the desktop's InboxPage, BaudeInternal#471)
+    var query by remember { mutableStateOf("") }
     var runPicks by remember { mutableStateOf(HostPicks.get(ctx, "inbox_running_hosts")) }
-    val running = HostPicks.shown(runPicks, runHosts, null, every = true).toSet().let { on -> atWork.filter { it.hostId in on } }
+    var botPicks by remember { mutableStateOf(HostPicks.get(ctx, "inbox_bots")) }
+    val bots = (asks.filter { (_, a) -> a.bot != null || a.run != null }.map { (h, a) -> Inbox.asker(h, a) } +
+        Mesh.sessions.values.flatten().filter { it.bot != null && it.archived != true }.mapNotNull { chatName(it) })
+        .filter { it.isNotBlank() }.distinct().sorted()
+    val hostsOn = HostPicks.shown(runPicks, runHosts, null, every = true).toSet()
+    val botsOn = HostPicks.shown(botPicks, bots, null, every = true).toSet()
+    val allBots = botPicks == null || "all" in botPicks!!
+    fun wanted(host: String, bot: String?, vararg words: String?) = host in hostsOn &&
+        (allBots || bot != null && bot in botsOn) &&
+        (query.isBlank() || words.any { it != null && it.contains(query.trim(), ignoreCase = true) })
+    fun wantedChat(it: Item) = wanted(it.hostId, if (it.s.bot != null) chatName(it.s) else null, chatName(it.s))
+    val shownAsks = asks.filter { (h, a) -> val v = a.versions?.lastOrNull()
+        wanted(h, if (a.bot != null || a.run != null) Inbox.asker(h, a) else null, v?.let { askTitle(it) }, v?.body, Inbox.asker(h, a)) }
+    val running = atWork.filter { wantedChat(it) }
     val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
     AskPictures {
-    CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null)) {
+    CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null),
+        LocalSearched provides query.trim()) { // (what's searched for shaded in the titles, as the home list's)
     Box(Modifier.fillMaxSize().background(if (skin != null) androidx.compose.ui.graphics.Color.Transparent else c.frame)
         .sceneTouches()) {
         Column(Modifier.fillMaxSize()) {
             Bar(Wording.Inbox.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
-            if (asks.isEmpty() && pending.isEmpty() && atWork.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),
+            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SearchField(query, { query = it }, Wording.Inbox.search, Modifier.weight(1f))
+                HostsFilter("inbox_bots", bots, null, every = true, label = { it }, allWord = Wording.Inbox.allBots,
+                    noneWord = Wording.Inbox.noBots, bare = true) { botPicks = it }
+                HostsFilter("inbox_running_hosts", runHosts, null, every = true, bare = true) { runPicks = it }
+            }
+            val nothing = asks.isEmpty() && pending.isEmpty() && atWork.isEmpty() && UsageAlerts.all().isEmpty()
+            val unmatched = !nothing && shownAsks.isEmpty() && running.isEmpty() && pending.none { wantedChat(it) } &&
+                UsageAlerts.all().isEmpty() // (all of it filtered away: said, not a blank page)
+            if (nothing || unmatched) Box(Modifier.weight(1f).fillMaxWidth(),
                 contentAlignment = Alignment.Center) {
-                Text(Wording.Inbox.nothing, style = Type.body, color = c.dim, textAlign = TextAlign.Center)
+                Text(if (nothing) Wording.Inbox.nothing else Wording.Find.noMatches, style = Type.body, color = c.dim,
+                    textAlign = TextAlign.Center)
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding(),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 10.dp)) {
-                    val top = asks.filter { Inbox.open(it.second) } // (what waits on you: no heading)
-                    val unsent = asks.filter { !Inbox.open(it.second) && Inbox.pending(it.second) } // (answered, not yet
-                    val gone = asks.filter { !Inbox.open(it.second) && !Inbox.pending(it.second) } // taken; then Dismissed)
+                    val top = shownAsks.filter { Inbox.open(it.second) } // (what waits on you: no heading)
+                    val unsent = shownAsks.filter { !Inbox.open(it.second) && Inbox.pending(it.second) } // (answered, not yet
+                    val gone = shownAsks.filter { !Inbox.open(it.second) && !Inbox.pending(it.second) } // taken; then Dismissed)
                     items(top, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
                         OnCard(skin) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
                     }
@@ -617,6 +632,12 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         if (!HomePrefs.collapsed.remove("inbox:$name")) HomePrefs.collapsed.add("inbox:$name")
                         HomePrefs.save()
                     }
+                    val alerts = UsageAlerts.all()
+                    if (alerts.isNotEmpty()) { // (subscriptions near a limit, each dismissed for every app: #543)
+                        item(key = "h:warnings") { GroupHead(Wording.UsageAlerts.warnings) }
+                        items(alerts, key = { "w:" + it.first + "/" + it.second.key + "/" + it.second.window }) { (h, a) -> UsageAlertRow(h, a) }
+                    }
+                    val pending = pending.filter { wantedChat(it) }
                     if (pending.isNotEmpty()) {
                         item(key = "h:pending") { GroupHead(Wording.Inbox.pendingRequests, folded = folds("pending")) { fold("pending") } }
                         if (!folds("pending")) items(pending, key = { "p:" + it.hostId + "/" + it.id }) { item ->
@@ -645,15 +666,16 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                             }
                         }
                     }
-                    if (atWork.isNotEmpty()) { // (filtered to none: its heading and filter still there, #519)
+                    if (running.isNotEmpty()) { // (its filter's at the top now, #471: no rows, no heading)
                         item(key = "h:running") { GroupHead(Wording.Signal.running, folded = folds("running")) { fold("running") } }
-                        if (!folds("running")) item(key = "f:running") {
-                            HostsFilter("inbox_running_hosts", runHosts, null, every = true) { runPicks = it }
-                        }
                         if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
                                 .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) {
-                                ChatRow(item, runningSaid(item)) { open(item.hostId, item.id) }
+                                ChatRow(item, Mesh.label(item.hostId).ifBlank { null }, runningModel(item)) { open(item.hostId, item.id) }
+                                if (item.s.state == "working") DoingLines(item.hostId, item.id, item.s.doing.orEmpty(),
+                                    item.s.peeks?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()) {
+                                    open(item.hostId, item.id)
+                                }
                                 item.s.taskRuns.orEmpty().forEach { run -> TaskRunRow(run) { open(item.hostId, item.id) } }
                             }
                         }
@@ -684,14 +706,61 @@ private fun OnCard(skin: Skin?, content: @Composable () -> Unit) {
 
 /** A chat's row as home draws it: a Bot's with its picture and name, another's its title; tag: what it asks. */
 @Composable
-private fun ChatRow(item: Item, tag: String?, onClick: () -> Unit) {
-    if (item.bot != null && !dead(item.hostId)) BotRow(item, false, tag, onClick) else SessionRow(item, emptySet(), false, tag, onClick)
+private fun ChatRow(item: Item, tag: String?, model: String? = null, onClick: () -> Unit) {
+    if (item.bot != null && !dead(item.hostId)) BotRow(item, false, tag, model, onClick)
+    else SessionRow(item, emptySet(), false, tag, model, onClick)
 }
 
-/** What a running chat runs on, as Running's rows say it (inboxview.running_said): its model, then its host. */
-private fun runningSaid(item: Item): String =
-    listOfNotNull(modelName(item.s.model, models(item.hostId))?.ifBlank { null }, Mesh.label(item.hostId).ifBlank { null })
-        .joinToString(" · ")
+/** A running chat's model's name, as Running's rows say it beside its host's (inboxview.running_said). */
+private fun runningModel(item: Item): String? = modelName(item.s.model, models(item.hostId))?.ifBlank { null }
+
+/** What a working chat in Running is doing, under its row (#492, inboxview.doing_row): its turn's latest tool calls
+ * in plain words, the newest last and the older dimmed, a line each; at their right, small, what its tools look at
+ * (peek: its browser's page, its terminal's last lines), fetched again every PEEK_S while it's shown; tapped, the chat. */
+@Composable
+private fun DoingLines(host: String, id: String, doing: List<org.json.JSONObject>, peeks: List<String>, onClick: () -> Unit) {
+    if (doing.isEmpty() && peeks.isEmpty()) return
+    LaunchedEffect(host, id, peeks.isEmpty()) { if (peeks.isEmpty()) Inbox.peeked.remove(Inbox.key(host, id)) } // (nothing now)
+    val c = LocalBaude.current
+    val k = Inbox.key(host, id)
+    if (peeks.isNotEmpty()) LaunchedEffect(host, id) {
+        while (true) {
+            Mesh.ask(host, org.json.JSONObject().put("op", "peek").put("session", id)) { r ->
+                if (r.optString("op") == "peek") Inbox.peeked[k] = r
+            }
+            kotlinx.coroutines.delay(PEEK_S * 1000L)
+        }
+    }
+    val got = Inbox.peeked[k].takeIf { peeks.isNotEmpty() }
+    val jpeg = got?.optJSONObject("browser")?.optString("jpeg")?.ifBlank { null }
+    var page by remember(k) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    LaunchedEffect(jpeg, got) { // (the last page kept till the next one's decoded: never blank between; none: gone)
+        if (got != null && jpeg == null) page = null
+        jpeg?.let { runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull() }
+            ?.let { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }?.let { page = it }
+    }
+    val term = got?.optJSONArray("terminal")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 30.dp, end = 12.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            for ((i, d) in doing.withIndex())
+                Text(d.optString("text"), style = Type.caption, color = if (i < doing.lastIndex) c.dim else c.fg, maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        page?.let {
+            androidx.compose.foundation.Image(it, null, contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier.size(72.dp, 45.dp).clip(RoundedCornerShape(6.dp)))
+        }
+        if (term.isNotEmpty())
+            Text(term.takeLast(3).joinToString("\n"), style = Type.caption.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                fontSize = 8.sp, lineHeight = 10.sp), color = c.fg, maxLines = 3, softWrap = false,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.width(110.dp).height(45.dp).clip(RoundedCornerShape(6.dp))
+                    .background(c.fg.copy(alpha = 0.06f)).padding(4.dp))
+    }
+}
+
+private const val PEEK_S = 3 // (Running's pictures: fetched again this often, as inboxview's PEEK_S)
 
 /** A Bot's task's run in Running, under the Bot's row: Task “name”, running; tapped, its Bot. */
 @Composable
@@ -761,7 +830,7 @@ fun underTitle(v: Msg.InboxVersion): String {
 @Composable
 private fun FadedLine(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, under: Color, modifier: Modifier) {
     var cut by remember(text) { mutableStateOf(false) }
-    Text(text, style = style, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
+    Text(foundIn(androidx.compose.ui.text.AnnotatedString(text)), style = style, color = color, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
         onTextLayout = { cut = it.hasVisualOverflow }, modifier = modifier.drawWithContent {
             drawContent()
             if (cut) {
@@ -823,11 +892,23 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                     LaunchedEffect(box, draft.value) { if (into.value == null) box.typed(toMarkdown(draft.value)) }
                     val live = !Inbox.chats(a) || a.status != "stopped" // (stopped: shown only with what's written, not sent)
                     if (live || draft.value.isNotBlank()) Box(Modifier.navigationBarsPadding()) {
+                        val files = remember(id) { androidx.compose.runtime.mutableStateListOf<Picked>() }
+                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                        val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+                            androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                            take(ctx, files, uris) // (images and PDFs with what's written, as a chat's box: #468)
+                        }
                         AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live,
-                            incoming = into) { text ->
+                            incoming = into, files = files, pick = { pick.launch(arrayOf("image/*", "application/pdf")) }) { text ->
                             box.sentNow() // (a send of its own: its host's draft emptied, nothing from before it back)
-                            Mesh.ask(host, Msg.InboxSay(ask = id, text = text).json()) { r ->
-                                refused(r)?.let(::toast) ?: back() // (the words answer it, closed as a button's)
+                            val sent = files.toList()
+                            files.clear() // (taken off at once: a second tap doesn't send them again; back if refused)
+                            kotlin.concurrent.thread { // (read and encoded off the main thread, as a chat's send)
+                                val say = Msg.InboxSay(ask = id, text = text).json()
+                                fileBlocks(sent).takeIf { it.length() > 0 }?.let { say.put("attachments", it) }
+                                Mesh.post { Mesh.ask(host, say) { r -> // (sent from the main thread, as before)
+                                    refused(r)?.let { toast(it); files.addAll(0, sent) } ?: back() // (answered: closed as a button's)
+                                } }
                             }
                         }
                     }
@@ -1116,7 +1197,7 @@ internal fun AskActions(host: String, a: Msg.InboxAsk, gone: Boolean = false, an
     val values = Inbox.form(host, a, all.last())
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         a.proposal?.takeIf { live || it.status == "answering" && !stopped }?.let { Proposal(host, id, it, v) }
-        if (!v.form.isNullOrEmpty()) FormRows(v, values, enabled = live)
+        if (!v.form.isNullOrEmpty()) TaskFormRows(v.form, values, enabled = live, suffixNumber = true)
         val suggested = a.proposal?.takeIf { it.status == "ready" }?.button?.toInt()
         val press = { i: Int ->
             Mesh.ask(host, Msg.InboxPress(ask = id, button = i, version = v.n, values = Inbox.sent(v, values)).json()) { r ->
@@ -1327,37 +1408,6 @@ private fun Previews(host: String, id: String, version: Int, previews: List<Trip
     }
 }
 
-/** The ask's form as setting rows (TaskField's types, as Run's form has them): text, an entry the row's width with its
- * label in it; number, an entry at the row's end; on/off, a switch; choice, a drop-down. */
-@Composable
-private fun FormRows(v: Msg.InboxVersion, values: SnapshotStateMap<String, Any>, enabled: Boolean) {
-    val c = LocalBaude.current
-    Box(Modifier.alpha(if (enabled) 1f else 0.5f)) {
-        BoxedList(v.form.orEmpty(), "", inset = 0.dp) { f ->
-            val n = f.name.orEmpty()
-            val label = f.label?.ifBlank { null } ?: n
-            when (f.type) {
-                "bool" -> CheckRow(label, values[n] == true, enabled = enabled, titleLines = Int.MAX_VALUE) { values[n] = it }
-                "choice" -> Choice(label, f.choices.orEmpty(), values[n]?.toString().orEmpty(), { it }, enabled = enabled,
-                    titleLines = Int.MAX_VALUE) { values[n] = it }
-                "number" -> {
-                    val text = values[n]?.toString().orEmpty()
-                    val bad = text.isNotBlank() && numberOf(text) == null
-                    ActionRow(label, null, titleLines = Int.MAX_VALUE, suffix = {
-                        Box(Modifier.width(96.dp).clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))
-                            .padding(horizontal = 10.dp, vertical = 8.dp)) {
-                            BasicTextField(text, { values[n] = it }, enabled = enabled, singleLine = true,
-                                textStyle = Type.body.copy(color = if (bad) c.destructive else c.fg), cursorBrush = SolidColor(c.accentBg),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
-                        }
-                    })
-                }
-                else -> EntryRow(label, values[n]?.toString().orEmpty(), false, false, {}) { if (enabled) values[n] = it }
-            }
-        }
-    }
-}
-
 /** A button's colours: (fill, text) by its style; yellow's text dark. */
 @Composable
 private fun buttonColours(style: String?): Pair<Color, Color> {
@@ -1436,40 +1486,61 @@ private const val PICTURE_ROW = 2
 private val PICTURE_GAP = 10.dp
 private const val PICTURE_TALL = 1.25f // (a picture button's picture, at most, this many times as tall as it's wide)
 
-/** Route to…: a flat menu button; its menu "Have a model answer" (the ask's host's models, as the model picker lists
- * them) and "Send to a Bot" (that host's Bots, with their pictures). */
+/** Forward… (BaudeInternal#436, as Baude's): a flat menu button; its popover every Bot in the mesh (its picture, its
+ * name, its host after it), narrowed as it's searched, a message to go with it, and Forward. A Bot on the ask's host
+ * is sent it by that host; one on another, by the phone: the ask's host told it's sent to that Bot (and what to tell it,
+ * back), then that Bot's chat sent it. */
 @Composable
 private fun RouteTo(host: String, a: Msg.InboxAsk, enabled: Boolean) {
     val c = LocalBaude.current
     var open by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf<Contact?>(null) }
     Box {
         Row(Modifier.clip(RoundedCornerShape(6.dp)).alpha(if (enabled) 1f else 0.4f)
-            .tip(Wording.Inbox.routeTip) { if (enabled) open = true }.padding(horizontal = 8.dp, vertical = 8.dp),
+            .tip(Wording.Inbox.forwardTip) { if (enabled) open = true }.padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(Wording.Inbox.routeTo, style = Type.bold, color = c.fg, maxLines = 1)
+            Text(Wording.Inbox.forwardMenu, style = Type.bold, color = c.fg, maxLines = 1)
             Icon(Adwaita.PanDown, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
         }
         Popover(open, { open = false }) {
-            fun route(model: String? = null, effort: String? = null, bot: String? = null) {
+            fun forward(b: Contact) {
+                val here = b.hostId == host
+                val botHost = if (here) null else Mesh.hostIdOf(b.hostId) ?: return toast(Wording.Inbox.forwardHostUnknown(
+                    bot = b.name, host = Mesh.label(b.hostId)))
                 open = false
-                Mesh.ask(host, Msg.InboxRoute(ask = a.id, model = model, effort = effort, bot = bot).json()) { r -> refused(r)?.let(::toast) }
-            }
-            val bots = Mesh.contacts.filter { it.hostId == host }.sortedBy { it.name.lowercase() }
-            if (bots.isNotEmpty()) { // (Bots first: #625)
-                MenuHeading(Wording.Inbox.sendToBot)
-                for (b in bots) MenuLine(onClick = { route(bot = b.id) }) {
-                    LaunchedEffect(b.pictureKey) { Mesh.picture(b) }
-                    Avatar(b.name, Mesh.pictures[b.pictureKey], size = 20.dp.icon)
-                    Text(b.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                val msg = Msg.InboxRoute(ask = a.id, bot = b.id, note = note.trim().ifBlank { null },
+                    botHost = botHost, botName = if (here) null else b.name).json()
+                query = ""; note = ""; picked = null // (the next one begun afresh)
+                Mesh.ask(host, msg) { r ->
+                    refused(r)?.let(::toast) ?: r.optString("deliver").ifBlank { null }?.let { text ->
+                        Mesh.ask(b.hostId, org.json.JSONObject().put("op", "input").put("session", b.id).put("msg",
+                            org.json.JSONObject().put("type", "user").put("uuid", java.util.UUID.randomUUID().toString())
+                                .put("message", org.json.JSONObject().put("role", "user").put("content", text)))) { r2 ->
+                            refused(r2)?.let { why -> toast(Wording.Inbox.forwardFailed(bot = b.name, host = Mesh.label(b.hostId), why = why)) }
+                        }
+                    }
                 }
             }
-            if (bots.isNotEmpty()) MenuDivider()
-            MenuHeading(Wording.Inbox.haveModelAnswer)
-            for (m in models(host)) MenuLine(onClick = { route(model = m.value, effort = m.defaultEffort) }) {
-                val logo = modelLogo(m.value, m.name)
-                if (logo != null) Icon(logo, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
-                else Spacer(Modifier.size(16.dp.icon))
-                Text(m.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Column(Modifier.padding(8.dp).width(300.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SearchField(query, { query = it }, Wording.Inbox.searchBots, Modifier.fillMaxWidth())
+                val q = query.trim().lowercase()
+                val bots = Mesh.contacts.filter { q.isEmpty() || q in "${it.name} ${Mesh.label(it.hostId)}".lowercase() }
+                    .sortedBy { it.name.lowercase() }
+                Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                    for (b in bots) MenuLine(onClick = { picked = b }) {
+                        LaunchedEffect(b.pictureKey) { Mesh.picture(b) }
+                        Avatar(b.name, Mesh.pictures[b.pictureKey], size = 20.dp.icon)
+                        Text(b.name, style = Type.body, color = if (picked == b) c.accent else c.fg, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text(Mesh.label(b.hostId), style = Type.caption, color = c.dim, maxLines = 1)
+                    }
+                }
+                NameField(note, { note = it }, Wording.Inbox.forwardNoteHint, onDone = { picked?.let(::forward) }, focus = false)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(Wording.Browser.forward, suggested = true, enabled = picked != null) { picked?.let(::forward) }
+                }
             }
         }
     }
@@ -1515,6 +1586,50 @@ private fun ProposalDismiss(onClick: () -> Unit) {
 /** Is an ask in the Inbox now (waiting or stopped: AskInChat's to show in its call's place)? */
 fun inInbox(id: String) = Inbox.all().any { it.second.id == id && Inbox.open(it.second) }
 
+/** A chat's ask being answered in words from that chat's box (its card's Reply: inboxview.ReplyBar, BaudeInternal#499),
+ * by chat ("host/session"): what's sent there goes to the ask (inbox_say), not the chat, till × or it's sent. */
+object Replying {
+    class To(val host: String, val ask: String, val subject: String)
+    val chats = androidx.compose.runtime.mutableStateMapOf<String, To>()
+
+    fun start(host: String, a: Msg.InboxAsk) {
+        val v = a.versions?.lastOrNull() ?: return
+        chats["$host/${a.session}"] = To(host, a.id.orEmpty(), askTitle(v))
+    }
+
+    fun of(chat: Chat): To? = chats["${chat.hostId}/${chat.sid}"]
+    fun stop(chat: Chat) { chats.remove("${chat.hostId}/${chat.sid}") }
+
+    /** What's written sent to the ask; put back (again) with what its host said if it won't take it. */
+    fun send(chat: Chat, text: String, back: (String) -> Unit) {
+        val to = of(chat) ?: return
+        stop(chat)
+        Mesh.ask(to.host, Msg.InboxSay(ask = to.ask, text = text).json()) { r ->
+            refused(r)?.let { toast(it); back(text) } // (back: only into an empty box)
+        }
+    }
+}
+
+/** Over a chat's box while it replies to one of its asks: the reply sign and the ask's subject, quiet, and ×. */
+@Composable
+fun ReplyBar(chat: Chat) {
+    val c = LocalBaude.current
+    androidx.compose.runtime.DisposableEffect(chat) { onDispose { Replying.stop(chat) } } // (another chat: not replying)
+    Mesh.tick.value
+    val to = Replying.of(chat) ?: return
+    if (Inbox.all().none { it.first == to.host && it.second.id == to.ask && Inbox.open(it.second) }) { // (answered
+        androidx.compose.runtime.SideEffect { Replying.stop(chat) }                                     //  elsewhere)
+        return
+    }
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(14.dp))
+        Text(to.subject, style = Type.caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+            color = c.fg.copy(alpha = c.fg.alpha * 0.82f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        IconButton(Adwaita.WindowClose, Wording.Inbox.replyOff, tint = c.dim, side = 28.dp) { Replying.stop(chat) }
+    }
+}
+
 /** An ask a chat's agent made (inboxview.AskInChat), in its call's place while it's in the Inbox: as the Inbox's list
  * shows it, drawn as a tool call is (no fill, the rule's border: Meta's settings as Settings' turned inside out), the
  * whole of it cut a few lines down with Show more. */
@@ -1535,6 +1650,12 @@ fun AskInChat(id: String) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FadedLine(askTitle(v), Type.bold, c.fg, c.inside, Modifier.weight(1f).clickable { Inbox.openAsk?.invoke(h, id) })
             Text(askWhen(a.at?.toDouble()), style = Type.caption, color = c.dim, maxLines = 1)
+            Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = Wording.Inbox.replyTip) { Replying.start(h, a) }
+                .padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) { // (answered in words from the chat's box, #499)
+                Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(16.dp))
+                Text(Wording.Inbox.reply, style = Type.caption, color = c.dim)
+            }
         }
         Box((if (open || !cuts) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().heightIn(max = 200.dp).clipToBounds())
             .onGloballyPositioned { box = it }) {
@@ -1555,6 +1676,14 @@ fun AskInChat(id: String) {
 @Composable
 private fun Comment(host: String, id: String, cm: JSONObject, time: Boolean = false) {
     val c = LocalBaude.current
+    cm.optString("by").ifBlank { null }?.let { by -> // (the asking chat's reply, reply_ask: a normal thread's message, #478)
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(by, style = Type.bold, color = c.fg)
+            MarkdownView(cm.optString("text"))
+            if (time) Text(askWhen(cm.optDouble("at", 0.0)), style = Type.caption, color = c.dim)
+        }
+        return
+    }
     val bubble = c.accentBg.copy(alpha = 0.14f).compositeOver(c.inside)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Column(Modifier.widthIn(max = 320.dp).clip(RoundedCornerShape(14.dp)).background(bubble)

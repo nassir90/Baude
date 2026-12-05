@@ -10,6 +10,7 @@ import re
 import subprocess
 import threading
 
+from baudelib import atomicfile
 from baudelib.claude import claude_version
 from lookup import ref_key
 from lookupkube import PG_LISTS, _KUBE_NAME, _ks, db_names, kubeconfig_paths
@@ -19,9 +20,9 @@ from refkinds import (  # noqa: E402,F401
     KUBE_KINDS, _REF_METHODS, _REF_PLAIN, ref_hashlike, ref_kind, ref_kube, ref_quiet, ref_symbolish,
 )
 from markdownview import resolve_path  # noqa: E402,F401
-from pickers import _data_home  # noqa: E402,F401
 from kubeview import KUBE_PODS, KUBE_SECTIONS  # noqa: E402,F401
 from schemaview import PG_CACHE, _FORGOTTEN, _LOCATING, db_locate  # noqa: E402,F401
+from baudelib import paths  # noqa: E402
 
 
 REF_TOOL_KINDS = ("tool", "subagent", "skill")  # (looked up in memory, never kept from an earlier run)
@@ -360,7 +361,7 @@ SUBAGENTS_BUILT_IN = {"general-purpose": "researches, searches and runs multi-st
 
 
 def tool_dir():
-    return os.path.join(_data_home(), "baude", "tool-schemas")
+    return paths.data_dir("baude", "tool-schemas")
 
 
 # (MACOS_DESKTOP_CLAUDE, claude_exe and claude_version: baudelib.claude)
@@ -581,11 +582,8 @@ def local_definitions(root):
 def mcp_servers(root):
     """MCP servers configured for a folder: its .mcp.json, and ~/.claude.json (yours, and this project's)."""
     servers = {}
-    try:
-        with open(os.path.join(root, ".mcp.json")) as f:
-            servers.update(json.load(f).get("mcpServers") or {})
-    except (OSError, ValueError):
-        pass
+    kept = atomicfile.read_json(os.path.join(root, ".mcp.json"))
+    servers.update((kept.get("mcpServers") or {}) if isinstance(kept, dict) else {})
     try:
         with open(os.path.expanduser("~/.claude.json")) as f:
             cfg = json.load(f)

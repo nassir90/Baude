@@ -7,7 +7,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import org.json.JSONArray
 import org.json.JSONObject
-import android.widget.Toast
 import java.util.Base64
 
 /** A part of an action: what it did, its kind and its data (an action that bundles a turn's changes to the chats has
@@ -364,8 +363,6 @@ object MetaTools {
         }
         step(if (undo) acts.size - 1 else 0) // (undone newest first)
     }
-
-    private fun toast(text: String) = Toast.makeText(Mesh.app, text, Toast.LENGTH_SHORT).show()
 
     /** Actions kept: what they marked in the left bar goes; they can still be undone. */
     fun keep(acts: List<Action>) {

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A host's health (baudelib.hosthealth): what's wrong on its machine now, and the memory it and its agents take. Every head shows it in the light at its window's top left, Memory pressure, Disk pressure and OOM Killed as its items.",
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {"$ref": "HealthItem.json"},
+      "description": "What's wrong now, oldest first; none: nothing."
+    },
+    "memory": {
+      "type": "object",
+      "description": "Bytes: the machine's memory (total), the host process's (host) and its agents' (agents), each null if it can't be told.",
+      "properties": {
+        "total": {"type": ["integer", "null"], "description": "The machine's memory."},
+        "host": {"type": ["integer", "null"], "description": "The host process's, resident."},
+        "agents": {"type": ["integer", "null"], "description": "Its agents', resident, all told."}
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["items", "memory"],
+  "additionalProperties": false
+}

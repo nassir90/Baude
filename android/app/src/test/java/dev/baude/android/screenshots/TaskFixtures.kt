@@ -146,6 +146,18 @@ def deploy(inputs):
         page = "run"
     }
 
+    /** A run whose script says what it found (#529): its says as messages, its raw output folded under Output. */
+    fun reportRun() = page().apply {
+        run = TaskFixtures.runs[0]
+        log.addAll(listOf(line("say", "Benchmarked **main @ 8f3c2a1** against last night's run.")) +
+            (0 until 40).map { line("out", "bench tokenize: iteration $it 2.1${it % 10} s") } +
+            listOf(line("err", "warning: parse is 1.8% slower"),
+                line("say", "| Bench | Last night | Tonight |\n|---|---|---|\n| tokenize | 3.02 s | **2.14 s** |\n| parse | 1.10 s | 1.12 s |"),
+                line("say", "**tokenize is 29% faster** (the flat merge array). Nothing slower than 5%.")))
+        bot = "Juniper"
+        page = "run"
+    }
+
     /** Translate notes: its variables, two models (one this host doesn't serve: warned of), a host, one not bound, text. */
     val translate get() = Msg.Task(id = "t4", name = "Translate notes", runtime = "python", version = "5b0e19c4d2aa",
         notifyFailure = true, paused = false,

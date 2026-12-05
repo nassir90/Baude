@@ -15,12 +15,13 @@ from baudelib.transcripts import _pack_keys, _scan_line, _scan_state, _unpack_ke
     ref_epoch, scan_session
 import baudelib.client  # noqa: E402  (servers on the network and their sessions: see baudelib/client.py)
 from baudelib import desktopchats  # noqa: E402  (Claude Desktop's own list of its chats: Baude's and a host's)
+from baudelib import paths  # noqa: E402
 from baudelib.desktopchats import (  # noqa: E402,F401
     _DESKTOP_KEYS, _desktop_cache, claude_desktop_dir, desktop_link, desktop_parents, desktop_used,
 )
 import baudelib.hosts  # noqa: E402  (this machine's host process, started when it's wanted: see baudelib/hosts.py)
 from baudelib import models as modelslib  # noqa: E402  (what runs a model: claude, apple-claude or pi-claude)
-from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
+from baudelib import atomicfile, wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 from lookupgit import _git
 
 from gi.repository import Gdk, Gio, GLib  # noqa: E402
@@ -338,8 +339,7 @@ _INFO_CACHE_VERSION = 6  # (4: record ids as packed record_keys; 5: cost-state's
 
 
 def _info_cache_path():
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, "baude", "sessions.json")
+    return paths.cache_dir("baude", "sessions.json")
 
 
 def _load_info_cache():
@@ -394,14 +394,10 @@ def save_info_cache(force=False):
         worktrees = dict(_WORKTREES_SEEN)
     target = _info_cache_path()
     try:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
         data = json.dumps({"version": _INFO_CACHE_VERSION, "files": files, "desktop": desktop,
                            "desktop_keys": _DESKTOP_KEYS, "worktrees": worktrees},
                           separators=(",", ":"))  # (dumps: the C encoder; dump() to a file isn't)
-        tmp = target + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(data)
-        os.replace(tmp, target)
+        atomicfile.write(target, data)
     except OSError:
         pass
 
@@ -716,6 +712,12 @@ HERE_HOST = "here"  # (New session's hosts: this machine's key; another's is its
 THIS_MACHINE = wording.say("senders.local")  # (this machine, as every host is written: by its name, which here is local)
 
 
+def picked_setting(value):
+    """What a filter's setting picks, as a list, or None for all of them: None, "all" (hostfilter's) and [] (none
+    picked: all, as the Git branch list has it) are all (BaudeInternal#541)."""
+    return sorted(value) if isinstance(value, list) and value else None
+
+
 def host_key(r):
     """The host a server's sessions are listed under (New session's hosts): this machine, for a server on it, as its
     own chats are; else the server's own."""
@@ -726,10 +728,7 @@ def remote_path(path, r):
     """A folder on a server as people say it there: its home folder is ~ (this machine's own: pretty_path)."""
     if baudelib.client.is_here(r.info):
         return pretty_path(path)
-    home = (r.info.get("home") or "").rstrip("/")
-    if home and path and (path == home or path.startswith(home + "/")):
-        return "~" + path[len(home):]
-    return path
+    return paths.tilde(path, r.info.get("home") or "")
 
 
 _CHECKOUTS = {}

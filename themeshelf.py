@@ -12,6 +12,8 @@ gi.require_version("Gsk", "4.0")
 gi.require_version("Graphene", "1.0")
 from gi.repository import Gdk, Graphene, Gsk, Gtk  # noqa: E402
 
+from baudelib import atomicfile  # noqa: E402
+
 S = 100.0  # (the plate's own square, as the phone's: 0 to S)
 
 
@@ -141,10 +143,10 @@ def picture(present_path, face, icon_name, ink, out_path, display=None):
     except Exception:  # noqa: BLE001 (no GL: the present alone)
         return None
     try:
-        renderer.render_texture(node, Graphene.Rect().init(0, 0, w, h)).save_to_png(out_path + ".new")
+        png = renderer.render_texture(node, Graphene.Rect().init(0, 0, w, h)).save_to_png_bytes().get_data()
     finally:
         renderer.unrealize()
-    os.replace(out_path + ".new", out_path)
+    atomicfile.write(out_path, png, strict=True)
     return out_path
 
 

@@ -24,7 +24,7 @@ The mesh's hosts (this one first): each one's id, name, whether it's reachable n
 
 ### `subscriptions`
 
-The Claude and Codex subscriptions a host's chats run on (every reachable host's if none's given): each one's id (what start_session's account takes; "" for its CLI's own sign-in), provider, name, kind, whether it's the one a new chat on that provider's models takes (default), whether it's disabled (a session started on it is refused), and the models of that host it runs. A model in no subscription's models runs on none (Ollama's, Apple's, an endpoint's).
+The Claude and Codex subscriptions a host's chats run on (every reachable host's if none's given): each one's id (what start_session's account takes; "" for its CLI's own sign-in), provider, name, kind, whether it's the one a new chat on that provider's models takes (default), whether it's disabled (a session started on it is refused), the models of that host it runs, and how much of each of its limits is used (usage: each window, five_hour or seven_day, its percent used and when it resets, as last read): before starting sessions or subagents, prefer a subscription with room over one near its limits. A model in no subscription's models runs on none (Ollama's, Apple's, an endpoint's).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -32,7 +32,7 @@ The Claude and Codex subscriptions a host's chats run on (every reachable host's
 
 ### `start_session`
 
-Start a new session on a host of the mesh: a chat of its own, listed in Baude's left bar as New session's chats are, not one of your own native subagents (Claude Code's Agent tool, Codex's agents), which work inside this chat. Give it one of the host's models and a task and, unless wait is false, wait for its answer. It runs as a chat there, in cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its id and its host's come back, to message it again (message_chat). To run a command or read a file on another machine, ssh does it, sooner and for nothing. A session is for work worth a chat of its own: a feature or line of work given its own session (the person asking for one, say), a cheaper model for a cheap task, another subscription, or a host that stays up longer than this chat's.
+Start a new session on a host: a chat of its own in Baude's left bar, not one of your native subagents (Claude Code's Agent tool, Codex's agents). Do the work in this chat by default. Use a session only when the user asked for one, or for a separate line of work, a cheaper model, another subscription, or a host that stays up longer. To run a command or read a file on another machine, use ssh instead. Give it a prompt (it doesn't see this chat) and, unless wait is false, wait for its answer. It runs in cwd on that host (its home if none), in Auto mode unless you pick a lower one; permissions it needs wait for its user. Its id and host come back for message_chat. subscriptions shows which account has room (account).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -43,9 +43,10 @@ Start a new session on a host of the mesh: a chat of its own, listed in Baude's 
 | `account` | string |  | The subscription it runs on, of those that host has for its model's provider (subscriptions: an id or a name; "" for the CLI's own sign-in), in place of the one it'd take (yours, on this host; else that host's default) |
 | `cwd` | string |  | The folder on that host it works in |
 | `title` | string |  | Its title in the list |
-| `mode` | `auto` \| `acceptEdits` \| `default` \| `plan` |  | Its permission mode (default: auto; a model with no modes runs in default) |
+| `mode` | `auto` \| `acceptEdits` \| `default` \| `plan` |  | Its permission mode: auto (default), or a lower one. Never above auto; a model with no modes runs in default |
 | `wait` | boolean |  | Wait for its answer (default true) |
-| `timeout_s` | integer |  | How long to wait (default 600) |
+| `timeout_s` | integer |  | Seconds to wait (default 600, at most 3600). If it runs out the session keeps working: read_chat shows it |
+| `asked` | boolean |  | true only when the user, in their own words, asked for a new session for this. Never set it yourself to skip the question. Otherwise, with someone there to answer, they're asked first; if they pick Do Here, do the work in this chat |
 
 ### `chats`
 
@@ -58,17 +59,19 @@ The chats on a host (this one if none's given), newest first: each one's id, tit
 
 ### `bot_docs`
 
-List your Bot's docs tree, read one document, or write one. Its memory is Home.md within docs/. A Bot's subchat uses the Bot's host even when it runs elsewhere in the mesh.
+List your Bot's docs, read one document (path relative to docs/), or write one. Pass session (id or name) to use another Bot's, to learn from it or to merge two Bots. Your memory is Home.md.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `action` | `list` \| `read` \| `write` | yes |  |
 | `path` | string |  | A path relative to the Bot's docs/ |
 | `text` | string |  | The document's new text for write |
 
 ### `read_chat`
 
-What a chat on a host said last: its last messages, yours and its.
+The last messages of a chat (default 6): who said each, and the text.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -78,15 +81,15 @@ What a chat on a host said last: its last messages, yours and its.
 
 ### `message_chat`
 
-Send a message to another chat or Bot on a host, as its user would, and unless wait is false wait for its answer. Only when the user asked for this.
+Send a message to another chat or Bot. It sees it marked as from you, not from its user. Waits for its answer unless wait is false; if the wait runs out, it keeps working and read_chat shows it. Only when the user asked for this.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string | yes |  |
+| `session` | string | yes | The chat's or Bot's session id, or a Bot's name (chats lists them) |
 | `text` | string | yes | What to say, in full: it doesn't see this chat |
 | `host` | string |  | Its host's id or name; looked for if none |
 | `wait` | boolean |  | Wait for its answer (default true) |
-| `timeout_s` | integer |  |  |
+| `timeout_s` | integer |  | Seconds to wait (default 600, at most 3600) |
 
 ### `tasks`
 
@@ -94,7 +97,8 @@ Your tasks (a Bot's; another Bot's, by its session): scripts your host runs, by 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 
 ### `task`
 
@@ -102,7 +106,8 @@ One of your tasks: its script, triggers, form and variables (what each's bound t
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string | yes |  |
 
 ### `set_task`
@@ -111,7 +116,8 @@ Make one of your tasks, or change one (by its id; a field left out kept as it wa
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string |  | A task's id, to change it |
 | `name` | string |  |  |
 | `runtime` | `python` \| `shell` \| `bot` |  | bot: the script is a prompt you're given as a turn |
@@ -128,14 +134,15 @@ Make one of your tasks, or change one (by its id; a field left out kept as it wa
 
 ### `run_task`
 
-Run one of your tasks now, its form filled with inputs (the rest by default). Your own task's run is started and given at once (wait true: waited for until it ends or asks you, as you can only answer once this turn's over); another Bot's is waited for until it ends (wait false: at once). Gives its record and log; task_run reads it again.
+Run one of your tasks now, its form filled from inputs (the rest by default). Your own task's run comes back at once, unless wait is true: then it waits until it ends or asks you (you answer once this turn's over). Another Bot's task waits until it ends, unless wait is false. Gives its record and log; task_run reads it again.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string | yes |  |
 | `inputs` | object |  |  |
-| `wait` | boolean |  |  |
+| `wait` | boolean |  | Wait for the run to end. Default: false for your own task, true for another Bot's |
 
 ### `task_run`
 
@@ -143,7 +150,8 @@ One run of one of your tasks, and its log.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `run` | string | yes |  |
 
 ### `answer_task`
@@ -152,7 +160,8 @@ Answer an ask of one of your tasks' runs whose message says to answer with this 
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string |  | A Bot's session id (yours if none's given) |
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `run` | string | yes | The asking run's id (its table's run) |
 | `answer` | object |  | The form's fields, by name: each a text, number, true or false, or one of a choice's choices |
 | `text` | string |  | The answer to an ask with no form |
@@ -164,6 +173,7 @@ Answer an ask in a person's Inbox whose message says to answer with this tool (m
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `ask` | string | yes | The ask's id (its message says it) |
+| `host` | string |  | The ask's host, if its message names one (an ask forwarded to you from another host); this one if none |
 | `button` | integer | yes | The button's index (its message lists them) |
 | `values` | object |  | The form's fields, by name: each a text, number, true or false, or one of a choice's choices |
 
@@ -773,6 +783,15 @@ A session's folder's git: log (the host's own checkout's too, for a changelog), 
 | `fresh` | boolean |  | pulls: read afresh. |
 | `github` | boolean |  | card: GitHub's part only (the author's login, its pull requests). |
 
+#### `health_seen` (HealthSeen)
+
+A head has shown a host's health item (an OOM kill's report): it goes. Answered with accepted.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `kind` | `oom` | yes | The item seen. |
+
 #### `held` (HeldOp)
 
 A message held for a session dropped, or sent as input would send it, from its sender.
@@ -896,6 +915,9 @@ A waiting ask handed on: model, a model of the host's asked to answer it (its an
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `bot_host` | string |  | The Bot's host's id, if it's another's than the ask's: the ask kept as forwarded to it, and what it's to be told given back (deliver) for the head to send it (BaudeInternal#436). |
+| `bot_name` | string |  | That Bot's name, as the ask says it's been sent to. |
+| `note` | string |  | The person's message with it (Forward…'s), told the Bot first. |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `model` | string/null |  | A model's value, as the host lists it. |
@@ -911,6 +933,7 @@ What a person wrote in an ask's box, sent the asking task's Bot as a message (wi
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `ask` | string | yes | The ask's id. |
 | `text` | string | yes | What they wrote. |
+| `attachments` | array of object |  | Images and PDFs attached to what's written (BaudeInternal#546): each a chat box's content block, {type: image\|document, source: {type: base64, media_type, data}, title?}; at most 10, each at most 10 MB. |
 
 #### `inbox_send_now` (InboxSendNow)
 
@@ -1138,6 +1161,15 @@ Record's notebooks here, for another machine's Record: listed, or changed.
 | `changes` | array of object |  | Changes to notebooks. |
 | `moved` | object |  | With write: pages moved or renamed, {notebook id: {old name: new name}}; the edits waiting on them are moved with them, in the same op. |
 
+#### `persist` (Persist)
+
+A finished chat a Bot started kept: off its archive clock for good (BaudeInternal#548), as a message to it would take it off.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `session` | string | yes | The session's id. |
+
 #### `ping` (Ping)
 
 Both ways, every PING_S on every connection (and link): SILENT_S of silence and the other end's taken for gone.
@@ -1291,6 +1323,7 @@ A new session. Its prompt is sent once it's begun.
 | `prompt` | string |  | The first message. |
 | `cwd` | string |  | Its folder (default: the forked session's, else home). |
 | `model` | string/null |  | Its model. |
+| `fast` | boolean |  | Start it in Claude's fast mode (a model that has it; BaudeInternal#440). |
 | `effort` | string/null |  | Its effort. |
 | `account` | string |  | The subscription its agent runs under, one of the host's accounts for its model's provider (Claude's or Codex's: Account's id or name; "" for the CLI's own sign-in), in place of the one it would take (the chat's that starts it, else the host's default for that provider). Refused for a model that runs on no subscription, or one that isn't an account there; a disabled one's refused as its chats are. Asks subscriptions_read of a member besides spawn. |
 | `mode` | string/null |  | Its permission mode. |
@@ -1596,6 +1629,17 @@ Whole lines of a session's transcript.
 | `offset` | integer |  | From here. |
 | `limit` | integer |  | This much at most. |
 
+#### `trust_folder` (TrustFolder)
+
+Claude Code told to trust a chat's folder (its .claude.json's projects[folder].hasTrustDialogAccepted), as its stderr asked when it ignored the folder's permission rules (BaudeInternal#545): the config one of the host's Claude configs, the folder the chat's or one it's in. Answered with trusted.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `session` | string | yes | The chat's id. |
+| `folder` | string | yes | The folder to trust, as Claude named it. |
+| `config` | string | yes | The .claude.json Claude named, to write it in. |
+
 #### `unarchive` (Unarchive)
 
 A session listed to all again.
@@ -1622,6 +1666,17 @@ The host brought up to date, as ☰ → Mesh's Update asks (BaudeInternal#312): 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+
+#### `usage_alert_dismiss` (UsageAlertDismiss)
+
+A usage alert dismissed: gone from every head's Warnings till its window resets. Answered with accepted.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `key` | string | yes | The alert's key. |
+| `window` | string | yes | The alert's window. |
+| `resets` | number/null |  | The alert's resets (null where it had none). |
 
 #### `waits_on` (WaitsOnOp)
 
@@ -2177,6 +2232,7 @@ inbox_withdraw's, inbox_press's, inbox_route's, inbox_say's and inbox_remove's a
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `deliver` | string |  | For an ask forwarded to a Bot on another host: what it's to be told, for the head to send its chat (input). |
 | `ask` | string | yes | The ask's id. |
 
 #### `inbox_picture_data` (InboxPictureReply)
@@ -2360,6 +2416,14 @@ notes's answer: listed {notebooks, ids}, or written {done, by}.
 | `done` | array of string |  | The changes made. |
 | `by` | string |  | record: the Record running there made them. |
 | `error` | string |  | What's wrong. |
+
+#### `persisted` (Persisted)
+
+A Bot's finished chat kept (persist): it won't be archived when its time's up.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string | yes | The session's id. |
 
 #### `queue` (QueueReply)
 
@@ -2668,6 +2732,14 @@ Whole lines of its transcript, as they are, byte for byte.
 | `next` | integer |  | Where the next read starts. |
 | `size` | integer |  | The transcript's size. |
 | `data` | string |  | The lines. |
+
+#### `trusted` (Trusted)
+
+The chat's folder trusted: Claude takes its permission rules from its next start.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string | yes | The session's id. |
 
 #### `unarchived` (Unarchived)
 
@@ -3441,6 +3513,29 @@ An app on a host's own machine connected to its host process (one that's subscri
 | `made` | integer/null |  | When that commit was made, in seconds, as the host's git has it (null: it hasn't it). |
 | `behind` | integer/null |  | In a host's info only: how many commits it lacks of the mesh's newest code (MeshView's newest), as that host's git counts them (null: it can't). |
 
+#### Health
+
+A host's health (baudelib.hosthealth): what's wrong on its machine now, and the memory it and its agents take. Every head shows it in the light at its window's top left, Memory pressure, Disk pressure and OOM Killed as its items.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `items` | array of HealthItem | yes | What's wrong now, oldest first; none: nothing. |
+| `memory` | object | yes | Bytes: the machine's memory (total), the host process's (host) and its agents' (agents), each null if it can't be told. |
+| `memory.total` | integer/null |  | The machine's memory. |
+| `memory.host` | integer/null |  | The host process's, resident. |
+| `memory.agents` | integer/null |  | Its agents', resident, all told. |
+
+#### HealthItem
+
+One thing wrong on a host's machine (Health's).
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `kind` | `memory` \| `disk` \| `oom` | yes | memory: memory pressure now (macOS's pressure level, Linux's PSI); disk: less than 1 GB free where the host keeps its state; oom: its last run was killed for memory (there till a head says it's seen it: health_seen). |
+| `level` | string/null |  | memory's: warning or critical. |
+| `free` | integer/null |  | disk's: bytes free. |
+| `at` | number/null |  | oom's: when (seconds since the epoch, its last heartbeat). |
+
 #### HeldMessage
 
 A message held for a session: one its host had for it while nobody was there to say whether it should go (a subagent's answer after a restart, say).
@@ -3501,6 +3596,7 @@ A task's or a chat's ask of a person, kept by its host (state folder's inbox/) t
 | `versions` | array of InboxVersion | yes | Every version of it, oldest first: the last is what's answered. |
 | `proposal` | InboxProposal? |  | A model's answer waiting to be confirmed, if one was asked for. |
 | `sent_to` | string/null |  | The Bot it's been sent to answer (its session id), till it does. |
+| `question` | string/null |  | Its chat's model's AskUserQuestion call it's for (the permission request's id), answered as it's pressed: the call's questions put as an ask (BaudeInternal#477). |
 | `sent_to_name` | string/null |  | That Bot's name. |
 | `answer` | InboxAnswer? |  | How it was answered. |
 | `replied` | integer/null |  | The version the person last wrote back to in its box (inbox_say): not needing them again till a newer version's put (BaudeInternal#362). |
@@ -3509,6 +3605,12 @@ A task's or a chat's ask of a person, kept by its host (state folder's inbox/) t
 | `comments[].text` | string | yes |  |
 | `comments[].at` | number | yes |  |
 | `comments[].pending` | boolean | yes | The asking chat has not taken this comment into a turn yet. |
+| `comments[].attachments` | array of object |  | The images and PDFs attached to it (BaudeInternal#546), kept with the asks' pictures by sha. |
+| `comments[].attachments[].kind` | string | yes |  |
+| `comments[].attachments[].media_type` | string |  |  |
+| `comments[].attachments[].name` | string |  |  |
+| `comments[].attachments[].sha` | string | yes |  |
+| `comments[].attachments[].size` | integer |  |  |
 | `draft` | ChatDraft? |  | What's written in its box and not sent, as its host keeps it (draft_save's ask), told a head that may write back to it (null: nothing written yet; not there: a host that doesn't keep it, or a head that may only read it). |
 
 #### InboxButton
@@ -3603,6 +3705,8 @@ What a host is, as its hello says (and sessions carries).
 | `ops` | array of string |  | The ops it takes, given by a host that takes only part of the wire (a phone's), with what its sessions take besides (start's ephemeral; control requests: control, set_permission_mode, set_model). |
 | `telemetry` | TelemetryState |  | Its telemetry state: the apps on its machine tell it telemetry only while it's on, and profile what it says. |
 | `front` | array of TelemetryFront |  | The chats in front on its machine now, as its apps' telemetry says (each one's last chat_front, till its chat_left or the app's gone): none while its telemetry's off. No head notifies of a chat in front on any machine of the mesh. |
+| `health` | Health |  | Its machine's health, as every head's light shows it (hosthealth). |
+| `usage_alerts` | array of UsageAlert |  | Its subscriptions at 95% or more of a whole window, not dismissed: every head's Inbox Warnings (usagealerts). |
 | `tool_names` | ToolNames |  | How its MCP tools are named: what every head shows for one ("Mesh / Tasks"). |
 
 #### KubeColumn
@@ -4023,6 +4127,7 @@ A session as a host lists it.
 | `title` | string/null |  | Its title: given, its agent's, or its prompt's start. |
 | `cwd` | string/null |  | The folder its agent runs in. |
 | `model` | string/null |  | Its model. |
+| `fast` | boolean |  | Claude's fast mode is on for it (BaudeInternal#440). |
 | `effort` | string/null |  | Its effort. |
 | `mode` | string/null |  | Its permission mode. |
 | `group` | string/null |  | Its group. |
@@ -4733,6 +4838,20 @@ Its own updater has a newer version ready, and waits for those commands to end b
 |---|---|---|---|
 | `to` | string |  | The commit it'll restart onto. |
 | `waiting` | array of Running |  | The commands it waits for. |
+
+#### UsageAlert
+
+A subscription in use on a host at 95% or more of one of its whole windows (baudelib.usagealerts): every head lists it in its Inbox's Warnings, till it's dismissed (usage_alert_dismiss) or the window resets.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `key` | string | yes | The subscription's usage key (accounts.usage_key: an account's id, "" for Claude's CLI sign-in). |
+| `provider` | string | yes | Whose subscription it is (claude, codex). |
+| `name` | string | yes | The subscription as it's named (its account's name, else its provider's). |
+| `window` | string | yes | Which window: five_hour or seven_day. |
+| `percent` | number | yes | How much of it is used, in percent (whole). |
+| `resets` | number |  | When it resets, in seconds since 1970 (left out where it isn't known). |
+| `chats` | integer | yes | How many of the host's chats are running on it now. |
 
 #### UsageLimit
 

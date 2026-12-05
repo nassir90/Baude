@@ -1,0 +1,72 @@
+{
+  "description": "Over the foot of the phone's chat scrolled up from its end: a way back to its newest messages, as Discord's and Slack's chats have. Not on the desktop, where the scrollbar does it (BaudeInternal#558).",
+  "apps": [
+    "phone"
+  ],
+  "code": [
+    "android/app/src/main/java/dev/baude/android/Screens.kt:EndStrip"
+  ],
+  "copy": [
+    "chat_turns.end",
+    "chat_turns.end_tip"
+  ],
+  "parts": [
+    {
+      "name": "strip",
+      "shows": "The chat's full width at its foot: a fade from the chat's own colour (clear above, solid at 60%), over the text that scrolls under it. Not clicked itself: what's under it still scrolls and is clicked; find's marks are drawn over it."
+    },
+    {
+      "name": "end",
+      "shows": "At its right, a flat button \"End\" and a go-bottom sign, in the chat's text colour (not the accent), semibold, small. Tapped, the chat's at its newest messages and follows them again as they come."
+    }
+  ],
+  "states": [
+    {
+      "name": "at the end",
+      "shows": "Nothing: not shown while the chat's within half a screen of its end."
+    },
+    {
+      "name": "scrolled up",
+      "shows": "Shown while the reader's further than half a screen from the end and the chat isn't following its end; gone as the end comes back into view."
+    }
+  ],
+  "removed": [
+    {
+      "name": "The desktop's End strip (Baude's chat, Record's Read, Meta, side questions)",
+      "apps": [
+        "baude",
+        "record"
+      ],
+      "why": "the scrollbar at the right does it",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#558"
+        }
+      ]
+    }
+  ],
+  "scenes": [],
+  "decisions": [
+    {
+      "said": "(BaudeInternal#472, paraphrased) there should be an easy way to get to a chat's newest messages; look at what Discord and Slack do, not a big floating button; a strip with a gradient, just \"End\", in the text colour, not the accent",
+      "rule": "Every app's chat, scrolled up past half a screen from its end, shows a strip over its foot: a fade from the chat's colour and \"End\" at its right in the text colour; clicked, the chat's at its newest messages and follows them.",
+      "decided": "2026-12-03",
+      "source": [
+        {
+          "issue": "BaudeInternal#472"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#558, paraphrased) on desktop \"End\" isn't needed: there's the scrollbar on the right",
+      "rule": "Only the phone's chat has the End strip; desktop chats go to their end with the scrollbar.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#558"
+        }
+      ]
+    }
+  ]
+}

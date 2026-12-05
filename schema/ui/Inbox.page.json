@@ -9,6 +9,11 @@
     "back / forward in the tab history"
   ],
   "code": [
+    "android/app/src/main/java/dev/baude/android/Inbox.kt:ReplyBar",
+    "inboxview.py:ReplyBar",
+    "android/app/src/main/java/dev/baude/android/UsageAlerts.kt:UsageAlertRow",
+    "baudelib/usagealerts.py:UsageAlerts",
+    "inboxview.py:InboxPage.alert_row",
     "inboxview.py:InboxPage",
     "inboxview.py:AskCard",
     "inboxview.py:InboxRow",
@@ -17,6 +22,7 @@
     "baudelib/chattools.py"
   ],
   "copy": [
+    "usage_alerts",
     "inbox",
     "asks",
     "signal",
@@ -28,6 +34,14 @@
     "decided": "2026-11-27"
   },
   "parts": [
+    {
+      "name": "Reply, in a chat",
+      "shows": "A chat's own ask, shown in that chat, has a quiet \"↩ Reply\" at its card's top right. Pressed, over the chat's box: the reply sign and the ask's subject (no \"Replying to\"), dim, and ×. What's sent next answers the ask in words (inbox_say), not the chat; × or another chat and what's sent goes to the chat again. If the host won't take it, the words go back in the box and it's said why."
+    },
+    {
+      "name": "Warnings",
+      "shows": "Over Pending, while a reached host has one (its Info's usage_alerts): a foldable heading \"Warnings\", then a row per subscription at 95% or more of a whole window (5-hour, weekly): a warning sign, \"Work is at 96% of its weekly limit · resets Fri 06:00 · 2 chats on it\" (the chats running on it), and Dismiss, its only button: gone from every app's Inbox till that limit resets. A new one's said once in a toast too."
+    },
     {
       "name": "Ask cards",
       "shows": "One card per ask (no heading over them), newest first, as wide as the tab with the chat's side gutters.",
@@ -45,6 +59,16 @@
             {
               "session": "25de5738-9230-40a5-be10-70c78dae3bab",
               "message": "9ce0edc4-86b9-4597-b333-286fa9180d83"
+            }
+          ]
+        },
+        {
+          "said": "(BaudeInternal#492, paraphrased) a better way to snoop on what agents do in their browser and terminal: fold it into the Inbox's Running list, text rolling over line by line with small pictures at the right; on the mockups: design looks good, maybe two lines",
+          "rule": "Under a working chat's row in Running (every app), what it's doing: its turn's latest two tool calls in plain words (a call's description, else its tool and what it was for: toolnames.doing), the newest last and the older dimmed, a line each; opening them opens the chat. Its host keeps them as they're called (Session.doing, listed as doing while it works). At their right, small, what its turn's tools look at (peek, fetched again every 3 s while it's shown, its host asking only what's running: never starting a browser for it): its browser's page (opening it opens the chat with its Browser page) and the last lines of the terminal it's at.",
+          "decided": "2026-12-04",
+          "source": [
+            {
+              "issue": "BaudeInternal#492"
             }
           ]
         }
@@ -176,6 +200,10 @@
     }
   ],
   "decisions": [
+    {"said": "(BaudeInternal#471, from the owner's Inbox answer, paraphrased) filter the Inbox by Bot, host and words at its top left: the first design (a search box and Bot and Host filters), but no pills: like the existing filters, as tall as the search box, the search's own highlighting", "rule": "Baude's Inbox has a search box and Bots and Hosts filters (hostfilter's menus, quiet, as tall as the box) at its top left, narrowing its asks, Pending and Running alike; what's searched for is shaded where it's found, as the sidebar's search shades it.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#471"}]},
+    {"said": "(BaudeInternal#557, paraphrased) on Running agents the model name should have its model icon to its left and not be in the host-style pill", "rule": "Every app's Running row says its model by its family's icon and name, quiet and not in a pill, and its host in the pill after it.", "decided": "2026-12-04", "source": [{"issue": "BaudeInternal#557"}]},
+    {"said": "(BaudeInternal#499, from the owner's Inbox answers, paraphrased) replying to Inbox items in-chat: a Reply button is the end state; not a loud \"Replying to\" UI but something muted like Discord or Slack; the bare line (option C), but without \"Replying to\": just the icon and the subject", "rule": "Every app's chat shows its own asks with a quiet Reply at the card's top right; pressed, a bare line over the chat's box (the reply sign, the ask's subject, ×) says what's sent answers that ask in words.", "decided": "2026-12-03", "source": [{"issue": "BaudeInternal#499"}]},
+    {"said": "(BaudeInternal#543, from the owner's Inbox answers, paraphrased) usage alerts at 95% of a subscription's limit: an Inbox section for warnings, plus toasts; say how many chats are on it; drop \"Rotate to Home\", Dismiss should be the only button", "rule": "Every app's Inbox lists, under Warnings over Pending, each subscription at 95% or more of a whole window on a reached host, with when it resets and how many chats run on it; Dismiss is its only button and dismisses it for every app till the window resets; a new one is said once in a toast.", "decided": "2026-12-03", "source": [{"issue": "BaudeInternal#543"}]},
     {
       "said": "(BaudeInternal#496, paraphrased) in the Inbox's list, selecting across lines doesn't work; only one line can be selected",
       "rule": "The desktop Inbox's list selects across its cards' lines and paragraphs as a chat does (a drag on through, Shift-click, ⌘A/Ctrl+A), copied in order; what a cut card hides isn't selected",
@@ -300,9 +328,14 @@
           "issue": "BaudeInternal#326"
         }
       ]
-    }
+    },
+    {"said": "(BaudeInternal#442, from the owner's Inbox answer, paraphrased) notifications that aren't in the Inbox make no sense; finished turns as full Inbox items would be bloated: put them in Pending, with a blue indicator at the right", "rule": "Every app's Inbox lists under Pending each chat whose last turn ended and nobody's seen yet (its host reached), with the blue dot at the right, gone once it's opened and read anywhere; so what a turn's notification is about is in the Inbox too.", "decided": "2026-12-03", "source": [{"issue": "BaudeInternal#442"}]}
   ],
   "scenes": [
+    "inbox-search",
+    "chat-ask-reply",
+    "chat-ask-replying",
+    "inbox-warnings",
     "inbox-list",
     "inbox-row",
     "inbox-stopped",

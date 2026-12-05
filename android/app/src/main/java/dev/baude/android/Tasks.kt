@@ -30,11 +30,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.compositeOver
@@ -88,12 +91,6 @@ fun hostWhen(t: Double?, offset: Int, short: Boolean = false): String {
     val at = Date((t * 1000).toLong())
     val pattern = if (day.format(at) == day.format(Date())) "HH:mm" else if (short) "dd MMM HH:mm" else "EEE dd MMM HH:mm"
     return SimpleDateFormat(pattern, Locale.ENGLISH).apply { timeZone = zone }.format(at)
-}
-
-/** How long a run took: '12 s', '3 min 4 s'. */
-fun tookText(seconds: Double): String {
-    val s = Math.round(seconds).toInt()
-    return if (s < 60) Wording.Tasks.seconds(n = s) else Wording.Tasks.minutesTook(m = s / 60, s = s % 60)
 }
 
 private fun typeWord(type: String?) = when (type) {
@@ -554,7 +551,7 @@ private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, tas
             horizontalArrangement = Arrangement.spacedBy(6.dp)) { // (its state's icon first, as Baude's run page has it)
             RunState(r.status)
             Text(listOfNotNull(r.error?.ifBlank { null } ?: Wording.Tasks.status(status = r.status.orEmpty()), kindWord(r.kind),
-                r.seconds?.let { tookText(it.toDouble()) }, r.version)
+                r.seconds?.let { span(it.toDouble()) }, r.version)
                 .joinToString(" · "),
                 style = Type.caption, color = c.dim)
         }
@@ -566,20 +563,25 @@ private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, tas
                     suffix = { Icon(Adwaita.GoNext, null, tint = c.dim, modifier = Modifier.size(16.dp.icon)) })
             }
         }
-        // (consecutive output lines together as one block, consecutive errors as another)
+        // (what it says and does in order; its raw output and errors under Output at the foot, folded as a subagent's
+        // thinking is, consecutive output lines one block and consecutive errors another: #529)
         val parts = mutableListOf<List<Msg.TaskLogLine>>()
+        val output = mutableListOf<List<Msg.TaskLogLine>>()
         for (l in log) {
-            val prev = parts.lastOrNull()
-            val block = l.kind == "out" || l.kind == "err"
-            if (block && prev != null && prev.first().kind == l.kind) parts[parts.size - 1] = prev + l
-            else parts.add(listOf(l))
+            if (l.kind == "out" || l.kind == "err") {
+                val prev = output.lastOrNull()
+                if (prev != null && prev.first().kind == l.kind) output[output.size - 1] = prev + l else output.add(listOf(l))
+            } else parts.add(listOf(l))
         }
+        val said = log.any { it.kind == "say" }
+        var outputOpen by remember(r.id) { mutableStateOf<Boolean?>(null) } // (null: as it is by itself)
+        val opened = outputOpen ?: (r.status == "failed" || !said)
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             for (p in parts) {
                 val l = p.first()
                 when (l.kind) {
-                    "out", "err" -> LogBlock(p, LogWrap.on)
+                    "say" -> MarkdownView(l.text.orEmpty())
                     "ask", "answer", "agent" -> Column(Modifier.fillMaxWidth().card(c), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         val chat = chats.firstOrNull { it.id == l.session }?.let(::chatName) ?: Wording.Tasks.aChat
                         Text(when {
@@ -601,6 +603,12 @@ private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, tas
                     }
                     else -> Text(l.text.orEmpty(), style = Type.body, color = c.fg)
                 }
+            }
+            if (output.isNotEmpty()) {
+                Text((if (opened) "▾ " else "▸ ") + Wording.Tasks.outputLines(n = output.sumOf { it.size }), style = Type.bold,
+                    color = c.dim, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { outputOpen = !opened }
+                        .padding(vertical = 6.dp))
+                if (opened) for (p in output) LogBlock(p, LogWrap.on)
             }
             Spacer(Modifier.padding(bottom = 6.dp))
         }
@@ -664,41 +672,81 @@ internal fun numberOf(text: String): Number? {
     return s.toLongOrNull() ?: d
 }
 
-/** Run <task>: a row for each of its inputs as the settings have them (a switch, an entry, a choice), titled with its
- * label and filled with its default; Cancel and Run. */
+/** A field's default value in a form's state map (Boolean for bool, String for the rest). */
+internal fun fieldDefault(f: Msg.TaskField): Any = when (f.type) {
+    "bool" -> f.default == true
+    "choice" -> defaultText(f).ifBlank { f.choices.orEmpty().firstOrNull().orEmpty() }
+    else -> defaultText(f)
+}
+
+/** Whether a field's current value is fit to send: a number must be finite, or empty when optional. */
+internal fun fieldValid(f: Msg.TaskField, value: Any?): Boolean {
+    if (f.type != "number") return true
+    val text = value?.toString().orEmpty()
+    return if (text.isBlank()) f.required != true else numberOf(text) != null
+}
+
+/** A form's values as they're sent: bool as Boolean, number as Number (omitted when empty), rest as String. */
+internal fun fieldValuesJson(fields: List<Msg.TaskField>, values: Map<String, Any>): JSONObject = JSONObject().apply {
+    for (f in fields) {
+        val n = f.name ?: continue
+        val x = values[n] ?: continue
+        when (f.type) {
+            "bool" -> put(n, x == true)
+            "number" -> numberOf(x.toString())?.let { put(n, it) }
+            else -> put(n, x.toString())
+        }
+    }
+}
+
+/** A list of TaskFields as setting rows (matching widgets.field_row): bool as CheckRow, choice as Choice, text as
+ * EntryRow; number as an entry at the row's end (suffixNumber) or an EntryRow, highlighted while invalid. */
+@Composable
+internal fun TaskFormRows(fields: List<Msg.TaskField>, values: SnapshotStateMap<String, Any>,
+                          enabled: Boolean = true, suffixNumber: Boolean = false, onEnter: () -> Unit = {}) {
+    val c = LocalBaude.current
+    Box(Modifier.alpha(if (enabled) 1f else 0.5f)) {
+        BoxedList(fields, "", inset = 0.dp) { f ->
+            val n = f.name.orEmpty()
+            val label = f.label?.ifBlank { null } ?: n
+            val text = values[n]?.toString().orEmpty()
+            val bad = !fieldValid(f, values[n])
+            when {
+                f.type == "bool" -> CheckRow(label, values[n] == true, enabled = enabled, titleLines = Int.MAX_VALUE) { values[n] = it }
+                f.type == "choice" -> Choice(label, f.choices.orEmpty(), text, { it }, enabled = enabled,
+                    titleLines = Int.MAX_VALUE) { values[n] = it }
+                f.type == "number" && suffixNumber -> ActionRow(label, null, titleLines = Int.MAX_VALUE, suffix = {
+                    Box(Modifier.width(96.dp).clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)) {
+                        BasicTextField(text, { values[n] = it }, enabled = enabled, singleLine = true,
+                            textStyle = Type.body.copy(color = if (bad) c.destructive else c.fg), cursorBrush = SolidColor(c.accentBg),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    }
+                })
+                else -> EntryRow(label, text, if (f.type == "number") KeyboardType.Number else KeyboardType.Text,
+                    bad, enabled, onEnter) { values[n] = it }
+            }
+        }
+    }
+}
+
+/** Run <task>: a row for each of its inputs as the settings have them (TaskFormRows), titled with its label and filled
+ * with its default; Cancel and Run. */
 @Composable
 private fun RunForm(t: Msg.Task, done: (JSONObject?) -> Unit) {
     val c = LocalBaude.current
     val fields = t.form.orEmpty()
-    val values = remember { mutableStateListOf<String>().apply { addAll(fields.map { f ->
-        if (f.type == "bool") (f.default == true).toString() else if (f.type == "choice") defaultText(f).ifBlank { f.choices.orEmpty().firstOrNull().orEmpty() }
-        else defaultText(f) }) } }
-    /** A number's text is fit to run while it's a number, or empty if the field is optional (then nothing is sent). */
-    fun fit(i: Int) = fields[i].type != "number" || if (values[i].isBlank()) fields[i].required != true else numberOf(values[i]) != null
-    val filledIn = fields.indices.all { fit(it) }
-    fun filled() = JSONObject().apply {
-        fields.forEachIndexed { i, f ->
-            when (f.type) {
-                "bool" -> put(f.name.orEmpty(), values[i] == "true")
-                "number" -> numberOf(values[i])?.let { put(f.name.orEmpty(), it) }
-                else -> put(f.name.orEmpty(), values[i])
-            }
-        }
-    }
+    val values = remember { mutableStateMapOf<String, Any>().apply {
+        for (f in fields) put(f.name.orEmpty(), fieldDefault(f))
+    } }
+    val filledIn = fields.all { fieldValid(it, values[it.name.orEmpty()]) }
+    fun filled() = fieldValuesJson(fields, values)
     AlertDialog(
         onDismissRequest = { done(null) },
         title = { Text(Wording.Tasks.runHeading(name = t.name.orEmpty())) },
         text = {
             Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
-                BoxedList(fields.indices.toList(), "", inset = 0.dp) { i ->
-                    val f = fields[i]
-                    val label = f.label?.ifBlank { null } ?: f.name.orEmpty()
-                    when (f.type) {
-                        "bool" -> CheckRow(label, values[i] == "true", titleLines = Int.MAX_VALUE) { values[i] = it.toString() }
-                        "choice" -> Choice(label, f.choices.orEmpty(), values[i], { it }, titleLines = Int.MAX_VALUE) { values[i] = it }
-                        else -> EntryRow(label, values[i], f.type == "number", !fit(i), { if (filledIn) done(filled()) }) { values[i] = it }
-                    }
-                }
+                TaskFormRows(fields, values, onEnter = { if (filledIn) done(filled()) })
             }
         },
         confirmButton = { Button(Wording.Tasks.run, suggested = true, enabled = filledIn) { done(filled()) } },
@@ -707,18 +755,20 @@ private fun RunForm(t: Msg.Task, done: (JSONObject?) -> Unit) {
     )
 }
 
-/** A row to type in (Adw.EntryRow): its title small over what's typed, a pencil after; number: a number's keyboard, and
- * the title and text in the error colour while it isn't one. */
+/** A row to type in (Adw.EntryRow): its title small over what's typed, a pencil after; bad highlights title and text in
+ * the error colour. */
 @Composable
-internal fun EntryRow(title: String, value: String, number: Boolean, bad: Boolean, enter: () -> Unit, set: (String) -> Unit) {
+internal fun EntryRow(title: String, value: String, keyboard: KeyboardType = KeyboardType.Text, bad: Boolean = false,
+                      enabled: Boolean = true, enter: () -> Unit = {}, set: (String) -> Unit) {
     val c = LocalBaude.current
     Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = Type.caption, color = if (bad) c.destructive else c.dim)
-            BasicTextField(value, set, singleLine = true, textStyle = Type.body.copy(color = if (bad) c.destructive else c.fg),
+            BasicTextField(value, set, enabled = enabled, singleLine = true,
+                textStyle = Type.body.copy(color = if (bad) c.destructive else c.fg),
                 cursorBrush = SolidColor(c.accentBg), modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = if (number) KeyboardType.Number else KeyboardType.Text, imeAction = ImeAction.Done),
+                keyboardOptions = KeyboardOptions(keyboardType = keyboard, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { enter() }))
         }
         Icon(Adwaita.DocumentEdit, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))

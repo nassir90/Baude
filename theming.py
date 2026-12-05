@@ -172,6 +172,8 @@ dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-of
 .user-bubble.sender-bubble { background: alpha(@view_fg_color, 0.07); }  /* (a message from another than you:
    grey, as a queued one is, not your accent: SenderTurn; held, grey words too: HeldTurn) */
 .sender-from { font-size: 0.85em; color: alpha(@view_fg_color, 0.6); }
+.sender-from link { color: inherit; text-decoration: none; }  /* (#378: opens its chat as it's clicked, not drawn as a
+   link: the Inbox's from lines and the chats' bubbles alike, #427) */
 .tool-card { border: 1px solid @baude_rule; border-radius: {radius.card}; padding: {gap.card-v} {gap.card-h}; }
 .api-error { margin-left: 11px; margin-right: 11px; }  /* (its text where a .tool-card's is: border and padding in) */
 .tool-card.error { border-color: @error_color; }
@@ -200,6 +202,11 @@ dialog button:focus:focus-visible { outline: 2px solid @accent_color; outline-of
 button.sort-on { background: alpha(currentColor, 0.15); }
 .sysnote { font-size: {font.small}em; opacity: 0.6; }
 .compact-mark label.error { opacity: 1; }
+.reply-bar { padding: 0 4px 0 8px; }  /* (replying to one of the chat's asks: its sign and subject, quiet, BaudeInternal#499) */
+.reply-bar image { opacity: 0.55; }
+.reply-bar .reply-subject { font-weight: 500; opacity: 0.82; }
+.reply-bar .reply-off { min-height: 20px; min-width: 20px; padding: 0; opacity: 0.55; }
+.ask-card .ask-reply { min-height: 24px; padding: 2px 8px; opacity: 0.78; }
 .summary-pin { background-color: @baude_inside; padding: 2px 0 4px; border-bottom: 1px solid @baude_rule; }  /* (over the chat's text as it scrolls under) */
 .composer-actions button { min-width: {composer.button}; min-height: {composer.button}; padding: 0; }
 .feedback-actions button { min-width: 34px; min-height: 34px; padding: 0; }
@@ -287,6 +294,9 @@ listview.file-tree treeexpander indent { -gtk-icon-size: {rows.indent}; }
 .session-sidebar .sidebar-folder.current { opacity: 1; color: @accent_color; }
 .session-sidebar .fork-title { opacity: 0.85; }
 .session-sidebar .fork-title.dim-label { opacity: 0.55; }
+/* (Running's pictures of what a working chat looks at: its browser's page, its terminal's last lines, #492) */
+.running-peek { border-radius: 6px; border: 1px solid @baude_rule; }
+.running-peek-terminal { font-size: 0.6em; padding: 4px 6px; background: @baude_raised; }
 .session-sidebar .row-tag { font-size: 0.75em; padding: 0 5px; border-radius: 4px;
   background: @baude_raised; color: alpha(@view_fg_color, 0.7); }
 .feedback-thumb { padding: 0; border-radius: 8px; border: 1px solid @baude_rule; }
@@ -421,6 +431,13 @@ list.filter-list { background: transparent; }
 list.filter-list > row { min-height: 0; margin: 0; padding: 6px 10px; border-radius: 6px; }
 list.filter-list > row:selected { background: none; color: inherit; }
 list.filter-list > row:hover, list.filter-list > row:selected:hover { background: alpha(currentColor, 0.07); }
+/* the Inbox's or Meta's row while the main area's theirs, lit as a chat's row is while it's open (#428) */
+button.sidebar-action.current { background: alpha(@accent_bg_color, 0.16); }
+/* chats picked with Ctrl or Shift, lit as one open is; cut ones dimmed till they're pasted (#525) */
+.navigation-sidebar > row.picked { background: alpha(@accent_bg_color, 0.22); }
+.navigation-sidebar > row.cut { opacity: 0.45; }
+/* a chat picked in @'s list, lit where the left bar lists it (SessionSidebar.light_ref, #476) */
+.navigation-sidebar > row.ref-lit { background: alpha(@accent_bg_color, 0.16); }
 list.filter-list > row:focus-visible { outline-offset: -2px; }
 .ref-loc { padding: 2px 6px; min-height: 24px; }
 .ref-on image { color: @accent_color; }

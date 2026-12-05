@@ -52,7 +52,7 @@ import terminalpane  # noqa: E402  (☰ → Terminal: Record's too)
 from schemaview import SchemaView  # noqa: E402,F401
 from startup import LAUNCHER, apply_scales, record_item, take_restart_state  # noqa: E402
 from toolcards import COMMAND_TOOLS, CUT_CONTINUE, command_what  # noqa: E402
-from chatinput import Attachment, ChatRefCompleter, SlashCompleter  # noqa: E402
+from chatinput import Attachment, AttachTray, ChatRefCompleter, SlashCompleter  # noqa: E402
 from sessionlist import THIS_MACHINE, background_proc, is_desktop, network, remote_info, remote_name  # noqa: E402
 from sessionsidebar import SessionSidebar  # noqa: E402
 from sidequestion import CompactMarks  # noqa: E402
@@ -180,7 +180,6 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.always_allowed = {}  # (a chat's session id, None for a new one till it has one: the tools always allowed
         # in it, here and on its host)
         self.host_allowed = {}  # (a chat's session id: the tools its host said it allows always, as it was attached)
-        self.attachments = []
         self.chat_sent, self.listed_begun = False, None  # (the sidebar lists the open chat once it's begun)
         self.pending = {}          # control request id -> (callback(response), refused(error) or None) (request)
         self.tasks = {}            # background task id -> latest info (commands and subagents)
@@ -238,10 +237,19 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.mode_dd = ChoiceDropDown([], wording.say("chat_header.mode_tip"), self.on_mode_changed)
         self.effort_dd = ChoiceDropDown([], wording.say("chat_header.effort_tip"), self.on_effort_changed)
         self.effort_dd.set_sensitive(False)
+        # (Claude's fast mode, beside the model, only while it's one that has it: on_fast_toggled, BaudeInternal#440)
+        self.fast = False
+        self.fast_btn = Gtk.ToggleButton(icon_name="baude-fast-symbolic", tooltip_text=wording.say("chat_header.fast_tip"),
+                                         valign=Gtk.Align.CENTER, visible=False)
+        self.fast_btn.connect("toggled", self.on_fast_toggled)
         self.set_cwd(opts.cwd)
         self.sidebar_btn = Gtk.ToggleButton(icon_name="sidebar-show-symbolic",
                                             tooltip_text="Sessions sidebar (Ctrl+B)")
         header.pack_start(self.sidebar_btn)
+        import healthlight  # (this machine's host's health, and the notices shown lately: BaudeInternal#521)
+        from sessionlist import local_host
+        self.health_light = healthlight.HealthLight(local_host, THIS_MACHINE)
+        header.pack_start(self.health_light)
         # (the chat's name in the text's own weight: a .heading's bold was the one bold thing up here. .title, a header
         # bar's title, for a GTK theme's title bar (theming.theme_css): over libadwaita, still the text's own weight)
         self.title_label = Gtk.Label(label=wording.say("sidebar.new_session"), max_width_chars=48,
@@ -257,6 +265,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         menu.append(wording.say("window.copy_transcript"), "win.copyreport")
         menu.append(wording.say("window.read_only"), "win.readonly")
         view = Gio.Menu()
+        view.append(wording.say("window.maximise"), "win.maximise")  # (both bars away, and back: #523)
         view.append(wording.say("meta_settings.full_width"), "win.fullwidth")
         view.append(wording.say("code_view.wrap"), "win.codewrap")
         menu.append_section(None, view)
@@ -292,6 +301,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         header.pack_end(self.mode_dd)
         header.pack_end(self.effort_dd)
         header.pack_end(self.model_dd)
+        header.pack_end(self.fast_btn)
         header.pack_end(self.provider_dd)
         prefs = Gio.SimpleAction.new("settings", None)
         prefs.connect("activate", lambda *_: self.open_settings())
@@ -301,6 +311,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         fullwidth.connect("change-state", self.on_fullwidth_toggled)
         self.add_action(fullwidth)
         markdownview.code_wrap_action(self)  # (Wrap long lines: code in chats and the Code page)
+        panels.maximise_action(self, self.toggle_maximised)  # (the chat alone, and back: #523)
         launcher = Gio.SimpleAction.new_stateful("launcher", None,
                                                  GLib.Variant.new_boolean(LAUNCHER.installed()))
         launcher.connect("change-state", self.on_launcher_toggled)
@@ -418,17 +429,20 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.input.connect("paste-clipboard", self.on_paste)  # (⌘V, Ctrl+V, Shift+Insert, the menu's Paste)
         self.send_btn.connect("clicked", lambda *_: self.interrupt() if self.busy else self.on_send())
         # (the stop button, at a turn: stops it, a revert pending or not; Enter queues what's written: on_send)
-        self.attach_row = Gtk.Box(spacing=6)
-        self.attach_strip = Gtk.ScrolledWindow(child=self.attach_row, visible=False, vexpand=False,
-                                               vscrollbar_policy=Gtk.PolicyType.NEVER,
-                                               propagate_natural_height=True)
+        # (what's attached to it: chatinput.AttachTray's, as the Inbox's reply box has, BaudeInternal#546)
+        self.tray = AttachTray(self.input, changed=lambda: self.draft_changed(), note=lambda t: self.note(t))
+        self.attach_strip = self.tray.strip
         self.completer = SlashCompleter(self.input, box_overlay)
         # (@'s list, as in Meta's box: the chats, and the names the chat's folder has)
         self.refs = ChatRefCompleter(lambda: self.panel.meta.names if getattr(self, "panel", None) else None,
-                                     self.input, box_overlay, self.completer)
+                                     self.input, box_overlay, self.completer,
+                                     light=lambda item: (s := getattr(self, "sidebar", None)) and s.light_ref(item))
         composer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
                            margin_start=12, margin_end=12, margin_bottom=6)
         composer.append(self.attach_strip)
+        import inboxview
+        self.reply_bar = inboxview.ReplyBar()  # (what's written answers one of the chat's asks: reply_to_ask)
+        composer.append(self.reply_bar)
         composer.append(box_overlay)
         # (☰ → Read-only session hides it, as does the chat being archived or another program having it: show_composer)
         self.composer, self.read_only, self.locked, self.archived = composer, False, False, False
@@ -445,7 +459,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.host_label = widgets.host_tag(THIS_MACHINE)
         statusbar.append(self.host_label)
         statusbar.append(self.status)
-        self.tasks_btn = Gtk.Button(visible=False, tooltip_text=wording.say("status_bar.tasks"))
+        # (cut short as the chat narrows, never holding it wide: the main area's least is what can't give way, BaudeInternal#516)
+        self.tasks_label = Gtk.Label(ellipsize=Pango.EllipsizeMode.END, xalign=0)
+        self.tasks_btn = Gtk.Button(visible=False, tooltip_text=wording.say("status_bar.tasks"), child=self.tasks_label)
         self.tasks_btn.add_css_class("flat")
         self.tasks_btn.add_css_class("tasks-indicator")
         self.tasks_btn.connect("clicked", lambda *_: self.show_panel(True))
@@ -509,6 +525,12 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.outgrown = False  # (a turn ended with claude saying the prompt's too long: exhausted, show_context)
         root.append(statusbar)
         self.panel = SidePanel(self)
+        self.main_stack.add_named(self.panel.meta, "meta")  # (Meta, in the main area as the Inbox is: show_meta)
+        widgets.inside(self.panel.meta.talk, under_bar=True)  # (set in as the chat's and the Inbox's are: no gap at
+        # its start, the sidebar's rule was drawn over it, BaudeInternal#567)
+        self.apply_full_width(bool(self.settings.get("full_width")))  # (its column as the chat's)
+        self.main_stack.connect("notify::visible-child", lambda *_: self.sidebar.main_shown(
+            self.main_stack.get_visible_child_name()) if getattr(self, "sidebar", None) is not None else None)
         # a plain split: same background on both sides, a 1px rule between them, no shadow;
         # drag the rule to resize the panel. It stops where the chat's at its least (what it has, its cards' lines, its
         # composer): the panel never goes over the chat, nor does the sessions' rule push it under the panel
@@ -552,7 +574,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         tv.set_content(self.outer)
         self.header_bar = header
         tv.add_bottom_bar(self.make_capture_bar())  # (feedback.FeedbackHost: Capture while one's pending)
-        self.toasts = Adw.ToastOverlay(child=tv)
+        self.toasts = widgets.toast_log(Adw.ToastOverlay(child=tv))  # (each kept to go back to: healthlight's Recent)
         self.zoom_toast = None
         self.zoom_timer = self.zoom_job = None
         self.zoom_wheel = 0.0  # Ctrl+scroll that hasn't added up to a step yet
@@ -762,7 +784,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             "cut": bool(self.busy and self.remote is None and self.proc is not None),  # (Baude's claude: cut here)
             "remote": self.remote.key if self.remote is not None else None,  # (a network session's server)
             "at_bottom": self.stick_bottom,
-            "from_bottom": adj.get_upper() - adj.get_page_size() - adj.get_value(),
+            "from_bottom": widgets.from_end(adj),
             "chunk": None if self.stick_bottom else self.view_chunk(),  # (open_at)
             "draft": widgets.typed_text(self.input), "caret": widgets.caret_of(self.input), "draft_dirty": dirty,
             "btw_draft": widgets.typed_text(self.panel.btw_ask.input),  # (a side question typed, not yet asked)
@@ -775,6 +797,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
             "size": [self.get_width(), self.get_height()], "maximized": self.is_maximized(),
             "frame": window_frame(self),  # (macOS: the display it's on, where; put back by put_back)
             "panel": self.panel.get_visible(),
+            "maximised": self.maximised,  # (the bars that were shown before it was maximised: put back after it)
             "places": self.PLACES,  # (where the other chats were left: open_at)
         }
 
@@ -794,6 +817,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         theming.put_back(self, state.get("frame"), state.get("maximized"))  # (where it was, on macOS)
         if state.get("panel"):
             self.show_panel(True)
+        if isinstance(state.get("maximised"), list) and len(state["maximised"]) == 2:  # (maximised as it restarted:
+            self.maximised = tuple(bool(x) for x in state["maximised"])  # still, its bars to come back)
+            self.lookup_action("maximise").set_state(GLib.Variant.new_boolean(True))
         if state.get("draft") and (not hosts or state.get("draft_dirty")):
             self.input.get_buffer().set_text(state["draft"])
         elif state.get("draft") and not widgets.typed_text(self.input):  # (a host's chat's, its host's copy not in yet:
@@ -984,8 +1010,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
     def scene_glass(self, shot, panes=True):
         """What's on glass over a theme's scene in shot, [(widget, its corners' radius in px)]: the scene's blurred under
         each. The full-screen panes (panes: unless the skin leaves them clear), the chat once it has something in it
-        and the Inbox; the box you write in over the stage; the sidebar's top; the side panel, open."""
-        out = [(self.sidebar.top_box, None)]  # (None: the skin's glass's radius, as themeskin draws it)
+        and the Inbox; the box you write in over the stage; the sidebar, whole, as frosted as the chat (BaudeInternal#457);
+        the side panel's pages, open (its switcher stands on the scene: a skin's shelf of presents, #460)."""
+        out = [(self.sidebar, 0)]
         if shot == "chat" and panes:
             out.append((self.tabs, 0))
         elif shot == "inbox" and panes:
@@ -993,7 +1020,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         elif shot == "home":
             out.append((self.composer_box, tokens.px("radius.composer")))
         if self.panel.get_visible():
-            out.append((self.panel, 0))
+            out.append((self.panel.stack, 0))
         return out
 
     def dialog_shown(self, _pspec):

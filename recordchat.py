@@ -3,6 +3,7 @@ an edit's card, what's asked and what it says. Its tools are in recordtools.py (
 """
 import difflib
 import os
+import time
 import re
 
 import gi
@@ -13,6 +14,7 @@ from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 import pointers  # noqa: E402  (the pointer's shape: beside this file)
 import theming  # noqa: E402
 from baudelib import wording  # noqa: E402  (its words, Baude's: schema/copy)
+from baudelib import paths  # noqa: E402
 from baudelib import meshtools  # noqa: E402  (META: who Meta's edits are by)
 import meta  # noqa: E402  (Meta, the helper in the right bar: Baude's too, beside this file)
 import metalook  # noqa: E402
@@ -23,7 +25,7 @@ from recordstore import (  # noqa: E402
 )
 from recordmeta import (  # noqa: E402
     RECORD_PROMPT, RECORD_TOOLS, REFS_LIMIT, REF_LIMIT, none_open_said, notebook_said, page_named, pages_root,
-    passage_said, pending_edits, place_change, ref_said, selection_said, set_md, split_unknown, what_it_is,
+    passage_said, pending_edits, place_change, ref_said, selection_said, split_unknown, what_it_is,
 )
 from recordui import ZoomPlace, backup_zip, label, notes_rank, set_zoom_class, zoom_class  # noqa: E402
 from diaryeditor import DiaryEditor  # noqa: E402
@@ -142,7 +144,7 @@ class RecordChat(RecordTools, metachat.MetaChat):
         out["backup_all"] = meta.Setting(
             "backup_all", backup, lambda: win.store.backup_all,
             lambda v: win.change_action_state("backupall", GLib.Variant.new_boolean(v)),
-            lambda: theming.settings_switch(backup, backup_zip().replace(os.path.expanduser("~"), "~", 1),
+            lambda: theming.settings_switch(backup, paths.tilde(backup_zip()),
                                             "win.backupall"), bool)
 
         return out
@@ -619,9 +621,15 @@ class RecordChat(RecordTools, metachat.MetaChat):
         super().render()
         self.show_pending_bar()
 
-    def _clear(self):
-        super()._clear()
+    def _clear(self, keep=False):
+        super()._clear(keep)
         self.after_revert()
+
+    def keep_past(self, messages):
+        """A conversation rotated away (Rotate), kept with the notebook's Meta, the newest 20 (BaudeInternal#428)."""
+        past = self.win.store.meta.setdefault("past", [])
+        past.append({"at": time.time(), "messages": messages})
+        del past[:-20]
 
     def after_revert(self):
         for child in self.win.tabs.children():  # (and what it proposed, from the pages open)
@@ -635,15 +643,14 @@ class RecordChat(RecordTools, metachat.MetaChat):
         return q
 
     def prose(self, text):
-        """A reply's text, its folders' names linked (Window.follow), as Read shows a chat's."""
-        lb = label(select=True)
-        lb.add_css_class("prose")
-        self.set_prose(lb, text)
-        self.linked(lb)
-        return lb
+        """A reply's text, as Baude's chat and Read show one (MarkdownView): quotes, tables, code and linked names."""
+        view = self.win.as_chat_signal(lambda: super(RecordChat, self).prose(text))
+        view.add_css_class("prose")
+        on_name_hover(view, self.win)
+        return view
 
-    def set_prose(self, lb, text):
-        set_md(lb, text, self.win.names_in(text))
+    def set_prose(self, widget, text):
+        self.win.as_chat_signal(lambda: super(RecordChat, self).set_prose(widget, text))
 
     def linked(self, lb):
         lb.connect("activate-link", lambda _l, uri: self.win.follow(uri, from_chat=True))

@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Claude Code told to trust a chat's folder (its .claude.json's projects[folder].hasTrustDialogAccepted), as its stderr asked when it ignored the folder's permission rules (BaudeInternal#545): the config one of the host's Claude configs, the folder the chat's or one it's in. Answered with trusted.",
+  "properties": {
+    "op": {
+      "const": "trust_folder",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "session": {
+      "type": "string",
+      "description": "The chat's id."
+    },
+    "folder": {
+      "type": "string",
+      "description": "The folder to trust, as Claude named it."
+    },
+    "config": {
+      "type": "string",
+      "description": "The .claude.json Claude named, to write it in."
+    }
+  },
+  "required": [
+    "op",
+    "session",
+    "folder",
+    "config"
+  ],
+  "additionalProperties": false
+}

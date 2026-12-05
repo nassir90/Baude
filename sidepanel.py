@@ -8,6 +8,7 @@ import sys
 import weakref
 import time
 
+from baudelib import paths
 from baudelib import providers  # noqa: E402  (every app's model names)
 from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 from lookup import REF_KINDS, ref_date
@@ -157,7 +158,7 @@ class SidePanel(Gtk.Box):
         in view already (the phone's bottom bar's Strip does the same, BaudeInternal#535)."""
         adj, view = self.switcher_scroll.get_hadjustment(), self.switcher_scroll.get_child()
         btn = next((w for w in widgets.walk(self.switcher) if isinstance(w, Gtk.ToggleButton) and w.get_active()), None)
-        if btn is None or view is None or adj.get_upper() <= adj.get_page_size():
+        if btn is None or view is None or widgets.scroll_end(adj) <= 0:
             return False
         ok, b = btn.compute_bounds(view)
         if not ok:
@@ -167,7 +168,7 @@ class SidePanel(Gtk.Box):
         if start < at:
             adj.set_value(max(0, start))
         elif end > at + page:
-            adj.set_value(min(adj.get_upper() - page, end - page))
+            adj.set_value(min(widgets.scroll_end(adj), end - page))
         return False
 
     def __init__(self, win):
@@ -190,10 +191,9 @@ class SidePanel(Gtk.Box):
         if (skin := sys.modules.get("themeskin")) is not None and skin.active():
             skin.dress_shelf(switcher)
 
-        # Meta, Baude's helper: first, its spanner
+        # Meta, Baude's helper: made here, shown in the main area from its row under the Inbox (Window.show_meta,
+        # BaudeInternal#428)
         self.meta = BaudeMeta(win)
-        page = self.stack.add_titled(self.meta, "meta", meta.NAME)
-        page.set_icon_name("baude-meta-symbolic")
         # a Bot's memory (botmemory.BotMemory): there while the open chat's a Bot
         self.memory = botmemory.BotMemory(win)
         self.memory_page = self.stack.add_titled(self.memory, "memory", wording.say("bot_memory.title"))
@@ -540,7 +540,7 @@ class SidePanel(Gtk.Box):
         shown = self.stack.get_visible_child_name()
         if not bot and shown == "tasks" or mem is None and shown == "memory" or \
                 shown == "browser" and browserpane.whose_for(info) is None:
-            self.stack.set_visible_child_name("meta")
+            self.stack.set_visible_child_name("agents")
         self.memory_page.set_visible(mem is not None)  # (a Bot's, and its subchats': the Bot's, BaudeInternal#400)
         self.browser_page.set_visible(browserpane.whose_for(info) is not None)  # (every chat on a host has one)
         self.tasks_page.set_visible(bot)
@@ -1008,7 +1008,7 @@ class SignalPage(panels.ExpandStack):
         """The reader's chat laid out (again): just opened, at its end."""
         if self.reader_to_end and adj.get_upper() > adj.get_page_size() > 0:
             self.reader_to_end = False
-            adj.set_value(adj.get_upper() - adj.get_page_size())
+            adj.set_value(widgets.scroll_end(adj))
 
     def status_changed(self):
         """What Signal is doing changed: update the status, the log and the skipped names (once a frame)."""
@@ -1054,7 +1054,7 @@ class SignalPage(panels.ExpandStack):
         if drawn[1] == len(chat):
             return
         adj = self.reader_scroll.get_vadjustment()
-        at_end = adj.get_value() + adj.get_page_size() >= adj.get_upper() - 4
+        at_end = widgets.at_end(adj, 4)
         for when, kind, text in chat[drawn[1]:]:
             if kind == "assistant":
                 self.reader_message(text)
@@ -1071,7 +1071,7 @@ class SignalPage(panels.ExpandStack):
             box.remove(first)
             discard(first)
         if at_end:
-            GLib.idle_add(lambda: adj.set_value(adj.get_upper() - adj.get_page_size()) and False)
+            GLib.idle_add(lambda: adj.set_value(widgets.scroll_end(adj)) and False)
 
     @staticmethod
     def reader_state(ref, busy):
@@ -1420,7 +1420,7 @@ class SignalPage(panels.ExpandStack):
                         "\1", f"{e(d.get('sha', '')[:9])}</tt>"))
             if d.get("repo"):
                 out.append(e(wording.say("signal_card.in_repo", repo="\0")).replace(
-                    "\0", f"<tt>{e(d['repo'].replace(os.path.expanduser('~'), '~', 1))}</tt>"))
+                    "\0", f"<tt>{e(paths.tilde(d['repo']))}</tt>"))
             out.append(f"{e(d.get('author', ''))} · {e(ref_date(d.get('date')))}")
             out.append(wording.say("signal_card.changed", added=d.get("added", 0), removed=d.get("removed", 0),
                                    n=d.get("files", 0)))

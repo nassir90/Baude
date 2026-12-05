@@ -20,7 +20,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
-import android.widget.Toast
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -77,7 +76,7 @@ object Update {
         if (js.getPendingJob(JOB) == null)
             js.schedule(JobInfo.Builder(JOB, ComponentName(app, UpdateJob::class.java))
                 .setPeriodic(3_600_000L).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).build())
-        updated(app)?.let { Toast.makeText(app, it, Toast.LENGTH_LONG).show() }
+        updated(app)?.let { toast(it, long = true, ctx = app) }
         prefs(app).edit().putLong("ran", installed(app)).apply()
         NotificationManagerCompat.from(app).cancel(NOTE)
         check(app, force = true)
@@ -164,7 +163,7 @@ object Update {
         }
         prefs(app).edit().putLong("installing", System.currentTimeMillis()).apply()
         if (!notifies(app)) // (no Baude updated to open it again with: said before it goes)
-            Toast.makeText(app, Wording.Updates.closesToUpdate(app = "Baude"), Toast.LENGTH_LONG).show()
+            toast(Wording.Updates.closesToUpdate(app = "Baude"), long = true, ctx = app)
         work.execute {
             if (ready != apk || !apk.exists()) { // (a newer build came since: that one's, fetched first)
                 main.post { install(app) }
@@ -201,7 +200,7 @@ object Update {
     }
 
     fun failed(ctx: Context, why: String) {
-        Toast.makeText(ctx.applicationContext, Wording.Updates.couldntUpdate(why = why), Toast.LENGTH_LONG).show()
+        toast(Wording.Updates.couldntUpdate(why = why), long = true, ctx = ctx.applicationContext)
     }
 
     /** Installed (this is the new build, just started): what was downloaded for it, and its notification, gone; if it

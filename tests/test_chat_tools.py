@@ -79,6 +79,46 @@ class ChatToolsTests(unittest.TestCase):
             self.assertEqual([msg["session"] for _, msg in calls], ["bot-1", "bot-1"])
             self.assertEqual([where for where, _ in calls], [{"host": "host-b"}] * 2)
 
+    def test_another_bots_docs_and_tasks_by_name(self):
+        """A Bot reads another Bot's docs and tasks by its session or its name, on whichever host it is
+        (BaudeInternal#435): found across the mesh, its host asked."""
+        mesh = meshtools.Mesh("me", "/tmp/host.sock")
+        mesh.local = {"host": "here"}
+        far = {"via": "mesh", "host": "host-b", **mesh.relay}
+        mesh.hosts = lambda: [{"id": "host-b", "here": False, "reachable": True}]
+        mesh.sessions = lambda where: [{"id": "me", "bot": {"name": "Ada"}}] if where is mesh.local else [
+            {"id": "plain"}, {"id": "bot-2", "bot": {"name": "Juniper"}}]
+        calls = []
+
+        def request(where, msg, **_):
+            calls.append((where, msg))
+            return {"entries": [], "tasks": [], "path": "Home.md", "text": "# Juniper"}
+
+        mesh.request = request
+        with mock.patch.object(meshtools, "bot_lineage", return_value=None):
+            self.assertEqual(mesh.bot_docs({"session": "juniper", "action": "read", "path": "Home.md"})["text"],
+                             "# Juniper")
+            mesh.tasks({"session": "bot-2"})
+            mesh.bot_docs({"action": "list"})  # (none named: its own, here)
+            with self.assertRaises(ValueError):
+                mesh.tasks({"session": "Nobody"})
+            listed = mesh.sessions
+            mesh.sessions = lambda where: listed(where) + ([{"id": "bot-3", "bot": {"name": "juniper"}}]
+                                                           if where is mesh.local else [])
+            with self.assertRaisesRegex(ValueError, "2 Bots"):  # (two of that name: which isn't guessed)
+                mesh.tasks({"session": "Juniper"})
+            mesh.sessions = lambda where: listed(where) + ([{"id": "x", "bot": {"name": "bot-2"}}]
+                                                           if where is mesh.local else [])
+            mesh.tasks({"session": "bot-2"})  # (an id, though a Bot here's called that: the id's)
+        self.assertEqual([(w, m["session"]) for w, m in calls], [(far, "bot-2"), (far, "bot-2"), (mesh.local, "me"),
+                                                                    (far, "bot-2")])
+
+    def test_new_sessions_asked_about(self):
+        """A session an agent starts is asked about (Do Here or New Session) unless the person asked for it: its
+        tool's among those asked about, and says whether they did (BaudeInternal#453)."""
+        self.assertIn("start_session", meshtools.ASKED)
+        self.assertEqual(meshtools.NEW_SESSION, "mcp__mesh__start_session")
+        self.assertEqual(meshtools.SCHEMAS["start_session"][1]["asked"]["type"], "boolean")
 
 if __name__ == "__main__":
     unittest.main()

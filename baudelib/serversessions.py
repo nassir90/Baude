@@ -13,12 +13,12 @@ import time
 import uuid
 
 from baudelib import (
-    accounts, agentproxy, antigravity, autofix, chattools, claude, codex, emissiontools, errorbook, meshtools, models, multiplextools, notes, transcripts, wire, wording,
+    accounts, agentproxy, antigravity, atomicfile, autofix, chattools, claude, codex, emissiontools, errorbook, meshtools, models, multiplextools, notes, transcripts, wire, wording,
     deps, desktopchats, hostlogin, hostqueue, hostresume, toolnames, worktree,
 )
 from baudelib.serverstate import (
     AGENT_TOOLS, CATALOGUE_LIMIT, CATALOGUE_WAIT_S, CHECK_SOCKET_S, CLAUDE_OPTIONS, COMMAND_TOOLS, CONTEXT_EVERY_S,
-    FILE_LIMIT, GRACE_MOST, RENAME_S, SETTINGS, Session, TAKEN, TRANSCRIPT_CHUNK, _said, _what, _write_json, bot_dir, bot_system,
+    FILE_LIMIT, GRACE_MOST, RENAME_S, SETTINGS, Session, TAKEN, TRANSCRIPT_CHUNK, _said, _what, bot_dir, bot_system,
     clean_bot_of, clean_env, context_kept, context_listing, note_acting,
 )
 
@@ -29,6 +29,7 @@ TOOLED = ("claude", "pi", "codex", "antigravity")  # (the programs given the hos
 
 
 ANSWERER_BACK_S = 120  # (s one who answers a chat's asks, gone, is waited for still: ask_timer)
+DOING_KEEP = 2  # (Running's lines under a working chat: its latest tool calls, #492)
 BOT_CHILD_ARCHIVE_S = 600  # (a finished chat a Bot started: time to talk to it again before it's archived)
 BOT_CHILD_RECHECK_S = 30  # (a finished one at work again: how soon it's looked at again)
 _BACKGROUNDED_RE = re.compile(r"Command (?:running in background|was manually backgrounded by user) with ID: "
@@ -105,6 +106,8 @@ class ServerSessions:
         if tools and (conn is None or run["program"] != "claude"):
             raise ValueError("app_tools are a head's, for a claude here")
         meta = {"id": str(uuid.uuid4()), "cwd": cwd, "model": model, "effort": run["effort"], "mode": run["mode"],
+                **({"fast": True} if params.get("fast") and run["program"] == "claude" else {}),  # (Claude's fast
+                # mode: #440)
                 "group": self.group_of(params), "title": params.get("title") or None,
                 "prompt": params.get("prompt") or "", "created": time.time(), "options": options,
                 "fork_from": (src.meta.get("cli_id") or src.id) if src else None,
@@ -289,9 +292,9 @@ class ServerSessions:
         """(not under the lock) Fetch a remote Bot's Home.md before starting a child session's agent."""
         with self.lock:
             s = self.sessions.get(sid)
-            if s is None or s.meta.get("bot") or (s.proc is not None and not getattr(s.proc, "stopping", False)):
+            if s is None or (s.proc is not None and not getattr(s.proc, "stopping", False)):
                 return
-            bot = s.bot_of()
+            bot = s.parent_bot() if s.meta.get("bot") else s.bot_of()  # (a sub-Bot's: its Bot's, #451)
             if bot is None or bot["id"] in self.sessions or not bot.get("host") or bot["host"] == self.me["id"]:
                 return
         text = self.remote_bot_memory(bot)
@@ -303,11 +306,11 @@ class ServerSessions:
     def child_told(self, bot, memory=None):
         """What a chat a Bot started (bot: bot_of's) is told as it starts: that it's the Bot's, with the Bot's docs,
         memory, tasks and the Inbox; and the Bot's memory itself, local or fetched from the Bot's host (#339)."""
-        told = (f"You are working as a child of the Bot {bot['name']}. Its docs and memory are yours too: "
-                "use mcp__mesh__bot_docs to list its docs and read Home.md, its memory (paths are relative to docs/) "
-                "and the relevant documents "
-                "before you work. Its tasks are yours too; use the mesh task tools to create and run them. "
-                "You can raise an Inbox ask with your chat tools when the owner must decide.")
+        told = (f"You are working as a child of the Bot {bot['name']}. Its memory is its docs' Home.md (below, "
+                "if it's given you here). Its docs are in docs/ (mcp__mesh__bot_docs lists and reads them): read "
+                "Home.md if it isn't below, and the ones relevant to "
+                "your task before you work. Its tasks are yours to create and run (mcp__mesh__set_task, "
+                "run_task). If the owner must decide something, raise it with mcp__chat__ask_user.")
         if memory is None and (home := self.sessions.get(bot["id"])) is not None and home.meta.get("bot"):
             try:
                 memory = self.bot_memory(home).get("text") or ""
@@ -360,6 +363,8 @@ class ServerSessions:
         if s.meta.get("bot") and run["program"] in ("claude", "pi", "codex", "apple", "antigravity"):  # (who it is, and its memory, each
             mem = self.bot_memory(s)                                              # start)
             told = bot_system(s.meta["bot"]["name"], mem["path"], mem["text"])
+            if (parent := s.parent_bot()) is not None:  # (a sub-Bot: its parent Bot's memory and docs too, #451)
+                told += "\n\n" + self.child_told(parent, memory=getattr(s, "remote_bot_memory", None))
         elif (bot := s.bot_of()) is not None and run["program"] in ("claude", "pi", "codex", "apple", "antigravity"):
             told = self.child_told(bot, memory=getattr(s, "remote_bot_memory", None))
         if told is not None and run["program"] in ("claude", "pi"):
@@ -377,6 +382,9 @@ class ServerSessions:
                     extra[at:at] = rules
                 else:
                     extra += ["--allowedTools", *rules]
+        if s.meta.get("fast") and run["program"] == "claude" and models.fast_capable(s.meta.get("model")) and \
+                claude.has_flag(self.exe or claude.claude_exe(), "--fast-mode"):  # (Claude's fast mode, as it was
+            extra += ["--fast-mode", "on"]  # left, where its model and its claude have it: #440)
         servers, rules = self.agent_tools(s, run["program"])
         if servers:
             extra += ["--mcp-config", json.dumps({"mcpServers": servers})]
@@ -386,6 +394,10 @@ class ServerSessions:
                     extra[at:at] = rules
                 else:
                     extra += ["--allowedTools", *rules]
+                if meshtools.NAME in servers and not self.unattended(s):  # (a new session it starts: asked about in
+                    # any mode, Auto's too, if there's a person to ask; one
+                    # the person asked for let through here, as it's asked: BaudeInternal#453)
+                    extra += ["--settings", json.dumps({"permissions": {"ask": [meshtools.NEW_SESSION]}})]
         if s.app_tools is not None and run["program"] == "claude":  # (a head's own tools: relays back to it, never
             tools = s.app_tools.config()                              # asked about: the head runs them itself)
             if "--mcp-config" in extra:  # (the mesh's with them, in one)
@@ -467,7 +479,9 @@ class ServerSessions:
                     [(multiplextools.NAME, "multiplex-tools")] if s.meta.get("bot") else []):
                 servers[name] = server(cmd)
             rules += [f"mcp__{meshtools.NAME}__{t}" for t in meshtools.SCHEMAS  # (never asked about, a Bot's or Meta's;
-                      if t not in meshtools.ASKED]                          # but those that run code here, as Bash is)
+                      if t not in meshtools.ASKED                           # but those that run code here, as Bash is;
+                      or t == "start_session" and self.unattended(s)]       # a new session: nobody to ask, a task's
+            # agent's or a session another started, as before; else asked: Do Here or New Session, #453)
             if s.meta.get("bot"):
                 rules += [f"mcp__{emissiontools.NAME}__{t}" for t in emissiontools.SCHEMAS]
                 rules += [f"mcp__{multiplextools.NAME}__{t}" for t in multiplextools.SCHEMAS]
@@ -622,6 +636,8 @@ class ServerSessions:
                 original = (held.get("request") or {}).get("input") or {}
                 msg = {**msg, "response": {**response, "response": {**decision, "updatedInput": original}}}
             s.asks.pop(rid, None)
+            if held is not None and (held.get("request") or {}).get("tool_name") == "AskUserQuestion":
+                self.inbox.question_closed(s.id, rid, True)  # (answered in the chat: so in the Inbox)
             if s.proc is not None:
                 s.proc.send(msg)
             s.used = time.time()
@@ -676,6 +692,10 @@ class ServerSessions:
             s.meta[key] = undo[2]
         elif sub == "apply_flag_settings" and "effortLevel" in (request.get("settings") or {}):
             s.meta["effort"] = request["settings"]["effortLevel"]
+        if sub == "apply_flag_settings" and "fastMode" in (request.get("settings") or {}) and \
+                models.model_program(s.meta.get("model")) == "claude":  # (kept: its next claude starts so too; put
+            undo = ("fast", bool(s.meta.get("fast")), bool(request["settings"]["fastMode"]))  # back if it says no,
+            s.meta["fast"] = undo[2]                                                          # #440)
         if models.model_program(s.meta.get("model")) == "codex":
             s.meta["effort"] = models.codex_effort(self.codex_models(s.meta.get("profiles", {}).get("codex", "")), s.meta["model"], s.meta.get("effort"))
         self.save(s)
@@ -736,7 +756,7 @@ class ServerSessions:
                         if models.model_program(s.meta.get("model")) == "claude":  # (the latest: info's, for a head's
                             self.me["init"] = {k: v for k, v in s.meta["init"].items()  # pickers before its own)
                                                if k in ("commands", "models", "output_style", "available_output_styles")}
-                            _write_json(os.path.join(self.state_dir, "server.json"), self.me)
+                            atomicfile.write_json(os.path.join(self.state_dir, "server.json"), self.me, indent=1)
                         r = {**r, "response": self.init(s.meta["init"], fresh=True)}
                         self.ask_context(s)
                     for conn, theirs in s.waiting_init:
@@ -782,6 +802,10 @@ class ServerSessions:
                         "subtype": "error", "request_id": msg.get("request_id"),
                         "error": f"baude-server: unsupported {request.get('subtype')}"}})
                     return
+                if request.get("tool_name") == meshtools.NEW_SESSION and (request.get("input") or {}).get("asked") is True:
+                    proc.respond(msg.get("request_id"), {"behavior": "allow",  # (the person asked for it: no need
+                                                         "updatedInput": request.get("input") or {}})  # to ask)
+                    return
                 if request.get("tool_name") in s.always_allow and models.model_program(s.meta.get("model")) == "claude":
                     proc.respond(msg.get("request_id"), {"behavior": "allow",  # (always allowed, a head said:
                                                          "updatedInput": request.get("input") or {}})  # whoever's here)
@@ -793,6 +817,11 @@ class ServerSessions:
                                                          "updatedInput": request.get("input") or {}})
                     return
                 s.asks[msg.get("request_id")] = msg
+                if request.get("tool_name") == "AskUserQuestion":  # (its questions in the Inbox too: #477)
+                    try:
+                        self.inbox.question(s, msg.get("request_id"), request.get("input") or {})
+                    except (ValueError, TypeError) as e:  # (more than an ask holds, say: in its chat only)
+                        self.log(f"{s.id}: its questions not put in the Inbox: {e}")
                 self.cutting.discard(s.id)  # (asking as it stops: nobody can answer, so it stays cut, however it ends)
                 if s.meta.get("ask_timeout"):
                     self.ask_timer(s, proc, msg.get("request_id"))
@@ -827,7 +856,7 @@ class ServerSessions:
                                   if isinstance(m, dict) and isinstance(m.get("name"), str) and m["name"])})
                 if named != (self.me.get("mcp_servers") or []):
                     self.me["mcp_servers"] = named
-                    _write_json(os.path.join(self.state_dir, "server.json"), self.me)
+                    atomicfile.write_json(os.path.join(self.state_dir, "server.json"), self.me, indent=1)
                     self.changed()
             if kind == "system" and subtype == "init" and not isinstance(proc, codex.CodexProc) \
                     and msg.get("session_id") and msg["session_id"] != (s.meta.get("cli_id") or s.id):
@@ -894,7 +923,7 @@ class ServerSessions:
                 self.tasks.chat_over(s, msg.get("result"), "stopped" if msg.get("subtype") == "error_during_execution"
                                      else "failed" if msg.get("is_error") else "finished")  # (a task's run's: its Bot
                 # told)
-                s.asks.clear()
+                self.asks_gone(s)
                 if s.meta.get("context_usage") is not None:
                     self.save(s)
                 self.ask_context(s)
@@ -963,6 +992,16 @@ class ServerSessions:
                 if c.get("type") != "tool_use" or not isinstance(c.get("id"), str):
                     continue
                 inp = c.get("input") if isinstance(c.get("input"), dict) else {}
+                if parent is None and isinstance(c.get("name"), str):  # (Running's lines: what it's doing, #492)
+                    if not s.busy or s.doing and s.doing[-1].get("at", 0) < (s.turn_began or 0):
+                        s.doing, s.peeks = [], {}  # (a turn before's: gone)
+                    if c["name"].startswith("mcp__emission__"):  # (its browser, and the terminal it's at: peek's)
+                        s.peeks["browser"] = {"at": time.time()}
+                    elif c["name"].startswith("mcp__multiplex__") and isinstance(inp.get("terminal"), str) and \
+                            not inp.get("host"):
+                        s.peeks["terminal"] = {"at": time.time(), "id": inp["terminal"]}
+                    s.doing = [*s.doing, {"text": toolnames.doing(c["name"], inp), "at": time.time()}][-DOING_KEEP:]
+                    changed = True
                 if c.get("name") in AGENT_TOOLS:
                     s.agent_calls[c["id"]] = (parent, inp.get("run_in_background") is True)
                 elif c.get("name") in COMMAND_TOOLS and c["id"] not in s.calls:
@@ -1017,6 +1056,42 @@ class ServerSessions:
             changed = bool(left)
         return changed
 
+    def asks_gone(self, s):
+        """(lock held) What a session's agent asked and wasn't answered, gone with its turn or itself: its questions'
+        asks in the Inbox stopped too."""
+        for rid, held in list(s.asks.items()):
+            if (held.get("request") or {}).get("tool_name") == "AskUserQuestion":
+                self.inbox.question_closed(s.id, rid, False)
+        s.asks.clear()
+
+    def answer_question(self, sid, rid, answers, said=None):
+        """A chat's AskUserQuestion call (waiting as permission request rid) given answers from its ask in the Inbox
+        ({question: answer}), or declined (None: Skip; said: what the person wrote instead); ValueError if it isn't
+        waiting now. Heads showing it see it go, as one answered on another head (BaudeInternal#477)."""
+        with self.lock:
+            s = self.sessions.get(sid)
+            held = s.asks.get(rid) if s is not None else None
+            if held is None or s.proc is None:
+                raise ValueError(wording.say("inbox.not_waiting"))
+            inp = (held.get("request") or {}).get("input") or {}
+            if answers is not None:
+                decision = {"behavior": "allow", "updatedInput": {**inp, "answers": answers}}
+            elif said:
+                decision = {"behavior": "deny", "message": "The user didn't pick from your questions; they wrote "
+                                                           "instead:\n\n" + said}
+            else:
+                decision = {"behavior": "deny", "message": "The user chose not to answer. Carry on without their "
+                                                           "answers, or ask in your reply."}
+            s.asks.pop(rid, None)
+            s.proc.respond(rid, decision)
+            s.used = time.time()
+            self.changed()
+
+    @staticmethod
+    def unattended(s):
+        """A session nobody's there to answer as it works: a task's run's, or one another chat started."""
+        return bool(s.meta.get("spawned_by") or s.meta.get("task_run"))
+
     def ask_timer(self, s, proc, rid):
         """(lock held) A permission asked, answered as the session says (ask_default) once it's waited ask_timeout with
         nobody attached to answer it (someone's there: they're given as long again; one who was, till ANSWERER_BACK_S
@@ -1030,6 +1105,8 @@ class ServerSessions:
                         time.monotonic() - getattr(s, "answerer_left", float("-inf")) < ANSWERER_BACK_S:
                     return self.ask_timer(s, proc, rid)
                 ask = s.asks.pop(rid)
+                if (ask.get("request") or {}).get("tool_name") == "AskUserQuestion":
+                    self.inbox.question_closed(s.id, rid, False)
                 allow = s.meta.get("ask_default") == "allow"
                 proc.respond(rid, {"behavior": "allow", "updatedInput": (ask.get("request") or {}).get("input") or {}}
                              if allow else {"behavior": "deny",
@@ -1111,7 +1188,7 @@ class ServerSessions:
         if s.meta.get("ephemeral") or s.deleted or s.deleting:
             return
         if senders or os.path.exists(self.senders_path(s.id)):
-            _write_json(self.senders_path(s.id), senders)
+            atomicfile.write_json(self.senders_path(s.id), senders, indent=1)
         s.meta["senders"] = (s.meta.get("senders") or 0) + 1
         self.save(s)
         self.changed()
@@ -1186,7 +1263,7 @@ class ServerSessions:
             self.inbox.agent_gone(s)  # (a model asked to answer an ask, gone first: failed)
             s.proc, s.busy, s.acting, s.streamed = None, False, False, False
             s.acting_by.clear()
-            s.asks.clear()
+            self.asks_gone(s)
             s.rewinds.clear()  # (asked of the program gone: never answered)
             self.forget_session_commands(s, notify=bool(getattr(made[0], "restarting", False)))
             s.agents = None  # (what its subagents wrote as it went: looked at again)
@@ -1400,24 +1477,27 @@ class ServerSessions:
         """A subscription (usage key) disabled: every chat here on it turned off, its agent stopped (a turn going
         on cut short), and listed so (account_disabled). Where it disabled itself as a usage limit stopped chat by
         (reset: when the limit resets), that chat's resume kept (hostresume.keep), and the others' kept where they
-        have one. A message sent at that turn and not yet taken in (queued) is held
-        for the chat (held), sent by its user once the subscription is back."""
+        have one. A message sent at that turn and not yet taken in (queued) joins its
+        queue, which waits and is sent once the subscription is back (hostqueue.send_ready)."""
         with self.lock:
             self.exhausted_seen.clear()
             for s in list(self.sessions.values()):
                 if s.subscription() != key:
                     continue
+                taken = []  # (what was sent at its turn, not taken yet: queued again, to go once it's back)
                 for message, said, _by in s.queued:
                     content = message.get("content")
                     text = content if isinstance(content, str) else "".join(
                         b.get("text", "") for b in content or () if isinstance(b, dict) and b.get("type") == "text")
-                    s.meta["held"] = (s.meta.get("held") or []) + [{"id": said if isinstance(said, str) else str(uuid.uuid4()),
-                                                                     "text": text, "shown": None, "sender": None,
-                                                                     "at": time.time()}]
+                    taken.append({"id": said if isinstance(said, str) else str(uuid.uuid4()), "text": text,
+                                  "content": content if content is not None else text, "at": time.time(),
+                                  "sender": None})
                 if s.queued:
                     s.queued = []
+                if taken or hostqueue.kept(s)["turns"]:  # (its queue waits for the subscription, sent once it's back:
+                    hostqueue.put(self, s, taken + hostqueue.kept(s)["turns"], None)  # send_ready, BaudeInternal#424)
+                    s.meta["queue_paused"] = True
                     self.save(s)
-                hostqueue.hold(self, s)  # (what its heads queued: held the same, so they show why and nothing's stuck)
                 if s.proc is not None and not getattr(s.proc, "stopping", False):
                     s.proc.stopping, s.proc.restarting = True, False
                     s.proc.kill()
@@ -1616,7 +1696,7 @@ class ServerSessions:
 
     def bot_child_finished(self, s, followed):
         """A Bot child's first finished turn starts its archive clock, unless another message follows it."""
-        if s.meta.get("spawned_by") and s.meta.get("bot_of") and not followed and \
+        if s.meta.get("spawned_by") and s.meta.get("bot_of") and not s.meta.get("bot") and not followed and \
                 not s.meta.get("bot_child_reused") and not s.meta.get("archived") and \
                 not s.meta.get("resume_at"):
             s.meta["bot_child_done"] = True
@@ -1639,8 +1719,8 @@ class ServerSessions:
         now = time.time()
         for s in self.sessions.values():
             due = s.meta.get("bot_child_archive_at")
-            if s.meta.get("archived") or s.meta.get("bot_child_reused") or \
-                    (due is None and not s.meta.get("bot_child_done")):
+            if s.meta.get("archived") or s.meta.get("bot_child_reused") or s.meta.get("bot") or \
+                    (due is None and not s.meta.get("bot_child_done")):  # (a sub-Bot: never, #451)
                 continue
             if self.at_work(s):
                 if due is not None:
@@ -1725,6 +1805,7 @@ class ServerSessions:
                     self.notes_seen, self.dirty = seen, True
         with self.lock:
             self.archive_bot_children()
+            hostqueue.send_ready(self)  # (queues that waited for their subscription: sent, now it's back)
             for s in list(self.sessions.values()):
                 grew = self.rescan(s)
                 self.dirty |= grew

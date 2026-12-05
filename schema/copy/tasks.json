@@ -36,8 +36,6 @@
     "days_at": "{$days} at {$time}",
     "never": "never",
     "next": "next {$time}",
-    "seconds": "{$n} s",
-    "minutes_took": "{$m} min {$s} s",
     "couldnt": ".input {$doing :string} .match $doing load {{Couldn't load the tasks.}} run {{Couldn't run the task.}} save {{Couldn't save the task.}} delete {{Couldn't delete the task.}} stop {{Couldn't stop the run.}} * {{Couldn't {$doing} the task.}}",
     "change_heading": "Change Task",
     "delete_heading": "Delete {$name}?",
@@ -125,6 +123,7 @@
     "no_variable": "No such variable",
     "variable_needs_name": "A variable needs a name",
     "variables_one_name": "Two variables have one name",
-    "no_decider": "No such decider"
+    "no_decider": "No such decider",
+    "output_lines": ".input {$n :number} .match $n one {{Output · 1 line}} * {{Output · {$n} lines}}"
   }
 }

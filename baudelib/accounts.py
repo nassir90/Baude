@@ -26,7 +26,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from baudelib import wording
+from baudelib import atomicfile, wording
 from baudelib.selfupdate import settings_path
 
 PROVIDERS = ("claude", "codex", "antigravity")
@@ -301,13 +301,20 @@ def select(provider, profile):
         db.execute("INSERT OR REPLACE INTO defaults VALUES (?,?)", (provider, profile))
 
 
-API_KEY = "sk-ant-api"  # (an Anthropic API key's start; a setup token's is sk-ant-oat)
+SETUP_TOKEN = "sk-ant-oat"  # (a setup token's start; any other credential is sent to claude as an API key)
+
+
+def is_api_key(token):
+    """Whether a Claude credential goes to claude as an API key: whatever isn't a setup token (Anthropic's own
+    sign-in judges the rest, so new key formats, sk-ant-usr… among them, work without a change here)."""
+    return not token.startswith(SETUP_TOKEN)
 
 
 def check_token(token):
-    """A Claude setup token or Anthropic API key as pasted, trimmed; ValueError for anything else."""
+    """A Claude setup token or Anthropic API key as pasted, trimmed; ValueError only for nothing at all (or text
+    with whitespace in it: not a key): whether Anthropic accepts it is its to say."""
     token = (token or "").strip()
-    if not token.startswith(("sk-ant-oat", API_KEY)) or any(c.isspace() for c in token):
+    if not token or any(c.isspace() for c in token):
         raise ValueError(wording.say("subscriptions.enter_token"))
     return token
 
@@ -315,7 +322,7 @@ def check_token(token):
 def check_openai_key(key):
     """An OpenAI API key as pasted, trimmed; ValueError for anything else."""
     key = (key or "").strip()
-    if not key.startswith("sk-") or len(key) < 20 or any(c.isspace() for c in key):
+    if not key or any(c.isspace() for c in key):
         raise ValueError(wording.say("subscriptions.enter_openai_key"))
     return key
 
@@ -352,12 +359,8 @@ def api_key(profile):
     except OSError:
         return False
     if a["provider"] == "claude":
-        return a["kind"] == "token" and credential.startswith(API_KEY)
-    try:
-        with open(os.path.join(credential, "auth.json"), encoding="utf-8") as f:
-            auth = json.load(f)
-    except (OSError, ValueError):
-        return False
+        return a["kind"] == "token" and is_api_key(credential)
+    auth = atomicfile.read_json(os.path.join(credential, "auth.json"))
     return isinstance(auth, dict) and (auth.get("auth_mode") == "apikey" or
                                        bool(auth.get("OPENAI_API_KEY")) and not auth.get("tokens"))
 
@@ -488,11 +491,8 @@ def _own_settings(folder):
     config = os.path.join(folder, ".claude.json")
     if os.path.lexists(config):
         return
-    try:
-        with open(_host_claude_json(), encoding="utf-8") as f:
-            servers = json.load(f).get("mcpServers")
-    except (OSError, ValueError, AttributeError):
-        return
+    kept = atomicfile.read_json(_host_claude_json())
+    servers = kept.get("mcpServers") if isinstance(kept, dict) else None
     if isinstance(servers, dict) and servers:
         try:
             with os.fdopen(os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as f:
@@ -600,7 +600,7 @@ def claude_launch(env, profile):
         os.write(write, token.encode())  # (far less than a pipe holds: written whole without a reader)
     finally:
         os.close(write)
-    env["CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" if token.startswith(API_KEY) else
+    env["CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" if is_api_key(token) else
         "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = str(read)
     return env, read
 
@@ -711,13 +711,32 @@ SEEN_FILE = "usage_seen.json"  # (in the host's state folder: each subscription'
 _seen_guard = threading.Lock()
 
 
+def _seen_file(folder):
+    """SEEN_FILE as it is: {usage key: {window: {percent, resets, seen}}}, {} if there's none."""
+    kept = atomicfile.read_json(os.path.join(folder, SEEN_FILE))
+    return kept if isinstance(kept, dict) else {}
+
+
+def _update_seen(folder, key, change):
+    """key's windows in SEEN_FILE made change(them) ({} if it has none), or taken out if that's None."""
+    with _seen_guard:
+        kept = _seen_file(folder)
+        mine = change(kept.get(key) if isinstance(kept.get(key), dict) else {})
+        if mine is None and key not in kept:
+            return
+        if mine is None:
+            kept.pop(key)
+        else:
+            kept[key] = mine
+        atomicfile.write_json(os.path.join(folder, SEEN_FILE), kept)
+
+
 def note_limits(folder, key, info):
     """A claude chat's rate_limit_event (its rate_limit_info: the limits its last request's answer said, utilization a
     fraction and resetsAt in seconds since 1970) kept for usage key key in folder (the host's state folder), each
     window's (five_hour, seven_day…) latest with when it was seen, for seen_limits. Overage isn't kept. Whether it
     says the subscription's exhausted: the request refused as a whole (status rejected, but not at a model's own limit), or
     extra usage billed (overage). A window's own status or utilization doesn't say it."""
-    import json
     if not isinstance(info, dict):
         return False
     kind = info.get("rateLimitType")
@@ -735,31 +754,14 @@ def note_limits(folder, key, info):
                                     **({"resets": _reset_time(resets)} if _reset_time(resets) is not None else {})})
     if not found:
         return spent
-    path = os.path.join(folder, SEEN_FILE)
-    with _seen_guard:
-        try:
-            with open(path, encoding="utf-8") as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            kept = {}
-        if not isinstance(kept, dict):
-            kept = {}
-        now = time.time()
-        mine = kept.get(key) if isinstance(kept.get(key), dict) else {}
-        mine.update({name: {**window, "seen": now} for name, window in found.items()})
-        kept[key] = mine
-        os.makedirs(folder, exist_ok=True)
-        part = f"{path}.{os.getpid()}.part"
-        with open(part, "w", encoding="utf-8") as f:
-            json.dump(kept, f)
-        os.replace(part, path)
+    now = time.time()
+    _update_seen(folder, key, lambda mine: {**mine, **{name: {**w, "seen": now} for name, w in found.items()}})
     return spent
 
 
 def note_quota(folder, key, limits):
     """Persist a subscription's latest quota snapshot ([(name, percent, resets)]) in SEEN_FILE so transient read
     failures can still show the last known limits with an ``as_of`` timestamp."""
-    import json
     if not folder or not limits:
         return
     found = {}
@@ -770,55 +772,21 @@ def note_quota(folder, key, limits):
                               not isinstance(resets, bool) else {})}
     if not found:
         return
-    path = os.path.join(folder, SEEN_FILE)
-    with _seen_guard:
-        try:
-            with open(path, encoding="utf-8") as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            kept = {}
-        if not isinstance(kept, dict):
-            kept = {}
-        now = time.time()
-        kept[key] = {name: {**window, "seen": now} for name, window in found.items()}
-        os.makedirs(folder, exist_ok=True)
-        part = f"{path}.{os.getpid()}.part"
-        with open(part, "w", encoding="utf-8") as f:
-            json.dump(kept, f)
-        os.replace(part, path)
+    now = time.time()
+    _update_seen(folder, key, lambda _mine: {name: {**window, "seen": now} for name, window in found.items()})
 
 
 def forget_seen_limits(folder, key):
     """Drop persisted last-seen limits for ``key`` (e.g. after re-signing in as another account)."""
-    import json
-    if not folder:
-        return
-    path = os.path.join(folder, SEEN_FILE)
-    with _seen_guard:
-        try:
-            with open(path, encoding="utf-8") as f:
-                kept = json.load(f)
-        except (OSError, ValueError):
-            return
-        if not isinstance(kept, dict) or key not in kept:
-            return
-        kept.pop(key, None)
-        part = f"{path}.{os.getpid()}.part"
-        with open(part, "w", encoding="utf-8") as f:
-            json.dump(kept, f)
-        os.replace(part, path)
+    if folder:
+        _update_seen(folder, key, lambda _mine: None)
 
 
 def seen_limits(folder, key):
     """A subscription's limits as its chats' turns last said them (note_limits), [(key, percent, resets)] in
     _plan_usage's shape, and when the latest of them was seen (seconds since 1970); None where none were. A window
     that has reset since reads 0, with no reset time."""
-    import json
-    try:
-        with open(os.path.join(folder, SEEN_FILE), encoding="utf-8") as f:
-            mine = json.load(f).get(key)
-    except (OSError, ValueError, AttributeError):
-        return None
+    mine = _seen_file(folder).get(key)
     if not isinstance(mine, dict) or not mine:
         return None
     now, limits = time.time(), []

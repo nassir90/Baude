@@ -2,7 +2,7 @@
 Bots' too), run on the chat's host, for what's the chat's alone; the mesh's tools (baudelib.meshtools) stay a Bot's
 and Meta's. Each call is a request of the chat's host process (the wire's), which does the work: a thin client, but
 for an ask's pictures given as files, read here (on the chat's host, as its agent would). Each is called by the agent
-as mcp__chat__<tool>. The Inbox's (ask_user, revise_ask, withdraw_ask, read_ask): the asks a task raises
+as mcp__chat__<tool>. The Inbox's (ask_user, revise_ask, reply_ask, withdraw_ask, read_ask): the asks a task raises
 (baudelib/inbox.py), raised by the chat's model itself, answered back into the chat."""
 import base64
 import os
@@ -47,29 +47,37 @@ _PICTURES = {"type": "array", "description": "Its pictures, for the body and but
                                              "GIF or WebP (3.75 MB each), or MP4 (20 MB each)",
              "items": {"type": "object"}}
 _ASK = {"type": "string", "description": "The ask's id (ask_user gave it)"}
+_SAME = {"type": "string", "description": "As in ask_user. Left out: unchanged"}  # (revise_ask's: not said twice, #481)
+_SAME_LIST = {"type": "array", "items": {"type": ["object", "string"]},
+              "description": "As in ask_user. Left out: unchanged"}
+_SAME_FORM = {"type": "array", "items": {"type": "object"}, "description": "As in ask_user. Left out: unchanged"}
 _WAIT = {"type": "integer", "description": f"Seconds to wait for the answer ({WAIT_MAX_S} at most; 0 or left out: "
                                           f"not at all)"}
 SCHEMAS |= {
-    "ask_user": ("Ask the person something in their Inbox, as a message they answer by pressing a button: a title, "
-                 "a Markdown body (tables, pictures between paragraphs and in table cells: an artefact you compose, "
-                 "pictures you made attached), buttons in styles or with pictures, and a form to fill. It's shown on "
-                 "every device of theirs (the desktop app and the phone), from this chat. Their answer comes to you as "
-                 "a message from the Inbox once you're idle, as your next turn (end your turn rather than wait): a "
-                 "<baude-inbox ask=… title=…> block holding <pressed> (the button) with a <field> for each of the "
-                 "form's values, or <wrote> (what they wrote, which answers it just as a button would). Either way "
-                 "it's out of the Inbox: if you need more from them, ask again or revise_ask it. For a short ask, wait_s waits for it here instead. Answers "
-                 "with the ask's id. Ask only for what's theirs to decide: never for something you could do yourself "
-                 "(a command, a deploy, a check), and never make it sound small (\"just one\", \"a quick button\", "
-                 "\"that's all\"). Anything they'd rather say than press, they say in the Inbox's own reply box, "
-                 "which reaches you as their answer: don't add a button or a field for it.",
+    "ask_user": ("Ask the person something in their Inbox: a title, a Markdown body (tables, pictures you made "
+                 "between paragraphs and in table cells), buttons (in styles or with pictures) and an optional form. "
+                 "It shows on all their devices. By default end your turn: their answer comes as your next turn, a "
+                 "<baude-inbox ask=… title=…> block with <pressed> (the button) and a <field> per form value, or "
+                 "<wrote> (their own words, which answer it as a button would). Use wait_s only for a quick ask: it "
+                 "waits here instead, and the answer isn't also sent as a message. Answers with the ask's id. Ask "
+                 "only what's theirs to decide, never what you could do yourself (a command, a deploy, a check), and "
+                 "never make it sound small (\"just one\", \"quick\"). Don't add a button or field for their own "
+                 "words: the Inbox's reply box covers it. For a plain question in conversation, just reply in the "
+                 "chat.",
                  {"title": _TITLE, "body": _BODY, "buttons": _BUTTONS, "form": _FORM, "pictures": _PICTURES,
                   "wait_s": _WAIT}, ["body", "buttons"]),
-    "revise_ask": ("Put a new version of one of this chat's asks (ask_user's): what it says, its pictures, its "
-                   "buttons, its form; a field left out stays as it was (pictures given replace them all). The person "
-                   "sees it at once, with the versions before under History. One already answered is open again, "
-                   "waiting; if its answer hadn't come to you yet, it's given as answered.",
-                   {"ask": _ASK, "title": _TITLE, "body": _BODY, "buttons": _BUTTONS, "form": _FORM,
-                    "pictures": _PICTURES}, ["ask"]),
+    "revise_ask": ("Put a new version of one of this chat's asks (ask_user's). Fields left out stay as they were. "
+                   "The person sees it at once, with earlier versions under History. One already answered opens "
+                   "again; if its answer hadn't reached you yet, it's given to you as answered.",
+                   {"ask": _ASK, "title": _SAME, "body": _SAME, "buttons": _SAME_LIST, "form": _SAME_FORM,
+                    "pictures": {"type": "array", "items": {"type": "object"},
+                                 "description": "As in ask_user. Given: they replace all of them"}}, ["ask"]),
+    "reply_ask": ("Answer, in one of this chat's asks' thread, what the person wrote under it, when they asked "
+                  "something (a clarification) and the proposal itself stays as it is: short text, no pictures, "
+                  "buttons or forms. The ask then waits on their press again. When their words change what's "
+                  "proposed, revise_ask instead. Only ever in reply to their words: never to start a thread.",
+                  {"ask": _ASK, "text": {"type": "string", "description": "Your reply, in Markdown: short"}},
+                  ["ask", "text"]),
     "withdraw_ask": ("Take back one of this chat's asks that's still waiting: it leaves the person's Inbox.",
                      {"ask": _ASK}, ["ask"]),
     "read_ask": ("One of this chat's asks as it is: its status (waiting, answered, withdrawn, stopped), its answer "
@@ -127,6 +135,12 @@ class Chat:
         got = self.mesh.request(self.mesh.local, msg, timeout=60)
         return {"ask": got["ask"], "version": got.get("version"),
                 **({"answered": got["answered"]} if got.get("answered") else {})}
+
+    def reply_ask(self, args):
+        self._mine()
+        got = self.mesh.request(self.mesh.local, {"op": "inbox_thread_reply", "ask": args.get("ask"),
+                                                  "text": args.get("text") or ""}, timeout=30)
+        return {"ask": got["ask"], "status": "waiting"}
 
     def withdraw_ask(self, args):
         got = self.mesh.request(self.mesh.local, {"op": "inbox_withdraw", "session": self._mine(),

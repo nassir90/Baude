@@ -3,7 +3,7 @@ what you said, the reply as it comes, and the asks it makes on the way (a read t
 """
 import html
 import json
-import os
+import re
 import threading
 import time
 import urllib.parse
@@ -13,7 +13,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
 
 import lookupgit  # noqa: E402
 import update  # noqa: E402
@@ -21,7 +21,7 @@ import widgets  # noqa: E402
 import refkinds  # noqa: E402
 import markdownview  # noqa: E402
 import chatparts  # noqa: E402
-from baudelib import toolnames, wording  # noqa: E402
+from baudelib import paths, toolnames, wording  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
 from meta import (  # noqa: E402
     CODE_LINES, COMMAND_TOOLS, EDIT_TOOLS, NAME, READ_TOOLS, REF_COLOR, REF_RE, api_doc, auto_mode_note, available,
@@ -30,7 +30,11 @@ from meta import (  # noqa: E402
 from metaagent import (  # noqa: E402
     Agent, CODE_SYSTEM, COMMANDS_SYSTEM, CONFIRM_WAIT, RUN_PYTHON, SETUP_NAMES, SETUP_TOOLS, SHARED_TOOLS, SYSTEM,
 )
-from metalook import SaidLabel, action_parts, paint_label, rows_group  # noqa: E402
+from metalook import action_parts, paint_label, rows_group  # noqa: E402
+
+
+_REF_RGBA = Gdk.RGBA()
+_REF_RGBA.parse(REF_COLOR)
 
 
 class MetaCards:
@@ -174,23 +178,13 @@ class MetaCards:
         value, the code's first line."""
         name = name.removeprefix("mcp__meta__")
         short = lambda v: ", ".join(map(str, v)) if isinstance(v, list) else str(v)  # noqa: E731
-        if name in ("Read", "Edit", "Write"):
-            return os.path.basename(str(inp.get("file_path") or "").rstrip(os.sep))
-        if name in ("Grep", "Glob"):
-            return str(inp.get("pattern") or "")
-        if name == "Bash":
-            return next((line for line in str(inp.get("command") or "").splitlines() if line.strip()), "")
-        if name == "WebFetch":
-            return str(inp.get("url") or "")
-        if name == "WebSearch":
-            return str(inp.get("query") or "")
         if name == "run_python":
             return next((line for line in str(inp.get("code") or "").splitlines() if line.strip()), "")
         if name == "set_setting":
             return f"{inp.get('name')} → {said_value(inp.get('value'))}"
         if name == "show":
             return " · ".join(filter(None, [str(inp.get("what") or ""), short(inp.get("items") or [])]))
-        return " · ".join(short(v) for v in inp.values() if v not in (None, "", []))[:200]
+        return toolnames.call_summary(name, inp)
 
     def tool_card(self, it, controls=True):
         """A tool card as Baude's chat has one (theming.CSS's .tool-card): its name, what it was for, an edit's hunks
@@ -321,30 +315,51 @@ class MetaCards:
         return None
 
     def _said(self, m):
-        """What you wrote, its @references in it as a page draws an @name: the logo where its @ is (LinkLabel draws
-        it), the name in the @names' colour on their patch, a pull request or an issue by its number alone;
-        clicked, opened as one on a page is."""
+        """What you wrote, drawn as Baude's chat draws Markdown (MarkdownView), with its @references in the @names'
+        colour on their patch; clicked, opened as one on a page is."""
         refs, text = {r["surface"]: r for r in m.get("refs") or ()}, self.plain(m["text"])
-        out, at = [], 0
-        for found in REF_RE.finditer(text):
-            r = refs.get(found.group(1) or found.group(2))
-            if r is None:
-                continue
-            github = lookupgit.GITHUB_NAME.fullmatch(r["surface"]) \
-                if (r.get("icon") or "").startswith(("pr_", "issue")) else None
-            name = html.escape(github[2] if github else r["surface"], False)
-            out += [html.escape(text[at:found.start()], False),
+        pills = []
+        if refs:
+            lines = text.split("\n")
+            in_code = {n for first, last, _closed in markdownview.fence_spans(lines) for n in range(first, last + 1)}
+
+            def pill(found):
+                r = refs.get(found.group(1) or found.group(2))
+                if r is None:
+                    return found.group(0)
+                github = lookupgit.GITHUB_NAME.fullmatch(r["surface"]) \
+                    if (r.get("icon") or "").startswith(("pr_", "issue")) else None
+                name = html.escape(github[2] if github else r["surface"], False)
+                pills.append(
                     f'<a href="ref:{urllib.parse.quote(r["surface"], safe="")}"><span foreground="{REF_COLOR}" '
                     f'background="#4f8a7c" bgalpha="14%" weight="600" underline="none">'
-                    f'{refkinds.ref_icon_slot(r.get("icon")) or "@"}{name}</span></a>']
-            at = found.end()
-        out.append(html.escape(text[at:], False))
-        said = SaidLabel(xalign=0.0, wrap=True, selectable=True)
-        said.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        said.add_css_class("said-refs")
-        said.set_markup("".join(out))
-        self.linked(said)
-        return said
+                    f'{refkinds.ref_icon_slot(r.get("icon")) or "@"}{name}</span></a>')
+                return f"\ue010{len(pills) - 1}\ue011"
+
+            def mark_line(line):
+                return "".join(part if len(part) > 1 and part.startswith("`") and part.endswith("`")
+                               else REF_RE.sub(pill, part) for part in re.split(r"(`[^`\n]+`)", line))
+
+            text = "\n".join(line if n in in_code else mark_line(line) for n, line in enumerate(lines))
+        view = markdownview.MarkdownView(text)
+        if pills:
+            def apply_pills():
+                for lbl in widgets.walk(view):
+                    if isinstance(lbl, refkinds.LinkLabel) and "\ue010" in lbl.get_label():
+                        if not lbl.has_css_class("said-refs"):
+                            lbl.add_css_class("said-refs")
+                            lbl.get_color = lambda: _REF_RGBA
+                            self.linked(lbl)
+                        markdownview.set_markup_safe(
+                            lbl, re.sub(r"\ue010(\d+)\ue011", lambda hit: pills[int(hit.group(1))], lbl.get_label()))
+            apply_pills()
+            relink = view.relink
+
+            def relink_with_pills():
+                relink()
+                apply_pills()
+            view.relink = relink_with_pills
+        return view
 
     def plain(self, text):
         return text
@@ -611,7 +626,6 @@ class MetaCards:
     def ask_permission(self, agent, rid, name, inp):
         """A read outside its folders, not of anything referenced, or a command Auto mode held back: the user's asked,
         as Baude asks in its Manual mode, Allow or Deny."""
-        home = lambda v: str(v or "").replace(os.path.expanduser("~"), "~", 1)  # noqa: E731
         code = None
         if name == "Bash":
             why = str(inp.get("description") or "").strip().rstrip(".")
@@ -619,7 +633,7 @@ class MetaCards:
                 wording.say("meta_asks.run")
             code = trimmed(str(inp.get("command") or ""), 600)
         elif name in EDIT_TOOLS:
-            path = home(inp.get("file_path"))
+            path = paths.tilde(str(inp.get("file_path") or ""))
             text = wording.say("meta_asks.edit", path=path) if name == "Edit" else \
                 wording.say("meta_asks.write", path=path)
             code = trimmed(str(inp.get("content") or ""), 600) if name == "Write" else trimmed("\n".join(
@@ -630,7 +644,7 @@ class MetaCards:
         elif name == "WebSearch":
             text = wording.say("meta_asks.search_web", query=inp.get("query") or "")
         else:
-            path = home(inp.get("file_path") or inp.get("path") or inp.get("pattern") or inp.get("glob"))
+            path = paths.tilde(str(inp.get("file_path") or inp.get("path") or inp.get("pattern") or inp.get("glob") or ""))
             text = wording.say("meta_asks.read", path=path) if name == "Read" else \
                 wording.say("meta_asks.grep", path=path) if name == "Grep" else \
                 wording.say("meta_asks.glob", path=path) if name == "Glob" else \

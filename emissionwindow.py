@@ -92,6 +92,9 @@ class Window(Adw.ApplicationWindow):
         self.watch_fast, self.watch_fast_until, self.watch_same, self.watch_size = True, 0.0, 0, None  # (watch_size:
         # the window's size before a watcher laid its page out at its own: put back once no one watches)
         self.chrome = chrome = Chrome(profile)
+        import emissionhistory
+        self.history = None
+        self.use_history()
         self.back_btn, self.fwd_btn, self.reload_btn, self.entry = chrome.back, chrome.fwd, chrome.reload, chrome.entry
         self.who, self.progress, bar, strip, new_tab = chrome.who, chrome.progress, chrome.bar, chrome.strip, chrome.new
         self.back_btn.connect("clicked", lambda *_: self.current() and self.current().web.back())
@@ -129,7 +132,7 @@ class Window(Adw.ApplicationWindow):
         if agent or hosted:
             self.set_content(frame)
         else:  # (a theme that couldn't be used says so here: themelook's)
-            self.toasts = Adw.ToastOverlay(child=frame)
+            self.toasts = widgets.toast_log(Adw.ToastOverlay(child=frame))
             self.set_content(self.toasts)
         if self.Engine is None:
             self.who.set_sensitive(False)
@@ -658,6 +661,7 @@ class Window(Adw.ApplicationWindow):
                 return
             forget_profile(name)
             open_pages(pid, [])
+            __import__("emissionhistory").forget(data_home(), pid)  # (where it's been: gone with it)
             try:
                 os.unlink(os.path.join(data_home(), "profiles", pid + ".lock"))
             except OSError:
@@ -692,6 +696,7 @@ class Window(Adw.ApplicationWindow):
             self.switching = False
         old = self.profile_id
         self.profile, self.profile_id, self.open_said = name, pid, None
+        self.use_history()  # (its own: not the one it left's)
         self.refresh_profiles()
         self.show_body(None)
         if not self.agent and any(p.get("bot") and p["id"] == old for p in profiles()):
@@ -946,6 +951,7 @@ class Window(Adw.ApplicationWindow):
             tab.web.follow()
             now = tab.web.state()
             if now != tab.last:
+                self.note_visit(tab, now)
                 page.set_title(now["title"] or now["url"] or wording.say("browser.untitled_tab"))
                 page.set_loading(now["loading"])
                 if tab is self.current():
@@ -953,6 +959,30 @@ class Window(Adw.ApplicationWindow):
                 tab.last = now
         self.keep_pages()
         return True
+
+    def use_history(self):
+        """The profile's own history (where its tabs have been: #533), as it is now: kept, and offered as it's typed."""
+        import emissionhistory
+        if self.history is not None:
+            self.history.close()
+        self.history = emissionhistory.History(data_home(), self.profile_id)
+        self.chrome.suggest = self.history.suggest
+
+    def note_visit(self, tab, now):
+        """A tab's page kept in the profile's history as it's loaded (its address settled), and its title as it
+        comes (#533). Never a failure to: history's no reason to stop a tab."""
+        url, title = now.get("url") or "", now.get("title") or ""
+        if now.get("loading") or not url or getattr(tab.web, "failure", None) == url:  # (one that failed: not
+            return                                                                    # been to)
+        try:
+            if url != getattr(tab, "noted", None):
+                tab.noted, tab.noted_title = url, title
+                self.history.note(url, title)
+            elif title and title != getattr(tab, "noted_title", None):
+                tab.noted_title = title
+                self.history.note(url, title, visit=False)
+        except Exception:  # noqa: BLE001 (its file not writable, say)
+            pass
 
     def typing(self):
         return typing_address(self.entry, self)

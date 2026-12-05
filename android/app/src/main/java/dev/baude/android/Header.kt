@@ -136,7 +136,7 @@ fun modelName(value: String?, listed: List<ModelChoice>): String? {
 fun modelSlug(value: String, listed: List<ModelChoice>): String = listed.firstOrNull { it.value == value }?.resolved ?: value
 
 /** Shows a model's slug for a moment, as a long-press on its name does (a hover's tooltip on the desktop). */
-fun showSlug(ctx: android.content.Context, slug: String) = android.widget.Toast.makeText(ctx, slug, android.widget.Toast.LENGTH_LONG).show()
+fun showSlug(ctx: android.content.Context, slug: String) = toast(slug, long = true, log = false, ctx = ctx)
 
 /** A field's string, or null where it's null or missing (org.json says "null" for one). */
 fun JSONObject.str(k: String): String? = if (isNull(k)) null else optString(k).ifBlank { null }

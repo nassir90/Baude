@@ -380,7 +380,7 @@
           "text": [
             "On {host} ({address})",
             ", deactivated",
-            ", gone from the network since {time}",
+            ", not reachable since {time}",
             "Group {name}",
             "Worktree {name} of {folder}",
             "{n} message(s) held for it, to send or delete in it",
@@ -884,6 +884,36 @@
           "issue": "BaudeInternal#540"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#488, paraphrased) searching for a chat that's part of a big Bot card shows a one-row sliver of it in another theme look, as the look comes from the card's size alone",
+      "rule": "Every app draws a chat a search finds on the card its family is on unfiltered (kept as the list was last drawn whole), not the card a one-row group would get.",
+      "decided": "2026-12-03",
+      "source": [
+        {
+          "issue": "BaudeInternal#488"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#548, paraphrased) a chat greyed for its timeout has to be written in to bring it back; a Persist button on those rows should cancel the timeout",
+      "rule": "Every app's row for a Bot's finished chat on its archive clock (greyed) has Persist, which takes it off the clock for good, as writing in it does.",
+      "decided": "2026-12-04",
+      "source": [
+        {
+          "issue": "BaudeInternal#548"
+        }
+      ]
+    },
+    {
+      "said": "(BaudeInternal#541, paraphrased) Bots make more sense as non-local; what's needed is better sorting through them: filters by host and by group, everything shown by default, in place of the ⋮ beside the search; on the mockups: A, dropdowns as the Inbox's",
+      "rule": "Under the sidebar's search, quiet as the Inbox's (hostfilter's): All hosts ▾ and All groups ▾, picking as the Git branch list does (a click picks one, Shift or ⌘ and a click adds one, none picked: all). Every host's chats are listed by default; New session's host is only where a new chat starts. The groups' menu ends with Group by (Folder, Created, Updated) and New Group…; a group right-clicked in it: Rename Group…, Delete Group. No ⋮.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#541"
+        }
+      ]
     }
   ],
   "scenes": [
@@ -908,6 +938,7 @@
     "55f3-network-open-folder",
     "55f4-network-open-folder-typed",
     "55f5-network-open-folder-browsed",
-    "55f6-network-open-folder-opened"
+    "55f6-network-open-folder-opened",
+    "61-bot-child-persist"
   ]
 }

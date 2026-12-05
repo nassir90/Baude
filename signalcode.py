@@ -11,13 +11,14 @@ import threading
 import time
 import urllib.parse
 
+from baudelib import atomicfile
 from lookup import Names, Ref
 
 from refkinds import _REF_METHODS, ref_command  # noqa: E402,F401
-from pickers import _data_home  # noqa: E402,F401
 
 from signalrefs import REF_CODE_PATHS, ref_def_role, ref_is_test, ref_route_score
 from toolcards import _first_line
+from baudelib import paths
 
 
 # ------------------------------------------------ signal: language servers --
@@ -40,7 +41,7 @@ _REF_LSP_SERVERS = (("python", "BAUDE_LSP_PYTHON", "pyright", "langserver.index.
 
 def lsp_dir():
     """Where Baude keeps the language servers it fetched (an npm folder of its own)."""
-    return os.path.join(_data_home(), "baude", "lsp")
+    return paths.data_dir("baude", "lsp")
 
 
 def lsp_node():
@@ -63,11 +64,8 @@ def lsp_commands():
     out, node, pins = {}, lsp_node(), dict(REF_LSP_PACKAGES)
     for lang, env, package, script, exe in _REF_LSP_SERVERS:
         mine = os.path.join(lsp_dir(), "node_modules", package)
-        try:
-            with open(os.path.join(mine, "package.json")) as f:
-                version = json.load(f).get("version")
-        except (OSError, ValueError):
-            version = None
+        pkg = atomicfile.read_json(os.path.join(mine, "package.json"))
+        version = pkg.get("version") if isinstance(pkg, dict) else None
         if os.environ.get(env):
             out[lang] = shlex.split(os.environ[env])
         elif node and version == pins[package]:

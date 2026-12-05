@@ -4,7 +4,6 @@ tool). The list of them; a task's page (its triggers, inputs and runs); a run's 
 the Bot's answers, the chats it started and how they are). Each read from the Bot's host and set there."""
 import datetime
 import json
-import os
 import time
 
 import gi
@@ -13,12 +12,12 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 
-from baudelib import wire, wording  # noqa: E402
+from baudelib import paths, wire, wording  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
-from baudelib.tasks import LOG_SHOWN, MAX_EVERY, MIN_EVERY, number_of  # noqa: E402
+from baudelib.tasks import LOG_SHOWN, MAX_EVERY, MIN_EVERY  # noqa: E402
 from markdownview import CodeBlock  # noqa: E402
 from panels import natural_height  # noqa: E402
-from widgets import INSIDE_GAP, Spinner, check_row, load_settings, save_settings, themed_icon  # noqa: E402
+from widgets import INSIDE_GAP, Spinner, field_row, load_settings, save_settings, themed_icon  # noqa: E402
 
 PAGE = wording.say("tasks.title")
 DAY_NAMES = tuple(wording.say(f"tasks.{d}") for d in ("mon", "tue", "wed", "thu", "fri", "sat", "sun"))
@@ -33,7 +32,6 @@ STATUS_ICONS = {"done": "object-select-symbolic", "failed": "dialog-error-symbol
                 "skipped": "go-next-symbolic", "asking": "baude-waiting-symbolic"}
 GOING = ("running", "asking")
 REPORTS_S = 3600  # (a run's page looks for what the chats it started said till this long after it's over, at most)
-INVALID = object()  # (a number field's value while its text isn't a number)
 
 
 def branch_icon():
@@ -44,14 +42,10 @@ def kind_icon(kind):
     return {"schedule": "alarm-symbolic", "git_push": branch_icon()}.get(kind)
 
 
-def when(t):
+def trigger_said(t):
     """What fires a trigger, said: every 2 hours; weekdays at 09:00; push to main in ~/site."""
     if t.get("kind") == "git_push":
-        repo = t.get("repo") or ""
-        home = os.path.expanduser("~")
-        if repo == home or repo.startswith(home + os.sep):
-            repo = "~" + repo[len(home):]
-        return wording.say("tasks.push_to", branch=t.get("branch") or "", repo=repo)
+        return wording.say("tasks.push_to", branch=t.get("branch") or "", repo=paths.tilde(t.get("repo") or ""))
     if t.get("every"):
         m = t["every"]
         return wording.say("tasks.every_hours", n=m // 60) if m % 60 == 0 and m >= 120 else (
@@ -85,11 +79,6 @@ def ran_at(run, clock=None, short=False):
     """When a run started, as its host's clock had it then (its own offset), else as it has it now."""
     offset = run.get("offset")
     return stamp(run.get("started"), {"offset": offset} if isinstance(offset, int) else clock, short)
-
-
-def took(seconds):
-    s = int(round(seconds or 0))
-    return wording.say("tasks.seconds", n=s) if s < 60 else wording.say("tasks.minutes_took", m=s // 60, s=s % 60)
 
 
 def status_icon(run):
@@ -179,6 +168,8 @@ class TasksPage(Gtk.Box):
         self.tasks, self.task, self.runs, self.run, self.log, self.bot = [], None, [], None, [], None
         self.drawn, self.tail = None, None  # (the run drawn: (its id, how many lines, its last); the block last drawn)
         self.chats_drawn = None  # (the chats it started, as they were drawn: chats_now's)
+        self.output, self.spoke, self.output_set = None, False, None  # (its Output; whether it's said anything; Output
+        # opened or closed by hand: (the run's id, opened))
         self.wrap = load_settings().get("task_log_wrap", True) is not False  # (its output and errors wrapped)
         self.stack = Gtk.Stack(vexpand=True, transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         self.append(self.stack)
@@ -414,7 +405,7 @@ class TasksPage(Gtk.Box):
         else:
             lb = self.listbox(g)
             for tr in t["triggers"]:
-                row = Adw.ActionRow(title=GLib.markup_escape_text(when(tr)))
+                row = Adw.ActionRow(title=GLib.markup_escape_text(trigger_said(tr)))
                 row.add_prefix(Gtk.Image(icon_name=kind_icon(tr["kind"])))
                 if tr.get("error"):
                     warn = Gtk.Image(icon_name="dialog-warning-symbolic", tooltip_text=tr["error"])
@@ -503,7 +494,7 @@ class TasksPage(Gtk.Box):
         facts = [r.get("error") or wording.say("tasks.status", status=r["status"]),
                  wording.say(kind.get(r.get("kind"), "tasks.by_hand"))]
         if r.get("ended"):
-            facts.append(took(r.get("seconds")))
+            facts.append(wording.span(r.get("seconds")))
         facts.append(r.get("version") or "")
         line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         said = Gtk.Box(spacing=6)
@@ -519,12 +510,13 @@ class TasksPage(Gtk.Box):
         if n is None:
             while (c := self.run_body.get_first_child()) is not None:
                 self.run_body.remove(c)
-            self.tail, n = None, 0
+            self.tail, n, self.output, self.spoke = None, 0, None, False
         else:
             self.run_body.remove(self.run_body.get_first_child())
         self.run_body.prepend(line)
         for x in log[n:]:
             self.log_line(x)
+        self.fold_output()  # (its state now: a run that's failed since, its Output opened)
         self.drawn = (r["id"], len(log), log[-1] if log else None)
 
     def chats_now(self):
@@ -572,29 +564,70 @@ class TasksPage(Gtk.Box):
         self.drawn = None
         self.draw_run()
 
+    def flow(self, w):
+        """A part of the run's log, in order, above its Output (which stays at the foot)."""
+        out = getattr(self, "output", None)
+        if out is not None and out.get_parent() is self.run_body:
+            self.run_body.insert_child_after(w, out.get_prev_sibling())
+        else:
+            self.run_body.append(w)
+
+    def output_box(self):
+        """Its raw output and errors under Output at the run's foot, made as the first comes (#529)."""
+        out = getattr(self, "output", None)
+        if out is None or out.get_parent() is not self.run_body:
+            out = self.output = Gtk.Expander(child=Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6),
+                                             css_classes=["task-output"])
+            out.lines, out.folding = 0, False
+            out.connect("notify::expanded", lambda o, _p: None if o.folding else setattr(
+                self, "output_set", ((self.run or {}).get("id"), o.get_expanded())))  # (by hand: kept, redrawn too)
+            self.run_body.append(out)
+        return out
+
+    def fold_output(self):
+        """Output folded, as a subagent's thinking is, unless the run failed or its script said nothing (then it's
+        all there is); never changed once it's been opened or closed by hand."""
+        out = getattr(self, "output", None)
+        if out is None:
+            return
+        rid, set_ = getattr(self, "output_set", None) or (None, None)
+        out.folding = True
+        out.set_expanded(set_ if rid == (self.run or {}).get("id") and rid is not None else
+                         (self.run or {}).get("status") == "failed" or not self.spoke)
+        out.folding = False
+
     def log_line(self, x):
         """One line of the run's log added: output and errors run together in a code block of their own (errors in
         the error colour), each ask of the Bot and its answer a card, and what each chat it started said as its turn
         ended (told the Bot too), the rest plain lines."""
         k, text = x.get("kind"), x.get("text") or ""
-        if k in ("out", "err"):
+        if k in ("out", "err"):  # (its raw output: under Output, folded, as a subagent's thinking is: #529)
+            out = self.output_box()
             if self.tail is not None and self.tail[0] == k:
                 self.tail[2].append(text)
                 self.tail[1].set_code("\n".join(self.tail[2]))
-                return
-            block = CodeBlock(text, wrap=self.wrap)
-            if k == "err":
-                block.label.add_css_class("error")
-            self.run_body.append(block)
-            self.tail = (k, block, [text])
+            else:
+                block = CodeBlock(text, wrap=self.wrap)
+                if k == "err":
+                    block.label.add_css_class("error")
+                out.get_child().append(block)
+                self.tail = (k, block, [text])
+            out.lines += 1
+            out.set_label(wording.say("tasks.output_lines", n=out.lines))
+            if out.lines == 1:
+                self.fold_output()
             return
-        self.tail = None
+        if k == "say":  # (what its script says: a message, Markdown, in order)
+            self.spoke = True
+            import markdownview
+            self.flow(markdownview.MarkdownView(text))
+            return
         if k == "warning":  # (a variable bound to what wasn't there as it started)
             line = Gtk.Box(spacing=6)
             line.append(warning_icon(None))
             line.append(Gtk.Label(label=text, xalign=0, wrap=True, selectable=True, hexpand=True,
                                   wrap_mode=Pango.WrapMode.WORD_CHAR))
-            self.run_body.append(line)
+            self.flow(line)
             return
         if k in ("ask", "answer", "agent"):
             bot = self.bot or wording.say("sidebar.bot")
@@ -617,9 +650,9 @@ class TasksPage(Gtk.Box):
             inner.append(Gtk.Label(label=said, xalign=0, wrap=True, selectable=True,
                                    wrap_mode=Pango.WrapMode.WORD_CHAR))
             card.append(inner)
-            self.run_body.append(card)
+            self.flow(card)
             return
-        self.run_body.append(Gtk.Label(label=text, xalign=0, wrap=True, selectable=True,
+        self.flow(Gtk.Label(label=text, xalign=0, wrap=True, selectable=True,
                                        wrap_mode=Pango.WrapMode.WORD_CHAR))
 
     # ---- dialogs
@@ -740,50 +773,12 @@ class TasksPage(Gtk.Box):
         dlg.present(self.win)
         return dlg
 
-    def field_row(self, f):
-        """(an input's row, as a setting's: a check box, a drop-down or an entry beside a title that wraps, as its label
-        may be long; its value as it's read (None: a number left empty, nothing to send; INVALID: not a number); whether
-        it's fit to run; its entry, if it has one)"""
-        title = f.get("label") or f["name"]
-        if f["type"] == "bool":
-            row, check = check_row(title, f.get("default"))
-            return row, check.get_active, lambda: True, None
-        if f["type"] == "choice":
-            choices = f.get("choices") or [""]
-            row = Adw.ComboRow(title=title, use_markup=False, model=Gtk.StringList.new(choices))
-            if f.get("default") in choices:
-                row.set_selected(choices.index(f["default"]))
-            return row, lambda: choices[row.get_selected()], lambda: True, None
-        default = f.get("default")
-        number = f["type"] == "number"
-        entry = Gtk.Entry(valign=Gtk.Align.CENTER, width_request=150, hexpand=False,
-                          input_purpose=Gtk.InputPurpose.NUMBER if number else Gtk.InputPurpose.FREE_FORM,
-                          text="" if default is None else repr(default) if number else str(default))
-        row = Adw.ActionRow(title=title, use_markup=False, activatable_widget=entry)
-        row.add_suffix(entry)
-        if not number:
-            return row, entry.get_text, lambda: True, entry
-
-        def read():
-            try:
-                return number_of(entry.get_text())
-            except ValueError:
-                return INVALID
-
-        def valid():
-            n = read()
-            return n is not INVALID and (n is not None or not f.get("required"))
-        entry.connect("changed", lambda e: (e.remove_css_class if valid() else e.add_css_class)("error"))
-        if not valid():
-            entry.add_css_class("error")
-        return row, read, valid, entry
-
     def run_form(self, t):
         """Run t, its inputs filled here first, each a row as the settings have them."""
         group = Adw.PreferencesGroup()
         read, valid, entries = {}, [], []
         for f in t.get("form") or []:
-            row, read[f["name"]], ok, entry = self.field_row(f)
+            row, read[f["name"]], _write, ok, entry = field_row(f)
             valid.append(ok)
             group.add(row)
             if entry is not None:

@@ -8,8 +8,8 @@ and turns in chatparts.py; the box a message is written in, in composerview.py; 
 panels.py; the large view in lightbox.py; a chat's selection and ⌘F in chatfind.py; dropdowns, pickers and ⌘K in
 pickers.py; the CSS, the theme and the accent in theming.py; the mesh's dialogs in meshui.py.
 """
+import datetime
 import glob
-import json
 import math
 import os
 import re
@@ -17,7 +17,6 @@ import struct
 import weakref
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import traceback
@@ -38,8 +37,9 @@ from lookup import find_spans, full_time  # noqa: E402,F401
 import pointers  # noqa: E402
 import fontsetup  # noqa: E402  (the code font, and its size beside the prose)
 from baudelib import tokens  # noqa: E402  (the measures and colours below: schema/tokens, the Android app's too)
+from baudelib import paths  # noqa: E402
 from baudelib import icons  # noqa: E402  (schema/icons: every app's icons, the Android app's too)
-from baudelib import wording  # noqa: E402
+from baudelib import atomicfile, wording  # noqa: E402
 
 
 # the sizes for what's drawn here: the text's, and an icon's in px (16 at 1.0); Baude's Settings → Size sets them
@@ -231,6 +231,8 @@ class PickList:
     def _row(self):
         line = Gtk.Box(spacing=8, margin_start=4, margin_end=4, margin_top=2, margin_bottom=2)
         line.append(RefIcon())
+        # (a Bot's picture in its logo's place, its initials till it has one: an item's face, bind_ref; #476)
+        line.append(Adw.Avatar(size=scales["icon_px"], show_initials=True, valign=Gtk.Align.CENTER, visible=False))
         name = Gtk.Label(xalign=0, css_classes=["heading"], ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=36)
         line.append(name)
         line.append(Gtk.Label(xalign=0, css_classes=["dim-label", "caption"], ellipsize=self.about_ellipsis,
@@ -239,7 +241,11 @@ class PickList:
 
     def _bind(self, li):
         icon = li.get_child().get_first_child()
-        name = icon.get_next_sibling()
+        face = icon.get_next_sibling()
+        face.set_visible(False)  # (a row's, reused: a logo, unless what it shows now has a face)
+        face.face_of = None  # (a picture still coming for what it showed before: not put in)
+        icon.set_visible(True)
+        name = face.get_next_sibling()
         self.bind(int(li.get_item().get_string()), icon, name, name.get_next_sibling())
         icon.queue_draw()
 
@@ -295,8 +301,17 @@ class PickList:
 
     @staticmethod
     def bind_ref(item, icon, name, where):
-        """Fill a row with a SearchSpace item: logo, label/surface, kind · summary, and its time tooltip."""
+        """Fill a row with a SearchSpace item: logo (or its face: a Bot's picture, face(avatar) putting it in), label/
+        surface, kind · summary, and its time tooltip."""
         icon.icon = item["icon"]
+        if item.get("face") is not None:
+            avatar = icon.get_next_sibling()
+            avatar.set_size(scales["icon_px"])
+            avatar.set_text(item.get("label") or item["surface"])
+            avatar.set_custom_image(None)
+            avatar.set_visible(True)
+            icon.set_visible(False)
+            item["face"](avatar)
         name.set_text(item.get("label") or item["surface"])
         where.set_text(f"{item['what']} · {item['summary']}")
         time_tip(where, item.get("at"), item.get("ago"))
@@ -354,8 +369,7 @@ ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.6, 2.5, 0.1
 # --------------------------------------------------------------- settings --
 
 def _settings_path():
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.path.join(base, "baude", "settings.json")
+    return paths.config_dir("baude", "settings.json")
 
 
 SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader", "referencer_agent_model": "signal_model",
@@ -366,11 +380,7 @@ SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader",
 
 
 def load_settings():
-    try:
-        with open(_settings_path()) as f:
-            settings = json.load(f)
-    except (OSError, ValueError):
-        return {}
+    settings = atomicfile.read_json(_settings_path(), {})
     for old, new in SETTINGS_RENAMED.items():
         if old in settings and new not in settings:
             settings[new] = settings[old]
@@ -382,20 +392,11 @@ def save_settings(**changes):
     written (watch_settings) never reads half of it. Made new (Baude's or Record's first save), full-width text is on."""
     fresh = {} if os.path.exists(_settings_path()) else {"full_width": True}
     settings = {**fresh, **load_settings(), **changes}
-    path, written = os.path.realpath(_settings_path()), None  # (a link to it kept a link)
+    path = os.path.realpath(_settings_path())  # (a link to it kept a link)
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with tempfile.NamedTemporaryFile("w", dir=os.path.dirname(path), prefix=".settings-", suffix=".json",
-                                         delete=False) as f:
-            written = f.name
-            json.dump(settings, f, indent=2)
-        os.replace(written, path)
+        atomicfile.write_json(path, settings, mode=0o600, indent=2)  # (a full disk: kept in memory, said once)
     except OSError:
-        if written is not None and os.path.exists(written):
-            try:
-                os.remove(written)
-            except OSError:
-                pass
+        pass
     if _watch["seen"] is not None:  # (this process's own change: no news to it)
         _watch["seen"].update({k: v for k, v in changes.items() if k in SHARED_SETTINGS})
 
@@ -909,10 +910,41 @@ def open_record(widget, args=()):
     GLib.timeout_add(500, look)
 
 
+TOAST_LOG = deque(maxlen=100)  # ([when, its words, the toast]: the notices shown lately, newest last: healthlight's Recent)
+
+
+def log_toast(toast):
+    """toast kept in TOAST_LOG (one shown again: its entry moved to the end, its time now), unless it's one not kept
+    (baude_unlogged: the zoom level's, say). Its button still works from the log: the toast is kept itself."""
+    if getattr(toast, "baude_unlogged", False):
+        return
+    for entry in list(TOAST_LOG):
+        if entry[2] is toast:
+            TOAST_LOG.remove(entry)
+    words = re.sub(r"<[^>]+>", "", toast.get_title() or "")
+    TOAST_LOG.append([time.time(), words, toast])
+
+
+def toast_log(overlay):
+    """overlay (a window's toasts, an Adw.ToastOverlay: a final type, so not subclassed) with each toast it shows kept
+    in TOAST_LOG as well, to go back to (BaudeInternal#521). Returns it."""
+    shown = overlay.add_toast
+    overlay.add_toast = lambda toast: (log_toast(toast), shown(toast))[1]
+    return overlay
+
+
 def toast(widget, text):
     root = widget.get_root()
     if root is not None and hasattr(root, "toasts"):
         root.toasts.add_toast(Adw.Toast(title=text, timeout=2))
+
+
+def copy_button(text, toast_key=None, tip="common.copy", **props):
+    """A flat Copy button: text() on the clipboard as it's clicked, then toast_key's words toasted (None: none)."""
+    button = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=wording.say(tip), css_classes=["flat"], **props)
+    button.connect("clicked", lambda b: (b.get_clipboard().set(text()),
+                                         toast_key and toast(b, wording.say(toast_key))))
+    return button
 
 
 def settings_page():
@@ -924,6 +956,21 @@ def settings_page():
             clamp.set_maximum_size(100_000)
             clamp.set_tightening_threshold(100_000)
     return page
+
+
+def scroll_end(adj):
+    """The furthest an adjustment scrolls: its upper less its page."""
+    return adj.get_upper() - adj.get_page_size()
+
+
+def from_end(adj):
+    """How far an adjustment is from its end: what's below (or right of) the view."""
+    return scroll_end(adj) - adj.get_value()
+
+
+def at_end(adj, slack=1):
+    """Whether an adjustment is scrolled to its end, to within slack px."""
+    return from_end(adj) <= slack
 
 
 def paned_rule(paned):
@@ -1305,6 +1352,15 @@ INSIDE_GAP = tokens.px("gap.inside")  # (the inside, set this far into the frame
 # window's edge)
 
 
+def over_window(widget):
+    """widget a view over the whole window (☰ → Kubernetes, Databases, Docker, Terminal): drawn as the window's frame
+    is (CSS's .baude-frame, its inside set into it), and kept so over a theme's scene, where the window's own frame is
+    see-through (.over-window: themeskin's; BaudeInternal#422). Returns it."""
+    widget.add_css_class("baude-frame")
+    widget.add_css_class("over-window")
+    return widget
+
+
 def inside(widget, start=True, end=True, under_bar=False):
     """widget made the inside of the window (the box the work's read and written in, square, set into the frame:
     CSS's .baude-inside), its edges INSIDE_GAP in (start, end: on that side; a pane beside it has its own gap), its
@@ -1395,6 +1451,56 @@ def check_row(title, active):
     return row, check
 
 
+def field_row(f, wide_text=False):
+    """One TaskField as a setting row: (row, read(), write(value), valid(), entry).
+    bool: a check box before its title (check_row); choice: a drop-down; number: an entry at the row's end, marked
+    error while it isn't a finite number (or is empty when required), read() returning None when empty and its raw
+    text while invalid; text: an Adw.EntryRow filling the row's width (wide_text) or a Gtk.Entry beside a wrapping
+    title."""
+    from baudelib.tasks import number_of
+    title, default, kind = f.get("label") or f["name"], f.get("default"), f["type"]
+    if kind == "bool":
+        row, check = check_row(title, default)
+        return row, check.get_active, lambda v: check.set_active(bool(v)), lambda: True, None
+    if kind == "choice":
+        choices = f.get("choices") or [""]
+        row = Adw.ComboRow(title=title, use_markup=False, model=Gtk.StringList.new(choices))
+        if default in choices:
+            row.set_selected(choices.index(default))
+        return (row, lambda: choices[row.get_selected()],
+                lambda v: v in choices and row.set_selected(choices.index(v)), lambda: True, None)
+    text = "" if default is None else str(default)
+    if kind != "number" and wide_text:
+        row = Adw.EntryRow(title=title, use_markup=False, text=text)
+        return row, row.get_text, lambda v: row.set_text("" if v is None else str(v)), lambda: True, row
+    number = kind == "number"
+    entry = Gtk.Entry(valign=Gtk.Align.CENTER, width_request=150, hexpand=False,
+                      input_purpose=Gtk.InputPurpose.NUMBER if number else Gtk.InputPurpose.FREE_FORM, text=text)
+    row = Adw.ActionRow(title=title, use_markup=False, activatable_widget=entry)
+    row.add_suffix(entry)
+    write = lambda v: entry.set_text("" if v is None else str(v))  # noqa: E731
+    if not number:
+        return row, entry.get_text, write, lambda: True, entry
+
+    def read():
+        try:
+            return number_of(entry.get_text())
+        except ValueError:
+            return entry.get_text()
+
+    def valid():
+        try:
+            n = number_of(entry.get_text())
+        except ValueError:
+            return False
+        return n is not None or not f.get("required")
+
+    entry.connect("changed", lambda e: (e.remove_css_class if valid() else e.add_css_class)("error"))
+    if not valid():
+        entry.add_css_class("error")
+    return row, read, write, valid, entry
+
+
 def themed_icon(name, fallback):
     """name if the current icon theme has it, else fallback (themes differ: Yaru vs Adwaita)."""
     ensure_icons()
@@ -1420,6 +1526,14 @@ def time_ago(at, now=None):
         if secs >= n:
             return said(secs // n)
     return wording.say("time.just_now")
+
+
+def clock_when(at):
+    """When something was, by the clock: 09:12 today, Mon 09:12 in the week before, else 3 Nov."""
+    at, today = datetime.datetime.fromtimestamp(at), datetime.date.today()
+    if at.date() == today:
+        return f"{at:%H:%M}"
+    return f"{at:%a %H:%M}" if (today - at.date()).days < 7 else f"{at.day} {at:%b}"
 
 
 def say_time(label, at, before="", after="", markup=False):
@@ -1516,14 +1630,9 @@ def keep_times(widget):
 
 def pretty_path(path):
     """A folder as people say it: the home folder is ~ and what's in it starts with ~/."""
-    home = os.path.expanduser("~").rstrip("/")
-    if not path:
-        return path
-    if path.rstrip("/") == home:
+    if path and path.rstrip("/") == os.path.expanduser("~").rstrip("/"):
         return HOME_NAME
-    if path.startswith(home + "/"):
-        return "~" + path[len(home):]
-    return path
+    return paths.tilde(path)
 
 
 FIND_RGB = (0xF6, 0xD3, 0x2D)  # what Find matches are highlighted with in labels and the schema's cards: Adwaita's yellow 3
@@ -1579,6 +1688,7 @@ ZOOM_MODS = ("<Control>", "<Meta>") if sys.platform == "darwin" else ("<Control>
 
 SETTINGS_KEY = "<Meta>comma" if sys.platform == "darwin" else "<Control>comma"  # (⌘, as a Mac app's Settings…)
 FEEDBACK_KEY = "<Meta>period" if sys.platform == "darwin" else "<Control>period"  # (Send Feedback…, over whatever's open)
+MAXIMISE_KEY = "<Control><Shift>Return <Control><Shift>KP_Enter"  # (the chat alone, and back: as terminals maximise)
 META_KEY = "<Control>m"  # (Meta shown and focused, or closed if open; Control on macOS too: ⌘M is Minimize)
 
 

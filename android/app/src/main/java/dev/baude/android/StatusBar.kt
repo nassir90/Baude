@@ -1,6 +1,5 @@
 package dev.baude.android
 
-import android.widget.Toast
 import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -56,7 +55,7 @@ import kotlin.math.floor
 @Composable
 fun Modifier.tip(text: String, onClick: (() -> Unit)? = null): Modifier {
     val ctx = LocalContext.current
-    val show = { Toast.makeText(ctx, text, Toast.LENGTH_LONG).show() }
+    val show = { toast(text, long = true, log = false, ctx = ctx) }
     val tipped = this.semantics { contentDescription = text }
     return if (onClick != null) tipped.combinedClickable(onClick = onClick, onLongClick = show)
     else tipped.pointerInput(text) { detectTapGestures(onLongPress = { show() }) }

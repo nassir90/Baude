@@ -202,11 +202,7 @@ private val APP_LOGOS = mapOf("host" to Adwaita.AppBaude, "baude" to Adwaita.App
 private val PROFILED = listOf("host", "baude", "record")
 private const val WEEKS = 53
 
-private fun saidSize(n: Long?): String = when {
-    n == null -> "–"
-    n >= 1L shl 30 -> Wording.Telemetry.sizeGb(gb = String.format(Locale.ROOT, "%.1f", n / (1L shl 30).toDouble()))
-    else -> Wording.Images.sizeMb(mb = String.format(Locale.ROOT, "%.0f", n / (1L shl 20).toDouble()))
-}
+private fun saidSize(n: Long?): String = formatBytes(n, ByteStyle.MEMORY)
 
 private fun pressureSaid(s: Msg.TelemetrySample): String? =
     s.memoryPressure?.let { Wording.byKey["telemetry.pressure_$it"] ?: it }
@@ -306,17 +302,8 @@ private fun pickedSaid(k: Msg.TelemetryPick): String {
     val secs = String.format(Locale.ROOT, "%.1f", k.seconds?.toDouble() ?: 0.0)
     val from = k.from?.toDouble()
     val to = k.to?.toDouble()
-    return if (from != null && to != null) Wording.Telemetry.pickedWindow(seconds = secs, span = saidSpan(to - from), ago = ago(to.toLong()))
+    return if (from != null && to != null) Wording.Telemetry.pickedWindow(seconds = secs, span = span(to - from), ago = ago(to.toLong()))
     else Wording.Telemetry.pickedBy(seconds = secs)
-}
-
-private fun saidSpan(seconds: Double): String {
-    val s = seconds.toLong()
-    return when {
-        s >= 3600 -> Wording.Time.hoursMinutes(hours = s / 3600, minutes = s % 3600 / 60)
-        s >= 60 -> Wording.Time.minutesSeconds(minutes = s / 60, seconds = s % 60)
-        else -> Wording.Time.seconds(seconds = s)
-    }
 }
 
 /** A count (telemetryview.count_row): its process's logo, its name, how many times (and a screen's time in front;
@@ -328,7 +315,7 @@ private fun CountRow(c: Msg.TelemetryCount, slow: Boolean) {
     val secs = c.seconds?.toDouble() ?: 0.0
     val values = listOfNotNull(
         if (slow) Wording.Telemetry.averageMs(ms = String.format(Locale.ROOT, "%.1f", 1000 * secs / maxOf(1L, n)))
-        else if (c.kind == "screen" && secs > 0) saidSpan(secs) else null,
+        else if (c.kind == "screen" && secs > 0) span(secs) else null,
         Wording.Telemetry.errorTimes(count = n))
     ActionRow(countTitle(c), null, titleLines = 3,
         prefix = { Icon(APP_LOGOS[c.app] ?: Adwaita.AppBaude, null, tint = k.fg, modifier = Modifier.size(16.dp.icon)) },
@@ -344,11 +331,11 @@ private val LINK_SHOWN = setOf("down", "failed", "up") // (what the device did i
  * which host, and how it went (its place, how long it was up, the tries, what the device was doing, the error). */
 internal fun linkSaid(r: Msg.TelemetryLink): Pair<String, String> {
     val name = r.name ?: r.host ?: "–"
-    val title = if (r.kind == "up") Wording.Telemetry.linkUp(name = name, down = saidSpan(r.downSeconds?.toDouble() ?: 0.0))
+    val title = if (r.kind == "up") Wording.Telemetry.linkUp(name = name, down = span(r.downSeconds?.toDouble() ?: 0.0))
     else if (r.kind == "down") Wording.Telemetry.linkDown(name = name, reason = r.reason ?: "–")
     else Wording.Telemetry.linkFailed(name = name, reason = r.reason ?: "–")
     val bits = listOf(r.place,
-        r.upSeconds?.takeIf { r.kind == "down" }?.let { Wording.Telemetry.linkWasUp(span = saidSpan(it.toDouble())) },
+        r.upSeconds?.takeIf { r.kind == "down" }?.let { Wording.Telemetry.linkWasUp(span = span(it.toDouble())) },
         r.attempts?.toLong()?.takeIf { r.kind != "down" && it > 0 }?.let { Wording.Telemetry.linkTries(count = it) },
         r.cause, r.error?.take(80)?.ifEmpty { null })
     return title to bits.filterNotNull().joinToString(" · ")
@@ -421,12 +408,7 @@ private fun valueRow(title: String, value: String?, slug: String? = null, ago: S
 }
 
 /** A size, a change in one too (telemetryview.said_bytes): kB under a MB. */
-internal fun saidBytes(n: Long): String {
-    val sign = if (n > 0) "+" else if (n < 0) "−" else ""
-    val a = kotlin.math.abs(n)
-    return sign + if (a >= 1L shl 20) saidSize(a)
-    else Wording.Images.sizeKb(kb = String.format(Locale.ROOT, if (a < 10240) "%.1f" else "%.0f", a / 1024.0))
-}
+internal fun saidBytes(n: Long): String = formatBytes(n, ByteStyle.MEMORY, signed = true)
 
 /** A process's Memory row's subtitle (telemetryview.memory_said): its memory (the phone's total PSS, else its
  * resident) and its Python objects, or the last trim level its phone asked for. */
@@ -607,7 +589,9 @@ fun TelemetryPage() {
         BoxedList(listOf<@Composable () -> Unit>(
             valueRow(Wording.NewSession.host, Mesh.label(hostId)),
             { SwitchRow(Wording.Telemetry.collect, null, state?.on == true, enabled = state != null) { set(Msg.TelemetrySet(on = it)) } },
-        ), "") { it() }
+        ) + listOfNotNull<@Composable () -> Unit>(state?.machine?.let { on -> { // (the machine alone, each minute: #473)
+            SwitchRow(Wording.Telemetry.sampleMachine, Wording.Telemetry.sampleMachineTip, on) { set(Msg.TelemetrySet(machine = it)) }
+        } }), "") { it() }
         if (error != null) {
             BoxedList(listOf(Msg.Error.from(error).said.orEmpty()), "") { ActionRow(it, null) }
             return@Column
@@ -629,8 +613,9 @@ fun TelemetryPage() {
                 BoxedList(u.models.orEmpty(), "") { m -> modelExpander(m, named(m.model), m.model?.let { modelSlug(it, models) })() }
             }
         }
-        if (state?.on == false) BoxedList(listOf(Wording.Telemetry.off), "") { ActionRow(it, null) }
-        metrics?.takeIf { state?.on == true }?.let { Msg.TelemetryReadReply.from(it).metrics.orEmpty().lastOrNull() }?.let { s ->
+        val machine = state?.on == true || state?.machine == true
+        if (state != null && !machine) BoxedList(listOf(Wording.Telemetry.off), "") { ActionRow(it, null) }
+        metrics?.takeIf { machine }?.let { Msg.TelemetryReadReply.from(it).metrics.orEmpty().lastOrNull() }?.let { s ->
             Heading(Wording.Telemetry.machine)
             val rows = ArrayList<@Composable () -> Unit>()
             s.load?.takeIf { it.isNotEmpty() }?.let { l ->
@@ -640,6 +625,12 @@ fun TelemetryPage() {
             s.swapTotal?.takeIf { it.toLong() > 0 }?.let { t -> rows.add(valueRow(Wording.Telemetry.swap,
                 Wording.Telemetry.memoryOf(used = saidSize(s.swapUsed?.toLong()), total = saidSize(t.toLong())))) }
             pressureSaid(s)?.let { rows.add(valueRow(Wording.Telemetry.memoryPressure, it)) }
+            s.diskTotal?.let { t -> rows.add(valueRow(Wording.Telemetry.disk, // (its disk, reads and writes, battery: #549)
+                Wording.Telemetry.memoryOf(used = saidSize(s.diskUsed?.toLong()), total = saidSize(t.toLong())))) }
+            if (s.diskRead != null && s.diskWrite != null) rows.add(valueRow(Wording.Telemetry.diskActivity,
+                Wording.Telemetry.diskRates(read = saidSize(s.diskRead.toLong()), written = saidSize(s.diskWrite.toLong()))))
+            s.battery?.let { b -> rows.add(valueRow(Wording.Telemetry.battery,
+                if (s.batteryCharging == true) Wording.Telemetry.batteryCharging(n = b.toLong()) else Wording.Telemetry.batteryLevel(n = b.toLong()))) }
             BoxedList(rows, "") { it() }
             val order = APP_NAMES.keys.toList()
             val procs = procsAt?.procs.orEmpty().filter { it.app in APP_NAMES }

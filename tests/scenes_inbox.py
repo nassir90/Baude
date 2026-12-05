@@ -327,7 +327,7 @@ def _(app):
     return win
 
 
-@scene("inbox-ask-route", "Route to…: have a model answer, or send it to a Bot", size=SIZE)
+@scene("inbox-ask-route", "Forward…: every Bot in the mesh, searched for, a message with it (BaudeInternal#436)", size=SIZE)
 def _(app):
     win, page = opened(app, "deploy", whole=False)
     at_foot(page)
@@ -478,6 +478,30 @@ def _(app):
     return chat_opened(app)[0]
 
 
+@scene("inbox-chat-ask-thread", "A chat's own ask with its thread: what the person asked under it, and the chat's "
+                                "reply as a normal thread's message (reply_ask: its name over its text, no bubble), "
+                                "the ask waiting on their press again (BaudeInternal#478)", size=SIZE)
+def _(app):
+    win = base(app, keys=())
+    aid = chat_ask(win)
+    ib = P.NET["lab"][0].inbox
+    with ib.lock:
+        ask, now = ib.asks[aid], time.time()
+        ask.setdefault("comments", []).extend([
+            {"id": "q1", "text": "Does the flat array keep the merges' order when two pairs tie?", "at": now,
+             "pending": False},
+            {"id": "r1", "by": CHAT, "at": now + 1, "pending": False,
+             "text": "Yes: ties go to the lower id, as before. `test_merge_ties` covers it, and the ids match the old "
+                     "tokenizer's on the whole corpus."}])
+    ib.tell(ask)
+    win.open_inbox()
+    page = win.open_ask(P.NET["lab"][1].key, aid)
+    pictures(win)
+    tall(win, page.scroll, page.view)
+    T.pump(0.5)
+    return win
+
+
 @scene("inbox-chat-stopped", "A chat's own ask whose chat was archived: struck through, its buttons off", size=SIZE)
 def _(app):
     return chat_opened(app, stop=True)[0]
@@ -530,8 +554,10 @@ def _(app):
     return win
 
 
-@scene("inbox-running", "The Inbox's Running: each chat at a turn with its model and host, a Bot's task's run under "
-                       "it, and the hosts filter beside the heading", size=SIZE)
+@scene("inbox-running", "The Inbox's Running: each chat at a turn with its model and host, what it's doing under it "
+                       "(its latest tool calls, the older dimmed) and what it looks at (its browser's page, its "
+                       "terminal: #492), a Bot's task's run under it, and the hosts "
+                       "filter beside the heading", size=SIZE)
 def _(app):
     win = base(app, keys=())
     server = P.NET["lab"][0]
@@ -540,13 +566,23 @@ def _(app):
     with server.lock:
         was = busy.busy
         busy.busy = True
+        busy.doing = [{"text": "Ran cargo bench --bench tokenize", "at": time.time() - 20},
+                      {"text": "Edit fast.rs", "at": time.time()}]
+        busy.turn_began = time.time() - 60
+        busy.peeks = {"browser": {"at": time.time()}, "terminal": {"at": time.time(), "id": "1.1"}}
+        with open(os.path.join(fix(), "tea-after.png"), "rb") as f:  # (its browser's page and its terminal, as
+            page = base64.b64encode(f.read()).decode()                # peek finds them: #492)
+        server.peek = lambda _peeks, _browser: {"browser": {"jpeg": page, "w": 240, "h": 150}, "terminal": [
+            "$ cargo bench --bench tokenize", "tokenize  time: [2.12 s 2.14 s 2.17 s]",
+            "          change: -29.1% (p = 0.00 < 0.05)"]}
         server.tasks.running["run-scene"] = {"sid": bot.id, "task": "t-scene", "name": "Nightly deploy check",
                                              "proc": None, "token": "x", "stop": None, "started": time.time()}
         server.changed()
 
     def gone(*_):
         with server.lock:
-            busy.busy = was
+            busy.busy, busy.doing, busy.peeks = was, [], {}
+            del server.peek
             server.tasks.running.pop("run-scene", None)
             server.changed()
     win.connect("unrealize", gone)
@@ -606,3 +642,117 @@ for _key in ("digest", "screens", "logo"):
               + ("Show more pressed" if _how else "cut, a taste of its pictures"), size=SIZE)(
             lambda app, k=_key, kw=_kw: previews(app, (k,), **kw))
 
+
+
+@scene("inbox-pending-finished", "Pending: a chat whose last turn ended unseen, with its blue dot at the right (gone "
+                                 "once it's opened and read), under a permission waiting", size=SIZE)
+def _(app):
+    import baudelib.client
+    win = base(app, keys=("logo",))
+    sid = P.NET["ids"]["Write the release notes for 2.4"]
+    was = baudelib.client.unseen
+    unseen = lambda s: s.get("id") == sid or was(s)  # noqa: E731  (its turn's end not seen on any head yet)
+    baudelib.client.unseen = unseen
+    if hasattr(inboxview, "turn_unseen"):
+        inboxview.turn_unseen = unseen
+    win.connect("unrealize", lambda *_: (setattr(baudelib.client, "unseen", was),
+                                         hasattr(inboxview, "turn_unseen") and setattr(inboxview, "turn_unseen", was)))
+    win.open_inbox()
+    T.pump(1.5)
+    return win
+
+
+@scene("inbox-warnings", "Warnings over Pending: subscriptions at 95% or more of a limit, with how many chats are on "
+                         "each and Dismiss; a new one said in a toast too", size=SIZE)
+def _(app):
+    import time
+    from sessionlist import network
+    win = base(app, keys=("logo",))
+    r = next(r for r in network().remotes() if getattr(r, "state", None) == "alive")
+    r.info = {**(r.info or {}), "usage_alerts": [
+        {"key": "acct-work", "provider": "claude", "name": "Work", "window": "seven_day", "percent": 95,
+         "resets": time.time() + 3 * 86400, "chats": 2},
+        {"key": "acct-team", "provider": "claude", "name": "Team", "window": "five_hour", "percent": 97,
+         "resets": time.time() + 3600, "chats": 1}]}
+    win.open_inbox()
+    T.pump(1.5)
+    return win
+
+
+def ask_reply(app, replying):
+    """A chat's own ask in it, Reply at its top right; replying: pressed, the box says so over it, quietly (#499)."""
+    from test_baude import Gtk
+    win = base(app, keys=())
+    chat_ask(win)
+    sid = P.NET["ids"][CHAT]
+    win.sidebar.on_activate(win.sidebar.list, P.session_row(win, sid))
+    T.wait_for(lambda: win.session_id == sid, "the chat open")
+    T.pump(1.5)
+    if replying:
+        go = next((b for b in T.find(win.transcript, Gtk.Button) if b.has_css_class("ask-reply")), None)
+        if go is not None:
+            go.emit("clicked")
+        win.input.get_buffer().set_text("Keep it, but call the branch tokenizer-flat and skip the full benchmark")
+    T.pump(1.0)
+    adj = win.scroller.get_vadjustment()
+    adj.set_value(adj.get_upper())
+    T.pump(0.5)
+    return win
+
+
+@scene("chat-ask-reply", "A chat's own ask in it: Reply at its top right, quiet", size=SIZE)
+def _(app):
+    return ask_reply(app, False)
+
+
+@scene("chat-ask-replying", "Reply pressed: over the box, the reply sign and the ask's subject, and ×; what's sent "
+                            "answers the ask", size=SIZE)
+def _(app):
+    return ask_reply(app, True)
+
+
+@scene("inbox-search", "The Inbox's search and its Bots and Hosts filters at its top left: \"logo\" searched for, its "
+                       "asks and chats narrowed to those that say it, the word shaded where it's found", size=SIZE)
+def _(app):
+    win = base(app, keys=ORDER)
+    win.open_inbox()
+    T.pump(1.5)
+    page = next(w for w in T.walk(win) if isinstance(w, inboxview.InboxPage))
+    if hasattr(page, "search"):
+        n = sum(c.get_visible() for c in page.cards.values())
+        page.search.set_text("logo")
+        T.pump(1.0)
+        print(f"INBOX-SEARCH cards {n} -> {sum(c.get_visible() for c in page.cards.values())}; heights {page.search.get_height()} "
+              f"{page.bots_filter().get_height()} {page.running_hosts().get_height()}", flush=True)
+    return win
+
+
+@scene("inbox-ask-attached", "An ask's box with an image attached (+, pasted or dropped), sent with what's written",
+       size=SIZE)
+def _(app):
+    win, page = opened(app, "deploy", whole=False)
+    if hasattr(page, "tray"):
+        from chatinput import Attachment
+        from scenelib import png_bytes
+        page.tray.add(Attachment("chart.png", "image", "image/png", png_bytes(160, 100, 0x3b82f6ff)))
+        page.writing.input.get_buffer().set_text("Here's the chart from staging, for comparison.")
+    at_foot(page)
+    T.pump(0.6)
+    return win
+
+
+@scene("inbox-bots-filter", "The Inbox's Bots filter open: drawn as the model picker is, a search, each Bot's picture, "
+                            "the ones picked first and a rule (BaudeInternal#565)", size=SIZE)
+def _(app):
+    win = base(app, keys=ORDER)
+    win.open_inbox()
+    T.pump(1.5)
+    page = next(w for w in T.walk(win) if isinstance(w, inboxview.InboxPage))
+    f = page.bots_filter()
+    first = f.items(win)[0][0] if f.items(win) else None
+    if first is not None:
+        f.pick([first])
+    f.popup()
+    T.pump(1.0)
+    win.keep = f.get_popover()
+    return win

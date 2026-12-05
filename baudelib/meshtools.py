@@ -12,7 +12,7 @@ import threading
 import time
 import uuid
 
-from baudelib import toolnames, wire, wording
+from baudelib import toolnames, transcripts, wire, wording
 
 NAME = "mesh"  # (its tools are mcp__mesh__hosts, ...)
 META = "Meta"  # (a head's Meta, which is no chat on a host: what its messages are from, as a phone's Meta chat is)
@@ -24,27 +24,29 @@ BACK_S = 120  # (a host gone from the mesh, restarting say, as a subagent's star
 # for this long to come back, and tried again)
 AGAIN_S = 2  # (tried again this often meanwhile)
 
-BOT = {"type": "string", "description": "A Bot's session id (yours if none's given)"}
+BOT = {"type": "string", "description": "A Bot's session id or name (yours if none's given): another Bot's, wherever "
+                                       "in the mesh it is"}  # (BaudeInternal#435: Bots read each other's)
+BOT_HOST = {"type": "string", "description": "The Bot's host's id or name; looked for on every host if none"}
+SEARCH_LIMIT, SEARCH_MAX = 20, 200  # (search_chats' hits: by default, at most)
 SCHEMAS = {
     "hosts": ("The mesh's hosts (this one first): each one's id, name, whether it's reachable now, and the models it "
               "can run (their values are what start_session's model takes).", {}, []),
     "subscriptions": ("The Claude and Codex subscriptions a host's chats run on (every reachable host's if none's "
                       "given): each one's id (what start_session's account takes; \"\" for its CLI's own sign-in), "
                       "provider, name, kind, whether it's the one a new chat on that provider's models takes "
-                      "(default), whether it's disabled (a session started on it is refused), and the models of that host "
-                      "it runs. A model in no subscription's models runs on none (Ollama's, Apple's, an endpoint's).",
+                      "(default), whether it's disabled (a session started on it is refused), the models of that host "
+                      "it runs, and how much of each of its limits is used (usage: each window, five_hour or seven_day, "
+                      "its percent used and when it resets, as last read): before starting sessions or subagents, "
+                      "prefer a subscription with room over one near its limits. A model in no subscription's models runs on none (Ollama's, Apple's, an endpoint's).",
                       {"host": {"type": "string", "description": "A host's id or name (hosts)"}}, []),
-    "start_session": ("Start a new session on a host of the mesh: a chat of its own, listed in Baude's left bar as New "
-                      "session's chats are, not one of your own native subagents (Claude Code's Agent tool, Codex's "
-                      "agents), which work inside this chat. Give it one of the host's models and a task and, unless "
-                      "wait is false, wait for its answer. It runs as a chat there, in "
-                       "cwd on that host (its home if none's given), in Auto mode unless another's asked for (Auto at "
-                       "most); a permission it asks for waits for its user (in the chat and their Inbox), never refused for want of an answer. Its "
-                       "id and its host's come back, to message it again (message_chat). To run a command or read "
-                       "a file on another machine, ssh does it, sooner and for nothing. A session is for work worth a "
-                       "chat of its own: a feature or line of work given its own session (the person asking for one, "
-                       "say), a cheaper model for a cheap task, another subscription, or a host that stays up longer "
-                       "than this chat's.",
+    "start_session": ("Start a new session on a host: a chat of its own in Baude's left bar, not one of your native "
+                      "subagents (Claude Code's Agent tool, Codex's agents). Do the work in this chat by default. Use "
+                      "a session only when the user asked for one, or for a separate line of work, a cheaper model, "
+                      "another subscription, or a host that stays up longer. To run a command or read a file on "
+                      "another machine, use ssh instead. Give it a prompt (it doesn't see this chat) and, unless wait "
+                      "is false, wait for its answer. It runs in cwd on that host (its home if none), in Auto mode "
+                      "unless you pick a lower one; permissions it needs wait for its user. Its id and host come back "
+                      "for message_chat. subscriptions shows which account has room (account).",
                        {"prompt": {"type": "string", "description": "The task, said in full: it doesn't see this chat"},
                         "host": {"type": "string", "description": "A host's id or name (hosts); this one if none"},
                         "model": {"type": "string", "description": "A model's value on that host (hosts)"},
@@ -60,38 +62,65 @@ SCHEMAS = {
                         "cwd": {"type": "string", "description": "The folder on that host it works in"},
                         "title": {"type": "string", "description": "Its title in the list"},
                         "mode": {"type": "string", "enum": list(SUBAGENT_MODES),
-                                 "description": "Its permission mode (default: auto; a model with no modes runs in "
-                                                "default)"},
+                                 "description": "Its permission mode: auto (default), or a lower one. Never above "
+                                                "auto; a model with no modes runs in default"},
                         "wait": {"type": "boolean", "description": "Wait for its answer (default true)"},
-                        "timeout_s": {"type": "integer", "description": f"How long to wait (default {WAIT_S})"}},
+                        "timeout_s": {"type": "integer",
+                                      "description": f"Seconds to wait (default {WAIT_S}, at most {WAIT_MAX_S}). If "
+                                                     "it runs out the session keeps working: read_chat shows it"},
+                        "asked": {"type": "boolean",
+                                  "description": "true only when the user, in their own words, asked for a new "
+                                                 "session for this. Never set it yourself to skip the question. "
+                                                 "Otherwise, with someone there to answer, they're asked first; if "
+                                                 "they pick Do Here, do the work in this chat"}},
                        ["prompt"]),
     "chats": ("The chats on a host (this one if none's given), newest first: each one's id, title, state, and its "
               "Bot's name if it's a Bot.",
               {"host": {"type": "string", "description": "A host's id or name"},
                "bots": {"type": "boolean", "description": "Only Bots"}}, []),
-    "bot_docs": ("List your Bot's docs tree, read one document, or write one. Its memory is Home.md within docs/. "
-                 "A Bot's subchat uses the Bot's host even when it runs elsewhere in the mesh.",
-                 {"action": {"type": "string", "enum": ["list", "read", "write"]},
+    "bot_docs": ("List your Bot's docs, read one document (path relative to docs/), or write one. Pass session (id "
+                 "or name) to use another Bot's, to learn from it or to merge two Bots. Your memory is Home.md.",
+                 {"session": BOT, "host": BOT_HOST, "action": {"type": "string", "enum": ["list", "read", "write"]},
                   "path": {"type": "string", "description": "A path relative to the Bot's docs/"},
                   "text": {"type": "string", "description": "The document's new text for write"}}, ["action"]),
-    "read_chat": ("What a chat on a host said last: its last messages, yours and its.",
+    "read_chat": ("The last messages of a chat (default 6), or those from a search_chats hit on: who said each, and "
+                  "the text.",
                   {"session": {"type": "string", "description": "The chat's id (chats, start_session)"},
                    "host": {"type": "string", "description": "Its host's id or name; looked for on every host if none"},
-                   "last": {"type": "integer", "description": "How many messages (default 6)"}}, ["session"]),
-    "message_chat": ("Send a message to another chat or Bot on a host, as its user would, and unless wait is false wait "
-                     "for its answer. Only when the user asked for this.",
-                     {"session": {"type": "string"},
+                   "last": {"type": "integer", "description": "How many messages (default 6)"},
+                   "offset": {"type": "integer", "description": "A search_chats hit's offset: the messages from it on, "
+                                                                "in place of the last ones"}}, ["session"]),
+    "search_chats": ("Search the chats' transcripts, on one host or on every host in the mesh (as chats lists them, "
+                     "archived ones too): the messages that match, the newest first, each with its chat, its host, "
+                     "when, who said it and the text around the match. read_chat with a hit's offset reads on from "
+                     "it.",
+                     {"query": {"type": "string", "description": "The text to look for (any case), or a regular "
+                                                                 "expression if regex is true"},
+                      "regex": {"type": "boolean", "description": "Other hosts than this chat's own refuse it (listed "
+                                                                   "in missed): search them for text"},
+                      "host": {"type": "string", "description": "A host's id or name; every host if none"},
+                      "bots": {"type": "boolean", "description": "Only Bots' chats"},
+                      "days": {"type": "number", "description": "Only messages from the last this many days"},
+                      "limit": {"type": "integer", "description": f"How many hits at most (default {SEARCH_LIMIT})"}},
+                     ["query"]),
+    "message_chat": ("Send a message to another chat or Bot. It sees it marked as from you, not from its user. Waits "
+                     "for its answer unless wait is false; if the wait runs out, it keeps working and read_chat shows "
+                     "it. Only when the user asked for this.",
+                     {"session": {"type": "string", "description": "The chat's or Bot's session id, or a Bot's name "
+                                                                   "(chats lists them)"},
                       "text": {"type": "string", "description": "What to say, in full: it doesn't see this chat"},
                       "host": {"type": "string", "description": "Its host's id or name; looked for if none"},
                       "wait": {"type": "boolean", "description": "Wait for its answer (default true)"},
-                      "timeout_s": {"type": "integer"}}, ["session", "text"]),
+                      "timeout_s": {"type": "integer",
+                                    "description": f"Seconds to wait (default {WAIT_S}, at most {WAIT_MAX_S})"}},
+                     ["session", "text"]),
     "tasks": ("Your tasks (a Bot's; another Bot's, by its session): scripts your host runs, by hand or as a trigger "
               "fires (a schedule; a git push to a branch of a repo on the host), each one's triggers, form, last run "
               "and version. Their scripts call you mid-run (import baudetask: ask, fallback) when they can't decide "
-              "or fail: see task for one's script.", {"session": BOT}, []),
+              "or fail: see task for one's script.", {"session": BOT, "host": BOT_HOST}, []),
     "task": ("One of your tasks: its script, triggers, form and variables (what each's bound to, and a warning for "
              "one bound to what isn't there now), and its latest runs (when, what started each, how long, how it "
-             "ended, the version it ran).", {"session": BOT, "id": {"type": "string"}}, ["id"]),
+             "ended, the version it ran).", {"session": BOT, "host": BOT_HOST, "id": {"type": "string"}}, ["id"]),
     "set_task": ("Make one of your tasks, or change one (by its id; a field left out kept as it was, but triggers and "
                  "form, given, are given whole; variables and bindings too). A Python script imports baudetask: "
                  "baudetask.inputs (its form, filled), baudetask.payload (its trigger's event), baudetask.vars (its "
@@ -101,7 +130,8 @@ SCHEMAS = {
                  "exception handed to you). A shell script gets its inputs as $BAUDE_IN_<FIELD>. A trigger's payload "
                  "fills a field of the same name, or the one fills maps it to. Saving a new script makes a new "
                  "version.",
-                 {"session": BOT, "id": {"type": "string", "description": "A task's id, to change it"},
+                 {"session": BOT, "host": BOT_HOST,
+                  "id": {"type": "string", "description": "A task's id, to change it"},
                   "name": {"type": "string"},
                   "runtime": {"type": "string", "enum": ["python", "shell", "bot"],
                               "description": "bot: the script is a prompt you're given as a turn"},
@@ -131,18 +161,22 @@ SCHEMAS = {
                   "notify_exit": {"type": "boolean", "description": "A run that finishes with exit 0 is told to you, for your information (default false)"},
                   "timeout_s": {"type": "integer"}, "paused": {"type": "boolean"},
                   "delete": {"type": "boolean", "description": "Delete the task (id)"}}, []),
-    "run_task": ("Run one of your tasks now, its form filled with inputs (the rest by default). Your own task's run is started and given at once (wait true: waited for until it ends or asks you, "
-                 "as you can only answer once this turn's over); another Bot's is waited for until it ends (wait "
-                 "false: at once). Gives its record and log; task_run reads it again.",
-                 {"session": BOT, "id": {"type": "string"}, "inputs": {"type": "object"},
-                  "wait": {"type": "boolean"}}, ["id"]),
-    "task_run": ("One run of one of your tasks, and its log.", {"session": BOT, "run": {"type": "string"}}, ["run"]),
+    "run_task": ("Run one of your tasks now, its form filled from inputs (the rest by default). Your own task's run "
+                 "comes back at once, unless wait is true: then it waits until it ends or asks you (you answer once "
+                 "this turn's over). Another Bot's task waits until it ends, unless wait is false. Gives its record "
+                 "and log; task_run reads it again.",
+                 {"session": BOT, "host": BOT_HOST, "id": {"type": "string"}, "inputs": {"type": "object"},
+                  "wait": {"type": "boolean", "description": "Wait for the run to end. Default: false for your own "
+                                                             "task, true for another Bot's"}}, ["id"]),
+    "task_run": ("One run of one of your tasks, and its log.",
+                 {"session": BOT, "host": BOT_HOST, "run": {"type": "string"}}, ["run"]),
     "answer_task": ("Answer an ask of one of your tasks' runs whose message says to answer with this tool "
                     "(mcp__mesh__answer_task); the run's id is in its table. With a form, answer is an object of its "
                     "fields (the ask lists them); with none, text. Its run goes on as soon as you've answered: what "
                     "you say besides is only commentary. A wrong answer is refused with what's wrong: call it again. "
                     "A message from a task that doesn't say to use this tool is answered in your reply, not with it.",
-                    {"session": BOT, "run": {"type": "string", "description": "The asking run's id (its table's run)"},
+                    {"session": BOT, "host": BOT_HOST,
+                     "run": {"type": "string", "description": "The asking run's id (its table's run)"},
                      "answer": {"type": "object", "description": "The form's fields, by name: each a text, number, "
                                                                  "true or false, or one of a choice's choices"},
                      "text": {"type": "string", "description": "The answer to an ask with no form"}}, ["run"]),
@@ -152,6 +186,8 @@ SCHEMAS = {
                    "task's is only proposed: the person sees your answer and confirms it. A wrong answer is refused "
                    "with what's wrong: call it again.",
                    {"ask": {"type": "string", "description": "The ask's id (its message says it)"},
+                    "host": {"type": "string", "description": "The ask's host, if its message names one (an ask "
+                                                              "forwarded to you from another host); this one if none"},
                     "button": {"type": "integer", "description": "The button's index (its message lists them)"},
                     "values": {"type": "object", "description": "The form's fields, by name: each a text, number, "
                                                                 "true or false, or one of a choice's choices"}},
@@ -180,8 +216,10 @@ SCHEMAS = {
                  "timeout_s": {"type": "integer", "description": "How long to wait for its answer (default 30)"}},
                 ["op"]),
 }
-ASKED = ("set_task", "run_task", "call_op")  # (run code on the host, or anything: asked about as Bash is, by the chat's
-# permission mode)
+ASKED = ("set_task", "run_task", "call_op", "start_session")  # (run code on the host, or anything: asked about as Bash
+# is, by the chat's permission mode; a session the person didn't ask for, asked about always: Do Here or New Session,
+# BaudeInternal#453)
+NEW_SESSION = f"mcp__{NAME}__start_session"
 OWN_FIELDS = ("op", "req", "as", "as_meta", "as_agent")  # (what call_op sets itself, never its args)
 
 
@@ -238,12 +276,10 @@ class Mesh:
         """Each host's subscriptions (a host's, by its id or name, if a says one; else every reachable host's), with
         the models of the host each runs: [{host, host_name, subscriptions: [{id, provider, name, kind, default,
         disabled, models}]}], a host that couldn't be asked with error instead."""
-        places = [h for h in self.hosts() if h["reachable"]] if not a.get("host") else \
-            [{"id": (w := self.where(a["host"])).get("host"), "name": a["host"], "where": w}]
-        out = [{"host": h["id"], "host_name": h["name"]} for h in places]
+        places = self.places(a.get("host"))
+        out = [{"host": i, "host_name": n} for i, n, _w in places]
 
-        def look(entry, h):
-            where = h.get("where") or (self.local if h.get("here") else {"via": "mesh", "host": h["id"], **self.relay})
+        def look(entry, where):
             try:
                 ch, info = self.channel(where)
                 ch.close()
@@ -252,12 +288,24 @@ class Mesh:
                                                                                        "what": "list"})))
             except (OSError, ValueError, KeyError) as e:
                 entry["error"] = str(e)
-        threads = [threading.Thread(target=look, args=(e, h), daemon=True) for e, h in zip(out, places)]
+        threads = [threading.Thread(target=look, args=(e, p[2]), daemon=True) for e, p in zip(out, places)]
         for t in threads:
             t.start()
         for t in threads:
             t.join(30)
         return out
+
+    def places(self, host=None):
+        """[(its id, its name, where it is)] for a host (by its id or name), or for every reachable one, this one
+        first."""
+        if host:
+            where = self.where(host)
+            return [(where.get("host"), host, where)]
+        listed = self.hosts()
+        here = next((h for h in listed if h["here"]), {})
+        return [(here.get("id"), here.get("name"), self.local)] + [
+            (h["id"], h.get("name"), {"via": "mesh", "host": h["id"], **self.relay})
+            for h in listed if not h["here"] and h["reachable"]]
 
     def where(self, host):
         """Where a host is (wire.reach's), by its id or name; this one for none."""
@@ -333,7 +381,7 @@ class Mesh:
                     if r.get("op") == "error":
                         raise ValueError(wire.said(r))
                     return r
-            raise OSError("the host went before it answered")
+            raise OSError("lost the connection to the host before it answered")
         finally:
             done.set()
             ch.close()
@@ -342,11 +390,11 @@ class Mesh:
         """A host's chats, archived ones too."""
         return self.request(where, {"op": "subscribe", "archived": True})["sessions"]
 
-    def find(self, session, host=None):
-        """(where, its listing) for a session, on host or wherever in the mesh it is."""
-        places = [self.where(host)] if host else [self.local] + [
-            {"via": "mesh", "host": h["id"], **self.relay} for h in self.hosts() if not h["here"] and h["reachable"]]
-        for where in places:
+    def find(self, session, host=None, bots=False):
+        """(where, its listing) for a session, on host or wherever in the mesh it is (bots: a Bot's name too, as
+        chats lists it, its case aside)."""
+        named, key = [], str(session).strip().casefold()
+        for _id, _name, where in self.places(host):
             try:
                 listed = self.sessions(where)
             except (OSError, ValueError):  # (one that's gone meanwhile: the others looked in still)
@@ -354,9 +402,17 @@ class Mesh:
                     raise
                 continue
             for s in listed:
-                if s["id"] == session:
+                if s["id"] == session:  # (an id first, wherever it is: a name never takes its place)
                     return where, s
-        raise ValueError(f"no chat {session} {'on ' + host if host else 'in the mesh'}: chats lists them")
+                if bots and s.get("bot") and (s["bot"].get("name") or "").strip().casefold() == key:
+                    named.append((where, s))
+        if len(named) == 1:
+            return named[0]
+        if named:
+            raise ValueError(f"{len(named)} Bots are called {session}: give its session id, or its host "
+                             f"(chats lists them, bots: true)")
+        raise ValueError(f"no {'Bot' if bots else 'chat'} {session} {'on ' + host if host else 'in the mesh'}: "
+                         f"chats lists them{' (bots: true)' if bots else ''}")
 
     def channel(self, where, timeout=10):
         """(channel, info) for where, as from this chat (relay's as, or on its host's socket hello's): what's sent on
@@ -477,7 +533,7 @@ class Mesh:
                 ch.send({"op": "attach", "session": session, "live": True, "answers": False, "req": 1})
                 got = ch.reply()
             except OSError as e:
-                return None, f"its host went, and wasn't back in time: {e}"
+                return None, f"lost the connection to its host, and it didn't come back in time: {e}"
             if got and got.get("op") == "attached":
                 ch.keep_alive()
                 return ch, got
@@ -486,7 +542,7 @@ class Mesh:
             if error and "host process is stopping" not in error:
                 return None, error
             if time.monotonic() + AGAIN_S > end:
-                return None, "its host went, and wasn't back in time"
+                return None, "lost the connection to its host, and it didn't come back in time"
             time.sleep(AGAIN_S)
 
     def waiting(self, host, session, kind, text, offset, end, done=False, title=None):
@@ -566,7 +622,7 @@ class Mesh:
                 raise ValueError(wire.said(r) or "the host didn't take it")
             dropped |= r is None  # (gone before it answered: started there, or not)
             if time.monotonic() + AGAIN_S > end:
-                raise OSError(f"its host went as the subagent was started, and wasn't back within {BACK_S} s")
+                raise OSError(f"lost the connection to its host while the subagent was starting, and it didn't come back within {BACK_S} s")
             time.sleep(AGAIN_S)
 
     def _started(self, where, key):
@@ -577,78 +633,82 @@ class Mesh:
             return None
         return next((s["id"] for s in listed if s.get("start_key") == key), None)
 
-    def _bot(self, a):
-        lineage = bot_lineage()
-        sid = a.get("session") or (lineage or {}).get("id") or self.me
-        if not sid:
-            raise ValueError("which Bot's? (session)")
-        return sid
-
-    def _bot_where(self, a):
-        lineage = bot_lineage()
-        if lineage and (not a.get("session") or a["session"] == lineage["id"]):
-            return self.where(lineage.get("host"))
-        if a.get("session") and a["session"] != self.me:
-            return self.find(a["session"])[0]
-        return self.local
+    def _bot_at(self, a):
+        """(where, session id) of the Bot a tool's for: a's session (an id or a Bot's name, on a's host or wherever in
+        the mesh it is), else yours (your Bot's, from its subchat: on the Bot's host)."""
+        lineage, sid = bot_lineage(), a.get("session")
+        if lineage and (not sid or sid == lineage["id"]):
+            return self.where(lineage.get("host")), lineage["id"]
+        if not sid or sid == self.me:
+            if not self.me:
+                raise ValueError("which Bot's? (session)")
+            return self.local, self.me
+        where, found = self.find(sid, a.get("host"), bots=True)
+        return where, found["id"]
 
     def bot_docs(self, a):
-        msg = {"op": "bot_docs", "session": self._bot(a), "action": a["action"]}
+        where, sid = self._bot_at(a)
+        msg = {"op": "bot_docs", "session": sid, "action": a["action"]}
         for key in ("path", "text"):
             if key in a:
                 msg[key] = a[key]
-        got = self.request(self._bot_where(a), msg)
+        got = self.request(where, msg)
         return {k: got[k] for k in ("entries", "path", "text") if k in got}
 
     def tasks(self, a):
-        return self.request(self._bot_where(a), {"op": "tasks", "session": self._bot(a)})["tasks"]
+        where, sid = self._bot_at(a)
+        return self.request(where, {"op": "tasks", "session": sid})["tasks"]
 
     def task(self, a):
-        got = self.request(self._bot_where(a), {"op": "task", "session": self._bot(a), "id": a["id"],
-                                       "script": True})
+        where, sid = self._bot_at(a)
+        got = self.request(where, {"op": "task", "session": sid, "id": a["id"], "script": True})
         return {"task": got["task"], "runs": got.get("runs") or []}
 
     def set_task(self, a):
-        sid = self._bot(a)
+        where, sid = self._bot_at(a)
         if a.get("delete"):
-            self.request(self._bot_where(a), {"op": "tasks", "session": sid, "delete": a.get("id") or ""})
+            self.request(where, {"op": "tasks", "session": sid, "delete": a.get("id") or ""})
             return {"deleted": a.get("id")}
         task = {k: a[k] for k in ("id", "name", "runtime", "script", "form", "triggers", "variables", "bindings",
                                   "notify_failure", "notify_exit", "timeout_s", "paused") if k in a}
         if a.get("id"):  # (fields left out: as they were)
-            old = self.request(self._bot_where(a), {"op": "task", "session": sid, "id": a["id"]})["task"]
+            old = self.request(where, {"op": "task", "session": sid, "id": a["id"]})["task"]
             task = {**{k: old.get(k) for k in ("name", "runtime", "form", "triggers", "variables", "bindings",
                                                "notify_failure", "notify_exit", "timeout_s", "paused")}, **task}
-        got = self.request(self._bot_where(a), {"op": "tasks", "session": sid, "set": task})
+        got = self.request(where, {"op": "tasks", "session": sid, "set": task})
         return next(t for t in got["tasks"] if t["id"] == got.get("saved"))
 
     def run_task(self, a):
-        sid = self._bot(a)
+        where, sid = self._bot_at(a)
         own = sid == self.me or (bot_lineage() or {}).get("id") == sid
-        run = self.request(self._bot_where(a), {"op": "run_task", "session": sid, "id": a["id"],
+        run = self.request(where, {"op": "run_task", "session": sid, "id": a["id"],
                                         "inputs": a.get("inputs") or {},
                                         "waited": own and a.get("wait", False) is True})["run"]
         end = time.monotonic() + WAIT_MAX_S
         while a.get("wait", not own) is True and time.monotonic() < end:
-            got = self.task_run({"session": sid, "run": run["id"]})
+            got = self._task_run(where, sid, run["id"])
             if got["run"]["status"] not in ("running", "asking") or own and got["run"]["status"] == "asking":
                 return got
             time.sleep(1)
-        return self.task_run({"session": sid, "run": run["id"]})
+        return self._task_run(where, sid, run["id"])
 
     def task_run(self, a):
-        got = self.request(self._bot_where(a), {"op": "task_run", "session": self._bot(a), "run": a["run"]})
+        return self._task_run(*self._bot_at(a), a["run"])
+
+    def _task_run(self, where, sid, run):
+        """A run of a Bot's task as its host has it now (where: as _bot_at found it, once: run_task's waits too)."""
+        got = self.request(where, {"op": "task_run", "session": sid, "run": run})
         return {"run": got["run"], "log": got.get("log") or []}
 
     def answer_task(self, a):
-        msg = {"op": "answer_task", "session": self._bot(a), "run": a["run"],
-               **{k: a[k] for k in ("answer", "text") if k in a}}
-        got = self.request(self._bot_where(a), msg)
+        where, sid = self._bot_at(a)
+        msg = {"op": "answer_task", "session": sid, "run": a["run"], **{k: a[k] for k in ("answer", "text") if k in a}}
+        got = self.request(where, msg)
         return {k: got[k] for k in ("task", "run", "values", "text") if k in got}
 
     def answer_ask(self, a):
-        self.request(self.local, {"op": "inbox_press", "ask": a["ask"], "button": a["button"],
-                                  "values": a.get("values") or {}, "as": self.me})
+        self.request(self.where(a.get("host")), {"op": "inbox_press", "ask": a["ask"], "button": a["button"],
+                                                 "values": a.get("values") or {}, "as": self.me})
         return {"ask": a["ask"]}
 
     def revise_ask(self, a):
@@ -667,16 +727,45 @@ class Mesh:
 
     def read_chat(self, a):
         where, _s = self.find(a["session"], a.get("host"))
-        said = []
-        for who, text, _tool in self._records(where, a["session"]):
+        said, offset = [], a.get("offset")
+        offset = offset if isinstance(offset, int) and not isinstance(offset, bool) and offset >= 0 else None
+        for who, text, _tool in self._records(where, a["session"], offset):
             if not text.strip():
                 continue
             if said and said[-1]["who"] == who:  # (a reply in pieces, as claude writes one: one message)
                 said[-1]["text"] += "\n" + text
             else:
                 said.append({"who": who, "text": text})
-        return {"session": a["session"], "messages": [{**m, "text": cut([m["text"]])} for m in said[-max(1, int(
-            a.get("last") or 6)):]]}
+        n = max(1, int(a.get("last") or 6))
+        return {"session": a["session"], "messages": [{**m, "text": cut([m["text"]])}
+                                                      for m in (said[:n] if offset is not None else said[-n:])]}
+
+    def search_chats(self, a):
+        """search_chats: each host's own search (its op), together, the newest first."""
+        query = a.get("query")
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("query: the text to look for")
+        limit = max(1, min(int(a.get("limit") or SEARCH_LIMIT), SEARCH_MAX))
+        msg = {"op": "search_chats", "query": query, "regex": a.get("regex") is True, "bots": a.get("bots") is True,
+               "limit": limit}
+        if isinstance(a.get("days"), (int, float)) and not isinstance(a.get("days"), bool) and a["days"] > 0:
+            msg["since"] = time.time() - a["days"] * 86400
+        hits, missed = [], []
+
+        def one(_id, name, where):
+            try:
+                got = self.request(where, msg, timeout=120)
+            except (OSError, ValueError) as e:
+                missed.append({"host": name, "error": str(e)})
+                return
+            hits.extend({"host": name, **h} for h in got.get("hits") or [])
+        threads = [threading.Thread(target=one, args=p, daemon=True) for p in self.places(a.get("host"))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        hits.sort(key=lambda h: transcripts.ref_epoch(h.get("at")) or 0, reverse=True)
+        return {"hits": hits[:limit], **({"missed": missed} if missed else {})}
 
     def _records(self, where, session, offset=None):
         """A chat's messages, in order: [(who, text, tool)] (tool: a call of a tool's, or its result, is in it). From
@@ -693,16 +782,11 @@ class Mesh:
         out = []
         for line in data.decode("utf-8", "replace").splitlines():
             try:
-                rec = json.loads(line)
+                got = transcripts.said(json.loads(line))
             except ValueError:
                 continue
-            if not isinstance(rec, dict) or rec.get("type") not in ("user", "assistant"):
-                continue
-            content = (rec.get("message") or {}).get("content")
-            blocks = [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
-            text = content if isinstance(content, str) else "\n".join(
-                b.get("text") for b in blocks if b.get("type") == "text" and b.get("text"))
-            out.append((rec["type"], text, any(b.get("type") in ("tool_use", "tool_result") for b in blocks)))
+            if got is not None:
+                out.append(got[:3])
         return out
 
     def _chat(self, where, session, text=None, offset=0):
@@ -735,9 +819,11 @@ class Mesh:
     def message_chat(self, a):
         if a["session"] == self.me:
             raise ValueError("that's this chat")
-        where, s = self.find(a["session"], a.get("host"))
+        where, s = self.find(a["session"], a.get("host"), bots=True)  # (a Bot by its name too, as the Bot tools: #481)
+        if s["id"] == self.me:
+            raise ValueError("that's this chat")
         named = self.named(where)
-        return {**self.ask(where, a["session"], a["text"], a.get("wait", True), a.get("timeout_s") or WAIT_S,
+        return {**self.ask(where, s["id"], a["text"], a.get("wait", True), a.get("timeout_s") or WAIT_S,
                            title=(s.get("bot") or {}).get("name") or s.get("title")), **named}
 
 
@@ -765,11 +851,21 @@ def subscriptions_of(info, got):
            "antigravity": "antigravity" not in missing and bool(got.get("antigravity_cli"))}
     cli = [{"id": "", "provider": p, "name": wording.say("subscriptions.cli_default"), "kind": "cli"}
            for p in PROVIDERS if has[p]]
+    from baudelib.accounts import usage_key
+    last = got.get("last_usage") or {}
+
+    def usage(a):
+        """Its limits as last read ([{window, percent, resets?, read}]): a Bot spawning work can steer clear of one
+        near its limit (BaudeInternal#538). [] where none's been read."""
+        read = last.get(usage_key(a["provider"], a["id"])) or {}
+        return [{"window": u.get("key") or u.get("name"), "percent": u.get("percent"),
+                 **({"resets": u["resets"]} if u.get("resets") is not None else {}), "read": read.get("read")}
+                for u in read.get("usage") or [] if isinstance(u, dict) and u.get("percent") is not None]
     return [{**{k: a.get(k) for k in ("id", "provider", "name", "kind")},
              "default": defaults.get(a["provider"], "") == a["id"],
              "disabled": (a["id"] or ("codex" if a["provider"] == "codex" else
                                       "antigravity" if a["provider"] == "antigravity" else "")) in off,
-             "models": runs.get(a["provider"]) or []}
+             "models": runs.get(a["provider"]) or [], "usage": usage(a)}
             for a in cli + [a for a in got.get("accounts") or [] if a.get("provider") in PROVIDERS]]
 
 

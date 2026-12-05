@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from baudelib import notebooktools, wording
+from baudelib import atomicfile, notebooktools, paths, wording
 
 LIMIT = 8 * 1024 * 1024  # (a listing's text, at most: past it, the pages' text isn't sent, said as too big)
 _LOCK = threading.Lock()  # (one write to the file at a time, here)
@@ -23,7 +23,7 @@ def own_data_dir(app):
     $XDG_DATA_HOME/<app, lower case>."""
     if sys.platform == "darwin":
         return os.path.expanduser(f"~/Library/Application Support/{app}")
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), app.lower())
+    return paths.data_dir(app.lower())
 
 
 def data_dir():
@@ -80,11 +80,10 @@ def stamp():
     """The notebooks here as they are, in a word: another once one's changed (a save of Record's that changed only
     what it shows, its zoom, say, isn't one). The host process's info says it, so a Record elsewhere showing them
     lists them again: live."""
-    try:
-        with open(_records_file(), encoding="utf-8") as f:
-            books = [shared(t) for t in (json.load(f) or {}).get("records") or [] if isinstance(t, dict) and t.get("id")]
-    except (OSError, ValueError, AttributeError):
+    kept = atomicfile.read_json(_records_file())
+    if not isinstance(kept, dict):
         return ""
+    books = [shared(t) for t in kept.get("records") or [] if isinstance(t, dict) and t.get("id")]
     return digest({"books": books})
 
 
@@ -284,11 +283,8 @@ def _save(saved, path):
     backup(path)
     try:
         saved.setdefault("notes", "markdown")
-        with open(path + ".host.tmp", "w", encoding="utf-8") as f:
-            json.dump(saved, f, indent=1)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(path + ".host.tmp", path)
+        if not atomicfile.write_json(path, saved, sync=True, indent=1):
+            return "the disk is full"
     except OSError as e:
         return f"records.json: {e}"
     return None
@@ -367,11 +363,7 @@ def _edits_read(saved):
 
 def _edits_write(edits):
     path = edits_path()
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump({"edits": edits}, f, indent=1, ensure_ascii=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(path + ".tmp", path)
+    atomicfile.write_json(path, {"edits": edits}, sync=True, strict=True, indent=1, ensure_ascii=False)  # (callers say why)
 
 
 def _edits_moved(moved):

@@ -402,7 +402,7 @@ class Control:
     TYPE_GAP_MS = 12  # (between characters typed: xdotool type's own pace)
     LOAD_S = 30  # (a page's load waited for this long at most)
     JS_S = 120  # (a script's end waited for this long at most: past what a Bot's tools wait for an answer)
-    SHOT_MAX = wire.CONSTANTS["SHOT_MAX"]  # (a screenshot's longest side: about XGA's, as computer use has it; zoom for
+    SHOT_MAX = wire.CONSTANTS["SHOT_MAX"]  # (a screenshot's longest side, unless its width is asked for: zoom for
     # more)
     ZOOM_MAX = wire.CONSTANTS["ZOOM_MAX"]  # (a zoom's longest side: what a model sees whole)
     NEAR = 1  # (read_page: what's shown, and this many screens above and below it)
@@ -659,7 +659,7 @@ class Control:
 
         def shot(pic, view):
             w, h = view["w"], view["h"]
-            scale = min(1.0, self.SHOT_MAX / max(w, h))
+            scale = min(1.0, max(100.0, float(msg["width"])) / w if msg.get("width") else self.SHOT_MAX / max(w, h))
             pw, ph = max(1, round(w * scale)), max(1, round(h * scale))
             image = self.jpeg_of(pic, 0, 0, pic.get_width(), pic.get_height(), pw, ph,
                                  wire.CONSTANTS["SHOT_QUALITY"])

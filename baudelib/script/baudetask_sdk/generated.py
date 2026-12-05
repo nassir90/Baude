@@ -3884,14 +3884,16 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "close_tab", "tab": tab}, host)
 
-    def screenshot(self, *, tab=None, host=None):
+    def screenshot(self, *, width=None, tab=None, host=None):
         """A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and
         get_page_text read pages for less, and actions say what they changed. Its pixels are click, hover, drag,
-        scroll and zoom's x, y. (the screenshot tool)
+        scroll and zoom's x, y. width: the picture's width in pixels (none: 768 on its longer side); zoom shows a
+        region at full detail. (the screenshot tool)
 
+            width (number):
             tab (string): tabs_context's; none: the one you last used
         """
-        return self._tool("emission", {"op": "screenshot", "tab": tab}, host)
+        return self._tool("emission", {"op": "screenshot", "width": width, "tab": tab}, host)
 
     def zoom(self, *, region=None, tab=None, host=None):
         """The page as it is now, at full detail, in region [x0, y0, x1, y1] of the last screenshot's pixels (which x,

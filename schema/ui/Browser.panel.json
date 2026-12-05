@@ -386,6 +386,16 @@
           "issue": "BaudeInternal#479"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#531, paraphrased) watching a Bot's browser from the phone, it gets into a state where taps on the page stop working",
+      "rule": "A right click made from elsewhere (a long-press on the phone, a right click on a streamed page) or by a Bot's click tool gives the page its own right click (mousedown, contextmenu and mouseup at that point, so a site's own menu opens), never the engine's native context menu, which nobody driving from elsewhere sees and which would swallow the next click.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#531"
+        }
+      ]
     }
   ]
 }

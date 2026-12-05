@@ -6792,9 +6792,9 @@ def test_signal(app):
         pops = find(label, baude.RefPopover)
         assert pops, "a popover"
         places = [pops[-1].places.get_item(i).item for i in range(pops[-1].places.get_n_items())]
-        rows = [(p["surface"], p["what"], p["summary"]) for p in places]
-        assert ("compose.yaml:4", "Set", "deploy") in rows, rows  # (as ⌘K's rows: the file, what's there, its folder)
-        pops[-1].table.emit("activate", rows.index(("compose.yaml:4", "Set", "deploy")))
+        rows = [(p["surface"], p["summary"]) for p in places]
+        assert ("compose.yaml:4", "Set · deploy") in rows, rows  # (as ⌘K's rows: the file, what's there, its folder)
+        pops[-1].table.emit("activate", rows.index(("compose.yaml:4", "Set · deploy")))
         assert opened[-1] == (os.path.join(repo, "deploy/compose.yaml"), 4)
         pops[-1].popdown()
         # a table: the running database that has it is found first, and its schema diagram opens there, with it

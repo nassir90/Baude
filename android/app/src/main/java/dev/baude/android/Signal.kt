@@ -300,7 +300,7 @@ fun refStatusText(r: Msg.SignalRef): String = when (r.status) {
     NOT_FOUND -> Wording.Signal.statusNotFound(reason = r.reason.orEmpty())
     STALE -> Wording.Signal.statusStale
     AMBIGUOUS -> Wording.Signal.statusMatches(n = r.places.size, why = r.reason.orEmpty())
-    else -> r.summary.orEmpty().let { it + if (it.endsWith(".") || it.endsWith(")")) "" else "." }
+    else -> (if (r.kind == "env") refLine(r) else r.summary.orEmpty()).let { it + if (it.endsWith(".") || it.endsWith(")")) "" else "." }
 }
 
 /** lookup.Ref.line: a name's dim line in a list, its summary less what the row's icon says already: a file by the
@@ -310,7 +310,16 @@ fun refLine(r: Msg.SignalRef): String = when {
     r.status == STALE -> Wording.Lookup.stale
     r.kind == "file" && r.status == RESOLVED && !r.found.optBoolean("plain") ->
         r.canonical.orEmpty().trimEnd('/').substringBeforeLast('/', "")
+    r.kind == "env" && r.status == RESOLVED && !r.found.optBoolean("plain") ->
+        envCounts(r).replaceFirstChar { it.uppercase() } // (its title, or its icon, says Env var)
     else -> r.summary.orEmpty()
+}
+
+/** lookup.Ref.env_counts: an env var's places as counts ("2 set, 1 read"), or that it's only mentioned. */
+fun envCounts(r: Msg.SignalRef): String {
+    val roles = r.places.groupingBy { it.optString("role") }.eachCount()
+    return listOf("secret source", "set", "read").filter { (roles[it] ?: 0) > 0 }.joinToString(", ") { "${roles[it]} $it" }
+        .ifEmpty { Wording.Lookup.envVarMentioned }
 }
 
 private val WORKLOADS = setOf("Deployment", "StatefulSet", "DaemonSet", "Rollout", "CronJob", "Job", "ReplicaSet", "Pod")

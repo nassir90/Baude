@@ -252,9 +252,7 @@ class Ref:
             state = d.get("state") or wording.say("lookup.on_github")
             return f"#{d.get('number')} {d.get('title') or ''} ({state})".replace("  ", " ")
         if self.kind == "env":
-            c = self.counts()
-            parts = [f"{c[r]} {r}" for r in ("secret source", "set", "read") if c.get(r)]
-            return ", ".join(parts) if parts else wording.say("lookup.env_var_mentioned")
+            return wording.say("lookup.env_var_counts", counts=self.env_counts())
         if self.kind == "tool":
             n = len(d.get("input") or [])
             name = d.get("tool") or self.canonical
@@ -277,6 +275,12 @@ class Ref:
             return wording.say("lookup.located", role=loc["role"].capitalize(), where=where)
         return self.canonical
 
+    def env_counts(self):
+        """An env var's places as counts ("2 set, 1 read"), or that it's only mentioned."""
+        c = self.counts()
+        return ", ".join(f"{c[r]} {r}" for r in ("secret source", "set", "read") if c.get(r)) or \
+            wording.say("lookup.env_var_mentioned")
+
     def line(self):
         """Its dim line in a list of names (Signal's, ⌘K, the @ list): summary() less what the row's icon says
         already: a file by the folder it's in (nothing at the top), one not found by why, a stale one by what
@@ -287,6 +291,8 @@ class Ref:
             return wording.say("lookup.stale")
         if self.kind == "file" and self.status == "resolved" and not self.data.get("plain"):
             return os.path.dirname(self.canonical.rstrip("/"))
+        if self.kind == "env" and self.status == "resolved" and not self.data.get("plain"):
+            return (t := self.env_counts())[:1].upper() + t[1:]  # (its title, or its icon, says Env var)
         return self.summary()
 
 

@@ -120,6 +120,18 @@
           "by": "key Ctrl+M",
           "does": "Shows Meta (right column opened if hidden) and puts the focus in its box; if Meta is already showing, closes the right column and puts the focus back where it was (the page's text at the caret, the chat read, the file's code)."
         }
+      ],
+      "decisions": [
+        {
+          "said": "(BaudeInternal#462, paraphrased) under the Christmas theme, Record's Meta, Files and Git should be unique Christmas socks, as Baude's side panel's pages are presents. On the mockups (socks, baubles, gift tags, Advent doors, presents), the owner turned the socks down and picked presents",
+          "rule": "Under a theme's skin with a shelf of presents (Christmas), Record's right column's switcher is that shelf, drawn by the same code as Baude's side panel's: Meta, Files and Git each a present in turn, its icon on a folded paper label on its front, its name on a gift tag, on the wooden shelf the column's width. Without such a skin it is the plain centred switcher.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#462"
+            }
+          ]
+        }
       ]
     },
     {

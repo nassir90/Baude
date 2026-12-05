@@ -88,11 +88,12 @@ SCHEMAS |= {
 
 
 SCHEMAS |= {
-    "shared_docs": ("The Shared docs: what every agent on every host is told of, kept by the Bot Librarian (its docs, "
-                    "wherever in the mesh it lives). list: their pages; read: one page (its path, as list gives it). "
-                    "To change a page, tell the person: the Librarian proposes edits and they accept them.",
-                    {"action": {"type": "string", "enum": ["list", "read"]},
-                     "path": {"type": "string", "description": "A page's path, as list gives it (read's)"}},
+    "shared_docs": ("The Shared docs: what every agent on every host is told of, a notebook the person keeps. list: "
+                    "its pages; read: one page (its path, as list gives it); write: a page's new text, proposed to the "
+                    "person, who accepts or rejects it.",
+                    {"action": {"type": "string", "enum": ["list", "read", "write"]},
+                     "path": {"type": "string", "description": "A page's path, as list gives it (read's, write's)"},
+                     "text": {"type": "string", "description": "The page's new text (write's)"}},
                     ["action"]),
 }
 
@@ -112,35 +113,40 @@ class Chat:
         got = self.mesh.request(self.mesh.local, msg, timeout=90)
         return {"autofix": got.get("autofix")}
 
-    def _librarian(self):
-        """(where, session id) of the Librarian, as the host's Shared finds it: this host's first, then the others in
-        turn; an archived one never."""
+    def _keeper(self):
+        """Where the Shared notebook's kept, as the host's Shared finds it: this host if its own has pages, else the
+        first other that has; none has: this host (a write there starts it)."""
         from baudelib import shared
         for _id, _name, where in self.mesh.places():
             try:
-                listed = self.mesh.sessions(where)
+                listed = self.mesh.request(where, {"op": "bot_docs", "session": shared.SESSION, "action": "list"})
+                home = self.mesh.request(where, {"op": "bot_docs", "session": shared.SESSION, "action": "read",
+                                                 "path": "Home.md"})
             except (OSError, ValueError):
                 continue
-            for s in listed:
-                if s.get("bot") and not s.get("archived") and \
-                        (s["bot"].get("name") or "").strip().casefold() == shared.LIBRARIAN.casefold():
-                    return where, s["id"]
-        raise ValueError("there are no Shared docs yet: no Bot called Librarian in the mesh")
+            if shared.has_pages(listed.get("entries") or [], home.get("text") or ""):
+                return where
+        return self.mesh.local
 
     def shared_docs(self, args):
-        """The Librarian's docs, read where it lives (baudelib.shared, BaudeInternal#448)."""
-        if args.get("action") not in ("list", "read"):
-            raise ValueError("action is list or read")
-        where, sid = self._librarian()
-        msg = {"op": "bot_docs", "session": sid, "action": args["action"]}
-        if args["action"] == "read":
+        """The Shared notebook's pages, read (or a page's change proposed) where it's kept (baudelib.shared, #448)."""
+        from baudelib import shared
+        action = args.get("action")
+        if action not in ("list", "read", "write"):
+            raise ValueError("action is list, read or write")
+        msg = {"op": "bot_docs", "session": shared.SESSION, "action": action}
+        if action in ("read", "write"):
             if not args.get("path"):
                 raise ValueError("which page? (path)")
             msg["path"] = args["path"]
-        got = self.mesh.request(where, msg)
-        if args["action"] == "list":
+        if action == "write":
+            msg["text"] = args.get("text") or ""
+        got = self.mesh.request(self._keeper(), msg)
+        if action == "list":
             return {"pages": [e["path"] for e in got.get("entries") or []
                               if not e.get("directory") and e["path"].endswith(".md")]}
+        if action == "write":
+            return {"path": got.get("path"), "proposed": True}
         return {"path": got.get("path"), "text": got.get("text")}
 
     # ---- the Inbox's

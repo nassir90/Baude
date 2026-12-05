@@ -1,81 +1,61 @@
 package dev.baude.android
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
-/** The Bot whose docs are the Shared docs (baudelib/shared.py LIBRARIAN). */
-const val LIBRARIAN = "Librarian"
+/** What the Shared notebook's docs are asked for by, in place of a Bot's session (baudelib/shared.py SESSION). */
+const val SHARED_SESSION = "shared"
 
-/** The Librarian, as the hosts list it: (its host, its session), a host up first; null if there's none. */
-fun librarian(): Pair<String, Msg.Session>? = Mesh.sessions.entries
-    .flatMap { (h, l) -> l.map { h to it } }
-    .filter { (_, s) -> s.archived != true && !s.id.isNullOrBlank() && s.bot?.name?.trim().equals(LIBRARIAN, ignoreCase = true) }
-    .sortedWith(compareBy({ (h, _) -> if (Mesh.reach(h) == "up") 0 else 1 },
-        { (h, _) -> Mesh.hosts.indexOfFirst { it.id == h }.let { if (it < 0) Int.MAX_VALUE else it } }))
-    .firstOrNull()
+/** Has a Shared notebook anything in it (shared.has_pages): a page besides Home, or Home with words in it. */
+private fun hasPages(list: JSONObject, home: JSONObject): Boolean {
+    val entries = list.optJSONArray("entries")
+    val others = (0 until (entries?.length() ?: 0)).map { entries!!.getJSONObject(it) }
+        .any { !it.optBoolean("directory") && it.optString("path").endsWith(".md") && it.optString("path") != "Home.md" }
+    return others || home.optString("text").isNotBlank()
+}
 
-/** The Shared docs (shareddocs.SharedPage, BaudeInternal#448): opened from home's Shared row under Meta, the
- * Librarian's docs as a Bot's Memory page shows a Bot's; with no Librarian, a button that makes one on the host picked
- * on home. */
+/** The Shared docs (shareddocs.SharedPage, BaudeInternal#448): opened from home's Shared row under Meta, the Shared
+ * notebook (no chat's or Bot's) on the page a Bot's Memory uses, from the host that keeps it: the host picked on home
+ * if its own has pages, else the first up host's that has; none has: the host picked, where what's written starts it. */
 @Composable
 fun SharedScreen(back: () -> Unit) {
     Mesh.tick.value
     val c = LocalBaude.current
-    val ctx = LocalContext.current
-    val lib = librarian()
-    var making by remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(making) { // (made, not listed yet: the button back after 30 s)
-        if (making) { kotlinx.coroutines.delay(30_000); making = false }
-    }
-    Column(Modifier.fillMaxSize().background(c.frame).navigationBarsPadding()) {
-        Bar(Wording.SharedDocs.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
-        if (lib != null) Box(Modifier.weight(1f)) {
-            androidx.compose.runtime.key(lib.first, lib.second.id) { MemoryPage(lib.first, lib.second.id.orEmpty(), true) }
+    var keeper by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        val picked = HomePrefs.host.value.takeIf { Mesh.reach(it) == "up" }
+        val hosts = (listOfNotNull(picked) + Mesh.hosts.map { it.id }.filter { it != picked && Mesh.reach(it) == "up" })
+        if (hosts.isEmpty()) return@LaunchedEffect
+        val found = HashMap<String, Boolean>()
+        var left = hosts.size
+        fun done() {
+            if (--left == 0) keeper = hosts.firstOrNull { found[it] == true } ?: hosts.first()
         }
-        else Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.padding(24.dp)) {
-                Text(Wording.SharedDocs.none, style = Type.title, color = c.fg, textAlign = TextAlign.Center)
-                Button(Wording.SharedDocs.make, suggested = true, enabled = !making) {
-                    val host = HomePrefs.host.value.takeIf { Mesh.reach(it) == "up" }
-                        ?: Mesh.hosts.firstOrNull { Mesh.reach(it.id) == "up" }?.id
-                    if (host == null) { toast(Wording.SharedDocs.makeFailed(why = Wording.SharedDocs.noHostReached), ctx = ctx); return@Button }
-                    making = true
-                    Mesh.ask(host, JSONObject().put("op", "start").put("prompt", "").put("cwd", "~").put("mode", "auto")) { r ->
-                        val sid = r.optJSONObject("session")?.optString("id")
-                        if (r.optString("op") != "started" || sid.isNullOrBlank()) {
-                            making = false
-                            toast(Wording.SharedDocs.makeFailed(why = r.optString("error").ifBlank { "?" }), ctx = ctx)
-                            return@ask
-                        }
-                        Mesh.ask(host, JSONObject().put("op", "bot").put("session", sid)
-                            .put("bot", JSONObject().put("name", LIBRARIAN).put("picture", JSONObject.NULL))) { b ->
-                            if (b.optString("op") == "error") { // (its button back; made: kept off till it's listed)
-                                making = false
-                                toast(Wording.SharedDocs.makeFailed(why = b.optString("error").ifBlank { "?" }), ctx = ctx)
-                            }
-                        }
-                    }
+        for (h in hosts) {
+            Mesh.ask(h, JSONObject().put("op", "bot_docs").put("session", SHARED_SESSION).put("action", "list")) { list ->
+                if (list.optString("op") != "bot_docs") { done(); return@ask }
+                Mesh.ask(h, JSONObject().put("op", "bot_docs").put("session", SHARED_SESSION).put("action", "read")
+                    .put("path", "Home.md")) { home ->
+                    found[h] = hasPages(list, if (home.optString("op") == "bot_docs") home else JSONObject())
+                    done()
                 }
             }
         }
+    }
+    Column(Modifier.fillMaxSize().background(c.frame).navigationBarsPadding()) {
+        Bar(Wording.SharedDocs.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
+        keeper?.let { h -> Box(Modifier.weight(1f)) { key(h) { MemoryPage(h, SHARED_SESSION, true) } } }
     }
 }

@@ -368,7 +368,7 @@ class ServerSessions:
         elif (bot := s.bot_of()) is not None and run["program"] in ("claude", "pi", "codex", "apple", "antigravity"):
             told = self.child_told(bot, memory=getattr(s, "remote_bot_memory", None))
         if run["program"] in ("claude", "pi", "codex", "antigravity") and s.app_tools is None and \
-                not s.meta.get("ephemeral") and not shared.is_librarian(s.meta) and \
+                not s.meta.get("ephemeral") and \
                 (said := self.shared.told()):  # (every chat told of the Shared docs: BaudeInternal#448)
             told = f"{told}\n\n{said}" if told else said
         if told is not None and run["program"] in ("claude", "pi"):

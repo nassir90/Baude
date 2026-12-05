@@ -1,12 +1,7 @@
 {
-  "description": "The Shared docs: the notebook of docs and skills every agent on every host is told of, kept by the Bot Librarian (BaudeInternal#448): its row under Meta, its page in the main area.",
+  "description": "The Shared docs: the notebook of docs and skills every agent on every host is told of, no chat's or Bot's (BaudeInternal#448): its row under Meta, its page in the main area.",
   "messages": {
     "title": "Shared",
-    "row_tip": "Shared: the docs and skills every agent on every host is told of, kept by the Bot Librarian",
-    "none": "No Bot called Librarian in the mesh yet",
-    "make": "Make the Librarian Here",
-    "make_failed": "Couldn't make the Librarian: {$why}",
-    "no_host": "this machine's host process isn't running",
-    "no_host_reached": "none of your hosts is reachable"
+    "row_tip": "Shared: the docs and skills every agent on every host is told of"
   }
 }

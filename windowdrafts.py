@@ -2026,6 +2026,17 @@ class WindowDrafts:
             self.inbox_header(True, meta.NAME)
         self.panel.meta.composer.grab_focus()
 
+    def show_shared(self):
+        """The Shared docs in the main area, as Meta is (their row under Meta lit: SessionSidebar.main_shown), read
+        again as they're shown (BaudeInternal#448)."""
+        cover = self.capture_cover()
+        if cover is not None:
+            cover.close()
+        if self.main_stack.get_visible_child_name() != "shared":
+            self.main_stack.set_visible_child_name("shared")
+            self.inbox_header(True, wording.say("shared_docs.title"))
+        self.shared_page.show()
+
     def _focus_moved(self, _pspec):
         focus = self.get_focus()
         if focus is not None and not focus.is_ancestor(self.panel.meta):

@@ -92,6 +92,9 @@ class Window(Adw.ApplicationWindow):
         self.watch_fast, self.watch_fast_until, self.watch_same, self.watch_size = True, 0.0, 0, None  # (watch_size:
         # the window's size before a watcher laid its page out at its own: put back once no one watches)
         self.chrome = chrome = Chrome(profile)
+        import emissionhistory
+        self.history = emissionhistory.History(data_home(), self.profile_id)  # (where its tabs have been: #533)
+        chrome.suggest = self.history.suggest
         self.back_btn, self.fwd_btn, self.reload_btn, self.entry = chrome.back, chrome.fwd, chrome.reload, chrome.entry
         self.who, self.progress, bar, strip, new_tab = chrome.who, chrome.progress, chrome.bar, chrome.strip, chrome.new
         self.back_btn.connect("clicked", lambda *_: self.current() and self.current().web.back())
@@ -946,6 +949,7 @@ class Window(Adw.ApplicationWindow):
             tab.web.follow()
             now = tab.web.state()
             if now != tab.last:
+                self.note_visit(tab, now)
                 page.set_title(now["title"] or now["url"] or wording.say("browser.untitled_tab"))
                 page.set_loading(now["loading"])
                 if tab is self.current():
@@ -953,6 +957,22 @@ class Window(Adw.ApplicationWindow):
                 tab.last = now
         self.keep_pages()
         return True
+
+    def note_visit(self, tab, now):
+        """A tab's page kept in the profile's history as it's loaded (its address settled), and its title as it
+        comes (#533). Never a failure to: history's no reason to stop a tab."""
+        url, title = now.get("url") or "", now.get("title") or ""
+        if now.get("loading") or not url:
+            return
+        try:
+            if url != getattr(tab, "noted", None):
+                tab.noted, tab.noted_title = url, title
+                self.history.note(url, title)
+            elif title and title != getattr(tab, "noted_title", None):
+                tab.noted_title = title
+                self.history.note(url, title, visit=False)
+        except Exception:  # noqa: BLE001 (its file not writable, say)
+            pass
 
     def typing(self):
         return typing_address(self.entry, self)

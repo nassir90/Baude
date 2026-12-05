@@ -11,7 +11,7 @@ import gi  # noqa: E402
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, GLib, Gtk, Pango  # noqa: E402
 from baudelib import errorbook, wording  # noqa: E402  (its words, Baude's browser's: schema/copy)
 from baudelib.emissionlink import blocks_tracking, data_home, note_leftover  # noqa
 from emissioncore import CONSOLE_JS, address, download_path, failure_page, for_bots, once  # noqa: E402
@@ -695,6 +695,76 @@ class Chrome:
         self.strip.add_overlay(self.progress)  # (over the strip's foot, or the bar's while there's no strip: the page
         self.tab_bar.connect("notify::tabs-revealed", lambda *_: self.place_progress())  # doesn't move as it shows)
         self.place_progress()
+        # (what's been to before, offered as something's typed: suggest(text) -> [{url, title}], set by its window;
+        # Up and Down pick one, Enter goes to it, Escape lets it be, as other browsers' address bars do: #533)
+        self.suggest, self.showing = None, False
+        self.offers = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE, can_focus=False, css_classes=["navigation-sidebar"])
+        self.offers.connect("row-activated", lambda _l, row: self.go_to(row.url))
+        self.drop = Gtk.Popover(child=self.offers, autohide=False, has_arrow=False, position=Gtk.PositionType.BOTTOM,
+                                can_focus=False)
+        self.drop.add_css_class("address-offers")
+        self.drop.set_parent(self.entry)
+        self.entry.connect("changed", lambda *_: self.offer())
+        self.entry.connect("activate", lambda *_: self.take_picked())  # (before its window's: the one picked)
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self.offer_key)
+        self.entry.add_controller(keys)
+        focus = Gtk.EventControllerFocus()
+        focus.connect("leave", lambda *_: GLib.timeout_add(150, lambda: self.drop.popdown() and False))
+        self.entry.add_controller(focus)
+
+    def offer(self):
+        """What's been to before that has what's typed, under the address bar (none: it goes)."""
+        if self.showing or self.suggest is None or not typing_address(self.entry):
+            return self.drop.popdown()
+        got = self.suggest(self.entry.get_text())
+        while (row := self.offers.get_first_child()) is not None:
+            self.offers.remove(row)
+        for item in got:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=2, margin_bottom=2)
+            box.append(Gtk.Label(label=item["title"] or item["url"], xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                                 css_classes=["heading"] if item["title"] else []))
+            if item["title"]:
+                box.append(Gtk.Label(label=item["url"], xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE,
+                                     css_classes=["caption", "dim-label"]))
+            row = Gtk.ListBoxRow(child=box, can_focus=False)
+            row.url = item["url"]
+            self.offers.append(row)
+        if got:
+            self.drop.set_size_request(max(300, self.entry.get_width()), -1)
+            self.drop.popup()
+        else:
+            self.drop.popdown()
+
+    def offer_key(self, _c, keyval, _code, _state):
+        if not self.drop.get_visible():
+            return False
+        if keyval in (Gdk.KEY_Down, Gdk.KEY_Up):
+            rows = list(self.offers)
+            at = rows.index(self.offers.get_selected_row()) if self.offers.get_selected_row() in rows else -1
+            at = min(len(rows) - 1, at + 1) if keyval == Gdk.KEY_Down else max(-1, at - 1)
+            self.offers.select_row(rows[at] if at >= 0 else None)
+            return True
+        if keyval == Gdk.KEY_Escape:
+            self.drop.popdown()
+            return True
+        return False
+
+    def take_picked(self):
+        """Enter: the one picked in what's offered, if one is, in the address bar for its window to go to."""
+        row = self.offers.get_selected_row() if self.drop.get_visible() else None
+        if row is not None:
+            self.showing = True
+            self.entry.set_text(row.url)
+            self.showing = False
+        self.drop.popdown()
+
+    def go_to(self, url):
+        self.showing = True
+        self.entry.set_text(url)
+        self.showing = False
+        self.drop.popdown()
+        self.entry.emit("activate")
 
     def place_progress(self):
         want = self.strip if self.tab_bar.get_tabs_revealed() else self.head
@@ -707,7 +777,9 @@ class Chrome:
         """now: the page in front's state (MacWeb.state's); address: its address put in the entry too (not while
         something's typed there)."""
         if address:
+            self.showing = True  # (its page's address, not something typed: nothing offered for it)
             self.entry.set_text(now.get("url") or "")
+            self.showing = False
         self.back.set_sensitive(now.get("back", False))
         self.fwd.set_sensitive(now.get("forward", False))
         self.reload.set_icon_name("process-stop-symbolic" if now.get("loading") else "view-refresh-symbolic")

@@ -19,6 +19,10 @@
       "type": "boolean",
       "description": "Loading."
     },
+    "acted": {
+      "type": "boolean",
+      "description": "Is it the tab an agent last acted in (its tools' last call): marked while the agent's at Emission's tools (BaudeInternal#483)."
+    },
     "selected": {
       "type": "boolean",
       "description": "In front."

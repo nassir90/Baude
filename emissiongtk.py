@@ -716,6 +716,7 @@ class Chrome:
         self.bar.pack_end(self.who)
         self.bar.pack_end(self.new)
         self.tab_bar = Adw.TabBar(autohide=True)  # (one tab: no strip, as Multiplex's window)
+        self.tab_bar.add_css_class("tab-agent-glow")  # (the tab a Bot's at, glowing: #483)
         self.strip = Gtk.Overlay(child=self.tab_bar)
         self.head = Gtk.Overlay(child=self.bar)  # (the bar, as it's put in the window: chrome.head, not chrome.bar)
         self.progress = Gtk.ProgressBar(visible=False, valign=Gtk.Align.END, can_target=False)

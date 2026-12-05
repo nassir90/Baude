@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 
-from baudelib import atomicfile
+from baudelib import atomicfile, paths
 
 HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # (the checkout: Baude's, the host's)
 CHECK_S = 30  # (how often git's asked)
@@ -36,7 +36,7 @@ def allowed():
 
 def settings_path():
     """Baude's settings on this machine, where widgets.load_settings finds them (without GTK)."""
-    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "baude", "settings.json")
+    return paths.config_dir("baude", "settings.json")
 
 
 def setting_on():

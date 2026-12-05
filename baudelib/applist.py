@@ -10,7 +10,7 @@ import struct
 import subprocess
 import sys
 
-from baudelib import atomicfile, bins, icons
+from baudelib import atomicfile, bins, icons, paths
 
 LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework" \
     "/Support/lsregister"
@@ -37,7 +37,7 @@ def launchers(app_id, name, small=False, folder=None):
     folder = folder or os.environ.get("BAUDE_LAUNCHERS")
     if sys.platform == "darwin":
         return [os.path.join(folder or os.path.expanduser("~/Applications"), f"{name}.app")]
-    share = folder or os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    share = folder or paths.data_dir()
     icons = os.path.join(share, "icons", "hicolor")
     return [os.path.join(share, "applications", f"{app_id}.desktop"),
             os.path.join(icons, "scalable", "apps", f"{app_id}.svg")] + (

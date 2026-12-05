@@ -14,7 +14,7 @@ import tempfile
 import time
 import uuid
 
-from baudelib import atomicfile, detached
+from baudelib import atomicfile, detached, paths
 
 PROFILE_SPACE = uuid.UUID("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11")  # (a profile named before ids: its name's uuid)
 DEFAULT = "Default"
@@ -23,7 +23,7 @@ START_S = 30  # (a Bot's Emission started: its socket waited for this long)
 
 
 def data_home():
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "baude", "emission")
+    return paths.data_dir("baude", "emission")
 
 
 # ------------------------------------------------------------------ profiles --

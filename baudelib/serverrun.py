@@ -23,6 +23,7 @@ from baudelib import (
 from baudelib.serverstate import (
     APPS, BOT_PICTURE_MAX, Conn, FRAME_KEYS, Session, _mtime, bot_dir, bot_folder_name, clean_bot_of, clean_env,
 )
+from baudelib import paths
 
 PEEK_W, PEEK_H, PEEK_WAIT_S = 240, 150, 3  # (peek's browser frame: at most this big, waited for this long)
 PEEK_FRESH_S = 2.5  # (a peek of a chat given every head that asks this soon after: peek_cached)
@@ -671,8 +672,7 @@ class ServerRunning:
 
     def _file_feedback(self, fixes, note, text, context, captures, title, mark, token, repo, reply):
         """(the note claimed) Filed, unless an issue of its own is there already (found by its id)."""
-        folder = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"),
-                              "baude", "feedback", f"android-{note}")
+        folder = paths.data_dir("baude", "feedback", f"android-{note}")
         os.makedirs(folder, exist_ok=True)
         lines = [f"# Feedback {time.strftime('%Y-%m-%d %H:%M')}", "", text.strip(), ""]
         if context:

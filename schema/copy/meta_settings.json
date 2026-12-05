@@ -1,5 +1,5 @@
 {
-  "description": "Settings → Meta (Intelligence, Provider, Effort, Run commands, Code mode), and the names of the settings Meta changes, as its action lines say them.",
+  "description": "Settings → Meta (Model, Provider, Effort, Run commands, Code mode), and the names of the settings Meta changes, as its action lines say them.",
   "messages": {
     "provider": "Provider",
     "provider_picker": "Where Meta's model runs",

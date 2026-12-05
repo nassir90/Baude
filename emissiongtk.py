@@ -30,6 +30,14 @@ X_MODS = {"shift": "Shift_L", "ctrl": "Control_L", "alt": "Alt_L", "cmd": "Contr
 RUN = "-" + __import__("secrets").token_hex(2)  # (this run's tab ids apart from another's: a chat remembers the tab it
 # used, and a browser started again numbers its tabs from 1 again, BaudeInternal#553)
 
+def domain(url):
+    """A page's site, as its history row says it (the address itself, if it has none)."""
+    try:
+        return urllib.parse.urlsplit(url).hostname or url
+    except ValueError:
+        return url
+
+
 class XTest:
     """Real input on an X display (Emission's own, under xvfb-run, or the desktop's), through libXtst: the pointer
     moved, buttons and keys pressed, as the X server would have them from a mouse and keyboard."""
@@ -828,7 +836,7 @@ class Chrome:
             box.append(Gtk.Label(label=item["title"] or item["url"], xalign=0, ellipsize=Pango.EllipsizeMode.END,
                                  css_classes=["heading"] if item["title"] else []))
             if item["title"]:  # (the site's domain tells same-titled pages apart; the address in full under the pointer)
-                box.append(Gtk.Label(label=urllib.parse.urlsplit(item["url"]).hostname or item["url"], xalign=0,
+                box.append(Gtk.Label(label=domain(item["url"]), xalign=0,
                                      ellipsize=Pango.EllipsizeMode.MIDDLE, css_classes=["caption", "dim-label"]))
             row = Gtk.ListBoxRow(child=box, can_focus=False, tooltip_text=item["url"])
             row.url = item["url"]

@@ -20,7 +20,7 @@ if ROOT not in sys.path:  # (as hostkube has it: the modules at the root)
 
 import lookup  # noqa: E402
 from lookupkube import kube_fmt_age, read_text  # noqa: E402
-from baudelib import deps, wording  # noqa: E402
+from baudelib import deps, paths, wording  # noqa: E402
 
 BATCH_S = 0.1  # (a log's lines are sent this often at most)
 LOG_TAIL = 1000  # (a log's last lines, then followed)
@@ -212,11 +212,6 @@ def _bytes(text):
     return float(m.group(1)) * 1000 ** "BKMGTP".index((m.group(2) or "B")[0].upper())
 
 
-def _home(path):
-    home = os.path.expanduser("~").rstrip("/")
-    return "~" + path[len(home):] if home and path.startswith(home + "/") else path
-
-
 def _labels(text):
     """docker's labels ("a=b,c=d") as a dict."""
     if isinstance(text, dict):
@@ -336,7 +331,7 @@ def _compose(args):
         name, status = p.get("Name") or "", p.get("Status") or ""
         running = "running" in status
         tone = "ok" if running and "(" in status and "," not in status else "warn" if running else ""
-        files = ", ".join(_home(f.strip()) for f in (p.get("ConfigFiles") or "").split(",") if f.strip())
+        files = ", ".join(paths.tilde(f.strip()) for f in (p.get("ConfigFiles") or "").split(",") if f.strip())
         rows.append(_row(name, name, cols, [(name, name, "", ""), (status, status, tone, ""), (files, files, "", "")],
                          ("stop", "restart", "remove") if running else ("start", "remove"), logs=True, running=running))
     return cols, rows

@@ -573,6 +573,16 @@
               "message": "db222fe8-4a2e-4506-a536-bdef40c1c741"
             }
           ]
+        },
+        {
+          "said": "(BaudeInternal#482, paraphrased) Hovering a tab lights the side next to its × but not the × side",
+          "rule": "Every app's dock tab (Kubernetes' and Docker's) lights as one under the pointer, its × included, as libadwaita's tabs do: its name has no hover fill of its own",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#482"
+            }
+          ]
         }
       ],
       "parts": [

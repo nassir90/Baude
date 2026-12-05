@@ -334,6 +334,12 @@ class Control:
     # (tabs)
 
     def tab(self, msg):
+        t = self._tab(msg)
+        if not msg.get("from_pane"):  # (an agent's: its tab marked while it's at the tools, #483)
+            self.acted = t.id
+        return t
+
+    def _tab(self, msg):
         want = msg.get("tab")
         for page, t in self.win.tabs.items():
             if want in (None, "", t.id) and (want or page is self.win.view.get_selected_page()):
@@ -347,6 +353,7 @@ class Control:
         st = t.web.state()
         return {"tab": t.id, "title": st.get("title") or "", "url": st.get("url") or "",
                 "loading": bool(st.get("loading")), "selected": t is self.win.current(),
+                **({"acted": True} if t.id == getattr(self, "acted", None) else {}),
                 **({"prompts": got} if (got := self.win.prompts(t)) else {})}
 
     def settle(self, t, msg, answer, extra=None, started=None):

@@ -773,6 +773,10 @@ class Presence(Gtk.Widget):
             return
         x, y, w, h, sx, sy = box
         look = self.pointer.look()
+        if acting != getattr(self, "acting_now", False):  # (the tab it's at marked, or not: #483)
+            self.acting_now = acting
+            if getattr(self, "mirror", None) is not None:
+                self.sync_mirror(self.state.get("tabs") or [])
         c = widgets.accent_rgba()
         rgb = (c.red, c.green, c.blue)
         k = self.get_scale_factor() or 1
@@ -1508,7 +1512,7 @@ class BrowserPane(Gtk.Box):
                 page.set_title(t.get("title") or t.get("url") or wording.say("browser.untitled_tab"))
                 page.set_tooltip(t.get("url") or "")
                 page.set_loading(bool(t.get("loading")))
-                self.mark_acting(page, bool(t.get("acting")))
+                self.mark_acting(page, bool(t.get("acting")) or bool(t.get("acted")) and getattr(self, "acting_now", False))
                 if self.mirror.get_page_position(page) != i:  # (in the order they're in there)
                     self.mirror.reorder_page(page, i)
                 if t.get("selected") and self.mirror.get_selected_page() is not page:

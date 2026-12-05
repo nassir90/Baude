@@ -416,6 +416,16 @@
           "issue": "BaudeInternal#430"
         }
       ]
+    },
+    {
+      "said": "(BaudeInternal#485, paraphrased) Emission should have an embedded PDF viewer, perhaps PDF.js bundled with Emission",
+      "rule": "Every app's browser shows a PDF it goes to (sent as a PDF, or as a download named .pdf) in a PDF viewer in the same tab, never a download or a blank page: its address stays the PDF's, so back, forward and reload work as on any page, and a Bot's get_page_text reads the PDF's text, every page. On Linux (WebKitGTK, whose own viewer, where it's built in, is a frame a Bot's tools can't read) that viewer is the browser's own bundled PDF.js, which fetches nothing from the network itself; macOS's WebKit keeps its own viewer.",
+      "decided": "2026-12-05",
+      "source": [
+        {
+          "issue": "BaudeInternal#485"
+        }
+      ]
     }
   ]
 }

@@ -285,7 +285,10 @@ fun TasksPage(hostId: String, sid: String, here: Boolean, state: TasksState? = n
                         st.log.addAll(got.log.orEmpty())
                         st.bot = got.bot.orEmpty()
                         val tid = got.run?.task.orEmpty()
-                        if (tid.isNotEmpty() && st.task?.id != tid) { // (opened from a link: Back goes to its own task)
+                        if (tid == "inline") { // (a script run once: no task to go back to)
+                            st.task = null
+                            st.runs.clear()
+                        } else if (tid.isNotEmpty() && st.task?.id != tid) { // (opened from a link: Back goes to its own task)
                             st.task = st.tasks.firstOrNull { it.id == tid } ?: Msg.Task(id = tid)
                             st.runs.clear()
                             ask(Msg.TaskGet(session = sid, id = tid).json(), "load")
@@ -373,7 +376,7 @@ fun TasksPage(hostId: String, sid: String, here: Boolean, state: TasksState? = n
         Mesh.listeners.add(l)
         onDispose { Mesh.listeners.remove(l) }
     }
-    androidx.activity.compose.BackHandler(here && st.page != "list") { st.page = if (st.page == "run") "task" else "list" }
+    androidx.activity.compose.BackHandler(here && st.page != "list") { st.page = if (st.page == "run" && st.task != null) "task" else "list" }
     val offset = st.clock.offset?.toInt() ?: 0
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
@@ -389,7 +392,7 @@ fun TasksPage(hostId: String, sid: String, here: Boolean, state: TasksState? = n
                     Mesh.tick.value
                     val chats = r.chats.orEmpty().mapNotNull { Mesh.session(hostId, it) }
                     RunView(r, st.log.toList(), st.bot.ifBlank { Wording.Sidebar.bot }, st.task?.name ?: r.name.orEmpty(), offset,
-                        chats, back = { st.page = "task"; readTask() },
+                        chats, back = { st.page = if (st.task != null) "task" else "list"; readTask() },
                         stop = { ask(Msg.TaskStop(session = sid, run = r.id.orEmpty()).json(), "stop") },
                         openChat = { Meta.opener(hostId, it) })
                 }

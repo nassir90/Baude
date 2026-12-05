@@ -65,6 +65,26 @@ def mime_of(data):
     return None
 
 
+def picture(p):
+    """A picture given ({name, mime?, data}: InboxPictureData), checked: (its listing {name, mime, size, width,
+    height}, its bytes); ValueError if it isn't one this can show (an ask's, a task's say)."""
+    name = p.get("name") if isinstance(p, dict) else None
+    if not isinstance(name, str) or not _NAME.fullmatch(name):
+        raise ValueError(wording.say("inbox.bad_name", name=str(name)))
+    try:
+        data = base64.b64decode(p.get("data") or "", validate=True)
+    except (ValueError, TypeError):
+        raise ValueError(wording.say("inbox.bad_picture", name=name)) from None
+    mime = mime_of(data)
+    if mime is None:
+        raise ValueError(wording.say("inbox.bad_picture", name=name))
+    limit = VIDEO_MAX if mime == "video/mp4" else PICTURE_MAX
+    if len(data) > limit:
+        raise ValueError(wording.say("inbox.too_big", name=name, max=limit))
+    w, h = size_of(data, mime)
+    return {"name": name, "mime": mime, "size": len(data), "width": w, "height": h}, data
+
+
 def size_of(data, mime):
     """(width, height) a picture's header says, or (None, None)."""
     try:
@@ -372,22 +392,8 @@ class Inbox:
     def _picture(self, p, at=None):
         """A picture given ({name, mime?, data}): its bytes kept, its listing ({name, mime, size, width, height,
         sha}); ValueError if it isn't one this can show."""
-        name = p.get("name") if isinstance(p, dict) else None
-        if not isinstance(name, str) or not _NAME.fullmatch(name):
-            raise ValueError(wording.say("inbox.bad_name", name=str(name)))
-        try:
-            data = base64.b64decode(p.get("data") or "", validate=True)
-        except (ValueError, TypeError):
-            raise ValueError(wording.say("inbox.bad_picture", name=name)) from None
-        mime = mime_of(data)
-        if mime is None:
-            raise ValueError(wording.say("inbox.bad_picture", name=name))
-        limit = VIDEO_MAX if mime == "video/mp4" else PICTURE_MAX
-        if len(data) > limit:
-            raise ValueError(wording.say("inbox.too_big", name=name, max=limit))
-        sha = self._keep(data)
-        w, h = size_of(data, mime)
-        return {"name": name, "mime": mime, "size": len(data), "width": w, "height": h, "sha": sha}
+        listed, data = picture(p)
+        return {**listed, "sha": self._keep(data)}
 
     def version(self, msg, last=None, by=None):
         """An ask's version from what a request gives (title, body, pictures, buttons, form), each left out taken

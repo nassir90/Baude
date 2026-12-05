@@ -1503,11 +1503,13 @@ class TaskField(Obj):
 class TaskLogLine(Obj):
     """A line of a run's log.
 
+        pictures (array of InboxPicture): A say's pictures, as they're kept with the run (task_run with pictures
+            gives their bytes).
         at (number): When.
         kind ('out' | 'err' | 'say' | 'ask' | 'answer' | 'status' | 'agent' | 'warning'): What it is: the
             script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state
             changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound
-            variable not there as the run started.
+            variable not there as the run started, or why a say's pictures weren't kept.
         text (string): What it says.
         values (object or None): An answer's values, from a form.
         error (boolean or None): An ask's: it was an error handed over. An agent's: the chat failed, or was
@@ -1516,13 +1518,14 @@ class TaskLogLine(Obj):
         over ('finished' | 'stopped' | 'failed'): An agent's: how the chat's turn ended (Sender's over).
         variable (string): A warning's: the variable's name.
     """
+    _refs = {"pictures": "InboxPicture"}
 
 
 class TaskRun(Obj):
     """A task's run: what started it, what it was given, how it went (a run's record is its telemetry).
 
         id (string): Its id.
-        task (string): The task's id.
+        task (string): The task's id (inline: a script run once, of no task).
         name (string or None): The task's name as it ran.
         version (string or None): The script's version it ran.
         trigger (string or None): The trigger that fired it (its id), or null: run by hand.
@@ -3248,12 +3251,14 @@ class TaskReported(Obj):
 class TaskRunReply(Obj):
     """task_run's and task_stop's answer.
 
+        pictures (array of InboxPictureData): The latest of the run's say() pictures, oldest first, if task_run
+            asked for them.
         session (string): The session's id.
         run (TaskRun): The run.
         log (array of TaskLogLine): Its log (its last 2000 lines).
         bot (string or None): Its Bot's name.
     """
-    _refs = {"run": "TaskRun", "log": "TaskLogLine"}
+    _refs = {"pictures": "InboxPictureData", "run": "TaskRun", "log": "TaskLogLine"}
 
 
 class TaskStarted(Obj):
@@ -4092,9 +4097,10 @@ class Emission(Area):
     _tools = {"tabs_context": "tabs", "tabs_create": "open", "navigate": "navigate", "tabs_close": "close",
               "screenshot": "screenshot", "zoom": "zoom", "read_page": "read_page", "find": "find",
               "get_page_text": "text", "click": "click", "drag": "drag", "hover": "hover", "type": "type",
-              "key": "key", "scroll": "scroll", "form_input": "form_input", "javascript_tool": "javascript",
-              "read_console_messages": "console", "read_network_requests": "network", "resize_window": "resize",
-              "save_pdf": "save_pdf", "prompts": "prompts", "answer_prompt": "answer_prompt"}
+              "key": "key", "scroll": "scroll", "form_input": "form_input", "wait": "wait",
+              "javascript_tool": "javascript", "read_console_messages": "console",
+              "read_network_requests": "network", "resize_window": "resize", "save_pdf": "save_pdf",
+              "prompts": "prompts", "answer_prompt": "answer_prompt"}
     _args = {"tabId": "tab", "ref_id": "ref"}
 
 
@@ -5257,16 +5263,26 @@ class Ops(Area):
         return self._call("rotate", {"session": session, "model": model, "effort": effort, "demote": demote,
                                      "anyway": anyway}, host, Obj)
 
-    def run_task(self, *, session=None, id=None, inputs=None, waited=None, host=None):
-        """run_task (RunTask): One of a Bot's tasks run now, by hand.
+    def run_task(self, *, session=None, id=None, script=None, runtime=None, name=None, timeout_s=None, inputs=None,
+                 waited=None, host=None):
+        """run_task (RunTask): One of a Bot's tasks run now, by hand; or, with script, a script run once as one would
+        be (InlineTask), kept with its run and no task.
 
             session (string): The session's id.
-            id (string): The task's id.
+            id (string): The task's id (none with script).
+            script (string): A script to run once in place of a task (its runtime's): kept with its run, under
+                the task "inline".
+            runtime ('python' | 'shell' | 'bot'): The script's runtime (python if none).
+            name (string): What the script's run is called.
+            timeout_s (integer): The script's run stopped after this long (the time it waits for input not
+                counted).
             inputs (object): Its form, filled.
             waited (boolean or None): Its Bot waits for the run's end in a tool call (its own run_task, wait
                 true): it isn't told the run finished.
         """
-        return self._call("run_task", {"session": session, "id": id, "inputs": inputs, "waited": waited}, host, Obj)
+        return self._call("run_task", {"session": session, "id": id, "script": script, "runtime": runtime,
+                                       "name": name, "timeout_s": timeout_s, "inputs": inputs,
+                                       "waited": waited}, host, Obj)
 
     def search_chats(self, *, query=None, regex=None, bots=None, since=None, limit=None, host=None):
         """search_chats (SearchChats): The chats' transcripts here searched (meshtools' search_chats): those the asker
@@ -5462,23 +5478,27 @@ class Ops(Area):
         """
         return self._call("task_output", {"session": session, "path": path, "limit": limit}, host, Obj)
 
-    def task_report(self, *, run=None, token=None, say=None, host=None):
+    def task_report(self, *, pictures=None, run=None, token=None, say=None, host=None):
         """task_report (TaskReport): A running script's line in its run's log (on the host's own socket, with its run's
         token).
 
+            pictures (array of InboxPictureData): Pictures with what it says (say(pictures=)): kept with the
+                run, given back with its record.
             run (string): Its run's id (BAUDE_TASK_RUN).
             token (string): Its run's token (BAUDE_TASK_TOKEN).
             say (string): The line.
         """
-        return self._call("task_report", {"run": run, "token": token, "say": say}, host, Obj)
+        return self._call("task_report", {"pictures": pictures, "run": run, "token": token, "say": say}, host, Obj)
 
-    def task_run(self, *, session=None, run=None, host=None):
+    def task_run(self, *, pictures=None, session=None, run=None, host=None):
         """task_run (TaskRunGet): One of a Bot's tasks' runs and its log.
 
+            pictures (boolean or None): Give the latest of the run's say() pictures' bytes too (the Bot's tools
+                ask; the apps don't).
             session (string): The session's id.
             run (string): The run's id.
         """
-        return self._call("task_run", {"session": session, "run": run}, host, TaskRunReply)
+        return self._call("task_run", {"pictures": pictures, "session": session, "run": run}, host, TaskRunReply)
 
     def task_stop(self, *, session=None, run=None, host=None):
         """task_stop (TaskStop): A run of one of a Bot's tasks stopped.

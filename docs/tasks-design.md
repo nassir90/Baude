@@ -139,7 +139,7 @@ except Conflict as e:
 ## Self-healing (later; most of it falls out)
 
 The Bot can already read and change its tasks with its MCP tools (`tasks`, `task`, `set_task`, `run_task`,
-`task_run`). A failure handed to it says which task and version failed and how; the Bot fixes the script with
+`inline_task`, `task_run`). A failure handed to it says which task and version failed and how; the Bot fixes the script with
 `set_task`, which makes a new version, and reruns it with `run_task`. A Bot's `run_task` of its own task starts the run
 and returns at once (its `wait` defaults to false, and even waiting it returns as soon as the run asks the Bot), since
 the Bot can only answer the run's asks once its turn is over. Missing: a trigger that fails to parse (a web
@@ -164,6 +164,7 @@ events (`task_run`) on Settings → Telemetry's timeline.
 | `tasks {session, set?, delete?}` | `tasks {session, tasks, clock}` | a Bot's tasks, without their scripts; one made or changed (`set`, a Task with its `script`), or deleted |
 | `task {session, id, script?}` | `task {session, task, runs}` | one task, with its script if `script` is true (the Bot's `task` tool asks; the apps don't), and its latest runs |
 | `run_task {session, id, inputs?}` | `task_started {session, run}` | run it now, by hand |
+| `run_task {session, script, runtime?, name?, timeout_s?, inputs?}` | `task_started {session, run}` | a script run once, with no task saved: kept with its run under the task `inline` (the Bot's `inline_task` tool) |
 | `task_run {session, run}` | `task_run {session, run, log}` | one run and its log |
 | `task_stop {session, run}` | `task_run` | a run stopped |
 | `task_bind {session, id, name, binding?}` | `task` | one variable bound (no binding: unbound), its warning looked at now |
@@ -181,7 +182,7 @@ Making, changing or running a task runs code on the host, so `tasks` with `set` 
 managing the Bot's chat, and, as for anything that drives a Bot, Browser too (the rules from #460). Reading tasks and
 runs is managing the chat. Chose Shell over a new Tasks capability because a task is a shell's worth of power: anyone
 who may run a shell may already write and run any script, and anyone who may not shouldn't be able to through a task.
-The Bot's own `set_task` and `run_task` tools aren't on its always-allowed list, so its permission mode asks about them
+The Bot's own `set_task`, `run_task` and `inline_task` tools aren't on its always-allowed list, so its permission mode asks about them
 as it asks about Bash.
 
 Answering an ask (`answer_task`) is managing the Bot's chat (Manage write): the host takes it only for an ask of that

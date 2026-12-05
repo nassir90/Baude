@@ -3,6 +3,13 @@
   "type": "object",
   "description": "A running script's line in its run's log (on the host's own socket, with its run's token).",
   "properties": {
+    "pictures": {
+      "type": "array",
+      "items": {
+        "$ref": "InboxPictureData.json"
+      },
+      "description": "Pictures with what it says (say(pictures=)): kept with the run, given back with its record."
+    },
     "op": {
       "const": "task_report",
       "description": "What it is."

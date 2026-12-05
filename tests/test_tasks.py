@@ -46,7 +46,7 @@ with open(FAKE, "w") as f:
 os.chmod(FAKE, 0o755)
 os.environ["BAUDE_CLAUDE"] = FAKE
 
-from baudelib import tasks, wire  # noqa: E402
+from baudelib import meshtools, tasks, wire  # noqa: E402
 from baudelib.server import Server  # noqa: E402
 
 PY = '''import json
@@ -69,6 +69,18 @@ SH = '''echo "branch=$BAUDE_IN_BRANCH"
 echo "to stderr" >&2
 %(fail)s
 %(slow)s
+'''
+
+
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+                    "0000000d49444154789c63000100000500010d0a2db40000000049454e44ae426082")
+PICTURED = f'''import base64
+import baudetask as task
+shot = {{"image": base64.b64encode({PNG!r}).decode(), "mime": "image/png", "width": 1, "height": 1}}
+task.say("by the tool", task.inputs, pictures=shot)
+for n in range(9):
+    task.say("more", pictures={{"same.png": {PNG!r}}})
+task.say("last", pictures=[shot])
 '''
 
 
@@ -299,6 +311,73 @@ def agents(head, srv, sid):
     print("agents: a failure's one-shot agents nested under the Bot, kept with the run, told the Bot", flush=True)
 
 
+def inline(head, srv, rng, sid):
+    """Scripts run once (run_task's script, InlineTask), several at once of each runtime, failing or not: each ends,
+    kept as the task "inline" (no task of the Bot's made), its inputs as given; the oldest past RUNS_KEPT go, their
+    scripts with them."""
+    before = {t["id"] for t in head.ask({"op": "tasks", "session": sid})["tasks"]}
+    rids = []
+    for n in range(6):
+        runtime = rng.choice(("python", "shell", "bot"))
+        fail = rng.random() < 0.3
+        script = (f"import baudetask as task\ntask.say('once', task.inputs)\nprint('n={n}')\n" +
+                  ("raise SystemExit(3)\n" if fail else "")) if runtime == "python" else \
+            f"echo n={n} $BAUDE_IN_WHO\n" + ("exit 3\n" if fail else "") if runtime == "shell" else f"Once {n}: hi."
+        msg = {"op": "run_task", "session": sid, "script": script, "runtime": runtime, "timeout_s": 20,
+               "inputs": {"who": "Ada", "n": n, "deep": {"a": [1]}, "bad name": 1}, "waited": rng.random() < 0.5}
+        if rng.random() < 0.5:
+            msg["name"] = f"Once {n}"
+        fits("RunTask", msg)
+        got = head.ask(msg)
+        assert got["op"] == "task_started", got
+        assert got["run"]["task"] == tasks.INLINE and got["run"]["status"] == "running", got
+        assert got["run"]["inputs"] == {"who": "Ada", "n": n, "deep": '{"a": [1]}'}, got["run"]
+        rids.append((got["run"]["id"], runtime, fail, n))
+    for rid, runtime, fail, n in rids:
+        run = ended(head, sid, rid)
+        want = "failed" if fail and runtime != "bot" else "done"
+        assert run["run"]["status"] == want, run
+        if runtime != "bot":
+            assert any(f"n={n}" in x["text"] for x in run["log"]), run["log"]
+    assert {t["id"] for t in head.ask({"op": "tasks", "session": sid})["tasks"]} == before
+    said = meshtools.Mesh(me=sid, socket=srv.socket_path).inline_task(  # (the Bot's own tool: waited for; what it
+        {"script": PICTURED, "inputs": {"who": "Ada"}})                # said with pictures, given back as them)
+    assert said["run"]["status"] == "done" and said["run"]["task"] == tasks.INLINE, said
+    assert any(x["kind"] == "say" and "by the tool" in x["text"] for x in said["log"]), said
+    shown = said[meshtools.IMAGES]
+    assert len(shown) == tasks.PICTURES_GIVEN and shown[-1]["mime"] == "image/png", [p["name"] for p in shown]
+    assert len({p["name"] for p in shown}) == len(shown), shown
+    for line in said["log"]:
+        fits("TaskLogLine", line)
+    with srv.lock:
+        st = srv.tasks.store(srv.sessions[sid])
+    pictured = said["run"]["id"]
+    assert os.path.isdir(st.pictures_dir(pictured))
+    big = head.ask({"op": "run_task", "session": sid, "waited": True, "script": "import baudetask as t, os\n"
+                    f"open('Screen Shot 1.png', 'wb').write({PNG!r})\n"
+                    "t.say('named from its path', pictures=['Screen Shot 1.png'])\n"
+                    f"t.say('too many', pictures=[{PNG!r}] * {tasks.PICTURES_KEPT + 1})\n"
+                    "t.say('a video', pictures={'clip.mp4': b'\\0\\0\\0\\x18ftypmp42' + bytes(16)})\n"})
+    got = ended(head, sid, big["run"]["id"])  # (what it said kept, its pictures not: why, after it)
+    assert got["run"]["status"] == "done", got
+    said = [x for x in got["log"] if x["kind"] in ("say", "warning")]
+    assert [x["kind"] for x in said] == ["say", "say", "warning", "say", "warning"], said
+    assert said[0]["pictures"][0]["name"] == "Screen_Shot_1.png", said[0]
+    for bad in ({"script": ""}, {"script": "x", "runtime": "perl"}, {}):
+        assert head.ask({"op": "run_task", "session": sid, **bad})["op"] == "error", bad
+    with srv.lock:
+        st = srv.tasks.store(srv.sessions[sid])
+    first = rids[0][0]
+    version = st.runs[first]["version"]
+    for n in range(tasks.RUNS_KEPT):  # (past what's kept: the first gone, and its script, which nothing else ran)
+        got = head.ask({"op": "run_task", "session": sid, "script": f"echo {n}", "runtime": "shell",
+                        "waited": True})
+        ended(head, sid, got["run"]["id"])
+    assert first not in st.runs and pictured not in st.runs and not os.path.exists(st.pictures_dir(pictured))
+    assert not any(n.startswith(version) for n in os.listdir(os.path.join(st.folder, "scripts"))) or \
+        any(r.get("version") == version for r in st.runs.values())
+
+
 def bot_senders(srv, sid):
     """The Bot's sender store's senders, its own asks of its user refused on the way (so it goes on to the next)."""
     with srv.lock:
@@ -419,6 +498,7 @@ def main():
         if rng.random() < 0.3:
             assert head.ask({"op": "tasks", "session": sid, "delete": tid})["op"] == "tasks"
     heal(head, sid)
+    inline(head, srv, rng, sid)
     pushes(head, srv, sid, repo)
     agents(head, srv, sid)
     # a script's ops, refused without the run's token

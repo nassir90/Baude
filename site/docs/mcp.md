@@ -158,6 +158,21 @@ Run one of your tasks now, its form filled from inputs (the rest by default). Yo
 | `inputs` | object |  |  |
 | `wait` | boolean |  | Wait for the run to end. Default: false for your own task, true for another Bot's |
 
+### `inline_task`
+
+Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one): the same baudetask module and SDK (from baudetask_sdk import emission, terminal, chats, sessions, ops, kube, docker, db: everything your own tools reach, your browser and terminals included), its inputs as baudetask.inputs, its asks put to you. say(text, pictures=) (paths, bytes, or what emission.screenshot answered) comes back to you as images. For waits and fixed sequences, not where you'd look between steps. It waits until the run ends or asks you (you answer once this turn's over), unless wait is false: then you're told as it ends. Gives its record, log and the latest pictures it said; task_run reads it again. Kept in your runs as the task "inline".
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
+| `script` | string | yes |  |
+| `runtime` | `python` \| `shell` \| `bot` |  | python if none; bot: the script is a prompt you're given as a turn |
+| `name` | string |  | What its run is called |
+| `inputs` | object |  |  |
+| `timeout_s` | integer |  |  |
+| `wait` | boolean |  | Wait for the run to end. Default: true |
+
 ### `task_run`
 
 One run of one of your tasks, and its log.
@@ -1307,13 +1322,17 @@ A Bot's conversation archived as a past thread of its own ("<Bot> / <its title>"
 
 #### `run_task` (RunTask)
 
-One of a Bot's tasks run now, by hand.
+One of a Bot's tasks run now, by hand; or, with script, a script run once as one would be (InlineTask), kept with its run and no task.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
-| `id` | string | yes | The task's id. |
+| `id` | string |  | The task's id (none with script). |
+| `script` | string |  | A script to run once in place of a task (its runtime's): kept with its run, under the task "inline". |
+| `runtime` | `python` \| `shell` \| `bot` |  | The script's runtime (python if none). |
+| `name` | string |  | What the script's run is called. |
+| `timeout_s` | integer |  | The script's run stopped after this long (the time it waits for input not counted). |
 | `inputs` | object |  | Its form, filled. |
 | `waited` | boolean/null |  | Its Bot waits for the run's end in a tool call (its own run_task, wait true): it isn't told the run finished. |
 
@@ -1507,6 +1526,7 @@ A running script's line in its run's log (on the host's own socket, with its run
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPictureData |  | Pictures with what it says (say(pictures=)): kept with the run, given back with its record. |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `run` | string | yes | Its run's id (BAUDE_TASK_RUN). |
 | `token` | string | yes | Its run's token (BAUDE_TASK_TOKEN). |
@@ -1518,6 +1538,7 @@ One of a Bot's tasks' runs and its log.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | boolean/null |  | Give the latest of the run's say() pictures' bytes too (the Bot's tools ask; the apps don't). |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `run` | string | yes | The run's id. |
@@ -2688,6 +2709,7 @@ task_run's and task_stop's answer.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPictureData |  | The latest of the run's say() pictures, oldest first, if task_run asked for them. |
 | `session` | string | yes | The session's id. |
 | `run` | TaskRun | yes | The run. |
 | `log` | array of TaskLogLine |  | Its log (its last 2000 lines). |
@@ -4412,8 +4434,9 @@ A line of a run's log.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPicture |  | A say's pictures, as they're kept with the run (task_run with pictures gives their bytes). |
 | `at` | number | yes | When. |
-| `kind` | `out` \| `err` \| `say` \| `ask` \| `answer` \| `status` \| `agent` \| `warning` | yes | What it is: the script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound variable not there as the run started. |
+| `kind` | `out` \| `err` \| `say` \| `ask` \| `answer` \| `status` \| `agent` \| `warning` | yes | What it is: the script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound variable not there as the run started, or why a say's pictures weren't kept. |
 | `text` | string | yes | What it says. |
 | `values` | object/null |  | An answer's values, from a form. |
 | `error` | boolean/null |  | An ask's: it was an error handed over. An agent's: the chat failed, or was stopped. |
@@ -4428,7 +4451,7 @@ A task's run: what started it, what it was given, how it went (a run's record is
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `id` | string | yes | Its id. |
-| `task` | string | yes | The task's id. |
+| `task` | string | yes | The task's id (inline: a script run once, of no task). |
 | `name` | string/null |  | The task's name as it ran. |
 | `version` | string/null |  | The script's version it ran. |
 | `trigger` | string/null |  | The trigger that fired it (its id), or null: run by hand. |

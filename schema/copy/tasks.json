@@ -120,7 +120,6 @@
     "unreachable": "Not reachable",
     "no_host": "Not in the mesh",
     "out_of_reach": "Out of reach",
-    "not_running": "Not running",
     "no_context": "No such context",
     "no_database": "No such database",
     "this_host": "This host",

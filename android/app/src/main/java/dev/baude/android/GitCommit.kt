@@ -149,11 +149,10 @@ fun CommitCard(state: GitState, hostId: String, sid: String, cwd: String, sha: S
                         Column {
                             Text(buildAnnotatedString {
                                 if (login != null) link("https://github.com/$login", k.author.orEmpty(), c.accent) else append(k.author.orEmpty())
-                                append(" · " + stamped(k.at?.toLong() ?: 0L) + " · ")
-                                val s = sha.take(9)
-                                withStyle(SpanStyle(fontFamily = Type.mono.fontFamily)) {
-                                    if (!k.url.isNullOrBlank()) link(k.url, s, c.accent) else append(s)
-                                }
+                                append(" · ")
+                                // (its sha is the header's; the time links to it on GitHub, once pushed)
+                                val made = stamped(k.at?.toLong() ?: 0L)
+                                if (!k.url.isNullOrBlank()) link(k.url, made, c.accent) else append(made)
                             }, style = Type.caption, color = c.dim)
                             val ct = k.ct?.toLong() ?: 0L
                             if (k.committer.orEmpty() != k.author.orEmpty() || abs(ct - (k.at?.toLong() ?: 0L)) > 60)

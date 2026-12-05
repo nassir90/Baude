@@ -923,7 +923,9 @@ class GitPage(Gtk.Stack):
             self.show_list()
             return False
         self.picker.set_visible(True)
-        self.where.set_label(pretty_path(self.top))
+        # (the repository, said only when it isn't the chat's own folder: the status line says that one)
+        same = os.path.realpath(self.top) == os.path.realpath(res["folder"] or "")
+        self.where.set_label("" if same else pretty_path(self.top))
         self.checkouts, self.revs, self.chat = res["checkouts"], res["picked"], res["chat"]
         self.branches_later = (res["branches"], res["picked"])
         if not self.branch_list.get_visible():  # (open, it's what you're choosing: read again once it's closed)
@@ -1325,7 +1327,10 @@ class GitPage(Gtk.Stack):
         text.append(row.line)
         meta = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         meta.add_css_class("caption")
-        say_time(meta, c["at"], after=f" · {html.escape(c['author'])}" + git_delta_markup(c), markup=True)
+        # (who, and how many files: under the pointer anywhere on the row but its time)
+        box.set_tooltip_text(" · ".join(x for x in (c["author"], c["files"] and wording.say("git.in_files", n=c["files"]))
+                                        if x))
+        say_time(meta, c["at"], after=git_delta_markup(c), markup=True)
         meta.set_opacity(0.75)
         text.append(meta)
         box.append(text)
@@ -1520,14 +1525,13 @@ class GitPage(Gtk.Stack):
 
     @staticmethod
     def when_markup(d):
-        """The author (their GitHub profile, if they're known there) · when, in full · the commit (on GitHub, if
-        pushed)."""
+        """The author (their GitHub profile, if they're known there) · when, in full (the commit on GitHub, if pushed;
+        its sha is the page's header)."""
         e = html.escape
         who = f'<a href="{e("https://github.com/" + d["login"])}">{e(d["author"])}</a>' if d.get("login") else \
             e(d["author"])
-        short = f"<tt>{e(d['sha'][:9])}</tt>"
-        when = f"{who} · {e(git_full_when(d['at']))} · " + (f'<a href="{e(d["url"])}">{short}</a>' if d.get("url")
-                                                             else short)
+        made = e(git_full_when(d["at"]))
+        when = f"{who} · " + (f'<a href="{e(d["url"])}">{made}</a>' if d.get("url") else made)
         if d["committer"] != d["author"] or abs(d["ct"] - d["at"]) > 60:  # (rebased, amended or applied by another)
             when += ('\n<span alpha="70%">' + wording.say("git.committed_by", committer=e(d["committer"]),
                                                            when=e(git_full_when(d["ct"]))) + "</span>")
@@ -1607,9 +1611,8 @@ def git_ahead_behind(ahead, behind):
 
 
 def git_delta_markup(c):
-    """A log row's change: · +12 −3 in 2 files (nothing for a commit that changed nothing)."""
+    """A log row's change: · +12 −3 (nothing for a commit that changed nothing)."""
     if not c["files"]:
         return ""
     return (f' · <span foreground="{GIT_ADDED}">' + wording.say("git.added", n=c["added"]) + "</span> "
-            f'<span foreground="{GIT_REMOVED}">' + wording.say("git.removed", n=c["removed"]) + "</span> "
-            + wording.say("git.in_files", n=c["files"]))
+            f'<span foreground="{GIT_REMOVED}">' + wording.say("git.removed", n=c["removed"]) + "</span>")

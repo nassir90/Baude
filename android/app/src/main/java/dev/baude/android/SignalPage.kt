@@ -99,9 +99,9 @@ fun SignalPage(hostId: String, sid: String, here: Boolean) {
             AMBIGUOUS to { Wording.Signal.several(n = it) }, PENDING to { Wording.Signal.lookingUp(n = it) },
             NOT_FOUND to { Wording.Signal.notFound(n = it) }, STALE to { Wording.Signal.stale(n = it) })
             .filter { (st, _) -> shown.any { it.status == st } }.joinToString(" · ") { (st, say) -> say(shown.count { it.status == st }) }
-        Text(counts + (g?.glossary?.ifBlank { null }?.let { "\n" + Wording.Signal.glossary(path = pretty(it.removeSuffix("/signal.db"), hostId)) } ?: ""),
+        Text(counts,
             style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-        Text(Wording.Signal.notRunning(n = g?.refs.orEmpty().size), style = Type.caption.copy(fontSize = Type.body.fontSize * 0.9f),
+        Text(Wording.Common.notRunning, style = Type.caption.copy(fontSize = Type.body.fontSize * 0.9f),
             color = c.fg, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp))
         if (shown.isEmpty()) Empty(Wording.Signal.empty)
         val by = shown.groupBy { refGroup(it) }

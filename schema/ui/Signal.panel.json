@@ -36,8 +36,9 @@
     },
     {
       "name": "summary",
-      "shows": "A small dim caption: counts joined by \" · \" for the kinds that have any: \"N linked\", \"N with several matches\", \"N looking up\", \"N not found\", \"N stale\"; then a second line \"Glossary: <folder of the glossary files, with ~>\". Hidden when Signal is off.",
-      "copy": ["signal.linked", "signal.several", "signal.looking_up", "signal.not_found", "signal.stale", "signal.glossary"]
+      "shows": "A small dim caption: counts joined by \" · \" for the kinds that have any: \"N linked\", \"N with several matches\", \"N looking up\", \"N not found\", \"N stale\"; its tooltip \"Glossary: <folder of the glossary files, with ~>\". Hidden when Signal is off.",
+      "copy": ["signal.linked", "signal.several", "signal.looking_up", "signal.not_found", "signal.stale", "signal.glossary"],
+      "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "In every app's side panel a list row says its state by its icon (spinner, ✓, ✕, ?, ⚠) and gives no second line for what the icon, the title or the page it opens already say: a subagent's or process's row shows only what it's doing while it runs (or failed / killed), its type and numbers on its page; an artifact only its version once there's more than one; Signal's summary only its counts (the glossary's folder in a tooltip), its off and empty lines just \"Not running\" and \"No names yet\", its status no \"Idle\"; a Git log row only its time and +/− (author and file count in a tooltip), a commit card no sha (its header's), the repository's folder only when it isn't the chat's; a task run's line no status word or run id.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
     },
     {
       "name": "now line",
@@ -109,7 +110,7 @@
   ],
   "states": [
     {"name": "Signal off", "shows": "The list is replaced by centred dim text: \"Signal is off. Turned on (here, or with the link button in the header), the files, code, commits, env vars, routes, Kubernetes objects and tools Claude names become links, listed here.\" No summary, now line or reader row.", "text": ["Signal is off. Turned on (here, or with the link button in the header), the files, code, commits, env vars, routes, Kubernetes objects and tools Claude names become links, listed here."]},
-    {"name": "no names yet", "shows": "\"No names yet: the files, commits, env vars and routes in Claude's replies show up here.\"", "copy": ["signal.empty"]},
+    {"name": "no names yet", "shows": "\"No names yet\"", "copy": ["signal.empty"]},
     {"name": "looking up", "shows": "Names in the \"Looking up\" group, spinner in the now line"},
     {"name": "resolved / several matches / not found / stale", "shows": "Status icons and summary counts as above"},
     {"name": "reader working", "shows": "Reader row spinner and \"Reading replies A to B\""},

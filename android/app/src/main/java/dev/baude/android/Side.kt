@@ -159,6 +159,14 @@ fun describe(a: Subagent): String {
         a.activity.value.takeIf { status == "running" }).joinToString(" · ")
 }
 
+/** A subagent's line on its list row, as Baude's row_line(): what it's doing while it runs; once ended, nothing,
+ * unless it failed or was killed (its ✓, ✕ or spinner says the rest; describe() is its page's). */
+fun rowLine(a: Subagent): String = when (val status = a.status.value) {
+    "running" -> a.activity.value.orEmpty()
+    "completed", "interrupted" -> ""
+    else -> status
+}
+
 /** The subagents the chat's started (newest first), each opening into its own chat, read from its transcript on
  * the host (the subagents op), as Baude's Subagents page. */
 @Composable
@@ -174,7 +182,7 @@ fun SubagentsPage(chat: Chat) {
         Scrolled {
             FinishedLists(chat, "agents", chat.agents.toList(), Wording.SidePanel.noSubagents, { it.toolUseId },
                 { it.status.value != "running" }) { agent ->
-                ActionRow(agent.description, describe(agent), onClick = { shown = agent }, prefix = { AgentStatus(agent.status.value) },
+                ActionRow(agent.description, rowLine(agent).ifEmpty { null }, onClick = { shown = agent }, prefix = { AgentStatus(agent.status.value) },
                     suffix = { Icon(Adwaita.GoNext, null, tint = LocalBaude.current.dim, modifier = Modifier.size(16.dp.icon)) })
             }
         }
@@ -312,8 +320,9 @@ fun ArtifactsPage(chat: Chat) {
     }
     Scrolled {
         BoxedList(chat.artifacts.toList(), Wording.SidePanel.noArtifacts) { a ->
-            ActionRow(a.title, a.url.removePrefix("https://").let { link ->
-                a.version?.let { Wording.Artifacts.linkVersion(link = link, version = it) } ?: link }, onClick = { open(a.url) },
+            // (its link is what Open and Copy act on; the line says only which version, once there's more than one)
+            ActionRow(a.title, a.version?.toString()?.toIntOrNull()?.takeIf { it > 1 }?.let { Wording.Artifacts.linkVersion(version = it.toString()) },
+                onClick = { open(a.url) },
                 prefix = { Icon(artifactIcon(a.icon), null, tint = c.accent, modifier = Modifier.size(16.dp.icon)) },
                 suffix = {
                     Row(verticalAlignment = Alignment.CenterVertically) {

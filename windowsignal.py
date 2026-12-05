@@ -618,7 +618,7 @@ class WindowSignal:
         if ref is None:
             tip = wording.say("signal_menu.tip_off")
         elif not running:
-            tip = wording.say("signal_menu.tip_links", status=ref.status_text())
+            tip = wording.say("signal_menu.tip_links")
         elif busy:
             tip = f"Signal is working: {ref.status_text()}.{hidden}\nClick to stop it (Activate Signal)"
         else:

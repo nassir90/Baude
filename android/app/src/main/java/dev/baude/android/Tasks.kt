@@ -553,8 +553,8 @@ private fun RunView(r: Msg.TaskRun, log: List<Msg.TaskLogLine>, bot: String, tas
         Row(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) { // (its state's icon first, as Baude's run page has it)
             RunState(r.status)
-            Text(listOfNotNull(r.error?.ifBlank { null } ?: Wording.Tasks.status(status = r.status.orEmpty()), kindWord(r.kind),
-                r.seconds?.let { span(it.toDouble()) }, r.version)
+            // (how it went: its icon, and why when it failed)
+            Text(listOfNotNull(r.error?.ifBlank { null }, kindWord(r.kind), r.seconds?.let { span(it.toDouble()) })
                 .joinToString(" · "),
                 style = Type.caption, color = c.dim)
         }

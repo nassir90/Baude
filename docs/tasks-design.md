@@ -23,6 +23,7 @@ A task belongs to one Bot and is kept on that Bot's host, in the Bot's folder (`
 | `notify_failure` | true: a failed run (non-zero exit, timeout) is sent to the Bot with its log |
 | `notify_exit` | true: a run that exits 0 is told to the Bot, for its information, with the end of its output (default false) |
 | `timeout_s` | the most a run may take (default an hour), not counting time it waits for input; it's stopped after |
+| `stop_on` | regular expressions (Python's) its runs' output is watched for (below) |
 | `paused` | its triggers don't fire; it can still be run by hand |
 
 A script runs with the Bot's folder as its working directory (its worktree made again from its branch first, if it's
@@ -94,6 +95,18 @@ trigger (`{id, kind}`, `manual` for by hand), payload, inputs, started (and the 
 time reads as it did there), ended, seconds, exit code, error, asks, `handed` (its failure given to the Bot), and its
 script's `pid` and `pgid`.
 
+A run is watched for its `stop_on` patterns (its task's, and any `run_task` or `inline_task` gave it): the first
+line of its output (`out`, `err` or `say`) one finds stops it, as `task_stop` would, that line its error, and its record
+says which pattern found which line (`stopped_on`). A task whose failures go to its Bot hands such a stop to it too.
+A pattern that isn't a regular expression is refused before anything runs. Saved tasks keep `stop_on` as inline runs
+take it: a scheduled poll needs it as much as a one-off one does.
+
+A script's `baudetask.secret(value)` gives value back and makes it a secret of the run (`task_report`'s `secret`):
+from then on the host masks it as `[secret]` in all it keeps or gives back for the run (its log's lines, its error,
+the notice its Bot's told as it ends, a failure handed to it, the asks it puts to its Bot, what the chats it starts
+report, their titles). What was said before can't be unsaid, so a script makes a value secret as soon as it has it.
+Secrets are held in the host's memory only: one restarted doesn't mask what's logged after (a chat's late report).
+
 Stopped, or out of time, a run's process group is sent SIGTERM and, 5 s on, SIGKILL, whether or not the script itself
 has exited by then. A host killed as a run went (no chance to stop it) finds the run still `running` as it starts: the
 run's process group, if one of its processes still runs that script, is killed, and the run is kept as `stopped`, so
@@ -129,6 +142,10 @@ except Conflict as e:
   a message of its own, marked as waiting for the answer as the ask was.
 - `fallback(error)` is an ask that says it's an error: the Bot gets the error and the log so far. The host refuses it
   for a task whose `notify_failure` is off.
+- `decide(state, questions, model?, images?)` asks a decider (`choice`, `noul`, `score` make its questions; each
+  takes `images=` too, as `say(pictures=)` takes them: a screenshot, paths, bytes), so a script can judge a page
+  without handing back to its Bot. A decider whose `/health` says its model can't see (`vision: false`) is refused
+  images, said as such, never asked as text alone.
 - `@task.main` runs a function with the inputs; an exception's traceback is printed and the script exits 1, so the run
   fails and the host hands it over (below).
 - Any runtime, Python or not: with `notify_failure` on, a run that exits non-zero or times out is sent to the Bot by the
@@ -163,13 +180,13 @@ events (`task_run`) on Settings → Telemetry's timeline.
 |---|---|---|
 | `tasks {session, set?, delete?}` | `tasks {session, tasks, clock}` | a Bot's tasks, without their scripts; one made or changed (`set`, a Task with its `script`), or deleted |
 | `task {session, id, script?}` | `task {session, task, runs}` | one task, with its script if `script` is true (the Bot's `task` tool asks; the apps don't), and its latest runs |
-| `run_task {session, id, inputs?}` | `task_started {session, run}` | run it now, by hand |
-| `run_task {session, script, runtime?, name?, timeout_s?, inputs?}` | `task_started {session, run}` | a script run once, with no task saved: kept with its run under the task `inline` (the Bot's `inline_task` tool) |
+| `run_task {session, id, inputs?, stop_on?}` | `task_started {session, run}` | run it now, by hand |
+| `run_task {session, script, runtime?, name?, timeout_s?, inputs?, stop_on?}` | `task_started {session, run}` | a script run once, with no task saved: kept with its run under the task `inline` (the Bot's `inline_task` tool) |
 | `task_run {session, run}` | `task_run {session, run, log}` | one run and its log |
 | `task_stop {session, run}` | `task_run` | a run stopped |
 | `task_bind {session, id, name, binding?}` | `task` | one variable bound (no binding: unbound), its warning looked at now |
 | `task_choices {session, type}` | `task_choices {session, type, choices}` | what a variable of that type could be bound to here |
-| `task_report {run, token, say?}` | `task_reported` | a script's line in its run's log |
+| `task_report {run, token, say?, pictures?, secret?}` | `task_reported` | a script's line in its run's log; a secret of its run |
 | `task_ask {run, token, text, form?, error?}` | `task_answer {text, values?}` | a script asks its Bot (above) |
 | `answer_task {session, run, answer?, text?}` | `task_answered {session, run, task, values?, text?}` | the Bot (or someone who can manage it) answers the ask of its run that's waiting on it |
 

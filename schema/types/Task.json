@@ -111,6 +111,16 @@
       ],
       "description": "The longest a run may take; it's stopped after."
     },
+    "stop_on": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "Regular expressions (Python's) a run's output (its out, err and say lines) is watched for: a line one finds stops the run, that line why. A run's failure handed to its Bot (notify_failure) is handed on such a stop too."
+    },
     "paused": {
       "type": [
         "boolean",

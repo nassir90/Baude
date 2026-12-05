@@ -280,6 +280,16 @@ _BYTE_STYLES = {
 }
 
 
+def span(seconds):
+    """A length of time said short, to the nearest second: 45s, 2m 5s, 1h 12m."""
+    s = round(seconds or 0)
+    if s >= 3600:
+        return say("time.hours_minutes", hours=s // 3600, minutes=s % 3600 // 60)
+    if s >= 60:
+        return say("time.minutes_seconds", minutes=s // 60, seconds=s % 60)
+    return say("time.seconds", seconds=s)
+
+
 def format_bytes(n, style="file", *, signed=False):
     """A byte count formatted for display: 'file' (B/KB/MB…), 'iec' (B/KiB/MiB…, no space), 'decimal' (1000-based
     bytes/KB/MB…), 'memory' (wording MB/GB, plus kB under 1 MiB when signed) or 'image' (wording kB/MB)."""

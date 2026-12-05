@@ -689,17 +689,8 @@ def picked_said(k):
     from (the last day, till it was picked) where its pick says it."""
     if isinstance(k.get("from"), (int, float)) and isinstance(k.get("to"), (int, float)):
         return wording.say("telemetry.picked_window", seconds=f"{k['seconds']:.1f}",
-                           span=said_span(k["to"] - k["from"]), ago=widgets.time_ago(k["to"]))
+                           span=wording.span(k["to"] - k["from"]), ago=widgets.time_ago(k["to"]))
     return wording.say("telemetry.picked_by", seconds=f"{k['seconds']:.1f}")
-
-
-def said_span(seconds):
-    s = int(seconds)
-    if s >= 3600:
-        return wording.say("time.hours_minutes", hours=s // 3600, minutes=s % 3600 // 60)
-    if s >= 60:
-        return wording.say("time.minutes_seconds", minutes=s // 60, seconds=s % 60)
-    return wording.say("time.seconds", seconds=s)
 
 
 def count_row(c, slow=False):
@@ -708,7 +699,7 @@ def count_row(c, slow=False):
     if slow:
         values.insert(0, wording.say("telemetry.average_ms", ms=f"{1000 * c['seconds'] / c['count']:.1f}"))
     elif c.get("kind") == "screen" and c.get("seconds"):
-        values.insert(0, said_span(c["seconds"]))
+        values.insert(0, wording.span(c["seconds"]))
     r = fit_row(count_title(c), *values, mono=c.get("kind") in ("op", "callback", "function", "subprocess"))
     r.add_prefix(logo(c.get("app")))
     r.set_tooltip_text(f"{c.get('kind')}: {c.get('name')}")
@@ -780,12 +771,12 @@ def link_said(r):
     went (its place, how long it was up, the tries, what the device was doing, the error as it was)."""
     name, kind = r.get("name") or r.get("host") or "–", r.get("kind")
     if kind == "up":
-        title = wording.say("telemetry.link_up", name=name, down=said_span(r.get("down_seconds") or 0))
+        title = wording.say("telemetry.link_up", name=name, down=wording.span(r.get("down_seconds") or 0))
     else:
         title = wording.say("telemetry.link_down" if kind == "down" else "telemetry.link_failed", name=name,
                             reason=r.get("reason") or "–")
     bits = [r.get("place"),
-            wording.say("telemetry.link_was_up", span=said_span(r["up_seconds"])) if kind == "down" and
+            wording.say("telemetry.link_was_up", span=wording.span(r["up_seconds"])) if kind == "down" and
             r.get("up_seconds") is not None else None,
             wording.say("telemetry.link_tries", count=r["attempts"]) if kind != "down" and r.get("attempts") else None,
             r.get("cause"), (r.get("error") or "")[:80] or None]

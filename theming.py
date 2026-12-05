@@ -146,6 +146,9 @@ CSS = tokens.css("""
 .baude-frame { background-color: @baude_frame; box-shadow: none; }
 /* Emission and app tab bars: no fine vertical separator lines between tabs, and no headerbar shade/fill on the frame */
 tabbar tabbox > separator { background: none; opacity: 0; }
+/* (the tab a Bot's acting in glows inside its edge in the accent, as the page's edges do, no underline: #483) */
+tabbar.tab-agent-glow tab.needs-attention { background-image: none; box-shadow: inset 0 0 6px 1px alpha(@accent_color, 0.55), inset 0 0 0 1px alpha(@accent_color, 0.35); }
+tabbar.tab-agent-glow tab.needs-attention > indicator { opacity: 0; }
 tabbar.inline .box, .baude-frame tabbar .box, .side-panel tabbar .box { background-color: transparent; box-shadow: none; }
 /* (square; its edge a border, inside it: a ring outside it was clipped where it meets the bar above) */
 .baude-inside { background-color: @baude_inside; border: 1px solid @baude_rule; }

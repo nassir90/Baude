@@ -56,7 +56,7 @@ class Tab(val id: String, val web: WebView) {
 }
 
 /** A tab as its strip shows it. */
-data class Shown(val id: String, val label: String, val loading: Boolean)
+data class Shown(val id: String, val label: String, val loading: Boolean, val acting: Boolean = false) // (acting: the tab a Bot's at its tools in, #483)
 
 /** A page's prompt waiting on the Bot (prompts, answer_prompt): what it is, and its answer given what's said. */
 class Waiting(val about: JSONObject, val tab: Tab?, val answer: (JSONObject) -> Unit)

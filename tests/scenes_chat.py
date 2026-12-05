@@ -1384,6 +1384,41 @@ def _(app):
     return win
 
 
+@scene("46c-queue-while-opening", "A chat at a turn opened from an idle one, a message queued while what it's written "
+                                  "is still being fetched: under it, queued in it, not sent to the chat before")
+def _(app):
+    os.environ["FAKE_CLAUDE_TRANSCRIPTS"] = "1"
+    os.environ["FAKE_LINGER_S"] = "30"
+    os.environ["FAKE_ANSWERS"] = json.dumps({"changelog": "Three fixes and a faster start."})
+    win = app.window(opts())
+    T.type_and_send(win, "Summarise the changelog.")
+    T.wait_for(lambda: win.session_id and not win.busy, "the first turn")
+    first = win.session_id
+    T.wait_for(lambda: win.sidebar.find_info(first), "listed")
+    win.new_session()
+    T.pump(0.5)
+    T.type_and_send(win, "LINGER: tidy the release notes for 0.9.")
+    T.wait_for(lambda: win.busy and win.session_id not in (None, first), "the turn")
+    sid = win.session_id
+    T.wait_for(lambda: win.sidebar.find_info(sid), "listed")
+    win.resume_session(win.sidebar.find_info(first))
+    T.wait_for(lambda: win.session_id == first and win.proc is not None, "the idle chat attached")
+    T.pump(0.5)
+    info = win.sidebar.find_info(sid)
+    fetch = win.remote_syncing[(info["remote"].key, sid)] = {"again": False, "then": []}  # (its fetch in flight)
+    win.resume_session(info)
+    T.wait_for(lambda: win.session_id == sid and win.busy, "the chat at its turn")
+    T.type_and_send(win, "Then tag the release as v0.9.0.")
+    T.pump(1.0)
+    win.remote_syncing.pop((info["remote"].key, sid), None)
+    for fn in fetch["then"]:  # (fetched: attached live, as the turn goes on)
+        fn()
+    T.wait_for(lambda: win.proc is not None and getattr(win.proc, "session", None) == sid, "attached")
+    T.pump(1.5)
+    os.environ["FAKE_ANSWERS"] = "{}"
+    return win
+
+
 def health_window(app, open_list):
     """The light at the top left: this machine's host short of memory, low on disk and OOM killed at 14:02 (its info's
     health, as the host would say it), and three notices shown lately, one with its Open button."""

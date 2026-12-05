@@ -93,16 +93,10 @@ class WindowSignal:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=8, margin_bottom=6, margin_start=10,
                       margin_end=10, width_request=310)
 
-        def row(title, detail):
-            line = Gtk.Box(spacing=12)
-            text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
-            text.append(Gtk.Label(label=title, xalign=0))
-            sub = Gtk.Label(label=detail, xalign=0, wrap=True, max_width_chars=38)
-            sub.add_css_class("dim-label")
-            sub.add_css_class("caption")
-            text.append(sub)
+        def row(title, detail):  # (what it does: under the pointer)
+            line = Gtk.Box(spacing=12, tooltip_text=detail)
             sw = Gtk.Switch(valign=Gtk.Align.CENTER)
-            line.append(text)
+            line.append(Gtk.Label(label=title, xalign=0, hexpand=True))
             line.append(sw)
             box.append(line)
             return sw

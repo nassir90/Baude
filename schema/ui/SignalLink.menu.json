@@ -39,7 +39,7 @@
     },
     {
       "name": "names popover (RefPopover)",
-      "shows": "A popover 520px wide when the name has places, 320px otherwise. Top: a title line (the kind dimmed, e.g. \"Env var\" / \"Code symbol\" / \"Database table\", then the name in monospace; wraps), and at its right a row of flat icon buttons. Under it a status line (dim, or amber for stale), then \"Known as: ...\" when the glossary has it from several kinds, then a table of places, then (for services and workloads) \"Running\" rows.",
+      "shows": "A popover 520px wide when the name has places, 320px otherwise. Top: a title line (the kind dimmed, e.g. \"Env var\" / \"Code symbol\" / \"Database table\", then the name in monospace; wraps), and at its right a row of flat icon buttons. Under it a status line (dim, or amber for stale; an env var's says only its counts, \"2 set, 1 read.\", its title saying Env var), then \"Known as: ...\" when the glossary has it from several kinds, then a table of places (each a RefRow: the logo, the file's name and line, and a dim line with what's there when its logo doesn't say it, e.g. \"Set\", and the folder), then (for services and workloads) \"Running\" rows.",
       "parts": [
         {
           "name": "icon buttons (top right)",
@@ -103,7 +103,8 @@
             }
           ]
         }
-      ]
+      ],
+      "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "In every app's lists of names (the @ list, ⌘K, a Signal link's places, Signal's names) a row's dim line never says its kind: its logo says that. It says only where the thing is: a file's folder (nothing for one at the top), a chat's folder's last part (the whole folder in its tooltip) with its host when that isn't this one, and its time; a name not found or stale says why, without the words \"Not found\" or \"Stale\" its icon already says; an env var's popover status says only its counts.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
     },
     {
       "name": "lookup popover (LookupPopover)",

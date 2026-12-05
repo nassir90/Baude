@@ -626,7 +626,7 @@ fun TelemetryPage() {
             valueRow(Wording.NewSession.host, Mesh.label(hostId)),
             { SwitchRow(Wording.Telemetry.collect, null, state?.on == true, enabled = state != null) { set(Msg.TelemetrySet(on = it)) } },
         ) + listOfNotNull<@Composable () -> Unit>(state?.machine?.let { on -> { // (the machine alone, each minute: #473)
-            SwitchRow(Wording.Telemetry.sampleMachine, Wording.Telemetry.sampleMachineTip, on) { set(Msg.TelemetrySet(machine = it)) }
+            SwitchRow(Wording.Telemetry.sampleMachine, null, on) { set(Msg.TelemetrySet(machine = it)) }
         } }), "") { it() }
         if (error != null) {
             BoxedList(listOf(Msg.Error.from(error).said.orEmpty()), "") { ActionRow(it, null) }

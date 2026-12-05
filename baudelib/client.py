@@ -10,7 +10,6 @@ a request's callback, RemoteProc's on_msg and on_exit) come through dispatch, as
 import base64
 import itertools
 import json
-import marshal
 import os
 import shutil
 import socket
@@ -699,7 +698,6 @@ class Network:
         self.servers, self.listeners, self.lock = {}, [], threading.RLock()
         self.saved_at, self.pending, self.looked = 0.0, False, float("-inf")
         self.saving, self.save_lock = False, threading.Lock()  # (saving: a save in the background; save_lock: one at once)
-        self.read = None  # (servers.json as last read: ((mtime_ns, size), its marshal))
         self.stopped, self.forgotten = threading.Event(), set()  # (forgotten: gone FORGET_S, dropped from the file)
         self.linked_pid = None  # (the host process here that's been asked to link to the hosts given by hand)
         self.removed_known = self.removed_saved()  # (what servers.json listed as removed when last read)
@@ -722,19 +720,9 @@ class Network:
 
     def _file(self):
         """servers.json as it is on disk now, whole ({} if it can't be read): a copy of its own, parsed again only once
-        it's changed (by its mtime and size)."""
-        try:
-            with open(os.path.join(self.home, "servers.json"), "rb") as f:
-                st = os.fstat(f.fileno())
-                stamp, read = (st.st_mtime_ns, st.st_size), self.read
-                if read is not None and read[0] == stamp:
-                    return marshal.loads(read[1])
-                cache = json.loads(f.read())
-        except (OSError, ValueError):
-            return {}
-        cache = cache if isinstance(cache, dict) else {}
-        self.read = (stamp, marshal.dumps(cache))
-        return cache
+        it's changed (atomicfile.read_json_fresh)."""
+        cache = atomicfile.read_json_fresh(os.path.join(self.home, "servers.json"), {})
+        return cache if isinstance(cache, dict) else {}
 
     def saved(self, file=None):
         """servers.json as it is on disk now (or file, as _file had it): {key: what was kept of the host} (one from

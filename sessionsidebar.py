@@ -411,10 +411,11 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         return first + [(g, g, "") for g in sorted(names - {"", desktop_group()}, key=str.lower)] + \
             [("", wording.say("sidebar.no_group"), "")]
 
-    def picked(self, name, known):
+    def picked(self, name):
         """The groups picked (settings' sidebar_groups; an empty set: none picked), or None: all of them. As they were
         picked, whatever's listed yet: one not there yet (another host's, Claude Desktop's, not listed yet after a
-        start) keeps its place, and what wasn't picked stays out, never every group again (BaudeInternal#393)."""
+        start) keeps its place, and what wasn't picked stays out, never every group again (BaudeInternal#393). (Not
+        worked out from the groups known: every chat's group, each network change, for nothing.)"""
         shown = picked_setting(load_settings().get(name))
         return None if shown is None else set(shown)
 
@@ -424,7 +425,7 @@ class SessionSidebar(SidebarMenu, Gtk.Box):
         return None if picked == "all" else {HERE_HOST if k == "local" else k for k in picked}
 
     def group_filter(self):
-        return self.picked("sidebar_groups", self.known_groups())
+        return self.picked("sidebar_groups")
 
     def shows(self, s, hosts, groups, assigned=None):
         """Is a server's session (Network.sessions') listed, with these hosts and groups picked (None: all)? assigned:

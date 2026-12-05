@@ -29,7 +29,7 @@ import metalook  # noqa: E402
 import metachat  # noqa: E402
 import metaagent  # noqa: E402  (a tool that answers later: Later)
 import inboxview  # noqa: E402  (the Inbox: the ask selected, for read_ask and fill_ask)
-from widgets import load_settings, pretty_path, save_settings, time_ago, toast  # noqa: E402,F401
+from widgets import folder_leaf, load_settings, pretty_path, save_settings, time_ago, toast  # noqa: E402,F401
 from markdownview import open_code  # noqa: E402,F401
 
 from baudelib.client import chat_name  # noqa: E402
@@ -295,15 +295,17 @@ class MetaNames(lookup.SearchSpace):
                 at = last_used(info)
                 where = (remote_path(folder, r) if r is not None else pretty_path(folder)) or \
                     wording.say("chats.no_folder")
+                leaf = folder_leaf(where)  # (the line says the folder's last part; its tooltip, the whole)
                 if host != HERE_HOST:  # (another host's: by its name, as the status line says it)
-                    where = f"{remote_name(r)} · {where}"
+                    where, leaf = f"{remote_name(r)} · {where}", f"{remote_name(r)} · {leaf}"
                 bot = bool(info.get("bot"))
                 items.append({"surface": name, "canonical": "", "icon": "claude",
                               "what": wording.say("sidebar.bot") if bot else wording.say("chats.chat"),
                               # (a Bot's picture in the logo's place, its initials till it comes: #476)
                               "face": (lambda avatar, info=info: self._bot_face(avatar, info)) if bot else None,
                               "kind": "chat", "at": at, "ago": (ago := time_ago(at)), "where": where,
-                              "summary": f"{where} · {ago}", "path": info.get("path"), "id": info["id"], "line": None,
+                              "summary": f"{leaf} · {ago}", "tip": where, "path": info.get("path"), "id": info["id"],
+                              "line": None,
                               "entry": None, "faint": False, "host": host})
             self._chats = (sessions, net, items, self._index_by(items), self._build_rows(items))
         return self._chats
@@ -962,7 +964,7 @@ class BaudeMeta(metachat.MetaChat):
                 agent.allowed.add(os.path.realpath(path))
             else:
                 said.append(f'<ref name="{meta.attr(item["surface"])}">{meta.attr(item.get("what") or "")}, '
-                            f'{meta.attr(item.get("summary") or "")}</ref>')
+                            f'{meta.attr(item.get("tip") or item.get("summary") or "")}</ref>')
         return ["<referenced>\n" + "\n".join(said) + "\n</referenced>"] if said else []
 
 

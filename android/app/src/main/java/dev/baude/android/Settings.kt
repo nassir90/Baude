@@ -255,7 +255,7 @@ private fun GeneralPage(feedback: () -> Unit, chat: List<String>) {
             },
             { MeteredRow() },
             {
-                SwitchRow(Wording.SharedSettings.notifications, Wording.SharedSettings.notificationsSubtitle,
+                SwitchRow(Wording.SharedSettings.notifications, null,
                     Settings.notify.value) {
                     Settings.notify.value = it
                     save()
@@ -430,7 +430,7 @@ object Themes {
 @Composable
 fun MeteredRow(fallback: String? = null, extra: (@Composable () -> Unit)? = null) {
     val ctx = LocalContext.current
-    SwitchRow(Wording.Updates.metered, Wording.Updates.meteredSubtitle, Settings.meteredUpdates.value, extra = extra) {
+    SwitchRow(Wording.Updates.metered, null, Settings.meteredUpdates.value, extra = extra) {
         Settings.meteredUpdates.value = it
         Settings.save(ctx)
         if (it) Update.check(ctx, force = true)

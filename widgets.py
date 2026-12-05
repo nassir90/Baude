@@ -171,14 +171,19 @@ class RefIcon(Gtk.Widget):
             draw_ref_icon(snapshot, self.icon, 0, 0, min(self.get_width(), self.get_height()), self.get_color())
 
 
+def folder_leaf(folder):
+    """A folder as a list's dim line says it: its last part (a chat's in the @ list and ⌘K; the whole one in its
+    tooltip)."""
+    return os.path.basename(folder.rstrip("/")) or folder
+
+
 class RefRow(Gtk.Box):
     """One name as every list of them shows it: the @ list (PickList), ⌘K (pickers.RefPalette) and a Signal link's
     places (refpopovers.RefPopover) alike. Its logo (RefIcon), or its face in the logo's place (a Bot's picture, its
-    initials till it has one: #476), its name (plain: a Bot's picture already says it's a Bot), and a dim line, "kind ·
-    where" (where left out when it only says the kind again; a chat's or a Bot's, where alone); what was typed lit in
-    both, as Find lights it. Fainter
-    for a place's older version. The full name, or line, under the pointer when it's cut; over its relative time, the
-    time in full. Rows are a fixed height, set in their list (.ref-list)."""
+    initials till it has one: #476), its name (plain: a Bot's picture already says it's a Bot), and a dim line saying
+    where it is, never its kind (the logo says that); what was typed lit in both, as Find lights it. Fainter for a
+    place's older version. The full name, or line (or its tip: a chat's whole folder), under the pointer when it's cut;
+    over its relative time, the time in full. Rows are a fixed height, set in their list (.ref-list)."""
 
     def __init__(self, about_ellipsis=Pango.EllipsizeMode.MIDDLE):
         super().__init__(spacing=8)
@@ -202,7 +207,7 @@ class RefRow(Gtk.Box):
         self.icon.queue_draw()
 
     def show(self, item, words=()):
-        """A SearchSpace item (label or surface, icon, what, summary, at/ago, faint, face, kind), words: what was
+        """A SearchSpace item (label or surface, icon, what, summary, tip, at/ago, faint, face, kind), words: what was
         typed."""
         self.clear()
         self.icon.icon = item["icon"]
@@ -218,13 +223,11 @@ class RefRow(Gtk.Box):
         find_label(self.name, name, words, letters=True)
         if item["surface"] != name or len(name) > 36:
             self.name.set_tooltip_text(item["surface"] if item["surface"] != name else name)
-        what, summary = item.get("what") or "", item.get("summary") or ""
-        if item.get("kind") == "chat":  # (a chat's or a Bot's: its logo or picture says so; the word was waste)
-            what = ""
-        about = " · ".join(x for x in (what, summary if summary != what else "") if x)
+        summary = item.get("summary") or ""
+        about = summary if summary != item.get("what") else ""  # (its kind: the logo says it)
         find_label(self.about, about, words)
-        if len(about) > 60:
-            self.about.set_tooltip_text(about)
+        if item.get("tip") or len(about) > 60:
+            self.about.set_tooltip_text(item.get("tip") or about)
         time_tip(self.about, item.get("at"), item.get("ago"))
         self.set_opacity(0.6 if item.get("faint") else 1.0)
 
@@ -415,7 +418,9 @@ SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader",
 
 
 def load_settings():
-    settings = atomicfile.read_json(paths.settings_path(), {})
+    """settings.json, a copy of its own (read_json_fresh: parsed again only once it's changed)."""
+    settings = atomicfile.read_json_fresh(paths.settings_path(), {})
+    settings = settings if isinstance(settings, dict) else {}
     for old, new in SETTINGS_RENAMED.items():
         if old in settings and new not in settings:
             settings[new] = settings[old]

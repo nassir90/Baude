@@ -292,7 +292,8 @@ def ref_status_text(ref):
     note = ""
     if late := ref_late(ref):
         note = f" Looked up {late} after the message was written, so the line is the one there now."
-    return ref.summary() + "." * (not ref.summary().endswith((".", ")"))) + note
+    said = ref.line() if ref.kind == "env" else ref.summary()  # (an env var's: the title says Env var)
+    return said + "." * (not said.endswith((".", ")"))) + note
 
 
 def ref_location_buttons(win, ref, box, limit=None, on_open=None):
@@ -601,11 +602,15 @@ def ref_place_items(win, ref, on_open=None):
         name = (os.path.basename(path) or path) + ("/" if loc["role"] == "folder" else "") + \
             (f":{loc['line']}" if loc.get("line") else "")
         where = os.path.dirname(path) + (f"  ({loc['note']})" if loc.get("note") else "")
-        items.append({"surface": name, "canonical": "", "faint": False, "what": loc["role"].capitalize(),
-                      "summary": where, "icon": ref_icon(ref.kind, ref.data, [loc["role"]]) or "code",
+        # (what's there, unless the logo says it: a file's or a folder's)
+        role = "" if loc["role"] in ("file", "folder") else loc["role"].capitalize()
+        items.append({"surface": name, "canonical": "", "faint": False, "what": "",
+                      "summary": " · ".join(x for x in (role, where) if x),
+                      "icon": ref_icon(ref.kind, ref.data, [loc["role"]]) or "code",
                       "open": lambda win, i=i: win.open_location(ref, i) and on_open and on_open()})
         if ref.status == "stale" and loc.get("blob"):
-            items.append({**items[-1], "what": "As it was", "faint": True,
+            items.append({**items[-1], "faint": True,
+                          "summary": " · ".join(x for x in ("As it was", where) if x),
                           "open": lambda win, i=i: (win.open_as_it_was(ref, i), on_open and on_open())})
     return items
 

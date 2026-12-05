@@ -847,7 +847,7 @@ class Page(Adw.PreferencesPage):
         self.collect.connect("notify::active", lambda *_: self.switched())
         top.add(self.collect)
         self.sample_machine = Adw.SwitchRow(title=wording.say("telemetry.sample_machine"),  # (#473: alone, cheap)
-                                            subtitle=wording.say("telemetry.sample_machine_tip"), sensitive=False)
+                                            tooltip_text=wording.say("telemetry.sample_machine_tip"), sensitive=False)
         self.sample_machine.connect("notify::active", lambda *_: self.switched_machine())
         top.add(self.sample_machine)
         self.add(top)

@@ -4,10 +4,11 @@ upstream with nothing of its own (or, follow: only its HEAD as it is, where some
 checked out if it isn't the one that started, nothing's changed but what's committed, and the code imports from it. A
 version that won't import is never restarted onto (BROKEN). Never on by default: an update runs whatever the upstream
 has."""
-import json
 import os
 import subprocess
 import sys
+
+from baudelib import atomicfile, paths
 
 HERE = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))  # (the checkout: Baude's, the host's)
 CHECK_S = 30  # (how often git's asked)
@@ -35,16 +36,13 @@ def allowed():
 
 def settings_path():
     """Baude's settings on this machine, where widgets.load_settings finds them (without GTK)."""
-    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "baude", "settings.json")
+    return paths.config_dir("baude", "settings.json")
 
 
 def setting_on():
     """Settings → Auto restart on update, as Baude on this machine last saved it (no file, or no Baude: off)."""
-    try:
-        with open(settings_path(), encoding="utf-8") as f:
-            return json.load(f).get("auto_update") is True
-    except (OSError, ValueError, AttributeError):
-        return False
+    kept = atomicfile.read_json(settings_path())
+    return isinstance(kept, dict) and kept.get("auto_update") is True
 
 
 def host_enabled(asked=False):

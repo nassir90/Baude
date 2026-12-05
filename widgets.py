@@ -9,7 +9,6 @@ panels.py; the large view in lightbox.py; a chat's selection and ⌘F in chatfin
 pickers.py; the CSS, the theme and the accent in theming.py; the mesh's dialogs in meshui.py.
 """
 import glob
-import json
 import math
 import os
 import re
@@ -37,6 +36,7 @@ from lookup import find_spans, full_time  # noqa: E402,F401
 import pointers  # noqa: E402
 import fontsetup  # noqa: E402  (the code font, and its size beside the prose)
 from baudelib import tokens  # noqa: E402  (the measures and colours below: schema/tokens, the Android app's too)
+from baudelib import paths  # noqa: E402
 from baudelib import icons  # noqa: E402  (schema/icons: every app's icons, the Android app's too)
 from baudelib import atomicfile, wording  # noqa: E402
 
@@ -368,8 +368,7 @@ ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.6, 2.5, 0.1
 # --------------------------------------------------------------- settings --
 
 def _settings_path():
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.path.join(base, "baude", "settings.json")
+    return paths.config_dir("baude", "settings.json")
 
 
 SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader", "referencer_agent_model": "signal_model",
@@ -380,11 +379,7 @@ SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader",
 
 
 def load_settings():
-    try:
-        with open(_settings_path()) as f:
-            settings = json.load(f)
-    except (OSError, ValueError):
-        return {}
+    settings = atomicfile.read_json(_settings_path(), {})
     for old, new in SETTINGS_RENAMED.items():
         if old in settings and new not in settings:
             settings[new] = settings[old]
@@ -943,6 +938,14 @@ def toast(widget, text):
         root.toasts.add_toast(Adw.Toast(title=text, timeout=2))
 
 
+def copy_button(text, toast_key=None, tip="common.copy", **props):
+    """A flat Copy button: text() on the clipboard as it's clicked, then toast_key's words toasted (None: none)."""
+    button = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=wording.say(tip), css_classes=["flat"], **props)
+    button.connect("clicked", lambda b: (b.get_clipboard().set(text()),
+                                         toast_key and toast(b, wording.say(toast_key))))
+    return button
+
+
 def settings_page():
     """A page of Settings, its rows as wide as the dialog has room for, as the feedback box is (its clamp would hold them to
     about two thirds of that)."""
@@ -952,6 +955,21 @@ def settings_page():
             clamp.set_maximum_size(100_000)
             clamp.set_tightening_threshold(100_000)
     return page
+
+
+def scroll_end(adj):
+    """The furthest an adjustment scrolls: its upper less its page."""
+    return adj.get_upper() - adj.get_page_size()
+
+
+def from_end(adj):
+    """How far an adjustment is from its end: what's below (or right of) the view."""
+    return scroll_end(adj) - adj.get_value()
+
+
+def at_end(adj, slack=1):
+    """Whether an adjustment is scrolled to its end, to within slack px."""
+    return from_end(adj) <= slack
 
 
 def paned_rule(paned):
@@ -1603,14 +1621,9 @@ def keep_times(widget):
 
 def pretty_path(path):
     """A folder as people say it: the home folder is ~ and what's in it starts with ~/."""
-    home = os.path.expanduser("~").rstrip("/")
-    if not path:
-        return path
-    if path.rstrip("/") == home:
+    if path and path.rstrip("/") == os.path.expanduser("~").rstrip("/"):
         return HOME_NAME
-    if path.startswith(home + "/"):
-        return "~" + path[len(home):]
-    return path
+    return paths.tilde(path)
 
 
 FIND_RGB = (0xF6, 0xD3, 0x2D)  # what Find matches are highlighted with in labels and the schema's cards: Adwaita's yellow 3

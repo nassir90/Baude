@@ -87,6 +87,7 @@ import memreport  # noqa: E402  (kill -USR2: what it holds, in a debug report)
 import pickers  # noqa: E402
 import theming  # noqa: E402
 from baudelib import wording  # noqa: E402  (its words, Baude's: schema/copy)
+from baudelib import paths  # noqa: E402
 import fontsetup  # noqa: E402  (its fonts, as Baude's: set up before Pango's first used)
 fontsetup.setup()
 import baudelib.client  # noqa: E402  (the hosts, as Baude has them: another's notebooks, through its host process)
@@ -240,8 +241,7 @@ class App(Adw.Application):
         self.do_startup_look()
         widgets.ensure_icons()
         widgets.free_closed_windows(self)
-        memreport.listen(os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "baude",
-                                      f"record-debug-{os.getpid()}.txt"), "Record")  # (kill -USR2 <pid>)
+        memreport.listen(paths.cache_dir("baude", f"record-debug-{os.getpid()}.txt"), "Record")  # (kill -USR2 <pid>)
         pointers.start()
         pickers.press_opens_dropdowns()  # (a dropdown's list open as the mouse goes down on it)
         theming.theme_css(CSS)  # (whose stylesheet Baude's look is drawn over: libadwaita's, or a GTK_THEME's)

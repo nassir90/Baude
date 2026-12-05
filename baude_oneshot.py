@@ -175,7 +175,7 @@ def main():
                     break
     else:
         if code is None and not (args.follow and args.input):  # (the host went before the turn's end)
-            print("baude-oneshot: the host process went before the turn ended", file=sys.stderr)
+            print("baude-oneshot: lost the connection to the host before the turn ended", file=sys.stderr)
             code = 3
     ch.send({"op": "detach", "session": sid})
     ch.close()

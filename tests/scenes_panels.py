@@ -2024,3 +2024,21 @@ def _(app):
     chrome.entry.set_position(-1)
     T.pump(0.8)
     return win
+
+
+@scene("57f-agent-message-failed", "A message to another chat that couldn't be sent: the same bubble, \"to Fern on "
+                                   "lab-mac · couldn't send\", and why under it, once (BaudeInternal#572)",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    jun, fern = NET["ids"]["Write the release notes for 2.4"], NET["ids"]["Plan the Q1 roadmap"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, jun))
+    T.wait_for(lambda: win.session_id == jun, "Juniper open")
+    win.render_assistant([{"type": "tool_use", "id": "m2", "name": "mcp__mesh__message_chat",
+                           "input": {"session": fern, "text": "Can you check the roadmap's Q1 dates against the "
+                                     "release calendar?"}}])
+    win.render_tool_results([{"type": "tool_result", "tool_use_id": "m2", "is_error": True,
+                              "content": "lost the connection to the host before it answered"}])
+    T.pump(1.0)
+    return win

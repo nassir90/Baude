@@ -21,7 +21,7 @@ if ROOT not in sys.path:  # (as server.catalogue has it: the modules at the root
 import kubedata as kd  # noqa: E402
 import lookup  # noqa: E402
 import lookupkube  # noqa: E402
-from baudelib import deps, wording  # noqa: E402
+from baudelib import deps, paths, wording  # noqa: E402
 
 PAGES = {p["resource"]: p for _title, pages in kd.KUBE_SECTIONS for p in pages}
 _CUSTOM = {}  # (context, definition) -> the page its objects have
@@ -51,11 +51,6 @@ def _forget_history(key):
 
 
 lookupkube.KUBE_FORGET.append(_forget_history)
-
-
-def _home(path):
-    home = os.path.expanduser("~").rstrip("/")
-    return "~" + path[len(home):] if home and path.startswith(home + "/") else path
 
 
 def _fault(said, context):
@@ -117,7 +112,7 @@ def _metrics(page, ctx):
 
 def _contexts(contexts=None):
     contexts = [c for c in (lookupkube.kube_contexts() if contexts is None else contexts) if not c.get("cluster_only")]
-    where = ", ".join(_home(p) for p in lookupkube.kubeconfig_paths()) or wording.say("kube.no_kubeconfig")
+    where = ", ".join(paths.tilde(p) for p in lookupkube.kubeconfig_paths()) or wording.say("kube.no_kubeconfig")
     return {"contexts": [{"name": c["name"], "server": c.get("server") or "", "current": bool(c.get("current")),
                           "local": bool(lookupkube.kube_local(c.get("server")))} for c in contexts], "where": where}
 
@@ -536,20 +531,11 @@ def _log_lines(conn, req, proc):
     that was sent."""
     pending, lock, done, began = [], threading.Lock(), threading.Event(), time.monotonic()
 
-    def read():
-        decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
-        fd = proc.stdout.fileno()
-        while True:
-            try:
-                chunk = os.read(fd, 65536)
-            except OSError:
-                chunk = b""
-            if not chunk:
-                break
-            with lock:
-                pending.append(decode(chunk))
-        done.set()
-    threading.Thread(target=read, daemon=True, name="kube-logs-read").start()
+    def got(text):
+        with lock:
+            pending.append(text)
+    threading.Thread(target=lambda: (lookupkube.read_text(proc.stdout.fileno(), got), done.set()), daemon=True,
+                     name="kube-logs-read").start()
     held = ""
     while True:
         finished = done.wait(BATCH_S)
@@ -634,7 +620,7 @@ def _watching(conn, req, msg, gone, procs):
             except OSError as e:
                 code, said, proc = 1, str(e), None
             if proc is not None:
-                decode, parse = codecs.getincrementaldecoder("utf-8")(errors="replace").decode, json.JSONDecoder().raw_decode
+                decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
                 fd, buf, changed, sent = proc.stdout.fileno(), "", False, time.monotonic()
                 while True:
                     ready = select.select([fd], [], [], 0.25)[0]
@@ -645,17 +631,7 @@ def _watching(conn, req, msg, gone, procs):
                             chunk = b""
                         if not chunk:
                             break
-                        buf += decode(chunk)
-                        events = []
-                        while True:  # (kubectl writes each event as indented JSON: one can straddle two reads)
-                            buf = buf.lstrip()
-                            try:
-                                event, end = parse(buf)
-                            except ValueError:
-                                break
-                            buf = buf[end:]
-                            if isinstance(event, dict) and event.get("type"):
-                                events.append(event)
+                        events, buf = lookupkube.kube_watch_events(buf + decode(chunk))
                         seen += len(events)
                         changed |= _apply(objects, events)
                     if state.pop("fresh", False):

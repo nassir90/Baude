@@ -2,9 +2,10 @@
 code font Settings → Code Font says (the "monospace" every code view asks for), found among the system's fonts, those
 beside this file (fonts/: open fonts bundled with it, each with its licence) and, on macOS, SF Mono where Terminal
 keeps it. Its size beside the prose is its own matched one (CODE_FONTS; widgets.code_scale)."""
-import json
 import os
 import sys
+
+from baudelib import atomicfile, paths
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 BUNDLED = os.path.join(HERE, "fonts")
@@ -21,13 +22,8 @@ _set_up = {"font": None}  # (the code font this process set up: a change in Sett
 
 def settings():
     """Baude's settings, read as widgets.load_settings does, without GTK (this runs before it's loaded)."""
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    try:
-        with open(os.path.join(base, "baude", "settings.json"), encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    data = atomicfile.read_json(paths.config_dir("baude", "settings.json"))
+    return data if isinstance(data, dict) else {}
 
 
 def code_fonts():
@@ -82,7 +78,7 @@ def setup():
             + (alias.format("sans-serif", "System Font") + alias.format(".AppleSystemUIFont", "System Font")
                if sys.platform == "darwin" else "")
             + (alias.format("monospace", font) if font != "monospace" else "") + '</fontconfig>\n')
-    folder = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "baude")
+    folder = paths.cache_dir("baude")
     path = os.path.join(folder, "fonts.conf")
     try:
         os.makedirs(folder, exist_ok=True)

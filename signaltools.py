@@ -12,7 +12,7 @@ import threading
 import time
 
 from baudelib.claude import claude_version
-from baudelib import wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
+from baudelib import atomicfile, wording  # noqa: E402  (the words Baude shows: schema/copy, Record's and the Android app's too)
 from lookup import REF_KINDS, Ref, catalogue_hits, ref_key
 from lookupkube import _KUBE_ACTION, kube_contexts, pg_databases, pg_servers, pg_servers_cached
 from lookupgit import _git
@@ -861,7 +861,4 @@ class SignalTools:
             path = os.path.join(self.dir, "blobs", loc["blob"])
             if not os.path.exists(path):
                 import zlib
-                os.makedirs(os.path.dirname(path), exist_ok=True)
-                with open(path + ".tmp", "wb") as f:
-                    f.write(zlib.compress(data))
-                os.replace(path + ".tmp", path)
+                atomicfile.write(path, zlib.compress(data), strict=True)

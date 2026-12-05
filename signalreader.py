@@ -19,6 +19,7 @@ from widgets import load_settings  # noqa: E402,F401
 from signalrefs import ref_agent_bash_ok, ref_kubeconfig_touch, ref_money  # noqa: E402
 from toolcards import _first_line  # noqa: E402
 from sessionlist import ClaudeProc  # noqa: E402
+from baudelib import paths  # noqa: E402
 
 
 # ------------------------------------------------------------- signal: the reader --
@@ -221,7 +222,7 @@ for line in sys.stdin:
 
 def signal_reader_mcp_path():
     """The relay script, written into Baude's cache (where Claude Code can run it)."""
-    path = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), "baude", "signal_mcp.py")
+    path = paths.cache_dir("baude", "signal_mcp.py")
     try:
         with open(path, encoding="utf-8") as f:
             if f.read() == SIGNAL_READER_MCP:

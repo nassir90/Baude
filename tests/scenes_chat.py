@@ -1426,7 +1426,7 @@ def _(app):
     return health_window(app, True)
 
 
-@scene("59-subscription-out-queues", "A chat whose subscription is disabled: the banner says what's sent waits, and a "
+@scene("59-subscription-out-queues", "A chat whose subscription is disabled: the banner says so (#562), and a "
                                      "message sent is queued, sent once it's back", size=(1000 + SIDEBAR, 460))
 def _(app):
     from baudelib import serverstate

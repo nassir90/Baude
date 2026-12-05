@@ -89,14 +89,15 @@ task.say("last", pictures=[shot])
 
 WATCHED = '''import sys, time
 import baudetask as task
-try:
-    task.secret("ab")
-except task.Refused as e:
-    task.say("too short:", e)
-print("before it's a secret: %(secret)s")
+assert task.secret("ab") == "ab"
+early = task.inbox("Early: " + task.inputs.get("code", ""), ["OK"])
 code = task.secret(%(secret)r)
 print("using", code, flush=True)
 task.say("fine so far", code)
+late = task.inbox("Use " + code, ["OK " + code[:20], "No"], title=code[:20],
+                  form=[{"name": "f", "type": "choice", "choices": [code, "other"], "label": code}])
+early.withdraw()
+late.withdraw()
 %(hit)s
 time.sleep(30)
 print("never got here")
@@ -422,7 +423,8 @@ def watched(head, srv, rng, sid):
     a line one finds (printed, to stderr, or said) stops it, that line why, the record saying so; one that finds
     none ends as it would. The secret is in nothing kept or told (its log, its error, what its Bot's told, what's
     handed to it) once it's a secret. A pattern that isn't one is refused before anything runs."""
-    for bad in ("(", ["ok", "[a-"], [""], ["x"] * (tasks.STOP_ON_MAX + 1), 3, "a" * (tasks.STOP_ON_LEN + 1)):
+    for bad in ("(", ["ok", "[a-"], [""], ["x"] * (tasks.STOP_ON_MAX + 1), 3, "a" * (tasks.STOP_ON_LEN + 1),
+                r"(a+)+$", [r"ok", r"(a|ab)*c"], r"(\w+\s?)*$", r"(x*)*y"):
         got = head.ask({"op": "run_task", "session": sid, "script": "print(1)", "stop_on": bad})
         assert got["op"] == "error", (bad, got)
     assert head.ask({"op": "tasks", "session": sid, "set": {"name": "Bad", "script": "print(1)",
@@ -436,7 +438,7 @@ def watched(head, srv, rng, sid):
         st = srv.tasks.store(srv.sessions[sid])
     for n in range(6):
         hit = rng.choice(("out", "err", "say", None))
-        secret = rng.choice(("hunter2-pass", "ü 💡 sesame", "12345678", "a.b*c(d)"))
+        secret = rng.choice(("hunter2-pass", "ü 💡 sesame", "12345678", "a.b*c(d)", "first-line\nsecond-line"))
         pattern = rng.choice((r"boom", r"^boom: ", r"b[o]+m:?", [r"nothing like it", r"boom"]))
         script = WATCHED % {"secret": secret, "hit": HITS[hit]}
         if rng.random() < 0.5:
@@ -446,7 +448,7 @@ def watched(head, srv, rng, sid):
             msg = {"op": "run_task", "session": sid, "id": tid, "stop_on": pattern}
         else:
             msg = {"op": "run_task", "session": sid, "script": script, "timeout_s": 20, "stop_on": pattern,
-                   "waited": rng.random() < 0.5}
+                   "waited": rng.random() < 0.5, "inputs": {"code": secret}}
         fits("RunTask", msg)
         started = head.ask(msg)
         assert started["op"] == "task_started", started
@@ -462,9 +464,11 @@ def watched(head, srv, rng, sid):
             assert rec["status"] == "done" and not rec.get("stopped_on"), rec
         task = st.find(rec["task"]) or {"id": tasks.INLINE, "name": rec["name"]}
         told = srv.tasks.finished_text(st, task, rec["id"])
-        kept = json.dumps([rec, log, told], ensure_ascii=False)
-        assert secret not in kept.replace(f"before it's a secret: {secret}", ""), kept
-        assert tasks.MASK in kept and any("too short" in x["text"] for x in log), log
+        asked = [a for a in srv.inbox.asks.values() if a.get("run") == rec["id"]]
+        said = [x for x in log if not x["text"].startswith("Early:")]  # (logged before it was a secret: as it was)
+        kept = json.dumps([rec, said, told, asked], ensure_ascii=False)
+        assert len(asked) == 2 and not any(p in kept for p in [secret, *secret.splitlines()]), kept
+        assert tasks.MASK in kept and any(x["kind"] == "warning" for x in log), log
         if rec.get("handed"):
             assert any(x["kind"] == "ask" and x.get("error") for x in log), log
 

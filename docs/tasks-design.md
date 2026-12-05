@@ -98,14 +98,23 @@ script's `pid` and `pgid`.
 A run is watched for its `stop_on` patterns (its task's, and any `run_task` or `inline_task` gave it): the first
 line of its output (`out`, `err` or `say`) one finds stops it, as `task_stop` would, that line its error, and its record
 says which pattern found which line (`stopped_on`). A task whose failures go to its Bot hands such a stop to it too.
-A pattern that isn't a regular expression is refused before anything runs. Saved tasks keep `stop_on` as inline runs
-take it: a scheduled poll needs it as much as a one-off one does.
+A pattern that isn't a regular expression is refused before anything runs, and so is one that could backtrack for
+hours on a line that nearly matches (a repeated group with a repeat or overlapping alternatives in it: `(a+)+`,
+`(a|ab)*`); a line's first 2000 characters are looked at, with no lock held, so a slow pattern holds up only its own
+run's lines. A kept pattern that won't do (a `tasks.json` from before the check) is skipped, with a warning in the
+run's log. A `bot` run prints nothing, so it's never stopped this way. Saved tasks keep `stop_on` as inline runs take
+it: a scheduled poll needs it as much as a one-off one does.
 
 A script's `baudetask.secret(value)` gives value back and makes it a secret of the run (`task_report`'s `secret`):
-from then on the host masks it as `[secret]` in all it keeps or gives back for the run (its log's lines, its error,
-the notice its Bot's told as it ends, a failure handed to it, the asks it puts to its Bot, what the chats it starts
-report, their titles). What was said before can't be unsaid, so a script makes a value secret as soon as it has it.
-Secrets are held in the host's memory only: one restarted doesn't mask what's logged after (a chat's late report).
+from then on the host masks it as `[secret]` in all it keeps or gives back for the run: its log's lines, its record
+(its name, inputs, payload, error and `stopped_on`, put again masked as the secret's kept), the notice its Bot's told
+as it ends, a failure handed to it, the asks it puts to its Bot and their forms, its Inbox asks (each version's body,
+title, buttons, form and pictures' names), what the chats it starts report, and their titles. A secret of several
+lines is kept line by line too, as the log has it. One under 3 characters isn't masked (it would be everywhere): a
+warning in the log says so. An agent's prompt goes to its chat as it's given: only its title and its report are
+masked. What was said before can't be unsaid (an earlier log line, a message already sent), so a script makes a value
+secret as soon as it has it. Secrets are held in the host's memory only: one restarted doesn't mask what's logged
+after (a chat's late report).
 
 Stopped, or out of time, a run's process group is sent SIGTERM and, 5 s on, SIGKILL, whether or not the script itself
 has exited by then. A host killed as a run went (no chance to stop it) finds the run still `running` as it starts: the

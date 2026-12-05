@@ -1454,7 +1454,9 @@ class Task(Obj):
         timeout_s (integer or None): The longest a run may take; it's stopped after.
         stop_on (array or None of string): Regular expressions (Python's) a run's output (its out, err and say
             lines) is watched for: a line one finds stops the run, that line why. A run's failure handed to its
-            Bot (notify_failure) is handed on such a stop too.
+            Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print nothing. A
+            pattern that could backtrack for hours (a repeated group with a repeat or overlapping alternatives
+            in it) is refused; a line's first 2000 characters are looked at.
         paused (boolean or None): Its triggers don't fire (it can still be run by hand).
         last (TaskRun or None): Its latest run.
         next (number or None): When a schedule of its fires next.
@@ -5249,7 +5251,8 @@ class Ops(Area):
                 counted).
             stop_on (string or array of string): A regular expression (Python's), or a list of them: a line of
                 the run's output (out, err or say) one finds stops it, that line why (a saved task's: watched as
-                well as its own). One that isn't a regular expression is refused before the run starts.
+                well as its own). One that isn't a regular expression, or could backtrack for hours ((a+)+,
+                (a|ab)*), is refused before the run starts. Not for a bot run.
             inputs (object): Its form, filled.
             waited (boolean or None): Its Bot waits for the run's end in a tool call (its own run_task, wait
                 true): it isn't told the run finished.
@@ -5462,8 +5465,8 @@ class Ops(Area):
             token (string): Its run's token (BAUDE_TASK_TOKEN).
             say (string): The line.
             secret (string): A value its host masks from now on in all it keeps or gives back for the run
-                (baudetask.secret), as [secret]: its log's lines, its error, what its Bot's told. Refused
-                shorter than 3 characters.
+                (baudetask.secret), as [secret]: its log's lines, its record, what its Bot's told or asked, its
+                Inbox asks. One under 3 characters isn't masked: a warning in its log says so.
         """
         return self._call("task_report", {"pictures": pictures, "run": run, "token": token, "say": say,
                                           "secret": secret}, host, Obj)

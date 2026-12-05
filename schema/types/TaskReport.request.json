@@ -39,7 +39,7 @@
     },
     "secret": {
       "type": "string",
-      "description": "A value its host masks from now on in all it keeps or gives back for the run (baudetask.secret), as [secret]: its log's lines, its error, what its Bot's told. Refused shorter than 3 characters."
+      "description": "A value its host masks from now on in all it keeps or gives back for the run (baudetask.secret), as [secret]: its log's lines, its record, what its Bot's told or asked, its Inbox asks. One under 3 characters isn't masked: a warning in its log says so."
     }
   },
   "required": [

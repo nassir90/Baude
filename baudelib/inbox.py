@@ -491,7 +491,7 @@ class Inbox:
         if got is None:
             raise ValueError(wording.say("host_errors.no_run"))
         held, st = got
-        version = self.version(msg)
+        version = self.version(st.mask_ask(msg["run"], msg) if st is not None else msg)
         with self.server.lock:
             s = self.server.sessions.get(held["sid"])
             bot = ((s.meta.get("bot") or {}).get("name") if s is not None else None) or None
@@ -746,6 +746,18 @@ class Inbox:
             for a in changed:
                 self.tell(a)
 
+    def masked(self, rid, st):
+        """A run's asks (rid's, its store st) masked again as a secret of it is kept: each version's body, title,
+        buttons, form and pictures' names; the heads told."""
+        with self.lock:
+            mine = [a for a in self.asks.values() if a.get("run") == rid]
+            for a in mine:
+                a["versions"] = [st.mask_ask(rid, v) for v in a["versions"]]
+        if mine:
+            self.save()
+            for a in mine:
+                self.tell(a)
+
     def run_over(self, rid):
         """A run ended: its asks still waiting, stopped; those it's done with (answered, withdrawn), let go of."""
         changed, dropped = [], False
@@ -921,8 +933,8 @@ class Inbox:
         """A new version: the asking run's script's (run, token), or the asking Bot's own (its revise_ask tool), or
         anyone's who may manage the Bot."""
         if msg.get("run") is not None:
-            ask, _held, _st = self._run_ask(msg)
-            by = None
+            ask, _held, st = self._run_ask(msg)
+            msg, by = st.mask_ask(msg["run"], msg) if st is not None else msg, None
         elif (self.asks.get(msg.get("ask")) or {}).get("question"):
             raise ValueError("a chat's questions are its model's call's: they aren't revised")
         else:

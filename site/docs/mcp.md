@@ -1336,7 +1336,7 @@ One of a Bot's tasks run now, by hand; or, with script, a script run once as one
 | `runtime` | `python` \| `shell` \| `bot` |  | The script's runtime (python if none). |
 | `name` | string |  | What the script's run is called. |
 | `timeout_s` | integer |  | The script's run stopped after this long (the time it waits for input not counted). |
-| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (out, err or say) one finds stops it, that line why (a saved task's: watched as well as its own). One that isn't a regular expression is refused before the run starts. |
+| `stop_on` | string/array of string |  | A regular expression (Python's), or a list of them: a line of the run's output (out, err or say) one finds stops it, that line why (a saved task's: watched as well as its own). One that isn't a regular expression, or could backtrack for hours ((a+)+, (a\|ab)*), is refused before the run starts. Not for a bot run. |
 | `inputs` | object |  | Its form, filled. |
 | `waited` | boolean/null |  | Its Bot waits for the run's end in a tool call (its own run_task, wait true): it isn't told the run finished. |
 
@@ -1535,7 +1535,7 @@ A running script's line in its run's log, or a secret of its run (on the host's 
 | `run` | string | yes | Its run's id (BAUDE_TASK_RUN). |
 | `token` | string | yes | Its run's token (BAUDE_TASK_TOKEN). |
 | `say` | string |  | The line. |
-| `secret` | string |  | A value its host masks from now on in all it keeps or gives back for the run (baudetask.secret), as [secret]: its log's lines, its error, what its Bot's told. Refused shorter than 3 characters. |
+| `secret` | string |  | A value its host masks from now on in all it keeps or gives back for the run (baudetask.secret), as [secret]: its log's lines, its record, what its Bot's told or asked, its Inbox asks. One under 3 characters isn't masked: a warning in its log says so. |
 
 #### `task_run` (TaskRunGet)
 
@@ -4391,7 +4391,7 @@ One of a Bot's tasks (baudelib.tasks): a script its host runs, by hand or as a t
 | `fallback` | boolean/null |  | Notify on failure under its old name, for older heads: read when notify_failure isn't given, and sent as notify_failure is. |
 | `notify_exit` | boolean/null |  | A run that finishes, exit 0 and not stopped, is told to its Bot, with the end of its output; the Bot isn't asked to act. |
 | `timeout_s` | integer/null |  | The longest a run may take; it's stopped after. |
-| `stop_on` | array/null of string |  | Regular expressions (Python's) a run's output (its out, err and say lines) is watched for: a line one finds stops the run, that line why. A run's failure handed to its Bot (notify_failure) is handed on such a stop too. |
+| `stop_on` | array/null of string |  | Regular expressions (Python's) a run's output (its out, err and say lines) is watched for: a line one finds stops the run, that line why. A run's failure handed to its Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print nothing. A pattern that could backtrack for hours (a repeated group with a repeat or overlapping alternatives in it) is refused; a line's first 2000 characters are looked at. |
 | `paused` | boolean/null |  | Its triggers don't fire (it can still be run by hand). |
 | `last` | TaskRun? |  | Its latest run. |
 | `next` | number/null |  | When a schedule of its fires next. |

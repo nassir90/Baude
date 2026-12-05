@@ -27,6 +27,12 @@ import uuid
 
 from baudelib import atomicfile, taskvars, wire, wording
 
+try:
+    from re import _constants, _parser
+except ImportError:  # (Python before 3.11)
+    import sre_constants as _constants
+    import sre_parse as _parser
+
 RUNTIMES = tuple(wire.DEFS["Task"]["properties"]["runtime"]["enum"])
 KINDS = tuple(wire.DEFS["TaskTrigger"]["properties"]["kind"]["enum"])
 TYPES = tuple(wire.DEFS["TaskField"]["properties"]["type"]["enum"])
@@ -54,9 +60,11 @@ INLINE = "inline"  # (the task a script run once is kept under: none of the Bot'
 _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")
 _BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 STOP_ON_MAX, STOP_ON_LEN = 20, 500  # (a run's stop_on patterns, at most; each this long at most)
+STOP_ON_SEEN = 2000  # (the characters of a line its stop_on patterns look at: the first)
 WATCHED = ("out", "err", "say")  # (the lines of a run's log its stop_on looks at)
 SECRETS_MAX, SECRET_MIN = 50, 3  # (a run's secrets, at most; each this long at least, or it's masked everywhere)
 MASK = "[secret]"
+MASKED = ("name", "inputs", "payload", "error", "stopped_on")  # (a run's record's fields its secrets are masked in)
 
 
 def version_of(script):
@@ -252,10 +260,117 @@ def clean_stop_on(given):
         raise ValueError(wording.say("host_errors.stop_on_list", n=STOP_ON_MAX, chars=STOP_ON_LEN))
     for p in given:
         try:
+            parsed = _parser.parse(p)
             re.compile(p)
         except re.error as e:
             raise ValueError(wording.say("host_errors.stop_on_bad", pattern=p, why=str(e))) from None
+        if _backtracks(list(parsed)):
+            raise ValueError(wording.say("host_errors.stop_on_slow", pattern=p))
     return list(dict.fromkeys(given))
+
+
+def compiled_stop_on(patterns):
+    """(each of a run's stop_on patterns compiled, those that won't do): kept ones are checked again, as a tasks.json
+    may hold one from before a check, or written by hand."""
+    good, bad = [], []
+    for p in patterns:
+        try:
+            clean_stop_on(p)
+            good.append(re.compile(p))
+        except (ValueError, TypeError):
+            bad.append(p)
+    return good, bad
+
+
+_REPEATS = (_constants.MAX_REPEAT, _constants.MIN_REPEAT)
+_ANY = None  # (a first character that could be anything)
+
+
+def _firsts(items):
+    """(the characters a parsed pattern's items may start with, or _ANY; whether they may match nothing)."""
+    out = set()
+    for op, av in items:
+        got, empty = _first(op, av)
+        if got is _ANY:
+            return _ANY, False
+        out |= got
+        if not empty:
+            return out, False
+    return out, True
+
+
+def _first(op, av):
+    c = _constants
+    if op is c.LITERAL:
+        return {av}, False
+    if op is c.IN:
+        got = set()
+        for o, a in av:
+            if o is c.LITERAL:
+                got.add(a)
+            elif o is c.RANGE and a[1] - a[0] < 512:
+                got |= set(range(a[0], a[1] + 1))
+            else:
+                return _ANY, False
+        return got, False
+    if op is c.SUBPATTERN:
+        return _firsts(av[-1])
+    if op is c.ATOMIC_GROUP:
+        return _firsts(av)
+    if op in _REPEATS or op is c.POSSESSIVE_REPEAT:
+        got, empty = _firsts(av[2])
+        return got, empty or av[0] == 0
+    if op is c.BRANCH:
+        got, empty = set(), False
+        for b in av[1]:
+            f, e = _firsts(b)
+            if f is _ANY:
+                return _ANY, False
+            got, empty = got | f, empty or e
+        return got, empty
+    if op in (c.NOT_LITERAL, c.ANY, c.CATEGORY):
+        return _ANY, False
+    return set(), True  # (an anchor, a lookaround, a group's reference: taken as matching nothing)
+
+
+def _repeats(items):
+    """Is there a quantifier (more than once) in a parsed pattern's items?"""
+    c = _constants
+    for op, av in items:
+        if op in _REPEATS and av[1] > 1 or op is c.SUBPATTERN and _repeats(av[-1]) or \
+                op is c.BRANCH and any(_repeats(b) for b in av[1]) or op in (c.ASSERT, c.ASSERT_NOT) and _repeats(av[1]):
+            return True
+    return False
+
+
+def _overlaps(items):
+    """Has a parsed pattern's items an alternation two of whose branches may start alike (or match nothing)?"""
+    for op, av in items:
+        if op is _constants.SUBPATTERN and _overlaps(av[-1]):
+            return True
+        if op is _constants.BRANCH:
+            seen = set()
+            for b in av[1]:
+                got, empty = _firsts(b)
+                if got is _ANY or empty or got & seen:
+                    return True
+                seen |= got
+    return False
+
+
+def _backtracks(items):
+    """Might a parsed pattern take exponential time on a line that nearly matches: a quantified group with a
+    quantifier in it, or with an alternation whose branches overlap ((a+)+, (a|ab)*)? Atomic and possessive ones
+    don't."""
+    c = _constants
+    for op, av in items:
+        if op in _REPEATS:
+            if av[1] > 1 and (_repeats(av[2]) or _overlaps(av[2])) or _backtracks(av[2]):
+                return True
+        elif op is c.SUBPATTERN and _backtracks(av[-1]) or op is c.BRANCH and any(_backtracks(b) for b in av[1]) \
+                or op in (c.ASSERT, c.ASSERT_NOT) and _backtracks(av[1]):
+            return True
+    return False
 
 
 def masked(value, secrets):
@@ -507,6 +622,8 @@ class Store:
         return runs[:limit]
 
     def put_run(self, run):
+        if self.secrets.get(run["id"]):
+            run = {**run, **{k: self.mask(run["id"], run[k]) for k in MASKED if run.get(k) is not None}}
         self.runs[run["id"]] = run
         atomicfile.write_json(os.path.join(self.folder, "runs", f"{run['id']}.json"), run, indent=1)
         mine = [r for r in self.runs.values() if r["task"] == run["task"]]
@@ -589,15 +706,54 @@ class Store:
                     pass
 
     def keep_secret(self, rid, value):
-        """value a secret of the run rid from now on: masked in its log's lines, its record's error, and what's told
-        of it. ValueError: too short to mask, or past SECRETS_MAX."""
-        if not isinstance(value, str) or len(value.strip()) < SECRET_MIN:
-            raise ValueError(wording.say("host_errors.secret_short", n=SECRET_MIN))
+        """value a secret of the run rid from now on (and each of its lines, for a value of more than one, as its log
+        has them a line at a time): masked in its log's lines, its record (put again, masked) and what's told of it.
+        False if it's too short to mask; ValueError past SECRETS_MAX."""
+        parts = [value, *(ln for ln in value.splitlines() if len(ln.strip()) >= SECRET_MIN)] \
+            if isinstance(value, str) and len(value.strip()) >= SECRET_MIN else []
+        if not parts:
+            return False
         have = self.secrets.get(rid) or []
-        if value not in have:
-            if len(have) >= SECRETS_MAX:
-                raise ValueError(wording.say("host_errors.secrets_max", n=SECRETS_MAX))
-            self.secrets[rid] = sorted([*have, value], key=len, reverse=True)
+        new = [p for p in dict.fromkeys(parts) if p not in have]
+        if len(have) + len(new) > SECRETS_MAX:
+            raise ValueError(wording.say("host_errors.secrets_max", n=SECRETS_MAX))
+        self.secrets[rid] = sorted([*have, *new], key=len, reverse=True)
+        if rid in self.runs:
+            self.put_run(self.runs[rid])
+        return True
+
+    def mask_form(self, rid, form):
+        """A form (fields as a task's or an ask's form has them) with the run rid's secrets masked in what's shown of
+        each field (its label, default, choices), not its name."""
+        if not self.secrets.get(rid) or not isinstance(form, list):
+            return form
+        return [{k: self.mask(rid, v) if k in ("label", "default", "choices") else v for k, v in f.items()}
+                if isinstance(f, dict) else f for f in form]
+
+    def mask_ask(self, rid, msg):
+        """An Inbox ask's request (inbox_raise, inbox_revise) of the run rid with its secrets masked in all it shows:
+        its body, title, buttons, form and its pictures' names."""
+        if not self.secrets.get(rid):
+            return msg
+        def named(name):  # (a picture's name: as names are taken, letters, digits, _ . -)
+            return self.mask(rid, name).replace(MASK, "secret") if isinstance(name, str) else name
+        out = {**msg, **{k: self.mask(rid, msg[k]) for k in ("body", "title") if msg.get(k) is not None}}
+        if isinstance(msg.get("body"), str):  # (a picture shown in it by its name: by its masked name)
+            body = msg["body"]
+            for p in msg.get("pictures") or ():
+                if isinstance(p, dict) and isinstance(p.get("name"), str) and named(p["name"]) != p["name"]:
+                    body = body.replace(f"]({p['name']})", f"]({named(p['name'])})")
+            out["body"] = self.mask(rid, body)
+        if isinstance(msg.get("buttons"), list):
+            out["buttons"] = [self.mask(rid, b) if not isinstance(b, dict) else
+                              {**b, **({"label": self.mask(rid, b["label"])} if "label" in b else {}),
+                               **({"picture": named(b["picture"])} if "picture" in b else {})} for b in msg["buttons"]]
+        if msg.get("form") is not None:
+            out["form"] = self.mask_form(rid, msg["form"])
+        if isinstance(msg.get("pictures"), list):
+            out["pictures"] = [{**p, "name": named(p.get("name"))} if isinstance(p, dict) else p
+                               for p in msg["pictures"]]
+        return out
 
     def mask(self, rid, value):
         """value (text, or a form's values) with the run rid's secrets masked."""
@@ -611,7 +767,7 @@ class Store:
         except OSError:
             pass
         line = {"at": round(time.time(), 3), "kind": kind, "text": self.mask(rid, str(text))[:20000],
-                **{k: self.mask(rid, v) for k, v in more.items() if v is not None}}
+                **{k: self.mask(rid, v) if k == "values" else v for k, v in more.items() if v is not None}}
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(line, ensure_ascii=False) + "\n")
@@ -850,6 +1006,7 @@ class Tasks:
                "status": "running", "started": now, "offset": clock()["offset"], "asks": 0,
                "command": command(task, st.script_path(task))}
         patterns = list(dict.fromkeys([*(task.get("stop_on") or []), *(stop_on or [])]))
+        compiled, skipped = compiled_stop_on(patterns)
         if patterns:
             run["stop_on"] = patterns
         with self.lock:
@@ -866,12 +1023,14 @@ class Tasks:
             if script is not None:
                 st.put_script(task, script)
             st.put_run(run)
+            for p in skipped:
+                st.log(run["id"], "warning", wording.say("tasks.stop_on_skipped", pattern=p))
             token = secrets.token_hex(16)
             self.running[run["id"]] = {"sid": s.id, "task": task["id"], "name": task["name"], "proc": None,
                                        "started": run.get("started"),
                                        "token": token, "stop": None,
                                        "by": by if kind == "manual" else s.meta.get("started_by"), "waited": waited,
-                                       "stop_on": [re.compile(p) for p in patterns]}
+                                       "stop_on": compiled}
         threading.Thread(target=self._run, args=(s.id, st, dict(task), run, token), daemon=True,
                          name=f"task-{run['id']}").start()
         self.server.changed()
@@ -1019,8 +1178,6 @@ class Tasks:
                         st.log(n["run"], "status", str(e))
 
     def _update(self, st, rid, **fields):
-        if fields.get("error"):
-            fields["error"] = st.mask(rid, fields["error"])
         with self.lock:
             run = {**st.runs[rid], **{k: v for k, v in fields.items() if v is not None or k == "exit"}}
             st.put_run(run)
@@ -1080,15 +1237,22 @@ class Tasks:
         """A line in the run rid's log; one of WATCHED that one of its stop_on patterns finds, the run stopped, the
         line (masked) why."""
         st.log(rid, kind, text, **more)
+        if kind not in WATCHED:
+            return
         with self.lock:
             held = self.running.get(rid)
-            if held is None or kind not in WATCHED or held.get("stop"):
-                return
-            hit = next((p for p in held.get("stop_on") or () if p.search(text)), None)
-            if hit is None:
+            patterns = (held or {}).get("stop_on")
+        if not patterns or held.get("stop"):
+            return
+        seen = text[:STOP_ON_SEEN]  # (looked at with no lock held: a slow pattern holds up its own run's line only)
+        hit = next((p for p in patterns if p.search(seen)), None)
+        if hit is None:
+            return
+        with self.lock:
+            if held.get("stop") or rid not in self.running:
                 return
             said = st.mask(rid, text)
-            held["stopped_on"] = {"pattern": hit.pattern, "kind": kind, "line": said[:STOP_ON_LEN * 4]}
+            held["stopped_on"] = {"pattern": hit.pattern, "kind": kind, "line": said[:STOP_ON_SEEN]}
             self.stop(rid, wording.say("tasks.stopped_on", line=said[:ENDING_MAX]))
 
     @staticmethod
@@ -1181,7 +1345,11 @@ class Tasks:
             raise ValueError(wording.say("host_errors.no_run"))
         if "secret" in msg:
             with self.lock:
-                got[1].keep_secret(msg["run"], msg["secret"])
+                kept = got[1].keep_secret(msg["run"], msg["secret"])
+            if kept:
+                self.server.inbox.masked(msg["run"], got[1])
+            else:
+                got[1].log(msg["run"], "warning", wording.say("tasks.secret_short", n=SECRET_MIN))
         if "say" not in msg and not msg.get("pictures"):
             return
         shown, why = None, None
@@ -1295,7 +1463,7 @@ class Tasks:
             if live and rid not in self.running or st is None or held.get("stop"):
                 return held.get("stop") or wording.say("host_errors.no_run"), True, None
         sid = held["sid"]
-        text = st.mask(rid, text)
+        text, form = st.mask(rid, text), st.mask_form(rid, form)
         st.log(rid, "ask", text, error=error or None)
         if live:
             self._update(st, rid, asks=(st.runs[rid].get("asks") or 0) + 1)

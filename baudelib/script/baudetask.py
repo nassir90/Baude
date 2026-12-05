@@ -174,8 +174,10 @@ _secrets = []  # (what secret() was given this run: an agent's title, made from 
 def secret(value):
     """value, given back, its text a secret of the run from now on: the host masks it as [secret] in everything it
     keeps or gives back for the run (its log's lines, its error, what its Bot's told as it ends, the asks it puts to
-    its Bot, what its agents' chats report and their titles). What was said before it was a secret stays as it was
-    said: make it one as soon as it's had. Refused: too short to mask (3 characters at least). Outside a task: value."""
+    its Bot and their forms, its Inbox asks, what its agents' chats report and their titles; an agent's prompt goes to
+    its chat as it's given). What was said before it was a secret stays as it was said: make it one as soon as it's
+    had. One under 3 characters isn't masked (it would be everywhere): a warning in the log says so. Outside a task:
+    value."""
     text = str(value)
     if run:
         _w().request({"op": "task_report", "run": run, "token": os.environ.get("BAUDE_TASK_TOKEN", ""),
@@ -398,15 +400,26 @@ class DecisionUnavailable(Refused):
 
 def _images(images):
     """Pictures as say's pictures are given (a screenshot, {name: a path or bytes}, paths; base64 text taken as it is)
-    as decide sends them: base64 text, each."""
+    as decide sends them: base64 text, each. FileNotFoundError: a path that isn't there."""
     if not images:
         return []
     if isinstance(images, (str, bytes, bytearray)) or _shot(images):
         images = [images]
     elif isinstance(images, dict):
         images = list(images.values())
-    return [p if isinstance(p, str) and not os.path.exists(os.path.expanduser(p)) else _pictures([p])[0]["data"]
-            for p in images]
+    out = []
+    for p in images:
+        if isinstance(p, str) and not os.path.exists(os.path.expanduser(p)):
+            import base64
+            import binascii
+            try:  # (base64 text, as decide took before; else a path that isn't there)
+                base64.b64decode(p, validate=True)
+            except (binascii.Error, ValueError):
+                raise FileNotFoundError(f"no picture at {p}") from None
+            out.append(p)
+        else:
+            out.append(_pictures([p])[0]["data"])
+    return out
 
 
 def _asked(question, images):

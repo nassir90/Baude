@@ -621,8 +621,7 @@ class WindowDrafts:
         if waits == head.waits:
             return
         head.waits = waits
-        from hostfilter import several_hosts
-        said = wording.say("common.from_who", author=baudelib.wire.sender_name(sender, several_hosts()))
+        said = wording.say("common.from_who", author=baudelib.wire.sender_name(sender))
         run, about = baudelib.wire.sender_run(sender), baudelib.wire.sender_about(sender)
         after = [wording.say("senders.run_waiting")] if waits else []
         if not sender.get("session"):

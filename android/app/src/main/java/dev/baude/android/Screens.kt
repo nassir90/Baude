@@ -772,8 +772,8 @@ private fun senderName(kind: String?, name0: String?, hostName: String?): String
         "host" -> name.ifBlank { Wording.Senders.hostUnnamed }
         else -> name.ifBlank { Wording.Senders.another } // (a kind of a newer host's: by its name)
     }
-    val where = hostName.orEmpty().takeIf { Mesh.several() } // (one host: its name says nothing)
-    return if (!where.isNullOrBlank() && kind.orEmpty() != "host") Wording.Senders.on(who = who, where = where) else who
+    val where = hostName.orEmpty()
+    return if (where.isNotBlank() && kind.orEmpty() != "host") Wording.Senders.on(who = who, where = where) else who
 }
 
 /** Where each host's chat was left, as Baude keeps it (WindowView.PLACES): by its host and session, measured from its

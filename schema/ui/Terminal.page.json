@@ -163,6 +163,5 @@
     "39c-missing-vte",
     "38f-terminal",
     "38f-terminal-window"
-  ],
-  "decisions": [{"said": "? host declaration on a terminal is actually useful ?", "rule": "Every app's Terminal bar names the host the shown terminal runs on, even when there's only one host: which machine a shell is on always matters. It doesn't ask hostfilter.several_hosts.", "decided": "2026-12-05", "source": [{"session": "2e0c8852-3da1-4e6f-8d96-ffb6307007bc", "message": "88ac2318-6c8e-42b3-8881-f9d40e17f7ff"}]}]
+  ]
 }

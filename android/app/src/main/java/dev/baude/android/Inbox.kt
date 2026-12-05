@@ -680,7 +680,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                         if (!folds("running")) items(running, key = { "r:" + it.hostId + "/" + it.id }) { item ->
                             Column(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside)
                                 .then(if (skin != null) Modifier.padding(vertical = 2.dp).panel(skin, "inboxRow", 14.dp, item.id.hashCode()) else Modifier)) { OnPanel(skin, "inboxRow") {
-                                ChatRow(item, Mesh.label(item.hostId).ifBlank { null }?.takeIf { Mesh.several() }, runningModel(item)) { open(item.hostId, item.id) }
+                                ChatRow(item, Mesh.label(item.hostId).ifBlank { null }, runningModel(item)) { open(item.hostId, item.id) }
                                 if (item.s.state == "working") DoingLines(item.hostId, item.id, item.s.doing.orEmpty(),
                                     item.s.peeks?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()) {
                                     open(item.hostId, item.id)
@@ -1387,9 +1387,9 @@ private fun FromRow(host: String, a: Msg.InboxAsk, all: List<Msg.InboxVersion>, 
             else -> null
         }
         // (what's at its end follows it on the line, wrapping under it where the phone's too narrow for both)
-        // (who: its face says it's from them; where, only with more than one host: inboxview.from_line)
+        // (who: its face says it's from them; then where: inboxview.from_line)
         val who = if (Inbox.chats(a)) Inbox.asker(host, a) else Wording.InboxReply.task(task = a.taskName.orEmpty())
-        Text((if (Mesh.several()) Wording.Senders.on(who = who, where = Mesh.label(host)) else who) + (end?.let { " · $it" } ?: ""),
+        Text(Wording.Senders.on(who = who, where = Mesh.label(host)) + (end?.let { " · $it" } ?: ""),
             style = Type.caption, color = c.dim, maxLines = 3, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).clickable(enabled = !a.session.isNullOrBlank()) { // (the asking chat, a
                 Inbox.openChat?.invoke(host, a.session.orEmpty()) })                         // task's Bot: #625)

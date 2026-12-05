@@ -227,9 +227,6 @@ class MeshCard(ToolCard):
         self.mark.set_opacity(1 if self.asking is None else 0)  # (waiting on you: the border says so; its place kept)
         r = listed["server"] if listed is not None else None
         host = self.reply.get("host_name") or (remote_name(r) if r is not None else None) or self.input.get("host")
-        from hostfilter import several_hosts
-        if not several_hosts() or (r is not None and r.mine):  # (its host said only when it's another of several)
-            host = None
         lead = [host] if host else []  # (what it is: its icon and title say)
         if self.base in STARTS_SESSION:
             title = (listed or {}).get("title") or self.task_title() or "Session"

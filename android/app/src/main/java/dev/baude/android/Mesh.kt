@@ -559,10 +559,6 @@ object Mesh {
         .sortedWith(compareBy({ conns[it.first]?.place is Place.Member }, { label(it.first).lowercase() }))
         .map { (id, up) -> Triple(id, label(id), up) }
 
-    /** Whether there's more than one host (hostfilter.several_hosts): two of yours or members of the mesh, up or not,
-     * not switched off, this phone's own left out. The one check everything that names a host asks. */
-    fun several(): Boolean = (hosts.map { it.id } + conns.keys).distinct().count { it != "phone" && it !in deactivated } > 1
-
     /** Every connection that's up, as a host or a member of the mesh, that takes op if it's given (takes): (id,
      * label), your hosts first. */
     fun reached(op: String? = null): List<Pair<String, String>> = conns.values

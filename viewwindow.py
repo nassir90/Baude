@@ -13,22 +13,10 @@ from baudelib import wording  # noqa: E402
 
 
 def host_label():
-    """The bar's word for the host the view reads (as ☰ → Terminal's says the shown terminal's): show_host says it."""
+    """The bar's word for the host the view reads (as ☰ → Terminal's says the shown terminal's)."""
     label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=24)
     label.add_css_class("dim-label")
     return label
-
-
-def host_said(name):
-    """A bar's host, as it says it: its name, only when there's more than one host (hostfilter.several_hosts)."""
-    from hostfilter import several_hosts
-    return name if several_hosts() else ""
-
-
-def show_host(label, name):
-    """A view's host_label saying the host it reads (host_said), hidden while it says nothing."""
-    label.set_label(host_said(name))
-    label.set_visible(bool(label.get_label()))
 
 
 class Out:

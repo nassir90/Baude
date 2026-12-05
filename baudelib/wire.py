@@ -1093,9 +1093,8 @@ def clean_sender(sender):
     return out
 
 
-def sender_name(sender, host=True):
-    """Who a sender is, as a message from it's headed: "Ada, a Bot on lab-mac", "subagent “List” on C" (host False:
-    without where, as a from line says it with only one host: hostfilter.several_hosts)."""
+def sender_name(sender):
+    """Who a sender is, as a message from it's headed: "Ada, a Bot on lab-mac", "subagent “List” on C"."""
     name, where = sender.get("name") or "", sender.get("host_name")
     kind = sender.get("kind")
     who = {"bot": wording.say("senders.bot", name=name) if name else wording.say("senders.bot_unnamed"),
@@ -1103,7 +1102,7 @@ def sender_name(sender, host=True):
            "subagent": wording.say("senders.subagent", name=name) if name else wording.say("senders.subagent_unnamed"),
            "host": name or wording.say("senders.host_unnamed")}.get(
         kind, name or wording.say("senders.another"))  # (a kind of a newer host's: by its name)
-    return wording.say("senders.on", who=who, where=where) if host and where and kind != "host" else who
+    return wording.say("senders.on", who=who, where=where) if where and kind != "host" else who
 
 
 def sender_run(sender):

@@ -472,6 +472,26 @@ def refuse_tab_drops(bar, ours):
 
 PANES = set()  # (the side panels' Browser pages)
 ALL = set()  # (every Browser page, the side panels' and BrowserWindows')
+def initials_texture(name, px=32):
+    """A Bot's initial in a circle of the accent, as a texture (a tab's indicator: the Bot's face till it has one)."""
+    import cairo
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, px, px)
+    cr = cairo.Context(surf)
+    cr.arc(px / 2, px / 2, px / 2, 0, 6.2832)
+    cr.set_source_rgb(0.21, 0.52, 0.89)
+    cr.fill()
+    cr.set_source_rgb(1, 1, 1)
+    cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+    cr.set_font_size(px * 0.55)
+    ch = (name.strip()[:1] or "B").upper()
+    ext = cr.text_extents(ch)
+    cr.move_to(px / 2 - ext.width / 2 - ext.x_bearing, px / 2 - ext.height / 2 - ext.y_bearing)
+    cr.show_text(ch)
+    surf.flush()
+    return Gdk.MemoryTexture.new(px, px, Gdk.MemoryFormat.B8G8R8A8_PREMULTIPLIED, GLib.Bytes.new(bytes(surf.get_data())),
+                                 surf.get_stride())
+
+
 LAST_TAB_BAR = {"bar": None}  # (which Adw.TabBar was last pressed: keeps panel_bars tabs out of Baude's MainTabs)
 LISTENING = []  # (the network its listings come from, once it's listened to: presence_check's)
 
@@ -1488,12 +1508,27 @@ class BrowserPane(Gtk.Box):
                 page.set_title(t.get("title") or t.get("url") or wording.say("browser.untitled_tab"))
                 page.set_tooltip(t.get("url") or "")
                 page.set_loading(bool(t.get("loading")))
+                self.mark_acting(page, bool(t.get("acting")))
                 if self.mirror.get_page_position(page) != i:  # (in the order they're in there)
                     self.mirror.reorder_page(page, i)
                 if t.get("selected") and self.mirror.get_selected_page() is not page:
                     self.mirror.set_selected_page(page)
         finally:
             self.syncing = False
+
+    TAB_AGENT = os.environ.get("BAUDE_TAB_AGENT", "attention")  # (the mockups' three: attention, face, ring)
+
+    def mark_acting(self, page, on):
+        """The tab the Bot's at its tools in, marked (BaudeInternal#483): attention, libadwaita's own glow under it;
+        face, the Bot's picture at its start; ring, the accent round the whole tab, as the page's edges glow."""
+        style = self.TAB_AGENT
+        (self.add_css_class if style == "ring" else self.remove_css_class)("tab-agent-ring")
+        page.set_needs_attention(on and style in ("attention", "ring"))
+        if style == "face":
+            if on and getattr(page, "face_icon", None) is None:
+                page.face_icon = initials_texture(self.name or "Bot")
+            page.set_indicator_icon(page.face_icon if on else None)
+            page.set_indicator_tooltip(self.name or "" if on else "")
 
     def mirror_picked(self):
         page = self.mirror.get_selected_page()

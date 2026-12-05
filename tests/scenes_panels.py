@@ -2144,3 +2144,21 @@ def _(app):
     win.show_shared()
     T.pump(1.0)
     return win
+
+
+@scene("72h-agent-tab", "A Bot's Browser page with three tabs, the Bot acting in the first: that tab marked "
+                        "(BaudeInternal#483)", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot, "Juniper open")
+    win.show_panel(True, "browser")
+    T.pump(1)
+    win.panel.browser.set_state({"tabs": [
+        {"tab": "1", "title": "Release notes 2.4 - Docs", "url": "https://docs.example.com/2.4", "acting": True},
+        {"tab": "2", "title": "Pull requests", "url": "https://example.com/pulls", "selected": True},
+        {"tab": "3", "title": "Changelog", "url": "https://example.com/changelog"}]})
+    T.pump(1)
+    return win

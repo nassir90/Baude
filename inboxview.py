@@ -1184,6 +1184,8 @@ class AskCard(Gtk.Box):
         self.dot.set_visible(False)  # (in the Inbox, every ask's there for you: no dot saying so, #379)
         (self.add_css_class if gone else self.remove_css_class)("ask-gone-card")
         self.title_label.set_opacity(0.55 if gone else 1.0)
+        import themeskin
+        themeskin.dress_ask(self)  # (under a theme's skin, a card of its set, by its Bot)
         self.view.update(ask)
 
 

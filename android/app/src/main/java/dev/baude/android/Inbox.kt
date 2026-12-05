@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -607,7 +608,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
                     val unsent = shownAsks.filter { !Inbox.open(it.second) && Inbox.pending(it.second) } // (answered, not yet
                     val gone = shownAsks.filter { !Inbox.open(it.second) && !Inbox.pending(it.second) } // taken; then Dismissed)
                     items(top, key = { "a:" + Inbox.key(it.first, it.second.id) }) { (h, a) ->
-                        OnCard(skin) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
+                        OnCard(skin, a) { AskCard(h, a) { ask(h, a.id.orEmpty()) } }
                     }
                     if (unsent.isNotEmpty()) {
                         item(key = "h:unsent") { GroupHead(Wording.Inbox.commentPending) }
@@ -771,16 +772,34 @@ private fun GalleryTile(host: String, a: Msg.InboxAsk, p: Triple<String, String,
     }
 }
 
-/** An ask over a theme's scene: on a postcard (its skin's); as it was without one. */
+/** An ask over a theme's scene: on a card of its skin's set (a postcard, or a short card; a blob's, a tint of it),
+ * picked by its Bot (Skin.askCard), so a Bot's asks look alike; as it was without one. */
 @Composable
-private fun OnCard(skin: Skin?, content: @Composable () -> Unit) {
+private fun OnCard(skin: Skin?, a: Msg.InboxAsk, content: @Composable () -> Unit) {
     if (skin != null && skin.look("toolCard") == "blob") {
-        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).coversScene().liquid(skin, seed = 3).padding(10.dp)) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).coversScene()
+            .liquid(skin, seed = 3, tint = skin.tintOf(skin.askKey(a))).padding(10.dp)) {
             OnPaper(skin.blobPaper.ink) { content() }
         }
         return
     }
     if (skin == null || skin.look("toolCard") != "postcard") { content(); return }
+    val kind = skin.askCard(a)
+    if (kind != "postcard") {
+        val inset = when (kind) {
+            "tag" -> PaddingValues(start = 30.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
+            "letter" -> PaddingValues(start = 24.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
+            "ticket" -> PaddingValues(start = 10.dp, end = 40.dp, top = 10.dp, bottom = 10.dp)
+            "airmail" -> PaddingValues(14.dp)
+            else -> PaddingValues(start = 14.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
+        }
+        val p = skin.paperOf(kind)
+        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).padding(start = 4.dp, top = 6.dp, bottom = 6.dp)
+            .cardPiece(skin, kind, top = true, bottom = true, seed = a.id.orEmpty().hashCode()).padding(inset)) {
+            OnPaper(p.ink, p.paper) { content() }
+        }
+        return
+    }
     Postcard(skin, Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 5.dp).padding(start = 4.dp, top = 6.dp, bottom = 6.dp)) {
         content()
     }

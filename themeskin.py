@@ -10,7 +10,9 @@ draws its surfaces, mapped onto the desktop's:
   - the side panel's pages as presents on a wooden shelf (skin.json's shelf), each page's icon on a folded paper
     label on its present's front;
   - with a scene behind the window (themescene): the frame and sidebar see-through, the window's bar's words white
-    over it, the inside on glass, or left clear over the stage while the chat's empty, its composer on glass.
+    over it, the inside on glass, or left clear over the stage while the chat's empty, its composer on glass;
+  - Emission's address bar (skin.json's address) and the tabs of Emission's and Multiplex's windows (tabs) on the
+    skin's 3-slice art: its ends as drawn, its middle repeated to any width, the picked tab on its own art.
 One CssProvider at USER priority over themelook's (its colours), and a few pictures drawn once into the package's
 cache folder (stamps, labels). None of it's made while no package with a skin is drawn."""
 import math
@@ -590,6 +592,69 @@ def pane_tint(skin):
         return 0.55
 
 
+def _scaled(pkg, spec, key):
+    """spec[key] (a picture at 1x) with spec[key + "2x"] at 2x, as CSS's image; None without it."""
+    one = pkg.file(spec.get(key))
+    if one is None:
+        return None
+    two = pkg.file(spec.get(key + "2x"))
+    return f"-gtk-scaled({_url(one)}, {_url(two)})" if two else _url(one)
+
+
+def three_slice(sel, pkg, spec, art="art", middle="middle", ink="ink"):
+    """CSS putting sel (a widget's selector) on a skin's 3-slice art (spec: skin.json's address or tabs; art: which of
+    its pictures): its left and right caps (slice, pixels at 1x) drawn as they are, the middle between them repeated
+    a whole number of times, as tall as height (padding and all: GTK's min-height is the content's; GTK draws no
+    border-image's centre: the art's whole height is its top edge, its caps the top corners); under it, its middle's
+    opaque part (spec[middle]) stretched a pixel past each join, so a join drawn off a whole pixel (a fractional
+    scale) shows no hairline; what's written in it in spec[ink], padding putting it on the art's field. "" without
+    the picture: sel as it is."""
+    source = _scaled(pkg, spec, art)
+    if source is None:
+        return ""
+    try:
+        left, right = (int(v) for v in spec.get("slice") or (0, 0))
+        top, pr, bottom, pl = (int(v) for v in spec.get("padding") or (0, 0, 0, 0))
+        height = int(spec.get("height") or 0)
+    except (TypeError, ValueError):
+        return ""
+    under = _scaled(pkg, spec, middle)
+    ground = (f"background-image: {under}; background-repeat: no-repeat; background-position: {left - 1}px 0; "
+              f"background-size: calc(100% - {left + right - 2}px) 100%;") if under else "background: none;"
+    return f"""{sel} {{ background-color: transparent; {ground} box-shadow: none; outline: none; border: none;
+  border-radius: 0; border-image-source: {source}; border-image-slice: {height} {right} 0 {left};
+  border-image-width: {height}px {right}px 0 {left}px; border-image-repeat: round stretch;
+  min-height: {max(0, height - top - bottom)}px; padding: {top}px {pr}px {bottom}px {pl}px;
+  color: {rgba(spec.get(ink), "inherit")}; }}"""
+
+
+def chrome_css(pkg):
+    """Emission's address bar (entry.skin-address) and Emission's and Multiplex's tabs (.skin-tabs tabbar) on the
+    skin's art (address, tabs), the picked tab on its own; a skin without it leaves them as they are."""
+    sk = pkg.skin or {}
+    address, tabs = sk.get("address") or {}, sk.get("tabs") or {}
+    parts = []
+    if (rule := three_slice("entry.skin-address, entry.skin-address:focus-within", pkg, address)):
+        ink = rgba(address.get("ink"), "currentColor")
+        parts.append(rule + f"""
+entry.skin-address > text {{ color: {ink}; caret-color: {ink}; }}
+entry.skin-address > text > placeholder {{ color: alpha({ink}, 0.6); }}
+entry.skin-address > text > selection {{ background-color: alpha({ink}, 0.22); color: {ink}; }}
+entry.skin-address > image {{ color: {ink}; }}""")
+    tab = ".skin-tabs tabbar tab"
+    if (rule := three_slice(f"{tab}, {tab}:hover", pkg, tabs)):
+        parts.append(rule)
+        parts.append(three_slice(f"{tab}:selected, {tab}:selected:hover", pkg, tabs, "selected", "selectedMiddle",
+                                 "selectedInk")
+                     if tabs.get("selected") else "")
+        parts.append(f"""{tab}:hover {{ filter: brightness(1.04); }}
+{tab} label, {tab} button {{ color: inherit; }}
+{tab} button {{ background: none; box-shadow: none; }}
+{tab} button:hover {{ background-color: alpha(currentColor, 0.12); }}
+.skin-tabs tabbar tabbox > separator {{ opacity: 0; }}""")
+    return "\n".join(p for p in parts if p)
+
+
 def css(pkg):
     sk = pkg.skin or {}
     pics = _pictures(pkg)
@@ -878,6 +943,7 @@ viewswitcher.skin-shelf > button label {{ {title_font} font-size: 1em; color: al
 viewswitcher.skin-shelf > button:nth-child(even) label {{ transform: rotate(3deg); }}
 viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
 """)
+    add(chrome_css(pkg))
     # the scene behind the window: the frame see-through, the inside on glass (clear over the stage); a full-screen
     # pane (a chat, the Inbox) on the skin's frosted pane, or clear where glass.pane is 0; the bar's words in the header
     # ink, a field on it (Emission's address) in its own background's

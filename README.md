@@ -218,10 +218,11 @@ it goes after half an hour unused. Where a tool does what one of Claude in Chrom
 its arguments' names where they mean the same (the tab tools without its _mcp; the mouse and keys as tools of their
 own, not one computer tool): tabs_context, tabs_create, tabs_close, navigate, read_page and find (the page's elements,
 with refs; find ranks them against a description, words in any order; read_page lists what's on screen and a screen
-above and below), get_page_text, screenshot (1024 px on its long side at most) and zoom (a region of it at full
-detail), click, hover, drag, type (into a field by ref or description, focused for it), key, scroll, form_input (click,
-type, key, form_input and navigate say what changed on screen, with refs; scroll what came into view), wait (a time, or
-until text or an element shows or goes), javascript_tool, read_console_messages, read_network_requests, resize_window,
+above and below), get_page_text, screenshot (768 px on its long side, or the width asked for) and zoom (a region of it
+at full detail), click, hover, drag, type (into a field by ref or description, focused for it), key, scroll,
+form_input (click, type, key, form_input and navigate say what changed on screen, with refs; scroll what came into
+view), wait (a time, or until text or an element shows or goes), javascript_tool, read_console_messages,
+read_network_requests, resize_window,
 save_pdf (the page as a PDF on its host; Save as PDF… in Emission's menu does the same), browser_batch (several of
 them in one call), and prompts and answer_prompt for what a page asks (an alert, a confirm, a site's sign-in, files to
 upload). Clicks and keys are real input: the pointer is moved to a place and pressed, and

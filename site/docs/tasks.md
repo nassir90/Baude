@@ -117,6 +117,7 @@ Besides the generated calls below:
 - `emission.sites(*, host=None)`: The sites the Bot's own profile on host is signed in to (its cookies' sites).
 - `emission.profile(*, host=None)`: The Bot's own Emission profile on host (each host has its own; it's made as it's first used): its name and the sites it's signed in to.
 - `emission.select(tab, *, host=None)`: Tab brought to the front of the Bot's browser.
+- `emission.batch(actions, *, host=None)`: The browser_batch tool's: actions, [{name, input}] (each a browser tool's name and its input as that tool takes it, tabId and ref_id as they are), done in order till one fails: their answers, a list. One that fails: Refused, saying which, its done the answers before it.
 
 ### `emission.tabs(...)`
 
@@ -153,10 +154,11 @@ Close a tab. (the `tabs_close` tool)
 
 ### `emission.screenshot(...)`
 
-A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and get_page_text read pages for less, and actions say what they changed. Its pixels are click, hover, drag, scroll and zoom's x, y. (the `screenshot` tool)
+A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and get_page_text read pages for less, and actions say what they changed. Its pixels are click, hover, drag, scroll and zoom's x, y. width: the picture's width in pixels (none: 768 on its longer side); zoom shows a region at full detail. (the `screenshot` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
+| `width` | number |  |
 | `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.zoom(...)`

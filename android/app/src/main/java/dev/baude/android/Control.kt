@@ -299,7 +299,8 @@ class Control(private val b: Browser, private val pageJs: String, private val re
     private fun opScreenshot(msg: JSONObject, answer: (JSONObject) -> Unit) {
         val t = tab(msg)
         picture(t, answer) { w, h, _ ->
-            val scale = min(1.0, SHOT_MAX / max(w, h))
+            val asked = msg.optDouble("width", 0.0).takeIf { !it.isNaN() && it > 0 }?.coerceAtLeast(100.0)
+            val scale = min(1.0, if (asked != null) asked / w else SHOT_MAX / max(w, h))
             val pw = max(1, (w * scale).roundToInt())
             val ph = max(1, (h * scale).roundToInt())
             val image = jpeg(Input.picture(t.web, 0f, 0f, t.web.width.toFloat(), t.web.height.toFloat(), pw, ph),
@@ -758,8 +759,8 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         const val SETTLE_MS = 100L  // (the last one typed: taken in by the page before its field's read back)
         const val LOAD_S = 30.0     // (a page's load waited for this long at most)
         const val JS_S = 80.0       // (a script's answer waited for this long at most: the host waits 85 s)
-        const val SHOT_MAX = WireConstants.SHOT_MAX.toDouble() // (a screenshot's longest side: about XGA's, as computer
-        // use has it; zoom for more)
+        const val SHOT_MAX = WireConstants.SHOT_MAX.toDouble() // (a screenshot's longest side, unless its width is
+        // asked for: zoom for more)
         const val ZOOM_MAX = WireConstants.ZOOM_MAX.toDouble() // (a zoom's longest side: what a model sees whole)
         const val NEAR = 1          // (read_page: what's shown, and this many screens above and below it)
         const val CAME_LINES = 30   // (a scroll's answer: at most this much of what came into view)

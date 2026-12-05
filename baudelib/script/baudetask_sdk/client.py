@@ -295,7 +295,8 @@ class Area:
         me = bot()
         if me is None:
             raise Refused(f"{op} drives a Bot's own browser and terminals: run this as one of its tasks")
-        got = call(op, {"bot": me, "call": {k: v for k, v in call_.items() if v is not None}}, self._host(host),
+        got = call(op, {"bot": {"id": me["id"], "name": me.get("name")},  # (as BotRef has it: not its host)
+                        "call": {k: v for k, v in call_.items() if v is not None}}, self._host(host),
                    timeout)
         return Obj(got.get("result") or {})
 

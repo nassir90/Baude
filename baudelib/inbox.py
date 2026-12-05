@@ -65,6 +65,26 @@ def mime_of(data):
     return None
 
 
+def picture(p):
+    """A picture given ({name, mime?, data}: InboxPictureData), checked: (its listing {name, mime, size, width,
+    height}, its bytes); ValueError if it isn't one this can show (an ask's, a task's say)."""
+    name = p.get("name") if isinstance(p, dict) else None
+    if not isinstance(name, str) or not _NAME.fullmatch(name):
+        raise ValueError(wording.say("inbox.bad_name", name=str(name)))
+    try:
+        data = base64.b64decode(p.get("data") or "", validate=True)
+    except (ValueError, TypeError):
+        raise ValueError(wording.say("inbox.bad_picture", name=name)) from None
+    mime = mime_of(data)
+    if mime is None:
+        raise ValueError(wording.say("inbox.bad_picture", name=name))
+    limit = VIDEO_MAX if mime == "video/mp4" else PICTURE_MAX
+    if len(data) > limit:
+        raise ValueError(wording.say("inbox.too_big", name=name, max=limit))
+    w, h = size_of(data, mime)
+    return {"name": name, "mime": mime, "size": len(data), "width": w, "height": h}, data
+
+
 def size_of(data, mime):
     """(width, height) a picture's header says, or (None, None)."""
     try:
@@ -372,22 +392,8 @@ class Inbox:
     def _picture(self, p, at=None):
         """A picture given ({name, mime?, data}): its bytes kept, its listing ({name, mime, size, width, height,
         sha}); ValueError if it isn't one this can show."""
-        name = p.get("name") if isinstance(p, dict) else None
-        if not isinstance(name, str) or not _NAME.fullmatch(name):
-            raise ValueError(wording.say("inbox.bad_name", name=str(name)))
-        try:
-            data = base64.b64decode(p.get("data") or "", validate=True)
-        except (ValueError, TypeError):
-            raise ValueError(wording.say("inbox.bad_picture", name=name)) from None
-        mime = mime_of(data)
-        if mime is None:
-            raise ValueError(wording.say("inbox.bad_picture", name=name))
-        limit = VIDEO_MAX if mime == "video/mp4" else PICTURE_MAX
-        if len(data) > limit:
-            raise ValueError(wording.say("inbox.too_big", name=name, max=limit))
-        sha = self._keep(data)
-        w, h = size_of(data, mime)
-        return {"name": name, "mime": mime, "size": len(data), "width": w, "height": h, "sha": sha}
+        listed, data = picture(p)
+        return {**listed, "sha": self._keep(data)}
 
     def version(self, msg, last=None, by=None):
         """An ask's version from what a request gives (title, body, pictures, buttons, form), each left out taken
@@ -485,7 +491,7 @@ class Inbox:
         if got is None:
             raise ValueError(wording.say("host_errors.no_run"))
         held, st = got
-        version = self.version(msg)
+        version = self.version(st.mask_ask(msg["run"], msg) if st is not None else msg)
         with self.server.lock:
             s = self.server.sessions.get(held["sid"])
             bot = ((s.meta.get("bot") or {}).get("name") if s is not None else None) or None
@@ -740,6 +746,18 @@ class Inbox:
             for a in changed:
                 self.tell(a)
 
+    def masked(self, rid, st):
+        """A run's asks (rid's, its store st) masked again as a secret of it is kept: each version's body, title,
+        buttons, form and pictures' names; the heads told."""
+        with self.lock:
+            mine = [a for a in self.asks.values() if a.get("run") == rid]
+            for a in mine:
+                a["versions"] = [st.mask_ask(rid, v) for v in a["versions"]]
+        if mine:
+            self.save()
+            for a in mine:
+                self.tell(a)
+
     def run_over(self, rid):
         """A run ended: its asks still waiting, stopped; those it's done with (answered, withdrawn), let go of."""
         changed, dropped = [], False
@@ -915,8 +933,8 @@ class Inbox:
         """A new version: the asking run's script's (run, token), or the asking Bot's own (its revise_ask tool), or
         anyone's who may manage the Bot."""
         if msg.get("run") is not None:
-            ask, _held, _st = self._run_ask(msg)
-            by = None
+            ask, _held, st = self._run_ask(msg)
+            msg, by = st.mask_ask(msg["run"], msg) if st is not None else msg, None
         elif (self.asks.get(msg.get("ask")) or {}).get("question"):
             raise ValueError("a chat's questions are its model's call's: they aren't revised")
         else:

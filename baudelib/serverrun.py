@@ -781,6 +781,8 @@ class ServerRunning:
             self.mesh.deciders_changed(self.deciders.listing())
             return reply("decided", decider=entry["name"], host=here, unavailable=wording.say(
                 "deciders.unavailable", name=entry["name"], host=here, why=str(e)))
+        except deciders.Blind:
+            return reply("error", error=wording.say("deciders.blind", name=entry["name"], host=here))
         except ValueError as e:
             return reply("error", error=wording.say("deciders.said", name=entry["name"], host=here, why=str(e)))
         reply("decided", decider=entry["name"], host=here, **got)

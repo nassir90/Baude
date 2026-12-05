@@ -14,6 +14,7 @@
     "no_such": "{$host} has no decider named {$name}",
     "host_gone": "{$host} isn't reachable in the mesh",
     "unavailable": "{$name} on {$host} {$why}",
-    "said": "{$name} on {$host} refused the question: {$why}"
+    "said": "{$name} on {$host} refused the question: {$why}",
+    "blind": "{$name} on {$host} can't see pictures: its model takes text only"
   }
 }

@@ -3,6 +3,13 @@
   "type": "object",
   "description": "task_run's and task_stop's answer.",
   "properties": {
+    "pictures": {
+      "type": "array",
+      "items": {
+        "$ref": "InboxPictureData.json"
+      },
+      "description": "The latest of the run's say() pictures, oldest first, if task_run asked for them."
+    },
     "op": {
       "const": "task_run",
       "description": "What it is."

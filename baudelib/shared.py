@@ -147,7 +147,7 @@ class Shared:
         self.lock = threading.Lock()
         self.wake = threading.Event()
         self.pages, self.where, self.session = {}, None, None  # ({path: text}; the Librarian's host id and session)
-        self.refreshes = 0
+        self.refreshes, self.reading = 0, threading.Lock()
 
     def start(self):
         threading.Thread(target=self._loop, daemon=True, name="shared").start()
@@ -221,6 +221,10 @@ class Shared:
         """The Librarian found (where it was last, else looked for again: every LOOK_EVERY refreshes too), its pages
         read, the skills in them written out. Nothing reached (the mesh not linked yet, as the host starts; a host
         gone a moment; a page that couldn't be read): what was read before kept, and tried again soon."""
+        with self.reading:  # (one at a time: a slow one finishing after a later one would put back what it found)
+            self._refresh()
+
+    def _refresh(self):
         self.refreshes += 1
         found = (self.where, self.session) if self.session and self.refreshes % LOOK_EVERY else None
         listed = None

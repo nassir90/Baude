@@ -7,12 +7,11 @@ import base64
 import json
 import os
 import socket
-import sys
 import threading
 import time
 import uuid
 
-from baudelib import toolnames, transcripts, wire, wording
+from baudelib import mcpserver, toolnames, transcripts, wire, wording
 
 NAME = "mesh"  # (its tools are mcp__mesh__hosts, ...)
 META = "Meta"  # (a head's Meta, which is no chat on a host: what its messages are from, as a phone's Meta chat is)
@@ -943,56 +942,13 @@ def serve_tools(name, schemas, call, rfile=None, wfile=None, started=None):
     """An MCP server of tools (schemas: {name: (description, properties, required)}, each called as call(name, args),
     its answer given as JSON): a message a line on rfile (stdin), its answers on wfile (stdout), till rfile ends; each
     call on a thread of its own. started(params): initialize's params (the client's clientInfo), as it's asked."""
-    rfile, wfile, lock = rfile or sys.stdin, wfile or sys.stdout, threading.Lock()
-
-    def send(msg):
-        with lock:
-            wfile.write(json.dumps(msg) + "\n")
-            wfile.flush()
-
-    cancels = {}  # (the calls going, by their request id: the event a cancel of one sets)
-
-    def run(mid, tool, args, cancel):
+    def run(tool, args, cancel):
         CALL.cancel = cancel
-        try:
-            if tool not in schemas:
-                raise ValueError(f"no tool {tool}")
-            got = call(tool, args)
-            result = {"content": [{"type": "text", "text": json.dumps(got, indent=1, ensure_ascii=False)}]}
-        except Exception as e:  # (said to the model, which may try again)
-            result = {"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True}
-        finally:
-            cancels.pop(mid, None)
-        if not cancel.is_set():  # (one cancelled isn't answered)
-            send({"jsonrpc": "2.0", "id": mid, "result": result})
-    for line in rfile:
-        try:
-            msg = json.loads(line)
-        except ValueError:
-            continue
-        method, mid = msg.get("method"), msg.get("id")
-        if method == "notifications/cancelled":
-            if (c := cancels.get((msg.get("params") or {}).get("requestId"))) is not None:
-                c.set()
-            continue
-        if mid is None:
-            continue
-        if method == "initialize":
-            if started is not None:
-                started(msg.get("params") or {})
-            send({"jsonrpc": "2.0", "id": mid, "result": {
-                "protocolVersion": (msg.get("params") or {}).get("protocolVersion") or "2025-06-18",
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name": name, "title": toolnames.SERVERS.get(name, name), "version": "1"}}})
-        elif method == "tools/list":
-            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": listed(schemas, name)}})
-        elif method == "tools/call":
-            p = msg.get("params") or {}
-            cancels[mid] = threading.Event()
-            threading.Thread(target=run, args=(mid, p.get("name"), p.get("arguments") or {}, cancels[mid]),
-                             daemon=True).start()
-        else:
-            send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": "unknown method"}})
+        if tool not in schemas:
+            raise ValueError(f"no tool {tool}")
+        return {"content": [{"type": "text", "text": json.dumps(call(tool, args), indent=1, ensure_ascii=False)}]}
+    mcpserver.serve(name, toolnames.SERVERS.get(name, name), lambda: listed(schemas, name), run, rfile, wfile,
+                    threads=True, started=started)
 
 
 if __name__ == "__main__":

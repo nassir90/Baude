@@ -29,8 +29,8 @@ class SharedPage(Gtk.Stack):
         self.win = win
         self.docs = botmemory.BotMemory(win)
         self.add_named(self.docs, "docs")
-        self.none = Adw.StatusPage(title=wording.say("shared_docs.none"), description=wording.say("shared_docs.none_why"),
-                                   icon_name="text-x-generic-symbolic", vexpand=True)
+        self.none = Adw.StatusPage(title=wording.say("shared_docs.none"), icon_name="text-x-generic-symbolic",
+                                   vexpand=True)
         self.make = Gtk.Button(label=wording.say("shared_docs.make"), halign=Gtk.Align.CENTER,
                                css_classes=["pill", "suggested-action"])
         self.make.connect("clicked", lambda *_: self.make_librarian())

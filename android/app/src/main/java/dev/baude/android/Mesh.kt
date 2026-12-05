@@ -581,7 +581,7 @@ object Mesh {
         main.post {
             if (conns[c.id] !== c) return@post
             if (!started) { // (a link SeenJob made, the app not started: only what's been seen heard)
-                if (msg.optString("op") == Op.SESSIONS) Msg.Sessions.from(msg).sessions.orEmpty().let { now ->
+                if (msg.optString("op") == Op.SESSIONS) Msg.Sessions.from(msg).sessions?.let { now -> // (none: its info alone)
                     sessions[c.id] = now
                     withdrawSeen(c.id, now)
                     listedAt[c.id] = android.os.SystemClock.elapsedRealtime()
@@ -592,8 +592,8 @@ object Mesh {
             when (msg.optString("op")) {
                 Op.SESSIONS -> {
                     val listing = Msg.Sessions.from(msg)
-                    val now = listing.sessions.orEmpty()
                     val before = sessions[c.id]
+                    val now = listing.sessions ?: before.orEmpty() // (none: its info alone, its sessions as they were)
                     val was = open?.takeIf { it.hostId == c.id }?.let { isWorking(it) } == true
                     val left = keptStates.remove(c.id) ?: before
                     sessions[c.id] = now

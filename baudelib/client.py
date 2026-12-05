@@ -299,13 +299,14 @@ class Remote:
                 toolnames.learn(self.info.get("tool_names"))
                 # (this machine's Claude Desktop chats its host only lists: Baude lists them itself, from Desktop's
                 # own list, as its own claude runs them; Record has no chats)
-                now = {s["id"]: s for s in msg.get("sessions") or []
-                       if isinstance(s, dict) and wire.is_id(s.get("id"))
-                       and not (self.mine and s.get("taken_up") is False)}
-                for sid, s in now.items():  # (a Bot rotated since: its conversation's another, fetched from nothing)
-                    if (s.get("rotated") or None) != ((self.sessions.get(sid) or {}).get("rotated") or None):
-                        self.forget_mirror(sid)
-                self.sessions = now
+                if "sessions" in msg:  # (its info alone, else: its sessions as they were)
+                    now = {s["id"]: s for s in msg.get("sessions") or []
+                           if isinstance(s, dict) and wire.is_id(s.get("id"))
+                           and not (self.mine and s.get("taken_up") is False)}
+                    for sid, s in now.items():  # (a Bot rotated since: its conversation's another, fetched from nothing)
+                        if (s.get("rotated") or None) != ((self.sessions.get(sid) or {}).get("rotated") or None):
+                            self.forget_mirror(sid)
+                    self.sessions = now
                 if self.state != "alive":
                     self.state = "alive"
                 if self.mine:

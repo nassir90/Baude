@@ -600,11 +600,10 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.set_content(host)
         self.connect("notify::visible-dialog", BaudeWindow.dialog_shown)
         # (where a theme's scene goes, behind it all, and what it shows: themescene, made only with one drawn)
-        self.scene_hooks = {"host": host, "stage": lambda: self.main_stack, "items": self.sidebar.scene_items,
-                            "open": self.sidebar.open_scene_item, "shot": self.scene_shot, "glass": self.scene_glass}
-        if (look := sys.modules.get("themelook")) is not None and (pkg := look.package()) is not None and pkg.scene:
-            import themescene
-            themescene.attach(self, pkg)
+        import themescene
+        themescene.hook(self, {"host": host, "stage": lambda: self.main_stack, "items": self.sidebar.scene_items,
+                               "open": self.sidebar.open_scene_item, "shot": self.scene_shot,
+                               "glass": self.scene_glass})
 
         self.meta_from = None  # (where the focus was last outside the side panel: close_meta)
         self.connect("notify::focus-widget", BaudeWindow._focus_moved)

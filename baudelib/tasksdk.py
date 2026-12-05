@@ -244,7 +244,9 @@ def generated():
     out += [f"CLI_DEFAULT = {_q(wording.say('subscriptions.cli_default'))}  "
             "# (a subscription that's its CLI's own sign-in, as every app names it: schema/copy)",
             f"PICTURE_MAX = {max(inbox.PICTURE_MAX, inbox.VIDEO_MAX)}  # (a picture's file's bytes the host takes at "
-            "most: an MP4's; it checks an image's own limit)", "", ""]
+            "most: an MP4's; it checks an image's own limit)",
+            f"BATCH_MAX = {wire.CONSTANTS['BATCH_MAX']}  # (a batch's actions at most, as browser_batch takes: schema's "
+            "constants)", "", ""]
     for cls, op in WHAT_AREAS.items():
         out += _what_area(cls, op) + [""]
     for cls, (op, module) in TOOL_AREAS.items():

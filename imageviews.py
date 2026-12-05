@@ -21,8 +21,8 @@ gi.require_version("Graphene", "1.0")
 from gi.repository import Adw, Gdk, GdkPixbuf, Gio, GLib, Graphene, Gsk, Gtk, Pango  # noqa: E402,F401
 
 import pointers  # noqa: E402
-from baudelib import paths, wording  # noqa: E402
-from widgets import (IMAGE_POOL, fit_size, image_dims, insert_actions, key_menu, scaled_texture,  # noqa: E402
+from baudelib import imagehead, paths, wording  # noqa: E402
+from widgets import (IMAGE_POOL, fit_size, insert_actions, key_menu, scaled_texture,  # noqa: E402
                      screen_scale, toast)
 
 
@@ -472,8 +472,8 @@ def image_widget(data, max_edge=480, path=None, name=None, url=None):
     """A picture whose natural size is bounded (a bare Gtk.Picture grows to the image size).
     Click to view it large; right-click to copy it or open it / its folder. Where it's from opens it as a link
     (IMAGE_LINK, given by whoever shows that: a Read's header, the line over a markdown image)."""
-    dims = image_dims(data)
-    if not dims:  # (a format whose header image_dims can't read: decode it once to learn its size)
+    dims = imagehead.size_of(data)
+    if not dims:  # (a format whose header imagehead can't read: decode it once to learn its size)
         tex = scaled_texture(data, 100_000)
         dims = (tex.get_width(), tex.get_height())
     # sized from the header now, decoded when shown (in a scroller: while near what's shown)
@@ -562,21 +562,13 @@ def fetch_web_image(url, done):
 def image_cache_path(data):
     """Images that only exist in memory (pasted, or returned by a tool) are written here on
     first use, so they can be opened by other apps and shown in a folder."""
-    path = paths.cache_dir("baude", "images", hashlib.sha1(data).hexdigest()[:16] + _image_ext(data))
+    path = paths.cache_dir("baude", "images", hashlib.sha1(data).hexdigest()[:16] +
+                           imagehead.EXTENSIONS.get(imagehead.mime_of(data), ".png"))
     if not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:
             f.write(data)
     return path
-
-
-def _image_ext(data):
-    if data[4:8] == b"ftyp":
-        return ".mp4"
-    for magic, ext in ((b"\x89PNG", ".png"), (b"\xff\xd8", ".jpg"), (b"GIF8", ".gif"), (b"RIFF", ".webp")):
-        if data.startswith(magic):
-            return ext
-    return ".png"
 
 
 def same_picture(small, data, w, h):
@@ -627,13 +619,13 @@ class ImageActions:
         an attachment are scaled down, or recompressed, for the model): more pixels, or as many in more bytes, and
         still the same picture (scaled down to this one's size, it matches it). (bytes, texture), or None. Read and
         decoded here: call it off the main thread."""
-        if not self.path or not image_dims(self.data):
+        if not self.path or not imagehead.size_of(self.data):
             return None
         try:
             with open(self.path, "rb") as f:
                 head = f.read(65536)
-            sw, sh = image_dims(self.data)
-            dims = image_dims(head)
+            sw, sh = imagehead.size_of(self.data)
+            dims = imagehead.size_of(head)
             kind = Gio.content_type_get_mime_type(Gio.content_type_guess(self.path, None)[0]) or ""
             if dims is None and not kind.startswith("image/"):
                 return None  # (a notebook's or a PDF's picture: the file isn't it)
@@ -641,7 +633,7 @@ class ImageActions:
                 data = f.read()
             if data == self.data:
                 return None
-            dims = dims or image_dims(data)
+            dims = dims or imagehead.size_of(data)
             if dims and (dims[0] < sw or (dims[0] == sw and len(data) <= len(self.data))):
                 return None
             if not same_picture(self.data, data, sw, sh):

@@ -13,7 +13,6 @@ import glob
 import math
 import os
 import re
-import struct
 import weakref
 import subprocess
 import sys
@@ -723,39 +722,6 @@ class WrapLabel(Gtk.Label):
             return min(natural, self.NARROWEST), natural, -1, -1
         least, natural, _, _ = Gtk.Label.do_measure(self, orientation, for_size)
         return least, natural, -1, -1  # (chained up, a width comes with 0s for its baselines: GTK wants none)
-
-
-def image_dims(data):
-    """(width, height) from an image's header, without decoding it (PNG, GIF, JPEG, WebP)."""
-    try:
-        if data[:8] == b"\x89PNG\r\n\x1a\n":
-            return struct.unpack(">II", data[16:24])
-        if data[:4] == b"GIF8":
-            return struct.unpack("<HH", data[6:10])
-        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-            kind = data[12:16]
-            if kind == b"VP8 ":
-                w, h = struct.unpack("<HH", data[26:30])
-                return w & 0x3FFF, h & 0x3FFF
-            if kind == b"VP8L":
-                b = int.from_bytes(data[21:25], "little")
-                return (b & 0x3FFF) + 1, ((b >> 14) & 0x3FFF) + 1
-            if kind == b"VP8X":
-                return int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1
-        if data[:2] == b"\xff\xd8":
-            i = 2
-            while i + 9 < len(data):
-                if data[i] != 0xFF:
-                    i += 1
-                    continue
-                marker, length = data[i + 1], struct.unpack(">H", data[i + 2:i + 4])[0]
-                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-                    h, w = struct.unpack(">HH", data[i + 5:i + 9])
-                    return w, h
-                i += 2 + length
-    except (struct.error, IndexError):
-        pass
-    return None
 
 
 def fit_size(w, h, max_edge):

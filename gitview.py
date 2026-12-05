@@ -12,7 +12,6 @@ import os
 import re
 import shutil
 import socket
-import struct
 import weakref
 import subprocess
 import sys
@@ -45,7 +44,7 @@ from widgets import empty_label, scroll_end  # noqa: E402
 import pointers  # noqa: E402
 from baudelib import tokens  # noqa: E402  (a diff's green and red: schema/tokens)
 from baudelib import paths  # noqa: E402
-from baudelib import atomicfile, deps, wire, wording  # noqa: E402
+from baudelib import atomicfile, deps, imagehead, wire, wording  # noqa: E402
 import gitread  # noqa: E402
 from gitread import (  # noqa: E402,F401  (what's read, with no GTK: a host answers with it too)
     AVATAR_ASK, GIT_FIND_LIMIT, GIT_LOG_LIMIT, GIT_MERGE_LIMIT, _CHAT_GIT, _CHAT_PR_CODE, _CHAT_PR_NAMED, _CHAT_PR_URL,
@@ -119,6 +118,7 @@ AVATAR_MAX_BYTES = 1_000_000    # a picture bigger than this isn't taken (at the
 
 
 AVATAR_MAX_SIDE = 1024          # nor one wider or taller than this, said by its header before anything decodes it
+AVATAR_KINDS = ("image/png", "image/jpeg", "image/gif")  # (an SVG, a web page: not taken)
 
 
 AVATAR_CACHE_BYTES = 30_000_000  # the cache folder in all (past this, or AVATAR_CACHE_FILES, the oldest go)
@@ -153,30 +153,11 @@ def avatar_file(*key):
     return os.path.join(avatar_folder(), hashlib.sha1("\0".join(key).encode()).hexdigest())
 
 
-def avatar_size(data):
-    """(width, height) of a PNG, JPEG or GIF, from its header alone, or None for anything else (an SVG, a web page)."""
-    try:
-        if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
-            return struct.unpack(">II", data[16:24])
-        if data[:6] in (b"GIF87a", b"GIF89a"):
-            return struct.unpack("<HH", data[6:10])
-        if data[:3] == b"\xff\xd8\xff":
-            i = 2
-            while data[i] == 0xFF:
-                marker = data[i + 1]
-                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):  # (a frame's start says its size)
-                    height, width = struct.unpack(">HH", data[i + 5:i + 9])
-                    return width, height
-                i += 1 if marker == 0xFF else 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
-    except (IndexError, struct.error):
-        pass
-    return None
-
-
 def avatar_picture(data):
     """A texture of what was read, if it's a real picture of a sane size (asked before GDK sees it, which would take
     an SVG or a picture too big to decode), and whole. Else None."""
-    size = avatar_size(data) if data and len(data) <= AVATAR_MAX_BYTES else None
+    mime = imagehead.mime_of(data) if data and len(data) <= AVATAR_MAX_BYTES else None
+    size = imagehead.size_of(data, mime) if mime in AVATAR_KINDS else None
     if not size or not all(0 < side <= AVATAR_MAX_SIDE for side in size):
         return None
     try:

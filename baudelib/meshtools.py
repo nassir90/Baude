@@ -981,8 +981,7 @@ def serve_tools(name, schemas, call, rfile=None, wfile=None, started=None):
         got = call(tool, args)
         images = got.pop(IMAGES, None) if isinstance(got, dict) else None
         return {"content": [{"type": "text", "text": json.dumps(got, indent=1, ensure_ascii=False)},
-                            *({"type": "image", "data": p["data"], "mimeType": p.get("mime") or "image/png"}
-                              for p in images or ())]}
+                            *(mcpserver.image(p["data"], p.get("mime") or "image/png") for p in images or ())]}
     mcpserver.serve(name, toolnames.SERVERS.get(name, name), lambda: listed(schemas, name), run, rfile, wfile,
                     threads=True, started=started)
 

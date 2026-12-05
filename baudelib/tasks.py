@@ -34,6 +34,7 @@ TASKS_MAX, FIELDS_MAX, TRIGGERS_MAX = 50, 30, 10
 SCRIPT_MAX = 256 * 1024
 RUNS_KEPT, RUNS_SHOWN, LOG_SHOWN = 100, 50, 2000
 PICTURES_KEPT, PICTURES_GIVEN = 50, 8  # (a run's say() pictures kept, at most; given back with its record, the latest)
+GIVEN_BYTES = 8 * 1024 * 1024  # (those given back, at most: the latest that fit)
 CHATS_KEPT = 50  # (the chats a run started, kept in its record: the latest)
 LOG_MAX = 4 * 1024 * 1024  # (a run's log, at most: what's written after, dropped)
 TIMEOUT_S, TIMEOUT_MAX = 3600, 24 * 3600
@@ -499,6 +500,8 @@ class Store:
         out = []
         for p in given:
             listed, data = inbox.picture(p)
+            if not listed["mime"].startswith("image/"):  # (given back to a model as images: no video)
+                raise ValueError(wording.say("inbox.bad_picture", name=listed["name"]))
             name, n = listed["name"], 1
             while name in have:
                 n += 1
@@ -510,16 +513,21 @@ class Store:
         return out
 
     def pictures(self, rid, limit=PICTURES_GIVEN):
-        """The latest of a run's say() pictures, oldest first, with their bytes (InboxPictureData)."""
+        """The latest of a run's say() pictures that fit in GIVEN_BYTES, oldest first, with their bytes
+        (InboxPictureData)."""
         listed = [p for x in self.read_log(rid) for p in x.get("pictures") or ()][-limit:]
-        out = []
-        for p in listed:
+        out, room = [], GIVEN_BYTES
+        for p in reversed(listed):
+            if (p.get("size") or 0) > room:
+                break
             try:
                 with open(os.path.join(self.pictures_dir(rid), p["name"]), "rb") as f:
-                    out.append({"name": p["name"], "mime": p.get("mime"), "data": base64.b64encode(f.read()).decode()})
+                    data = f.read()
             except OSError:
                 continue
-        return out
+            room -= len(data)
+            out.append({"name": p["name"], "mime": p.get("mime"), "data": base64.b64encode(data).decode()})
+        return out[::-1]
 
     def forget(self, tid):
         """A deleted task's runs (but those going) and the scripts nothing kept now ran or runs, gone."""
@@ -1090,8 +1098,15 @@ class Tasks:
         got = self.held(msg)
         if got is None:
             raise ValueError(wording.say("host_errors.no_run"))
-        shown = got[1].keep_pictures(msg["run"], msg["pictures"]) if msg.get("pictures") else None
+        shown, why = None, None
+        if msg.get("pictures"):
+            try:
+                shown = got[1].keep_pictures(msg["run"], msg["pictures"])
+            except ValueError as e:  # (what it said kept all the same; why its pictures weren't, after it)
+                why = str(e)
         got[1].log(msg["run"], "say", msg.get("say") or "", pictures=shown)
+        if why:
+            got[1].log(msg["run"], "warning", wording.say("tasks.pictures_not_kept", why=why))
 
     def script_ask(self, msg):
         """task_ask's answer (text, values), once its Bot's answered it with its answer_task tool: ValueError if it

@@ -353,9 +353,16 @@ def inline(head, srv, rng, sid):
         st = srv.tasks.store(srv.sessions[sid])
     pictured = said["run"]["id"]
     assert os.path.isdir(st.pictures_dir(pictured))
-    big = head.ask({"op": "run_task", "session": sid, "waited": True, "script": "import baudetask as t\n"
-                    f"t.say('too many', pictures=[{PNG!r}] * {tasks.PICTURES_KEPT + 1})"})
-    assert ended(head, sid, big["run"]["id"])["run"]["status"] == "failed"
+    big = head.ask({"op": "run_task", "session": sid, "waited": True, "script": "import baudetask as t, os\n"
+                    f"open('Screen Shot 1.png', 'wb').write({PNG!r})\n"
+                    "t.say('named from its path', pictures=['Screen Shot 1.png'])\n"
+                    f"t.say('too many', pictures=[{PNG!r}] * {tasks.PICTURES_KEPT + 1})\n"
+                    "t.say('a video', pictures={'clip.mp4': b'\\0\\0\\0\\x18ftypmp42' + bytes(16)})\n"})
+    got = ended(head, sid, big["run"]["id"])  # (what it said kept, its pictures not: why, after it)
+    assert got["run"]["status"] == "done", got
+    said = [x for x in got["log"] if x["kind"] in ("say", "warning")]
+    assert [x["kind"] for x in said] == ["say", "say", "warning", "say", "warning"], said
+    assert said[0]["pictures"][0]["name"] == "Screen_Shot_1.png", said[0]
     for bad in ({"script": ""}, {"script": "x", "runtime": "perl"}, {}):
         assert head.ask({"op": "run_task", "session": sid, **bad})["op"] == "error", bad
     with srv.lock:

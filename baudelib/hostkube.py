@@ -531,20 +531,11 @@ def _log_lines(conn, req, proc):
     that was sent."""
     pending, lock, done, began = [], threading.Lock(), threading.Event(), time.monotonic()
 
-    def read():
-        decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
-        fd = proc.stdout.fileno()
-        while True:
-            try:
-                chunk = os.read(fd, 65536)
-            except OSError:
-                chunk = b""
-            if not chunk:
-                break
-            with lock:
-                pending.append(decode(chunk))
-        done.set()
-    threading.Thread(target=read, daemon=True, name="kube-logs-read").start()
+    def got(text):
+        with lock:
+            pending.append(text)
+    threading.Thread(target=lambda: (lookupkube.read_text(proc.stdout.fileno(), got), done.set()), daemon=True,
+                     name="kube-logs-read").start()
     held = ""
     while True:
         finished = done.wait(BATCH_S)
@@ -629,7 +620,7 @@ def _watching(conn, req, msg, gone, procs):
             except OSError as e:
                 code, said, proc = 1, str(e), None
             if proc is not None:
-                decode, parse = codecs.getincrementaldecoder("utf-8")(errors="replace").decode, json.JSONDecoder().raw_decode
+                decode = codecs.getincrementaldecoder("utf-8")(errors="replace").decode
                 fd, buf, changed, sent = proc.stdout.fileno(), "", False, time.monotonic()
                 while True:
                     ready = select.select([fd], [], [], 0.25)[0]
@@ -640,17 +631,7 @@ def _watching(conn, req, msg, gone, procs):
                             chunk = b""
                         if not chunk:
                             break
-                        buf += decode(chunk)
-                        events = []
-                        while True:  # (kubectl writes each event as indented JSON: one can straddle two reads)
-                            buf = buf.lstrip()
-                            try:
-                                event, end = parse(buf)
-                            except ValueError:
-                                break
-                            buf = buf[end:]
-                            if isinstance(event, dict) and event.get("type"):
-                                events.append(event)
+                        events, buf = lookupkube.kube_watch_events(buf + decode(chunk))
                         seen += len(events)
                         changed |= _apply(objects, events)
                     if state.pop("fresh", False):

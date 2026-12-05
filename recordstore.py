@@ -21,7 +21,7 @@ import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos
 import refkinds  # noqa: E402
 import markdownview  # noqa: E402
 import chatparts  # noqa: E402
-from baudelib import fileuri, models, paths, wording  # noqa: E402  (what runs a model; its words, Baude's: schema/copy)
+from baudelib import atomicfile, fileuri, models, paths, wording  # noqa: E402  (what runs a model; its words, Baude's: schema/copy)
 from baudelib.transcripts import (  # noqa: E402
     ref_epoch, rewind_mark, started_outside, strip_reminders, task_notification, typed_at,
 )
@@ -882,11 +882,7 @@ class Store:
             if self.mirrored.get(path) != text:
                 self.mirrored.pop(path, None)
                 try:
-                    os.makedirs(os.path.dirname(path), exist_ok=True)
-                    with open(path + ".tmp", "w", encoding="utf-8", errors="replace") as f:
-                        f.write(text)
-                    os.replace(path + ".tmp", path)
-                    os.chmod(path, 0o444)
+                    atomicfile.write(path, text.encode("utf-8", "replace"), mode=0o444, strict=True)
                     self.mirrored[path] = text
                 except OSError as e:
                     failed = e
@@ -922,19 +918,14 @@ class Store:
             GLib.source_remove(self._pending)
             self._pending = None
         self.backup()
-        tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump({"records": self.local, "host": self.picked, "host_name": self.picked_name, "notes": "markdown", "full_width": self.full_width, "zoom": self.zoom,
-                       "zoom_default": self.zoom_default, "reading": self.reading, "chats": self.chats,
-                       "pages_folded": self.pages_folded, "books_folded": self.books_folded,
-                       "books_tab": self.books_tab,
-                       "markup": self.markup, "books_width": self.books_width, "backup_all": self.backup_all,
-                       "spell_check": self.spell_check, "meta": self.meta, "edit_decisions": self.decisions,
-                       "edit_moves": self._moves_kept()},
-                      f, indent=1)
-            f.flush()
-            os.fsync(f.fileno())  # (on the disk before it takes the file's place)
-        os.replace(tmp, self.path)
+        atomicfile.write_json(self.path, {
+            "records": self.local, "host": self.picked, "host_name": self.picked_name, "notes": "markdown", "full_width": self.full_width, "zoom": self.zoom,
+            "zoom_default": self.zoom_default, "reading": self.reading, "chats": self.chats,
+            "pages_folded": self.pages_folded, "books_folded": self.books_folded,
+            "books_tab": self.books_tab,
+            "markup": self.markup, "books_width": self.books_width, "backup_all": self.backup_all,
+            "spell_check": self.spell_check, "meta": self.meta, "edit_decisions": self.decisions,
+            "edit_moves": self._moves_kept()}, sync=True, strict=True, indent=1)  # (sync: on the disk before it takes the file's place)
         self.unzipped = True
         self.mirror_pages()
         for host in list(self.remote):  # (each host's, changed here: Meta's tools change any host's)

@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 
-from baudelib import atomicfile, notebooktools, wording
+from baudelib import atomicfile, notebooktools, paths, wording
 
 LIMIT = 8 * 1024 * 1024  # (a listing's text, at most: past it, the pages' text isn't sent, said as too big)
 _LOCK = threading.Lock()  # (one write to the file at a time, here)
@@ -23,7 +23,7 @@ def own_data_dir(app):
     $XDG_DATA_HOME/<app, lower case>."""
     if sys.platform == "darwin":
         return os.path.expanduser(f"~/Library/Application Support/{app}")
-    return os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), app.lower())
+    return paths.data_dir(app.lower())
 
 
 def data_dir():

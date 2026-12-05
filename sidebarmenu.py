@@ -29,6 +29,7 @@ from sessionlist import (  # noqa: E402
     HERE_HOST, background_proc, bot_picture, can_be_bot, can_rotate, chat_group, host_key, network, remote_info,
     remote_name, stopping_said,
 )
+from baudelib import paths  # noqa: E402
 
 
 class SidebarMenu:
@@ -457,8 +458,7 @@ class SidebarMenu:
                 Gio.File.new_for_path(path).trash(None)
             except GLib.Error:
                 # no trash for this filesystem (e.g. /tmp): keep it recoverable in baude's own folder
-                base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-                keep = os.path.join(base, "baude", "trash")
+                keep = paths.data_dir("baude", "trash")
                 os.makedirs(keep, exist_ok=True)
                 try:
                     shutil.move(path, os.path.join(keep, os.path.basename(path)))

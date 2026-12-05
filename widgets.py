@@ -37,6 +37,7 @@ from lookup import find_spans, full_time  # noqa: E402,F401
 import pointers  # noqa: E402
 import fontsetup  # noqa: E402  (the code font, and its size beside the prose)
 from baudelib import tokens  # noqa: E402  (the measures and colours below: schema/tokens, the Android app's too)
+from baudelib import paths  # noqa: E402
 from baudelib import icons  # noqa: E402  (schema/icons: every app's icons, the Android app's too)
 from baudelib import atomicfile, wording  # noqa: E402
 
@@ -368,8 +369,7 @@ ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.6, 2.5, 0.1
 # --------------------------------------------------------------- settings --
 
 def _settings_path():
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.path.join(base, "baude", "settings.json")
+    return paths.config_dir("baude", "settings.json")
 
 
 SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader", "referencer_agent_model": "signal_model",

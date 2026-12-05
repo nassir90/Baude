@@ -7,7 +7,7 @@ import os
 import sys
 import time
 
-from baudelib import transcripts, wording
+from baudelib import paths, transcripts, wording
 
 LOOK_S = 5  # (Desktop's list read again this often, at most, while a head's attached)
 LIVE_S = 60  # (a Desktop chat written this recently, not by the host: Claude Desktop's at it, livefeed's LIVE_SECONDS)
@@ -65,10 +65,9 @@ def claude_desktop_dir():
     """The Claude desktop app's own folder: $XDG_CONFIG_HOME/Claude when that's set (Linux's way, and how the tests
     point it elsewhere), else ~/Library/Application Support/Claude on a Mac (where Electron keeps it), ~/.config/Claude
     elsewhere."""
-    if os.environ.get("XDG_CONFIG_HOME"):
-        return os.path.join(os.environ["XDG_CONFIG_HOME"], "Claude")
-    return os.path.join(os.path.expanduser("~/Library/Application Support" if sys.platform == "darwin" else "~/.config"),
-                        "Claude")
+    if sys.platform == "darwin" and not os.environ.get("XDG_CONFIG_HOME"):
+        return os.path.expanduser("~/Library/Application Support/Claude")
+    return paths.config_dir("Claude")
 
 
 def desktop_index():

@@ -299,7 +299,8 @@ class Control(private val b: Browser, private val pageJs: String, private val re
     private fun opScreenshot(msg: JSONObject, answer: (JSONObject) -> Unit) {
         val t = tab(msg)
         picture(t, answer) { w, h, _ ->
-            val scale = min(1.0, SHOT_MAX / max(w, h))
+            val asked = msg.optDouble("width", 0.0).takeIf { !it.isNaN() && it > 0 }?.coerceAtLeast(100.0)
+            val scale = min(1.0, if (asked != null) asked / w else SHOT_MAX / max(w, h))
             val pw = max(1, (w * scale).roundToInt())
             val ph = max(1, (h * scale).roundToInt())
             val image = jpeg(Input.picture(t.web, 0f, 0f, t.web.width.toFloat(), t.web.height.toFloat(), pw, ph),
@@ -394,8 +395,12 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         val t = tab(msg)
         val q = msg.optString("query")
         require(q.isNotBlank()) { "find needs a query" }
-        js(t, "return em.find(${JSONObject.quote(q)}, ${msg.optInt("limit", 0).takeIf { it > 0 } ?: 20})", answer,
-            { found -> answer(describe(t).put("found", found ?: JSONArray())) })
+        js(t, "return em.find(${JSONObject.quote(q)}, ${msg.optInt("limit", 0).takeIf { it > 0 } ?: 10})", answer, { got ->
+            val o = got as JSONObject
+            answer(describe(t).put("found", o.optJSONArray("found") ?: JSONArray()).apply {
+                if (o.optBoolean("partly")) put("note", "nothing matches every word: the closest")
+            })
+        })
     }
 
     private fun opGetText(msg: JSONObject, answer: (JSONObject) -> Unit) {
@@ -539,8 +544,7 @@ class Control(private val b: Browser, private val pageJs: String, private val re
 
     private fun opType(msg: JSONObject, answer: (JSONObject) -> Unit) {
         val t = tab(msg)
-        val ref = msg.optString("ref").takeIf { it.isNotEmpty() }
-        val focus = if (ref != null) "em.get(${JSONObject.quote(ref)}).focus();" else ""
+        fun arg(k: String) = msg.optString(k).takeIf { it.isNotEmpty() }?.let { JSONObject.quote(it) } ?: "null"
         val left = ArrayDeque(msg.optString("text").toList())
         fun readBack() = js(t, "const el = em.typed;" +
             "if (!el || !el.isConnected) return null;" +
@@ -557,9 +561,10 @@ class Control(private val b: Browser, private val pageJs: String, private val re
                     "return true", answer, { main.postDelayed({ nextChar() }, TYPE_GAP_MS) })
             main.postDelayed({ nextChar() }, TYPE_GAP_MS)
         }
-        js(t, focus + "const el = document.activeElement;" +
-            "if (!em.editable(el) && !${msg.optBoolean("anywhere")}) throw new Error('nothing to type into is focused: " +
-            "click the field, or give its ref'); em.typed = em.editable(el) ? el : null; return true", answer, { nextChar() })
+        if (msg.optBoolean("anywhere")) // (the Browser page's own keys: wherever the page has them)
+            return js(t, "const el = document.activeElement; em.typed = em.editable(el) ? el : null; return true", answer,
+                { nextChar() })
+        js(t, "em.typed = em.aim(${arg("ref")}, ${arg("query")}); return true", answer, { nextChar() })
     }
 
     private fun opKey(msg: JSONObject, answer: (JSONObject) -> Unit) {
@@ -754,8 +759,8 @@ class Control(private val b: Browser, private val pageJs: String, private val re
         const val SETTLE_MS = 100L  // (the last one typed: taken in by the page before its field's read back)
         const val LOAD_S = 30.0     // (a page's load waited for this long at most)
         const val JS_S = 80.0       // (a script's answer waited for this long at most: the host waits 85 s)
-        const val SHOT_MAX = WireConstants.SHOT_MAX.toDouble() // (a screenshot's longest side: about XGA's, as computer
-        // use has it; zoom for more)
+        const val SHOT_MAX = WireConstants.SHOT_MAX.toDouble() // (a screenshot's longest side, unless its width is
+        // asked for: zoom for more)
         const val ZOOM_MAX = WireConstants.ZOOM_MAX.toDouble() // (a zoom's longest side: what a model sees whole)
         const val NEAR = 1          // (read_page: what's shown, and this many screens above and below it)
         const val CAME_LINES = 30   // (a scroll's answer: at most this much of what came into view)

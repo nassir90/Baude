@@ -154,10 +154,11 @@ Close a tab. (the `tabs_close` tool)
 
 ### `emission.screenshot(...)`
 
-A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and get_page_text read pages for less, and actions say what they changed. Its pixels are click, hover, drag, scroll and zoom's x, y. (the `screenshot` tool)
+A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and get_page_text read pages for less, and actions say what they changed. Its pixels are click, hover, drag, scroll and zoom's x, y. width: the picture's width in pixels (none: 768 on its longer side); zoom shows a region at full detail. (the `screenshot` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
+| `width` | number |  |
 | `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.zoom(...)`
@@ -182,7 +183,7 @@ How to read a page: its elements on screen and a screen above and below (links, 
 
 ### `emission.find(...)`
 
-Elements anywhere on the page matching words (role, name, placeholder, id, link), with refs. (the `find` tool)
+Elements anywhere on the page best matching a description, in any order of words (its name, label, placeholder, id, link, and its role: textbox, field, button, link, checkbox, …), best first, with refs; the closest if none matches every word. (the `find` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
@@ -234,12 +235,13 @@ Move the mouse over ref's element or x, y (x, y: the last screenshot's pixels, C
 
 ### `emission.type(...)`
 
-Type text, key by key, into the focused field (or ref's, focused first). Says what changed on screen, with refs. Several steps: one browser_batch. (the `type` tool)
+Type text, key by key, into ref's field, or the field best matching query (as find matches), focused first; else the focused field, else the only one on screen. Says what changed on screen, with refs. Several steps: one browser_batch. (the `type` tool)
 
 | Argument | Type | What it is |
 |---|---|---|
 | `text` | string (required) |  |
 | `ref` | string | ref_12: from read_page, find or scroll |
+| `query` | string |  |
 | `tab` | string | tabs_context's; none: the one you last used |
 
 ### `emission.key(...)`

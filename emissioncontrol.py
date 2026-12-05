@@ -275,19 +275,85 @@ if (!globalThis.__em) globalThis.__em = (() => {
     }
     return ((document.body && document.body.innerText) || '').toLowerCase().includes(String(w.text).toLowerCase());
   };
+  const ROLE_WORDS = {textbox: ['textbox', 'searchbox', 'combobox', 'spinbutton'], field: ['textbox', 'searchbox',
+    'combobox', 'spinbutton'], input: ['textbox', 'searchbox', 'combobox', 'spinbutton', 'checkbox', 'radio'],
+    box: ['textbox', 'searchbox', 'combobox', 'checkbox'], text: ['textbox', 'searchbox'], textarea: ['textbox'],
+    search: ['searchbox'], searchbox: ['searchbox'], button: ['button'], btn: ['button'], link: ['link'],
+    checkbox: ['checkbox', 'switch'], check: ['checkbox', 'switch'], toggle: ['switch', 'checkbox'],
+    switch: ['switch', 'checkbox'], radio: ['radio'], dropdown: ['combobox', 'listbox'], select: ['combobox', 'listbox'],
+    combobox: ['combobox'], menu: ['menu', 'menuitem', 'button'], option: ['option', 'menuitem'], tab: ['tab'],
+    slider: ['slider'], heading: ['heading'], title: ['heading'], image: ['img'], picture: ['img'], img: ['img']};
+  const ONLY_ROLE = new Set(['textbox', 'field', 'input', 'box', 'textarea', 'searchbox', 'button', 'btn', 'link',
+    'checkbox', 'check', 'toggle', 'switch', 'radio', 'dropdown', 'select', 'combobox', 'slider']);  // (the rest of
+  // ROLE_WORDS name things too: search, menu, tab, title, …)
+  const FILLER = new Set(['the', 'a', 'an', 'to', 'of', 'for', 'in', 'on', 'at', 'with', 'and', 'or', 'my', 'your',
+    'this', 'that', 'element', 'labelled', 'labeled', 'named', 'called']);
+  const words = t => (t || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w);
+  const near = (a, b) => {
+    // (a typo apart: one letter changed, added or taken out; long words only)
+    if (a.length < 5 || Math.abs(a.length - b.length) > 1) return false;
+    let i = 0, j = 0, miss = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) { i++; j++; continue; }
+      if (++miss > 1) return false;
+      if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+    }
+    return miss + (a.length - i) + (b.length - j) <= 1;
+  };
   const find = (q, limit) => {
-    q = q.toLowerCase();
-    const out = [];
+    // (elements ranked by how well they answer q, words in any order: each word found in an element's name, label,
+    // placeholder, id, name or link (whole, as a prefix, or a typo apart), its role named (textbox, field, button,
+    // link, …), the whole of q in its name; those on screen first among equals. Nothing matching every word: those
+    // matching most, so there's always something to try; a role named, only that role's if any match)
+    const ws = words(q).filter(w => !FILLER.has(w));
+    const roles = new Set(ws.flatMap(w => ROLE_WORDS[w] || []));
+    const terms = ws.filter(w => !ONLY_ROLE.has(w) || ws.every(x => ONLY_ROLE.has(x)));
+    const phrase = terms.join(' '), H = innerHeight, got = [];
     for (const el of document.querySelectorAll('*')) {
-      if (out.length >= limit) break;
       const r = role(el);
       if (!(r || acts(el)) || !visible(el)) continue;
-      const hay = [r, name(el), el.getAttribute('placeholder'), el.id, el.getAttribute('name'),
-        el.tagName === 'A' ? el.getAttribute('href') : ''].join(' ').toLowerCase();
-      if (hay.includes(q)) out.push(line(el, 0));
+      const nm = name(el).toLowerCase();
+      const hay = words([nm, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'),
+        el.id, el.getAttribute('name'), el.tagName === 'A' ? el.getAttribute('href') : ''].join(' '));
+      let score = 0, hit = 0;
+      for (const w of terms) {
+        const s = hay.includes(w) || (ROLE_WORDS[w] || []).includes(r) ? 3
+          : hay.some(h => h.startsWith(w) || (w.length > 3 && h.includes(w))) ? 2 : hay.some(h => near(w, h)) ? 1 : 0;
+        if (s) hit++;
+        score += s;
+      }
+      if (roles.size) score += roles.has(r) ? 2 : terms.length ? -1 : -99;
+      if (phrase && nm.includes(phrase)) score += 2;
+      if (score <= 0 || (terms.length && !hit)) continue;
+      const b = el.getBoundingClientRect();
+      got.push({el, score, all: hit === terms.length && (!roles.size || roles.has(r)), on: b.bottom > 0 && b.top < H});
     }
-    return out;
+    got.sort((a, b) => (b.all - a.all) || (b.score - a.score) || (b.on - a.on));
+    const all = got.filter(g => g.all);
+    return {found: (all.length ? all : got).slice(0, limit).map(g => line(g.el, 0)), partly: !all.length && !!got.length};
   };
+  const aim = (ref, q) => {
+    // (type's field: ref's, else find's best editable one for q, else the focused one, else the only one on screen;
+    // focused. None: an error naming those it could be)
+    let el = ref ? get(ref) : null;
+    if (el && !editable(el)) throw new Error('not a field to type into: ' + line(el, 0).slice(2));
+    if (!el && q) {
+      const r = find(q, 50).found.map(l => get(l.match(/\[(ref_[^\]]+)\]/)[1])).find(editable);
+      if (!r) throw new Error('no field for ' + JSON.stringify(q) + ': ' + (fields().map(f => line(f, 0)).join('; ') || 'none on the page'));
+      el = r;
+    }
+    if (!el && editable(document.activeElement)) el = document.activeElement;
+    if (!el) {
+      const on = fields().filter(f => { const b = f.getBoundingClientRect(); return b.bottom > 0 && b.top < innerHeight; });
+      if (on.length === 1) el = on[0];
+      else throw new Error((on.length ? 'which field? ' : 'nothing to type into is focused, and no field is on screen') +
+        (on.length ? on.slice(0, 8).map(f => line(f, 0)).join('; ') : '') + ' (give its ref, or query)');
+    }
+    if (el !== document.activeElement) el.focus();
+    return el;
+  };
+  const fields = () => [...document.querySelectorAll('input, textarea, [contenteditable]')].filter(f => editable(f) &&
+    visible(f) && !f.disabled && !f.readOnly);
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const centre = async el => {
     el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
@@ -306,7 +372,7 @@ if (!globalThis.__em) globalThis.__em = (() => {
     el.dispatchEvent(new Event('input', {bubbles: true}));
     el.dispatchEvent(new Event('change', {bubbles: true}));
   };
-  return {ref, get, read, onscreen, snap, changes, met, find, centre, line, editable, setValue, sleep, visible};
+  return {ref, get, read, onscreen, snap, changes, met, find, aim, centre, line, editable, setValue, sleep, visible};
 })();
 const em = globalThis.__em;
 """
@@ -402,7 +468,7 @@ class Control:
     TYPE_GAP_MS = 12  # (between characters typed: xdotool type's own pace)
     LOAD_S = 30  # (a page's load waited for this long at most)
     JS_S = 120  # (a script's end waited for this long at most: past what a Bot's tools wait for an answer)
-    SHOT_MAX = wire.CONSTANTS["SHOT_MAX"]  # (a screenshot's longest side: about XGA's, as computer use has it; zoom for
+    SHOT_MAX = wire.CONSTANTS["SHOT_MAX"]  # (a screenshot's longest side, unless its width is asked for: zoom for
     # more)
     ZOOM_MAX = wire.CONSTANTS["ZOOM_MAX"]  # (a zoom's longest side: what a model sees whole)
     NEAR = 1  # (read_page: what's shown, and this many screens above and below it)
@@ -659,7 +725,7 @@ class Control:
 
         def shot(pic, view):
             w, h = view["w"], view["h"]
-            scale = min(1.0, self.SHOT_MAX / max(w, h))
+            scale = min(1.0, max(100.0, float(msg["width"])) / w if msg.get("width") else self.SHOT_MAX / max(w, h))
             pw, ph = max(1, round(w * scale)), max(1, round(h * scale))
             image = self.jpeg_of(pic, 0, 0, pic.get_width(), pic.get_height(), pw, ph,
                                  wire.CONSTANTS["SHOT_QUALITY"])
@@ -730,8 +796,9 @@ class Control:
         t = self.tab(msg)
         if not str(msg.get("query") or "").strip():
             raise ValueError("find needs a query")
-        self.js(t, f"return em.find({json.dumps(str(msg['query']))}, {int(msg.get('limit') or 20)})",
-                answer, lambda found: answer({**self.describe(t), "found": found}))
+        self.js(t, f"return em.find({json.dumps(str(msg['query']))}, {int(msg.get('limit') or 10)})",
+                answer, lambda got: answer({**self.describe(t), "found": got["found"], **(
+                    {"note": "nothing matches every word: the closest"} if got["partly"] else {})}))
 
     def op_get_text(self, msg, answer):
         t = self.tab(msg)
@@ -843,10 +910,10 @@ class Control:
                                                      GLib.timeout_add(80, lambda: answer(self.describe(t)) and False)))
 
     def op_type(self, msg, answer):
-        """text typed into the focused field (or ref's, focused first), a key press a character at a time, as a
-        keyboard would type it (a character no key here makes: put in as the page's own editing would)."""
+        """text typed into a field (em.aim: ref's, query's, the focused one, the only one on screen; focused first), a
+        key press a character at a time, as a keyboard would type it (a character no key here makes: put in as the
+        page's own editing would)."""
         t, text = self.tab(msg), str(msg.get("text") or "")
-        focus = f"em.get({json.dumps(msg['ref'])}).focus();" if msg.get("ref") else ""
         left = list(text)
 
         def read_back():
@@ -875,10 +942,11 @@ class Control:
         def ready(_v):
             if next_char():
                 GLib.timeout_add(self.TYPE_GAP_MS, next_char)
-        anywhere = json.dumps(bool(msg.get("anywhere")))
-        self.js(t, focus + "const el = document.activeElement;"
-                f"if (!em.editable(el) && !{anywhere}) throw new Error('nothing to type into is focused: click the "
-                "field, or give its ref'); em.typed = em.editable(el) ? el : null; return true", answer, ready)
+        if msg.get("anywhere"):  # (the Browser page's own keys: wherever the page has them)
+            return self.js(t, "const el = document.activeElement; em.typed = em.editable(el) ? el : null; return true",
+                           answer, ready)
+        self.js(t, f"em.typed = em.aim({json.dumps(msg.get('ref') or None)}, {json.dumps(msg.get('query') or None)});"
+                   "return true", answer, ready)
 
     def op_copy(self, msg, answer):
         """The text for a watcher's own clipboard (its ⌘C or Ctrl+C): what the page's own copy (cut: cut) handler

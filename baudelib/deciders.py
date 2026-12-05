@@ -1,8 +1,8 @@
 """Deciders: the decision models a host knows, as it knows its chat models' servers (baudelib.providers). A decider is
 a server that answers Strands Decider's System One API (`strands-decider serve <model> --port 8000`, on this machine or
 any it reaches): POST /v1/systemone {state, questions: {name: {type: choice | noul | score, instructions, criteria}},
-images?} -> {model, answers: {name: {type, choice | noul | score, probabilities, legend, confidence}}, usage,
-latency_ms}, and GET /health. Ollama's and MLX's chat models aren't deciders: only a server that answers that is.
+images?: [base64]} -> {model, answers: {name: {type, choice | noul | score, probabilities, legend, confidence}}, usage,
+latency_ms}, and GET /health (vision: whether its model sees images). Ollama's and MLX's chat models aren't deciders: only a server that answers that is.
 
 Kept in deciders.json in the host's state folder, [{id, name, url}], added, removed and tested from Settings →
 Dependencies on every app (the deciders op). Whether each answers is looked at again every MAX_AGE seconds as it's
@@ -10,7 +10,8 @@ asked for, and said with it: to heads (deciders), and to the mesh in this host's
 task's variable bound to one that isn't answering is warned of before it runs. A task's script asks one with decide()
 (baudetask), through its host: one of this host's is asked here, another member's there, through the mesh, as that
 member's access rules let it (providers). Nothing here picks another decider when one can't answer: the script is
-told (Unavailable) and its own code decides what to do."""
+told (Unavailable) and its own code decides what to do. Images given one whose /health says its model can't see them
+are refused (Blind), never put to it as text alone."""
 import json
 import os
 import re
@@ -33,6 +34,10 @@ ANSWER_KEYS = ("type", "choice", "noul", "score", "probabilities", "legend", "co
 
 class Unavailable(Exception):
     """The decider can't be asked now (not running, not answering, not there): why."""
+
+
+class Blind(ValueError):
+    """Images given a decider whose model can't see them (its /health says vision false)."""
 
 
 def slug(name):
@@ -85,15 +90,17 @@ def fetch(url, body=None, timeout=TIMEOUT):
 
 
 def look(entry, timeout=TIMEOUT):
-    """Whether entry's server answers as a decider now: {reachable, model, error}."""
+    """Whether entry's server answers as a decider now: {reachable, model, error, vision (None: it doesn't say)}."""
     try:
         health = fetch(entry["url"] + "/health", timeout=timeout)
     except (OSError, ValueError) as e:
-        return {"reachable": False, "model": None, "error": str(e)}
+        return {"reachable": False, "model": None, "error": str(e), "vision": None}
     if not isinstance(health, dict) or health.get("status") not in ("ok", None):
-        return {"reachable": False, "model": None, "error": wording.say("deciders.not_decider", url=entry["url"])}
+        return {"reachable": False, "model": None, "error": wording.say("deciders.not_decider", url=entry["url"]),
+                "vision": None}
     model = health.get("model") or health.get("checkpoint")
-    return {"reachable": True, "model": str(model)[:200] if model else None, "error": None}
+    vision = health.get("vision") if isinstance(health.get("vision"), bool) else None
+    return {"reachable": True, "model": str(model)[:200] if model else None, "error": None, "vision": vision}
 
 
 def clean_answers(answers):
@@ -209,9 +216,17 @@ class Deciders:
 
     def decide(self, entry, ask):
         """ask (a decide request's state, questions, images) put to entry's server: {model, answers, latency_ms}.
-        Unavailable if it can't be asked; ValueError for a question it won't take."""
+        Unavailable if it can't be asked; Blind for images its model can't see (looked at first, if it hasn't been);
+        ValueError for a question it won't take."""
         body = {"state": ask.get("state", ""), "questions": ask.get("questions") or {}}
         if ask.get("images"):
+            with self.lock:
+                looked = "vision" in (self.status.get(entry["id"]) or {})
+            if not looked:
+                self._took(entry["id"], look(entry))
+            with self.lock:
+                if (self.status.get(entry["id"]) or {}).get("vision") is False:
+                    raise Blind(entry["name"])
             body["images"] = ask["images"]
         started = time.monotonic()
         try:
@@ -223,8 +238,8 @@ class Deciders:
             raise Unavailable(wording.say("deciders.not_decider", url=entry["url"]))
         with self.lock:
             was = self.status.get(entry["id"]) or {}
-            self.status[entry["id"]] = {"reachable": True, "model": got.get("model") or was.get("model"), "error": None,
-                                        "at": time.monotonic()}
+            self.status[entry["id"]] = {**was, "reachable": True, "model": got.get("model") or was.get("model"),
+                                        "error": None, "at": time.monotonic()}
         latency = got.get("latency_ms")
         return {"model": str(got.get("model") or ""), "answers": clean_answers(got["answers"]),
                 "latency_ms": float(latency) if isinstance(latency, (int, float)) else

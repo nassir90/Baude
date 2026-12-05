@@ -276,20 +276,93 @@ if (!globalThis.__em) globalThis.__em = (() => {
     }
     return ((document.body && document.body.innerText) || '').toLowerCase().includes(String(w.text).toLowerCase());
   };
+  const ROLE_WORDS = {textbox: ['textbox', 'searchbox', 'combobox', 'spinbutton'], field: ['textbox', 'searchbox',
+    'combobox', 'spinbutton'], input: ['textbox', 'searchbox', 'combobox', 'spinbutton', 'checkbox', 'radio'],
+    box: ['textbox', 'searchbox', 'combobox', 'checkbox'], text: ['textbox', 'searchbox'], textarea: ['textbox'],
+    search: ['searchbox'], searchbox: ['searchbox'], button: ['button'], btn: ['button'], link: ['link'],
+    checkbox: ['checkbox', 'switch'], check: ['checkbox', 'switch'], toggle: ['switch', 'checkbox'],
+    switch: ['switch', 'checkbox'], radio: ['radio'], dropdown: ['combobox', 'listbox'], select: ['combobox', 'listbox'],
+    combobox: ['combobox'], menu: ['menu', 'menuitem', 'button'], option: ['option', 'menuitem'], tab: ['tab'],
+    slider: ['slider'], heading: ['heading'], title: ['heading'], image: ['img'], picture: ['img'], img: ['img']};
+  const ONLY_ROLE = new Set(['textbox', 'field', 'input', 'box', 'textarea', 'searchbox', 'button', 'btn', 'link',
+    'checkbox', 'check', 'toggle', 'switch', 'radio', 'dropdown', 'select', 'combobox', 'slider']);  // (the rest of
+  // ROLE_WORDS name things too: search, menu, tab, title, …)
+  const FILLER = new Set(['the', 'a', 'an', 'to', 'of', 'for', 'in', 'on', 'at', 'with', 'and', 'or', 'my', 'your',
+    'this', 'that', 'element', 'labelled', 'labeled', 'named', 'called']);
+  const words = t => (t || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w);
+  const near = (a, b) => {
+    // (a typo apart: one letter changed, added or taken out; long words only)
+    if (a.length < 5 || Math.abs(a.length - b.length) > 1) return false;
+    let i = 0, j = 0, miss = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) { i++; j++; continue; }
+      if (++miss > 1) return false;
+      if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+    }
+    return miss + (a.length - i) + (b.length - j) <= 1;
+  };
   const find = (q, limit) => {
-    q = q.toLowerCase();
-    const out = [];
+    // (elements ranked by how well they answer q, words in any order: each word found in an element's name, label,
+    // placeholder, id, name or link (whole, as a prefix, or a typo apart), its role named (textbox, field, button,
+    // link, …), the whole of q in its name; those on screen first among equals. Nothing matching every word: those
+    // matching most, so there's always something to try; a role named, only that role's if any match)
+    const ws = words(q).filter(w => !FILLER.has(w));
+    const roles = new Set(ws.flatMap(w => ROLE_WORDS[w] || []));
+    const terms = ws.filter(w => !ONLY_ROLE.has(w) || ws.every(x => ONLY_ROLE.has(x)));
+    const phrase = terms.join(' '), H = innerHeight, got = [];
     for (const el of document.querySelectorAll('*')) {
-      if (out.length >= limit) break;
       const r = role(el);
       if (!(r || acts(el)) || !visible(el)) continue;
-      const hay = [r, name(el), el.getAttribute('placeholder'), el.id, el.getAttribute('name'),
-        el.tagName === 'A' ? el.getAttribute('href') : r === 'iframe' ? el.getAttribute('src') : ''].join(' ')
-        .toLowerCase();
-      if (hay.includes(q)) out.push(line(el, 0));
+      const nm = name(el).toLowerCase();
+      const hay = words([nm, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'),
+        el.id, el.getAttribute('name'),
+        el.tagName === 'A' ? el.getAttribute('href') : r === 'iframe' ? el.getAttribute('src') : ''].join(' '));
+      let score = 0, hit = 0;
+      for (const w of terms) {
+        const s = hay.includes(w) || (ROLE_WORDS[w] || []).includes(r) ? 3
+          : hay.some(h => h.startsWith(w) || (w.length > 3 && h.includes(w))) ? 2 : hay.some(h => near(w, h)) ? 1 : 0;
+        if (s) hit++;
+        score += s;
+      }
+      if (roles.size) score += roles.has(r) ? 2 : terms.length ? -1 : -99;
+      if (phrase && nm.includes(phrase)) score += 2;
+      if (score <= 0 || (terms.length && !hit)) continue;
+      const b = el.getBoundingClientRect();
+      got.push({el, score, all: hit === terms.length && (!roles.size || roles.has(r)), on: b.bottom > 0 && b.top < H});
     }
-    return out;
+    got.sort((a, b) => (b.all - a.all) || (b.score - a.score) || (b.on - a.on));
+    const all = got.filter(g => g.all);
+    return {found: (all.length ? all : got).slice(0, limit).map(g => line(g.el, 0)), partly: !all.length && !!got.length};
   };
+  const aim = (ref, q) => {
+    // (type's field: ref's, else find's best editable one for q, else the focused one, else the only one on screen;
+    // focused. None: an error naming those it could be)
+    let el = ref ? get(ref) : null;
+    if (el && !editable(el)) throw new Error('not a field to type into: ' + line(el, 0).slice(2));
+    if (!el && q) {
+      const r = find(q, 50).found.map(l => get(l.match(/\[(ref_[^\]]+)\]/)[1])).find(editable);
+      if (!r) throw new Error('no field for ' + JSON.stringify(q) + ': ' + (fields().map(f => line(f, 0)).join('; ') || 'none on the page'));
+      el = r;
+    }
+    let focused = document.activeElement;
+    while (focused && /^I?FRAME$/.test(focused.tagName)) {
+      let d = null;
+      try { d = focused.contentDocument; } catch (e) { d = null; }
+      if (!d || !d.activeElement || d.activeElement === d.body) break;
+      focused = d.activeElement;
+    }
+    if (!el && editable(focused)) el = focused;
+    if (!el) {
+      const on = fields().filter(f => { const b = f.getBoundingClientRect(); return b.bottom > 0 && b.top < window.innerHeight; });
+      if (on.length === 1) el = on[0];
+      else throw new Error((on.length ? 'which field? ' : 'nothing to type into is focused, and no field is on screen') +
+        (on.length ? on.slice(0, 8).map(f => line(f, 0)).join('; ') : '') + ' (give its ref, or query)');
+    }
+    if (el !== el.ownerDocument.activeElement) el.focus();
+    return el;
+  };
+  const fields = () => [...document.querySelectorAll('input, textarea, [contenteditable]')].filter(f => editable(f) &&
+    visible(f) && !f.disabled && !f.readOnly);
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const centre = async el => {
     el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
@@ -308,14 +381,14 @@ if (!globalThis.__em) globalThis.__em = (() => {
     el.dispatchEvent(new Event('input', {bubbles: true}));
     el.dispatchEvent(new Event('change', {bubbles: true}));
   };
-  return {ref, get, read, onscreen, snap, changes, met, find, centre, line, editable, setValue, sleep, visible};
+  return {ref, get, read, onscreen, snap, changes, met, find, aim, centre, line, editable, setValue, sleep, visible};
 })();
 const em = globalThis.__em;
 """
 
 EM_REF = "id = 'ref_' + (++n)"  # (PAGE_JS's ref naming: a frame's em names its refs after its frame's, ref_5.3)
 FRAME_REF = "id = __fr + '.' + (++n)"
-FRAME_CROSS, FRAME_AT, FRAME_IN = "⁣cross", "⁣at", "⁣in"  # (FRAME_RUN's answers)
+FRAME_CROSS, FRAME_AT, FRAME_IN = "\u2063cross", "\u2063at", "\u2063in"  # (FRAME_RUN's answers)
 FRAME_RUN = r"""const __names = [], __root = __ROOT__;
 for (const p of __SPEC__) {
   if (!/^ref_[\w.]+$/.test(p)) { __names.push(p); continue; }
@@ -332,8 +405,20 @@ __PAGE__
 return em;
 })(__w, __w, __w.document, __w.getComputedStyle.bind(__w), __w.ShadowRoot, __w.Element, __w.HTMLInputElement,
   __w.HTMLTextAreaElement, __w.HTMLSelectElement, __w.Event);
-let __fem = em, __w = window, __x = 0, __y = 0;
-const __path = [];
+let __fem = em, __w = window;
+const __path = [], __fs = [];
+const __off = () => {
+  let x = 0, y = 0, sx = 1, sy = 1;
+  for (const [f, w] of __fs) {
+    const b = f.getBoundingClientRect(), st = w.getComputedStyle(f);
+    const kx = f.offsetWidth ? b.width / f.offsetWidth : 1, ky = f.offsetHeight ? b.height / f.offsetHeight : 1;
+    x += sx * (b.left + (f.clientLeft + (parseFloat(st.paddingLeft) || 0)) * kx);
+    y += sy * (b.top + (f.clientTop + (parseFloat(st.paddingTop) || 0)) * ky);
+    sx *= kx;
+    sy *= ky;
+  }
+  return [x, y, sx, sy];
+};
 for (let k = 0; k < __names.length; k++) {
   const p = __names[k], d = __w.document;
   let f = null;
@@ -341,9 +426,7 @@ for (let k = 0; k < __names.length; k++) {
   else try { f = d.querySelector(p); } catch (e) { throw new Error(JSON.stringify(p) + " isn't a CSS selector or a ref"); }
   if (!f) throw new Error('no frame ' + p + ' on the page now: read_page lists the frames');
   if (!/^I?FRAME$/.test(f.tagName)) throw new Error(p + ' is a ' + f.tagName.toLowerCase() + ', not a frame (an iframe)');
-  const b = f.getBoundingClientRect(), st = __w.getComputedStyle(f);
-  __x += b.left + f.clientLeft + (parseFloat(st.paddingLeft) || 0);
-  __y += b.top + f.clientTop + (parseFloat(st.paddingTop) || 0);
+  __fs.push([f, __w]);
   let i = 0;
   while (i < __w.frames.length && __w.frames[i] !== f.contentWindow) i++;
   __path.push(i);
@@ -354,12 +437,12 @@ for (let k = 0; k < __names.length; k++) {
     let origin = 'null';
     try { origin = new URL(f.getAttribute('src') || 'about:blank', d.baseURI).origin; } catch (e) { origin = 'null'; }
     if (f.hasAttribute('sandbox') && !/allow-same-origin/.test(f.getAttribute('sandbox') || '')) origin = 'null';
-    return {"⁣cross": {frame: p, ref: r, origin, path: __path, off: [__x, __y], rest: __names.slice(k + 1)}};
+    return {"\u2063cross": {frame: p, ref: r, origin, path: __path, off: __off(), rest: __names.slice(k + 1)}};
   }
   __w = f.contentWindow;
   __fem = __mk(__w, r);
 }
-if (__PATHONLY__) return {"⁣at": __path};
+if (__PATHONLY__) return {"\u2063at": __path};
 const __g = k => { try { const v = __w[k]; return typeof v === 'function' ? v.bind(__w) : v; } catch (e) { return undefined; } };
 const __got = await (async (em, window, self, document, location, history, localStorage, sessionStorage, frames, parent,
     performance, getComputedStyle, getSelection, scrollTo, scrollBy, innerWidth, innerHeight, scrollX, scrollY) => {
@@ -367,11 +450,11 @@ __BODY__
 })(__fem, __w, __w, __w.document, __g('location'), __g('history'), __g('localStorage'), __g('sessionStorage'),
   __g('frames'), __g('parent'), __g('performance'), __g('getComputedStyle'), __g('getSelection'), __g('scrollTo'),
   __g('scrollBy'), __w.innerWidth, __w.innerHeight, __w.scrollX, __w.scrollY);
-return {"⁣in": __got === undefined ? null : __got, off: [__x, __y]};"""  # (body run in a frame of the page:
+return {"\u2063in": __got === undefined ? null : __got, off: __off()};"""  # (body run in a frame of the page:
 # __SPEC__'s, a list of CSS selectors and refs, each a frame inside the one before (a ref: its frames from the top, or
 # from __ROOT__'s, the frame it's run in); its em the frame's own (__PAGE__, PAGE_JS naming its refs after the frame's:
 # FRAME_REF), the frame's window, document and the like in place of the page's; answered with what it gave and where
-# the frame is on the page (off: CSS pixels), or with only the frames' path (__PATHONLY__: for FRAME_PAGE). A frame
+# the frame is on the page once it's run (off: [x, y, sx, sy], a point of the frame's at x + sx * its x, CSS pixels), or with only the frames' path (__PATHONLY__: for FRAME_PAGE). A frame
 # from another site: said, with how to reach it, for the engine to run the rest in it if it can)
 FRAME_PAGE = r"""let __w = window;
 for (const i of __PATH__) __w = __w.frames[i];
@@ -386,10 +469,22 @@ __BODY__
 # the page's: javascript's)
 
 
+NO_OFFSET = (0.0, 0.0, 1.0, 1.0)  # (where the page is in itself: js's offset)
+
+
+def within(outer, inner):
+    """Where a frame is on the page (js's offset), from where the frame it's in is (outer) and where it is in that
+    one (inner)."""
+    return (outer[0] + outer[2] * inner[0], outer[1] + outer[3] * inner[1], outer[2] * inner[2], outer[3] * inner[3])
+
+
 def frame_parts(msg):
     """The frames an op works in, outermost first, or None for the page itself: a ref's own (ref_5.3 is in ref_5's
     frame), else msg's frame (CSS selectors or refs, a frame inside another after " >> ")."""
     ref = str(msg.get("ref") or "")
+    if ref and "." not in ref and str(msg.get("frame") or "").strip():
+        raise ValueError(f"{ref} is the page's own, not a frame's: a ref inside a frame is ref_N.M, as read_page and "
+                         "find give it (it needs no frame)")
     if ref:
         return [ref.rsplit(".", 1)[0]] if "." in ref else None
     return [p.strip() for p in str(msg.get("frame") or "").split(">>") if p.strip()] or None
@@ -427,13 +522,6 @@ el.dispatchEvent(new MouseEvent('contextmenu', {...init, buttons: 2}));
 el.dispatchEvent(new PointerEvent('pointerup', {...init, ...pointer, buttons: 0}));
 el.dispatchEvent(new MouseEvent('mouseup', {...init, buttons: 0}));
 return true"""  # (a right click's events, in a press's order, at x, y with mods: those given before it)
-FOCUSED_JS = """let el = document.activeElement;
-while (el && /^I?FRAME$/.test(el.tagName)) {
-  let d = null;
-  try { d = el.contentDocument; } catch (e) { d = null; }
-  if (!d || !d.activeElement || d.activeElement === d.body) break;
-  el = d.activeElement;
-}"""  # (el: the focused element, in the frame it's in if that's of the page's site)
 FRAME_LISTED = "- iframe "  # (read_page listing a frame: what's in it isn't listed, FRAME_NOTE says how to read it)
 FRAME_NOTE = "\n(What's in a frame isn't listed: give frame (its ref) to read_page, find, get_page_text, type, scroll " \
              "or javascript_tool, and they work in it. Refs inside a frame need no frame.)"
@@ -500,7 +588,7 @@ class Control:
     TYPE_GAP_MS = 12  # (between characters typed: xdotool type's own pace)
     LOAD_S = 30  # (a page's load waited for this long at most)
     JS_S = 120  # (a script's end waited for this long at most: past what a Bot's tools wait for an answer)
-    SHOT_MAX = wire.CONSTANTS["SHOT_MAX"]  # (a screenshot's longest side: about XGA's, as computer use has it; zoom for
+    SHOT_MAX = wire.CONSTANTS["SHOT_MAX"]  # (a screenshot's longest side, unless its width is asked for: zoom for
     # more)
     ZOOM_MAX = wire.CONSTANTS["ZOOM_MAX"]  # (a zoom's longest side: what a model sees whole)
     NEAR = 1  # (read_page: what's shown, and this many screens above and below it)
@@ -560,22 +648,24 @@ class Control:
     def js(self, t, body, answer, then=None, page=False, failed=None, frame=None, offset=False):
         """body run in t's page (Emission's world, PAGE_JS's em there; page: the page's own world, for javascript):
         then(result) given what it returned, or the error answered (or given to failed, if there's one). frame: in
-        that frame of it instead (frame_parts), its em the frame's own. offset: then(result, (x, y)), where the frame
-        it ran in is on the page (CSS pixels)."""
+        that frame of it instead (frame_parts), its em the frame's own. offset: then(result, (x, y, sx, sy)), where
+        the frame it ran in is on the page once it's run: a point of the frame's at x + sx * its x (CSS pixels)."""
         if frame:
             return self.framed(t, body, answer, then, page, failed, frame, offset)
         ok = then or (lambda v: answer({"result": v}))
         self.run_in(t, t.web.run_js, body if page else PAGE_JS + body, answer,
-                    (lambda v: ok(v, (0, 0))) if offset else ok, page, failed)
+                    (lambda v: ok(v, NO_OFFSET)) if offset else ok, page, failed)
 
-    def framed(self, t, body, answer, then, page, failed, parts, offset):
+    def framed(self, t, body, answer, then, page, failed, parts, offset, measuring=False):
         """js's body run in the frame parts name (FRAME_RUN): a frame from another site in the engine's own way, if it
-        has one (run_js_in_frame, by its path from the top), each frame inside it the same; else said it can't."""
+        has one (run_js_in_frame, by its path from the top), each frame inside it the same; else said it can't.
+        Where a frame from another site was gone through, where the frame is is asked again after (what was run may
+        have scrolled the page)."""
         fail = failed or (lambda why: answer({"error": why}))
         ok = then or (lambda v: answer({"result": v}))
-        where = {"path": [], "x": 0.0, "y": 0.0}
+        where = {"path": [], "off": NO_OFFSET, "hops": 0}
 
-        def step(runner, root, parts, page_js):
+        def step(runner, root, parts, page_js, body):
             code = FRAME_RUN.replace("__SPEC__", json.dumps(parts)).replace("__ROOT__", json.dumps(root)) \
                 .replace("__PATHONLY__", json.dumps(page)).replace("__PAGE__", PAGE_JS.replace(EM_REF, FRAME_REF)) \
                 .replace("__BODY__", "" if page else body)
@@ -589,16 +679,20 @@ class Control:
                     return fail(f"frame {c['frame']} is {another_site(c['origin'])}: this system's browser can't "
                                 "reach into another site's frame")
                 where["path"] = path = where["path"] + c["path"]
-                where["x"] += c["off"][0]
-                where["y"] += c["off"][1]
+                where["off"] = within(where["off"], c["off"])
+                where["hops"] += 1
                 return step(lambda code, done, page=False: inside(path, code, done, page=page), c["ref"], c["rest"],
-                            PAGE_JS.replace(EM_REF, f"id = {json.dumps(c['ref'])} + '.' + (++n)"))
+                            PAGE_JS.replace(EM_REF, f"id = {json.dumps(c['ref'])} + '.' + (++n)"), body)
             if page:
                 return self.run_in(t, runner, FRAME_PAGE.replace("__PATH__", json.dumps(v[FRAME_AT]))
                                    .replace("__BODY__", body), answer, ok, True, failed)
-            off = (where["x"] + v["off"][0], where["y"] + v["off"][1])
-            return ok(v[FRAME_IN], off) if offset else ok(v[FRAME_IN])
-        step(t.web.run_js, "", parts, PAGE_JS)
+            if not offset:
+                return ok(v[FRAME_IN])
+            if not where["hops"] or measuring:
+                return ok(v[FRAME_IN], within(where["off"], v["off"]))
+            value = v[FRAME_IN]
+            self.framed(t, "return null", answer, lambda _v, off: ok(value, off), False, failed, parts, True, True)
+        step(t.web.run_js, "", parts, PAGE_JS, body)
 
     def run_in(self, t, runner, code, answer, then, page, failed):
         """code run by runner (t.web.run_js, or its run in a frame): then(what it gave), or the error answered (or
@@ -801,7 +895,7 @@ class Control:
 
         def shot(pic, view):
             w, h = view["w"], view["h"]
-            scale = min(1.0, self.SHOT_MAX / max(w, h))
+            scale = min(1.0, max(100.0, float(msg["width"])) / w if msg.get("width") else self.SHOT_MAX / max(w, h))
             pw, ph = max(1, round(w * scale)), max(1, round(h * scale))
             image = self.jpeg_of(pic, 0, 0, pic.get_width(), pic.get_height(), pw, ph,
                                  wire.CONSTANTS["SHOT_QUALITY"])
@@ -874,8 +968,9 @@ class Control:
         t = self.tab(msg)
         if not str(msg.get("query") or "").strip():
             raise ValueError("find needs a query")
-        self.js(t, f"return em.find({json.dumps(str(msg['query']))}, {int(msg.get('limit') or 20)})",
-                answer, lambda found: answer({**self.describe(t), "found": found}), frame=frame_parts(msg))
+        self.js(t, f"return em.find({json.dumps(str(msg['query']))}, {int(msg.get('limit') or 10)})",
+                answer, lambda got: answer({**self.describe(t), "found": got["found"], **(
+                    {"note": "nothing matches every word: the closest"} if got["partly"] else {})}), frame=frame_parts(msg))
 
     def op_get_text(self, msg, answer):
         t = self.tab(msg)
@@ -931,7 +1026,8 @@ class Control:
         """then(x, y, covered) for a ref's centre (scrolled to first), or for x and y as the last screenshot had them."""
         if msg.get("ref"):
             self.js(t, f"return await em.centre(em.get({json.dumps(msg['ref'])}))", answer,
-                    lambda c, off: then(c["x"] + off[0], c["y"] + off[1], c.get("covered")), frame=frame_parts(msg),
+                    lambda c, off: then(off[0] + off[2] * c["x"], off[1] + off[3] * c["y"], c.get("covered")),
+                    frame=frame_parts(msg),
                     offset=True)
         elif msg.get("x") is not None and msg.get("y") is not None:
             scale = 1.0 if msg.get("css") else self.scales.get(t.id, 1.0)  # (css: the page's own pixels)
@@ -990,10 +1086,10 @@ class Control:
                                                      GLib.timeout_add(80, lambda: answer(self.describe(t)) and False)))
 
     def op_type(self, msg, answer):
-        """text typed into the focused field (or ref's, focused first), a key press a character at a time, as a
-        keyboard would type it (a character no key here makes: put in as the page's own editing would)."""
+        """text typed into a field (em.aim: ref's, query's, the focused one, the only one on screen; focused first), a
+        key press a character at a time, as a keyboard would type it (a character no key here makes: put in as the
+        page's own editing would)."""
         t, text = self.tab(msg), str(msg.get("text") or "")
-        focus = f"em.get({json.dumps(msg['ref'])}).focus();" if msg.get("ref") else ""
         left, frame = list(text), frame_parts(msg)
 
         def read_back():
@@ -1023,11 +1119,11 @@ class Control:
         def ready(_v):
             if next_char():
                 GLib.timeout_add(self.TYPE_GAP_MS, next_char)
-        anywhere = json.dumps(bool(msg.get("anywhere")))
-        self.js(t, focus + FOCUSED_JS +
-                f"if (!em.editable(el) && !{anywhere}) throw new Error('nothing to type into is focused: click the "
-                "field, or give its ref'); em.typed = em.editable(el) ? el : null; return true", answer, ready,
-                frame=frame)
+        if msg.get("anywhere"):  # (the Browser page's own keys: wherever the page has them)
+            return self.js(t, "const el = document.activeElement; em.typed = em.editable(el) ? el : null; return true",
+                           answer, ready, frame=frame)
+        self.js(t, f"em.typed = em.aim({json.dumps(msg.get('ref') or None)}, {json.dumps(msg.get('query') or None)});"
+                   "return true", answer, ready, frame=frame)
 
     def op_copy(self, msg, answer):
         """The text for a watcher's own clipboard (its ⌘C or Ctrl+C): what the page's own copy (cut: cut) handler
@@ -1122,11 +1218,11 @@ class Control:
                 answer({"scrolled": [dx, dy]})
             return self.point(t, msg, answer, turned)
 
-        frame, off = frame_parts(msg), [0, 0]  # (off: where the frame is on the page, the scripts' x, y the frame's)
+        frame, off = frame_parts(msg), list(NO_OFFSET)  # (where the frame is on the page: the scripts' x, y the frame's)
 
         def at(sid, x, y):
             self.pointed(msg, t, "scroll", x, y, dx=dx, dy=dy)
-            fx, fy = x - off[0], y - off[1]
+            fx, fy = (x - off[0]) / (off[2] or 1), (y - off[1]) / (off[3] or 1)
 
             def chosen(inner):
                 how = "wheel"
@@ -1146,9 +1242,11 @@ class Control:
         # (what's in view first: before a ref's element is scrolled to, which may bring things into view itself)
         def seen(c, where):
             off[:] = where
-            if msg.get("ref") or msg.get("x") is not None:
-                return self.point(t, msg, answer, lambda x, y, _c: at(c["sid"], x, y))
-            at(c["sid"], c["x"] + where[0], c["y"] + where[1])
+            if msg.get("ref") or msg.get("x") is not None:  # (where the frame is once ref's been scrolled to)
+                return self.point(t, msg, answer, lambda x, y, _c: self.js(
+                    t, "return null", answer, lambda _v, now: (off.__setitem__(slice(None), now), at(c["sid"], x, y)),
+                    frame=frame, offset=True))
+            at(c["sid"], where[0] + where[2] * c["x"], where[1] + where[3] * c["y"])
         self.js(t, "return {sid: em.snap(), x: innerWidth / 2, y: innerHeight / 2}", answer, seen, frame=frame,
                 offset=True)
 

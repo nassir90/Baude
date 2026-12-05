@@ -41,7 +41,13 @@ def pages(other):
              "<p>Berths for the spring.</p>"
              "<iframe id='lab' title='App Lab' src='/lab' width=520 height=330></iframe>"
              f"<iframe id='away' title='Elsewhere' src='{other}/away' width=360 height=200></iframe>"
-             "<iframe id='boxed' sandbox src='/away' width=200 height=80></iframe>",
+             "<iframe id='boxed' sandbox src='/away' width=200 height=80></iframe>"
+             "<div style='transform:scale(0.5);transform-origin:0 0;width:400px'>"
+             "<iframe id='small' title='Small' src='/deep' width=300 height=70></iframe></div>"
+             "<div style='height:1800px'></div>"
+             "<iframe id='low' title='Low' src='/deep' width=300 height=70></iframe>"
+             f"<iframe id='awaylow' title='Low elsewhere' src='{other}/away' width=360 height=200></iframe>"
+             "<div style='height:1200px'></div>",
         "/lab": f"<!doctype html><title>App Lab</title>{STYLE}<h2>App Lab</h2>"
                 "<input id='name' placeholder='Vessel name'> <select id='pick'><option>one<option>two</select> "
                 "<button onclick=\"document.querySelector('#said').textContent = 'Saved ' + "
@@ -157,6 +163,26 @@ def main():
             ask("type", ref=refs_in("\n".join(ask("find", query="away field", frame="#away").get("found") or []),
                                     "Away")[0], text="hello")
         shot("away")
+        # (frames off screen and scaled: a click lands on what it names, its frame's text says so)
+        for spot in ("#low", "#small"):
+            ask("navigate", url=base + "/")
+            ring = refs_in(ask("read_page", frame=spot).get("page"), "Ring")
+            if ring:
+                ask("click", ref=ring[0])
+                landed = "Rung" in str(ask("get_text", frame=spot).get("text"))
+                print(f"(a click in {spot}: {'landed' if landed else 'MISSED'})", flush=True)
+                shot("clicked-" + spot.strip("#"))
+        ask("navigate", url=base + "/")
+        ring = refs_in(ask("read_page", frame="#low").get("page"), "Ring")
+        if ring:
+            ask("scroll", ref=ring[0], dy=100)
+        press = refs_in("\n".join(ask("find", query="press", frame="#awaylow").get("found") or []), "Press")
+        if press:
+            ask("click", ref=press[0])
+            landed = "Pressed away" in str(ask("get_text", frame="#awaylow").get("text"))
+            print(f"(a click in #awaylow: {'landed' if landed else 'MISSED'})", flush=True)
+            shot("clicked-awaylow")
+        ask("read_page", frame="#lab", ref="ref_1")  # (a ref of the page's own, with a frame)
         # (what can't be: each said)
         ask("read_page", frame="#boxed")
         ask("read_page", frame="#nothing")

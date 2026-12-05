@@ -1452,6 +1452,11 @@ class Task(Obj):
         notify_exit (boolean or None): A run that finishes, exit 0 and not stopped, is told to its Bot, with the
             end of its output; the Bot isn't asked to act.
         timeout_s (integer or None): The longest a run may take; it's stopped after.
+        stop_on (array or None of string): Regular expressions (Python's) a run's output (its out, err and say
+            lines) is watched for: a line one finds stops the run, that line why. A run's failure handed to its
+            Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print nothing. A
+            pattern that could backtrack for hours (a repeated group with a repeat or overlapping alternatives
+            in it) is refused; a line's first 2000 characters are looked at.
         paused (boolean or None): Its triggers don't fire (it can still be run by hand).
         last (TaskRun or None): Its latest run.
         next (number or None): When a schedule of its fires next.
@@ -1503,11 +1508,13 @@ class TaskField(Obj):
 class TaskLogLine(Obj):
     """A line of a run's log.
 
+        pictures (array of InboxPicture): A say's pictures, as they're kept with the run (task_run with pictures
+            gives their bytes).
         at (number): When.
         kind ('out' | 'err' | 'say' | 'ask' | 'answer' | 'status' | 'agent' | 'warning'): What it is: the
             script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state
             changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound
-            variable not there as the run started.
+            variable not there as the run started, or why a say's pictures weren't kept.
         text (string): What it says.
         values (object or None): An answer's values, from a form.
         error (boolean or None): An ask's: it was an error handed over. An agent's: the chat failed, or was
@@ -1516,13 +1523,14 @@ class TaskLogLine(Obj):
         over ('finished' | 'stopped' | 'failed'): An agent's: how the chat's turn ended (Sender's over).
         variable (string): A warning's: the variable's name.
     """
+    _refs = {"pictures": "InboxPicture"}
 
 
 class TaskRun(Obj):
     """A task's run: what started it, what it was given, how it went (a run's record is its telemetry).
 
         id (string): Its id.
-        task (string): The task's id.
+        task (string): The task's id (inline: a script run once, of no task).
         name (string or None): The task's name as it ran.
         version (string or None): The script's version it ran.
         trigger (string or None): The trigger that fired it (its id), or null: run by hand.
@@ -1536,11 +1544,14 @@ class TaskRun(Obj):
         ended (number or None): When it ended.
         seconds (number or None): How long it took.
         exit (integer or None): Its script's exit code.
-        error (string or None): Why it failed or was skipped.
+        error (string or None): Why it failed, was stopped or was skipped (its run's secrets masked).
         skips (integer or None): A skipped run's: how many firings it stands for (its trigger fired again while
             the same run went on: one record, not one each).
         asks (integer or None): How many times it asked its Bot.
         handed (boolean or None): Its failure was handed to its Bot.
+        stop_on (array or None of string): The patterns its output was watched for (its task's and run_task's).
+        stopped_on (object or None): It was stopped by one of its stop_on patterns: which, and the line it
+            found.
         chats (array or None of string): The chats it started on its Bot's host (start's task_run), by their
             ids, oldest first: they go on after it's over, their states as the sessions listing has them.
         command (string or None): What it runs, as a command line: its interpreter, then its script's path on
@@ -3248,12 +3259,14 @@ class TaskReported(Obj):
 class TaskRunReply(Obj):
     """task_run's and task_stop's answer.
 
+        pictures (array of InboxPictureData): The latest of the run's say() pictures, oldest first, if task_run
+            asked for them.
         session (string): The session's id.
         run (TaskRun): The run.
         log (array of TaskLogLine): Its log (its last 2000 lines).
         bot (string or None): Its Bot's name.
     """
-    _refs = {"run": "TaskRun", "log": "TaskLogLine"}
+    _refs = {"pictures": "InboxPictureData", "run": "TaskRun", "log": "TaskLogLine"}
 
 
 class TaskStarted(Obj):
@@ -3871,14 +3884,16 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "close_tab", "tab": tab}, host)
 
-    def screenshot(self, *, tab=None, host=None):
+    def screenshot(self, *, width=None, tab=None, host=None):
         """A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and
         get_page_text read pages for less, and actions say what they changed. Its pixels are click, hover, drag,
-        scroll and zoom's x, y. (the screenshot tool)
+        scroll and zoom's x, y. width: the picture's width in pixels (none: 768 on its longer side); zoom shows a
+        region at full detail. (the screenshot tool)
 
+            width (number):
             tab (string): tabs_context's; none: the one you last used
         """
-        return self._tool("emission", {"op": "screenshot", "tab": tab}, host)
+        return self._tool("emission", {"op": "screenshot", "width": width, "tab": tab}, host)
 
     def zoom(self, *, region=None, tab=None, host=None):
         """The page as it is now, at full detail, in region [x0, y0, x1, y1] of the last screenshot's pixels (which x,
@@ -3905,7 +3920,9 @@ class Emission(Area):
                                        "max_chars": max_chars, "frame": frame}, host)
 
     def find(self, *, query=None, tab=None, frame=None, host=None):
-        """Elements anywhere on the page matching words (role, name, placeholder, id, link), with refs. (the find tool)
+        """Elements anywhere on the page best matching a description, in any order of words (its name, label,
+        placeholder, id, link, and its role: textbox, field, button, link, checkbox, …), best first, with refs; the
+        closest if none matches every word. (the find tool)
 
             query (string, required):
             tab (string): tabs_context's; none: the one you last used
@@ -3960,17 +3977,20 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "hover", "ref": ref, "x": x, "y": y, "tab": tab}, host)
 
-    def type(self, *, text=None, ref=None, tab=None, frame=None, host=None):
-        """Type text, key by key, into the focused field (or ref's, focused first). Says what changed on screen, with
-        refs. Several steps: one browser_batch. (the type tool)
+    def type(self, *, text=None, ref=None, query=None, tab=None, frame=None, host=None):
+        """Type text, key by key, into ref's field, or the field best matching query (as find matches), focused first;
+        else the focused field, else the only one on screen. Says what changed on screen, with refs. Several steps:
+        one browser_batch. (the type tool)
 
             text (string, required):
             ref (string): ref_12: from read_page, find or scroll
+            query (string):
             tab (string): tabs_context's; none: the one you last used
             frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
                 inner. none: the page
         """
-        return self._tool("emission", {"op": "type", "text": text, "ref": ref, "tab": tab, "frame": frame}, host)
+        return self._tool("emission", {"op": "type", "text": text, "ref": ref, "query": query, "tab": tab,
+                                       "frame": frame}, host)
 
     def key(self, *, keys=None, tab=None, host=None):
         """Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home,
@@ -4103,6 +4123,15 @@ class Emission(Area):
         return self._tool("emission", {"op": "answer_prompt", "id": id, "accept": accept, "text": text,
                                        "user": user, "password": password, "files": files}, host)
 
+    _tools = {"tabs_context": "tabs", "tabs_create": "open", "navigate": "navigate", "tabs_close": "close",
+              "screenshot": "screenshot", "zoom": "zoom", "read_page": "read_page", "find": "find",
+              "get_page_text": "text", "click": "click", "drag": "drag", "hover": "hover", "type": "type",
+              "key": "key", "scroll": "scroll", "form_input": "form_input", "wait": "wait",
+              "javascript_tool": "javascript", "read_console_messages": "console",
+              "read_network_requests": "network", "resize_window": "resize", "save_pdf": "save_pdf",
+              "prompts": "prompts", "answer_prompt": "answer_prompt"}
+    _args = {"tabId": "tab", "ref_id": "ref"}
+
 
 class Terminal(Area):
     """A Bot's terminal tools: an MCP server on stdin and stdout (as baudelib.emissiontools is), run on the Bot's host.
@@ -4182,6 +4211,10 @@ class Terminal(Area):
             terminal (string, required): list_terminals' id
         """
         return self._tool("multiplex", {"op": "close", "terminal": terminal}, host)
+
+    _tools = {"list_terminals": "list", "open_terminal": "open", "read_terminal": "read", "send_text": "type",
+              "send_keys": "keys", "wait_for": "wait", "close_terminal": "close"}
+    _args = {}
 
 
 class Ops(Area):
@@ -5259,16 +5292,30 @@ class Ops(Area):
         return self._call("rotate", {"session": session, "model": model, "effort": effort, "demote": demote,
                                      "anyway": anyway}, host, Obj)
 
-    def run_task(self, *, session=None, id=None, inputs=None, waited=None, host=None):
-        """run_task (RunTask): One of a Bot's tasks run now, by hand.
+    def run_task(self, *, session=None, id=None, script=None, runtime=None, name=None, timeout_s=None, stop_on=None,
+                 inputs=None, waited=None, host=None):
+        """run_task (RunTask): One of a Bot's tasks run now, by hand; or, with script, a script run once as one would
+        be (InlineTask), kept with its run and no task.
 
             session (string): The session's id.
-            id (string): The task's id.
+            id (string): The task's id (none with script).
+            script (string): A script to run once in place of a task (its runtime's): kept with its run, under
+                the task "inline".
+            runtime ('python' | 'shell' | 'bot'): The script's runtime (python if none).
+            name (string): What the script's run is called.
+            timeout_s (integer): The script's run stopped after this long (the time it waits for input not
+                counted).
+            stop_on (string or array of string): A regular expression (Python's), or a list of them: a line of
+                the run's output (out, err or say) one finds stops it, that line why (a saved task's: watched as
+                well as its own). One that isn't a regular expression, or could backtrack for hours ((a+)+,
+                (a|ab)*), is refused before the run starts. Not for a bot run.
             inputs (object): Its form, filled.
             waited (boolean or None): Its Bot waits for the run's end in a tool call (its own run_task, wait
                 true): it isn't told the run finished.
         """
-        return self._call("run_task", {"session": session, "id": id, "inputs": inputs, "waited": waited}, host, Obj)
+        return self._call("run_task", {"session": session, "id": id, "script": script, "runtime": runtime,
+                                       "name": name, "timeout_s": timeout_s, "stop_on": stop_on, "inputs": inputs,
+                                       "waited": waited}, host, Obj)
 
     def search_chats(self, *, query=None, regex=None, bots=None, since=None, limit=None, host=None):
         """search_chats (SearchChats): The chats' transcripts here searched (meshtools' search_chats): those the asker
@@ -5464,23 +5511,31 @@ class Ops(Area):
         """
         return self._call("task_output", {"session": session, "path": path, "limit": limit}, host, Obj)
 
-    def task_report(self, *, run=None, token=None, say=None, host=None):
-        """task_report (TaskReport): A running script's line in its run's log (on the host's own socket, with its run's
-        token).
+    def task_report(self, *, pictures=None, run=None, token=None, say=None, secret=None, host=None):
+        """task_report (TaskReport): A running script's line in its run's log, or a secret of its run (on the host's
+        own socket, with its run's token).
 
+            pictures (array of InboxPictureData): Pictures with what it says (say(pictures=)): kept with the
+                run, given back with its record.
             run (string): Its run's id (BAUDE_TASK_RUN).
             token (string): Its run's token (BAUDE_TASK_TOKEN).
             say (string): The line.
+            secret (string): A value its host masks from now on in all it keeps or gives back for the run
+                (baudetask.secret), as [secret]: its log's lines, its record, what its Bot's told or asked, its
+                Inbox asks. One under 3 characters isn't masked: a warning in its log says so.
         """
-        return self._call("task_report", {"run": run, "token": token, "say": say}, host, Obj)
+        return self._call("task_report", {"pictures": pictures, "run": run, "token": token, "say": say,
+                                          "secret": secret}, host, Obj)
 
-    def task_run(self, *, session=None, run=None, host=None):
+    def task_run(self, *, pictures=None, session=None, run=None, host=None):
         """task_run (TaskRunGet): One of a Bot's tasks' runs and its log.
 
+            pictures (boolean or None): Give the latest of the run's say() pictures' bytes too (the Bot's tools
+                ask; the apps don't).
             session (string): The session's id.
             run (string): The run's id.
         """
-        return self._call("task_run", {"session": session, "run": run}, host, TaskRunReply)
+        return self._call("task_run", {"pictures": pictures, "session": session, "run": run}, host, TaskRunReply)
 
     def task_stop(self, *, session=None, run=None, host=None):
         """task_stop (TaskStop): A run of one of a Bot's tasks stopped.

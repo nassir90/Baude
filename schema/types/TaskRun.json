@@ -9,7 +9,7 @@
     },
     "task": {
       "type": "string",
-      "description": "The task's id."
+      "description": "The task's id (inline: a script run once, of no task)."
     },
     "name": {
       "type": [
@@ -102,7 +102,7 @@
         "string",
         "null"
       ],
-      "description": "Why it failed or was skipped."
+      "description": "Why it failed, was stopped or was skipped (its run's secrets masked)."
     },
     "skips": {
       "type": [
@@ -125,9 +125,55 @@
       ],
       "description": "Its failure was handed to its Bot."
     },
+    "stop_on": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "The patterns its output was watched for (its task's and run_task's)."
+    },
+    "stopped_on": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "The pattern that found it."
+        },
+        "kind": {
+          "enum": [
+            "out",
+            "err",
+            "say"
+          ],
+          "description": "The line's kind."
+        },
+        "line": {
+          "type": "string",
+          "description": "The line (its run's secrets masked)."
+        }
+      },
+      "required": [
+        "pattern",
+        "kind",
+        "line"
+      ],
+      "additionalProperties": false,
+      "description": "It was stopped by one of its stop_on patterns: which, and the line it found."
+    },
     "chats": {
-      "type": ["array", "null"],
-      "items": {"type": "string"},
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
       "description": "The chats it started on its Bot's host (start's task_run), by their ids, oldest first: they go on after it's over, their states as the sessions listing has them."
     },
     "command": {

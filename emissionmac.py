@@ -19,7 +19,6 @@ from emissionpointer import (  # noqa: E402
 
 
 FRAME_ELSEWHERE = "\u2063elsewhere"  # (a frame asked to run what's meant for another: its answer)
-FRAME_SEEN_JS = "if (window !== window.top) try { webkit.messageHandlers.emissionFrame.postMessage(''); } catch (e) {}"
 FRAME_PATH_JS = """const p = [];
 for (let w = window; w !== w.top; w = w.parent) {
   let i = 0;
@@ -27,6 +26,9 @@ for (let w = window; w !== w.top; w = w.parent) {
   p.unshift(i);
 }
 return p;"""  # (a frame's path: its window.frames index in each frame it's in, from the top; asked of any site's)
+FRAME_SEEN_JS = "if (window !== window.top) try { webkit.messageHandlers.emissionFrame.postMessage(JSON.stringify(" \
+                "[(() => { " + FRAME_PATH_JS + " })(), location.origin])); } catch (e) {}"  # (a frame's load, told:
+# where it is and whose)
 
 
 class Blocks:
@@ -445,7 +447,8 @@ class MacWeb:
         send(self.view, b"setNavigationDelegate:", delegate, types=(ctypes.c_void_p,))
         send(self.view, b"setUIDelegate:", delegate, types=(ctypes.c_void_p,))
         self.views[self.view] = self
-        self.frames = []  # (its pages' frames as they've loaded, newest last: WKFrameInfos, kept; run_js_in_frame)
+        self.frames = {}  # (its pages' frames as they've loaded, newest last: WKFrameInfos, kept, by frame_key;
+        # run_js_in_frame)
         self.frame_at = {}  # (the one of them last found at each path)
         self.attached = self.attached_root = self.blocker = None
         self.holes, self.holes_in_view, self.hole_views = [], [], []  # (where GTK draws over it, cut out: cut_holes)
@@ -1049,9 +1052,30 @@ class MacWeb:
         web = cls.views.get(send(message, b"webView"))
         if web is None or not web.view:
             return
-        web.frames.append(send(send(message, b"frameInfo"), b"retain"))
+        info = send(send(message, b"frameInfo"), b"retain")
+        key = cls.frame_key(info, cls._text(send(message, b"body")))
+        if (was := web.frames.pop(key, None)) is not None:  # (the same frame loaded again: its own place taken)
+            send(was, b"release")
+        web.frames[key] = info
         while len(web.frames) > cls.FRAMES_KEPT:
-            send(web.frames.pop(0), b"release")
+            send(web.frames.pop(next(iter(web.frames))), b"release")
+
+    @staticmethod
+    def frame_key(info, said):
+        """Which frame info is of: WebKit's own id for it where it says one, else where it is and whose (said)."""
+        send = macos.objc_send
+        if send(info, b"respondsToSelector:", objc_sel(b"_handle"), types=(ctypes.c_void_p,), ret=ctypes.c_bool):
+            handle = send(info, b"_handle")
+            if handle and send(handle, b"respondsToSelector:", objc_sel(b"frameID"), types=(ctypes.c_void_p,),
+                               ret=ctypes.c_bool):
+                return ("id", send(handle, b"frameID", ret=ctypes.c_uint64))
+        return ("at", said)
+
+    def forget_frame(self, info):
+        for key, kept in list(self.frames.items()):
+            if kept == info:
+                del self.frames[key]
+                macos.objc_send(info, b"release")
 
     def run_js_in_frame(self, path, body, done, page=False):
         """As run_js, in the frame at path (window.frames' indexes from the top), whichever site's it is: the frames
@@ -1061,7 +1085,14 @@ class MacWeb:
             return done(None, "its tab's closed")
         want = json.dumps(path, separators=(",", ":"))
         last = self.frame_at.get(want)
-        if last in self.frames:  # (the frame found there last: run in at once if it's there still, else looked for)
+        if last in self.frames.values() and page:  # (the frame found there last, asked in Emission's own world where
+            def asked(text, why):  # it is (a page's world can fake its parents), then run in: else looked for)
+                if why is None and text == want:
+                    return self.run_js(body, done, page, frame=last)
+                self.frame_at.pop(want, None)
+                self.run_js_in_frame(path, body, done, page)
+            return self.run_js(FRAME_PATH_JS, asked, frame=last)
+        if last in self.frames.values():  # (the same, in one go: what's run in Emission's world asks itself first)
             def ran(text, why):
                 if why is None and text and FRAME_ELSEWHERE in text and json.loads(text) == FRAME_ELSEWHERE:
                     self.frame_at.pop(want, None)
@@ -1070,15 +1101,14 @@ class MacWeb:
             guard = f"if (JSON.stringify((() => {{ {FRAME_PATH_JS} }})()) !== {json.dumps(want)}) " \
                     f"return {json.dumps(FRAME_ELSEWHERE)};\n"
             return self.run_js(guard + body, ran, page, frame=last)
-        infos = list(self.frames)
+        infos = list(self.frames.values())
         if not infos:
             return done(None, "that frame hasn't been seen loading: reload the page (navigate: reload)")
         found, left = [], [len(infos)]
 
         def probed(i, info, text, why):
-            if why is not None and info in self.frames:  # (gone: forgotten)
-                self.frames.remove(info)
-                macos.objc_send(info, b"release")
+            if why is not None:  # (gone: forgotten)
+                self.forget_frame(info)
             elif why is None and text == want:
                 found.append((i, info))
             left[0] -= 1
@@ -1455,9 +1485,9 @@ class MacWeb:
                 self.overlay.close()
                 self.overlay = None
             send = macos.objc_send
-            for info in self.frames:
+            for info in self.frames.values():
                 send(info, b"release")
-            self.frames, self.frame_at = [], {}
+            self.frames, self.frame_at = {}, {}
             self.views.pop(self.view, None)
             send(self.view, b"setNavigationDelegate:", None, types=(ctypes.c_void_p,))
             send(self.view, b"setUIDelegate:", None, types=(ctypes.c_void_p,))

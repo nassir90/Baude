@@ -34,14 +34,9 @@ def allowed():
     return os.environ.get("BAUDE_UPDATE", "1").lower() not in ("0", "off", "no", "false")
 
 
-def settings_path():
-    """Baude's settings on this machine, where widgets.load_settings finds them (without GTK)."""
-    return paths.config_dir("baude", "settings.json")
-
-
 def setting_on():
     """Settings → Auto restart on update, as Baude on this machine last saved it (no file, or no Baude: off)."""
-    kept = atomicfile.read_json(settings_path())
+    kept = atomicfile.read_json(paths.settings_path())
     return isinstance(kept, dict) and kept.get("auto_update") is True
 
 

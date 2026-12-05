@@ -18,7 +18,6 @@ from gi.repository import Gio, GLib  # noqa: E402
 import theming  # noqa: E402  (the logo in the accent: follow_accent, theme_logo)
 import widgets  # noqa: E402  (what Record draws as Baude does: the links' logos; see widgets.py)
 from widgets import Ticker  # noqa: E402,F401
-from widgets import _settings_path  # noqa: E402,F401
 
 from baudelib import applist  # noqa: E402  (the logo's PNGs and .icns, and its launcher's drawn again: Record's too)
 from baudelib import bins  # noqa: E402  (the commands in ~/.local/bin the launchers start)
@@ -69,7 +68,7 @@ def trace(what, once=True):
 
 
 def restart_state_path():
-    return os.path.join(os.path.dirname(_settings_path()), "restart.json")
+    return os.path.join(os.path.dirname(paths.settings_path()), "restart.json")
 
 
 def take_restart_state(path):

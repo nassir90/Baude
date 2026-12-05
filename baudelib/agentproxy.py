@@ -89,12 +89,6 @@ def bare(msg):
 SESSIONS_MAX = 64 << 20  # (bytes of pi's session carried with an agent, at most)
 
 
-def pi_sessions():
-    """Where pi-claude keeps pi's sessions on this machine, a chat's those whose names have its id in them (pi's
-    <when>_<id>.jsonl)."""
-    return os.path.expanduser("~/.local/share/baude/pi/sessions")
-
-
 def _within(rel, ids):
     """Is rel a path under one of a session's entries (its name with one of ids in it), going nowhere else?"""
     parts = rel.replace("\\", "/").split("/") if isinstance(rel, str) else []
@@ -329,7 +323,7 @@ class ProxiedProc(ClaudeProc):
         # (pi's session of it lives here, on the chat's host: a copy carried to the model's host for pi to take it up
         # there; what pi adds to it sent back as it's added, session.ts's notices, and kept here: PiSession)
         self.ids = [sid] if persist and sid and models.model_program(inner) == "pi" else []
-        self.pi_session = PiSession.get(pi_sessions(), sid, self.cwd) if self.ids else None
+        self.pi_session = PiSession.get(models.pi_dir("sessions"), sid, self.cwd) if self.ids else None
         self.ask_for = {"op": "agent", "req": 1, "model": inner, "mode": mode, "effort": effort, "resume": sid,
                         "system_prompt": got.get("--system-prompt"), "persist": persist,
                         "append_system_prompt": got.get("--append-system-prompt"),  # (a Bot's: who it is, its memory)
@@ -353,7 +347,8 @@ class ProxiedProc(ClaudeProc):
             if isinstance(before, ProxiedProc) and before is not self:
                 before.finished.wait(6)
             path = self.pi_session.claim(self)
-            shipped = pack(pi_sessions(), [os.path.basename(path)]) if path else {}  # (the file pi takes up here)
+            shipped = pack(models.pi_dir("sessions"), [os.path.basename(path)]) if path else {}  # (the file pi takes
+            # up here)
             if shipped is None or path and not shipped:
                 self._say(wording.say("agent_proxy.pi_too_big"))
                 return self._end(1)

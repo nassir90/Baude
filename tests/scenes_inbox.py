@@ -727,6 +727,21 @@ def _(app):
     return win
 
 
+@scene("inbox-pictures", "The Inbox's Pictures: every picture in its asks, newest first, under a heading for each day, "
+                         "its ask's title and who asked and when under each (BaudeInternal#491)", size=SIZE)
+def _(app):
+    win = base(app, keys=ORDER)
+    win.open_inbox()
+    T.pump(1.5)
+    page = next(w for w in T.walk(win) if isinstance(w, inboxview.InboxPage))
+    if hasattr(page, "view_pictures"):
+        page.view_pictures.set_active(True)
+        T.pump(1.5)
+        tiles = [w for w in T.walk(page.gallery) if isinstance(w, inboxview.GalleryTile)]
+        print(f"INBOX-PICTURES tiles {len(tiles)}", flush=True)
+    return win
+
+
 @scene("inbox-ask-attached", "An ask's box with an image attached (+, pasted or dropped), sent with what's written",
        size=SIZE)
 def _(app):

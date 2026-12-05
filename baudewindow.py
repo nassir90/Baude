@@ -527,6 +527,10 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         root.append(statusbar)
         self.panel = SidePanel(self)
         self.main_stack.add_named(self.panel.meta, "meta")  # (Meta, in the main area as the Inbox is: show_meta)
+        import shareddocs
+        self.shared_page = shareddocs.SharedPage(self)  # (the Shared docs, from their row under Meta: show_shared, #448)
+        self.main_stack.add_named(self.shared_page, "shared")
+        widgets.inside(self.shared_page, under_bar=True)
         widgets.inside(self.panel.meta.talk, under_bar=True)  # (set in as the chat's and the Inbox's are: no gap at
         # its start, the sidebar's rule was drawn over it, BaudeInternal#567)
         self.apply_full_width(bool(self.settings.get("full_width")))  # (its column as the chat's)

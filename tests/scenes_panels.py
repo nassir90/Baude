@@ -2081,3 +2081,66 @@ def _(app):
                               "content": "lost the connection to the host before it answered"}])
     T.pump(1.0)
     return win
+
+
+SHARED_PAGES = {  # (the Librarian's docs, as the Shared mockups had them: BaudeInternal#448)
+    "Home.md": "# Shared\n\nWhat every agent on every host is told of, and reads when it needs it. Kept by **Librarian**: "
+               "it proposes changes here, you accept them.\n\n- **Mesh**: the hosts, what each is for, how to reach "
+               "them\n- **Deploying**: the site and the APK, and the lock\n- **House style**: plain words, no em dashes\n",
+    "Deploying.md": "# Deploying\n",
+    "House style.md": "# House style\n",
+    "Mesh.md": "# Mesh\n",
+    "Skills.md": "# Skills\n",
+    "Skills/mesh-ops.md": "---\ndescription: Reach the mesh's hosts\n---\n# mesh-ops\n",
+    "Skills/release-notes.md": "---\ndescription: Write the release notes\n---\n# release-notes\n",
+}
+
+
+def librarian(win, pages=True):
+    """lab-mac's "List the files…" chat made the Bot Librarian, its docs the Shared pages; a chat again as the window
+    goes."""
+    server = NET["lab"][0]
+    sid = NET["ids"]["List the files in the build folder"]
+
+    def made(on):
+        with server.lock:
+            server.set_bot(server.sessions[sid], {"name": "Librarian"} if on else None)
+    win.connect("unrealize", lambda *_: made(False))
+    made(True)
+    if pages:
+        s = server.sessions[sid]
+        for path, text in SHARED_PAGES.items():
+            if path == "Home.md":
+                server.bot_memory(s, text, text)  # (accepted: no changes waiting to be reviewed)
+            else:
+                server.bot_docs(s, {"action": "write", "path": path, "text": text})
+        from baudelib import docsreview
+        from baudelib.serverstate import bot_dir
+        review = docsreview.Review(os.path.join(bot_dir(server.state_dir, s.meta), "docs"))
+        review.seen = {**review.seen, **review.current}
+        review.save()
+    T.wait_for(lambda: any((s.get("bot") or {}).get("name") == "Librarian" for s in win_sessions()), "the Librarian", 30)
+
+
+def win_sessions():
+    import sessionlist
+    return sessionlist.network().sessions()
+
+
+@scene("55z-shared", "The Shared row under Meta opened: the Librarian's docs in the main area, its pages beside the "
+                     "page (BaudeInternal#448)")
+def _(app):
+    win = network_window(app, None)
+    librarian(win)
+    win.show_shared()
+    T.pump(2.0)
+    return win
+
+
+@scene("55z-shared-none", "The Shared row opened with no Librarian in the mesh: why, and Make the Librarian Here "
+                          "(BaudeInternal#448)")
+def _(app):
+    win = network_window(app, None)
+    win.show_shared()
+    T.pump(1.0)
+    return win

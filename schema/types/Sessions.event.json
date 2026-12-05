@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "Its sessions (newest first; a side question's never), and what it is: subscribe's answer, then again on every change.",
+  "description": "Its sessions (newest first; a side question's never), and what it is: subscribe's answer, then again on every change. One that's of a change to what it is alone leaves its sessions out: they're as it said them last.",
   "properties": {
     "op": {
       "const": "sessions",
@@ -16,7 +16,7 @@
       "items": {
         "$ref": "Session.json"
       },
-      "description": "Its sessions."
+      "description": "Its sessions; left out when they haven't changed since it said them last."
     },
     "server": {
       "$ref": "Info.json",

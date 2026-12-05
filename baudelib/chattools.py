@@ -87,6 +87,16 @@ SCHEMAS |= {
 }
 
 
+SCHEMAS |= {
+    "shared_docs": ("The Shared docs: what every agent on every host is told of, kept by the Bot Librarian (its docs, "
+                    "wherever in the mesh it lives). list: their pages; read: one page (its path, as list gives it). "
+                    "To change a page, tell the person: the Librarian proposes edits and they accept them.",
+                    {"action": {"type": "string", "enum": ["list", "read"]},
+                     "path": {"type": "string", "description": "A page's path, as list gives it (read's)"}},
+                    ["action"]),
+}
+
+
 class Chat:
     """The chat's reach into its own host process (me: its id)."""
 
@@ -101,6 +111,37 @@ class Chat:
         msg = {"op": "autofix", "session": self.me, **({"on": bool(on)} if isinstance(on, bool) else {})}
         got = self.mesh.request(self.mesh.local, msg, timeout=90)
         return {"autofix": got.get("autofix")}
+
+    def _librarian(self):
+        """(where, session id) of the Librarian, as the host's Shared finds it: this host's first, then the others in
+        turn; an archived one never."""
+        from baudelib import shared
+        for _id, _name, where in self.mesh.places():
+            try:
+                listed = self.mesh.sessions(where)
+            except (OSError, ValueError):
+                continue
+            for s in listed:
+                if s.get("bot") and not s.get("archived") and \
+                        (s["bot"].get("name") or "").strip().casefold() == shared.LIBRARIAN.casefold():
+                    return where, s["id"]
+        raise ValueError("there are no Shared docs yet: no Bot called Librarian in the mesh")
+
+    def shared_docs(self, args):
+        """The Librarian's docs, read where it lives (baudelib.shared, BaudeInternal#448)."""
+        if args.get("action") not in ("list", "read"):
+            raise ValueError("action is list or read")
+        where, sid = self._librarian()
+        msg = {"op": "bot_docs", "session": sid, "action": args["action"]}
+        if args["action"] == "read":
+            if not args.get("path"):
+                raise ValueError("which page? (path)")
+            msg["path"] = args["path"]
+        got = self.mesh.request(where, msg)
+        if args["action"] == "list":
+            return {"pages": [e["path"] for e in got.get("entries") or []
+                              if not e.get("directory") and e["path"].endswith(".md")]}
+        return {"path": got.get("path"), "text": got.get("text")}
 
     # ---- the Inbox's
     def _mine(self):

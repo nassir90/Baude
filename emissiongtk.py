@@ -491,7 +491,7 @@ class GtkWeb:
         xt.move(*at)
         with xt.held(mods):
             for _ in range(1 if press else count):  # (X counts a double click's presses itself)
-                xt.button({"right": 3, "middle": 2}.get(button, 1))
+                xt.button(2 if button == "middle" else 1)
 
     def keyed(self):
         return True

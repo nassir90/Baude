@@ -1216,6 +1216,106 @@ class AskCard(Gtk.Box):
         box.append(bubble)
 
 
+GALLERY_TILE, GALLERY_ROW, GALLERY_GAP = 240, 4, 14  # (a gallery's picture at least this wide, this many to a row
+# at most, this far apart)
+
+
+def gallery_pictures(ask):
+    """Every picture of an ask's latest version, (name, alt, meta): the ones its body and picture buttons show, in
+    their order, then the rest it lists."""
+    v = latest(ask)
+    out = previewed(v)
+    seen = {name for name, _alt, _meta in out}
+    for p in v.get("pictures") or []:
+        if p.get("name") and p["name"] not in seen:
+            seen.add(p["name"])
+            out.append((p["name"], p["name"], p))
+    return out
+
+
+class GalleryTile(Gtk.Box):
+    """One of an ask's pictures in the Inbox's gallery: cropped to a fixed shape, its ask's title under it (bold, one
+    line), then who asked and when, dim. The picture opens large; the words open the ask."""
+
+    def __init__(self, ask, name, alt, meta, opened, query):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        pic = WidePicture(16, 10, alt)
+        pic.set_content_fit(Gtk.ContentFit.COVER)
+        pic.set_halign(Gtk.Align.FILL)
+        pic.remove_css_class("ask-picture")
+        media(meta, pic, (ask["server"].key, ask["id"], name))  # (one ask's picture.png isn't another's, Lightbox.open)
+        frame = Gtk.Overlay(child=pic, overflow=Gtk.Overflow.HIDDEN, css_classes=["ask-preview"], margin_bottom=4)
+        self.append(frame)
+        n = len(ask["versions"])
+
+        def got(data):
+            if data is None or self.gone:
+                return
+            try:
+                show_media(pic, data, meta, alt)
+            except GLib.Error:
+                pass
+            pic.shape = (16, 10)  # (a video's own size taken back: every tile the same shape)
+            pic.queue_resize()
+        self.gone = False  # (drawn again since: its picture not shown, Gallery.fill)
+        picture(ask, n, name, got)
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title = Gtk.Label(label=title_of(latest(ask)) or asker(ask), xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                          css_classes=["heading"])
+        title.set_tooltip_text(title.get_label())
+        import chatfind
+        chatfind.shade_found(title, query)
+        words.append(title)
+        words.append(Gtk.Label(label=f"{asker(ask)} · {clock_when(ask['at'])}", xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                               css_classes=["dim-label", "caption"]))
+        click = Gtk.GestureClick()
+        click.connect("released", lambda *_: opened(ask))
+        words.add_controller(click)
+        words.set_cursor_from_name("pointer")
+        self.append(words)
+
+
+class Gallery(Gtk.Box):
+    """The Inbox's Pictures (BaudeInternal#491): every picture in the asks shown (the search and filters apply), newest
+    first, under a heading for each day as the sidebar's (Today, Yesterday, Oct 20, Older), as many to a row as fit."""
+
+    def __init__(self, opened):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10, visible=False)
+        self.image_group = True  # (the large view steps through the gallery's pictures, not the chat's: Lightbox.open)
+        self.opened, self.drawn = opened, None
+        self.empty = Gtk.Label(label=wording.say("inbox.no_pictures"), css_classes=["dim-label"], vexpand=True,
+                               valign=Gtk.Align.CENTER, margin_top=80)
+
+    def fill(self, asks, query):
+        """Drawn again only as what it shows changes (its pictures are fetched once and kept: _PICTURES)."""
+        now = time.time()
+        shown = [(a, name, alt, meta) for a in asks for name, alt, meta in gallery_pictures(a)]
+        key = (query, tuple((a["server"].key, a["id"], len(a["versions"]), name, title_of(latest(a)), asker(a),
+                             date_group(a["at"], now)) for a, name, _alt, _meta in shown))
+        if key == self.drawn:
+            return
+        self.drawn = key
+        for tile in walk(self):
+            if isinstance(tile, GalleryTile):
+                tile.gone = True
+        while (child := self.get_first_child()) is not None:
+            self.remove(child)
+        if not shown:
+            self.empty.set_label(wording.say("inbox.no_pictures") if not query else wording.say("find.no_matches"))
+            self.append(self.empty)
+            return
+        grid, day = None, None
+        for a, name, alt, meta in shown:
+            k, label = date_group(a["at"], now)
+            if k != day:
+                day = k
+                self.append(Gtk.Label(label=label, xalign=0, css_classes=["heading"],
+                                      margin_top=0 if grid is None else 14))
+                grid = PictureGrid(GALLERY_TILE, GALLERY_ROW, GALLERY_GAP)
+                self.append(grid)
+            grid.append(GalleryTile(a, name, alt, meta, self.opened, query))
+
+
 class InboxPage(Gtk.ScrolledWindow):
     """The Inbox, in a tab of the main area: every host's asks, newest first (AskCard), then Pending requests (chats
     waiting on a permission) and Running (chats at a turn), as the sidebar draws their rows. refresh() as the network
@@ -1230,7 +1330,7 @@ class InboxPage(Gtk.ScrolledWindow):
                            margin_start=28, margin_end=28)
         # (at its top left: words to find, which Bots', which hosts': its asks, Pending and Running alike, the words
         # shaded where they're found, as the sidebar's search shades them, BaudeInternal#471)
-        bar = Gtk.Box(spacing=6, halign=Gtk.Align.START)
+        bar = Gtk.Box(spacing=6)
         self.search = Gtk.SearchEntry(placeholder_text=wording.say("inbox.search"), width_chars=26)
         self.search.connect("search-changed", lambda *_: self.refilter())
         bar.append(self.search)
@@ -1239,35 +1339,51 @@ class InboxPage(Gtk.ScrolledWindow):
         for f in (self.bots_filter(), self.running_hosts()):
             same.add_widget(f)
             bar.append(f)
+        bar.append(Gtk.Box(hexpand=True))
+        # (at its top right, Asks · Pictures: its asks, or every picture in them by day, BaudeInternal#491)
+        self.pictures_on = load_settings().get("inbox_view") == "pictures"
+        views = Gtk.Box(css_classes=["linked"], valign=Gtk.Align.CENTER)
+        self.view_asks = Gtk.ToggleButton(label=wording.say("inbox.view_asks"), active=not self.pictures_on)
+        self.view_pictures = Gtk.ToggleButton(label=wording.say("inbox.view_pictures"), active=self.pictures_on,
+                                              group=self.view_asks)
+        for b in (self.view_asks, self.view_pictures):
+            same.add_widget(b)
+            views.append(b)
+        self.view_pictures.connect("toggled", lambda b: self.show_pictures(b.get_active()))
+        bar.append(views)
         self.col.append(bar)
+        self.gallery = Gallery(self.open_ask)
+        self.col.append(self.gallery)
+        self.asks_view = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (all that's below: Asks')
+        self.col.append(self.asks_view)
         self.asks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (what waits on you: no heading)
-        self.col.append(self.asks_box)
+        self.asks_view.append(self.asks_box)
         self.pending_label = Gtk.Box(css_classes=["session-sidebar"], visible=False)  # (Queued: headed as the rest)
         self.pending_label.append(Gtk.Label(label=wording.say("inbox.comment_pending"), xalign=0,
                                             css_classes=["sidebar-folder"], margin_start=HEAD_INSET))
-        self.col.append(self.pending_label)
+        self.asks_view.append(self.pending_label)
         self.pending_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)  # (answered, not yet taken)
-        self.col.append(self.pending_box)
+        self.asks_view.append(self.pending_box)
         self.dismissed_open = bool(load_settings().get("inbox_dismissed_open"))  # (folded till opened, and kept)
         self.dismissed_label = markdownview.group_header(wording.say("inbox.dismissed"), not self.dismissed_open,
                                                          self.toggle_dismissed)
         self.dismissed_label.set_margin_start(HEAD_INSET)
         self.dismissed_label.set_visible(False)
         self.dismissed_label.add_css_class("session-sidebar")  # (the sidebar's header look: its small faint name)
-        self.col.append(self.dismissed_label)
+        self.asks_view.append(self.dismissed_label)
         self.dismissed_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10,  # (answered lately: there to
                                      css_classes=["session-sidebar"], visible=False)    # read again, a day's heading
-        self.col.append(self.dismissed_box)                                             # over each day's)
+        self.asks_view.append(self.dismissed_box)                                             # over each day's)
         self.day_heads = {}  # (a day's key, sessionlist.date_group's: its heading)
         self.others = pickers.TreeList(selection_mode=Gtk.SelectionMode.NONE, css_classes=["navigation-sidebar"])
         self.others.connect("row-activated", lambda _l, row: getattr(row, "info", None) and
                             self.open_chat(row.info, tasks=getattr(row, "tasks", False)))
         others = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["session-sidebar"])
         others.append(self.others)
-        self.col.append(others)
+        self.asks_view.append(others)
         self.empty = Gtk.Label(label=wording.say("inbox.nothing"), css_classes=["dim-label"], vexpand=True,
                                valign=Gtk.Align.CENTER, margin_top=80)
-        self.col.append(self.empty)
+        self.asks_view.append(self.empty)
         # (a selection across its cards' lines and paragraphs, as the chat's: chatfind.ChatSelection, its shading in an
         # overlay over the list, BaudeInternal#496)
         shaded = Gtk.Overlay(child=clamped(self.col))
@@ -1275,6 +1391,14 @@ class InboxPage(Gtk.ScrolledWindow):
         import chatfind
         self.text_selection = chatfind.ChatSelection(self.col, self, shaded)
         self.others_key = None
+        self.refresh()
+
+    def show_pictures(self, on):
+        """Asks or Pictures (BaudeInternal#491), kept for next time."""
+        if on == self.pictures_on:
+            return
+        self.pictures_on = on
+        save_settings(inbox_view="pictures" if on else "asks")
         self.refresh()
 
     def open_ask(self, ask):
@@ -1421,6 +1545,10 @@ class InboxPage(Gtk.ScrolledWindow):
                              self.bots_filter().picked() == "all" and self.running_hosts().picked() == "all"
                              else wording.say("find.no_matches"))  # (all of it filtered away: said, #471)
         self.empty.set_visible(not shown)
+        self.asks_view.set_visible(not self.pictures_on)
+        self.gallery.set_visible(self.pictures_on)
+        if self.pictures_on:
+            self.gallery.fill([a for a in asks if self.cards[(a["server"].key, a["id"])].get_visible()], q)
 
     def toggle_dismissed(self):
         self.dismissed_open = not self.dismissed_open

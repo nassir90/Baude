@@ -69,7 +69,8 @@ class MetaChat(MetaCards, MetaTools, Gtk.Box):
         self.text_selection = chatfind.ChatSelection(self.box, self.scroll, shaded)
         # the conversation and the box asked in, set into the column as a chat is into Baude's window (the inside:
         # widgets.inside), all of the column's height theirs (clear, or /clear, asked: cleared, submit)
-        talk = widgets.inside(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), start=False)
+        talk = self.talk = widgets.inside(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), start=False)  # (in a side
+        # pane, Record's: its start the pane's; Baude's, in the main area, set in as the chat's is: baudewindow)
         # (a form not yet submitted, scrolled past: pinned over the conversation's top, _pin_forms)
         self.pins = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.START, margin_top=self.PIN_MARGIN,
                             margin_start=12, margin_end=12)

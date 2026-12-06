@@ -5,11 +5,13 @@ pub mod copy;
 pub mod desktop;
 pub mod desktop_gpui;
 pub mod disk;
+pub mod feedback;
 mod files;
 pub mod hosts;
 pub mod inbox;
 pub mod models;
 pub mod network;
 pub mod state;
+pub mod when;
 
 pub use baude_wire as wire;

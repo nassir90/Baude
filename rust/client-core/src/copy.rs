@@ -68,6 +68,11 @@ fn messages() -> &'static HashMap<String, Message> {
     })
 }
 
+/// Whether schema/copy has the message key ("group.key").
+pub fn has(key: &str) -> bool {
+    messages().contains_key(key)
+}
+
 /// The message key ("group.key") says, args put in it. A key that isn't there says itself.
 pub fn say(key: &str, args: &[(&str, Arg)]) -> String {
     let Some(message) = messages().get(key) else {
@@ -95,14 +100,15 @@ pub fn say(key: &str, args: &[(&str, Arg)]) -> String {
         .min_by_key(|(rank, _)| *rank)
         .map(|(_, variant)| variant);
     let mut out = String::new();
-    for part in variant.map(|(_, pattern)| pattern.as_slice()).unwrap_or_default() {
+    for part in variant
+        .map(|(_, pattern)| pattern.as_slice())
+        .unwrap_or_default()
+    {
         match part {
             Part::Text(text) => out.push_str(text),
             Part::Var(name, own) => match arg(name) {
                 Some(Arg::Number(n)) => out.push_str(&number(*n)),
-                Some(Arg::Text(text))
-                    if own.as_deref().or(function(name)) == Some("number") =>
-                {
+                Some(Arg::Text(text)) if own.as_deref().or(function(name)) == Some("number") => {
                     out.push_str(&text.parse::<f64>().map_or_else(|_| text.clone(), number))
                 }
                 Some(Arg::Text(text)) => out.push_str(text),
@@ -141,8 +147,12 @@ fn number(n: f64) -> String {
         let text = format!("{n:.3}");
         text.trim_end_matches('0').trim_end_matches('.').to_owned()
     };
-    let (sign, rest) = text.strip_prefix('-').map_or(("", text.as_str()), |r| ("-", r));
-    let (whole, fraction) = rest.split_once('.').map_or((rest, None), |(w, f)| (w, Some(f)));
+    let (sign, rest) = text
+        .strip_prefix('-')
+        .map_or(("", text.as_str()), |r| ("-", r));
+    let (whole, fraction) = rest
+        .split_once('.')
+        .map_or((rest, None), |(w, f)| (w, Some(f)));
     let mut grouped = String::new();
     for (index, digit) in whole.chars().enumerate() {
         if index > 0 && (whole.len() - index) % 3 == 0 {
@@ -322,7 +332,8 @@ mod tests {
     #[test]
     fn says_plain_placed_and_plural_messages() {
         assert_eq!(say("sidebar.new_session", &[]), "New session");
-        let one = parse(".input {$n :number} .match $n one {{1 change}} * {{{$n} changes}}").unwrap();
+        let one =
+            parse(".input {$n :number} .match $n one {{1 change}} * {{{$n} changes}}").unwrap();
         assert_eq!(one.variants.len(), 2);
         assert_eq!(number(12345.0), "12,345");
         assert_eq!(number(0.5), "0.5");

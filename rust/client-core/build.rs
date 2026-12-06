@@ -12,12 +12,18 @@ fn main() -> std::io::Result<()> {
     let mut code = String::from("pub(crate) const GROUPS: &[(&str, &str)] = &[\n");
     for name in names {
         let name = name.to_string_lossy();
-        if let Some(group) = name.strip_suffix(".json").filter(|_| !name.starts_with('.')) {
+        if let Some(group) = name
+            .strip_suffix(".json")
+            .filter(|_| !name.starts_with('.'))
+        {
             code.push_str(&format!(
                 "({group:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../schema/copy/\", {name:?}))),\n"
             ));
         }
     }
     code.push_str("];\n");
-    fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("copy.rs"), code)
+    fs::write(
+        Path::new(&env::var("OUT_DIR").unwrap()).join("copy.rs"),
+        code,
+    )
 }

@@ -118,7 +118,11 @@ pub fn sidebar_groups<'a>(app: &'a AppState, view: &ViewState, cwd: &str) -> Vec
         let dead = !remote.alive();
         let home = remote.info.as_ref().and_then(|info| info.home.as_deref());
         let name = remote.label().unwrap_or(key).to_owned();
-        let mut chats: Vec<&Session> = remote.chats.iter().filter(|chat| chat.draft != Some(true)).collect();
+        let mut chats: Vec<&Session> = remote
+            .chats
+            .iter()
+            .filter(|chat| chat.draft != Some(true))
+            .collect();
         chats.sort_by(|a, b| last_used(b).total_cmp(&last_used(a)));
         let listed: BTreeSet<&str> = chats.iter().map(|chat| chat.id.as_str()).collect();
         let parent = |chat: &'a Session| -> Option<&'a str> {
@@ -139,8 +143,13 @@ pub fn sidebar_groups<'a>(app: &'a AppState, view: &ViewState, cwd: &str) -> Vec
                 .and_then(Option::as_ref)
                 .and_then(|bot| serde_json::to_value(bot).ok())
                 .and_then(|bot| bot["name"].as_str().map(str::to_owned));
-            let haystack = format!("{} {} {}", session_title(chat), folder, bot_name.as_deref().unwrap_or(""))
-                .to_lowercase();
+            let haystack = format!(
+                "{} {} {}",
+                session_title(chat),
+                folder,
+                bot_name.as_deref().unwrap_or("")
+            )
+            .to_lowercase();
             if !query.is_empty() && !haystack.contains(&query) {
                 continue;
             }
@@ -153,7 +162,12 @@ pub fn sidebar_groups<'a>(app: &'a AppState, view: &ViewState, cwd: &str) -> Vec
             }];
             let mut stack = vec![(chat.id.as_str(), 1)];
             while let Some((id, depth)) = stack.pop() {
-                for child in chats.iter().copied().filter(|child| parent(child) == Some(id)).rev() {
+                for child in chats
+                    .iter()
+                    .copied()
+                    .filter(|child| parent(child) == Some(id))
+                    .rev()
+                {
                     let at = tree
                         .iter()
                         .position(|row| row.chat.id == id)
@@ -189,7 +203,10 @@ pub fn sidebar_groups<'a>(app: &'a AppState, view: &ViewState, cwd: &str) -> Vec
                 let path = pretty_path(folder, home);
                 let title = say(
                     "sidebar.folder_on_host",
-                    &[("folder", folder_name(&path).into()), ("host", name.as_str().into())],
+                    &[
+                        ("folder", folder_name(&path).into()),
+                        ("host", name.as_str().into()),
+                    ],
                 );
                 (format!("remote:{key}:{folder}"), title, path)
             };
@@ -274,7 +291,9 @@ pub fn session_title(session: &Session) -> &str {
 impl AppState {
     pub fn session(&self, item: &HostItem) -> Option<&Session> {
         let host = self.hosts.remotes.get(&item.host)?;
-        host.chats.iter().find(|chat| chat.id == item.id)
+        host.chats
+            .iter()
+            .find(|chat| chat.id == item.id)
             .or_else(|| host.attached.get(&item.id)?.session.as_ref())
     }
 }
@@ -314,7 +333,12 @@ impl ChatOptions {
     }
 }
 
-pub async fn start_chat(client: &Client, cwd: &str, options: &ChatOptions, prompt: &str) -> Result<Started, Error> {
+pub async fn start_chat(
+    client: &Client,
+    cwd: &str,
+    options: &ChatOptions,
+    prompt: &str,
+) -> Result<Started, Error> {
     let reply = client.exchange(json!({
         "op": "start", "cwd": cwd, "model": options.model, "effort": options.effort,
         "mode": options.mode, "fast": options.fast, "prompt": prompt, "group": "", "attach": true,
@@ -323,16 +347,26 @@ pub async fn start_chat(client: &Client, cwd: &str, options: &ChatOptions, promp
 }
 
 pub async fn attach_chat(client: &Client, id: &str) -> Result<(), Error> {
-    client.exchange(json!({"op":"attach", "session":id,"live":true,"answers":true}), "attached").await?;
+    client
+        .exchange(
+            json!({"op":"attach", "session":id,"live":true,"answers":true}),
+            "attached",
+        )
+        .await?;
     Ok(())
 }
 
 pub async fn read_transcript(client: &Client, id: &str) -> Result<(), Error> {
     let mut offset = 0;
     loop {
-        let reply = client.exchange(json!({
-            "op":"transcript", "session":id,"offset":offset,"limit":256 * 1024
-        }), "transcript").await?;
+        let reply = client
+            .exchange(
+                json!({
+                    "op":"transcript", "session":id,"offset":offset,"limit":256 * 1024
+                }),
+                "transcript",
+            )
+            .await?;
         let next = reply["next"].as_u64().unwrap_or(offset);
         if next <= offset || next >= reply["size"].as_u64().unwrap_or(next) {
             return Ok(());
@@ -342,12 +376,19 @@ pub async fn read_transcript(client: &Client, id: &str) -> Result<(), Error> {
 }
 
 pub async fn chat_input(client: &Client, id: &str, message: Value) -> Result<(), Error> {
-    client.exchange(json!({"op":"input","session":id,"msg":message}), "accepted").await?;
+    client
+        .exchange(json!({"op":"input","session":id,"msg":message}), "accepted")
+        .await?;
     Ok(())
 }
 
 pub async fn say(client: &Client, id: &str, text: &str) -> Result<(), Error> {
-    chat_input(client, id, json!({"type":"user","message":{"role":"user","content":text}})).await
+    chat_input(
+        client,
+        id,
+        json!({"type":"user","message":{"role":"user","content":text}}),
+    )
+    .await
 }
 
 pub async fn control(client: &Client, id: &str, request: Value) -> Result<(), Error> {
@@ -390,7 +431,11 @@ impl ChatTranscript {
             }
             pending.extend_from_slice(&chunk.bytes);
             let mut last = 0;
-            for (end, _) in pending.iter().enumerate().filter(|(_, byte)| **byte == b'\n') {
+            for (end, _) in pending
+                .iter()
+                .enumerate()
+                .filter(|(_, byte)| **byte == b'\n')
+            {
                 if let Ok(frame) = serde_json::from_slice::<Value>(&pending[last..end]) {
                     history.push(frame);
                 }
@@ -399,13 +444,27 @@ impl ChatTranscript {
             pending.drain(..last);
             next = Some(chunk.next);
         }
-        if next == Some(transcript.size) && let Ok(frame) = serde_json::from_slice::<Value>(&pending) {
+        if next == Some(transcript.size)
+            && let Ok(frame) = serde_json::from_slice::<Value>(&pending)
+        {
             history.push(frame);
         }
-        let overlap = transcript.live.iter().enumerate().rev()
-            .find(|(_, frame)| frame_id(frame).is_some_and(|id| history.iter().any(|old| frame_id(old) == Some(id))))
-            .map(|(index, _)| index + 1).unwrap_or(0);
-        result.cost = transcript.live.iter().rev().find_map(|frame| frame["total_cost_usd"].as_f64());
+        let overlap = transcript
+            .live
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, frame)| {
+                frame_id(frame)
+                    .is_some_and(|id| history.iter().any(|old| frame_id(old) == Some(id)))
+            })
+            .map(|(index, _)| index + 1)
+            .unwrap_or(0);
+        result.cost = transcript
+            .live
+            .iter()
+            .rev()
+            .find_map(|frame| frame["total_cost_usd"].as_f64());
         for frame in history.iter().chain(transcript.live.iter().skip(overlap)) {
             if frame["isSidechain"] == true {
                 continue;
@@ -442,7 +501,12 @@ impl ChatTranscript {
     }
 
     fn block(&mut self, block: &Value, user: bool) {
-        let text = |key| block[key].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+        let text = |key| {
+            block[key]
+                .as_str()
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
         match block["type"].as_str() {
             Some("text") => {
                 if let Some(text) = text("text") {
@@ -475,21 +539,31 @@ impl ChatTranscript {
 }
 
 fn frame_id(frame: &Value) -> Option<&str> {
-    frame["uuid"].as_str().or_else(|| frame["message"]["id"].as_str())
+    frame["uuid"]
+        .as_str()
+        .or_else(|| frame["message"]["id"].as_str())
 }
 
 fn content_text(content: &Value) -> String {
     if let Some(text) = content.as_str() {
         text.into()
     } else if let Some(blocks) = content.as_array() {
-        blocks.iter().filter_map(|block| block["text"].as_str()).collect::<Vec<_>>().join("\n")
+        blocks
+            .iter()
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     } else {
         String::new()
     }
 }
 
 fn stream(blocks: &mut Vec<Value>, event: &Value) {
-    let index = || event["index"].as_u64().and_then(|index| usize::try_from(index).ok());
+    let index = || {
+        event["index"]
+            .as_u64()
+            .and_then(|index| usize::try_from(index).ok())
+    };
     match event["type"].as_str() {
         Some("message_start") => blocks.clear(),
         Some("content_block_start") if index() == Some(blocks.len()) => {

@@ -573,7 +573,7 @@ impl Shell {
             "dialog-warning-symbolic"
         });
         self.health_detail.set_text(&if notes.is_empty() {
-            say("health.all_well", &[])
+            say("health.nothing_yet", &[])
         } else {
             notes.join("\n\n")
         });

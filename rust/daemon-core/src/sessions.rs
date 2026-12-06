@@ -46,6 +46,17 @@ fn failure(msg: &Value, issue: Failure) -> Value {
     }
 }
 
+/// The ops Python's serverrun.handle takes to its chats' path (after manage_refused), so one with no session is
+/// answered "no session None" there. in/close/kill/mcp/mcp_close/mcp_line are an agent run's or a relay's only on
+/// their connections; on any other they come here too.
+const SESSION_PATH: &[&str] = &[
+    "always_allow", "answer_task", "archive", "attach", "bot", "bot_docs", "bot_picture", "chat_size", "close",
+    "delete", "detach", "held", "in", "input", "kill", "mcp", "mcp_close", "mcp_line", "memory", "nest", "peek",
+    "persist", "queue", "rename", "resume_cancel", "rotate", "run_task", "seen", "senders", "set_cwd", "stop",
+    "subagents", "task", "task_bind", "task_choices", "task_run", "task_stop", "tasks", "transcript",
+    "trust_folder", "unarchive", "waits_on",
+];
+
 pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Value> {
     let op = msg["op"].as_str().unwrap_or_default();
     match op {
@@ -53,8 +64,9 @@ pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Valu
         "read_file" => return Some(read_file(server, conn, msg)),
         _ => {}
     }
-    if msg.get("session").is_none() {
-        // Past the schema's checks with no session: a request whose module isn't ported to this daemon yet.
+    if msg.get("session").is_none() && !SESSION_PATH.contains(&op) {
+        // Past the schema's checks with no session, and one Python answers before its chats' ops: a request whose
+        // module isn't ported to this daemon yet.
         return Some(refused(
             msg,
             "unsupported_operation",

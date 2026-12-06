@@ -93,11 +93,17 @@ fun dotsState(open: Boolean, asking: Boolean, activityAt: Long, now: Long, runni
     else -> DotsState.QUIET
 }
 
-/** A turn running: •, ••, ••• and again; one amber dot when asked; three still grey dots when quiet. */
+/** A turn running: •, ••, ••• and again (a skin's working picture instead, a line of the caption tall, turning or
+ * breathing as it says); one amber dot when asked; three still grey dots when quiet. */
 @Composable
 fun WorkingDots(state: DotsState, quietSeconds: Long = 0L) {
     if (state == DotsState.NONE) return
     val c = LocalBaude.current
+    val w = LocalSkin.current?.working
+    if (state == DotsState.WORKING && w != null) {
+        val tall = with(androidx.compose.ui.platform.LocalDensity.current) { Tokens.Font.captionLine.toDp() }
+        return WorkingPicture(w, tall, Modifier.tip(Wording.Common.working), label = Wording.Common.working)
+    }
     val mark = when (state) {
         DotsState.WORKING -> dotsLit("•", dotStep())
         DotsState.ASKING -> AnnotatedString("●")

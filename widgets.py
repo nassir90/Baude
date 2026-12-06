@@ -1975,6 +1975,9 @@ class Spinner(Gtk.Widget):
 
     def do_snapshot(self, snapshot):
         w, h = self.get_width(), self.get_height()
+        if (skin := sys.modules.get("themeskin")) is not None and \
+                skin.draw_working(self, snapshot, min(w, h), time.monotonic()):
+            return  # (a theme's working picture: skin.json's working)
         width = max(1.5, min(w, h) / 8)
         r = min(w, h) / 2 - width / 2
         if r <= 0:
@@ -2049,11 +2052,26 @@ class WorkingDots(Gtk.Label):
 
     def _run(self):
         if self.working and self.get_mapped():
-            Ticker.dotting.add(self)
+            # (a theme's working picture turns at a spinner's frame rate, drawn by do_snapshot; else the dots step)
+            (Ticker.spinning if self._picture() else Ticker.dotting).add(self)
             Ticker.run()
 
     def _stop(self):
         Ticker.dotting.discard(self)
+        Ticker.spinning.discard(self)
+
+    @staticmethod
+    def _picture():
+        skin = sys.modules.get("themeskin")
+        return skin is not None and skin.working() is not None
+
+    def do_snapshot(self, snapshot):
+        """The dots; while a turn works under a theme with a working picture (skin.json's working), that instead,
+        as tall as the line, at the dots' left."""
+        if self.working and (skin := sys.modules.get("themeskin")) is not None and \
+                skin.draw_working(self, snapshot, self.get_height(), time.monotonic() - self.began, left=True):
+            return
+        Gtk.Label.do_snapshot(self, snapshot)
 
     def step(self, now):
         """(Ticker's) As many dots as STEP_MS steps since it began say, drawn if that's changed."""

@@ -17,13 +17,15 @@ One CssProvider at USER priority over themelook's (its colours), and a few pictu
 cache folder (stamps, labels). None of it's made while no package with a skin is drawn."""
 import math
 import os
+import sys
+import time
 import weakref
 import zlib
 
 import gi
 
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gtk  # noqa: E402
+from gi.repository import Gdk, Graphene, Gsk, Gtk  # noqa: E402
 
 PRIORITY = Gtk.STYLE_PROVIDER_PRIORITY_USER + 10
 LEAF = ["note", "tag", "kraft", "ticket", "airmail", "evergreen"]
@@ -106,6 +108,18 @@ def active():
     return _state["skin"] is not None
 
 
+def plain(sk):
+    """A skin naming neither surfaces nor cards: Baude's own surfaces, restyled only by its plain keys (fonts.ui and
+    heading, welcome, working, buttons, avatars, shapes: README-themes.md's "A plain skin")."""
+    return sk is not None and not sk.get("surfaces") and not sk.get("cards")
+
+
+def paper_skin():
+    """The skin drawn, if it puts its own looks (cards, glass, foil) on the app's surfaces; None for a plain one."""
+    sk = _state["skin"]
+    return None if plain(sk) else sk
+
+
 def skin():
     return _state["skin"]
 
@@ -127,6 +141,7 @@ def apply(pkg):
             Gtk.StyleContext.add_provider_for_display(display, _state["provider"], PRIORITY)
         _state["provider"].load_from_string(css(pkg))
     for win in Gtk.Window.list_toplevels():
+        dress_window(win)
         if (sb := getattr(win, "sidebar", None)) is not None and hasattr(sb, "list"):
             sb.card_kinds = {}  # (another skin's cards: none kept)
             dress_sidebar(sb)
@@ -187,7 +202,7 @@ CARD_CLASSES = ["skin-card", "card-top", "card-bottom", "skin-folder", "skin-gla
 def dress_sidebar(sb):
     """sb's rows (SessionSidebar's, just filled) drawn as the skin's cards and titles, or as Baude's own again.
     Each top-level chat and the sub-chats under it are one card, in pieces (a row each)."""
-    sk = _state["skin"]
+    sk = paper_skin()
     row = getattr(sb, "inbox_row", None)  # (the Inbox row: red foil, or a blob, as the skin's inbox and inboxRow say)
     if row is not None:
         surfaces = (sk or {}).get("surfaces") or {}
@@ -285,7 +300,7 @@ def ask_key(ask):
 def ask_card_for(sk, ask):
     """(kind, tint): the card ask's drawn on under sk, picked by ask_key (as the phone's Skin.askCard, so an ask's on
     one card in every app); under a blob Inbox, a blob, its tint (blob.tints) picked so. None without a skin."""
-    if sk is None:
+    if sk is None or plain(sk):
         return None
     key = ask_key(ask)
     if (sk.get("surfaces") or {}).get("inbox") == "blob" and sk.get("blob"):
@@ -657,6 +672,8 @@ entry.skin-address > image {{ color: {ink}; }}""")
 
 def css(pkg):
     sk = pkg.skin or {}
+    if plain(sk):  # (Baude's own surfaces: the plain keys, the chrome's art, the scene's glass)
+        return "\n".join([plain_css(pkg), chrome_css(pkg), scene_css(pkg)])
     pics = _pictures(pkg)
 
     def paper(key, fill, ink):
@@ -672,7 +689,6 @@ def css(pkg):
     glass = sk.get("glass") or {}
     g_fill, g_edge = rgba(glass.get("fill"), "rgba(9,20,48,0.58)"), rgba(glass.get("edge"), "rgba(255,255,255,0.14)")
     g_r = float(glass.get("radius", 14))
-    pane = pane_tint(sk)
     header = sk.get("header") or {}
     h_ink, h_shadow = rgba(header.get("ink"), "white"), rgba(header.get("shadow"), "rgba(0,0,0,0.45)")
     divider = rgba((sk.get("postcard") or {}).get("divider"), "rgba(60,30,90,0.28)")
@@ -944,6 +960,23 @@ viewswitcher.skin-shelf > button:nth-child(even) label {{ transform: rotate(3deg
 viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
 """)
     add(chrome_css(pkg))
+    add(scene_css(pkg))
+    add(plain_css(pkg))
+    return "\n".join(parts)
+
+
+def scene_css(pkg):
+    """With a scene behind the window: the frame see-through, the inside on glass (clear over the stage)."""
+    sk = pkg.skin or {}
+    glass = sk.get("glass") or {}
+    g_fill, g_edge = rgba(glass.get("fill"), "rgba(9,20,48,0.58)"), rgba(glass.get("edge"), "rgba(255,255,255,0.14)")
+    pane = pane_tint(sk)
+    header = sk.get("header") or {}
+    h_ink, h_shadow = rgba(header.get("ink"), "white"), rgba(header.get("shadow"), "rgba(0,0,0,0.45)")
+    title = pkg.font("title")
+    title_font = f'font-family: "{title}"; font-weight: normal;' if title else "font-weight: bold;"
+    parts = []
+    add = parts.append
     # the scene behind the window: the frame see-through, the inside on glass (clear over the stage); a full-screen
     # pane (a chat, the Inbox) on the skin's frosted pane, or clear where glass.pane is 0; the bar's words in the header
     # ink, a field on it (Emission's address) in its own background's
@@ -983,3 +1016,183 @@ window.scene-on .over-scene .baude-inside, window.scene-on .baude-inside.over-sc
   background-color: @baude_inside; }}
 """)
     return "\n".join(parts)
+
+
+# ---- a plain skin's keys (README-themes.md's "A plain skin"): any skin's, drawn on Baude's own surfaces
+
+def _px(value, fallback):
+    try:
+        return max(0.0, float(value))
+    except (TypeError, ValueError):
+        return fallback
+
+
+def plain_css(pkg):
+    """The fonts (fonts.ui, fonts.heading), the buttons (buttons.primary, buttons.send), the picture-less avatars
+    (avatars), the corners (shapes) and the empty chat's greeting (welcome), each only where the skin has it."""
+    sk = pkg.skin or {}
+    parts = []
+    add = parts.append
+    fonts = sk.get("fonts") or {}
+    if (ui := pkg.font("ui")) is not None:  # (inherited: code's own font-family: monospace stays its own)
+        add(f'window, popover, tooltip {{ font-family: "{ui}", sans-serif; }}')
+    weight = int(_px(fonts.get("headingWeight"), 500))
+    if (heading := pkg.font("heading")) is not None:
+        add(f'.title-1, .title-2, .chat-greeting, window.dialog .title, dialog .title-2 {{ font-family: "{heading}", serif; '
+            f'font-weight: {weight}; letter-spacing: -0.02em; }}')
+    buttons = sk.get("buttons") or {}
+    primary = buttons.get("primary")
+    if primary == "ink":  # (the theme's text colour, its words the window's: off-white on dark, ink on light)
+        fill, ink, hover = "@window_fg_color", "@window_bg_color", "mix(@window_fg_color, @window_bg_color, 0.14)"
+    elif isinstance(primary, dict):
+        fill, ink = rgba(primary.get("fill"), "@accent_bg_color"), rgba(primary.get("ink"), "@accent_fg_color")
+        hover = rgba(primary.get("hover"), fill)
+    else:
+        fill = None
+    if fill is not None:
+        add(f"""button.suggested-action, button.suggested-action.flat {{ background-color: {fill}; color: {ink}; }}
+button.suggested-action:hover {{ background-color: {hover}; }}
+button.suggested-action:active {{ background-color: {hover}; }}
+button.suggested-action:disabled {{ background-color: alpha({fill}, 0.4); color: alpha({ink}, 0.7); }}""")
+    if isinstance(send := buttons.get("send"), dict):
+        s_fill, s_ink = rgba(send.get("fill"), "@accent_bg_color"), rgba(send.get("ink"), "#ffffff")
+        add(f"""button.composer-send:not(.destructive-action) {{ background-color: {s_fill}; color: {s_ink}; }}
+button.composer-send:not(.destructive-action):hover, button.composer-send:not(.destructive-action):active {{
+  background-color: {rgba(send.get("hover"), s_fill)}; }}
+button.composer-send:disabled:not(.destructive-action) {{ background-color: alpha({s_fill}, 0.45); color: alpha({s_ink}, 0.8); }}""")
+    avatars = sk.get("avatars") or {}
+    colors = [c for c in (avatars.get("colors") or []) if isinstance(c, str)]
+    if colors:  # (libadwaita's .color1 to .color14, picked by the name's hash: mapped onto these, as the phone)
+        a_ink = rgba(avatars.get("ink"), "#ffffff")
+        add("\n".join(f"avatar.color{i} {{ background-image: none; background-color: {rgba(colors[(i - 1) % len(colors)], 'grey')}; "
+                      f"color: {a_ink}; }}" for i in range(1, 15)))
+    shapes = sk.get("shapes") or {}
+    if (r := shapes.get("control")) is not None:
+        r = _px(r, 8)
+        add(f"""button:not(.circular):not(.pill):not(.osd), entry, spinbutton, dropdown > button, combobox > box > button,
+popover modelbutton, popover contents > list > row, .navigation-sidebar > row {{ border-radius: {r}px; }}""")
+    if (r := shapes.get("card")) is not None:
+        r = _px(r, 12)
+        add(f".card:not(.composer-box), list.boxed-list, popover > contents, popover.menu > contents {{ border-radius: {r}px; }}")
+    if (r := shapes.get("composer")) is not None:
+        add(f".composer-box {{ border-radius: {_px(r, 16)}px; }}")
+    if isinstance(welcome := sk.get("welcome"), dict):
+        add(f".chat-greeting {{ font-size: {_px(welcome.get('size'), 40)}px; }}")
+    return "\n".join(parts)
+
+
+_textures = {}  # (a picture of the package's: its Gdk.Texture, once)
+
+
+def texture(path):
+    """A picture of the drawn package's (its path in skin.json) as a Gdk.Texture, read once; None if it can't be."""
+    pkg = _state["pkg"]
+    full = pkg.file(path) if pkg is not None and isinstance(path, str) else None
+    if full is None:
+        return None
+    if full not in _textures:
+        try:
+            _textures[full] = Gdk.Texture.new_from_filename(full)
+        except Exception as e:  # noqa: BLE001 (a picture that can't be read: Baude's own drawn instead)
+            print(f"baude: a theme's picture {path}: {e}", file=sys.stderr)
+            _textures[full] = None
+    return _textures[full]
+
+
+def working():
+    """skin.json's working: (its picture's texture, spins, pulses, period in s), or None (Baude's own dots and
+    spinner)."""
+    spec = (_state["skin"] or {}).get("working")
+    if not isinstance(spec, dict) or (tex := texture(spec.get("picture"))) is None:
+        return None
+    motion = str(spec.get("motion") or "spin").split()
+    return tex, "spin" in motion, "pulse" in motion, _px(spec.get("period"), 2.4) or 2.4
+
+
+def draw_working(widget, snapshot, size, now, left=False):
+    """The working picture drawn in widget (a square of size px, centred, or at its left), turned and breathing by
+    now as skin.json's working says; still with animations off. False without one (the caller draws its own)."""
+    look = working()
+    if look is None:
+        return False
+    tex, spins, pulses, period = look
+    w, h = widget.get_width(), widget.get_height()
+    moving = widget.get_settings().get_property("gtk-enable-animations")
+    phase = (now / period) % 1.0 if moving else 0.0
+    scale = 1 - 0.12 * (1 - math.cos(2 * math.pi * phase)) / 2 if pulses else 1.0
+    alpha = 1 - 0.45 * (1 - math.cos(2 * math.pi * phase)) / 2 if pulses else 1.0
+    cx, cy = (size / 2 if left else w / 2), h / 2
+    snapshot.save()
+    snapshot.translate(Graphene.Point().init(cx, cy))
+    if spins:
+        snapshot.rotate(360 * phase)
+    snapshot.scale(scale, scale)
+    if alpha < 1:
+        snapshot.push_opacity(alpha)
+    rect = Graphene.Rect().init(-size / 2, -size / 2, size, size)
+    snapshot.append_scaled_texture(tex, Gsk.ScalingFilter.TRILINEAR, rect)
+    if alpha < 1:
+        snapshot.pop()
+    snapshot.restore()
+    return True
+
+
+class Greeting(Gtk.Box):
+    """An empty chat's greeting (skin.json's welcome): the hour's "Good morning" in the heading font, the picture
+    before it at the words' height, over the middle of the chat while it has nothing in it."""
+
+    def __init__(self):
+        super().__init__(spacing=14, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, can_target=False,
+                         visible=False)
+        self.add_css_class("chat-greeting-box")
+        self.picture = Gtk.Image(valign=Gtk.Align.CENTER)
+        self.label = Gtk.Label()
+        self.label.add_css_class("chat-greeting")
+        self.append(self.picture)
+        self.append(self.label)
+
+    def set_look(self, spec):
+        tex = texture(spec.get("picture"))
+        self.picture.set_from_paintable(tex)
+        self.picture.set_visible(tex is not None)
+        self.picture.set_pixel_size(round(_px(spec.get("size"), 40) * 1.05))  # (the words' height)
+
+    def follow(self, empty):
+        """Shown while the chat's empty, its words the hour's as it's shown."""
+        if empty and not self.get_visible():
+            from baudelib import wording
+            hour = time.localtime().tm_hour
+            self.label.set_label(wording.say("chat_greeting." + ("morning" if hour < 12 else
+                                                                 "afternoon" if hour < 18 else "evening")))
+        if empty != self.get_visible():
+            self.set_visible(empty)
+
+
+def dress_window(win):
+    """A Baude window's empty chat greeted (skin.json's welcome) over its chat, or not: added the first time a skin
+    with one is drawn, hidden under one without."""
+    scroller, transcript = getattr(win, "scroller", None), getattr(win, "transcript", None)
+    if scroller is None or transcript is None or not isinstance(scroller.get_parent(), Gtk.Overlay):
+        return
+    spec = (_state["skin"] or {}).get("welcome")
+    greeting = getattr(win, "skin_greeting", None)
+    if not isinstance(spec, dict):
+        if greeting is not None:
+            greeting.follow(False)
+        return
+    if greeting is None:
+        greeting = win.skin_greeting = Greeting()
+        scroller.get_parent().add_overlay(greeting)
+        ref = weakref.ref(win)
+
+        def check(*_):
+            w = ref()
+            if w is None or w.skin_greeting is None:
+                return
+            on = isinstance((_state["skin"] or {}).get("welcome"), dict)
+            w.skin_greeting.follow(on and w.transcript.get_first_child() is None)
+        win.connect("realize", lambda w: w.get_frame_clock().connect_after("layout", check))
+        if win.get_realized():
+            win.get_frame_clock().connect_after("layout", check)
+    greeting.set_look(spec)
+    greeting.follow(transcript.get_first_child() is None)

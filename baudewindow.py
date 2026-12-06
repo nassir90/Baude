@@ -517,6 +517,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.earlier_spin, self.earlier_spin_y = widgets.Spinner(can_target=False, visible=False), None
         self.scroller.get_parent().add_overlay(self.earlier_spin)
         self.scroller.get_parent().connect("get-child-position", self.earlier_spin_position)
+        self.skin_greeting = None  # (an empty chat's greeting, under a theme's skin with one: themeskin.dress_window)
+        if (skin := sys.modules.get("themeskin")) is not None and skin.active():
+            skin.dress_window(self)
         root.append(composer)
         # (more said than the model's window holds: said over the box, its send button off, till a bigger model or a
         # new chat)

@@ -11,8 +11,9 @@ import zipfile
 from baudelib import paths, themes
 
 TOTAL_MAX = 200 * 1024 * 1024  # (unpacked, at most)
-FORMAT = 2  # (the newest package format the desktop draws, as the phone's ThemePackage.FORMAT: 1, the first; 2,
-# refraction (sceneColor), floating slots and slot sources, the blob and orbs skins. One newer is drawn as its colours)
+FORMAT = 3  # (the newest package format the desktop draws, as the phone's ThemePackage.FORMAT: 1, the first; 2,
+# refraction (sceneColor), floating slots and slot sources, the blob and orbs skins; 3, a plain skin and its keys. One
+# newer is drawn as its colours)
 KEPT = 3  # (packages kept unpacked: the newest few)
 _fonts = {}  # (a font file's path: the family Pango knows it by, once it's been added)
 

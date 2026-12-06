@@ -577,7 +577,7 @@ fun InboxScreen(back: () -> Unit, open: (String, String) -> Unit, ask: (String, 
     val shownAsks = asks.filter { (h, a) -> val v = a.versions?.lastOrNull()
         wanted(h, if (a.bot != null || a.run != null) Inbox.asker(h, a) else null, v?.let { askTitle(it) }, v?.body, Inbox.asker(h, a)) }
     val running = atWork.filter { wantedChat(it) }
-    val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
+    val skin = sceneSkin
     AskPictures {
     CompositionLocalProvider(LocalOpenChat provides open, LocalOverScene provides (skin != null),
         LocalSearched provides query.trim()) { // (what's searched for shaded in the titles, as the home list's)
@@ -963,7 +963,7 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
     DisposableEffect(host, id) { Inbox.shown = host to id; onDispose { } }
     // (over a theme's scene, as a chat is: the bar see-through, the ask on the skin's frosted pane, which paints no
     // ground of its own; as it was without one. The Inbox's list itself stays clear on the phone, the scene sharp)
-    val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
+    val skin = sceneSkin
     val clear = androidx.compose.ui.graphics.Color.Transparent
     val ground = if (skin != null) Modifier.paneGround(skin, c.inside) else Modifier.background(c.inside)
     AskPictures {
@@ -1542,7 +1542,7 @@ private fun AskButton(b: Msg.InboxButton, enabled: Boolean, suggested: Boolean, 
                       onClick: () -> Unit) {
     val c = LocalBaude.current
     val (fill, text) = buttonColours(b.style)
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(Gap.controlRadius)
     val ring = if (suggested) Modifier.border(2.dp, c.accent, RoundedCornerShape(10.dp)).padding(3.dp) else Modifier
     val width = if (wide) Modifier.fillMaxWidth() else Modifier
     Box(width.then(ring).alpha(if (enabled) 1f else 0.4f)) {

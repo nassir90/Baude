@@ -1,0 +1,8 @@
+{
+  "description": "An empty chat's greeting, under a theme whose skin has one (skin.json's welcome): by the hour, before noon, before six in the evening, after.",
+  "messages": {
+    "morning": "Good morning",
+    "afternoon": "Good afternoon",
+    "evening": "Good evening"
+  }
+}

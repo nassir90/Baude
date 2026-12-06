@@ -126,7 +126,16 @@ fn fit(function: Option<&str>, key: &str, value: Option<&Arg>) -> Option<usize> 
     if key == "*" {
         return Some(2);
     }
-    match (function, value?) {
+    let parsed;
+    let value = match (function, value?) {
+        // A number given as its text ("3") still picks `one`/`other`.
+        (Some("number"), Arg::Text(text)) if text.parse::<f64>().is_ok() => {
+            parsed = Arg::Number(text.parse().unwrap());
+            &parsed
+        }
+        (_, value) => value,
+    };
+    match (function, value) {
         (Some("number"), Arg::Number(n)) => {
             if key.parse::<f64>().is_ok_and(|k| k == *n) {
                 Some(0)

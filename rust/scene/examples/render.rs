@@ -61,10 +61,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             _ => return Err(format!("unknown option {flag}").into()),
         }
     }
-    let theme = baude_theme::Theme::load(
-        &PathBuf::from(&package),
-        baude_wire::constants::VERSION,
-    )?;
+    let theme = baude_theme::Theme::load(&PathBuf::from(&package), baude_wire::constants::VERSION)?;
     let started = Instant::now();
     let Some(mut scene) = SceneRenderer::new(&theme)? else {
         return Err(format!("{package} has no scene").into());

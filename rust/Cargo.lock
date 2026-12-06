@@ -2354,9 +2354,11 @@ dependencies = [
 name = "frontend-gpui"
 version = "0.1.0"
 dependencies = [
+ "baude-scene",
  "baude-theme",
  "client-core",
  "env_logger",
+ "futures",
  "gpui",
  "gpui-component",
  "gpui-component-assets",

@@ -34,7 +34,15 @@ impl Client {
         for (key, value) in [
             ("cwd", cwd),
             ("model", options.model.as_deref()),
-            ("mode", options.mode.as_deref()),
+            (
+                "mode",
+                Some(
+                    options
+                        .mode
+                        .as_deref()
+                        .unwrap_or(default_mode(options.model.as_deref())),
+                ),
+            ),
             ("effort", options.effort.as_deref()),
         ] {
             if let Some(value) = value {
@@ -436,6 +444,15 @@ pub fn model_choices(
         }
     }
     (default, models)
+}
+
+/// The mode a new chat starts in, not the last one's (windowdrafts.default_mode): Codex's manual, else auto.
+pub fn default_mode(model: Option<&str>) -> &'static str {
+    if permission_modes(model).len() == 3 {
+        "default"
+    } else {
+        "auto"
+    }
 }
 
 /// The permission modes a chat on this model can be in: (value, its words in schema/copy mode_effort).

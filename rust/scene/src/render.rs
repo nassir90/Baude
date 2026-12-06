@@ -206,10 +206,8 @@ impl SceneRenderer {
         // SAFETY: the context is current on this thread.
         let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) }.to_lowercase();
         let software = SOFTWARE.iter().any(|w| renderer.contains(w));
-        let mut render_scale = f32_or(&scene, "renderScale", 0.75).clamp(0.3, 1.0);
-        if software {
-            render_scale = render_scale.min(0.5);
-        }
+        // (as scenerender.py: the theme's renderScale, software GL or not, so both draw the same picture)
+        let render_scale = f32_or(&scene, "renderScale", 0.75).clamp(0.3, 1.0);
         let ext = gl.supported_extensions();
         let anisotropy = if ext.contains("GL_EXT_texture_filter_anisotropic")
             || ext.contains("GL_ARB_texture_filter_anisotropic")
@@ -368,7 +366,7 @@ impl SceneRenderer {
 
     /// A frame of the scene filling `width` × `height` px at `time_s` seconds (its animations and lights' cycles
     /// follow it; physics and the camera's move to a new shot follow the time between frames), from `shot`. The
-    /// image is the scene's own size: the area's times its renderScale (at most half on software GL), to be scaled
+    /// image is the scene's own size: the area's times its renderScale, to be scaled
     /// up by the caller.
     pub fn render(
         &mut self,

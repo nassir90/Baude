@@ -1,0 +1,1147 @@
+{
+ "name": "inbox_chat_asks",
+ "setup": [
+  "proj"
+ ],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$id1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$pid",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$id2",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$id2"
+      },
+      "notes": "",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "*",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "subscribe",
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "sessions",
+     "req": 2,
+     "sessions": [],
+     "server": {
+      "id": "$id1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$pid",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$id2",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$id2"
+      },
+      "notes": ":da39a3ee5e6b",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "*",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "start",
+    "cwd": "$SB/home/proj",
+    "req": 3
+   },
+   "answers": [
+    {
+     "op": "started",
+     "req": 3,
+     "session": {
+      "id": "$id3",
+      "title": null,
+      "cwd": "$SB/home/proj",
+      "model": null,
+      "effort": null,
+      "fast": false,
+      "mode": "default",
+      "group": "alpha",
+      "created": "$time",
+      "said": "$time",
+      "updated": "$time",
+      "size": 0,
+      "state": "stopped",
+      "prompts": 0,
+      "cli_id": null,
+      "transcript": null,
+      "archived": false,
+      "draft": false,
+      "written": null,
+      "subagents": 0,
+      "commands": [],
+      "running_tasks": [],
+      "cut": null,
+      "bot": null,
+      "rotated": null,
+      "task_asks": [],
+      "task_runs": [],
+      "autofix": null,
+      "acting": false,
+      "doing": [],
+      "peeks": [],
+      "context": null,
+      "on_phone": false,
+      "fork_from": null,
+      "spawned_by": null,
+      "bot_of": null,
+      "browser": {
+       "id": "$id4",
+       "name": "Chats"
+      },
+      "bot_child_archive_at": null,
+      "task_run": null,
+      "desktop": false,
+      "elsewhere": false,
+      "start_key": null,
+      "account": null,
+      "account_gone": false,
+      "account_disabled": false,
+      "account_exhausted": false,
+      "account_resets": null,
+      "resume_at": null,
+      "held": [],
+      "senders": 0,
+      "always_allow": [],
+      "ended": null,
+      "seen": null,
+      "asks": []
+     },
+     "forked": false
+    }
+   ],
+   "events": [
+    "sessions"
+   ],
+   "events_seen": [
+    "sessions"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "tools",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "as": "$id3",
+    "req": 4
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 4,
+     "server": {
+      "id": "$id1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$pid",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$id2",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$id2"
+      },
+      "notes": ":da39a3ee5e6b",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "*",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "tools",
+   "send": {
+    "op": "inbox_raise",
+    "session": "$id3",
+    "title": "First ask",
+    "body": "First ask, in words.",
+    "buttons": [
+     {
+      "label": "OK"
+     }
+    ],
+    "req": 5
+   },
+   "answers": [
+    {
+     "op": "inbox_raised",
+     "req": 5,
+     "ask": "$id5",
+     "version": 1
+    }
+   ],
+   "events": [
+    "inbox_changed"
+   ],
+   "events_seen": [
+    "inbox_changed"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "tools",
+   "send": {
+    "op": "inbox_raise",
+    "session": "$id3",
+    "title": "Second ask",
+    "body": "Second ask, in words.",
+    "buttons": [
+     {
+      "label": "OK"
+     }
+    ],
+    "req": 6
+   },
+   "answers": [
+    {
+     "op": "inbox_raised",
+     "req": 6,
+     "ask": "$id6",
+     "version": 1
+    }
+   ],
+   "events": [
+    "inbox_changed"
+   ],
+   "events_seen": [
+    "inbox_changed"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "tools",
+   "send": {
+    "op": "inbox_raise",
+    "session": "$id3",
+    "title": "Third ask",
+    "body": "Third ask, in words.",
+    "buttons": [
+     {
+      "label": "OK"
+     }
+    ],
+    "req": 7
+   },
+   "answers": [
+    {
+     "op": "inbox_raised",
+     "req": 7,
+     "ask": "$id7",
+     "version": 1
+    }
+   ],
+   "events": [
+    "inbox_changed"
+   ],
+   "events_seen": [
+    "inbox_changed"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "tools",
+   "send": {
+    "op": "inbox_raise",
+    "session": "$id3",
+    "title": "Fourth ask",
+    "body": "Fourth ask, in words.",
+    "buttons": [
+     {
+      "label": "OK"
+     }
+    ],
+    "req": 8
+   },
+   "answers": [
+    {
+     "op": "inbox_raised",
+     "req": 8,
+     "ask": "$id8",
+     "version": 1
+    }
+   ],
+   "events": [
+    "inbox_changed"
+   ],
+   "events_seen": [
+    "inbox_changed"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox",
+    "req": 9
+   },
+   "answers": [
+    {
+     "op": "inbox_reply",
+     "req": 9,
+     "asks": [
+      {
+       "id": "$id5",
+       "session": "$id3",
+       "bot": null,
+       "chat": null,
+       "task": null,
+       "task_name": null,
+       "run": null,
+       "at": "$time",
+       "status": "waiting",
+       "versions": [
+        {
+         "n": 1,
+         "at": "$time",
+         "by": null,
+         "title": "First ask",
+         "body": "First ask, in words.",
+         "pictures": [],
+         "buttons": [
+          {
+           "label": "OK",
+           "style": "secondary"
+          }
+         ],
+         "form": []
+        }
+       ],
+       "proposal": null,
+       "sent_to": null,
+       "sent_to_name": null,
+       "answer": null,
+       "draft": null
+      },
+      {
+       "id": "$id6",
+       "session": "$id3",
+       "bot": null,
+       "chat": null,
+       "task": null,
+       "task_name": null,
+       "run": null,
+       "at": "$time",
+       "status": "waiting",
+       "versions": [
+        {
+         "n": 1,
+         "at": "$time",
+         "by": null,
+         "title": "Second ask",
+         "body": "Second ask, in words.",
+         "pictures": [],
+         "buttons": [
+          {
+           "label": "OK",
+           "style": "secondary"
+          }
+         ],
+         "form": []
+        }
+       ],
+       "proposal": null,
+       "sent_to": null,
+       "sent_to_name": null,
+       "answer": null,
+       "draft": null
+      },
+      {
+       "id": "$id7",
+       "session": "$id3",
+       "bot": null,
+       "chat": null,
+       "task": null,
+       "task_name": null,
+       "run": null,
+       "at": "$time",
+       "status": "waiting",
+       "versions": [
+        {
+         "n": 1,
+         "at": "$time",
+         "by": null,
+         "title": "Third ask",
+         "body": "Third ask, in words.",
+         "pictures": [],
+         "buttons": [
+          {
+           "label": "OK",
+           "style": "secondary"
+          }
+         ],
+         "form": []
+        }
+       ],
+       "proposal": null,
+       "sent_to": null,
+       "sent_to_name": null,
+       "answer": null,
+       "draft": null
+      },
+      {
+       "id": "$id8",
+       "session": "$id3",
+       "bot": null,
+       "chat": null,
+       "task": null,
+       "task_name": null,
+       "run": null,
+       "at": "$time",
+       "status": "waiting",
+       "versions": [
+        {
+         "n": 1,
+         "at": "$time",
+         "by": null,
+         "title": "Fourth ask",
+         "body": "Fourth ask, in words.",
+         "pictures": [],
+         "buttons": [
+          {
+           "label": "OK",
+           "style": "secondary"
+          }
+         ],
+         "form": []
+        }
+       ],
+       "proposal": null,
+       "sent_to": null,
+       "sent_to_name": null,
+       "answer": null,
+       "draft": null
+      }
+     ]
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "tools",
+   "send": {
+    "op": "inbox_thread_reply",
+    "ask": "$id5",
+    "text": "a reply",
+    "req": 10
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 10,
+     "error": "Nothing's been written under this ask to reply to"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_send_now",
+    "ask": "$id5",
+    "comment": "send it",
+    "req": 11
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 11,
+     "error": "no pending comment"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "tools",
+   "send": {
+    "op": "inbox_withdraw",
+    "session": "$id3",
+    "ask": "$id6",
+    "req": 12
+   },
+   "answers": [
+    {
+     "op": "inbox_done",
+     "req": 12,
+     "ask": "$id6"
+    }
+   ],
+   "events": [
+    "inbox_changed"
+   ],
+   "events_seen": [
+    "inbox_changed"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_dismiss",
+    "ask": "$id7",
+    "req": 13
+   },
+   "answers": [
+    {
+     "op": "inbox_done",
+     "req": 13,
+     "ask": "$id7"
+    }
+   ],
+   "events": [
+    "inbox_changed",
+    "sessions",
+    "turn_ended"
+   ],
+   "events_seen": [
+    "inbox_changed",
+    "sessions",
+    "turn_ended"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_remove",
+    "ask": "$id7",
+    "req": 14
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 14,
+     "error": "Only a stopped ask can be removed"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_route",
+    "ask": "$id8",
+    "note": "to someone",
+    "req": 15
+   },
+   "answers": [
+    {
+     "op": "inbox_done",
+     "req": 15,
+     "ask": "$id8"
+    }
+   ],
+   "events": [
+    "inbox_changed"
+   ],
+   "events_seen": [
+    "inbox_changed"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_picture",
+    "ask": "$id8",
+    "version": 1,
+    "name": "none.png",
+    "req": 16
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 16,
+     "error": "no picture none.png"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "draft_save",
+    "ask": "$id8",
+    "text": "an answer half written",
+    "epoch": 0,
+    "req": 17
+   },
+   "answers": [
+    {
+     "op": "draft_saved",
+     "req": 17,
+     "ask": "$id8",
+     "draft": {
+      "text": "an answer half written",
+      "rev": 1,
+      "epoch": 0,
+      "sent": null,
+      "head": null,
+      "at": "$time"
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_press",
+    "ask": "$id8",
+    "button": 0,
+    "values": {},
+    "req": 18
+   },
+   "answers": [
+    {
+     "op": "inbox_done",
+     "req": 18,
+     "ask": "$id8"
+    }
+   ],
+   "events": [
+    "inbox_changed",
+    "sessions",
+    "turn_ended"
+   ],
+   "events_seen": [
+    "inbox_changed",
+    "sessions",
+    "turn_ended"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox",
+    "req": 19
+   },
+   "answers": [
+    {
+     "op": "inbox_reply",
+     "req": 19,
+     "asks": [
+      {
+       "id": "$id5",
+       "session": "$id3",
+       "bot": null,
+       "chat": null,
+       "task": null,
+       "task_name": null,
+       "run": null,
+       "at": "$time",
+       "status": "waiting",
+       "versions": [
+        {
+         "n": 1,
+         "at": "$time",
+         "by": null,
+         "title": "First ask",
+         "body": "First ask, in words.",
+         "pictures": [],
+         "buttons": [
+          {
+           "label": "OK",
+           "style": "secondary"
+          }
+         ],
+         "form": []
+        }
+       ],
+       "proposal": null,
+       "sent_to": null,
+       "sent_to_name": null,
+       "answer": null,
+       "draft": null
+      },
+      {
+       "id": "$id6",
+       "session": "$id3",
+       "bot": null,
+       "chat": null,
+       "task": null,
+       "task_name": null,
+       "run": null,
+       "at": "$time",
+       "status": "withdrawn",
+       "versions": [
+        {
+         "n": 1,
+         "at": "$time",
+         "by": null,
+         "title": "Second ask",
+         "body": "Second ask, in words.",
+         "pictures": [],
+         "buttons": [
+          {
+           "label": "OK",
+           "style": "secondary"
+          }
+         ],
+         "form": []
+        }
+       ],
+       "proposal": null,
+       "sent_to": null,
+       "sent_to_name": null,
+       "answer": null,
+       "draft": null
+      },
+      {
+       "id": "$id7",
+       "session": "$id3",
+       "bot": null,
+       "chat": null,
+       "task": null,
+       "task_name": null,
+       "run": null,
+       "at": "$time",
+       "status": "answered",
+       "versions": [
+        {
+         "n": 1,
+         "at": "$time",
+         "by": null,
+         "title": "Third ask",
+         "body": "Third ask, in words.",
+         "pictures": [],
+         "buttons": [
+          {
+           "label": "OK",
+           "style": "secondary"
+          }
+         ],
+         "form": []
+        }
+       ],
+       "proposal": null,
+       "sent_to": null,
+       "sent_to_name": null,
+       "answer": {
+        "button": -2,
+        "label": "",
+        "values": {},
+        "dismissed": true,
+        "by": null,
+        "at": "$time"
+       },
+       "draft": null
+      },
+      {
+       "id": "$id8",
+       "session": "$id3",
+       "bot": null,
+       "chat": null,
+       "task": null,
+       "task_name": null,
+       "run": null,
+       "at": "$time",
+       "status": "answered",
+       "versions": [
+        {
+         "n": 1,
+         "at": "$time",
+         "by": null,
+         "title": "Fourth ask",
+         "body": "Fourth ask, in words.",
+         "pictures": [],
+         "buttons": [
+          {
+           "label": "OK",
+           "style": "secondary"
+          }
+         ],
+         "form": []
+        }
+       ],
+       "proposal": null,
+       "sent_to": null,
+       "sent_to_name": null,
+       "answer": {
+        "button": 0,
+        "label": "OK",
+        "values": {},
+        "by": null,
+        "at": "$time"
+       },
+       "draft": {
+        "text": "an answer half written",
+        "rev": 1,
+        "epoch": 0,
+        "sent": null,
+        "head": null,
+        "at": "$time"
+       }
+      }
+     ]
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  }
+ ]
+}

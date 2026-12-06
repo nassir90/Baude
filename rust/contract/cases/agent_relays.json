@@ -1,0 +1,341 @@
+{
+ "name": "agent_relays",
+ "setup": [
+  "proj"
+ ],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$id1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$pid",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$id2",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$id2"
+      },
+      "notes": "*",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "*",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "agent",
+   "send": {
+    "op": "agent",
+    "model": "nothing-here",
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 2,
+     "error": "ValueError: not a model run as an agent here: nothing-here"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "infer",
+   "send": {
+    "op": "infer",
+    "provider": "nothing",
+    "method": "GET",
+    "path": "/v1/models",
+    "req": 3
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 3,
+     "error": "no provider 'nothing' on alpha"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "files",
+   "send": {
+    "op": "files",
+    "method": "GET",
+    "path": "/",
+    "req": 4
+   },
+   "answers": [
+    {
+     "op": "infer_head",
+     "req": 4,
+     "status": 404,
+     "headers": {
+      "Content-Type": "application/json",
+      "Content-Length": "161"
+     }
+    },
+    {
+     "op": "infer_data",
+     "req": 4,
+     "data": "eyJlcnJvcnMiOiBbeyJjb2RlIjogIk5PVF9GT1VORCIsICJtZXNzYWdlIjogIm5vdCBhIG1vZGVsJ3MgZmlsZTogL3YyLy4uLiwgL3doZXJlLy4uLiwgL21seC8uLi4ifV0sICJlcnJvciI6ICJub3QgYSBtb2RlbCdzIGZpbGU6IC92Mi8uLi4sIC93aGVyZS8uLi4sIC9tbHgvLi4uIn0="
+    },
+    {
+     "op": "infer_end",
+     "req": 4
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 3
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "relay",
+   "send": {
+    "op": "mcp_relay",
+    "run": "nothing",
+    "name": "mesh",
+    "token": "nothing",
+    "req": 5
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 5,
+     "error": "no such agent here"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "loose",
+   "send": {
+    "op": "mcp",
+    "conn": 1,
+    "line": "{}"
+   },
+   "answers": [],
+   "events": [
+    "error"
+   ],
+   "events_seen": [
+    "error"
+   ],
+   "wait": {
+    "answers": 0
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "loose",
+   "send": {
+    "op": "mcp_close",
+    "conn": 1
+   },
+   "answers": [],
+   "events": [
+    "error"
+   ],
+   "events_seen": [
+    "error"
+   ],
+   "wait": {
+    "answers": 0
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "loose",
+   "send": {
+    "op": "mcp_line",
+    "line": "{}"
+   },
+   "answers": [],
+   "events": [
+    "error"
+   ],
+   "events_seen": [
+    "error"
+   ],
+   "wait": {
+    "answers": 0
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "loose",
+   "send": {
+    "op": "in",
+    "line": "{}"
+   },
+   "answers": [],
+   "events": [
+    "error"
+   ],
+   "events_seen": [
+    "error"
+   ],
+   "wait": {
+    "answers": 0
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "loose",
+   "send": {
+    "op": "close"
+   },
+   "answers": [],
+   "events": [
+    "error"
+   ],
+   "events_seen": [
+    "error"
+   ],
+   "wait": {
+    "answers": 0
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "loose",
+   "send": {
+    "op": "kill"
+   },
+   "answers": [],
+   "events": [
+    "error"
+   ],
+   "events_seen": [
+    "error"
+   ],
+   "wait": {
+    "answers": 0
+   }
+  }
+ ]
+}

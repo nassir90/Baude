@@ -1,0 +1,233 @@
+"""A daemon in a sandbox of its own: a temp HOME and XDG folders, a short runtime folder under /tmp, no ssh, no menu
+bar, PATH holding only the system's folders and fakes/ (claude, codex, kubectl, helm, docker, gh: the repo's tests'
+stand-ins), so nothing of the machine's own state is read, written or connected to. Used by record.py and run.py.
+
+A daemon command is any argv; it's started with --state, --socket, --name and --group appended after the literal
+word {serve} if it has one, else after the whole command (baude_headless.py serve takes them so)."""
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+TESTS = os.path.join(ROOT, "tests")
+PYTHON_DAEMON = [sys.executable, os.path.join(ROOT, "baude_headless.py"), "serve", "--no-menu-bar",
+                 "--exit-after-hours", "0"]
+FAKES = {"claude": "fake_claude.py", "kubectl": "fake_kubectl.py", "helm": "fake_kubectl.py",
+         "docker": "fake_docker.py", "gh": "fake_gh.py"}
+PING_EVERY = 4
+SYSTEM_PATH = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+
+
+def machine_names():
+    """What names this machine and its user in what a daemon says (its Bonjour name, its computer name, the user's
+    home and login): never written into a case, which is public. {placeholder: value}."""
+    out = {}
+    if sys.platform == "darwin":
+        for label, what in (("$bonjour", "LocalHostName"), ("$computer", "ComputerName")):
+            try:
+                v = subprocess.run(["scutil", "--get", what], capture_output=True, text=True, timeout=5).stdout.strip()
+            except (OSError, subprocess.TimeoutExpired):
+                v = ""
+            if v:
+                out[label] = v
+    import pwd
+    me = pwd.getpwuid(os.getuid())
+    out["$userhome"] = me.pw_dir
+    out["$user"] = me.pw_name
+    return out
+
+
+def _system_path():
+    """The system's folders, less any holding a real claude (never run here)."""
+    return [d for d in SYSTEM_PATH if os.path.isdir(d) and not os.path.exists(os.path.join(d, "claude"))]
+
+
+class Sandbox:
+    """A folder for one run: home/, xdg/{config,data,state,cache}, bin/ (the fakes), and a runtime folder under /tmp
+    short enough for a socket's path. Removed by close()."""
+
+    def __init__(self, label="c"):
+        self.root = tempfile.mkdtemp(prefix=f"baude-contract-{label}-")
+        self.run = tempfile.mkdtemp(prefix=f"bc{label}", dir="/tmp")
+        self.home = os.path.join(self.root, "home")
+        self.bin = os.path.join(self.root, "bin")
+        self.xdg = {k: os.path.join(self.root, "xdg", k) for k in ("config", "data", "state", "cache")}
+        for d in (self.home, self.bin, *self.xdg.values()):
+            os.makedirs(d)
+        for name, script in FAKES.items():
+            path = os.path.join(self.bin, name)
+            with open(path, "w") as f:
+                f.write(f"#!/bin/sh\nexec {sys.executable} {os.path.join(TESTS, script)} \"$@\"\n")
+            os.chmod(path, 0o755)
+        self.logs = os.path.join(self.root, "logs")
+        os.makedirs(self.logs)
+        self.procs = []
+
+    def env(self, **extra):
+        e = {k: v for k, v in os.environ.items() if k in ("LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "SHELL",
+                                                         "TMPDIR")}
+        e.update(HOME=self.home, XDG_CONFIG_HOME=self.xdg["config"], XDG_DATA_HOME=self.xdg["data"],
+                 XDG_STATE_HOME=self.xdg["state"], XDG_CACHE_HOME=self.xdg["cache"], XDG_RUNTIME_DIR=self.run,
+                 BAUDE_RUNTIME_DIR=self.run, BAUDE_SSH="false", BAUDE_MENU_BAR="0",
+                 BAUDE_BINS=os.path.join(self.root, "bins"), BAUDE_LAUNCHERS=os.path.join(self.root, "launchers"),
+                 BAUDE_CLAUDE=os.path.join(self.bin, "claude"), BAUDE_KUBECTL=os.path.join(self.bin, "kubectl"),
+                 BAUDE_HELM=os.path.join(self.bin, "helm"), BAUDE_DOCKER=os.path.join(self.bin, "docker"),
+                 BAUDE_UPDATE="0", BAUDE_AUTOFIX_EVERY="0",
+                 FAKE_CLAUDE_LOG=os.path.join(self.logs, "claude.log"),
+                 FAKE_KUBECTL_LOG=os.path.join(self.logs, "kubectl.log"),
+                 FAKE_DOCKER_LOG=os.path.join(self.logs, "docker.log"),
+                 FAKE_GH_STATE=os.path.join(self.root, "gh.json"),
+                 GIT_CONFIG_GLOBAL=os.path.join(self.home, ".gitconfig"), GIT_CONFIG_NOSYSTEM="1",
+                 CLAUDE_CONFIG_DIR=os.path.join(self.home, ".claude"), FAKE_CLAUDE_TRANSCRIPTS="1",
+                 PYTHONDONTWRITEBYTECODE="1", PATH=":".join([self.bin, *_system_path()]))
+        e.update(extra)
+        return e
+
+    def start(self, command, name="alpha", **extra):
+        """The daemon, its state in data/<name>, its socket run/<name>.sock: (proc, socket path), once it listens."""
+        state = os.path.join(self.xdg["data"], "baude", name)
+        sock = os.path.join(self.run, f"{name[:8]}.sock")
+        args = ["--state", state, "--socket", sock, "--name", name, "--group", name]
+        if "{serve}" in command:
+            i = command.index("{serve}")
+            argv = command[:i] + args + command[i + 1:]
+        else:
+            argv = list(command) + args
+        log = open(os.path.join(self.logs, f"daemon-{name}.log"), "ab")
+        proc = subprocess.Popen(argv, cwd=self.home, env=self.env(**extra), stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+        self.procs.append(proc)
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                raise RuntimeError(f"the daemon exited ({proc.returncode}): see {log.name}")
+            try:
+                s = socket.socket(socket.AF_UNIX)
+                s.connect(sock)
+                s.close()
+                return proc, sock
+            except OSError:
+                time.sleep(0.1)
+        raise RuntimeError(f"the daemon didn't listen on {sock} in 30 s: see {log.name}")
+
+    def stop(self, proc):
+        """proc and what it started (its own process group only: started_new_session), nothing else."""
+        if proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                proc.wait(10)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait(5)
+        try:  # (its children it left behind in its group)
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+    def close(self, keep=False):
+        for p in self.procs:
+            self.stop(p)
+        if not keep:
+            shutil.rmtree(self.root, ignore_errors=True)
+            shutil.rmtree(self.run, ignore_errors=True)
+
+
+class Client:
+    """One connection: lines out, lines in, each kept with when it came."""
+
+    def __init__(self, path):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.connect(path)
+        self.sock.settimeout(0.2)
+        self.buf = b""
+        self.inbox = []
+        self.said = time.time()
+
+    def send(self, msg):
+        self.sock.sendall((json.dumps(msg) + "\n").encode())
+        self.said = time.time()
+
+    def pump(self, wait=0.2):
+        """What's come in wait seconds: appended to inbox, and returned. A ping sent if nothing's been said for
+        PING_EVERY seconds, as every client does (the daemon takes one silent for SILENT_S for gone)."""
+        if time.time() - self.said > PING_EVERY:
+            try:
+                self.send({"op": "ping"})
+            except OSError:
+                pass
+        got, end = [], time.time() + wait
+        while True:
+            try:
+                chunk = self.sock.recv(1 << 16)
+                if not chunk:
+                    break
+                self.buf += chunk
+            except socket.timeout:
+                pass
+            while b"\n" in self.buf:
+                line, self.buf = self.buf.split(b"\n", 1)
+                if line.strip():
+                    got.append(json.loads(line))
+            if time.time() >= end:
+                break
+        self.inbox.extend(got)
+        return got
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True,
+                   env={"PATH": "/usr/bin:/bin", "HOME": cwd, "GIT_CONFIG_NOSYSTEM": "1",
+                        "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.com",
+                        "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.com",
+                        "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z"})
+
+
+def setup_proj(sb):
+    """home/proj: a git repository with two commits (fixed authors and dates, so the same hashes every run)."""
+    proj = os.path.join(sb.home, "proj")
+    os.makedirs(os.path.join(proj, "src"))
+    with open(os.path.join(proj, "README.md"), "w") as f:
+        f.write("# Fixture\n\nA project for the contract's cases.\n")
+    with open(os.path.join(proj, "src", "main.py"), "w") as f:
+        f.write("print('hello')\n")
+    _git(proj, "init", "-q", "-b", "main")
+    _git(proj, "add", "-A")
+    _git(proj, "commit", "-q", "-m", "First")
+    with open(os.path.join(proj, "src", "main.py"), "a") as f:
+        f.write("print('again')\n")
+    _git(proj, "commit", "-q", "-am", "Second")
+    with open(os.path.join(proj, "notes.txt"), "w") as f:
+        f.write("uncommitted\n")
+
+
+def setup_kube(sb):
+    """A kubeconfig naming tests/fake_kubectl.py's k3d-dev, as the Kubernetes tests have it."""
+    sys.path.insert(0, TESTS)
+    import kube_fixture
+    path = os.path.join(sb.home, ".kube", "config")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    kube_fixture.make_kubeconfig(path)
+
+
+def setup_gh(sb):
+    with open(os.path.join(sb.root, "gh.json"), "w") as f:
+        json.dump({"viewer": "fixture", "issues": [], "prs": [], "calls": []}, f)
+
+
+SETUPS = {"proj": setup_proj, "kube": setup_kube, "gh": setup_gh}

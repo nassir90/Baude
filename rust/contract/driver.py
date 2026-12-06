@@ -1,0 +1,128 @@
+"""Steps run against daemons in one sandbox: a request sent on a connection, the answers carrying its req and the
+events that came meanwhile collected. record.py drives it from scenarios.py; run.py from a case's steps."""
+import json
+import os
+import subprocess
+import sys
+import time
+
+import cases
+import sandbox
+
+TIMEOUT = 20
+
+
+class Driver:
+    def __init__(self, command, label="c", sandboxed=None):
+        self.command = command
+        self.sb = sandboxed or sandbox.Sandbox(label)
+        self.daemons, self.conns, self.reqs = {}, {}, 0
+        self.names = cases.Names({"$SB": self.sb.root, "$RUN": self.sb.run})
+        for real in (self.sb.root, self.sb.run):  # (macOS's /private/var/... and /private/tmp/... for the same)
+            self.names.paths.insert(0, ("/private" + real, "$SB" if real == self.sb.root else "$RUN"))
+        self.names.paths.append((sandbox.ROOT, "$CHECKOUT"))
+        self.names.paths.extend((real, label) for label, real in sandbox.machine_names().items())
+        self.names.exact = {sandbox.socket.gethostname(): "$hostname"}
+        self.names.back["$hostname"] = sandbox.socket.gethostname()
+        self.names.paths.sort(key=lambda p: -len(p[0]))
+        self.steps, self.late = [], []
+
+    def setup(self, names):
+        for n in names:
+            sandbox.SETUPS[n](self.sb)
+
+    def daemon(self, name="alpha"):
+        if name not in self.daemons:
+            self.daemons[name] = self.sb.start(self.command, name)
+        return self.daemons[name]
+
+    def conn(self, daemon="alpha", conn="main"):
+        key = (daemon, conn)
+        if key not in self.conns:
+            self.conns[key] = sandbox.Client(self.daemon(daemon)[1])
+        return self.conns[key]
+
+    def drop(self, daemon="alpha", conn="main"):
+        if (c := self.conns.pop((daemon, conn), None)) is not None:
+            c.close()
+
+    def stop_daemon(self, name="alpha"):
+        for key in [k for k in self.conns if k[0] == name]:
+            self.drop(*key)
+        if (d := self.daemons.pop(name, None)) is not None:
+            self.sb.stop(d[0])
+        self.steps.append({"daemon": name, "conn": "main", "send": {"op": "_stop_daemon"}, "answers": [],
+                           "events": [], "wait": {"answers": 0}})
+
+    def bind_file(self, path, daemon="alpha", conn="main"):
+        """A JSON file the sandbox's processes wrote (a task's script: its run's id and token), waited for, its values
+        taken as placeholders so later steps can send them; kept as a step ({"op": "_bind_file"}) whose answer is it."""
+        real = self.names.denorm(path)
+        deadline = time.time() + TIMEOUT
+        while not os.path.exists(real) and time.time() < deadline:
+            time.sleep(0.1)
+        with open(real) as f:
+            got = json.load(f)
+        self.steps.append({"daemon": daemon, "conn": conn, "send": {"op": "_bind_file", "path": self.names.norm(real)},
+                           "answers": [self.names.norm(got)], "events": [], "wait": {"answers": 1}})
+        return got
+
+    def step(self, send, daemon="alpha", conn="main", answers=None, until=None, quiet=0.6, timeout=TIMEOUT,
+             normalised=False, req=True):
+        """send (as this run's values, or normalised: a case's) on conn; its answers and the events meanwhile.
+        answers: how many to wait for (None: at least one, then quiet seconds of nothing more); until: an event's
+        signature to wait for too. The step is kept (normalised) in self.steps; its answers returned as they came."""
+        c = self.conn(daemon, conn)
+        msg = self.names.denorm(send) if normalised else dict(send)
+        if "req" not in msg and msg.get("op") != "ping" and req and not (normalised and "req" not in send):
+            self.reqs += 1
+            msg["req"] = self.reqs
+        req = msg.get("req")
+        c.send(msg)
+        got, events, start, last = [], [], time.time(), time.time()
+        seen_until = until is None
+        while time.time() - start < timeout:
+            new = c.pump(0.1)
+            for other in self.conns.values():
+                if other is not c:
+                    for m in other.pump(0):
+                        if m.get("op") not in cases.IGNORED_EVENTS:
+                            events.append(m)
+            for m in new:
+                if m.get("op") in cases.IGNORED_EVENTS:
+                    continue
+                last = time.time()
+                if req is not None and m.get("req") == req:
+                    got.append(m)
+                elif m.get("req") is not None:
+                    self.late.append(m)
+                else:
+                    events.append(m)
+                    if until is not None and cases.signature(m) == until:
+                        seen_until = True
+            if not seen_until:
+                continue
+            if answers is not None:
+                if len(got) >= answers and time.time() - last >= min(quiet, 0.3):
+                    break
+            elif (got or req is None) and time.time() - last >= quiet:
+                break
+            elif not got and time.time() - start >= quiet * 4 and answers == 0:
+                break
+        norm_send = send if normalised else self.names.norm_send(msg)
+        self.steps.append({"daemon": daemon, "conn": conn, "send": norm_send,
+                           "answers": [self.names.norm(m) for m in got],
+                           "events": sorted({cases.signature(m) for m in events}),
+                           "wait": {"answers": len(got), **({"until": until} if until else {}),
+                                    **({"timeout": timeout} if timeout != TIMEOUT else {})}})
+        if os.environ.get("CONTRACT_TRACE"):
+            print(f">> {daemon}/{conn} {str(msg)[:200]}", file=sys.stderr)
+            for m in got:
+                print(f"   << {str(m)[:400]}", file=sys.stderr)
+            print(f"   events {self.steps[-1]['events']}", file=sys.stderr)
+        return got, events
+
+    def close(self, keep=False):
+        for c in self.conns.values():
+            c.close()
+        self.sb.close(keep)

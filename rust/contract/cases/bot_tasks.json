@@ -1,0 +1,1812 @@
+{
+ "name": "bot_tasks",
+ "setup": [
+  "proj"
+ ],
+ "daemons": [
+  "alpha"
+ ],
+ "steps": [
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "version": 57,
+    "req": 1
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 1,
+     "server": {
+      "id": "$id1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$pid",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$id2",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$id2"
+      },
+      "notes": "*",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "*",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "subscribe",
+    "req": 2
+   },
+   "answers": [
+    {
+     "op": "sessions",
+     "req": 2,
+     "sessions": [],
+     "server": {
+      "id": "$id1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$pid",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$id2",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$id2"
+      },
+      "notes": ":da39a3ee5e6b",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "*",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "start",
+    "cwd": "$SB/home/proj",
+    "req": 3
+   },
+   "answers": [
+    {
+     "op": "started",
+     "req": 3,
+     "session": {
+      "id": "$id3",
+      "title": null,
+      "cwd": "$SB/home/proj",
+      "model": null,
+      "effort": null,
+      "fast": false,
+      "mode": "default",
+      "group": "alpha",
+      "created": "$time",
+      "said": "$time",
+      "updated": "$time",
+      "size": 0,
+      "state": "stopped",
+      "prompts": 0,
+      "cli_id": null,
+      "transcript": null,
+      "archived": false,
+      "draft": false,
+      "written": null,
+      "subagents": 0,
+      "commands": [],
+      "running_tasks": [],
+      "cut": null,
+      "bot": null,
+      "rotated": null,
+      "task_asks": [],
+      "task_runs": [],
+      "autofix": null,
+      "acting": false,
+      "doing": [],
+      "peeks": [],
+      "context": null,
+      "on_phone": false,
+      "fork_from": null,
+      "spawned_by": null,
+      "bot_of": null,
+      "browser": {
+       "id": "$id4",
+       "name": "Chats"
+      },
+      "bot_child_archive_at": null,
+      "task_run": null,
+      "desktop": false,
+      "elsewhere": false,
+      "start_key": null,
+      "account": null,
+      "account_gone": false,
+      "account_disabled": false,
+      "account_exhausted": false,
+      "account_resets": null,
+      "resume_at": null,
+      "held": [],
+      "senders": 0,
+      "always_allow": [],
+      "ended": null,
+      "seen": null,
+      "asks": []
+     },
+     "forked": false
+    }
+   ],
+   "events": [
+    "sessions"
+   ],
+   "events_seen": [
+    "sessions"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot",
+    "session": "$id3",
+    "bot": {
+     "name": "Fixture Bot"
+    },
+    "req": 4
+   },
+   "answers": [
+    {
+     "op": "bot_set",
+     "req": 4,
+     "session": {
+      "id": "$id3",
+      "title": null,
+      "cwd": "$SB/home/proj",
+      "model": null,
+      "effort": null,
+      "fast": false,
+      "mode": "default",
+      "group": "alpha",
+      "created": "$time",
+      "said": "$time",
+      "updated": "$time",
+      "size": 0,
+      "state": "stopped",
+      "prompts": 0,
+      "cli_id": null,
+      "transcript": null,
+      "archived": false,
+      "draft": false,
+      "written": null,
+      "subagents": 0,
+      "commands": [],
+      "running_tasks": [],
+      "cut": null,
+      "bot": {
+       "name": "Fixture Bot",
+       "since": "$time",
+       "picture": null
+      },
+      "rotated": null,
+      "task_asks": [],
+      "task_runs": [],
+      "autofix": null,
+      "acting": false,
+      "doing": [],
+      "peeks": [],
+      "context": null,
+      "on_phone": false,
+      "fork_from": null,
+      "spawned_by": null,
+      "bot_of": null,
+      "browser": {
+       "id": "$id3",
+       "name": "Fixture Bot"
+      },
+      "bot_child_archive_at": null,
+      "task_run": null,
+      "desktop": false,
+      "elsewhere": false,
+      "start_key": null,
+      "account": null,
+      "account_gone": false,
+      "account_disabled": false,
+      "account_exhausted": false,
+      "account_resets": null,
+      "resume_at": null,
+      "held": [],
+      "senders": 0,
+      "always_allow": [],
+      "ended": null,
+      "seen": null,
+      "asks": []
+     }
+    }
+   ],
+   "events": [
+    "sessions"
+   ],
+   "events_seen": [
+    "sessions"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_picture",
+    "session": "$id3",
+    "req": 5
+   },
+   "answers": [
+    {
+     "op": "bot_picture",
+     "req": 5,
+     "session": "$id3",
+     "picture": null
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "memory",
+    "session": "$id3",
+    "req": 6
+   },
+   "answers": [
+    {
+     "op": "memory",
+     "req": 6,
+     "session": "$id3",
+     "text": "",
+     "seen": "",
+     "mtime": "$id5",
+     "path": "$SB/xdg/data/baude/alpha/bots/Fixture Bot/docs/Home.md"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "memory",
+    "session": "$id3",
+    "text": "# Fixture Bot\n\n- remembers things\n",
+    "base_mtime": "$id5",
+    "req": 7
+   },
+   "answers": [
+    {
+     "op": "memory",
+     "req": 7,
+     "session": "$id3",
+     "text": "# Fixture Bot\n\n- remembers things\n",
+     "seen": "",
+     "mtime": "$id6",
+     "path": "$SB/xdg/data/baude/alpha/bots/Fixture Bot/docs/Home.md"
+    }
+   ],
+   "events": [
+    "sessions"
+   ],
+   "events_seen": [
+    "sessions"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "memory",
+    "session": "$id3",
+    "req": 8
+   },
+   "answers": [
+    {
+     "op": "memory",
+     "req": 8,
+     "session": "$id3",
+     "text": "# Fixture Bot\n\n- remembers things\n",
+     "seen": "",
+     "mtime": "$id6",
+     "path": "$SB/xdg/data/baude/alpha/bots/Fixture Bot/docs/Home.md"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_docs",
+    "session": "$id3",
+    "action": "list",
+    "req": 9
+   },
+   "answers": [
+    {
+     "op": "bot_docs",
+     "req": 9,
+     "session": "$id3",
+     "entries": [
+      {
+       "path": "Home.md",
+       "directory": false
+      }
+     ]
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_docs",
+    "session": "$id3",
+    "action": "write",
+    "path": "Home.md",
+    "text": "# Home\n",
+    "req": 10
+   },
+   "answers": [
+    {
+     "op": "bot_docs",
+     "req": 10,
+     "session": "$id3",
+     "path": "Home.md",
+     "text": "# Home\n"
+    }
+   ],
+   "events": [
+    "sessions"
+   ],
+   "events_seen": [
+    "sessions"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_docs",
+    "session": "$id3",
+    "action": "read",
+    "path": "Home.md",
+    "req": 11
+   },
+   "answers": [
+    {
+     "op": "bot_docs",
+     "req": 11,
+     "session": "$id3",
+     "path": "Home.md",
+     "text": "# Home\n"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot_docs",
+    "session": "$id3",
+    "action": "list",
+    "review": true,
+    "req": 12
+   },
+   "answers": [
+    {
+     "op": "bot_docs",
+     "req": 12,
+     "session": "$id3",
+     "entries": [
+      {
+       "path": "Home.md",
+       "directory": false
+      }
+     ],
+     "changes": {
+      "Home.md": "edited"
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "tasks",
+    "session": "$id3",
+    "req": 13
+   },
+   "answers": [
+    {
+     "op": "tasks",
+     "req": 13,
+     "session": "$id3",
+     "tasks": [],
+     "inline": [],
+     "clock": {
+      "zone": "GMT",
+      "offset": 0
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "tasks",
+    "session": "$id3",
+    "set": {
+     "id": "t1",
+     "name": "Echo",
+     "runtime": "shell",
+     "script": "echo hello from the task"
+    },
+    "req": 14
+   },
+   "answers": [
+    {
+     "op": "tasks",
+     "req": 14,
+     "session": "$id3",
+     "tasks": [
+      {
+       "id": "$id7",
+       "name": "Echo",
+       "runtime": "shell",
+       "version": "5160a7f03f70",
+       "form": [],
+       "triggers": [],
+       "variables": [],
+       "bindings": {},
+       "notify_failure": true,
+       "notify_exit": false,
+       "timeout_s": 3600,
+       "paused": false,
+       "fallback": true,
+       "last": null,
+       "next": null
+      }
+     ],
+     "inline": [],
+     "clock": {
+      "zone": "GMT",
+      "offset": 0
+     },
+     "saved": "t1"
+    }
+   ],
+   "events": [
+    "sessions"
+   ],
+   "events_seen": [
+    "sessions"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task",
+    "session": "$id3",
+    "id": "$id7",
+    "script": true,
+    "req": 15
+   },
+   "answers": [
+    {
+     "op": "task",
+     "req": 15,
+     "session": "$id3",
+     "task": {
+      "id": "$id7",
+      "name": "Echo",
+      "runtime": "shell",
+      "version": "5160a7f03f70",
+      "form": [],
+      "triggers": [],
+      "variables": [],
+      "bindings": {},
+      "notify_failure": true,
+      "notify_exit": false,
+      "timeout_s": 3600,
+      "paused": false,
+      "fallback": true,
+      "last": null,
+      "next": null,
+      "script": "echo hello from the task"
+     },
+     "runs": [],
+     "clock": {
+      "zone": "GMT",
+      "offset": 0
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "run_task",
+    "session": "$id3",
+    "id": "$id7",
+    "req": 16
+   },
+   "answers": [
+    {
+     "op": "task_started",
+     "req": 16,
+     "session": "$id3",
+     "run": {
+      "id": "$id8",
+      "task": "t1",
+      "name": "Echo",
+      "version": "5160a7f03f70",
+      "trigger": null,
+      "kind": "manual",
+      "payload": null,
+      "inputs": {},
+      "status": "running",
+      "started": "$time",
+      "offset": 0,
+      "asks": 0,
+      "command": "/bin/sh '$SB/xdg/data/baude/alpha/bots/Fixture Bot/tasks/scripts/5160a7f03f70.sh'"
+     }
+    }
+   ],
+   "events": [
+    "sessions"
+   ],
+   "events_seen": [
+    "sessions"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_choices",
+    "session": "$id3",
+    "type": "model",
+    "req": 17
+   },
+   "answers": [
+    {
+     "op": "task_choices",
+     "req": 17,
+     "session": "$id3",
+     "type": "model",
+     "choices": []
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_choices",
+    "session": "$id3",
+    "type": "host",
+    "req": 18
+   },
+   "answers": [
+    {
+     "op": "task_choices",
+     "req": 18,
+     "session": "$id3",
+     "type": "host",
+     "choices": [
+      {
+       "binding": {
+        "value": "alpha",
+        "label": "alpha"
+       },
+       "detail": "This host"
+      }
+     ]
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_bind",
+    "session": "$id3",
+    "id": "$id7",
+    "name": "nothing",
+    "binding": null,
+    "req": 19
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 19,
+     "error": "No such variable"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "run_task",
+    "session": "$id3",
+    "script": "import json, os, time\nwith open(os.path.join(os.environ[\"HOME\"], \"run.json\"), \"w\") as f:\n    json.dump({\"run\": os.environ[\"BAUDE_TASK_RUN\"], \"token\": os.environ[\"BAUDE_TASK_TOKEN\"]}, f)\nprint(\"started\", flush=True)\ntime.sleep(float(os.environ.get(\"HOLD_S\", \"25\")))\nprint(\"done\", flush=True)\n",
+    "name": "Holder",
+    "timeout_s": 60,
+    "req": 20
+   },
+   "answers": [
+    {
+     "op": "task_started",
+     "req": 20,
+     "session": "$id3",
+     "run": {
+      "id": "$id9",
+      "task": "inline",
+      "name": "Holder",
+      "version": "041e8823fccc",
+      "trigger": null,
+      "kind": "manual",
+      "payload": null,
+      "inputs": {},
+      "status": "running",
+      "started": "$time",
+      "offset": 0,
+      "asks": 0,
+      "command": "/opt/homebrew/opt/python@3.15/bin/python3.15 -u '$SB/xdg/data/baude/alpha/bots/Fixture Bot/tasks/scripts/041e8823fccc.py'"
+     }
+    }
+   ],
+   "events": [
+    "sessions"
+   ],
+   "events_seen": [
+    "sessions"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "_bind_file",
+    "path": "$SB/home/run.json"
+   },
+   "answers": [
+    {
+     "run": "$id9",
+     "token": "$id10"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "task",
+   "send": {
+    "op": "hello",
+    "client": "tool",
+    "task": {
+     "run": "$id9",
+     "token": "$id10"
+    },
+    "req": 21
+   },
+   "answers": [
+    {
+     "op": "hello",
+     "req": 21,
+     "server": {
+      "id": "$id1",
+      "name": "alpha",
+      "group": "alpha",
+      "version": 57,
+      "traces": true,
+      "models": [],
+      "host": "$hostname",
+      "home": "$SB/home",
+      "pid": "$pid",
+      "checkout": "$CHECKOUT",
+      "groups": [
+       "alpha"
+      ],
+      "init": null,
+      "commit": "$id2",
+      "made": "$time",
+      "behind": 0,
+      "heads": [],
+      "update": null,
+      "restart": null,
+      "providers": [],
+      "mesh": {
+       "members": [],
+       "links": [],
+       "proxy": null,
+       "inactive": [],
+       "found": [],
+       "gone": [],
+       "newest": "$id2"
+      },
+      "notes": "*",
+      "edits": "",
+      "telemetry": {
+       "on": true,
+       "line_profiler": false,
+       "line_profiling": false,
+       "profiling": [
+        {
+         "app": "host",
+         "functions": [
+          "baudelib.serverrun.ServerRunning.handle"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "baude",
+         "functions": [
+          "windowview.WindowView.load_history",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        },
+        {
+         "app": "record",
+         "functions": [
+          "recordstore.Store.take",
+          "markdownview.markdown_parse"
+         ],
+         "default": true,
+         "picked": [],
+         "error": null
+        }
+       ],
+       "trace_memory": false,
+       "machine": true
+      },
+      "front": [],
+      "health": {
+       "items": [],
+       "memory": {
+        "total": 17179869184,
+        "host": "*",
+        "agents": 0
+       }
+      },
+      "usage_alerts": [],
+      "tool_names": {
+       "servers": {
+        "mesh": "Mesh",
+        "chat": "Chat",
+        "host": "Host",
+        "emission": "Emission",
+        "multiplex": "Multiplex",
+        "baude": "Baude",
+        "meta": "Meta",
+        "signal": "Signal"
+       },
+       "tools": {
+        "mcp__emission__tabs_context": "Tabs",
+        "mcp__emission__javascript_tool": "Run JavaScript",
+        "mcp__emission__save_pdf": "Save as PDF",
+        "mcp__mesh__call_op": "Call operation"
+       }
+      }
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "task",
+   "send": {
+    "op": "task_report",
+    "run": "$id9",
+    "token": "$id10",
+    "say": "halfway there",
+    "req": 22
+   },
+   "answers": [
+    {
+     "op": "task_reported",
+     "req": 22
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "task",
+   "send": {
+    "op": "task_report",
+    "run": "$id9",
+    "token": "$id10",
+    "secret": "hunter22",
+    "req": 23
+   },
+   "answers": [
+    {
+     "op": "task_reported",
+     "req": 23
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "task",
+   "send": {
+    "op": "task_report",
+    "run": "$id9",
+    "token": "$id10",
+    "say": "the password is hunter22",
+    "req": 24
+   },
+   "answers": [
+    {
+     "op": "task_reported",
+     "req": 24
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "task",
+   "send": {
+    "op": "inbox_raise",
+    "run": "$id9",
+    "token": "$id10",
+    "title": "Approve the fixture",
+    "body": "Shall it go on?",
+    "buttons": [
+     {
+      "label": "Yes",
+      "style": "primary"
+     },
+     {
+      "label": "No"
+     }
+    ],
+    "req": 25
+   },
+   "answers": [
+    {
+     "op": "inbox_raised",
+     "req": 25,
+     "ask": "$id11",
+     "version": 1
+    }
+   ],
+   "events": [
+    "inbox_changed"
+   ],
+   "events_seen": [
+    "inbox_changed"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox",
+    "req": 26
+   },
+   "answers": [
+    {
+     "op": "inbox_reply",
+     "req": 26,
+     "asks": [
+      {
+       "id": "$id11",
+       "session": "$id3",
+       "bot": "Fixture Bot",
+       "task": "inline",
+       "task_name": "Holder",
+       "run": "$id9",
+       "at": "$time",
+       "status": "waiting",
+       "versions": [
+        {
+         "n": 1,
+         "at": "$time",
+         "by": null,
+         "title": "Approve the fixture",
+         "body": "Shall it go on?",
+         "pictures": [],
+         "buttons": [
+          {
+           "label": "Yes",
+           "style": "primary"
+          },
+          {
+           "label": "No",
+           "style": "secondary"
+          }
+         ],
+         "form": []
+        }
+       ],
+       "proposal": null,
+       "sent_to": null,
+       "sent_to_name": null,
+       "answer": null,
+       "draft": null
+      }
+     ]
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "task",
+   "send": {
+    "op": "inbox_wait",
+    "run": "$id9",
+    "token": "$id10",
+    "ask": "$id11",
+    "timeout": 0,
+    "req": 27
+   },
+   "answers": [
+    {
+     "op": "inbox_answered",
+     "req": 27,
+     "ask": "$id11",
+     "status": "waiting",
+     "answer": null
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "task",
+   "send": {
+    "op": "inbox_revise",
+    "run": "$id9",
+    "token": "$id10",
+    "ask": "$id11",
+    "body": "Shall it go on, really?",
+    "req": 28
+   },
+   "answers": [
+    {
+     "op": "inbox_raised",
+     "req": 28,
+     "ask": "$id11",
+     "version": 2
+    }
+   ],
+   "events": [
+    "inbox_changed"
+   ],
+   "events_seen": [
+    "inbox_changed"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_say",
+    "ask": "$id11",
+    "text": "Looking at it",
+    "req": 29
+   },
+   "answers": [
+    {
+     "op": "inbox_done",
+     "req": 29,
+     "ask": "$id11"
+    }
+   ],
+   "events": [
+    "inbox_changed",
+    "sessions",
+    "turn_ended"
+   ],
+   "events_seen": [
+    "inbox_changed",
+    "sessions",
+    "turn_ended"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "inbox_press",
+    "ask": "$id11",
+    "button": 0,
+    "req": 30
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 30,
+     "error": "That ask isn't waiting any more"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "task",
+   "send": {
+    "op": "inbox_wait",
+    "run": "$id9",
+    "token": "$id10",
+    "ask": "$id11",
+    "timeout": 2,
+    "req": 31
+   },
+   "answers": [
+    {
+     "op": "inbox_answered",
+     "req": 31,
+     "ask": "$id11",
+     "status": "answered",
+     "answer": {
+      "button": -1,
+      "label": "",
+      "values": {},
+      "text": "Looking at it",
+      "by": null,
+      "at": "$time"
+     }
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "task",
+   "send": {
+    "op": "task_ask",
+    "run": "$id9",
+    "token": "$id10",
+    "text": "Which colour?",
+    "form": [
+     {
+      "name": "colour",
+      "type": "choice",
+      "choices": [
+       "red",
+       "blue"
+      ]
+     }
+    ],
+    "req": 32
+   },
+   "answers": [
+    {
+     "op": "task_answer",
+     "req": 32,
+     "text": "",
+     "values": {
+      "colour": "blue"
+     }
+    }
+   ],
+   "events": [
+    "sessions",
+    "turn_ended"
+   ],
+   "events_seen": [
+    "sessions",
+    "turn_ended"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "task",
+   "send": {
+    "op": "decide",
+    "run": "$id9",
+    "token": "$id10",
+    "questions": {
+     "fine": {
+      "type": "noul",
+      "instructions": "Is it fine?"
+     }
+    },
+    "req": 33
+   },
+   "answers": [
+    {
+     "op": "decided",
+     "req": 33,
+     "decider": "",
+     "host": "alpha",
+     "unavailable": "alpha has no deciders"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "answer_task",
+    "session": "$id3",
+    "run": "$id9",
+    "answer": {
+     "colour": "red"
+    },
+    "req": 34
+   },
+   "answers": [
+    {
+     "op": "error",
+     "req": 34,
+     "error": "run $id9 isn't asking you anything now"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_run",
+    "session": "$id3",
+    "run": "$id9",
+    "req": 35
+   },
+   "answers": [
+    {
+     "op": "task_run",
+     "req": 35,
+     "session": "$id3",
+     "run": {
+      "id": "$id9",
+      "task": "inline",
+      "name": "Holder",
+      "version": "041e8823fccc",
+      "trigger": null,
+      "kind": "manual",
+      "payload": null,
+      "inputs": {},
+      "status": "running",
+      "started": "$time",
+      "offset": 0,
+      "asks": 1,
+      "command": "/opt/homebrew/opt/python@3.15/bin/python3.15 -u '$SB/xdg/data/baude/alpha/bots/Fixture Bot/tasks/scripts/041e8823fccc.py'",
+      "pid": "$pid",
+      "pgid": "*"
+     },
+     "log": [
+      {
+       "at": "$time",
+       "kind": "out",
+       "text": "started"
+      },
+      {
+       "at": "$time",
+       "kind": "say",
+       "text": "halfway there"
+      },
+      {
+       "at": "$time",
+       "kind": "say",
+       "text": "the password is [secret]"
+      },
+      {
+       "at": "$time",
+       "kind": "ask",
+       "text": "Approve the fixture"
+      },
+      {
+       "at": "$time",
+       "kind": "answer",
+       "text": "Looking at it"
+      },
+      {
+       "at": "$time",
+       "kind": "ask",
+       "text": "Which colour?"
+      },
+      {
+       "at": "$time",
+       "kind": "answer",
+       "text": "{\"colour\": \"blue\"}",
+       "values": {
+        "colour": "blue"
+       }
+      }
+     ],
+     "bot": "Fixture Bot"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_stop",
+    "session": "$id3",
+    "run": "$id9",
+    "req": 36
+   },
+   "answers": [
+    {
+     "op": "task_run",
+     "req": 36,
+     "session": "$id3",
+     "run": {
+      "id": "$id9",
+      "task": "inline",
+      "name": "Holder",
+      "version": "041e8823fccc",
+      "trigger": null,
+      "kind": "manual",
+      "payload": null,
+      "inputs": {},
+      "status": "running",
+      "started": "$time",
+      "offset": 0,
+      "asks": 1,
+      "command": "/opt/homebrew/opt/python@3.15/bin/python3.15 -u '$SB/xdg/data/baude/alpha/bots/Fixture Bot/tasks/scripts/041e8823fccc.py'",
+      "pid": "$pid",
+      "pgid": "*"
+     },
+     "log": [
+      {
+       "at": "$time",
+       "kind": "out",
+       "text": "started"
+      },
+      {
+       "at": "$time",
+       "kind": "say",
+       "text": "halfway there"
+      },
+      {
+       "at": "$time",
+       "kind": "say",
+       "text": "the password is [secret]"
+      },
+      {
+       "at": "$time",
+       "kind": "ask",
+       "text": "Approve the fixture"
+      },
+      {
+       "at": "$time",
+       "kind": "answer",
+       "text": "Looking at it"
+      },
+      {
+       "at": "$time",
+       "kind": "ask",
+       "text": "Which colour?"
+      },
+      {
+       "at": "$time",
+       "kind": "answer",
+       "text": "{\"colour\": \"blue\"}",
+       "values": {
+        "colour": "blue"
+       }
+      }
+     ],
+     "bot": "Fixture Bot"
+    }
+   ],
+   "events": [
+    "sessions",
+    "turn_ended"
+   ],
+   "events_seen": [
+    "sessions",
+    "turn_ended"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "task_output",
+    "session": "$id3",
+    "path": "nothing.txt",
+    "req": 37
+   },
+   "answers": [
+    {
+     "op": "file",
+     "req": 37,
+     "path": "nothing.txt",
+     "error": "not a background task's output in that session"
+    }
+   ],
+   "events": [],
+   "events_seen": [],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "tasks",
+    "session": "$id3",
+    "delete": "$id7",
+    "req": 38
+   },
+   "answers": [
+    {
+     "op": "tasks",
+     "req": 38,
+     "session": "$id3",
+     "tasks": [],
+     "inline": [
+      {
+       "id": "$id9",
+       "task": "inline",
+       "name": "Holder",
+       "version": "041e8823fccc",
+       "trigger": null,
+       "kind": "manual",
+       "payload": null,
+       "inputs": {},
+       "status": "stopped",
+       "started": "$time",
+       "offset": 0,
+       "asks": 1,
+       "command": "/opt/homebrew/opt/python@3.15/bin/python3.15 -u '$SB/xdg/data/baude/alpha/bots/Fixture Bot/tasks/scripts/041e8823fccc.py'",
+       "pid": "$pid",
+       "pgid": "*",
+       "ended": "$time",
+       "seconds": "*",
+       "exit": -15,
+       "error": "stopped"
+      }
+     ],
+     "clock": {
+      "zone": "GMT",
+      "offset": 0
+     }
+    }
+   ],
+   "events": [
+    "sessions"
+   ],
+   "events_seen": [
+    "sessions"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  },
+  {
+   "daemon": "alpha",
+   "conn": "main",
+   "send": {
+    "op": "bot",
+    "session": "$id3",
+    "bot": null,
+    "req": 39
+   },
+   "answers": [
+    {
+     "op": "bot_set",
+     "req": 39,
+     "session": {
+      "id": "$id3",
+      "title": "<baude-sender name=\"Inbox\" host=\"$id1\" host_name=\"alpha\" s\u2026",
+      "cwd": "$SB/home/proj",
+      "model": null,
+      "effort": null,
+      "fast": false,
+      "mode": "default",
+      "group": "alpha",
+      "created": "$time",
+      "said": "$time",
+      "updated": "$time",
+      "size": 5644,
+      "state": "idle",
+      "prompts": 3,
+      "cli_id": "$id12",
+      "transcript": "*",
+      "archived": false,
+      "draft": false,
+      "written": 5644,
+      "subagents": 0,
+      "commands": [],
+      "running_tasks": [],
+      "cut": null,
+      "bot": null,
+      "rotated": null,
+      "task_asks": [],
+      "task_runs": [],
+      "autofix": null,
+      "acting": false,
+      "doing": [],
+      "peeks": [],
+      "context": {
+       "totalTokens": 28500,
+       "maxTokens": 200000,
+       "showWithoutLimit": false
+      },
+      "on_phone": false,
+      "fork_from": null,
+      "spawned_by": null,
+      "bot_of": null,
+      "browser": {
+       "id": "$id4",
+       "name": "Chats"
+      },
+      "bot_child_archive_at": null,
+      "task_run": null,
+      "desktop": false,
+      "elsewhere": false,
+      "start_key": null,
+      "account": null,
+      "account_gone": false,
+      "account_disabled": false,
+      "account_exhausted": false,
+      "account_resets": null,
+      "resume_at": null,
+      "held": [],
+      "senders": 3,
+      "always_allow": [],
+      "ended": {
+       "uuid": "$id13",
+       "size": 5644
+      },
+      "seen": null,
+      "asks": []
+     }
+    }
+   ],
+   "events": [
+    "sessions"
+   ],
+   "events_seen": [
+    "sessions"
+   ],
+   "wait": {
+    "answers": 1
+   }
+  }
+ ]
+}

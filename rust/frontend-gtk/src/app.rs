@@ -17,7 +17,7 @@ use client_core::{
     models::{self, ModelChoices},
     desktop::{self, ChatOptions, ChatPart, ChatTranscript},
     network::{Network, NetworkOptions},
-    state::{HostItem, LinkState, ViewState},
+    state::{HostItem, LinkState, SettingsFile, ViewState},
     wire::types::{Session, SessionState},
 };
 use gtk::{gdk, gio, glib};
@@ -175,6 +175,8 @@ pub struct Shell {
     style: Style,
     pub cwd: RefCell<PathBuf>,
     options: RefCell<ChatOptions>,
+    /// settings.json, watched: what another app (or this) changes in it is taken as it's written.
+    settings: SettingsFile,
     /// What each chat's agent was asked as it was opened (its models, effort, context), by chat.
     asked: RefCell<std::collections::HashMap<HostItem, desktop::ChatAsked>>,
     initial_session: RefCell<Option<String>>,
@@ -202,6 +204,7 @@ impl Shell {
         ensure_icons();
         let style = Style::new(launch.theme.as_deref(), launch.dark)?;
         let network = Network::start(NetworkOptions::default())?;
+        let settings = SettingsFile::open_default()?;
         let (width, height) = launch.size.unwrap_or((1150, 800));
         let window = adw::ApplicationWindow::builder()
             .application(app)
@@ -356,11 +359,11 @@ impl Shell {
         // (the panel the width it was dragged to, else about a third of the window: windowdrafts.place_split)
         let place_split = {
             let split = split.clone();
-            let network = network.clone();
+            let panel_width = settings.current();
             move || {
                 let width = split.width();
                 if width > 0 {
-                    let dragged = network.read(|app| app.settings.0.get("panel_width").and_then(Value::as_i64));
+                    let dragged = panel_width.0.get("panel_width").and_then(Value::as_i64);
                     let want = dragged.map_or_else(|| ((width as f64 * 0.36) as i32).clamp(320, 460), |w| w as i32);
                     let chat = split.start_child().map_or(0, |child| child.measure(gtk::Orientation::Horizontal, -1).0);
                     split.set_position(width - want.min(width - chat).max(320));
@@ -382,6 +385,7 @@ impl Shell {
             style,
             cwd: RefCell::new(cwd),
             options: RefCell::new(ChatOptions::new_chat()),
+            settings,
             asked: RefCell::default(),
             initial_session: RefCell::new(launch.session.clone()),
             pending: Cell::new(false),
@@ -501,6 +505,14 @@ impl Shell {
                 glib::timeout_future(Duration::from_millis(16)).await;
             }
         });
+        let mut settings = self.settings.subscribe();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while settings.changed().await.is_ok() {
+                let Some(shell) = weak.upgrade() else { break };
+                shell.refresh_width();
+            }
+        });
         #[cfg(feature = "hotpatch")]
         self.watch_patches();
     }
@@ -590,7 +602,7 @@ impl Shell {
 
     /// The chat's column as Full-width text says (windowview.apply_full_width): a clamp at gap.chat-max, or none.
     fn refresh_width(&self) {
-        let full = self.network.read(|app| app.settings.full_width());
+        let full = self.settings.current().full_width();
         if !self.changed("width", full) {
             return;
         }

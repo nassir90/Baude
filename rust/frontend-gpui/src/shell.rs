@@ -476,6 +476,7 @@ impl Shell {
             };
             // the open chat's transcript: only what came of it since taken in (ChatHistory::update)
             let before = self.history.blocks.len();
+            let (settled, rebuilds) = (self.history.settled(), self.history.rebuilds);
             let taken = selected.as_ref().and_then(|chat| {
                 let transcript = state
                     .hosts
@@ -492,8 +493,9 @@ impl Shell {
                 let grew = Rc::make_mut(&mut self.history).update(transcript);
                 Some((fresh, grew))
             });
-            (frame, taken, before)
+            (frame, taken, (before, settled, rebuilds))
         });
+        let (before, settled, rebuilds) = before;
         self.frame = frame;
         // one the host doesn't list: read from its file on disk, again when it changes
         let taken = taken.or_else(|| self.from_disk());
@@ -507,9 +509,12 @@ impl Shell {
                     item_ix: now,
                     offset_in_item: px(0.),
                 });
+            } else if self.history.rebuilds != rebuilds {
+                // (read again from the start: every block may differ)
+                self.list.reset(now);
             } else if grew {
-                // (the last block again too: a reply streaming in grows in place)
-                let keep = before.saturating_sub(1).min(now);
+                // (the blocks streaming in again too: a reply grows in place)
+                let keep = settled.min(before).min(now);
                 self.list.splice(keep..before, now - keep);
             }
         }
@@ -711,7 +716,7 @@ impl Shell {
         let options = self.draft_options.clone();
         let task = self
             .runtime
-            .spawn(async move { client.start_chat(cwd.as_deref(), &options, "").await });
+            .spawn(async move { client.start_chat(cwd.as_deref(), &options, "", None).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {

@@ -1330,35 +1330,43 @@ impl Shell {
                 client.send_chat(&item.id, &message).await?;
                 Ok(None)
             } else {
-                let session = client.start_chat(Some(&cwd), &options, &message).await?;
-                Ok(Some((target, session)))
+                // (attached as it starts, so its first turn's live messages come: this window answers it)
+                let session = client
+                    .start_chat(Some(&cwd), &options, &message, Some(true))
+                    .await?;
+                client.read_chat(&session.id).await?;
+                let asked = ChatAsked::ask(&client, &session.id).await?;
+                Ok(Some((target, session, asked)))
             }
         });
-        self.finish(task, move |shell, result: Option<(String, Session)>| {
-            shell.pending.set(false);
-            if shell.drafts.borrow().get(&source) == Some(&text) {
-                shell.drafts.borrow_mut().remove(&source);
-            }
-            let still_here = shell.view.borrow().selected_chat == source;
-            let newer = (still_here && shell.draft() != text).then(|| shell.draft());
-            if still_here && newer.is_none() {
-                shell.chat.input.buffer().set_text("");
-            }
-            if let Some((host, session)) = result {
-                let item = HostItem {
-                    id: session.id.clone(),
-                    host,
-                };
-                if still_here {
-                    shell.select(item.clone());
-                    if let Some(newer) = newer {
-                        shell.chat.input.buffer().set_text(&newer);
-                    }
-                    shell.fetch(item, true);
+        self.finish(
+            task,
+            move |shell, result: Option<(String, Session, ChatAsked)>| {
+                shell.pending.set(false);
+                if shell.drafts.borrow().get(&source) == Some(&text) {
+                    shell.drafts.borrow_mut().remove(&source);
                 }
-            }
-            shell.refresh();
-        });
+                let still_here = shell.view.borrow().selected_chat == source;
+                let newer = (still_here && shell.draft() != text).then(|| shell.draft());
+                if still_here && newer.is_none() {
+                    shell.chat.input.buffer().set_text("");
+                }
+                if let Some((host, session, asked)) = result {
+                    let item = HostItem {
+                        id: session.id.clone(),
+                        host,
+                    };
+                    shell.asked.borrow_mut().insert(item.clone(), asked);
+                    if still_here {
+                        shell.select(item);
+                        if let Some(newer) = newer {
+                            shell.chat.input.buffer().set_text(&newer);
+                        }
+                    }
+                }
+                shell.refresh();
+            },
+        );
     }
 
     /// A setting picked: the draft's options take it, and the open chat's agent is asked for it.

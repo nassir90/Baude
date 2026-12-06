@@ -67,6 +67,9 @@ pub struct ChatHistory {
     live: usize,
     /// A persisted page's last line, cut where the page ended: read with the next page.
     partial: Vec<u8>,
+    /// How many times it's been read again from the start (the transcript replaced): a list drawn from blocks
+    /// is drawn again whole when this changes.
+    pub rebuilds: u64,
 }
 
 impl ChatHistory {
@@ -74,6 +77,11 @@ impl ChatHistory {
         let mut history = Self::default();
         history.update(transcript);
         history
+    }
+
+    /// How many blocks lead the stream's (those streaming in, last, may change on the next update).
+    pub fn settled(&self) -> usize {
+        self.blocks.len() - self.streamed
     }
 
     /// Takes in what came since it was last updated: false if nothing did. Read again from the start when the
@@ -90,7 +98,10 @@ impl ChatHistory {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
         if replaced || earlier {
-            *self = Self::default();
+            *self = Self {
+                rebuilds: self.rebuilds + 1,
+                ..Self::default()
+            };
         }
         let pages: Vec<_> = transcript
             .chunks
@@ -109,19 +120,25 @@ impl ChatHistory {
             }
             let mut bytes = std::mem::take(&mut self.partial);
             bytes.extend_from_slice(&chunk.bytes);
-            let whole = chunk.next >= transcript.size;
+            // (the last line, with no newline after it yet: kept to read with the next page, unless the page ends the
+            // transcript and it's whole)
             let mut lines: Vec<&[u8]> = bytes.split(|byte| *byte == b'\n').collect();
-            let rest = if whole { None } else { lines.pop() };
+            let mut rest = lines.pop().filter(|line| !line.is_empty());
+            if chunk.next >= transcript.size
+                && rest.is_some_and(|line| serde_json::from_slice::<Value>(line).is_ok())
+            {
+                lines.extend(rest.take());
+            }
             for line in lines {
                 if let Ok(row) = serde_json::from_slice::<Value>(line) {
-                    self.take(&row);
+                    self.take(&row, false);
                 }
             }
             self.partial = rest.map(<[u8]>::to_vec).unwrap_or_default();
             self.pages.insert(chunk.offset, chunk.next);
         }
         for row in &transcript.live[self.live..] {
-            self.take(row);
+            self.take(row, true);
         }
         self.live = transcript.live.len();
         let before = self.blocks.len();
@@ -132,7 +149,9 @@ impl ChatHistory {
         true
     }
 
-    fn take(&mut self, row: &Value) {
+    /// One transcript row taken in; live: one the chat sent since it was attached (a persisted page's rows are
+    /// older than what's streaming in, so they don't end it).
+    fn take(&mut self, row: &Value, live: bool) {
         if row["type"] == "stream_event" {
             stream(&mut self.stream, &row["event"]);
             return;
@@ -150,7 +169,7 @@ impl ChatHistory {
         if !matches!(role, "assistant" | "user") {
             return;
         }
-        if role == "assistant" {
+        if role == "assistant" && live {
             self.stream.clear();
         }
         let content = &row["message"]["content"];
@@ -432,6 +451,60 @@ mod tests {
             ChatHistory::read(&transcript).blocks,
             [ChatBlock::User("hi".into())]
         );
+    }
+
+    #[test]
+    fn a_page_doesnt_end_the_reply_streaming_in() {
+        let mut transcript = Transcript::default();
+        transcript
+            .live
+            .push(json!({"type": "stream_event", "event": {"type": "message_start"}}));
+        transcript.live.push(json!({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "hm"}}}));
+        let mut history = ChatHistory::read(&transcript);
+        let old = page(
+            0,
+            &[json!({"type": "assistant", "uuid": "o", "message": {"content": "before"}})],
+        );
+        transcript.size = old.next;
+        transcript.chunks.insert(0, old);
+        history.update(&transcript);
+        assert!(matches!(history.blocks.last(), Some(ChatBlock::Thinking(text)) if text == "hm"));
+        assert_eq!(history.settled(), history.blocks.len() - 1);
+    }
+
+    #[test]
+    fn the_last_line_is_kept_till_its_whole() {
+        let row =
+            serde_json::to_vec(&json!({"type": "user", "uuid": "1", "message": {"content": "hi"}}))
+                .unwrap();
+        let cut = 10;
+        let mut transcript = Transcript {
+            size: cut as u64,
+            ..Transcript::default()
+        };
+        transcript.chunks.insert(
+            0,
+            crate::state::TranscriptChunk {
+                offset: 0,
+                next: cut as u64,
+                size: cut as u64,
+                bytes: row[..cut].to_vec(),
+            },
+        );
+        let mut history = ChatHistory::read(&transcript);
+        assert!(history.blocks.is_empty());
+        transcript.size = row.len() as u64;
+        transcript.chunks.insert(
+            cut as u64,
+            crate::state::TranscriptChunk {
+                offset: cut as u64,
+                next: row.len() as u64,
+                size: row.len() as u64,
+                bytes: row[cut..].to_vec(),
+            },
+        );
+        history.update(&transcript);
+        assert_eq!(history.blocks, [ChatBlock::User("hi".into())]);
     }
 
     #[test]

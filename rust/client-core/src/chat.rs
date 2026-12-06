@@ -87,14 +87,21 @@ impl ChatSetting {
 impl Client {
     /// A new chat in cwd (None: the host's home), with prompt as its first message; with none, a draft, as
     /// windowremote.py starts one when a window opens (what's typed is sent once it's there: send_chat).
+    /// attach: Some(answers) attaches this window as it starts (attach_chat's answers), so nothing its first turn
+    /// says is missed; None, the window attaches itself later.
     pub async fn start_chat(
         &self,
         cwd: Option<&str>,
         options: &ChatOptions,
         prompt: &str,
+        attach: Option<bool>,
     ) -> Result<Session, Error> {
         let mut request = json!({"op": "start", "prompt": prompt});
         let fields = request.as_object_mut().unwrap();
+        if let Some(answers) = attach {
+            fields.insert("attach".into(), json!(true));
+            fields.insert("answers".into(), json!(answers));
+        }
         if prompt.is_empty() {
             fields.insert("draft".into(), json!(true));
         }

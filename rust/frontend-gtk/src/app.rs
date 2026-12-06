@@ -1283,6 +1283,10 @@ impl Shell {
             let Some(shell) = weak.upgrade() else {
                 return false;
             };
+            // (a tentative revert called off first: its message back, the box as it was)
+            if shell.cancel_revert() {
+                return true;
+            }
             if shell.is_busy() {
                 shell.control(ChatSetting::Interrupt);
                 return true;
@@ -1679,6 +1683,16 @@ impl Shell {
         if self.pending.get() {
             return;
         }
+        // (a send that makes the tentative revert: the chat rewound first, then what's in the box sent; another's
+        // message reverted with the box empty sends nothing)
+        let sends = !text.trim().is_empty() || attached;
+        if self.commit_revert(&text, attached, move |shell| {
+            if sends {
+                shell.send();
+            }
+        }) {
+            return;
+        }
         let empty_box = |shell: &Rc<Self>| {
             shell.chat.composer.put("", None);
             shell.chat.composer.state.borrow_mut().atts.clear();
@@ -1871,11 +1885,16 @@ impl Shell {
         composer.put("", None);
         let first = message.clone();
         let task = tokio::spawn(async move {
-            let session = client.start_chat(Some(&cwd), &options, &first).await?;
-            Ok((target, session))
+            // (attached as it starts, so its first turn's live messages come: this window answers it)
+            let session = client
+                .start_chat(Some(&cwd), &options, &first, Some(true))
+                .await?;
+            client.read_chat(&session.id).await?;
+            let asked = ChatAsked::ask(&client, &session.id).await?;
+            Ok((target, session, asked))
         });
         let kept = atts.clone();
-        self.finish(task, move |shell, (host, session): (String, Session)| {
+        self.finish(task, move |shell, (host, session, asked): (String, Session, ChatAsked)| {
             shell.pending.set(false);
             shell.drafts.borrow_mut().forget("");
             let still_here = shell.view.borrow().selected_chat.is_none();
@@ -1883,6 +1902,7 @@ impl Shell {
                 id: session.id.clone(),
                 host,
             };
+            shell.asked.borrow_mut().insert(item.clone(), asked);
             if still_here {
                 let newer = shell.chat.composer.text();
                 shell.select(item.clone());

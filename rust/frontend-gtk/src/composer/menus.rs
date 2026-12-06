@@ -263,7 +263,11 @@ impl Menus {
         let weak = Rc::downgrade(self);
         self.provider.connect_selected_notify(move |dropdown| {
             let Some(me) = weak.upgrade() else { return };
-            let key = me.providers.borrow().get(dropdown.selected() as usize).cloned();
+            let key = me
+                .providers
+                .borrow()
+                .get(dropdown.selected() as usize)
+                .cloned();
             let value = key.and_then(|key| me.menu.borrow().alike.get(&key).cloned());
             if let Some(value) = value {
                 me.picked(Pick::Provider(value));
@@ -319,7 +323,13 @@ impl Menus {
     }
 
     /// The pickers set from the chat as it is (sync_models, sync_providers, sync_effort_choices, sync_mode).
-    pub fn update(&self, menu: ModelMenu, efforts: EffortMenu, modes: ModeMenu, fast: Option<bool>) {
+    pub fn update(
+        &self,
+        menu: ModelMenu,
+        efforts: EffortMenu,
+        modes: ModeMenu,
+        fast: Option<bool>,
+    ) {
         self.syncing.set(true);
         let picked = menu.picked().cloned();
         self.model_label

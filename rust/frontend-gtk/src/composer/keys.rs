@@ -6,8 +6,7 @@ use std::rc::Rc;
 
 use client_core::composer::{
     mentions::{self, LIMIT},
-    sends,
-    slash,
+    sends, slash,
     text::{self, Change},
 };
 use gtk::{gdk, glib};
@@ -115,7 +114,11 @@ impl Composer {
                     return true;
                 }
                 gdk::Key::Tab => {
-                    if slash { self.pick_slash() } else { self.pick_ref() }
+                    if slash {
+                        self.pick_slash()
+                    } else {
+                        self.pick_ref()
+                    }
                     return true;
                 }
                 gdk::Key::Return | gdk::Key::KP_Enter if !ctrl && !meta => {
@@ -127,7 +130,11 @@ impl Composer {
                         )
                     };
                     if take && list.picked().is_some() {
-                        if slash { self.pick_slash() } else { self.pick_ref() }
+                        if slash {
+                            self.pick_slash()
+                        } else {
+                            self.pick_ref()
+                        }
                         return true;
                     }
                 }
@@ -152,7 +159,11 @@ impl Composer {
             if ctrl || meta || alt {
                 return false;
             }
-            let step = if shift || key == gdk::Key::ISO_Left_Tab { -1 } else { 1 };
+            let step = if shift || key == gdk::Key::ISO_Left_Tab {
+                -1
+            } else {
+                1
+            };
             if let Some(change) = text::indent(&content, a, b, step) {
                 self.apply(&change);
                 return true;
@@ -161,7 +172,8 @@ impl Composer {
         }
         // Alt+↑↓: a list item past its neighbour
         if (key == gdk::Key::Up || key == gdk::Key::Down) && alt && !(ctrl || meta || shift) {
-            return match text::move_item(&content, caret, if key == gdk::Key::Up { -1 } else { 1 }) {
+            return match text::move_item(&content, caret, if key == gdk::Key::Up { -1 } else { 1 })
+            {
                 Some(Some(change)) => {
                     self.apply(&change);
                     true
@@ -244,7 +256,15 @@ impl Composer {
                     .iter()
                     .map(|c| Row {
                         icon: None,
-                        name: format!("/{}{}", c.name, if c.argument_hint.is_empty() { String::new() } else { format!(" {}", c.argument_hint) }),
+                        name: format!(
+                            "/{}{}",
+                            c.name,
+                            if c.argument_hint.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" {}", c.argument_hint)
+                            }
+                        ),
                         about: slash::about(c),
                         tip: None,
                         faint: false,
@@ -253,8 +273,17 @@ impl Composer {
                     .collect();
                 let n = rows.len();
                 self.slash.fit(&self.card);
-                self.slash
-                    .show(rows, Some(0), &slash::found(n), false, Some(super::PickList::over(self.view.upcast_ref(), start, &self.card)));
+                self.slash.show(
+                    rows,
+                    Some(0),
+                    &slash::found(n),
+                    false,
+                    Some(super::PickList::over(
+                        self.view.upcast_ref(),
+                        start,
+                        &self.card,
+                    )),
+                );
             }
             self.state.borrow_mut().slash_word = Some((start, q));
             self.refs.hide();
@@ -271,7 +300,17 @@ impl Composer {
                 let Some(space) = &st.space else {
                     drop(st);
                     self.refs.fit(&self.card);
-                    self.refs.show(vec![], None, "", true, Some(super::PickList::over(self.view.upcast_ref(), start, &self.card)));
+                    self.refs.show(
+                        vec![],
+                        None,
+                        "",
+                        true,
+                        Some(super::PickList::over(
+                            self.view.upcast_ref(),
+                            start,
+                            &self.card,
+                        )),
+                    );
                     return;
                 };
                 let (items, total) = space.search(&q, LIMIT, now());
@@ -289,17 +328,23 @@ impl Composer {
                 let busy = space.busy;
                 drop(st);
                 let note = if total > rows.len() {
-                    client_core::copy::say(
-                        "references.more",
-                        &[("n", (total - rows.len()).into())],
-                    )
+                    client_core::copy::say("references.more", &[("n", (total - rows.len()).into())])
                 } else {
                     String::new()
                 };
                 self.refs.fit(&self.card);
                 let first = (!rows.is_empty()).then_some(0);
-                self.refs
-                    .show(rows, first, &note, busy, Some(super::PickList::over(self.view.upcast_ref(), start, &self.card)));
+                self.refs.show(
+                    rows,
+                    first,
+                    &note,
+                    busy,
+                    Some(super::PickList::over(
+                        self.view.upcast_ref(),
+                        start,
+                        &self.card,
+                    )),
+                );
             }
             None => {
                 let mut st = self.state.borrow_mut();
@@ -317,12 +362,19 @@ impl Composer {
     /// The / list's pick put in for the word (SlashCompleter.pick): "/name " with the caret after it.
     fn pick_slash(self: &Rc<Self>) {
         let Some(i) = self.slash.picked() else { return };
-        let Some((start, q)) = self.state.borrow().slash_word.clone() else { return };
+        let Some((start, q)) = self.state.borrow().slash_word.clone() else {
+            return;
+        };
         let commands = self.state.borrow().commands.clone();
         let found = slash::matches(&commands, &q);
         let Some(command) = found.get(i) else { return };
         let content = self.text();
-        let change = slash::replace(&content, start, self.caret(), &format!("/{} ", command.name));
+        let change = slash::replace(
+            &content,
+            start,
+            self.caret(),
+            &format!("/{} ", command.name),
+        );
         self.slash.hide();
         self.state.borrow_mut().slash_typed = None;
         self.apply(&change);
@@ -331,7 +383,9 @@ impl Composer {
     /// The @ list's pick put in for the search (RefCompleter.pick): its canonical @name and a space.
     fn pick_ref(self: &Rc<Self>) {
         let Some(i) = self.refs.picked() else { return };
-        let Some((start, q)) = self.state.borrow().ref_word.clone() else { return };
+        let Some((start, q)) = self.state.borrow().ref_word.clone() else {
+            return;
+        };
         let name = {
             let st = self.state.borrow();
             let Some(space) = &st.space else { return };

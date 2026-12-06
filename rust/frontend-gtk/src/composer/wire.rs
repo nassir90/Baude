@@ -51,7 +51,8 @@ impl Composer {
                     let weak = Rc::downgrade(self);
                     ask(client, message, move |reply| {
                         if let Some(me) = weak.upgrade() {
-                            let (_left, dos) = me.draft.borrow_mut().saved(ticket, &reply, &mut Boxed(&me));
+                            let (_left, dos) =
+                                me.draft.borrow_mut().saved(ticket, &reply, &mut Boxed(&me));
                             me.run(dos);
                         }
                     });
@@ -66,13 +67,27 @@ impl Composer {
             return;
         }
         let send = self.state.borrow_mut().send_id.take();
-        let dos = self.draft.borrow_mut().typed(send.as_deref(), &mut Boxed(self));
+        let dos = self
+            .draft
+            .borrow_mut()
+            .typed(send.as_deref(), &mut Boxed(self));
         self.run(dos);
     }
 
     /// The box shown for a chat (key: its id; None: a new chat), its host's draft d: the draft machine opened on it.
-    pub fn open_draft(self: &Rc<Self>, key: Option<&str>, hosted: bool, d: Option<&Value>, dirty: bool, epoch: i64, base: &str) {
-        let dos = self.draft.borrow_mut().open(key, hosted, d, dirty, epoch, base, &mut Boxed(self));
+    pub fn open_draft(
+        self: &Rc<Self>,
+        key: Option<&str>,
+        hosted: bool,
+        d: Option<&Value>,
+        dirty: bool,
+        epoch: i64,
+        base: &str,
+    ) {
+        let dos =
+            self.draft
+                .borrow_mut()
+                .open(key, hosted, d, dirty, epoch, base, &mut Boxed(self));
         self.run(dos);
     }
 

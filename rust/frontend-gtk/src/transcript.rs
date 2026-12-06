@@ -2263,7 +2263,9 @@ impl TranscriptView {
         // (after each frame's layout: the view held to the row at its top, then that row noted again)
         let weak = Rc::downgrade(&view);
         root.add_tick_callback(move |_, _| {
-            let Some(view) = weak.upgrade() else { return glib::ControlFlow::Break };
+            let Some(view) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
             view.hold_anchor();
             view.note_anchor();
             glib::ControlFlow::Continue
@@ -2360,12 +2362,19 @@ impl TranscriptView {
 
     /// The view's top, in the chat box's coordinates, and the page's height.
     fn view_top(&self) -> Option<(f32, f32)> {
-        let p = self.root.compute_point(&self.scroller, &gtk::graphene::Point::zero())?;
+        let p = self
+            .root
+            .compute_point(&self.scroller, &gtk::graphene::Point::zero())?;
         Some((-p.y(), self.scroller.height() as f32))
     }
 
     fn rows_drawn(&self) -> Vec<gtk::Widget> {
-        self.chunks.borrow().iter().filter(|c| c.drawn).flat_map(|c| c.widgets.clone()).collect()
+        self.chunks
+            .borrow()
+            .iter()
+            .filter(|c| c.drawn)
+            .flat_map(|c| c.widgets.clone())
+            .collect()
     }
 
     fn note_anchor(&self) {
@@ -2373,7 +2382,9 @@ impl TranscriptView {
             self.anchor.replace(None);
             return;
         }
-        let Some((top, page)) = self.view_top() else { return };
+        let Some((top, page)) = self.view_top() else {
+            return;
+        };
         let found = self.rows_drawn().into_iter().find_map(|w| {
             let b = w.compute_bounds(&self.root)?;
             (b.y() + b.height() > top + 1.0).then_some((w, b))
@@ -2382,7 +2393,11 @@ impl TranscriptView {
             let into = if b.height() > page && page > 0.0 {
                 Into::Pixels(top - b.y())
             } else {
-                Into::Fraction(if b.height() > 0.0 { (top - b.y()) / b.height() } else { 0.0 })
+                Into::Fraction(if b.height() > 0.0 {
+                    (top - b.y()) / b.height()
+                } else {
+                    0.0
+                })
             };
             (w, b.y(), self.root.width(), into)
         }));
@@ -2391,22 +2406,33 @@ impl TranscriptView {
     /// The view moved by as much as the row noted at its top has: reflowed to a new width, as far into it as it was
     /// (#559); else by how much it moved (what's above grew or shrank).
     fn hold_anchor(&self) {
-        let Some((row, y, width, into)) = self.anchor.borrow().clone() else { return };
+        let Some((row, y, width, into)) = self.anchor.borrow().clone() else {
+            return;
+        };
         if self.stick.get() || !row.is_ancestor(&self.root) {
             return;
         }
-        let Some(b) = row.compute_bounds(&self.root) else { return };
-        let Some((top, _)) = self.view_top() else { return };
+        let Some(b) = row.compute_bounds(&self.root) else {
+            return;
+        };
+        let Some((top, _)) = self.view_top() else {
+            return;
+        };
         let adj = self.scroller.vadjustment();
         let now = self.root.width();
         let shift = if width != now {
-            if self.read_at.get().is_some_and(|t| t.elapsed().as_secs_f32() < 0.5) {
+            if self
+                .read_at
+                .get()
+                .is_some_and(|t| t.elapsed().as_secs_f32() < 0.5)
+            {
                 return;
             }
-            let want = b.y() + match into {
-                Into::Fraction(f) => f * b.height(),
-                Into::Pixels(px) => px.min(b.height()),
-            };
+            let want = b.y()
+                + match into {
+                    Into::Fraction(f) => f * b.height(),
+                    Into::Pixels(px) => px.min(b.height()),
+                };
             want - top
         } else {
             b.y() - y

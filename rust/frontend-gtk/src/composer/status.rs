@@ -49,7 +49,10 @@ mod imp {
             layout.set_ellipsize(pango::EllipsizeMode::End);
             layout.set_width((width - 6) * pango::SCALE);
             let (tw, th) = layout.pixel_size();
-            let origin = graphene::Point::new(((width - tw) as f32 / 2.0).max(3.0), (height - th) as f32 / 2.0);
+            let origin = graphene::Point::new(
+                ((width - tw) as f32 / 2.0).max(3.0),
+                (height - th) as f32 / 2.0,
+            );
             let fill = (width as f64 * self.fill.get().clamp(0.0, 1.0)).floor() as i32;
             let rtl = bar.direction() == gtk::TextDirection::Rtl;
             let spans = if rtl {
@@ -63,7 +66,12 @@ mod imp {
                 if end <= start {
                     continue;
                 }
-                snapshot.push_clip(&graphene::Rect::new(start as f32, 0.0, (end - start) as f32, height as f32));
+                snapshot.push_clip(&graphene::Rect::new(
+                    start as f32,
+                    0.0,
+                    (end - start) as f32,
+                    height as f32,
+                ));
                 snapshot.save();
                 snapshot.translate(&origin);
                 let colour = match (on_fill, bg) {
@@ -113,7 +121,10 @@ impl ContextMeter {
         }
         let text: MeterText = glib::Object::new();
         text.set_can_target(false);
-        let root = gtk::Overlay::builder().child(&bar).valign(gtk::Align::Center).build();
+        let root = gtk::Overlay::builder()
+            .child(&bar)
+            .valign(gtk::Align::Center)
+            .build();
         root.add_overlay(&text);
         Self { root, bar, text }
     }
@@ -122,7 +133,8 @@ impl ContextMeter {
         *self.text.imp().text.borrow_mut() = text.to_owned();
         self.text.imp().fill.set(fill);
         self.bar.set_value(fill);
-        self.root.update_property(&[gtk::accessible::Property::Description(text)]);
+        self.root
+            .update_property(&[gtk::accessible::Property::Description(text)]);
         self.text.queue_draw();
     }
 
@@ -197,7 +209,10 @@ impl StatusBar {
             .tooltip_text(say("status_bar.cost_tip", &[]))
             .build();
         let meter = ContextMeter::new();
-        let no_limit = gtk::Label::builder().visible(false).css_classes(["dim-label"]).build();
+        let no_limit = gtk::Label::builder()
+            .visible(false)
+            .css_classes(["dim-label"])
+            .build();
         let context = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         context.append(&meter.root);
         context.append(&no_limit);
@@ -245,7 +260,11 @@ impl StatusBar {
         }
         *self.shown.borrow_mut() = input.clone();
         self.host.set_text(&input.host);
-        self.host.set_tooltip_text(Some(&input.host_tip).filter(|t| !t.is_empty()).map(String::as_str));
+        self.host.set_tooltip_text(
+            Some(&input.host_tip)
+                .filter(|t| !t.is_empty())
+                .map(String::as_str),
+        );
         let line = if input.extra.is_empty() {
             input.folder.clone()
         } else {
@@ -265,7 +284,8 @@ impl StatusBar {
         self.meter.set_visible(!meter.no_limit);
         self.no_limit.set_visible(meter.no_limit);
         self.no_limit.set_text(&meter.text);
-        self.meter.set(if meter.no_limit { "" } else { &meter.text }, meter.fill);
+        self.meter
+            .set(if meter.no_limit { "" } else { &meter.text }, meter.fill);
         self.meter.set_tooltip_text(Some(&meter.tooltip));
         self.no_limit.set_tooltip_text(Some(&meter.tooltip));
         self.set_dots(input.dots);
@@ -278,7 +298,11 @@ impl StatusBar {
         label.remove_css_class("dots-asking");
         label.remove_css_class("dots-quiet");
         label.set_visible(dots != Dots::None);
-        label.set_tooltip_text(Some(&dots.tip()).filter(|t| !t.is_empty()).map(String::as_str));
+        label.set_tooltip_text(
+            Some(&dots.tip())
+                .filter(|t| !t.is_empty())
+                .map(String::as_str),
+        );
         match dots {
             Dots::None => {}
             Dots::Asking => {
@@ -298,8 +322,11 @@ impl StatusBar {
 
     fn draw_step(&self) {
         let lit = Dots::Working.lit(self.step.get()) as usize;
-        self.dots
-            .set_markup(&format!("{}<span alpha=\"1\">{}</span>", "•".repeat(lit), "•".repeat(3 - lit)));
+        self.dots.set_markup(&format!(
+            "{}<span alpha=\"1\">{}</span>",
+            "•".repeat(lit),
+            "•".repeat(3 - lit)
+        ));
     }
 
     /// One step every DOTS_MS while working and mapped in a window that's looked at: nothing ticks at rest (P559).

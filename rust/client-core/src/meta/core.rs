@@ -392,7 +392,7 @@ impl MetaCore {
 
     /// The context meter: its text, how full (None: no bar), its tooltip.
     pub fn meter(&self) -> (String, Option<f64>, String) {
-        use crate::desktop::fmt_tokens;
+        use crate::chat::fmt_tokens;
         let total = self.usage_window();
         match (self.usage.used, total) {
             (Some(used), Some(total)) if total > 0 => {

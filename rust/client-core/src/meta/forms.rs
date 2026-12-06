@@ -525,7 +525,7 @@ pub fn submit(core: &mut MetaCore, id: &str) {
             let events = core.events.clone();
             let what = HostAsk::Started { host: host.clone(), form: id.to_owned(), group: get("group"), folder };
             let job = async move {
-                let reply = client.exchange(request, "started").await.map_err(|e| e.to_string());
+                let reply = tools::ask_host(&client, request, "started").await.map_err(|e| e.to_string());
                 let _ = events.send(Event::Host { what, reply });
             };
             if let Ok(h) = tokio::runtime::Handle::try_current() {

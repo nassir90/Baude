@@ -209,7 +209,7 @@ pub fn all_chats(core: &MetaCore) -> Vec<ChatInfo> {
                 }
                 let v = serde_json::to_value(chat).unwrap_or(Value::Null);
                 let bot = v["bot"]["name"].as_str().map(str::to_owned);
-                let title = bot.unwrap_or_else(|| desktop::session_title(chat).to_owned());
+                let title = bot.unwrap_or_else(|| desktop::chat_title(chat));
                 let group = v["group"].as_str().unwrap_or("").to_owned();
                 out.push(ChatInfo {
                     host: key.clone(),
@@ -1163,10 +1163,24 @@ fn rename_on_host(core: &MetaCore, item: &HostItem, title: &str) -> Result<(), S
     let request = json!({"op": "rename", "session": item.id, "title": title});
     let host = item.host.clone();
     tokio_spawn(async move {
-        let reply = client.exchange(request, "renamed").await.map_err(|e| e.to_string());
+        let reply = ask_host(&client, request, "renamed").await.map_err(|e| e.to_string());
         let _ = events.send(Event::Host { what: HostAsk::Done { said: format!("rename on {host}") }, reply });
     });
     Ok(())
+}
+
+/// One request to a host and its reply, which must be `expected` (else what it said, as the error).
+pub async fn ask_host(client: &crate::connection::Client, request: Value, expected: &str) -> Result<Value, String> {
+    let work = async {
+        let mut replies = client.request(request).await.map_err(|e| e.to_string())?;
+        let reply = replies.recv().await.map_err(|e| e.to_string())?;
+        if reply["op"] == expected {
+            Ok(reply)
+        } else {
+            Err(reply["error"].as_str().or(reply["message"].as_str()).map_or_else(|| format!("it answered {}", reply["op"]), str::to_owned))
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), work).await.unwrap_or_else(|_| Err("it didn't answer".into()))
 }
 
 fn tokio_spawn<F: std::future::Future<Output = ()> + Send + 'static>(f: F) {
@@ -1450,7 +1464,7 @@ pub fn apply(core: &mut MetaCore, kind: &str, data: &Value) -> Result<(), String
                 let op = if archive { "archive" } else { "unarchive" };
                 tokio_spawn(async move {
                     let expected = if op == "archive" { "archived" } else { "unarchived" };
-                    let reply = client.exchange(json!({"op": op, "session": id}), expected).await.map_err(|e| e.to_string());
+                    let reply = ask_host(&client, json!({"op": op, "session": id}), expected).await.map_err(|e| e.to_string());
                     let _ = events.send(Event::Host { what: HostAsk::Done { said: op.to_owned() }, reply });
                 });
             }
@@ -1539,7 +1553,7 @@ pub fn access_look(core: &MetaCore) {
         let Some(client) = network.client(&key) else { continue };
         let events = core.events.clone();
         tokio_spawn(async move {
-            let reply = client.exchange(json!({"op": "access"}), "access").await.map_err(|e| e.to_string());
+            let reply = ask_host(&client, json!({"op": "access"}), "access").await.map_err(|e| e.to_string());
             let _ = events.send(Event::Host { what: HostAsk::Access { host: key }, reply });
         });
     }
@@ -1658,7 +1672,7 @@ fn access_set(core: &mut MetaCore, rule: String, value: Value) -> Result<Answer,
     let rule2 = rule.clone();
     let work = Box::new(move |_: &super::core::Confirmer| {
         handle.block_on(async move {
-            let state = match client.exchange(json!({"op": "access"}), "access").await {
+            let state = match ask_host(&client, json!({"op": "access"}), "access").await {
                 Ok(r) => r["state"].clone(),
                 Err(e) => return json!({"error": e.to_string()}),
             };
@@ -1678,7 +1692,7 @@ fn access_set(core: &mut MetaCore, rule: String, value: Value) -> Result<Answer,
             if !narrower {
                 return json!({"error": format!("Only the user widens a rule: show setting:access_{rule2} for them to.")});
             }
-            match client.exchange(json!({"op": "access_set", "capability": rule2, "rule": new_rule}), "access").await {
+            match ask_host(&client, json!({"op": "access_set", "capability": rule2, "rule": new_rule}), "access").await {
                 Ok(r) => json!({"now": format!("{}: {}", r["state"]["host"].as_str().unwrap_or("?"), rule_said(&r["state"], &rule2)), "state": r["state"]}),
                 Err(e) => json!({"error": e.to_string()}),
             }
@@ -1715,7 +1729,7 @@ pub fn access_row_set(core: &MetaCore, rule: &str, host: &str, who: &str) {
     let request = json!({"op": "access_set", "capability": rule, "rule": {"who": who}});
     let host = host.to_owned();
     tokio_spawn(async move {
-        let reply = client.exchange(request, "access").await.map_err(|e| e.to_string());
+        let reply = ask_host(&client, request, "access").await.map_err(|e| e.to_string());
         let _ = events.send(Event::Host { what: HostAsk::Access { host }, reply });
     });
 }

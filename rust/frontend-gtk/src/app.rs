@@ -35,7 +35,6 @@ use crate::{
 };
 
 /// The box's text margin, and its right one's beyond the buttons (composerview.Composer.PAD).
-const COMPOSER_PAD: i32 = 10;
 
 #[derive(Default)]
 struct Launch {
@@ -150,20 +149,16 @@ pub struct ChatPane {
     pub root: gtk::Box,
     pub transcript: gtk::Box,
     pub scroller: gtk::ScrolledWindow,
+    /// The box (composer.rs), and its text view and send button as the rest of the window reaches them.
+    pub composer: Rc<crate::composer::Composer>,
     pub input: gtk::TextView,
     pub send: gtk::Button,
-    pub status: gtk::Label,
-    pub host: gtk::Label,
-    pub cost: gtk::Label,
-    pub context_bar: gtk::LevelBar,
-    /// The count drawn in the bar ("24k / 200k"), chatparts.ContextMeter's.
-    pub context_count: gtk::Label,
+    /// The status bar under it, and its working dots.
+    pub bar: Rc<crate::composer::StatusBar>,
+    pub dots: gtk::Label,
     pub clamp: adw::Clamp,
     /// Kept at the end as what's drawn grows (opened at its end, or followed there), till it's scrolled up.
     pub stick: Rc<Cell<bool>>,
-    pub dots: gtk::Label,
-    pub tasks: gtk::Button,
-    pub tasks_label: gtk::Label,
 }
 
 /// The side panel: its page switcher and pages (sidepanel.SidePanel). Processes is the page that works.
@@ -173,19 +168,6 @@ pub struct SidePanel {
     pub processes: gtk::ListBox,
 }
 
-/// The bar's controls for the chat (ChatView.make_header).
-struct Controls {
-    fast: gtk::ToggleButton,
-    model: gtk::MenuButton,
-    model_icon: gtk::Image,
-    model_label: gtk::Label,
-    effort: gtk::DropDown,
-    effort_values: RefCell<Vec<String>>,
-    mode: gtk::DropDown,
-    /// The modes the dropdown lists (chat::permission_modes for the chat's model), by position.
-    mode_values: RefCell<Vec<&'static str>>,
-    syncing: Cell<bool>,
-}
 
 pub struct Shell {
     pub window: adw::ApplicationWindow,
@@ -212,11 +194,13 @@ pub struct Shell {
     /// What each part of the window was last drawn from, so a change elsewhere doesn't redraw it.
     drawn: RefCell<BTreeMap<&'static str, u64>>,
     note: RefCell<String>,
+    /// A model of another program picked mid-turn, taken once the turn's over (move_after_turn).
+    pending_model: RefCell<Option<String>>,
 
     title: gtk::Label,
     health: gtk::MenuButton,
     health_detail: gtk::Label,
-    controls: Controls,
+    controls: Rc<crate::composer::Menus>,
     pub sidebar: Sidebar,
     pub main_stack: gtk::Stack,
     pub chat: ChatPane,
@@ -298,44 +282,8 @@ impl Shell {
         header.pack_end(&menu_btn);
         header.pack_end(&panel_btn);
         header.pack_end(&signal_btn);
-        let model_icon = gtk::Image::builder().pixel_size(16).visible(false).build();
-        let model_label = gtk::Label::new(None);
-        let model_face = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        model_face.append(&model_icon);
-        model_face.append(&model_label);
-        let controls = Controls {
-            fast: gtk::ToggleButton::builder()
-                .icon_name("baude-fast-symbolic")
-                .tooltip_text(say("chat_header.fast_tip", &[]))
-                .valign(gtk::Align::Center)
-                .visible(false)
-                .build(),
-            model: gtk::MenuButton::builder()
-                .child(&model_face)
-                .tooltip_text(say("common.model", &[]))
-                .always_show_arrow(true)
-                .css_classes(["choice", "model-picker"])
-                .build(),
-            model_icon,
-            model_label,
-            effort: choice_dropdown(&say("chat_header.effort_tip", &[])),
-            effort_values: RefCell::default(),
-            mode: choice_dropdown(&say("chat_header.mode_tip", &[])),
-            mode_values: RefCell::default(),
-            syncing: Cell::new(false),
-        };
-        controls.fast.add_css_class("baude-fast"); // (added: css_classes would drop a toggle's own "toggle")
-        controls.effort.set_sensitive(false);
-        let control_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        for widget in [
-            controls.fast.upcast_ref::<gtk::Widget>(),
-            controls.model.upcast_ref(),
-            controls.effort.upcast_ref(),
-            controls.mode.upcast_ref(),
-        ] {
-            control_box.append(widget);
-        }
-        header.pack_end(&control_box);
+        let controls = crate::composer::Menus::new();
+        header.pack_end(&controls.root);
 
         // the chat and the main area
         let chat = chat_pane();
@@ -443,6 +391,7 @@ impl Shell {
             open_all: launch.open,
             drawn: RefCell::default(),
             note: RefCell::default(),
+            pending_model: RefCell::default(),
             title,
             health,
             health_detail,
@@ -767,13 +716,14 @@ impl Shell {
     }
 
     fn refresh_header(self: &Rc<Self>) {
+        use client_core::model_menus::{EffortMenu, HostModels, ModeMenu, ModelMenu};
         let item = self.view.borrow().selected_chat.clone();
         let host = self.selection_host();
         let options = self.options.borrow().clone();
         let asked = item
             .as_ref()
             .and_then(|item| self.asked.borrow().get(item).cloned());
-        let (title, said, listed) = self.network.read(|app| {
+        let (title, said, models) = self.network.read(|app| {
             let title = item
                 .as_ref()
                 .and_then(|item| app.session(item))
@@ -782,214 +732,107 @@ impl Shell {
                 .zip(item.as_ref())
                 .map(|(asked, item)| asked.read(app, item))
                 .unwrap_or_default();
-            // (no chat's agent asked yet: Claude's models as the host last heard them, its info's init)
-            let listed: Vec<Value> = host
-                .as_ref()
-                .and_then(|host| {
-                    app.hosts
-                        .remotes
-                        .get(host)?
-                        .info
-                        .as_ref()?
-                        .init
-                        .clone()
-                        .flatten()
-                })
-                .and_then(|init| init.get("models")?.as_array().cloned())
+            let models = host
+                .as_deref()
+                .map(|host| HostModels::read(app, host))
                 .unwrap_or_default();
-            (title, said, listed)
+            (title, said, models)
         });
-        let listed = if said.models.is_empty() {
-            listed
-        } else {
-            said.models.clone()
-        };
-        let choices = ModelChoices::new(&listed);
-        let shown = choices.shown(options.model.as_deref());
-        let mut models = choices.models.clone();
-        if let Some(shown) = shown
-            .as_ref()
-            .filter(|s| !models.iter().any(|m| m.value == s.value))
-        {
-            models.push(shown.clone());
-        }
-        let efforts = shown
-            .as_ref()
-            .map(|s| s.efforts.clone())
-            .unwrap_or_default();
-        let effort = options
-            .effort
+        let pending = self.pending_model.borrow().clone();
+        let menu = ModelMenu::build(&models.input(&said.models, options.model.as_deref(), pending.as_deref()));
+        let value = menu
+            .pick
             .clone()
-            .or_else(|| said.effort.clone())
-            .filter(|e| efforts.contains(e))
-            .or_else(|| {
-                shown
-                    .as_ref()
-                    .and_then(|s| s.default_effort.clone())
-                    .filter(|e| efforts.contains(e))
-            })
-            // (none said: Medium, as the Python app's picker shows it then; a dropdown can't show none picked)
-            .or_else(|| efforts.iter().find(|e| *e == "medium").cloned());
-        let modes = permission_modes(shown.as_ref().map(|s| s.value.as_str()));
+            .or_else(|| options.model.clone())
+            .unwrap_or_else(|| "default".into());
+        let name = menu.picked().map(|row| row.name.clone()).unwrap_or_default();
+        let info = menu.picked_info().cloned();
+        let effort = options.effort.clone().or_else(|| said.effort.clone());
+        let efforts = EffortMenu::new(info.as_ref(), effort.as_deref(), &name, &value);
         let mode = options
             .mode
             .clone()
             .or_else(|| said.mode.clone())
             .unwrap_or_else(|| "default".into());
+        let modes = ModeMenu::new(&value, Some(&mode), models.takes_modes);
+        let fast = ModelChoices::new(&said.models)
+            .shown(Some(&value))
+            .is_some_and(|s| s.fast)
+            .then_some(options.fast);
         if !self.changed(
             "header",
-            (&title, &models, &shown, &effort, &mode, options.fast),
+            (&title, format!("{menu:?}{efforts:?}{modes:?}"), fast),
         ) {
             return;
         }
         let title = title.unwrap_or_else(|| say("sidebar.new_session", &[]));
         self.title.set_text(&title);
         self.window.set_title(Some(&title));
-        let controls = &self.controls;
-        controls.syncing.set(true);
-        controls
-            .model_label
-            .set_text(shown.as_ref().map_or("", |s| s.label.as_str()));
-        let icon = shown.as_ref().and_then(ModelChoice::icon);
-        controls.model_icon.set_icon_name(icon.as_deref());
-        controls.model_icon.set_visible(icon.is_some());
-        self.model_menu(&models, shown.as_ref().map_or("", |s| s.value.as_str()));
-        let strings = gtk::StringList::new(&[]);
-        if efforts.is_empty() {
-            strings.append(&say("meta_settings.effort", &[]));
-        }
-        for level in &efforts {
-            strings.append(&effort_label(level));
-        }
-        controls.effort.set_model(Some(&strings));
-        controls.effort.set_sensitive(!efforts.is_empty());
-        controls.effort.set_selected(if efforts.is_empty() {
-            0
-        } else {
-            effort
-                .and_then(|effort| efforts.iter().position(|l| *l == effort))
-                .map_or(gtk::INVALID_LIST_POSITION, |at| at as u32)
-        });
-        *controls.effort_values.borrow_mut() = efforts;
-        let values: Vec<&'static str> = modes.iter().map(|(value, _)| *value).collect();
-        if *controls.mode_values.borrow() != values {
-            let strings = gtk::StringList::new(&[]);
-            for (_, label) in &modes {
-                strings.append(label);
-            }
-            controls.mode.set_model(Some(&strings));
-            *controls.mode_values.borrow_mut() = values;
-        }
-        controls.mode.set_selected(
-            modes
-                .iter()
-                .position(|(key, _)| *key == mode)
-                .map_or(gtk::INVALID_LIST_POSITION, |at| at as u32),
-        );
-        controls
-            .fast
-            .set_visible(shown.as_ref().is_some_and(|s| s.fast));
-        controls.fast.set_active(options.fast);
-        controls.syncing.set(false);
+        self.controls.update(menu, efforts, modes, fast);
     }
 
-    fn model_menu(self: &Rc<Self>, models: &[ModelChoice], current: &str) {
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["model-list"])
-            .build();
-        let popover = gtk::Popover::builder()
-            .css_classes(["model-palette"])
-            .build();
-        for model in models {
-            let (value, name) = (&model.value, &model.label);
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let icon = model.icon();
-            match icon {
-                Some(icon) => {
-                    line.append(&gtk::Image::builder().icon_name(icon).pixel_size(16).build())
-                }
-                None => line.append(&gtk::Box::builder().width_request(16).build()),
-            }
-            let label = gtk::Label::builder()
-                .label(name.as_str())
-                .xalign(0.0)
-                .hexpand(true)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .build();
-            line.append(&label);
-            let tick = gtk::Image::from_icon_name("object-select-symbolic");
-            tick.set_opacity(if value.as_str() == current { 1.0 } else { 0.0 });
-            line.append(&tick);
-            let row = gtk::ListBoxRow::builder()
-                .child(&line)
-                .css_classes(["model-row"])
-                .build();
-            list.append(&row);
-            let weak = Rc::downgrade(self);
-            let popover_ref = popover.downgrade();
-            let value = value.clone();
-            let click = gtk::GestureClick::new();
-            click.connect_released(move |_, _, _, _| {
-                if let Some(popover) = popover_ref.upgrade() {
-                    popover.popdown();
-                }
-                if let Some(shell) = weak.upgrade() {
-                    shell.control(ChatSetting::Model(value.clone()));
-                    shell.refresh_header();
-                }
-            });
-            row.add_controller(click);
-        }
-        popover.set_child(Some(&list));
-        self.controls.model.set_popover(Some(&popover));
-    }
-
+    /// What the header's pickers pick, done (on_model_changed, on_effort_changed, the mode and Fast): the chat told,
+    /// a quiet note where the Python app leaves one; a model of another program mid-turn waits for the turn's end.
     fn connect_controls(self: &Rc<Self>) {
+        use crate::composer::Pick;
+        use client_core::model_menus::{ModelChange, effort_note, mode_note, model_change, model_name};
         let weak = Rc::downgrade(self);
-        self.controls
-            .effort
-            .connect_selected_notify(move |dropdown| {
-                let Some(shell) = weak.upgrade() else { return };
-                if shell.controls.syncing.get() {
-                    return;
+        self.controls.on_pick(move |pick| {
+            let Some(shell) = weak.upgrade() else { return };
+            match pick {
+                Pick::Model(value) | Pick::Provider(value) => {
+                    let was = shell.options.borrow().model.clone();
+                    let busy = shell.is_busy();
+                    let listed = shell.listed_models();
+                    match model_change(was.as_deref(), &value, busy, false) {
+                        ModelChange::Same => {}
+                        ModelChange::AfterTurn => {
+                            *shell.pending_model.borrow_mut() = Some(value);
+                        }
+                        change => {
+                            let note = client_core::model_menus::model_note(
+                                &model_name(&value, &listed),
+                                change == ModelChange::NewConversation,
+                            );
+                            shell.control(ChatSetting::Model(value));
+                            shell.app_note(&note);
+                        }
+                    }
                 }
-                let Some(level) = shell
-                    .controls
-                    .effort_values
-                    .borrow()
-                    .get(dropdown.selected() as usize)
-                    .cloned()
-                else {
-                    return;
-                };
-                shell.control(ChatSetting::Effort(level));
-            });
-        let weak = Rc::downgrade(self);
-        self.controls.mode.connect_selected_notify(move |dropdown| {
-            let Some(shell) = weak.upgrade() else { return };
-            if shell.controls.syncing.get() {
-                return;
+                Pick::Effort(level) => {
+                    shell.control(ChatSetting::Effort(level.clone()));
+                    shell.app_note(&effort_note(&level));
+                }
+                Pick::Mode(mode) => {
+                    let label = client_core::chat::permission_modes(shell.options.borrow().model.as_deref())
+                        .into_iter()
+                        .find(|(v, _)| *v == mode)
+                        .map_or_else(|| mode.clone(), |(_, l)| l);
+                    shell.control(ChatSetting::Mode(mode));
+                    shell.app_note(&mode_note(&label));
+                }
+                Pick::Fast(on) => shell.control(ChatSetting::Fast(on)),
             }
-            let Some(mode) = shell
-                .controls
-                .mode_values
-                .borrow()
-                .get(dropdown.selected() as usize)
-                .copied()
-            else {
-                return;
-            };
-            shell.control(ChatSetting::Mode(mode.to_owned()));
+            shell.refresh_header();
         });
-        let weak = Rc::downgrade(self);
-        self.controls.fast.connect_toggled(move |button| {
-            let Some(shell) = weak.upgrade() else { return };
-            if shell.controls.syncing.get() {
-                return;
-            }
-            shell.control(ChatSetting::Fast(button.is_active()));
-        });
+    }
+
+    /// The models the chat's claude listed (for names).
+    fn listed_models(&self) -> Vec<Value> {
+        let item = self.view.borrow().selected_chat.clone();
+        let asked = item.as_ref().and_then(|item| self.asked.borrow().get(item).cloned());
+        self.network.read(|app| {
+            asked
+                .zip(item.as_ref())
+                .map(|(asked, item)| asked.read(app, item).models)
+                .unwrap_or_default()
+        })
+    }
+
+    /// A quiet line the app adds to the open chat (a model, effort or mode taken; a resume), kept in its history.
+    pub fn app_note(self: &Rc<Self>, text: &str) {
+        self.history.borrow_mut().1.app_note(text);
+        self.refresh_transcript(false);
     }
 
     fn refresh_transcript(self: &Rc<Self>, reset: bool) {
@@ -1604,20 +1447,6 @@ impl Shell {
 }
 
 /// A DropDown over labels, as pickers.ChoiceDropDown: its list centred under it.
-fn choice_dropdown(tooltip: &str) -> gtk::DropDown {
-    let dropdown = gtk::DropDown::builder()
-        .tooltip_text(tooltip)
-        .css_classes(["choice"])
-        .build();
-    if tooltip == say("chat_header.mode_tip", &[]) {
-        let strings = gtk::StringList::new(&[]);
-        for (_, label) in permission_modes(None) {
-            strings.append(&label);
-        }
-        dropdown.set_model(Some(&strings));
-    }
-    dropdown
-}
 
 fn busy(chat: &Session) -> bool {
     matches!(
@@ -1626,17 +1455,6 @@ fn busy(chat: &Session) -> bool {
     )
 }
 
-fn set_send_button(send: &gtk::Button, busy: bool) {
-    if busy {
-        send.set_icon_name("media-playback-stop-symbolic");
-        send.set_tooltip_text(Some(&say("composer.stop", &[])));
-        send.add_css_class("destructive-action");
-    } else {
-        send.set_icon_name("baude-return-symbolic");
-        send.set_tooltip_text(Some("Send (Ctrl+Enter)\nNew line: Enter"));
-        send.remove_css_class("destructive-action");
-    }
-}
 
 /// The chat's column: its conversation in a clamp, its box, its status line (ChatView.build).
 fn chat_pane() -> ChatPane {
@@ -1704,149 +1522,34 @@ fn chat_pane() -> ChatPane {
     over.add_overlay(&transcript::summary_pin(&scroller));
     root.append(&over);
 
-    // the box (composerview.Composer)
-    let input = gtk::TextView::builder()
-        .wrap_mode(gtk::WrapMode::WordChar)
-        .top_margin(COMPOSER_PAD)
-        .bottom_margin(COMPOSER_PAD)
-        .left_margin(COMPOSER_PAD)
-        .right_margin(COMPOSER_INSET + COMPOSER_BUTTON + COMPOSER_PAD)
-        .accepts_tab(false)
-        .css_classes(["zoomable"])
-        .build();
-    let input_scroll = gtk::ScrolledWindow::builder()
-        .min_content_height(COMPOSER_BUTTON + 2 * COMPOSER_INSET)
-        .max_content_height(220)
-        .propagate_natural_height(true)
-        .hexpand(true)
-        .child(&input)
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vscrollbar_policy(gtk::PolicyType::External)
-        .build();
-    let head = column(0);
-    head.add_css_class("composer-head");
-    let body = column(0);
-    body.append(&head);
-    body.append(&input_scroll);
-    let composer = gtk::Overlay::builder()
-        .child(&body)
-        .hexpand(true)
-        .overflow(gtk::Overflow::Hidden)
-        .css_classes(["card", "composer-box"])
-        .build();
-    let actions = gtk::Box::builder()
-        .spacing(4)
-        .halign(gtk::Align::End)
-        .valign(gtk::Align::End)
-        .margin_end(COMPOSER_INSET)
-        .margin_bottom(COMPOSER_INSET)
-        .css_classes(["composer-actions"])
-        .build();
-    let attach = gtk::Button::builder()
-        .icon_name("list-add-symbolic")
-        .tooltip_text(say("attachments.attach_tip", &[]))
-        .css_classes(["flat"])
-        .build();
-    let send = gtk::Button::builder()
-        .css_classes(["composer-send"])
-        .build();
-    set_send_button(&send, false);
-    actions.append(&attach);
-    actions.append(&send);
-    composer.add_overlay(&actions);
-    let composer_column = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(6)
-        .margin_start(12)
-        .margin_end(12)
-        .margin_bottom(6)
-        .build();
-    composer_column.append(&composer);
-    root.append(&composer_column);
-
+    // the box (composer.rs), the queued messages under the conversation
+    let composer = crate::composer::Composer::new();
+    transcript_column_queue(&clamp, &composer);
+    root.append(&composer.root);
     // the status line
-    let statusbar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    statusbar.add_css_class("statusbar");
-    let dots = gtk::Label::builder().xalign(0.0).visible(false).build();
-    let host = gtk::Label::builder()
-        .label(say("senders.local", &[]))
-        .valign(gtk::Align::Center)
-        .css_classes(["host-tag", "chat-host", "mono"])
-        .build();
-    let status = gtk::Label::builder()
-        .xalign(0.0)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .hexpand(true)
-        .build();
-    let tasks_label = gtk::Label::builder()
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .xalign(0.0)
-        .build();
-    let tasks = gtk::Button::builder()
-        .visible(false)
-        .tooltip_text(say("status_bar.tasks", &[]))
-        .child(&tasks_label)
-        .css_classes(["flat", "tasks-indicator"])
-        .build();
-    let cost = gtk::Label::builder()
-        .xalign(1.0)
-        .tooltip_text(say("status_bar.cost_tip", &[]))
-        .build();
-    let context_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let context_bar = gtk::LevelBar::builder()
-        .min_value(0.0)
-        .max_value(1.0)
-        .valign(gtk::Align::Center)
-        .width_request(110)
-        .css_classes(["context-meter"])
-        .build();
-    // (the context bar's levels, every one the accent: chatparts.meter_levels)
-    for name in ["low", "high", "full"] {
-        context_bar.remove_offset_value(Some(name));
-    }
-    for (name, at) in [("ctx-low", 0.6), ("ctx-mid", 0.85), ("ctx-high", 1.0)] {
-        context_bar.add_offset_value(name, at);
-    }
-    let context_count = gtk::Label::builder()
-        .label(say("context_usage.nothing", &[]))
-        .css_classes(["context-count"])
-        .build();
-    let attrs = gtk::pango::AttrList::new();
-    attrs.insert(gtk::pango::AttrFloat::new_scale(0.8));
-    context_count.set_attributes(Some(&attrs));
-    let meter = gtk::Overlay::builder()
-        .child(&context_bar)
-        .tooltip_text(say("context_usage.tooltip", &[]))
-        .build();
-    meter.add_overlay(&context_count);
-    context_box.append(&meter);
-    for widget in [
-        dots.upcast_ref::<gtk::Widget>(),
-        host.upcast_ref(),
-        status.upcast_ref(),
-        tasks.upcast_ref(),
-        cost.upcast_ref(),
-        context_box.upcast_ref(),
-    ] {
-        statusbar.append(widget);
-    }
-    root.append(&statusbar);
+    let bar = crate::composer::StatusBar::new();
+    root.append(&bar.root);
     ChatPane {
         root,
         transcript,
         scroller,
-        input,
-        send,
-        status,
-        host,
-        cost,
-        context_bar,
-        context_count,
+        input: composer.view.clone().upcast(),
+        send: composer.send.clone(),
+        dots: bar.dots.clone(),
+        composer,
+        bar,
         stick,
         clamp,
-        dots,
-        tasks,
-        tasks_label,
+    }
+}
+
+/// The queued messages drawn in the transcript's column, after it (QueuedTurn: above the box).
+fn transcript_column_queue(clamp: &adw::Clamp, composer: &crate::composer::Composer) {
+    if let Some(transcript) = clamp.child() {
+        let column = column(0);
+        clamp.set_child(Some(&column));
+        column.append(&transcript);
+        column.append(&composer.queue_box);
     }
 }
 

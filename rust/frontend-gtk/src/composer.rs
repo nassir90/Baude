@@ -3,10 +3,11 @@
 //! queued under the conversation; its header's pickers (`menus`) and the status bar under it (`status`). What each
 //! does is client-core's composer and model_menus; this draws it and wires it to the window.
 
-// mod menus;
+mod keys;
+mod menus;
 mod pick;
-// mod status;
-// mod wire;
+mod status;
+mod wire;
 
 use std::{
     cell::{Cell, RefCell},
@@ -30,9 +31,9 @@ use gtk::{gdk, glib, graphene, gsk, pango, subclass::prelude::*};
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 
-// pub use menus::Menus;
+pub use menus::{Menus, Pick};
 pub use pick::PickList;
-// pub use status::StatusBar;
+pub use status::{StatusBar, StatusInput};
 
 use crate::widgets::px;
 
@@ -125,6 +126,8 @@ pub struct BoxState {
     /// The / or @ word the caret's in, as the open list has it: (its start, its query).
     pub slash_word: Option<(usize, String)>,
     pub ref_word: Option<(usize, String)>,
+    /// Where an @ that starts a search was typed.
+    pub ref_at: Option<usize>,
     /// The @ list's selection moved by hand (Enter picks then, not just on an exact match).
     pub ref_moved: bool,
     /// What wrap_selection just formatted (Left/Right leave its marks).
@@ -164,6 +167,11 @@ pub struct Composer {
     /// GTK putting back an undo or redo, or the box's own bullets going in: no bullets made.
     undoing: Cell<bool>,
     styling: Cell<bool>,
+    /// The chat's host, where the draft's saved and the queue kept.
+    client: RefCell<Option<client_core::connection::Client>>,
+    /// Enter's send, and Escape (true: taken), as the window does them.
+    pub on_send: RefCell<Option<Rc<dyn Fn()>>>,
+    pub on_escape: RefCell<Option<Rc<dyn Fn() -> bool>>>,
 }
 
 impl Composer {
@@ -282,11 +290,20 @@ impl Composer {
             putting: Cell::new(false),
             undoing: Cell::new(false),
             styling: Cell::new(false),
+            client: RefCell::default(),
+            on_send: RefCell::default(),
+            on_escape: RefCell::default(),
         });
         composer.set_busy(false);
         composer.connect_markdown();
         composer.place_actions();
+        composer.connect_keys();
         composer
+    }
+
+    /// Text being put in by the app, not typed.
+    pub fn is_putting(&self) -> bool {
+        self.putting.get()
     }
 
     /// The text as it is in the box.

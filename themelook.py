@@ -177,7 +177,8 @@ def _load():
     dark = Adw.StyleManager.get_default().get_dark()
     head = colours_css(theme, dark) if theme is not None else ""
     _state["offset"] = head.count("\n")  # (its CSS's lines after them: what GTK can't read, said by theme.css's line)
-    _state["provider"].load_from_string(head + ((theme or {}).get("css") or "") +
+    options = themes.option_css(theme["name"], option_picks(theme["name"])) if theme is not None else ""
+    _state["provider"].load_from_string(head + ((theme or {}).get("css") or "") + ("\n" + options if options else "") +
                                         (picked_accent_css(dark) if theme is not None else ""))
     if theme is not None and (why := unusable()) is not None:  # (Default, for this run, and a toast saying why)
         _state["shown"] = None
@@ -373,6 +374,55 @@ def pick(name):
     apply()
 
 
+def option_picks(name):
+    """What's picked of name's options (its package manifest's), as settings.json's theme_options keeps it: {option id:
+    choice id}, shared by the apps here; {} if nothing is."""
+    kept = load_settings().get("theme_options")
+    kept = kept.get(name) if isinstance(kept, dict) else None
+    return dict(kept) if isinstance(kept, dict) else {}
+
+
+def pick_option(name, option, choice):
+    """One of name's options picked (its choice's id): kept in settings.json's theme_options, drawn here and in the
+    other apps."""
+    kept = load_settings().get("theme_options")
+    kept = dict(kept) if isinstance(kept, dict) else {}
+    kept[name] = {**option_picks(name), option: choice}
+    save_settings(theme_options=kept)
+    apply()
+
+
+def option_rows(row):
+    """Settings → Theme's options: right under row (Theme), a row with a drop-down for each option of the picked
+    theme's package (its manifest's options: Sidebar, say, with its choices), showing what's picked of it, or its
+    default; none for a theme without. Made again as the theme picked changes."""
+    from theming import follow_setting
+    for old in getattr(row, "option_rows", []):
+        if (parent := old.get_parent()) is not None:
+            parent.remove(old)
+    row.option_rows = []
+    name, listbox = picked(), row.get_parent()
+    if name is None or not isinstance(listbox, Gtk.ListBox) or widgets.gone(row):
+        return
+    at = row.get_index() + 1
+    for k, option in enumerate((themes.package(name) or {}).get("options") or []):
+        ids = [c["id"] for c in option["choices"]]
+        sub = Adw.ComboRow(title=option["title"], model=Gtk.StringList.new([c["title"] for c in option["choices"]]))
+        sub.add_css_class("theme-option")
+
+        def show(_value=None, sub=sub, option=option, ids=ids):
+            sub.set_selected(ids.index(themes.picked_choices([option], option_picks(name))[option["id"]]["id"]))
+
+        def changed(r, _p, option=option, ids=ids):
+            if not r.syncing and r.get_selected() < len(ids):
+                pick_option(name, option["id"], ids[r.get_selected()])
+        follow_setting(sub, "theme_options", show)
+        show()
+        sub.connect("notify::selected", changed)
+        listbox.insert(sub, at + k)
+        row.option_rows.append(sub)
+
+
 def ask_host(msg, timeout=10, start=True):
     """A request to this machine's host (started if need be; start False: only if it's running), waited for: its
     answer, or {"error": why}."""
@@ -407,7 +457,8 @@ def said(name):
 
 def settings_row():
     """Settings → Theme: Default (Baude's own look), then the themes this machine's host keeps, then those with a
-    package that the mesh's other hosts keep and this one hasn't, made for this Baude (Name on Host). Picking one
+    package that the mesh's other hosts keep and this one hasn't, made for this Baude (Name on Host); under it, the
+    picked theme's options (option_rows). Picking one
     draws it at once, in every window here and the other apps', and keeps it; one from another host is fetched first
     (theme_file, a MiB at a time, its SHA-256 checked) and kept here (baudelib.themes.install_package)."""
     import depsview
@@ -436,6 +487,7 @@ def settings_row():
             row.set_selected(names.index(picked()) if picked() in names else 0)
         finally:
             row.syncing = False
+        option_rows(row)
 
     def took(reply):
         if "error" not in reply:
@@ -459,10 +511,13 @@ def settings_row():
         name = names[i]
         if i in elsewhere:
             host, where, pkg = elsewhere[i]
-            fetch(where, name, pkg, widgets.unless_gone(row, lambda ok: ok and pick(name)))
+            fetch(where, name, pkg, widgets.unless_gone(row, lambda ok: ok and (pick(name), option_rows(row))))
             return
         pick(None if name == DEFAULT else name)
+        option_rows(r)
     row.connect("notify::selected", changed)
+    row.connect("notify::parent", lambda r, _p: r.get_parent() is not None and not getattr(r, "option_rows", None)
+                and option_rows(r))  # (put in its group: its options under it; never as Settings closes)
     depsview.ask({"via": "local"}, widgets.unless_gone(row, took), {"op": "themes"})
     return follow_setting(row, "theme", lambda v: show(names[:len(names) - len(elsewhere)] +
                                                        ([v] if v and v not in names else [])))

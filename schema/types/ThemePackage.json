@@ -23,6 +23,14 @@
     "format": {
       "type": "integer",
       "description": "Its manifest's format: the package format it's written in (an app draws those up to its own newest; 1 if it gives none)."
+    },
+    "options": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "$ref": "ThemeOption.json"
+      },
+      "description": "Its manifest's options, checked (baudelib.themes.options), if it gives any: the choices a person picks for themselves, under Theme in Settings."
     }
   },
   "required": [

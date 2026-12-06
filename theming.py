@@ -101,7 +101,7 @@ def _settings_read():
     if keys:
         if "accent" in keys and (display := Gdk.Display.get_default()) is not None:
             apply_accent(display)
-        if "theme" in keys:
+        if "theme" in keys or "theme_options" in keys:
             import themelook
             themelook.setting_changed()
         for row in list(_following):

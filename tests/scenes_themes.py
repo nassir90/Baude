@@ -264,3 +264,43 @@ def _(app):
     T.pump(0.8)
     shown.connect("unrealize", lambda *_: themelook.pick(None))
     return shown
+
+
+def options_package():
+    """A package with one option (Sidebar: Blue or Sand, each its own sidebar's colour), made here and kept on this
+    machine's host: its name."""
+    import json
+    import zipfile
+    from baudelib import themes
+    path = os.path.join(T.TMP, "Panes.baudetheme")
+    css = {"blue": ".baude-sidebar { background-color: #6f8fdc; }", "sand": ".baude-sidebar { background-color: #e7dcc0; }"}
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("manifest.json", json.dumps({
+            "format": 3, "name": "Panes", "title": "Panes", "version": "1", "tokens": "tokens.json",
+            "options": [{"id": "sidebar", "title": "Sidebar", "default": "blue", "choices": [
+                {"id": "blue", "title": "Blue", "css": "options/blue.css"},
+                {"id": "sand", "title": "Sand", "css": "options/sand.css"}]}]}))
+        z.writestr("tokens.json", json.dumps(THEMES["Midnight"][0]))
+        for k, v in css.items():
+            z.writestr(f"options/{k}.css", v)
+    return themes.install_package(path)
+
+
+@scene("39t-theme-options", "Settings → Theme with a package that has options: its Sidebar row right under Theme, its "
+                            "list open, Sand picked and drawn", size=(1000 + SIDEBAR, H + 100))
+def _(app):
+    import themelook
+    from baudelib import wording
+    name = options_package()
+    themelook.pick(name)
+    themelook.pick_option(name, "sidebar", "sand")
+    win = app.window(opts())
+    win.connect("unrealize", lambda *_: themelook.pick(None))
+    dialog = win.open_settings()
+    theme = next(r for r in T.find(dialog, T.Adw.ComboRow) if r.get_title() == wording.say("shared_settings.theme"))
+    T.wait_for(lambda: getattr(theme, "option_rows", None), "the theme's options")
+    row = theme.option_rows[0]
+    assert row.get_title() == "Sidebar" and row.get_selected() == 1
+    row.activate()
+    T.pump(0.5)
+    return win

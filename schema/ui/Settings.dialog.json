@@ -13,6 +13,7 @@
     "theming.py:settings_code_font",
     "theming.py:settings_accent",
     "themelook.py:settings_row",
+    "themelook.py:option_rows",
     "themelook.py:apply",
     "theming.py:follow_accent",
     "theming.py:settings_switch",
@@ -180,7 +181,7 @@
         },
         {
           "name": "Theme",
-          "shows": "A row titled \"Theme\" with a drop-down: \"Default\" (Baude's own look) first, then the themes this machine's host keeps (its themes request), by name. Before the host answers it lists Default and the theme picked. A theme is a folder on its host, themes/<name>/ in its data folder, of theme.css (GTK CSS, drawn over all of the desktop apps' own, at USER priority) and tokens.json (colours over schema/tokens', light and dark: a resolver document as baude.resolver.json is, setting libadwaita's and baude's colours only); the host works out each colour it makes (Theme.json), and every app draws those. A theme's accent is drawn only while Accent Colour is System; an accent picked there is drawn over it everywhere (the window, the logo, the phone). Each time a theme is drawn it's tried on a probe first (a label and a button in a window no one sees, drawn by hand: their text's colour and size, and how it stands out from what's under it); if the text can't be seen, has no size or can't be told from its background, Default is drawn for this run and a toast in each window says so: \"Couldn't use the theme <name>: <why>. Showing Default.\" Started with BAUDE_NO_THEME=1 (or an app's --no-theme), an app draws Default whatever is picked, till a theme is picked again.",
+          "shows": "A row titled \"Theme\" with a drop-down: \"Default\" (Baude's own look) first, then the themes this machine's host keeps (its themes request), by name. Before the host answers it lists Default and the theme picked. A theme is a folder on its host, themes/<name>/ in its data folder, of theme.css (GTK CSS, drawn over all of the desktop apps' own, at USER priority) and tokens.json (colours over schema/tokens', light and dark: a resolver document as baude.resolver.json is, setting libadwaita's and baude's colours only); the host works out each colour it makes (Theme.json), and every app draws those. A theme's accent is drawn only while Accent Colour is System; an accent picked there is drawn over it everywhere (the window, the logo, the phone). Each time a theme is drawn it's tried on a probe first (a label and a button in a window no one sees, drawn by hand: their text's colour and size, and how it stands out from what's under it); if the text can't be seen, has no size or can't be told from its background, Default is drawn for this run and a toast in each window says so: \"Couldn't use the theme <name>: <why>. Showing Default.\" Started with BAUDE_NO_THEME=1 (or an app's --no-theme), an app draws Default whatever is picked, till a theme is picked again. Under it, while the theme picked is a package with options (its manifest's options, ThemeOption.json), a row for each: its title, and a drop-down of its choices showing the one picked (its default till one is).",
           "copy": [
             "shared_settings.theme",
             "meta_settings.effort_default",
@@ -201,9 +202,35 @@
             {
               "by": "a theme whose probe's text can't be read (picked, previewed, or its files changed)",
               "does": "draws Default for this run instead, and says why in a toast in each window here"
+            },
+            {
+              "by": "pick one of a theme's options' choices",
+              "does": "draws it in every window here at once (and the other apps here, which follow the setting): the choice's CSS after the theme's theme.css; kept in settings.json's theme_options, by theme, so each theme keeps its own and picking the theme again brings it back"
             }
           ],
           "decisions": [
+            {
+              "said": "(BaudeInternal#589, the owner's answer to the Windows XP theme's mockups, relayed by Baude, paraphrased) the task-pane sidebar and the white folder-list sidebar should both ship: make it an option (theme options)",
+              "rule": "A theme package may give options (its manifest's options), each a choice every person makes for themselves; every app that draws packages shows them under Theme in Settings, keeps what's picked per theme in settings.json's theme_options and draws it at once. XP's Sidebar option is Task pane or Folder list",
+              "decided": "2026-12-06",
+              "source": [
+                {
+                  "issue": "BaudeInternal#589",
+                  "relayed_by": "Baude"
+                }
+              ]
+            },
+            {
+              "said": "(BaudeInternal#589, the owner's answer to the Windows XP theme's mockups, relayed by Baude, paraphrased) a graphite dark half of the XP theme looks terrible",
+              "rule": "The XP theme draws its light look in dark mode too: its package's dark colours are its light ones, and no app gives it a dark half of its own",
+              "decided": "2026-12-06",
+              "source": [
+                {
+                  "issue": "BaudeInternal#589",
+                  "relayed_by": "Baude"
+                }
+              ]
+            },
             {
               "said": "Look at what Claude Mods does for the Claude app's themes: give Baude a way, from the inside, for Meta to create, install and preview themes in Settings, as generic as it can be while staying fast (paraphrased)",
               "rule": "Every app's Settings has a Theme row after Accent Colour: Default, then the themes of a host (the desktop's own machine's; the phone's, the host picked beside New session). A theme is its host's, worked out there for every app alike, so one theme draws the same colours on every app, light and dark",

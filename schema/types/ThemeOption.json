@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "One of a theme package's options, as its manifest.json gives it (its options list) and its host lists it (ThemePackage's options): a choice each person makes for themselves about how the theme draws (Sidebar: Task pane or Folder list), shown under Theme in Settings while the theme is picked. What's picked is kept per person in settings.json's theme_options ({theme name: {option id: choice id}}), shared by the apps on a machine; with nothing picked, the default is drawn. An app draws the picked choice's css after the theme's theme.css.",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "The option's id, unique in the package: what theme_options keeps it by."
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 40,
+      "description": "Its name in Settings (the id if it gives none)."
+    },
+    "choices": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "description": "What can be picked, in the order Settings lists them.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+            "description": "The choice's id, unique in the option."
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 40,
+            "description": "Its name in the drop-down (the id if it gives none)."
+          },
+          "css": {
+            "type": "string",
+            "description": "A GTK CSS file in the package (at most 256 KB, pictures as data: URLs, as theme.css), drawn by the desktop apps after the theme's theme.css while this choice is picked. Left out: nothing more is drawn for it."
+          }
+        },
+        "required": ["id"],
+        "additionalProperties": false
+      }
+    },
+    "default": {
+      "type": "string",
+      "description": "The choice drawn while none is picked: one of choices' ids (its first choice if it gives none, or one that isn't)."
+    }
+  },
+  "required": ["id", "choices"],
+  "additionalProperties": false
+}

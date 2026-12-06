@@ -17,6 +17,9 @@ use tokio::{
 
 use crate::state::{GRACE_S, Session, home, text};
 
+/// How long a turn's result waits, so the transcript lines claude writes with it are counted in its end.
+const RESULT_SETTLE: std::time::Duration = std::time::Duration::from_millis(5);
+
 pub(crate) enum Event {
     Message(String, u32, Value),
     Exit(String, u32, Option<i32>),
@@ -134,6 +137,12 @@ impl Agent {
                         Ok(Some(line)) => {
                             if let Ok(value) = serde_json::from_str::<Value>(&line) {
                                 if value.is_object() {
+                                    if value["type"] == "result" {
+                                        // (a turn's end is read from its transcript's size: what claude writes in
+                                        // it as it says it's done, written first, as Python's slower reader always
+                                        // sees it)
+                                        tokio::time::sleep(RESULT_SETTLE).await;
+                                    }
                                     let _ = events.send(Event::Message(sid.clone(), pid, value));
                                 }
                             } else if !line.trim().is_empty() {

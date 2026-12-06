@@ -2146,6 +2146,21 @@ class ThemeFiles(Obj):
     """
 
 
+class ThemeOption(Obj):
+    """One of a theme package's options, as its manifest.json gives it (its options list) and its host lists it
+    (ThemePackage's options): a choice each person makes for themselves about how the theme draws (Sidebar: Task
+    pane or Folder list), shown under Theme in Settings while the theme is picked. What's picked is kept per person
+    in settings.json's theme_options ({theme name: {option id: choice id}}), shared by the apps on a machine; with
+    nothing picked, the default is drawn. An app draws the picked choice's css after the theme's theme.css.
+
+        id (string): The option's id, unique in the package: what theme_options keeps it by.
+        title (string): Its name in Settings (the id if it gives none).
+        choices (array of object): What can be picked, in the order Settings lists them.
+        default (string): The choice drawn while none is picked: one of choices' ids (its first choice if it
+            gives none, or one that isn't).
+    """
+
+
 class ThemePackage(Obj):
     """A theme's package as its host lists it: what the phone needs to know whether the one it has is this one.
 
@@ -2156,8 +2171,10 @@ class ThemePackage(Obj):
             says.
         format (integer): Its manifest's format: the package format it's written in (an app draws those up to
             its own newest; 1 if it gives none).
+        options (array of ThemeOption): Its manifest's options, checked (baudelib.themes.options), if it gives
+            any: the choices a person picks for themselves, under Theme in Settings.
     """
-    _refs = {"baude": "ThemeCompat"}
+    _refs = {"baude": "ThemeCompat", "options": "ThemeOption"}
 
 
 class ToolNames(Obj):
@@ -3490,35 +3507,36 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetrySample": TelemetrySample, "TelemetrySender": TelemetrySender, "TelemetrySite": TelemetrySite,
          "TelemetryState": TelemetryState, "TelemetryTotal": TelemetryTotal, "TelemetryUsage": TelemetryUsage,
          "TerminalInfo": TerminalInfo, "Theme": Theme, "ThemeCompat": ThemeCompat, "ThemeFiles": ThemeFiles,
-         "ThemePackage": ThemePackage, "ToolNames": ToolNames, "Trace": Trace, "TraceFrom": TraceFrom,
-         "TurnEnd": TurnEnd, "Update": Update, "UsageAlert": UsageAlert, "UsageLimit": UsageLimit,
-         "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState,
-         "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
-         "AccountsReply": AccountsReply, "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed,
-         "Archived": Archived, "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
-         "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened,
-         "Busy": Busy, "CatalogueReply": CatalogueReply, "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet,
-         "DatabasesReply": DatabasesReply, "Deactivated": Deactivated, "Decided": Decided,
-         "DecidersReply": DecidersReply, "Deleted": Deleted, "DepsReply": DepsReply, "Dir": Dir,
-         "DockerEnd": DockerEnd, "DockerReply": DockerReply, "DockerText": DockerText, "DraftSaved": DraftSaved,
-         "EditReply": EditReply, "EditsReply": EditsReply, "EmissionFrame": EmissionFrame,
-         "EmissionReply": EmissionReply, "EmissionServing": EmissionServing, "EmissionWatchEnd": EmissionWatchEnd,
-         "EmissionWatching": EmissionWatching, "Error": Error, "FeedbackFiled": FeedbackFiled,
-         "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply, "GitReply": GitReply,
-         "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered, "InboxDone": InboxDone,
-         "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised, "InboxReply": InboxReply,
-         "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead, "Joined": Joined,
-         "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply, "KubeRows": KubeRows,
-         "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd, "LoginSaid": LoginSaid,
-         "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "Nested": Nested, "NotesReply": NotesReply,
-         "PeekReply": PeekReply, "Persisted": Persisted, "QueueReply": QueueReply, "Quitting": Quitting,
-         "Relayed": Relayed, "Relaying": Relaying, "Renamed": Renamed, "RestartPending": RestartPending,
-         "ResumeCancelled": ResumeCancelled, "Rotated": Rotated, "SearchChatsReply": SearchChatsReply,
-         "SeenSet": SeenSet, "SendersReply": SendersReply, "SignalNamesReply": SignalNamesReply, "Started": Started,
-         "Stopped": Stopped, "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer,
-         "TaskAnswered": TaskAnswered, "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply,
-         "TaskReported": TaskReported, "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted,
-         "TasksReply": TasksReply, "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
+         "ThemeOption": ThemeOption, "ThemePackage": ThemePackage, "ToolNames": ToolNames, "Trace": Trace,
+         "TraceFrom": TraceFrom, "TurnEnd": TurnEnd, "Update": Update, "UsageAlert": UsageAlert,
+         "UsageLimit": UsageLimit, "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay,
+         "WatchState": WatchState, "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply,
+         "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply, "Activated": Activated,
+         "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived, "Attached": Attached,
+         "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply, "BotPictureReply": BotPictureReply,
+         "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened, "Busy": Busy, "CatalogueReply": CatalogueReply,
+         "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet, "DatabasesReply": DatabasesReply,
+         "Deactivated": Deactivated, "Decided": Decided, "DecidersReply": DecidersReply, "Deleted": Deleted,
+         "DepsReply": DepsReply, "Dir": Dir, "DockerEnd": DockerEnd, "DockerReply": DockerReply,
+         "DockerText": DockerText, "DraftSaved": DraftSaved, "EditReply": EditReply, "EditsReply": EditsReply,
+         "EmissionFrame": EmissionFrame, "EmissionReply": EmissionReply, "EmissionServing": EmissionServing,
+         "EmissionWatchEnd": EmissionWatchEnd, "EmissionWatching": EmissionWatching, "Error": Error,
+         "FeedbackFiled": FeedbackFiled, "FeedbackTarget": FeedbackTarget, "File": File, "FixesReply": FixesReply,
+         "GitReply": GitReply, "HeldReply": HeldReply, "HelloReply": HelloReply, "InboxAnswered": InboxAnswered,
+         "InboxDone": InboxDone, "InboxPictureReply": InboxPictureReply, "InboxRaised": InboxRaised,
+         "InboxReply": InboxReply, "InferData": InferData, "InferEnd": InferEnd, "InferHead": InferHead,
+         "Joined": Joined, "KubeContexts": KubeContexts, "KubeEnd": KubeEnd, "KubeReply": KubeReply,
+         "KubeRows": KubeRows, "KubeText": KubeText, "Linking": Linking, "LoginEnd": LoginEnd,
+         "LoginSaid": LoginSaid, "MemoryReply": MemoryReply, "MultiplexReply": MultiplexReply, "Nested": Nested,
+         "NotesReply": NotesReply, "PeekReply": PeekReply, "Persisted": Persisted, "QueueReply": QueueReply,
+         "Quitting": Quitting, "Relayed": Relayed, "Relaying": Relaying, "Renamed": Renamed,
+         "RestartPending": RestartPending, "ResumeCancelled": ResumeCancelled, "Rotated": Rotated,
+         "SearchChatsReply": SearchChatsReply, "SeenSet": SeenSet, "SendersReply": SendersReply,
+         "SignalNamesReply": SignalNamesReply, "Started": Started, "Stopped": Stopped,
+         "SubagentsReply": SubagentsReply, "TaskAnswer": TaskAnswer, "TaskAnswered": TaskAnswered,
+         "TaskChoicesReply": TaskChoicesReply, "TaskReply": TaskReply, "TaskReported": TaskReported,
+         "TaskRunReply": TaskRunReply, "TaskStarted": TaskStarted, "TasksReply": TasksReply,
+         "TelemetryKept": TelemetryKept, "TelemetryReadReply": TelemetryReadReply,
          "TelemetrySetReply": TelemetrySetReply, "TerminalEnd": TerminalEnd, "TerminalOpened": TerminalOpened,
          "TerminalOut": TerminalOut, "TerminalsReply": TerminalsReply, "ThemeFileReply": ThemeFileReply,
          "ThemeRemoved": ThemeRemoved, "ThemeSaved": ThemeSaved, "ThemesReply": ThemesReply,

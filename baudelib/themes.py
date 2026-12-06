@@ -24,7 +24,9 @@ A theme may keep a package too, <name>/package.baudetheme: a zip of manifest.jso
 its skin and scene are), tokens.json and theme.css (read from it where the folder has none of its own), colours.json
 (its colours worked out, for a phone with no host), skin.json, skin/ and fonts/ (the look of the apps' own views)
 and its scene (scene.json with glTF models, textures and GLSL, drawn behind the phone's views and the desktop apps'
-windows; android/README-themes.md has the format). The themes op says it has one (its size and SHA-256), and
+windows; android/README-themes.md has the format). Its manifest may give options (options()): choices a person
+picks for themselves (a sidebar drawn one way or another), each choice's CSS drawn after its theme.css; what's picked
+is kept per person in settings.json's theme_options, by theme (option_css). The themes op says it has one (its size and SHA-256), and
 theme_file gives it in parts for the phone, or another machine's desktop apps, to install. install_package() puts a
 .baudetheme file here (python3 -m baudelib.themes install FILE)."""
 import copy
@@ -140,9 +142,74 @@ def package(name):
             out["baude"] = c
         if isinstance(manifest.get("format"), int):
             out["format"] = manifest["format"]
+        if opts := options(manifest):
+            out["options"] = opts
     except (KeyError, OSError, ValueError, zipfile.BadZipFile, AttributeError):
         pass
     return out
+
+
+OPTION_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+OPTIONS_MAX, CHOICES_MAX, TITLE_MAX = 8, 8, 40  # (a manifest's options, each one's choices, a title's length, at most)
+
+
+def options(manifest):
+    """A package manifest's options (its "options", schema/types/ThemeOption.json), checked: each {id, title, choices:
+    [{id, title, css?}], default}, its default its own default if that's one of its choices, else its first choice. An
+    option or choice that isn't as one is left out (an option left with no choices too)."""
+    out = []
+    listed = manifest.get("options") if isinstance(manifest, dict) else None
+    for o in listed if isinstance(listed, list) else []:
+        if not isinstance(o, dict) or not isinstance(o.get("id"), str) or not OPTION_ID.fullmatch(o["id"]) \
+                or any(o["id"] == kept["id"] for kept in out):
+            continue
+        choices = []
+        for c in o.get("choices") if isinstance(o.get("choices"), list) else []:
+            if not isinstance(c, dict) or not isinstance(c.get("id"), str) or not OPTION_ID.fullmatch(c["id"]) \
+                    or any(c["id"] == kept["id"] for kept in choices):
+                continue
+            choice = {"id": c["id"], "title": _title(c.get("title"), c["id"])}
+            if isinstance(c.get("css"), str) and c["css"]:
+                choice["css"] = c["css"]
+            choices.append(choice)
+        if not choices:
+            continue
+        ids = [c["id"] for c in choices[:CHOICES_MAX]]
+        out.append({"id": o["id"], "title": _title(o.get("title"), o["id"]), "choices": choices[:CHOICES_MAX],
+                    "default": o["default"] if o.get("default") in ids else ids[0]})
+    return out[:OPTIONS_MAX]
+
+
+def _title(value, fallback):
+    return value.strip()[:TITLE_MAX] if isinstance(value, str) and value.strip() else fallback
+
+
+def picked_choices(opts, picks):
+    """Each option's choice: picks' (an {option id: choice id}, settings.json's theme_options for the theme) where it's
+    one of its choices, else its default. {option id: choice}."""
+    picks = picks if isinstance(picks, dict) else {}
+    out = {}
+    for o in opts:
+        want = picks.get(o["id"])
+        out[o["id"]] = next((c for c in o["choices"] if c["id"] == want), None) or \
+            next(c for c in o["choices"] if c["id"] == o["default"])
+    return out
+
+
+def option_css(name, picks):
+    """The CSS of the choices picked (picks: settings.json's theme_options for name) of name's package's options, in
+    their order, to draw after its theme.css; "" with none (a theme without a package, or options)."""
+    info = package(name) if NAME.fullmatch(name or "") else None
+    opts = (info or {}).get("options") or []
+    parts = []
+    for o in opts:
+        choice = picked_choices([o], picks)[o["id"]]
+        if choice.get("css") and (text := _from_package(name, choice["css"])) is not None:
+            if len(text) <= SIZE_MAX:
+                parts.append(text)
+            else:
+                print(f"themes: {name}'s {choice['css']} is over {SIZE_MAX // 1024} KB", file=sys.stderr)
+    return "\n".join(parts)
 
 
 def compat(manifest):

@@ -15,6 +15,7 @@
     "theming.py:settings_code_font",
     "theming.py:settings_accent",
     "themelook.py:settings_row",
+    "themelook.py:option_rows",
     "theming.py:follow_accent",
     "theming.py:settings_size",
     "update.py:settings_row",

@@ -43,7 +43,8 @@ the tests install it.
 ```
 manifest.json     {"format": 1, "name", "title", "version", "description", "baude": {"wire_min", "wire_max"},
                    "tokens": "tokens.json", "colours": "colours.json", "skin": "skin.json", "scene": "scene.json",
-                   "credits": [{"asset", "title", "author", "license", "url"?}]}
+                   "credits": [{"asset", "title", "author", "license", "url"?}],
+                   "options": [{"id", "title", "choices": [{"id", "title", "css"?}], "default"?}]}
 tokens.json       the colours, as a host theme's tokens.json (schema/tokens' resolver format)
 colours.json      those colours worked out, {"light": {path: hex}, "dark": {...}} (baudelib.themes.colours):
                   what a phone that installs it from a file draws
@@ -53,6 +54,26 @@ models/*.glb      glTF 2.0 binaries
 shaders/*.glsl    hooks (below)
 fonts/, skin/     the skin's fonts and pictures
 ```
+
+## Options
+
+A package may give options: choices each person makes for themselves about how it draws, as XP's Sidebar is Task
+pane (a blue task pane, each folder a group under a white heading) or Folder list (a white list in a rim). Each is
+`{"id", "title", "choices": [{"id", "title", "css"}], "default"}` in the manifest's `options`
+(schema/types/ThemeOption.json): ids are lower-case letters, digits, `-` and `_` (32 at most), titles 40 characters,
+8 options of 8 choices at most; `default` is drawn while nothing's picked (the first choice if it's left out).
+
+```
+"options": [{"id": "sidebar", "title": "Sidebar", "default": "pane",
+             "choices": [{"id": "pane", "title": "Task pane", "css": "options/sidebar-pane.css"},
+                         {"id": "tree", "title": "Folder list", "css": "options/sidebar-tree.css"}]}]
+```
+
+While the theme's picked, Settings shows a row for each option right under Theme, a drop-down of its choices. What's
+picked is kept per person in settings.json's `theme_options` (`{"XP": {"sidebar": "tree"}}`), each theme its own,
+shared by the apps on the machine, and drawn at once in every window. A choice's `css` is a GTK CSS file in the
+package (as theme.css: at most 256 KB, pictures as data: URLs), drawn after theme.css; a choice without one draws
+nothing more. The host lists a package's options, checked, in its ThemePackage's `options`.
 
 ## The scene
 

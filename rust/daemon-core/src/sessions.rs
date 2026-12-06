@@ -1490,6 +1490,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 }
                 server.dirty |= session.track.follow(&msg);
                 if kind == "result" {
+                    crate::hostsetup::turn_ended(server, &session, &msg);
                     session.busy = false;
                     session.asks.clear();
                     session.ask_due.clear();

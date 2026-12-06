@@ -53,3 +53,8 @@ pub(crate) fn codex_usage(
 pub(crate) fn antigravity_limits(_profile: &str) -> Option<Vec<baude_accounts::Limit>> {
     None
 }
+
+/// Every local model loaded on this machine now (localmodels.loaded's: MLX's first), each with its chats.
+pub(crate) fn local_models(_chats: &[serde_json::Value]) -> serde_json::Value {
+    serde_json::json!([])
+}

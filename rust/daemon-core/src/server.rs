@@ -221,16 +221,9 @@ impl Server {
             "home": home(), "pid": std::process::id(), "checkout": self.checkout, "init": self.identity["init"],
             "commit": self.commit, "made": self.made, "heads": self.heads(),
             "update": null, "restart": self.restart_state(), "providers": [], "mesh": mesh,
-            "notes": format!(":{}", crate::bot::docs_key(&self.dir, &self.sessions)), "edits": "", "front": [], "health": self.health.state(),
+            "notes": format!(":{}", crate::bot::docs_key(&self.dir, &self.sessions)), "edits": "", "front": crate::hostsetup::info(self).1, "health": self.health.state(),
             "usage_alerts": [],
-            "telemetry": {
-                "on": true, "line_profiler": false, "line_profiling": false, "trace_memory": false, "machine": true,
-                "profiling": [
-                    {"app":"host","functions":["baudelib.serverrun.ServerRunning.handle"],"default":true,"picked":[],"error":null},
-                    {"app":"baude","functions":["windowview.WindowView.load_history","markdownview.markdown_parse"],"default":true,"picked":[],"error":null},
-                    {"app":"record","functions":["recordstore.Store.take","markdownview.markdown_parse"],"default":true,"picked":[],"error":null},
-                ]
-            },
+            "telemetry": crate::hostsetup::info(self).0,
             "tool_names": crate::toolnames::table(&self.identity["mcp_servers"]),
         });
         info["behind"] = json!(behind(
@@ -873,6 +866,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         }
     }
     Mesh::start(&local);
+    crate::hostsetup::start(&local);
     tokio::spawn(watch_health(local.clone()));
     let mut connections = tokio::task::JoinSet::new();
     let mut watch = interval(Duration::from_millis(500));
@@ -936,6 +930,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         let _ = fs::remove_file(&options.socket);
     }
     crate::health::stop(&options.state);
+    crate::hostsetup::stop(&local);
     // .stopping stays: the next host to start takes it away as it takes the lock, as Python's does.
     if read_json(&endpoints).is_some_and(|info| info["pid"] == std::process::id()) {
         let _ = fs::remove_file(endpoints);

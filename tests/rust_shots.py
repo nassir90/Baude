@@ -26,6 +26,7 @@ from baudelib import wire  # noqa: E402
 from PIL import ImageGrab  # noqa: E402
 import screenshots as S  # noqa: E402
 from scenelib import SIDEBAR, sidebar_sessions  # noqa: E402
+import rust_shots_chrome as CHROME  # noqa: E402  (the chat chrome's scenes: #597)
 
 SIZE = (1000 + SIDEBAR, 760)
 PROJ = os.path.join(T.TMP, "baude-app")
@@ -78,11 +79,13 @@ def fixtures():
     write_chat(LONG, "Check every module", recs)
 
 
-# scene: (name, chat to open or None for a new one, side panel shown)
-SCENES = [("chat", TURN, True), ("empty", None, False), ("long", LONG, False)]
+# scene: (name, chat to open or None for a new one, side panel shown, chrome scene or None)
+SCENES = [("chat", TURN, True, None), ("empty", None, False, None), ("long", LONG, False, None)] + [
+    (name, {"chat": TURN, "long": LONG, "missing": CHROME.MISSING}[chat], False, name)
+    for name, chat in CHROME.SCENES.items()]
 
 
-def python_shot(app, chat, panel, scheme, theme, path):
+def python_shot(app, chat, panel, scheme, theme, path, scene=None):
     import themelook
     from baudelib import themes
 
@@ -103,8 +106,11 @@ def python_shot(app, chat, panel, scheme, theme, path):
         if panel:
             win.show_panel(True)
         T.pump(1.5 if theme else 0.8)
+        if scene:
+            CHROME.python_scene(win, scene)
+            T.pump(1.5)
         return win
-    return S.shoot(app, build, SIZE, path, scheme)
+    return CHROME.grab_shoot(S, app, build, SIZE, path, scheme) if scene else S.shoot(app, build, SIZE, path, scheme)
 
 
 def nudge():
@@ -115,7 +121,7 @@ def nudge():
         subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=False)
 
 
-def rust_shot(binary, chat, panel, scheme, theme, path):
+def rust_shot(binary, chat, panel, scheme, theme, path, scene=None):
     args = [binary, "--size", f"{SIZE[0]}x{SIZE[1]}", "--dark" if scheme == Adw.ColorScheme.FORCE_DARK else "--light",
             "--cwd", PROJ]
     if chat:
@@ -125,7 +131,7 @@ def rust_shot(binary, chat, panel, scheme, theme, path):
     if theme:
         args += ["--theme", theme]
     ready = path + ".ready"
-    env = dict(os.environ, BAUDE_READY_FILE=ready)
+    env = dict(CHROME.rust_env(scene) if scene else os.environ, BAUDE_READY_FILE=ready)
     proc = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
         deadline, nudged = time.time() + 60, 0.0
@@ -169,19 +175,19 @@ def main():
         rows, failed = [], 0
         for theme in [None, *map(os.path.abspath, args.theme)]:
             label = os.path.basename(theme).split("-")[0].lower() if theme else "default"
-            for name, chat, panel in SCENES:
+            for name, chat, panel, scene in SCENES:
                 for scheme_name, scheme in (("light", Adw.ColorScheme.FORCE_LIGHT),
                                             ("dark", Adw.ColorScheme.FORCE_DARK)):
                     stem = f"{name}-{label}-{scheme_name}"
                     if args.k not in stem:
                         continue
-                    why = python_shot(app, chat, panel, scheme, theme, os.path.join(out, stem + "-python.png"))
+                    why = python_shot(app, chat, panel, scheme, theme, os.path.join(out, stem + "-python.png"), scene)
                     if why:
                         failed += 1
                         print(f"FAIL  python {stem}: {why}")
                     if args.rust:
                         why = rust_shot(os.path.abspath(args.rust), chat, panel, scheme, theme,
-                                        os.path.join(out, stem + "-rust.png"))
+                                        os.path.join(out, stem + "-rust.png"), scene)
                         if why:
                             failed += 1
                             print(f"FAIL  rust {stem}: {why}")

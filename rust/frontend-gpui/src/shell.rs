@@ -176,7 +176,8 @@ struct HostRow {
 struct Frame {
     groups: Vec<SidebarGroup>,
     hosts: Vec<HostRow>,
-    all_groups: Vec<String>,
+    /// The groups known (key, label): settings' and the hosts' (#541), No group last.
+    all_groups: Vec<(String, String)>,
     local: Option<String>,
     current: Option<Session>,
     models: ModelChoices,
@@ -221,6 +222,7 @@ struct Shell {
     /// Start a new chat once this machine's host is reached (no chat was asked for).
     start_draft: bool,
     ready_file: Option<PathBuf>,
+    chrome: chat_chrome::Chrome,
 }
 
 impl Shell {
@@ -332,6 +334,7 @@ impl Shell {
             start_draft,
             ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
             view: ViewState::default(),
+            chrome: chat_chrome::Chrome::new(window, cx),
         };
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
@@ -344,6 +347,7 @@ impl Shell {
         if let Some(path) = launch.theme.clone() {
             shell.start_scene(path, window, cx);
         }
+        shell.start_chrome(cx);
         shell.refresh(cx);
         shell
     }
@@ -468,10 +472,22 @@ impl Shell {
                 .map(|chat| chat.host.as_str())
                 .or(self.new_host.as_deref())
                 .or(local.as_deref());
+            let settings = self.chrome.settings();
+            let chats = state.hosts.remotes.values().flat_map(|r| {
+                let g = r.info.as_ref().and_then(|i| i.group.as_deref());
+                r.chats.iter().map(move |c| (c, g))
+            });
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64());
             let frame = Frame {
-                groups: desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &self.disk),
+                groups: client_core::groups::regroup(
+                    desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &self.disk),
+                    client_core::groups::GroupBy::from_settings(&settings),
+                    now,
+                ),
                 hosts,
-                all_groups: state.hosts.groups(),
+                all_groups: client_core::groups::known_groups(&settings, chats),
                 models: ModelChoices::offered(state, preferred),
                 local,
                 current,
@@ -529,6 +545,7 @@ impl Shell {
             self.new_host = Some(local);
             self.start(self.cwd.clone(), None, cx);
         }
+        self.chrome_refresh(cx);
         self.maybe_ready(cx);
         cx.notify();
     }
@@ -608,6 +625,8 @@ impl Shell {
         cx.spawn(async move |weak, cx| {
             if let Ok(Err(error)) = task.await {
                 let _ = weak.update(cx, |this, cx| {
+                    // (said in the chat's banner too: #759)
+                    this.chrome.watch.attach_failed(&error.to_string());
                     this.failure = Some(error.to_string());
                     this.attached = None;
                     cx.notify();
@@ -666,6 +685,8 @@ impl Shell {
             let draft = self.drafts.get(&chat).cloned().unwrap_or_default();
             self.composer
                 .update(cx, |input, cx| input.set_value(draft, window, cx));
+            self.chrome.watch.open(Some(chat.clone()));
+            self.chrome.tabs.chat_swapped();
             self.view.open_chat(chat);
             self.failure = None;
             self.disclosed.clear();

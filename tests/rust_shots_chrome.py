@@ -63,3 +63,26 @@ def python_scene(win, name):
 def rust_env(name):
     """What a Rust frontend's started with for the scene."""
     return dict(os.environ, BAUDE_SCENE=name)
+
+
+def grab_shoot(S, app, build, size, path, scheme):
+    """screenshots.shoot, the screen grabbed in place of the window's own snapshot (a menu's or a popover's surface is
+    its own)."""
+    from PIL import ImageGrab
+    from gi.repository import Adw, Gtk
+    import baude
+    import test_baude as T
+    Adw.StyleManager.get_default().set_color_scheme(scheme)
+    S.reset_state()
+    app.next_size = size
+    try:
+        build(app)
+        ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).crop((0, 0, *size)).save(path)
+        return None
+    except Exception as e:  # noqa: BLE001 (the caller goes on to the next)
+        return repr(e)
+    finally:
+        for w in Gtk.Window.list_toplevels():
+            if isinstance(w, baude.BaudeWindow):
+                T.close(w)
+        S.reset_state()

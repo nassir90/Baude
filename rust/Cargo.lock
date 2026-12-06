@@ -558,6 +558,8 @@ dependencies = [
  "baude-providers",
  "baude-telemetry",
  "daemon-core",
+ "serde_json",
+ "tempfile",
  "tokio",
 ]
 

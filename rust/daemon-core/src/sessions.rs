@@ -53,6 +53,15 @@ pub(crate) fn handle(server: &mut Server, conn: u64, msg: &Value) -> Option<Valu
         "read_file" => return Some(read_file(server, conn, msg)),
         _ => {}
     }
+    if msg.get("session").is_none() {
+        // Past the schema's checks with no session: a request whose module isn't ported to this daemon yet.
+        return Some(refused(
+            msg,
+            "unsupported_operation",
+            "unsupported operation",
+            format!("no op {} here", repr(&msg["op"])),
+        ));
+    }
     let Some(sid) = id(&msg["session"]) else {
         return Some(error(
             msg,
@@ -665,6 +674,25 @@ fn session_request(
                 json!({"session":sid,"senders":senders,"rev":session.meta["senders"].as_u64().unwrap_or(0)}),
             )
         }
+        "chat_size" => {
+            // Worked out from its transcript as it is, off the host's lock: never kept.
+            let path = session.transcript(&server.dir);
+            let Some(tx) = server.connections.get(&conn).map(|c| c.tx.clone()) else {
+                return Ok(None);
+            };
+            let request = msg.clone();
+            tokio::task::spawn_blocking(move || {
+                let answer = match chat_size(path.as_deref()) {
+                    Ok(mut size) => {
+                        size["session"] = json!(sid);
+                        reply(&request, "chat_size", size)
+                    }
+                    Err(issue) => error(&request, os_text(&issue, None)),
+                };
+                let _ = tx.send(answer);
+            });
+            return Ok(None);
+        }
         "transcript" | "subagents" => {
             let path = session.transcript(&server.dir);
             let mut fields = if op == "transcript" {
@@ -781,6 +809,8 @@ fn session_request(
             if !session.meta["bot"].is_object() {
                 bot::not_a_bot(msg)
             } else {
+                // Its docs changed: info's notes key with them.
+                server.info_dirty |= !msg["text"].is_null();
                 bot::memory(server, session, msg)?
             }
         }
@@ -1070,6 +1100,20 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     }
     if program(&session.meta["model"]) != "claude" {
         return Err(invalid("this model's provider adapter is unavailable"));
+    }
+    // What the claude before ran is gone with it; heads attached told of its background tasks.
+    if session.track.is_tracking() {
+        let ended = session.track.forget();
+        if !ended.is_empty() && !server.stopped {
+            let sid = session.session_id().to_owned();
+            server.session_event(
+                session,
+                json!({"op":"claude","session":sid,"msg":{"type":"_tasks_ended","task_ids":ended}}),
+                true,
+                None,
+            );
+        }
+        server.dirty = true;
     }
     let resumed = session.transcript(&server.dir).is_some();
     session.process = Some(Agent::spawn(session, resumed, server.agents.clone())?);
@@ -1443,7 +1487,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 {
                     session.busy = true;
                 }
-                track_commands(&mut session, &msg);
+                server.dirty |= session.track.follow(&msg);
                 if kind == "result" {
                     session.busy = false;
                     session.asks.clear();
@@ -1514,7 +1558,16 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             let restarting = proc.restarting;
             session.process = None;
             session.busy = false;
-            session.commands.clear();
+            // Its claude's gone: what it ran with it; heads told of background tasks only for a restart.
+            let ended = session.track.forget();
+            if restarting && !ended.is_empty() && !server.stopped {
+                server.session_event(
+                    &session,
+                    json!({"op":"claude","session":sid,"msg":{"type":"_tasks_ended","task_ids":ended}}),
+                    true,
+                    None,
+                );
+            }
             session.asks.clear();
             session.ask_due.clear();
             let error = format!(
@@ -1561,57 +1614,62 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
     }
 }
 
-fn track_commands(session: &mut Session, msg: &Value) {
-    let kind = msg["type"].as_str().unwrap_or_default();
-    if kind == "result" {
-        // A turn's result ends every call still unanswered.
-        session.commands.clear();
-        return;
-    }
-    for block in msg["message"]["content"].as_array().into_iter().flatten() {
-        if kind == "assistant"
-            && block["type"] == "tool_use"
-            && matches!(block["name"].as_str(), Some("Bash" | "PowerShell"))
-            && let Some(id) = block["id"].as_str()
-            && !session.commands.contains_key(id)
-        {
-            let what = what(&block["input"]["description"], &block["input"]["command"]);
-            session.commands.insert(
-                id.to_owned(),
-                json!({"id":id,"what":what,"since":now(),"background":false}),
-            );
-        }
-        if kind == "user"
-            && block["type"] == "tool_result"
-            && let Some(id) = id(&block["tool_use_id"])
-        {
-            session.commands.remove(id);
-        }
-    }
-}
-
-/// A command as a listing shows it: what it says it's for, else its first line; cut short.
-fn what(description: &Value, command: &Value) -> String {
-    const SHOWN: usize = 80;
-    let text = match (description.as_str(), command.as_str()) {
-        (Some(d), _) if !d.trim().is_empty() => d,
-        (_, Some(c)) => c.trim().lines().next().unwrap_or(""),
-        _ => "",
-    };
-    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.chars().count() <= SHOWN {
-        text
-    } else {
-        text.chars().take(SHOWN - 1).chain(['…']).collect()
-    }
-}
-
 /// How long its transcript is as its own claude left it: listed, so a head can tell another writer's lines.
 fn note_written(dir: &Path, session: &mut Session) {
     session.meta["written"] = session
         .transcript(dir)
         .and_then(|path| fs::metadata(path).ok())
         .map_or(Value::Null, |stat| json!(stat.len()));
+}
+
+/// A chat's size from its transcript as it is now: its bytes, its messages (a prompt, or a reply once however many
+/// lines it's written in; tools' results not counted) and every image in it.
+fn chat_size(path: Option<&Path>) -> io::Result<Value> {
+    fn images(content: &Value) -> u64 {
+        content
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|b| b.is_object())
+            .map(|b| u64::from(b["type"] == "image") + images(&b["content"]))
+            .sum()
+    }
+    let Some(path) = path.filter(|p| p.exists()) else {
+        return Ok(json!({"bytes":0,"messages":0,"images":0}));
+    };
+    let bytes = fs::metadata(path)?.len();
+    let (mut messages, mut pictures) = (0u64, 0u64);
+    let mut replies = BTreeSet::new();
+    let text = fs::read(path)?;
+    for line in String::from_utf8_lossy(&text).lines() {
+        let Ok(d) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let kind = d["type"].as_str().unwrap_or_default();
+        if !matches!(kind, "user" | "assistant") || truthy(&d["isMeta"]) {
+            continue;
+        }
+        let content = &d["message"]["content"];
+        pictures += images(content);
+        if kind == "assistant" {
+            let mid = if truthy(&d["message"]["id"]) {
+                &d["message"]["id"]
+            } else {
+                &d["uuid"]
+            };
+            if replies.insert(mid.to_string()) {
+                messages += 1;
+            }
+        } else if content.is_string()
+            || content.as_array().is_some_and(|c| {
+                c.iter()
+                    .any(|b| matches!(b["type"].as_str(), Some("text" | "image")))
+            })
+        {
+            messages += 1;
+        }
+    }
+    Ok(json!({"bytes":bytes,"messages":messages,"images":pictures}))
 }
 
 /// What a claude asked to rename its session is given to answer: then it's done without it.

@@ -79,6 +79,7 @@ pub(crate) struct Server {
     pub connections: BTreeMap<u64, Connection>,
     pub mesh: Mesh,
     pub access: Access,
+    pub health: crate::health::Health,
     pub agents: mpsc::UnboundedSender<agent::Event>,
     pub dirty: bool,
     pub info_dirty: bool,
@@ -218,7 +219,7 @@ impl Server {
             "home": home(), "pid": std::process::id(), "checkout": self.checkout, "init": self.identity["init"],
             "commit": self.commit, "made": self.made, "heads": self.heads(),
             "update": null, "restart": self.restart_state(), "providers": [], "mesh": mesh,
-            "notes": format!(":{}", crate::bot::docs_key(&self.dir, &self.sessions)), "edits": "", "front": [], "health": {"items": [], "memory": null},
+            "notes": format!(":{}", crate::bot::docs_key(&self.dir, &self.sessions)), "edits": "", "front": [], "health": self.health.state(),
             "usage_alerts": [],
             "telemetry": {
                 "on": true, "line_profiler": false, "line_profiling": false, "trace_memory": false, "machine": true,
@@ -405,7 +406,7 @@ impl Server {
 
     fn blockers(&self) -> Vec<Value> {
         self.sessions.values().filter_map(|session| {
-            let command = session.commands.values().next()?;
+            let command = session.running_commands().into_iter().next()?;
             Some(json!({"kind":"chat","session":session.session_id(),
                 "name":text(&session.meta["bot"]["name"]).or_else(||text(&session.meta["title"])).unwrap_or_default(),
                 "what":command["what"]}))
@@ -579,6 +580,13 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
             ))
         }
         "access" | "access_set" => Some(access::handle(&mut server, conn, &msg)),
+        "health_seen" => {
+            // A head's shown an OOM kill's report: it goes, and every head's light with it.
+            if server.health.seen(msg["kind"].as_str().unwrap_or_default()) {
+                server.info_dirty = true;
+            }
+            Some(reply(&msg, "accepted", json!({})))
+        }
         "restart" if msg["do"] != "now" => {
             if msg["do"] == "free" {
                 server.restart_holds.remove(&conn);
@@ -791,6 +799,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let (agents, mut agent_events) = mpsc::unbounded_channel();
     let (shutdown, mut stopped) = oneshot::channel();
     let local = Arc::new(Mutex::new(Server {
+        health: crate::health::Health::start(&options.state, &[]),
         mesh: Mesh::load(&options.state)?,
         access: Access::load(&options.state),
         sessions: load_sessions(&options.state),
@@ -852,6 +861,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         }
     }
     Mesh::start(&local);
+    tokio::spawn(watch_health(local.clone()));
     let mut connections = tokio::task::JoinSet::new();
     let mut watch = interval(Duration::from_millis(500));
     loop {
@@ -913,11 +923,46 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     if fs::metadata(&options.socket).is_ok_and(|st| st.ino() == inode) {
         let _ = fs::remove_file(&options.socket);
     }
+    crate::health::stop(&options.state);
     // .stopping stays: the next host to start takes it away as it takes the lock, as Python's does.
     if read_json(&endpoints).is_some_and(|info| info["pid"] == std::process::id()) {
         let _ = fs::remove_file(endpoints);
     }
     Ok(local.lock().unwrap().restart)
+}
+
+/// The machine looked at every LOOK, the work off the runtime's threads; heads told when what's wrong changes.
+async fn watch_health(host: Host) {
+    let mut every = interval(crate::health::LOOK);
+    every.tick().await;
+    loop {
+        every.tick().await;
+        let (dir, agents, oom) = {
+            let server = host.lock().unwrap();
+            if server.stopped {
+                return;
+            }
+            let agents: Vec<u32> = server
+                .sessions
+                .values()
+                .filter_map(|s| s.process.as_ref())
+                .map(|p| p.pid())
+                .collect();
+            (server.dir.clone(), agents, server.health.oom().cloned())
+        };
+        let Ok(look) = tokio::task::spawn_blocking(move || {
+            crate::health::beat(&dir);
+            crate::health::look(&dir, &agents, oom.as_ref())
+        })
+        .await
+        else {
+            continue;
+        };
+        let mut server = host.lock().unwrap();
+        if server.health.apply(look) {
+            server.info_dirty = true;
+        }
+    }
 }
 
 fn rebind(path: &Path, listener: &mut UnixListener, inode: &mut u64) {

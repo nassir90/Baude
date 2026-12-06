@@ -24,3 +24,7 @@ baude-kube = { workspace = true, optional = true }
 baude-mcp = { workspace = true, optional = true }
 baude-providers = { workspace = true, optional = true }
 baude-telemetry = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile = "3"

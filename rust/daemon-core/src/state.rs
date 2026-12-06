@@ -192,15 +192,9 @@ pub(crate) fn lock(dir: &Path, host: &str) -> io::Result<File> {
         Duration::from_millis(500)
     };
     let deadline = std::time::Instant::now() + wait;
-    // flock is held by the returned file descriptor until the host exits.
-    while unsafe {
-        libc::flock(
-            std::os::fd::AsRawFd::as_raw_fd(&file),
-            libc::LOCK_EX | libc::LOCK_NB,
-        )
-    } != 0
-    {
-        if std::time::Instant::now() > deadline {
+    // flock (std's File::try_lock), held by the returned file until the host exits; one stopping is waited for.
+    while let Err(error) = file.try_lock() {
+        if !matches!(error, fs::TryLockError::WouldBlock) || std::time::Instant::now() > deadline {
             return Err(io::Error::other(format!(
                 "a host process is running here already ({})",
                 dir.display()
@@ -336,7 +330,7 @@ pub(crate) struct Session {
     pub init: Vec<(u64, Value)>,
     pub attached: bool,
     pub deleting: Option<(u64, Value)>,
-    pub commands: BTreeMap<String, Value>,
+    pub track: crate::track::Track,
     pub queue_held: bool,
     pub scan: TranscriptInfo,
     /// The request id of the host's own get_context_usage still unanswered.
@@ -401,19 +395,7 @@ impl Session {
             .values()
             .map(|ask| &ask["request"]["tool_use_id"])
             .collect();
-        let mut running: Vec<_> = self
-            .commands
-            .values()
-            .filter(|call| !asked.contains(&&call["id"]))
-            .cloned()
-            .collect();
-        running.sort_by(|a, b| {
-            a["since"]
-                .as_f64()
-                .unwrap_or(0.0)
-                .total_cmp(&b["since"].as_f64().unwrap_or(0.0))
-        });
-        running
+        self.track.commands(&asked)
     }
 
     pub fn listing(&self, dir: &Path) -> Value {
@@ -465,7 +447,7 @@ impl Session {
             "state": if self.process.is_none() {"stopped"} else if !self.asks.is_empty() {"waiting"} else if self.busy {"working"} else {"idle"},
             "prompts": info.prompts, "transcript": path,
             "subagents": subagents(path.as_deref().filter(|_| !self.keeps_transcript())).values().map(|st| mtime_ns(st)).max().unwrap_or(0),
-            "commands": self.running_commands(), "running_tasks": [], "task_asks": [], "task_runs": [], "autofix": null, "acting": false,
+            "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": [], "task_runs": [], "autofix": null, "acting": false,
             "doing": [], "peeks": [], "on_phone": false, "elsewhere": false, "account": null,
             "account_gone": text(&self.meta["profiles"][profile]).is_some(), "account_disabled": false, "account_exhausted": false, "account_resets": null,
             "context": context, "bot": bot_name.map(|name| json!({"name": name, "since": bot["since"], "picture": fs::metadata(bot_dir(dir,&self.meta).join("picture")).ok().map(|st| mtime(&st))})),
@@ -497,9 +479,109 @@ impl Session {
             listing[field] = self.meta[field].clone();
         }
         for field in ["archived", "draft", "fast", "desktop"] {
-            listing[field] = json!(self.meta[field] == true);
+            listing[field] = json!(truthy(&self.meta[field]));
         }
-        listing
+        listing["held"] = self.meta["held"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|h| json!({"id":h["id"],"text":h["text"],"shown":h["shown"],"sender":h["sender"],"at":h["at"]}))
+            .collect();
+        listing["asks"] = self
+            .asks
+            .iter()
+            .map(|(rid, msg)| json!({"request_id":rid,"tool":msg["request"]["tool_name"],"input":shown(&msg["request"]["input"], 0)}))
+            .collect();
+        // Python's key order: heads number ids in the order they're first seen.
+        let mut listing = listing.as_object().cloned().unwrap_or_default();
+        let mut ordered = serde_json::Map::new();
+        for key in LISTING_ORDER {
+            if let Some(value) = listing.shift_remove(*key) {
+                ordered.insert((*key).to_owned(), value);
+            }
+        }
+        ordered.extend(listing);
+        Value::Object(ordered)
+    }
+}
+
+/// A session listing's keys, in the order Python's Session.listing gives them.
+const LISTING_ORDER: &[&str] = &[
+    "id",
+    "title",
+    "cwd",
+    "model",
+    "effort",
+    "fast",
+    "mode",
+    "group",
+    "created",
+    "said",
+    "updated",
+    "size",
+    "state",
+    "prompts",
+    "cli_id",
+    "transcript",
+    "archived",
+    "draft",
+    "written",
+    "subagents",
+    "commands",
+    "running_tasks",
+    "cut",
+    "bot",
+    "rotated",
+    "task_asks",
+    "task_runs",
+    "autofix",
+    "acting",
+    "doing",
+    "peeks",
+    "context",
+    "on_phone",
+    "fork_from",
+    "spawned_by",
+    "bot_of",
+    "browser",
+    "bot_child_archive_at",
+    "task_run",
+    "desktop",
+    "elsewhere",
+    "start_key",
+    "account",
+    "account_gone",
+    "account_disabled",
+    "account_exhausted",
+    "account_resets",
+    "resume_at",
+    "held",
+    "senders",
+    "always_allow",
+    "ended",
+    "seen",
+    "asks",
+];
+
+/// An ask's input as a listing shows it: long strings cut short, deep or long things summed up.
+fn shown(value: &Value, depth: usize) -> Value {
+    const ASK_SHOWN: usize = 400;
+    match value {
+        Value::String(s) if s.chars().count() > ASK_SHOWN => {
+            json!(s.chars().take(ASK_SHOWN).chain(['…']).collect::<String>())
+        }
+        Value::Object(o) if depth < 3 => Value::Object(
+            o.iter()
+                .take(20)
+                .map(|(k, v)| (k.clone(), shown(v, depth + 1)))
+                .collect(),
+        ),
+        Value::Array(a) if depth < 3 => {
+            Value::Array(a.iter().take(20).map(|v| shown(v, depth + 1)).collect())
+        }
+        Value::Object(_) => json!("(dict)"),
+        Value::Array(_) => json!("(list)"),
+        other => other.clone(),
     }
 }
 

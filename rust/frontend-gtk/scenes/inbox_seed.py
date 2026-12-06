@@ -40,7 +40,7 @@ ASKS, ORDER, CHAT, CHAT_ASK, AGY = S["ASKS"], S["ORDER"], S["CHAT"], S["CHAT_ASK
 BOTS = ("Juniper", "Fern")
 RELEASE = "Write the release notes for 2.4"  # (Juniper's chat in the Python scenes: here, the Juniper Bot)
 
-ch, _info = wire.connect_local(sock, timeout=30)
+ch, _info = wire.connect_local(sock, timeout=120)
 ch.send({"op": "subscribe", "req": 1})
 sessions, req = {}, [10]
 
@@ -50,7 +50,7 @@ def pump(until, timeout=60):
     while time.time() < end:
         msg = ch.read()
         if msg is None:
-            raise SystemExit("the host closed the connection")
+            raise SystemExit(f"the host closed the connection (waiting: {until.__doc__ or until})")
         if msg.get("op") == "sessions" and msg.get("sessions") is not None:
             for s in msg["sessions"]:
                 sessions[s["id"]] = s
@@ -60,6 +60,7 @@ def pump(until, timeout=60):
 
 
 def request(msg):
+    """its answer"""
     req[0] += 1
     ch.send({**msg, "req": req[0]})
     reply = pump(lambda m: m.get("req") == req[0])
@@ -84,7 +85,7 @@ chats = {}
 for name in (*BOTS, CHAT):
     sid = by_name(name)
     if sid is None:
-        start = {"op": "start", "cwd": folder, "title": name, "prompt": f"Hello, {name}", "attach": True,
+        start = {"op": "start", "cwd": folder, "title": name, "prompt": f"{name}: Keep an eye on the release checklist", "attach": True,
                  "answers": True, "mode": "default"}
         if name in BOTS:
             start["bot"] = {"name": name}

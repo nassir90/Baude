@@ -8,7 +8,8 @@
 #
 #   rust/frontend-gtk/scenes/inbox_scenes.sh OUT [PACKAGE.baudetheme ...]
 #
-# BAUDE_GTK_BIN / BAUDE_GPUI_BIN: the Rust apps (either left out if it isn't there); SCENES: only these (space-separated).
+# BAUDE_GTK_BIN / BAUDE_GPUI_BIN: the Rust apps (either left out if it isn't there); SCENES: only these (space-separated);
+# VK_ICD_FILENAMES: the Vulkan driver GPUI draws with under Xvfb (lavapipe if not given).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -22,6 +23,7 @@ mkdir -p "$out"
 sandbox=$(mktemp -d /tmp/baude-inbox-scenes.XXXXXX)
 pids=()
 cleanup() {
+    cp "$sandbox/host.log" "$out/host.log" 2>/dev/null || true
     for pid in "${pids[@]}"; do kill -TERM -- "-$pid" 2>/dev/null || true; done
     sleep 1
     for pid in "${pids[@]}"; do kill -KILL -- "-$pid" 2>/dev/null || true; done

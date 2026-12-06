@@ -46,6 +46,10 @@ FAKE_ANSWERS=$(python3 -c 'import json, sys; print(json.dumps(json.load(open(sys
     "$here/fixture.json")
 export FAKE_ANSWERS
 
+# (the transcript's scenes: their env before the host process starts, their shots after these)
+. "$here/transcript.sh"
+transcript_env
+
 display=:$((90 + RANDOM % 400))
 setsid Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
 pids+=($!)
@@ -80,12 +84,12 @@ shot() {  # scene theme mode [args for both apps]
 }
 
 package=
-for mode in light dark; do
+[ "${TRANSCRIPT_ONLY:-}" = 1 ] || for mode in light dark; do
     shot chat default "$mode" --session "$(id login)" --panel
     shot empty default "$mode"
     shot long default "$mode" --session "$(id long)"
 done
-for package in "${packages[@]}"; do
+[ "${TRANSCRIPT_ONLY:-}" = 1 ] || for package in "${packages[@]}"; do
     name=$(basename "$package" .baudetheme)
     name=${name%%-*}
     for mode in light dark; do
@@ -93,3 +97,4 @@ for package in "${packages[@]}"; do
         shot empty "$name" "$mode"
     done
 done
+transcript_scenes

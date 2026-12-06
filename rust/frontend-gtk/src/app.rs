@@ -47,6 +47,8 @@ struct Launch {
     panel: bool,
     dark: bool,
     scroll: Option<f64>,
+    /// Every toggle, group and summary in the transcript drawn open (a scene's).
+    open: bool,
     /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
     check: bool,
 }
@@ -82,6 +84,7 @@ impl Launch {
                     launch.scroll = value()?.to_str().and_then(|v| v.parse().ok());
                 }
                 Some("--panel") => launch.panel = true,
+                Some("--open") => launch.open = true,
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
                 _ => return Err(format!("Unknown option {}", arg.to_string_lossy())),
@@ -204,6 +207,8 @@ pub struct Shell {
     /// The transcript drawn, and what's been opened in it (a card's toggles, a group), kept as it's drawn again.
     transcript_view: Rc<TranscriptView>,
     opened: Rc<RefCell<HashSet<String>>>,
+    /// Everything in the transcript drawn open (--open).
+    open_all: bool,
     /// What each part of the window was last drawn from, so a change elsewhere doesn't redraw it.
     drawn: RefCell<BTreeMap<&'static str, u64>>,
     note: RefCell<String>,
@@ -434,6 +439,7 @@ impl Shell {
             history: RefCell::default(),
             transcript_view: TranscriptView::new(chat.transcript.clone(), chat.scroller.clone()),
             opened: Rc::default(),
+            open_all: launch.open,
             drawn: RefCell::default(),
             note: RefCell::default(),
             title,
@@ -1042,6 +1048,7 @@ impl Shell {
                 .and_then(|chat| chat.model.clone().flatten())
                 .is_none_or(|m| client_core::models::program(&m) == "claude"),
             artifacts: Rc::new(RefCell::new(history.artifacts.clone())),
+            open_all: self.open_all,
         };
         let adjustment = self.chat.scroller.vadjustment();
         let follow = reset || adjustment.upper() - adjustment.value() - adjustment.page_size() < 36.0;

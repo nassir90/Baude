@@ -57,11 +57,13 @@ pub struct Ctx {
     pub claude: bool,
     /// Artifact titles by URL.
     pub artifacts: Rc<RefCell<std::collections::BTreeMap<String, String>>>,
+    /// Everything that opens drawn open (a scene's --open: every toggle, group and summary).
+    pub open_all: bool,
 }
 
 impl Ctx {
     fn is_open(&self, key: &str) -> bool {
-        self.open.borrow().contains(key)
+        self.open_all || self.open.borrow().contains(key)
     }
 
     fn set_open(&self, key: &str, on: bool) {
@@ -1125,40 +1127,64 @@ fn question_form(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
 
 /// A fold's line (widgets.Disclosure): a 16px arrow, its label, what it opens under it; open state kept under key.
 fn fold(label_text: &str, key: String, ctx: &Ctx, opens: bool, spin: bool, build: impl Fn() -> gtk::Widget + 'static) -> gtk::Widget {
+    // (ToolGroup: its line a box of its toggle, an arrow and its label, and a spinner while a call runs; what it opens
+    // under it, built when first opened. A group that opens by itself (pictures, a call asking) is opened; a click
+    // after that closes it, its key then saying so.)
     let grid = gtk::Grid::new();
     grid.add_css_class("tool-group");
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let head = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-    let arrow = gtk::Image::builder().icon_name("pan-end-symbolic").pixel_size(16).opacity(0.75).build();
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let arrow = gtk::Image::builder()
+        .icon_name("pan-end-symbolic")
+        .width_request(16)
+        .height_request(16)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::Center)
+        .css_classes(["soft-icon"])
+        .build();
     head.append(&arrow);
-    head.append(&gtk::Label::builder().label(label_text).build());
-    let button = gtk::ToggleButton::builder().child(&head).css_classes(["flat", "disclosure"]).build();
-    row.append(&button);
+    head.append(&gtk::Label::builder().label(label_text).xalign(0.0).build());
+    head.set_cursor_from_name(Some("pointer"));
+    row.append(&head);
     if spin {
         row.append(&spinner());
     }
     grid.attach(&row, 0, 0, 1, 1);
-    let reveal = gtk::Revealer::builder().build();
+    let reveal = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .transition_duration(120)
+        .build();
     grid.attach(&reveal, 0, 1, 1, 1);
     let built = Cell::new(false);
-    let open = Rc::new(move |on: bool| {
-        if on && !built.replace(true) {
-            let child = build();
-            child.set_margin_top(4);
-            reveal.set_child(Some(&child));
-        }
-        reveal.set_reveal_child(on);
-        arrow.set_icon_name(Some(if on { "pan-down-symbolic" } else { "pan-end-symbolic" }));
-    });
-    if ctx.is_open(&key) || opens {
-        button.set_active(true);
+    let expanded = Rc::new(Cell::new(false));
+    let open = {
+        let (expanded, reveal) = (Rc::clone(&expanded), reveal.clone());
+        Rc::new(move |on: bool| {
+            expanded.set(on);
+            if on && !built.replace(true) {
+                let child = build();
+                child.set_margin_top(4);
+                reveal.set_child(Some(&child));
+            }
+            reveal.set_reveal_child(on);
+            arrow.set_icon_name(Some(if on { "pan-down-symbolic" } else { "pan-end-symbolic" }));
+        })
+    };
+    if ctx.is_open(&key) != opens || ctx.open_all {
+        let transition = reveal.transition_duration();
+        reveal.set_transition_duration(0);
         open(true);
+        reveal.set_transition_duration(transition);
     }
+    let click = gtk::GestureClick::new();
     let ctx_ = ctx.clone();
-    button.connect_toggled(move |b| {
-        ctx_.set_open(&key, b.is_active());
-        open(b.is_active());
+    click.connect_released(move |_, _, _, _| {
+        let on = !expanded.get();
+        // (the key flips: it marks what differs from how the fold comes)
+        ctx_.set_open(&key, on != opens);
+        open(on);
     });
+    head.add_controller(click);
     grid.upcast()
 }
 

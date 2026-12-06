@@ -1527,7 +1527,7 @@ class WindowRemote:
         if not self.compact_kept:
             return
         if self.remote is not None and self.remote.state == "alive" and self.resume_pending and self.view_path:
-            self.remote.sync(self.session_id, timeout=3, subagents=False)  # (once: on the main loop, as begin_resume)
+            self.remote.sync(self.session_id, subagents=False, within=3)  # (once: on the main loop, as begin_resume)
             self.tail.read()
         self.compact_ended()
 
@@ -1547,7 +1547,7 @@ class WindowRemote:
             # (a network session: what its server's written since it was last fetched, drawn now, not lost to the
             # live chat that takes over: the end of a turn answered while it was watched, say)
             if not synced:
-                self.remote.sync(self.session_id, timeout=3, subagents=False)  # (on the main loop: only what's drawn)
+                self.remote.sync(self.session_id, subagents=False, within=3)  # (on the main loop: only what's drawn)
             self.tail.read()
         self.resume_pending, self.view_path = False, None
         self.tail.stop()

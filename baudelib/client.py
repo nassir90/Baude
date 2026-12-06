@@ -548,20 +548,28 @@ class Remote:
         except OSError:
             return 0
 
-    def sync(self, session_id, timeout=30, subagents=True):
+    def sync(self, session_id, timeout=30, subagents=True, within=None):
         """Bring a session's mirror up to what the server has, then its subagents' if they're behind (one sync of a
         session's transcript at a time, whichever window asks, and of its subagents'; timeout: what each request's
-        waited for). True if its transcript's is."""
+        waited for). within: all of it, the wait for another window's sync included, done in this many seconds or
+        given up (a main loop's: another sync under way can take far longer than its own requests). True if its
+        transcript's is."""
         if self.local:
             return True  # (on this machine: read where it is, once it's there; nothing to fetch)
         path = self.mirror(session_id)
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        deadline = None if within is None else time.monotonic() + within
+        left = lambda: timeout if deadline is None else min(timeout, deadline - time.monotonic())  # noqa: E731
         with self.lock:
             lock = self.syncing.setdefault(session_id, threading.Lock())
-        with lock:
+        if not lock.acquire(timeout=-1 if deadline is None else max(0, left())):
+            return False  # (another's sync of it under way, past within: it brings the mirror up)
+        try:
             while True:
+                if left() <= 0:
+                    return False
                 era, at = self.eras.get(session_id, 0), self.mirrored(session_id)
-                r = self.call({"op": "transcript", "session": session_id, "offset": at}, timeout)
+                r = self.call({"op": "transcript", "session": session_id, "offset": at}, left())
                 if r.get("op") != "transcript":
                     return False
                 data = base64.b64decode(r.get("data") or "")
@@ -572,6 +580,8 @@ class Remote:
                         f.write(data)
                 if not data or r["next"] >= r["size"]:
                     break
+        finally:
+            lock.release()
         if subagents and self.subagents_behind(session_id):  # (not under the transcript's lock: a window that
             self.sync_subagents(session_id, timeout)          # waits for that, on its main loop, doesn't wait for these)
         return True

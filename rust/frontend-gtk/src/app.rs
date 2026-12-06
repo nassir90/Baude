@@ -5,7 +5,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     rc::Rc,
     time::Duration,
@@ -40,6 +40,8 @@ struct Launch {
     panel: bool,
     dark: bool,
     scroll: Option<f64>,
+    /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
+    check: bool,
 }
 
 impl Launch {
@@ -74,6 +76,7 @@ impl Launch {
                 }
                 Some("--panel") => launch.panel = true,
                 Some("--dark") => launch.dark = true,
+                Some("--check") => launch.check = true,
                 _ => return Err(format!("Unknown option {}", arg.to_string_lossy())),
             }
         }
@@ -112,6 +115,10 @@ pub fn run() -> ExitCode {
         move |app| match Shell::new(app, &launch) {
             Ok(shell) => {
                 shell.watch();
+                if launch.check {
+                    shell.check(app, Rc::clone(&result));
+                    return;
+                }
                 shell.window.present();
                 if let Some(path) = launch.snapshot.clone() {
                     shell.capture(app, path, launch.scroll, Rc::clone(&result));
@@ -1353,6 +1360,65 @@ impl Shell {
         self.refresh_status();
     }
 
+    /// --check: the window built but never shown; once the host's listing has settled (or 20 s), says whether the
+    /// icons were found, which hosts it reached and how many chats the sidebar lists, then quits.
+    fn check(self: &Rc<Self>, app: &adw::Application, result: Rc<Cell<ExitCode>>) {
+        let icons = icons_folder();
+        let theme = gdk::Display::default().map(|display| gtk::IconTheme::for_display(&display));
+        let found = [
+            "baude-fast-symbolic",
+            "baude-dot-symbolic",
+            "baude-model-claude-symbolic",
+        ]
+        .into_iter()
+        .filter(|name| theme.as_ref().is_some_and(|theme| theme.has_icon(name)))
+        .count();
+        println!("icons: {} ({found} of 3 probes found)", icons.display());
+        let weak = Rc::downgrade(self);
+        let app = app.clone();
+        let (ticks, last) = (Cell::new(0), Cell::new(usize::MAX));
+        glib::timeout_add_local(Duration::from_millis(500), move || {
+            let Some(shell) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let cwd = shell.cwd.borrow().to_string_lossy().into_owned();
+            let view = shell.view.borrow().clone();
+            let (hosts, chats) = shell.network.read(|app| {
+                let hosts: Vec<String> = app
+                    .hosts
+                    .remotes
+                    .values()
+                    .filter(|remote| remote.alive())
+                    .map(|remote| remote.label().unwrap_or(&remote.key).to_owned())
+                    .collect();
+                let chats = desktop::sidebar_groups(app, &view, &cwd)
+                    .iter()
+                    .map(|group| group.rows.len())
+                    .sum::<usize>();
+                (hosts, chats)
+            });
+            ticks.set(ticks.get() + 1);
+            let settled = chats > 0 && chats == last.replace(chats);
+            if settled || ticks.get() >= 40 {
+                println!(
+                    "hosts reached: {}",
+                    if hosts.is_empty() {
+                        "none".into()
+                    } else {
+                        hosts.join(", ")
+                    }
+                );
+                println!("chats listed: {chats}");
+                if chats == 0 || found < 3 {
+                    result.set(ExitCode::FAILURE);
+                }
+                app.quit();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
     /// The window drawn to a PNG once it has settled (what's asked for listed and drawn), then closed: the scenes'.
     fn capture(
         self: &Rc<Self>,
@@ -1811,12 +1877,24 @@ pub fn inside(widget: &impl IsA<gtk::Widget>, under_bar: bool) -> gtk::Widget {
 }
 
 /// Baude's icons, where the icon theme looks for them (widgets.ensure_icons).
+/// Where Baude's icons are: an icons folder beside the binary (a copied build's), else the checkout's schema/icons
+/// (a dev run's, from cargo).
+fn icons_folder() -> PathBuf {
+    let beside = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.canonicalize().ok())
+        .and_then(|exe| Some(exe.parent()?.join("icons")));
+    beside
+        .filter(|folder| folder.join("baude").is_dir())
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/icons"))
+}
+
 fn ensure_icons() {
     let Some(display) = gdk::Display::default() else {
         return;
     };
     let theme = gtk::IconTheme::for_display(&display);
-    let icons = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/icons");
+    let icons = icons_folder();
     for folder in ["baude", "kube", "adwaita", "models"] {
         theme.add_search_path(icons.join(folder));
     }

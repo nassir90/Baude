@@ -1331,9 +1331,10 @@ fn chat_pane() -> ChatPane {
     });
     adjustment.connect_page_size_notify({
         let stick = Rc::clone(&stick);
+        let transcript_root = transcript.clone();
         move |adj| {
             if adj.page_size() > 0.0 {
-                chat::set_code_max_height(adj.page_size() * 2.0 / 3.0);
+                chat::set_code_max_height(transcript_root.upcast_ref(), adj.page_size() * 2.0 / 3.0);
             }
             if stick.get() {
                 adj.set_value((adj.upper() - adj.page_size()).max(0.0));

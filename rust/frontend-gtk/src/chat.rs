@@ -1,6 +1,6 @@
 use std::{
-    cell::{Cell, RefCell},
     fmt::Write as _,
+    sync::atomic::{AtomicI32, Ordering},
 };
 
 use client_core::{copy::say, desktop::ChatPart};
@@ -259,23 +259,30 @@ fn markdown_table(rows: &[Vec<String>]) -> gtk::ScrolledWindow {
         .build()
 }
 
-thread_local! {
-    /// What a code block's at most (CodeBlock.max_height): 2/3 of the chat's visible height, once that's known.
-    static CODE_MAX: Cell<i32> = const { Cell::new(600) };
-    static CODE_BLOCKS: RefCell<Vec<gtk::glib::WeakRef<gtk::ScrolledWindow>>> = const { RefCell::new(Vec::new()) };
-}
+/// What a code block's at most (CodeBlock.max_height): 2/3 of the chat's visible height, once that's known. (An
+/// atomic, not a thread-local: a crate with thread-locals can't be hot patched.)
+static CODE_MAX: AtomicI32 = AtomicI32::new(600);
 
-/// Code blocks at most h tall (at least 160), those drawn already too (CodeBlock.set_max_height).
-pub fn set_code_max_height(h: f64) {
+/// Code blocks at most h tall (at least 160), those drawn already in root too (CodeBlock.set_max_height).
+pub fn set_code_max_height(root: &gtk::Widget, h: f64) {
     let h = (h as i32).max(160);
-    if CODE_MAX.with(|max| max.replace(h)) == h {
+    if CODE_MAX.swap(h, Ordering::Relaxed) == h {
         return;
     }
-    CODE_BLOCKS.with(|blocks| {
-        for scroll in blocks.borrow().iter().filter_map(|weak| weak.upgrade()) {
+    fn walk(widget: &gtk::Widget, h: i32) {
+        if let Some(scroll) = widget.downcast_ref::<gtk::ScrolledWindow>()
+            && scroll.has_css_class("code-scroll")
+        {
             scroll.set_max_content_height(h);
+            return;
         }
-    });
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            walk(&widget, h);
+            child = widget.next_sibling();
+        }
+    }
+    walk(root, h);
 }
 
 /// A block of code: its text in a scroller at most 2/3 of the chat tall (set_code_max_height), its language and Copy over its top right corner
@@ -294,14 +301,9 @@ pub fn code_block(language: &str, code: &str) -> gtk::Overlay {
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .hscrollbar_policy(gtk::PolicyType::Automatic)
         .propagate_natural_height(true)
-        .max_content_height(CODE_MAX.with(Cell::get))
+        .max_content_height(CODE_MAX.load(Ordering::Relaxed))
         .css_classes(["code-scroll"])
         .build();
-    CODE_BLOCKS.with(|blocks| {
-        let mut blocks = blocks.borrow_mut();
-        blocks.retain(|weak| weak.upgrade().is_some());
-        blocks.push(scroll.downgrade());
-    });
     let block = gtk::Overlay::builder().child(&scroll).css_classes(["codeblock"]).build();
     let corner = gtk::Box::builder()
         .spacing(4)

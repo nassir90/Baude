@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 baude-wire.workspace = true
+baude-tokens.workspace = true
 tokio = { workspace = true, features = ["macros", "process", "sync", "time"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -23,6 +24,7 @@ notify-debouncer-mini = "0.8"
 tempfile = "3"
 sha1 = "0.11"
 regex = "1"
+resvg = { version = "0.45", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process"] }

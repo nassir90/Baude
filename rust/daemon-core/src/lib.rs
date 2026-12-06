@@ -12,6 +12,7 @@ mod hostdocker;
 mod hostfiles;
 mod hostkube;
 mod hostops;
+mod lookup;
 mod mcprelay;
 mod mesh;
 mod modelfiles;
@@ -20,6 +21,7 @@ mod server;
 mod sessions;
 mod state;
 mod toolnames;
+pub mod tools;
 mod track;
 mod wording;
 

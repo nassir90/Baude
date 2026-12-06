@@ -32,11 +32,10 @@ pub(crate) fn handles(op: &str) -> bool {
     )
 }
 
-/// What went wrong in a read, as Python's handlers say it: a ValueError's or OSError's text as it is (`Said`), any
-/// other exception's with its type's name first (`Typed`: "KeyError: 'x'").
+/// What went wrong in a read, as Python's handlers say it: an exception's type's name and its text ("KeyError",
+/// "'x'"). kube, docker and databases say both; the folder reads say a ValueError's or OSError's text alone.
 #[derive(Debug)]
 pub(crate) enum Failure {
-    Said(String),
     Typed(&'static str, String),
 }
 
@@ -161,7 +160,6 @@ pub(crate) fn handle(
         let typed_always = matches!(op, "kube" | "docker" | "databases");
         let _ = tx.send(match answered {
             Ok((name, fields)) => reply(&msg, name, fields),
-            Err(Failure::Said(said)) => error(&msg, said),
             Err(Failure::Typed(kind, said)) if !typed_always && is_os_or_value(kind) => {
                 error(&msg, said)
             }

@@ -1,8 +1,8 @@
-"""Writes rust/mcp/tools/*.json: each of Baude's chat tool servers' tools/list (chat, mesh, emission, multiplex), as
+"""Writes rust/daemon-core/tools/*.json: each of Baude's chat tool servers' tools/list (chat, mesh, emission, multiplex), as
 the Python servers list them, which the Rust servers list as they are.
 
-    python3 rust/mcp/tools/generate.py           # written
-    python3 rust/mcp/tools/generate.py --check   # exit 1 if one isn't as it would be written now
+    python3 rust/daemon-core/tools/generate.py           # written
+    python3 rust/daemon-core/tools/generate.py --check   # exit 1 if one isn't as it would be written now
 """
 import json
 import os
@@ -43,7 +43,7 @@ def main():
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(want)
     if stale:
-        print(f"not as rust/mcp/tools/generate.py writes them: {', '.join(stale)}", file=sys.stderr)
+        print(f"not as rust/daemon-core/tools/generate.py writes them: {', '.join(stale)}", file=sys.stderr)
         return 1
     return 0
 

@@ -444,10 +444,19 @@ impl Server {
     }
 }
 
-pub(crate) fn reply(message: &Value, op: &str, mut fields: Value) -> Value {
-    fields["op"] = json!(op);
-    fields["req"] = message["req"].clone();
-    fields
+/// A reply as Python's `{"op": op, "req": req, **fields}` orders it.
+pub(crate) fn reply(message: &Value, op: &str, fields: Value) -> Value {
+    let mut out = serde_json::Map::new();
+    out.insert("op".into(), json!(op));
+    out.insert("req".into(), message["req"].clone());
+    if let Value::Object(fields) = fields {
+        for (k, v) in fields {
+            if k != "op" && k != "req" {
+                out.insert(k, v);
+            }
+        }
+    }
+    Value::Object(out)
 }
 
 pub(crate) fn error(message: &Value, detail: impl Into<String>) -> Value {
@@ -722,6 +731,8 @@ where
 }
 
 pub(crate) async fn send(output: &mut (impl AsyncWrite + Unpin), message: &Value) -> bool {
+    // (fields given as null that the schema doesn't let be null left out, as Python's Channel.send does)
+    let message = &baude_wire::unnull::unnulled(message.clone());
     matches!(
         timeout(SILENT, write_line(output, message)).await,
         Ok(Ok(()))

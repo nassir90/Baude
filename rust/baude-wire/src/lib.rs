@@ -48,6 +48,7 @@ include!(concat!(env!("OUT_DIR"), "/schema.rs"));
 mod framing;
 pub mod py;
 pub mod request;
+pub mod unnull;
 
 pub use framing::{LineReader, write_line};
 

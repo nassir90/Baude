@@ -63,17 +63,22 @@ class Host:
     """The sandboxed host process, as a window reaches it: chats started, prompts sent, turns waited on."""
 
     def __init__(self):
-        self.ch, _info = wire.connect_local(wire.socket_path(), timeout=30)
         self.req = 10
         self.sessions = {}
         self.messages = []
+        self.connect()
+
+    def connect(self):
+        """Reached (again: the host drops a subscriber that's stopped reading, as one does while the apps draw)."""
+        self.ch, _info = wire.connect_local(wire.socket_path(), timeout=30)
         self.ch.send({"op": "subscribe", "req": 1})
 
     def pump(self, until, timeout=60, what="a message"):
         end = time.time() + timeout
         while time.time() < end:
             msg = self.ch.read()
-            if msg is None:
+            if msg is None:  # (dropped while it wasn't read: reached again, what's waited on asked again by the caller)
+                self.connect()
                 raise RuntimeError("the host closed the connection")
             if msg.get("op") == "sessions" and msg.get("sessions") is not None:
                 for s in msg["sessions"]:
@@ -292,6 +297,7 @@ def main():
         rows, failed = [], 0
         for scene in scenes:
             try:
+                host.connect()  # (not read while the last scene was drawn: maybe dropped)
                 setup = scene.rust(host) or {}
             except Exception as e:  # noqa: BLE001 (said, and the next one drawn)
                 print(f"FAIL  setup {scene.name}: {e!r}")

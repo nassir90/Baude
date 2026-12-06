@@ -40,6 +40,8 @@ pub trait PanelPage {
     /// Drawn again from the window's state (the open chat, its host's data). Called on every change while the page is
     /// shown, and as it's switched to: keep it cheap when nothing it shows changed (Shell::changed).
     fn refresh(&self, shell: &Rc<Shell>);
+    /// The app gone light or dark: what it draws in the theme's code colours drawn again (sidepanel.repaint_commands).
+    fn repaint(&self, _shell: &Rc<Shell>) {}
 }
 
 pub struct Pages {
@@ -225,6 +227,15 @@ impl SidePanel {
                 if root.is_visible() {
                     shell.panel.place_split(&shell);
                     shell.panel.refresh(&shell);
+                }
+            }
+        });
+        // (light or dark: the pages' code colours again, repaint_commands)
+        let weak = Rc::downgrade(shell);
+        adw::StyleManager::default().connect_dark_notify(move |_| {
+            if let Some(shell) = weak.upgrade() {
+                for page in Page::ALL {
+                    shell.panel.pages.get(page).repaint(&shell);
                 }
             }
         });

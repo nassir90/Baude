@@ -495,6 +495,32 @@ impl Shell {
                 glib::timeout_future(Duration::from_millis(16)).await;
             }
         });
+        #[cfg(feature = "hotpatch")]
+        self.watch_patches();
+    }
+
+    /// Under dx serve --hot-patch: patches taken as they come (dioxus-devtools), and the window drawn again from
+    /// scratch after each, timed from the patch's arrival to its redraw (eprintln: "baude: patched, drawn in …").
+    #[cfg(feature = "hotpatch")]
+    fn watch_patches(self: &Rc<Self>) {
+        use std::sync::{Arc, Mutex};
+        let arrived: Arc<Mutex<Option<std::time::Instant>>> = Arc::default();
+        dioxus_devtools::connect_subsecond();
+        subsecond::register_handler(Arc::new({
+            let arrived = Arc::clone(&arrived);
+            move || *arrived.lock().unwrap() = Some(std::time::Instant::now())
+        }));
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_millis(50), move || {
+            let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
+            if let Some(at) = arrived.lock().unwrap().take() {
+                shell.drawn.borrow_mut().clear();
+                shell.refresh_transcript(true);
+                shell.refresh();
+                eprintln!("baude: patched, drawn in {:?}", at.elapsed());
+            }
+            glib::ControlFlow::Continue
+        });
     }
 
     /// Whether what a part of the window is drawn from changed since it was last drawn.
@@ -510,6 +536,14 @@ impl Shell {
     }
 
     pub fn refresh(self: &Rc<Self>) {
+        // (under dx serve --hot-patch: through subsecond, so a patched drawing function is the one called)
+        #[cfg(feature = "hotpatch")]
+        return subsecond::call(|| self.refresh_parts());
+        #[cfg(not(feature = "hotpatch"))]
+        self.refresh_parts();
+    }
+
+    fn refresh_parts(self: &Rc<Self>) {
         self.open_initial();
         self.refresh_health();
         self.refresh_header();
@@ -641,7 +675,9 @@ impl Shell {
             .clone()
             .or_else(|| said.effort.clone())
             .filter(|e| choices.efforts.contains(e))
-            .or_else(|| choices.default_effort.clone().filter(|e| choices.efforts.contains(e)));
+            .or_else(|| choices.default_effort.clone().filter(|e| choices.efforts.contains(e)))
+            // (none said: Medium, as the Python app's picker shows it then; a dropdown can't show none picked)
+            .or_else(|| choices.efforts.iter().find(|e| *e == "medium").cloned());
         let mode = options.mode.clone().or_else(|| said.mode.clone()).unwrap_or_else(|| "default".into());
         if !self.changed("header", (&title, &choices.models, &choices.shown, &effort, &mode, options.fast)) {
             return;
@@ -792,6 +828,7 @@ impl Shell {
         } else {
             shown.iter().zip(&transcript.parts).take_while(|(a, b)| a == b).count()
         };
+        self.chat.cost.set_text(&say("status_bar.cost", &[("cost", format!("{:.4}", transcript.cost.unwrap_or(0.0)).into())]));
         if keep == shown.len() && keep == transcript.parts.len() && !reset {
             return;
         }
@@ -806,7 +843,6 @@ impl Shell {
             self.chat.transcript.append(&chat::render(part));
         }
         *shown = transcript.parts;
-        self.chat.cost.set_text(&say("status_bar.cost", &[("cost", format!("{:.4}", transcript.cost.unwrap_or(0.0)).into())]));
         if follow {
             self.chat.stick.set(true);
             adjustment.set_value((adjustment.upper() - adjustment.page_size()).max(0.0));

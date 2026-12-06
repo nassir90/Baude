@@ -977,7 +977,7 @@ def serve(me=None, rfile=None, wfile=None, socket=None, meta=False, only=None):
 
 def serve_tools(name, schemas, call, rfile=None, wfile=None, started=None):
     """An MCP server of tools (schemas: {name: (description, properties, required)}, each called as call(name, args),
-    its answer given as JSON): a message a line on rfile (stdin), its answers on wfile (stdout), till rfile ends; each
+    its answer given as JSON, or as it is if it's text): a message a line on rfile (stdin), its answers on wfile (stdout), till rfile ends; each
     call on a thread of its own. started(params): initialize's params (the client's clientInfo), as it's asked."""
     def run(tool, args, cancel):
         CALL.cancel = cancel

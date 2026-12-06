@@ -40,8 +40,11 @@ straight (refused by a member that's unlinked this one). Of two members that lea
 lower id waits
 DIAL_WAIT_S first, so the other's link, if it makes one, is mostly the one there is (a slow ssh can still give two,
 which the mesh takes as it takes any two links between a pair). It's tried again after FOUND_RETRY_S (each a fifth
-either way, at random), from the start of them whenever this machine's network changes or it wakes from sleep, while
-the member's known. One that's been linked to straight, by either end, is kept in links.json (found), the name that went
+either way, at random: backoff.Backoff, kept by member, so a Found made again goes on from where the last left off),
+from the start of them when this machine's network changes or it wakes from sleep if it last failed for the network
+(not for a refused login, a host key, or what the host process there said), while the member's known. A name that
+didn't resolve (a guess, mostly: name.local) isn't tried again till the network changes or the member's record names
+its machine otherwise. One that's been linked to straight, by either end, is kept in links.json (found), the name that went
 first, and linked to again after a restart, till it's been out of reach for KEEP_FOUND_S. One unlinked here (kept
 too, till it's linked to by hand again) isn't linked to this way, nor one that's refused a link from here this run.
 
@@ -69,7 +72,6 @@ import json
 import math
 import os
 import queue
-import random
 import re
 import secrets
 import socket
@@ -81,10 +83,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from baudelib import atomicfile, ed25519, mlxserver, models, selfupdate, wire, wording
+from baudelib import atomicfile, backoff, ed25519, mlxserver, models, selfupdate, wire, wording
 
 RETRY_S = (2, 10, 30, 120, 300)  # a link that's dropped, or couldn't be made, is tried again after these
-OFF_S = 30  # (one the other end's deactivated this host on: tried again this often)
+OFF_S = (30, 60, 120, 300)  # (one the other end's deactivated this host on: tried again after these)
 REFUSED = ("unlinked on", "deactivated on")  # (a member that's unlinked or deactivated this one: its join's error)
 DIAL_WAIT_S = 5  # (a member learned of through another, by the lower id of the two: Found waits this long first)
 FOUND_RETRY_S = (2, 10, 30, 120, 300, 600)  # (a link straight to one, not made or dropped: tried again after these)
@@ -457,7 +459,7 @@ class Out:
         self.state, self.error, self.link = "connecting", None, None
         self.stopped, self.wake, self.active = False, threading.Event(), active
         self.expect, self.made = None, 0  # (the member it must be, if it's said: Found's; how many times it's linked)
-        self.again = False  # (tried again now, from the start of its waits: retry)
+        self.backoff = backoff.Backoff(RETRY_S)
         self.running = False  # (its thread started: once, whether by link or by the mesh's start)
 
     def start(self):
@@ -481,44 +483,38 @@ class Out:
         if self.link is not None:
             self.link.close()
 
-    def retry(self):
-        """Tried again now, from the start of its waits (this machine's network has changed)."""
-        self.again = True
-        self.wake.set()
-
     def resume(self):
         if not self.active:
             self.active = True
             self.wake.set()
 
     def _run(self):
-        tries = 0
         while not self.stopped:
             if not self.active:
-                self.state, self.error, tries = "inactive", None, 0
+                self.state, self.error, self.backoff.tries = "inactive", None, 0
                 self.mesh.changed()
                 self.wake.wait()
                 self.wake.clear()
                 continue
+            net = False
             try:
                 ch, info = wire.reach(self.where, timeout=10)
             except OSError as e:
-                ch, self.error, self.state = None, str(e), "dropped"
+                ch, self.error, self.state, net = None, str(e), "dropped", backoff.network(str(e))
             if ch is not None:
                 if self.stopped:
                     ch.close()
                     break
-                since = time.monotonic()
+                since, made = time.monotonic(), self.made
                 self.take(ch, info)
-                if time.monotonic() - since > 60:  # (it was linked a while: tried again soon, as at first)
-                    tries = 0
+                net = self.made > made  # (linked, and dropped: mostly the network)
+                self.backoff.held(time.monotonic() - since)
             if self.stopped:
                 break
             self.mesh.changed()
-            off = (self.error or "").startswith("deactivated on")  # (it's left this one out: tried every OFF_S, so
-            self.wake.wait(OFF_S if off else RETRY_S[min(tries, len(RETRY_S) - 1)])  # it's back soon once it's
-            self.wake.clear()                                                         # activated there)
-            tries, self.again = 0 if self.again else tries + 1, False
+            off = (self.error or "").startswith("deactivated on")  # (it's left this one out: OFF_S's waits)
+            self.wake.wait(self.backoff.failed(net, OFF_S if off else None))
+            self.wake.clear()
 
     def take(self, ch, info):
         """A connection to where: made a link, and run till it drops."""
@@ -566,14 +562,8 @@ class Out:
         return {"where": self.where, "id": self.id, "name": self.name, **({} if self.active else {"active": False})}
 
 
-UNRESOLVED = ("could not resolve hostname", "nodename nor servname", "name or service not known",
-              "temporary failure in name resolution", "no address associated")  # (ssh's words for a name nobody has)
 _SSH_SAID = re.compile(r"^(?:ssh: )?(?:connect to host \S+ port \d+: )?")
-
-
-def unresolved(error):
-    """Is it ssh saying a name didn't resolve (a guess at a name, mostly: <name>.local)?"""
-    return any(w in (error or "").lower() for w in UNRESOLVED)
+unresolved = backoff.unresolved
 
 
 def telling(failed):
@@ -598,34 +588,56 @@ class Found(Out):
     """A link straight to a member this host learned of through another (Mesh.reroute), or linked to straight before
     (Mesh.remembered), made from what this machine has already: ssh to each name it's known by here (Mesh.wheres),
     with this user's own keys and ssh config and the machine's key already in known_hosts (strict), to that member and
-    no other (expect). Tried after delay, then after FOUND_RETRY_S (from the start of them once it's been linked a
-    while, or the network's changed: again), while it's wanted (Mesh.wants: known, not deactivated or unlinked, not
-    linked otherwise)."""
+    no other (expect). Tried after delay (or what's left of the last Found's wait), then after FOUND_RETRY_S (the
+    member's backoff.Backoff, Mesh.backoff_of: from the start of them once it's been linked a while, or the network's
+    changed if it last failed for the network), while it's wanted (Mesh.wants: known, not deactivated or unlinked, not
+    linked otherwise). A name that didn't resolve is skipped (Backoff.skip) till the network changes or the member's
+    names do."""
 
     def __init__(self, mesh, member, wheres, delay=0):
         super().__init__(mesh, wheres[0], id=member, name=mesh.name_of(member))
         self.expect, self.wheres, self.delay = member, wheres, delay
+        self.backoff = mesh.backoff_of(member)
 
     def pause(self):  # (deactivated: let go of; activate starts another)
         self.stop()
 
+    def renamed(self):
+        """(mesh lock held) Tried again now if the names it's reached by changed and one didn't resolve before."""
+        if self.state != "linked" and self.backoff.named(tuple(w["dest"] for w in self.mesh.wheres(self.expect))):
+            self.wake.set()
+
     def _run(self):
-        tries, said = 0, None
-        if self.delay:
+        said, waits = None, self.backoff
+        if wait := max(self.delay, waits.left()):
             self.state = "waiting"
-            self.wake.wait(self.delay)
+            self.wake.wait(wait)
             self.wake.clear()
         while not self.stopped and self.mesh.wants(self.expect, self):
-            self.state, self.again = "connecting", False
+            self.state = "connecting"
             with self.mesh.lock:
                 self.wheres = self.mesh.wheres(self.expect) or self.wheres
-            failed = []  # (this pass's: [(where, error, reached)], the most telling kept: telling)
+                waits.named(tuple(w["dest"] for w in self.wheres))
+            failed, net = [], False  # (this pass's: [(where, error, reached)], the most telling kept: telling; net:
+            # one failed for the network)
+            only, waits.only = waits.only, None
             for where in self.wheres:
+                dest = where["dest"]
+                if kept := waits.skip.get(dest) or only is not None and dest not in only and waits.errors.get(dest):
+                    # (didn't resolve; or failed other than for the network, and the network's what changed: not
+                    # tried this time)
+                    (error, reached), self.state = kept, "dropped"
+                    failed.append((where, error, reached))
+                    net = net or backoff.network(error)
+                    continue
                 try:
                     ch, info = wire.reach(where, timeout=10)
                 except OSError as e:
                     self.error, self.state = str(e), "dropped"
                     failed.append((where, str(e), False))
+                    net = net or backoff.network(str(e))
+                    if unresolved(str(e)):
+                        waits.skip[dest] = (str(e), False)
                     continue
                 if self.stopped or not self.mesh.wants(self.expect, self):
                     self.error, failed = None, []  # (no longer wanted: nothing went wrong)
@@ -633,9 +645,9 @@ class Found(Out):
                     break
                 self.where, since, made = where, time.monotonic(), self.made
                 self.take(ch, info)
-                if self.made > made:  # (it was linked, and dropped)
-                    said, failed = None, []
-                    tries = 0 if time.monotonic() - since > 60 else tries
+                if self.made > made:  # (it was linked, and dropped: mostly the network)
+                    said, failed, net, waits.errors = None, [], True, {}
+                    waits.held(time.monotonic() - since)
                     break
                 if self.error:
                     failed.append((where, self.error, True))
@@ -653,9 +665,8 @@ class Found(Out):
             if self.error and self.error != said and not self.made:  # (said once, not every try)
                 said = self.error
                 self.mesh.log(f"mesh: no link straight to {self.name} yet: {self.error}")
-            self.wake.wait(FOUND_RETRY_S[min(tries, len(FOUND_RETRY_S) - 1)] * random.uniform(0.8, 1.2))
+            self.wake.wait(waits.failed(net, FOUND_RETRY_S, {w["dest"]: (e, r) for w, e, r in failed}))
             self.wake.clear()
-            tries = 0 if self.again else tries + 1
         self.state = "stopped"
         self.mesh.unfound(self)
 
@@ -699,6 +710,7 @@ class Mesh:
         self.proxy = None
         self.outs = []
         self.found, self.refused = {}, set()  # (member id -> Found; those that refused a link straight, this run)
+        self.backoffs = {}  # (member id -> its Found's backoff.Backoff: kept past one Found, for the next)
         self.bonjour = bonjour_name()
         self.stopped, self.linked = threading.Event(), threading.Event()  # (linked: set while there's a link)
         self.told = None  # (the endpoints what runs here was last told of: endpoints())
@@ -758,14 +770,24 @@ class Mesh:
                 self.network_changed("woke" if woke else "the network changed")
 
     def network_changed(self, why):
-        """Links that are down tried again now: those made from here, and those straight to members found."""
+        """Links that are down for the network tried again now (backoff.Backoff.network_changed): those made from
+        here, and those straight to members found; names that didn't resolve, tried again."""
         with self.lock:  # (one waiting on the other end's link first: left to)
             down = [o for o in self.outs if o.state == "dropped"] + \
                 [f for f in self.found.values() if f.state not in ("linked", "waiting")]
-        if down:
-            self.log(f"mesh: {why}: {len(down)} link{'s' if len(down) > 1 else ''} tried again")
-        for o in down:
-            o.retry()
+            for k, b in self.backoffs.items():  # (a member with no Found down: its names that didn't resolve, tried
+                if self.found.get(k) not in down:  # again by the next)
+                    b.network_changed()
+        again = [o for o in down if o.backoff.network_changed()]
+        if again:
+            self.log(f"mesh: {why}: {len(again)} link{'s' if len(again) > 1 else ''} tried again")
+        for o in again:
+            o.wake.set()
+
+    def backoff_of(self, member):
+        """member's Found's waits (backoff.Backoff), kept for the next Found made to it."""
+        with self.lock:
+            return self.backoffs.setdefault(member, backoff.Backoff(FOUND_RETRY_S))
 
     def stop(self):
         self.stopped.set()
@@ -1171,6 +1193,8 @@ class Mesh:
             self.save()
         if self.stopped.is_set():
             return
+        for k, f in self.found.items():  # (a member whose names changed: tried again, if one didn't resolve)
+            f.renamed()
         # (reached through another, or linked to straight before, and no link straight to it being made: one made)
         for k in sorted({k for k, n in self.hops.items() if n > 1} | (set(self.remembered) - set(self.hops))):
             if self.wants(k) and (wheres := self.wheres(k)):

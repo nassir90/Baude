@@ -1098,7 +1098,12 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
             format!("{id}:output"),
             ctx,
             move || {
+                // (as toolcards.output_boxes: a subagent's messages' box, empty here, over the result's)
                 let col = column(6);
+                col.append(&column(4));
+                let result = column(6);
+                col.append(&result);
+                let col = result;
                 for out in &outputs {
                     if out.markdown {
                         col.append(&markdown(&out.text, &ctx_));
@@ -1108,7 +1113,7 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
                         col.append(&code_block(&out.text, &out.lang, "", "", false));
                     }
                 }
-                col.upcast()
+                col.parent().unwrap()
             },
         );
     }

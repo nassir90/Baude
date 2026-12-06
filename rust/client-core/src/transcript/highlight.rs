@@ -33,6 +33,8 @@ pub enum Tok {
     /// A regex's anchor or dot (Name.Entity).
     Entity,
     Preproc,
+    /// A module's name where it's imported (Name.Namespace).
+    Namespace,
     /// A Read's line number: dim, as the Code page's gutter.
     LineNumber,
 }
@@ -71,6 +73,7 @@ impl Tok {
                 Tag => l(0x7ee787, false, false),
                 Entity => l(0xffa657, false, false),
                 Preproc => l(0x8b949e, true, true),
+                Namespace => l(0xff7b72, false, false),
                 LineNumber => Look {
                     rgb: None,
                     bold: false,
@@ -96,6 +99,7 @@ impl Tok {
                 Attribute => l(0x687822, false, false),
                 Entity => l(0x717171, true, false),
                 Preproc => l(0x9c6500, false, false),
+                Namespace => l(0x0000ff, true, false),
                 LineNumber => Look {
                     rgb: None,
                     bold: false,
@@ -110,6 +114,17 @@ impl Tok {
 fn syntaxes() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
     SET.get_or_init(two_face::syntax::extra_newlines)
+}
+
+/// A module's name in an import (Pygments' Name.Namespace): `import a.b as c` all of it, `from a.b import` its
+/// source; not what's taken from it.
+fn namespace(stack: &[Scope]) -> Option<Tok> {
+    let names: Vec<String> = stack.iter().map(|s| s.build_string()).collect();
+    let has = |p: &str| names.iter().any(|n| n.starts_with(p));
+    (has("meta.statement.import.python")
+        && (has("meta.qualified-name.python") || has("meta.import-name.python"))
+        && !has("keyword"))
+    .then_some(Tok::Namespace)
 }
 
 /// A scope's token kind (the most specific that says one).
@@ -233,7 +248,9 @@ pub fn spans(text: &str, lang: &str, path: &str) -> Vec<(Range<usize>, Tok)> {
                     return;
                 }
                 let to = from + line[from..to].trim_end().len();
-                let Some(tok) = stack.as_slice().iter().rev().find_map(|s| tok_of(*s)) else {
+                let Some(tok) = namespace(stack.as_slice())
+                    .or_else(|| stack.as_slice().iter().rev().find_map(|s| tok_of(*s)))
+                else {
                     return;
                 };
                 let range = at + from..at + to;
@@ -394,6 +411,22 @@ mod tests {
         assert!(got.iter().any(|(_, t)| *t == Tok::Comment));
         assert!(!spans("fn main() {}", "", "src/main.rs").is_empty());
         assert!(spans("plain", "output", "").is_empty());
+    }
+
+    #[test]
+    fn imported_modules_are_namespaces_as_pygments_has_them() {
+        let src = "import os.path as p\nfrom a.b import c\nx = os.path\n";
+        let got = spans(src, "python", "");
+        let ns: Vec<&str> = got
+            .iter()
+            .filter(|(_, t)| *t == Tok::Namespace)
+            .map(|(r, _)| &src[r.clone()])
+            .collect();
+        assert!(
+            ns.contains(&"os.path") && ns.contains(&"p") && ns.contains(&"a") && ns.contains(&"b"),
+            "{ns:?}"
+        );
+        assert!(!ns.contains(&"c") && ns.len() <= 6, "{ns:?}");
     }
 
     #[test]

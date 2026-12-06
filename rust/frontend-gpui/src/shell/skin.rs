@@ -2,13 +2,13 @@
 //! (papers, liquid-glass blobs), the Inbox's foil, the side panel's shelf of presents or orbs, and 3-slice art.
 //! What it draws comes from baude_theme::Look; how, from themeskin.py's CSS.
 
-use std::{rc::Rc, sync::Arc};
+use std::sync::Arc;
 
 use baude_theme::{Color, Look, Paper};
 use gpui::{
-    AnyElement, Bounds, BoxShadow, Corners, Div, Hsla, IntoElement, ParentElement, Pixels,
-    RenderImage, Rgba, Styled, Window, canvas, div, linear_color_stop, linear_gradient, point,
-    prelude::FluentBuilder, px, size,
+    AnyElement, Bounds, BoxShadow, Corners, Div, Hsla, IntoElement, ParentElement, RenderImage,
+    Rgba, Styled, canvas, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder,
+    px, size,
 };
 use image::{Frame, ImageReader, RgbaImage};
 
@@ -29,8 +29,6 @@ pub struct Skin {
     pub presents: Vec<Arc<RenderImage>>,
     pub wood: Option<Arc<RenderImage>>,
     pub welcome: Option<Arc<RenderImage>>,
-    pub tabs: Option<Rc<Slice>>,
-    pub tabs_selected: Option<Rc<Slice>>,
 }
 
 impl Skin {
@@ -56,20 +54,11 @@ impl Skin {
             .welcome
             .as_ref()
             .and_then(|picture| decode(&picture.bytes));
-        let tab = theme
-            .artwork()
-            .and_then(|artwork| Some((artwork, artwork.skin.as_ref()?.tabs.as_ref()?)));
-        let slice = |selected| {
-            tab.and_then(|(artwork, spec)| Slice::new(spec, spec.image(artwork, selected)?))
-                .map(Rc::new)
-        };
         Self {
             textures,
             presents,
             wood,
             welcome,
-            tabs: slice(false),
-            tabs_selected: slice(true),
             look,
         }
     }
@@ -188,62 +177,6 @@ impl Skin {
             })
     }
 
-    /// The Inbox's row: red foil with a gold rule inset (Christmas), or a blob in the Inbox's colours.
-    pub fn inbox_row(&self, content: Div) -> Div {
-        match self.look.surface("inbox") {
-            Some("foil") if self.look.foil.is_some() => {
-                let foil = self.look.foil.unwrap();
-                content
-                    .relative()
-                    .rounded(px(foil.radius))
-                    .min_h(px(34.))
-                    .bg(linear_gradient(
-                        160.,
-                        linear_color_stop(hsla(foil.from), 0.),
-                        linear_color_stop(hsla(foil.to), 1.),
-                    ))
-                    .text_color(hsla(foil.ink))
-                    .shadow(vec![BoxShadow {
-                        color: gpui::black().opacity(0.45),
-                        offset: point(px(0.), px(3.)),
-                        blur_radius: px(6.),
-                        spread_radius: px(0.),
-                    }])
-                    .child(
-                        div()
-                            .absolute()
-                            .inset(px(4.))
-                            .rounded(px((foil.radius - 3.).max(1.)))
-                            .border(px(1.5))
-                            .border_color(hsla(foil.rule)),
-                    )
-            }
-            Some("blob") if self.look.blob.is_some() => {
-                let blob = self.look.blob.as_ref().unwrap();
-                let [top, bottom] = blob.inbox;
-                content
-                    .relative()
-                    .rounded(px(blob.radius))
-                    .min_h(px(32.))
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(hsla(top), 0.),
-                        linear_color_stop(hsla(bottom), 1.),
-                    ))
-                    .border_1()
-                    .border_color(hsla(blob.rim).opacity(0.55))
-                    .text_color(hsla(blob.inbox_ink))
-                    .shadow(vec![BoxShadow {
-                        color: hsla(blob.shadow),
-                        offset: point(px(0.), px(6.)),
-                        blur_radius: px(14.),
-                        spread_radius: px(-4.),
-                    }])
-            }
-            _ => content,
-        }
-    }
-
     /// A chat's row on its card (themeskin.css's .card-<kind>): its paper and what's printed on it.
     pub fn card(&self, kind: &str, key: &str, selected: bool, content: Div) -> Div {
         let gold = self.gold();
@@ -287,7 +220,8 @@ impl Skin {
         };
         let gold = self.gold();
         let ink = hsla(paper.ink);
-        let mut card = content
+        // the paper's texture under the words, the decorations over both
+        let mut card = div()
             .relative()
             .rounded(px(paper.radius))
             .bg(hsla(paper.paper))
@@ -303,6 +237,7 @@ impl Skin {
         if let Some(texture) = self.textures.get(name).cloned() {
             card = card.child(tile(texture, paper.radius));
         }
+        card = card.child(content.relative());
         let red: Hsla = gpui::rgb(0xc8261d).into();
         let blue: Hsla = gpui::rgb(0x2b4c9a).into();
         match kind {
@@ -546,134 +481,6 @@ fn airmail(red: Hsla, blue: Hsla) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
-}
-
-/// 3-slice art (skin.json's tabs and address): ends drawn as they are, the middle repeated to the width.
-pub struct Slice {
-    normal: Vec<Piece>,
-    retina: Option<Vec<Piece>>,
-    height: f32,
-    padding: [u32; 4],
-    ink: Option<Hsla>,
-}
-
-struct Piece {
-    image: Arc<RenderImage>,
-    width: f32,
-}
-
-impl Slice {
-    fn new(spec: &baude_theme::ThreeSlice, art: baude_theme::Image<'_>) -> Option<Self> {
-        Some(Self {
-            normal: Self::pieces(art.art, art.middle, spec.slice, 1)?,
-            retina: art
-                .art2x
-                .and_then(|art2x| Self::pieces(art2x, art.middle2x, spec.slice, 2)),
-            height: spec.height as f32,
-            padding: spec.padding,
-            ink: art.ink.map(hsla),
-        })
-    }
-
-    fn pieces(
-        bytes: &[u8],
-        underlay: Option<&[u8]>,
-        [left, right]: [u32; 2],
-        scale: u32,
-    ) -> Option<Vec<Piece>> {
-        let art = decode_rgba(bytes)?;
-        let [left, right] = [left.checked_mul(scale)?, right.checked_mul(scale)?];
-        let width = art.width();
-        let center = width.checked_sub(left.checked_add(right)?)?;
-        if center == 0 || art.height() == 0 {
-            return None;
-        }
-        let mut pieces: Vec<_> = [(0, left), (left, center), (width - right, right)]
-            .into_iter()
-            .map(|(offset, width)| {
-                let image =
-                    image::imageops::crop_imm(&art, offset, 0, width, art.height()).to_image();
-                Piece {
-                    image: render_image(image),
-                    width: width as f32 / scale as f32,
-                }
-            })
-            .collect();
-        if let Some(underlay) = underlay.and_then(decode_rgba) {
-            pieces.push(Piece {
-                image: render_image(underlay),
-                width: 0.,
-            });
-        }
-        Some(pieces)
-    }
-
-    pub fn wrap(self: &Rc<Self>, content: impl IntoElement) -> Div {
-        let art = Rc::clone(self);
-        let [top, right, bottom, left] = self.padding.map(|value| px(value as f32));
-        div()
-            .flex()
-            .items_center()
-            .relative()
-            .flex_shrink_0()
-            .min_h(px(self.height))
-            .pt(top)
-            .pr(right)
-            .pb(bottom)
-            .pl(left)
-            .when_some(self.ink, |element, ink| element.text_color(ink))
-            .child(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, (), window, _| art.paint(bounds, window),
-                )
-                .absolute()
-                .inset_0(),
-            )
-            .child(content)
-    }
-
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
-        let pieces = if window.scale_factor() >= 1.5 {
-            self.retina.as_ref().unwrap_or(&self.normal)
-        } else {
-            &self.normal
-        };
-        let [left, middle, right] = &pieces[..3] else {
-            return;
-        };
-        let outer = f32::from(bounds.size.width);
-        let cap_scale = (outer / (left.width + right.width).max(outer)).min(1.);
-        let left_width = left.width * cap_scale;
-        let right_width = right.width * cap_scale;
-        let width = (outer - left_width - right_width).max(0.);
-        let repeats = (width / middle.width).round().max(1.) as usize;
-        let tile = width / repeats as f32;
-        let mut paint = |piece: &Piece, x: f32, width: f32| {
-            if width <= 0. {
-                return;
-            }
-            let frame = Bounds::new(
-                bounds.origin + point(px(x), px(0.)),
-                size(px(width), bounds.size.height),
-            );
-            let _ = window.paint_image(
-                frame,
-                Corners::default(),
-                Arc::clone(&piece.image),
-                0,
-                false,
-            );
-        };
-        if let Some(underlay) = pieces.get(3) {
-            paint(underlay, (left_width - 1.).max(0.), width + 2.);
-        }
-        paint(left, 0., left_width);
-        for i in 0..repeats {
-            paint(middle, left_width + i as f32 * tile, tile);
-        }
-        paint(right, outer - right_width, right_width);
-    }
 }
 
 fn decode_rgba(bytes: &[u8]) -> Option<RgbaImage> {

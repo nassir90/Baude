@@ -13,12 +13,10 @@ use baude_theme::Theme;
 use client_core::{
     connection::Identity,
     desktop::{self, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup},
+    disk,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, ViewState},
-    wire::{
-        constants,
-        types::{InboxAskStatus, Session},
-    },
+    wire::{constants, types::Session},
 };
 use gpui::{
     App, AppContext, Application, Bounds, Context, Entity, ListAlignment, ListState,
@@ -31,17 +29,10 @@ use gpui_component::{
 };
 
 use crate::assets::Assets;
+use client_core::copy::say;
 
 mod skin;
 mod view;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Page {
-    Chat,
-    Inbox,
-    Meta,
-    Shared,
-}
 
 /// The side panel's pages, in the Python app's order.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -166,7 +157,8 @@ fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Erro
 struct HostRow {
     key: String,
     label: String,
-    link: String,
+    /// How the link to it is, when that's worth saying (not while it's connected).
+    link: Option<String>,
     alive: bool,
     local: bool,
 }
@@ -180,7 +172,6 @@ struct Frame {
     local: Option<String>,
     current: Option<Session>,
     models: (Option<String>, Vec<ModelChoice>),
-    waiting: usize,
     /// What's wrong: a host lost, a host's health items.
     problems: Vec<String>,
 }
@@ -189,7 +180,6 @@ struct Shell {
     network: Network,
     runtime: Arc<tokio::runtime::Runtime>,
     view: ViewState,
-    page: Page,
     panel: Panel,
     sidebar: bool,
     menu: Option<Menu>,
@@ -199,7 +189,12 @@ struct Shell {
     new_host: Option<String>,
     frame: Frame,
     history: Rc<ChatHistory>,
-    history_key: Option<(HostItem, u64, usize, usize)>,
+    /// The chat history is of; for one read from disk, the file's (modified, length) when read.
+    history_key: Option<HostItem>,
+    disk_stamp: Option<(std::time::SystemTime, u64)>,
+    /// This machine's Claude Code chats on disk (disk::list), read again every few seconds.
+    disk: Rc<Vec<Session>>,
+    window: gpui::AnyWindowHandle,
     list: ListState,
     disclosed: BTreeSet<(usize, &'static str)>,
     attached: Option<HostItem>,
@@ -230,9 +225,11 @@ impl Shell {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(client_core::copy::say("sidebar.search", &[]))
         });
-        let model_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search models"));
+        let model_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(say("model_picker.search", &[])));
+        // Enter is a new line; Ctrl+Enter (⌘Enter) sends, as composer.send says
         cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
-            if matches!(event, InputEvent::PressEnter { secondary: false }) {
+            if matches!(event, InputEvent::PressEnter { secondary: true }) {
                 this.send(window, cx);
             }
             cx.notify();
@@ -248,6 +245,28 @@ impl Shell {
         cx.subscribe_in(&model_search, window, |_, _, event, _, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
+            }
+        })
+        .detach();
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let found = cx.background_executor().spawn(async { disk::list() }).await;
+                let gone = weak
+                    .update(cx, |this, cx| {
+                        if found
+                            .iter()
+                            .map(|c| (&c.id, &c.title, &c.said))
+                            .ne(this.disk.iter().map(|c| (&c.id, &c.title, &c.said)))
+                        {
+                            this.disk = Rc::new(found);
+                            this.refresh(cx);
+                        }
+                    })
+                    .is_err();
+                if gone {
+                    break;
+                }
             }
         })
         .detach();
@@ -269,7 +288,6 @@ impl Shell {
         let mut shell = Self {
             network,
             runtime,
-            page: Page::Chat,
             panel: Panel::Processes,
             sidebar: true,
             menu: None,
@@ -283,6 +301,9 @@ impl Shell {
             frame: Frame::default(),
             history: Rc::new(ChatHistory::default()),
             history_key: None,
+            disk_stamp: None,
+            disk: Rc::new(disk::list()),
+            window: window.window_handle(),
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             disclosed: BTreeSet::new(),
             attached: None,
@@ -314,7 +335,7 @@ impl Shell {
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let here = self.cwd.clone();
-        let (frame, history) = self.network.read(|state| {
+        let (frame, taken, before) = self.network.read(|state| {
             let local = state
                 .hosts
                 .here_alive()
@@ -341,6 +362,10 @@ impl Shell {
                     .find(|r| r.chats.iter().any(|c| c.id == chat.id))
                 {
                     chat.host = remote.key.clone();
+                } else if let Some(local) = &local
+                    && self.disk.iter().any(|c| c.id == chat.id)
+                {
+                    chat.host = local.clone();
                 }
             }
             let selected = self
@@ -356,6 +381,12 @@ impl Shell {
                     .find(|row| row.id == chat.id)
                     .cloned()
                     .or_else(|| remote.attached.get(&chat.id)?.session.clone())
+                    .or_else(|| {
+                        remote
+                            .is_local()
+                            .then(|| self.disk.iter().find(|c| c.id == chat.id).cloned())
+                            .flatten()
+                    })
             });
             let cwd = current
                 .as_ref()
@@ -377,16 +408,21 @@ impl Shell {
                 .map(|remote| {
                     let label = remote.label().unwrap_or(&remote.key).to_owned();
                     let link = match &remote.link {
-                        LinkState::Connecting => "Connecting…".to_owned(),
-                        LinkState::Connected => "Connected".to_owned(),
+                        LinkState::Connecting => Some(say("hosts.looking", &[("host", &label)])),
+                        LinkState::Connected => None,
                         LinkState::Disconnected(reason) => {
-                            let line = format!("Lost the connection to {label}: {reason}");
+                            let line = say(
+                                "hosts.down_because",
+                                &[("host", &label), ("why", &reason.to_string())],
+                            );
                             if !remote.mine() || remote.chats.is_empty() {
                                 problems.push(line.clone());
                             }
-                            line
+                            Some(line)
                         }
-                        LinkState::Deactivated => "Deactivated".to_owned(),
+                        LinkState::Deactivated => {
+                            Some(say("hosts.deactivated", &[("host", &label)]))
+                        }
                     };
                     if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref())
                         && let Ok(health) = serde_json::to_value(health)
@@ -417,52 +453,47 @@ impl Shell {
                     &self.view,
                     here_item.as_ref(),
                     self.home.as_deref(),
+                    &self.disk,
                 ),
                 hosts,
                 all_groups: state.hosts.groups(),
                 models: desktop::model_choices(state, preferred),
-                waiting: state
-                    .hosts
-                    .remotes
-                    .values()
-                    .flat_map(|r| &r.inbox)
-                    .filter(|ask| ask.status == InboxAskStatus::Waiting)
-                    .count(),
                 local,
                 current,
                 problems,
             };
-            // the open chat's transcript, read again only when more of it came
-            let history = selected.and_then(|chat| {
+            // the open chat's transcript: only what came of it since taken in (ChatHistory::update)
+            let before = self.history.blocks.len();
+            let taken = selected.as_ref().and_then(|chat| {
                 let transcript = state
                     .hosts
                     .remotes
                     .get(&chat.host)?
                     .transcripts
                     .get(&chat.id)?;
-                let key = (
-                    chat.clone(),
-                    transcript.size,
-                    transcript.chunks.len(),
-                    transcript.live.len(),
-                );
-                (self.history_key.as_ref() != Some(&key))
-                    .then(|| (key, ChatHistory::read(transcript)))
+                let fresh = self.history_key.as_ref() != Some(chat);
+                if fresh {
+                    self.history = Rc::new(ChatHistory::default());
+                    self.history_key = Some(chat.clone());
+                    self.disk_stamp = None;
+                }
+                let grew = Rc::make_mut(&mut self.history).update(transcript);
+                Some((fresh, grew))
             });
-            (frame, history)
+            (frame, taken, before)
         });
         self.frame = frame;
-        if let Some((key, history)) = history {
-            let (old, new) = (self.history.blocks.len(), history.blocks.len());
-            if self.history_key.as_ref().map(|key| &key.0) != Some(&key.0) {
-                self.list.reset(new);
-            } else if new >= old {
-                self.list.splice(old..old, new - old);
-            } else {
-                self.list.splice(new..old, 0);
+        // one the host doesn't list: read from its file on disk, again when it changes
+        let taken = taken.or_else(|| self.from_disk());
+        if let Some((fresh, grew)) = taken {
+            let now = self.history.blocks.len();
+            if fresh {
+                self.list.reset(now);
+            } else if grew {
+                // (the last block again too: a reply streaming in grows in place)
+                let keep = before.saturating_sub(1).min(now);
+                self.list.splice(keep..before, now - keep);
             }
-            self.history = Rc::new(history);
-            self.history_key = Some(key);
         }
         self.keep_attached(cx);
         if self.start_draft
@@ -479,6 +510,30 @@ impl Shell {
         }
         self.maybe_ready(cx);
         cx.notify();
+    }
+
+    /// The open chat's history read from its transcript on disk, for a chat its host doesn't list: (fresh, grew), or
+    /// None if it isn't one.
+    fn from_disk(&mut self) -> Option<(bool, bool)> {
+        let chat = self.view.selected_chat.clone()?;
+        let path = self
+            .disk
+            .iter()
+            .find(|c| c.id == chat.id)?
+            .transcript
+            .clone()
+            .flatten()?;
+        let meta = std::fs::metadata(&path).ok()?;
+        let stamp = (meta.modified().ok()?, meta.len());
+        let fresh = self.history_key.as_ref() != Some(&chat);
+        if !fresh && self.disk_stamp == Some(stamp) {
+            return Some((false, false));
+        }
+        let transcript = disk::transcript(std::path::Path::new(&path))?;
+        self.history = Rc::new(ChatHistory::read(&transcript));
+        self.history_key = Some(chat);
+        self.disk_stamp = Some(stamp);
+        Some((true, true))
     }
 
     /// The open chat attached on its host (its transcript and live messages come): once per connection.
@@ -503,6 +558,16 @@ impl Shell {
             return;
         }
         if self.attached.as_ref() == Some(&chat) {
+            return;
+        }
+        // (one only on disk, which the host doesn't list, is read from its file instead: from_disk)
+        let listed = self.network.read(|state| {
+            state.hosts.remotes.get(&chat.host).is_some_and(|remote| {
+                remote.chats.iter().any(|c| c.id == chat.id)
+                    || remote.attached.contains_key(&chat.id)
+            })
+        });
+        if !listed {
             return;
         }
         let Some(client) = self.network.client(&chat.host) else {
@@ -569,17 +634,7 @@ impl Shell {
         self.frame.current.as_ref()
     }
 
-    fn connected(&self) -> bool {
-        self.host_for_new().is_some_and(|key| {
-            self.frame
-                .hosts
-                .iter()
-                .any(|host| host.key == key && host.alive)
-        })
-    }
-
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
-        self.page = Page::Chat;
         self.menu = None;
         if self.view.selected_chat.as_ref() != Some(&chat) {
             let text = self.composer.read(cx).value();
@@ -605,7 +660,7 @@ impl Shell {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open folder".into()),
+            prompt: Some(say("feedback.open_folder", &[]).into()),
         });
         cx.spawn_in(window, async move |weak, cx| {
             if let Ok(Ok(Some(paths))) = paths.await
@@ -648,14 +703,14 @@ impl Shell {
                             host,
                             id: session.id,
                         };
-                        if let Some(prompt) = prompt {
-                            this.drafts.insert(chat.clone(), prompt);
-                        }
-                        this.view.open_chat(chat);
+                        this.view.open_chat(chat.clone());
                         this.history = Rc::new(ChatHistory::default());
                         this.history_key = None;
                         this.list.reset(0);
                         this.refresh(cx);
+                        if let Some(prompt) = prompt {
+                            this.deliver(chat, prompt, cx);
+                        }
                     }
                     Ok(Err(error)) => this.failure = Some(error.to_string()),
                     Err(error) => this.failure = Some(error.to_string()),
@@ -667,23 +722,29 @@ impl Shell {
         cx.notify();
     }
 
-    fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending || self.page != Page::Chat {
+    /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
+    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
             return;
         }
         let text = self.composer.read(cx).value();
         if text.trim().is_empty() {
             return;
         }
-        let Some(chat) = self
+        match self
             .view
             .selected_chat
             .clone()
             .filter(|chat| !chat.host.is_empty())
-        else {
-            self.start(self.cwd.clone(), Some(text), cx);
-            return;
-        };
+        {
+            Some(chat) => self.deliver(chat, text, cx),
+            None => self.start(self.cwd.clone(), Some(text), cx),
+        }
+    }
+
+    /// text sent to chat; the composer emptied once it's taken (if it still holds that text), else the draft
+    /// kept for that chat dropped.
+    fn deliver(&mut self, chat: HostItem, text: SharedString, cx: &mut Context<Self>) {
         let Some(client) = self.network.client(&chat.host) else {
             return;
         };
@@ -694,20 +755,20 @@ impl Shell {
         let task = self
             .runtime
             .spawn(async move { client.send_chat(&id, sent.trim()).await });
-        cx.spawn_in(window, async move |weak, cx| {
+        let window = self.window.clone();
+        cx.spawn(async move |weak, cx| {
             let result = task.await;
-            let _ = weak.update_in(cx, |this, window, cx| {
+            let _ = weak.update(cx, |this, cx| {
                 this.pending = false;
                 match result {
                     Ok(Ok(())) => {
-                        if this.view.selected_chat.as_ref() == Some(&chat) {
-                            if this.composer.read(cx).value() == text {
-                                this.composer
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
-                            }
-                        } else if this.drafts.get(&chat) == Some(&text) {
-                            this.drafts.remove(&chat);
+                        if this.composer.read(cx).value() == text {
+                            let composer = this.composer.clone();
+                            let _ = window.update(cx, |_, window, cx| {
+                                composer.update(cx, |input, cx| input.set_value("", window, cx));
+                            });
                         }
+                        this.drafts.remove(&chat);
                     }
                     Ok(Err(error)) => this.failure = Some(error.to_string()),
                     Err(error) => this.failure = Some(error.to_string()),
@@ -755,7 +816,7 @@ impl Shell {
             files: true,
             directories: true,
             multiple: false,
-            prompt: Some("Load theme".into()),
+            prompt: Some(say("theme_packages.install", &[]).into()),
         });
         cx.spawn_in(window, async move |weak, cx| {
             if let Ok(Ok(Some(paths))) = paths.await

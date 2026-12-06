@@ -3,6 +3,7 @@
 pub mod connection;
 pub mod copy;
 pub mod desktop;
+pub mod disk;
 mod files;
 pub mod hosts;
 pub mod network;

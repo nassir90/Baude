@@ -227,6 +227,7 @@ pub fn sidebar_groups(
     view: &ViewState,
     here: Option<&HostItem>,
     home: Option<&str>,
+    disk: &[Session],
 ) -> Vec<SidebarGroup> {
     let words: Vec<_> = view
         .sidebar_query
@@ -240,7 +241,14 @@ pub fn sidebar_groups(
         }
         let label = remote.label().unwrap_or(host).to_owned();
         let own_home = if remote.is_local() { home } else { None };
-        for chat in &remote.chats {
+        // this machine's: its host's chats, then those on disk it doesn't list (disk::list)
+        let on_disk = remote
+            .is_local()
+            .then_some(disk)
+            .unwrap_or_default()
+            .iter()
+            .filter(|chat| !remote.chats.iter().any(|listed| listed.id == chat.id));
+        for chat in remote.chats.iter().chain(on_disk) {
             if chat.archived == Some(true) || chat.draft == Some(true) {
                 continue;
             }
@@ -335,10 +343,32 @@ pub fn pick_filter(set: &mut BTreeSet<String>, key: String, additive: bool) {
 #[derive(Clone)]
 pub struct ModelChoice {
     pub value: String,
+    /// The model claude runs for it (resolvedModel): what a chat's model may be named by.
+    pub resolved: Option<String>,
     pub label: String,
     pub efforts: Vec<String>,
     pub default_effort: Option<String>,
     pub fast: bool,
+}
+
+impl ModelChoice {
+    /// Whether a chat's model (its value, or the model it resolves to) is this one, as windowdrafts.py matches them.
+    pub fn is(&self, model: &str) -> bool {
+        self.value.eq_ignore_ascii_case(model)
+            || self
+                .resolved
+                .as_deref()
+                .is_some_and(|resolved| resolved.eq_ignore_ascii_case(model))
+    }
+}
+
+/// The choice a chat's model is: by value first, then by what it resolves to.
+pub fn model_choice<'a>(models: &'a [ModelChoice], model: Option<&str>) -> Option<&'a ModelChoice> {
+    let model = model?;
+    models
+        .iter()
+        .find(|choice| choice.value.eq_ignore_ascii_case(model))
+        .or_else(|| models.iter().find(|choice| choice.is(model)))
 }
 
 pub fn model_choices(
@@ -391,6 +421,7 @@ pub fn model_choices(
             }
             models.push(ModelChoice {
                 value: value.to_owned(),
+                resolved: model["resolvedModel"].as_str().map(str::to_owned),
                 label: model["displayName"].as_str().unwrap_or(value).to_owned(),
                 efforts: model["supportedEffortLevels"]
                     .as_array()
@@ -407,31 +438,46 @@ pub fn model_choices(
     (default, models)
 }
 
-pub fn permission_modes(model: Option<&str>) -> &'static [(&'static str, &'static str)] {
+/// The permission modes a chat on this model can be in: (value, its words in schema/copy mode_effort).
+pub fn permission_modes(model: Option<&str>) -> Vec<(&'static str, String)> {
     let model = model.unwrap_or_default();
-    const MANUAL: (&str, &str) = ("default", "Manual");
-    const EDITS: (&str, &str) = ("acceptEdits", "Accept edits");
-    const PLAN: (&str, &str) = ("plan", "Plan");
-    const AUTO: (&str, &str) = ("auto", "Auto");
-    const BYPASS: (&str, &str) = ("bypassPermissions", "Bypass permissions");
-    if model.starts_with("codex/") || model.contains("-codex") {
-        &[MANUAL, AUTO, BYPASS]
+    let modes: &[(&str, &str)] = if model.starts_with("codex/") || model.contains("-codex") {
+        &[
+            ("default", "manual"),
+            ("auto", "auto"),
+            ("bypassPermissions", "codex_bypass"),
+        ]
     } else if model.starts_with("antigravity/") {
-        &[MANUAL, EDITS, PLAN, AUTO, BYPASS]
+        &[
+            ("default", "manual"),
+            ("acceptEdits", "accept_edits"),
+            ("plan", "plan"),
+            ("auto", "auto"),
+            ("bypassPermissions", "bypass"),
+        ]
     } else {
-        &[MANUAL, EDITS, PLAN, AUTO, ("dontAsk", "Don’t ask"), BYPASS]
-    }
+        &[
+            ("default", "manual"),
+            ("acceptEdits", "accept_edits"),
+            ("plan", "plan"),
+            ("auto", "auto"),
+            ("dontAsk", "dont_ask"),
+            ("bypassPermissions", "bypass"),
+        ]
+    };
+    modes
+        .iter()
+        .map(|(value, key)| (*value, copy::say(&format!("mode_effort.{key}"), &[])))
+        .collect()
 }
 
-pub fn effort_label(effort: &str) -> &str {
+/// An effort level's words (schema/copy mode_effort.effort_*); one it doesn't know, as it is.
+pub fn effort_label(effort: &str) -> String {
     match effort {
-        "off" => "No thinking",
-        "low" => "Low effort",
-        "medium" => "Medium effort",
-        "high" => "High effort",
-        "xhigh" => "Extra-high effort",
-        "max" => "Max effort",
-        other => other,
+        "off" | "low" | "medium" | "high" | "xhigh" | "max" => {
+            copy::say(&format!("mode_effort.effort_{effort}"), &[])
+        }
+        other => other.to_owned(),
     }
 }
 
@@ -453,145 +499,236 @@ pub struct ToolCall {
     pub failed: bool,
 }
 
-#[derive(Default)]
+/// A chat's transcript as blocks to show. Taken in as more of it comes (update): only what came since is read, so a
+/// long chat streaming in isn't read again whole on every frame.
+#[derive(Default, Clone)]
 pub struct ChatHistory {
     pub blocks: Vec<ChatBlock>,
     pub cost: Option<f64>,
+    seen: BTreeSet<String>,
+    tools: BTreeMap<String, usize>,
+    /// The reply streaming in, shown as the last block (streamed) until its message comes.
+    stream: Option<String>,
+    streamed: bool,
+    /// The persisted pages read (by offset, with where each ended), and how many live frames.
+    pages: BTreeMap<u64, u64>,
+    live: usize,
 }
 
 impl ChatHistory {
     pub fn read(transcript: &Transcript) -> Self {
         let mut history = Self::default();
-        let mut seen = BTreeSet::new();
-        let mut tools = BTreeMap::new();
-        let mut stream = None;
-        let rows = transcript
+        history.update(transcript);
+        history
+    }
+
+    /// Takes in what came since it was last updated: false if nothing did. Read again from the start when the
+    /// transcript was replaced or an earlier page came.
+    pub fn update(&mut self, transcript: &Transcript) -> bool {
+        let replaced = self.pages.iter().any(|(offset, next)| {
+            transcript
+                .chunks
+                .get(offset)
+                .is_none_or(|chunk| chunk.next != *next)
+        }) || transcript.live.len() < self.live;
+        let last = self.pages.keys().next_back().copied();
+        let earlier = transcript.chunks.keys().any(|offset| {
+            !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
+        });
+        if replaced || earlier {
+            *self = Self::default();
+        }
+        let pages: Vec<_> = transcript
             .chunks
             .values()
-            .flat_map(|chunk| chunk.bytes.split(|byte| *byte == b'\n'))
-            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-            .map(std::borrow::Cow::Owned)
-            .chain(transcript.live.iter().map(std::borrow::Cow::Borrowed));
-        for row in rows {
-            if row["type"] == "stream_event" {
-                let event = &row["event"];
-                match event["type"].as_str() {
-                    Some("message_start") => stream = Some(String::new()),
-                    Some("content_block_delta") => {
-                        if let (Some(text), Some(delta)) =
-                            (&mut stream, event["delta"]["text"].as_str())
-                        {
-                            text.push_str(delta);
-                        }
-                    }
-                    Some("message_stop") => stream = None,
-                    _ => {}
-                }
-                continue;
-            }
-            if row["isSidechain"] == true || row["parent_tool_use_id"].is_string() {
-                continue;
-            }
-            if row["uuid"]
-                .as_str()
-                .is_some_and(|id| !seen.insert(id.to_owned()))
-            {
-                continue;
-            }
-            let role = row["type"].as_str().unwrap_or_default();
-            if role == "result" {
-                history.cost = row["total_cost_usd"].as_f64().or(history.cost);
-            }
-            if !matches!(role, "assistant" | "user") {
-                continue;
-            }
-            if role == "assistant" {
-                stream = None;
-            }
-            let content = &row["message"]["content"];
-            if let Some(text) = content.as_str().filter(|text| !text.is_empty()) {
-                history.blocks.push(if role == "user" {
-                    ChatBlock::User(text.into())
-                } else {
-                    ChatBlock::Reply(text.into())
-                });
-            }
-            for block in content.as_array().into_iter().flatten() {
-                match (role, block["type"].as_str()) {
-                    (role, Some("text")) => {
-                        if let Some(text) = block["text"].as_str().filter(|text| !text.is_empty()) {
-                            history.blocks.push(if role == "user" {
-                                ChatBlock::User(text.into())
-                            } else {
-                                ChatBlock::Reply(text.into())
-                            });
-                        }
-                    }
-                    ("assistant", Some("thinking")) => {
-                        if let Some(text) =
-                            block["thinking"].as_str().filter(|text| !text.is_empty())
-                        {
-                            history.blocks.push(ChatBlock::Thinking(text.into()));
-                        }
-                    }
-                    ("assistant", Some("tool_use")) => {
-                        let id = block["id"].as_str().unwrap_or_default();
-                        let name = block["name"].as_str().unwrap_or("Tool");
-                        let input = &block["input"];
-                        let description = ["description", "file_path", "pattern", "query"]
-                            .iter()
-                            .find_map(|key| input[key].as_str())
-                            .unwrap_or_default();
-                        let input =
-                            input["command"]
-                                .as_str()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| {
-                                    serde_json::to_string_pretty(input).unwrap_or_default()
-                                });
-                        tools.insert(id.to_owned(), history.blocks.len());
-                        history.blocks.push(ChatBlock::Tool(ToolCall {
-                            id: id.into(),
-                            name: name.into(),
-                            description: description.into(),
-                            input,
-                            output: None,
-                            failed: false,
-                        }));
-                    }
-                    ("user", Some("tool_result")) => {
-                        if let Some(index) =
-                            block["tool_use_id"].as_str().and_then(|id| tools.get(id))
-                            && let ChatBlock::Tool(tool) = &mut history.blocks[*index]
-                        {
-                            let content = &block["content"];
-                            tool.output =
-                                Some(content.as_str().map(str::to_owned).unwrap_or_else(|| {
-                                    content
-                                        .as_array()
-                                        .into_iter()
-                                        .flatten()
-                                        .filter_map(|part| part["text"].as_str())
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                }));
-                            tool.failed = block["is_error"] == true;
-                        }
-                    }
-                    _ => {}
+            .filter(|chunk| !self.pages.contains_key(&chunk.offset))
+            .collect();
+        if pages.is_empty() && transcript.live.len() == self.live {
+            return replaced || earlier;
+        }
+        if self.streamed {
+            self.blocks.pop();
+            self.streamed = false;
+        }
+        for chunk in pages {
+            for line in chunk.bytes.split(|byte| *byte == b'\n') {
+                if let Ok(row) = serde_json::from_slice::<Value>(line) {
+                    self.take(&row);
                 }
             }
+            self.pages.insert(chunk.offset, chunk.next);
         }
-        if let Some(text) = stream.filter(|text| !text.is_empty()) {
-            history.blocks.push(ChatBlock::Reply(text));
+        for row in &transcript.live[self.live..] {
+            self.take(row);
         }
-        history
+        self.live = transcript.live.len();
+        if let Some(text) = self.stream.clone().filter(|text| !text.is_empty()) {
+            self.blocks.push(ChatBlock::Reply(text));
+            self.streamed = true;
+        }
+        true
+    }
+
+    fn take(&mut self, row: &Value) {
+        if row["type"] == "stream_event" {
+            let event = &row["event"];
+            match event["type"].as_str() {
+                Some("message_start") => self.stream = Some(String::new()),
+                Some("content_block_delta") => {
+                    if let (Some(text), Some(delta)) =
+                        (&mut self.stream, event["delta"]["text"].as_str())
+                    {
+                        text.push_str(delta);
+                    }
+                }
+                Some("message_stop") => self.stream = None,
+                _ => {}
+            }
+            return;
+        }
+        if row["isSidechain"] == true || row["parent_tool_use_id"].is_string() {
+            return;
+        }
+        if row["uuid"]
+            .as_str()
+            .is_some_and(|id| !self.seen.insert(id.to_owned()))
+        {
+            return;
+        }
+        let role = row["type"].as_str().unwrap_or_default();
+        if role == "result" {
+            self.cost = row["total_cost_usd"].as_f64().or(self.cost);
+        }
+        if !matches!(role, "assistant" | "user") {
+            return;
+        }
+        if role == "assistant" {
+            self.stream = None;
+        }
+        let content = &row["message"]["content"];
+        if let Some(text) = content.as_str().filter(|text| !text.is_empty()) {
+            self.blocks.push(if role == "user" {
+                ChatBlock::User(text.into())
+            } else {
+                ChatBlock::Reply(text.into())
+            });
+        }
+        for block in content.as_array().into_iter().flatten() {
+            match (role, block["type"].as_str()) {
+                (role, Some("text")) => {
+                    if let Some(text) = block["text"].as_str().filter(|text| !text.is_empty()) {
+                        self.blocks.push(if role == "user" {
+                            ChatBlock::User(text.into())
+                        } else {
+                            ChatBlock::Reply(text.into())
+                        });
+                    }
+                }
+                ("assistant", Some("thinking")) => {
+                    if let Some(text) = block["thinking"].as_str().filter(|text| !text.is_empty()) {
+                        self.blocks.push(ChatBlock::Thinking(text.into()));
+                    }
+                }
+                ("assistant", Some("tool_use")) => {
+                    let id = block["id"].as_str().unwrap_or_default();
+                    let name = block["name"].as_str().unwrap_or("Tool");
+                    let input = &block["input"];
+                    let description = ["description", "file_path", "pattern", "query"]
+                        .iter()
+                        .find_map(|key| input[key].as_str())
+                        .unwrap_or_default();
+                    let input = input["command"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| serde_json::to_string_pretty(input).unwrap_or_default());
+                    self.tools.insert(id.to_owned(), self.blocks.len());
+                    self.blocks.push(ChatBlock::Tool(ToolCall {
+                        id: id.into(),
+                        name: name.into(),
+                        description: description.into(),
+                        input,
+                        output: None,
+                        failed: false,
+                    }));
+                }
+                ("user", Some("tool_result")) => {
+                    if let Some(index) = block["tool_use_id"]
+                        .as_str()
+                        .and_then(|id| self.tools.get(id))
+                        && let ChatBlock::Tool(tool) = &mut self.blocks[*index]
+                    {
+                        let content = &block["content"];
+                        tool.output =
+                            Some(content.as_str().map(str::to_owned).unwrap_or_else(|| {
+                                content
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|part| part["text"].as_str())
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            }));
+                        tool.failed = block["is_error"] == true;
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn page(offset: u64, rows: &[Value]) -> crate::state::TranscriptChunk {
+        let mut bytes = Vec::new();
+        for row in rows {
+            bytes.extend(serde_json::to_vec(row).unwrap());
+            bytes.push(b'\n');
+        }
+        let next = offset + bytes.len() as u64;
+        crate::state::TranscriptChunk {
+            offset,
+            next,
+            size: next,
+            bytes,
+        }
+    }
+
+    #[test]
+    fn history_takes_in_only_what_came_and_matches_reading_it_whole() {
+        let user = |id: &str, text: &str| json!({"type": "user", "uuid": id, "message": {"content": text}});
+        let tool = json!({"type": "assistant", "uuid": "t", "message": {"content": [
+            {"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": "ls"}}]}});
+        let result = json!({"type": "user", "uuid": "r", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "x", "content": "a.txt"}]}});
+        let mut transcript = Transcript::default();
+        let first = page(0, &[user("1", "hi"), tool]);
+        let next = first.next;
+        transcript.chunks.insert(0, first);
+        let mut history = ChatHistory::read(&transcript);
+        assert_eq!(history.blocks.len(), 2);
+        transcript.chunks.insert(next, page(next, &[result]));
+        transcript
+            .live
+            .push(json!({"type": "stream_event", "event": {"type": "message_start"}}));
+        transcript.live.push(json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"text": "so"}}}));
+        assert!(history.update(&transcript));
+        assert!(!history.update(&transcript));
+        let whole = ChatHistory::read(&transcript);
+        assert_eq!(history.blocks.len(), whole.blocks.len());
+        assert!(
+            matches!(&history.blocks[1], ChatBlock::Tool(tool) if tool.output.as_deref() == Some("a.txt"))
+        );
+        assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(text)) if text == "so"));
+        transcript
+            .live
+            .push(json!({"type": "assistant", "uuid": "a", "message": {"content": "so done"}}));
+        history.update(&transcript);
+        assert!(matches!(history.blocks.last(), Some(ChatBlock::Reply(text)) if text == "so done"));
+        assert_eq!(history.blocks.len(), 3);
+    }
 
     #[test]
     fn folders_are_named_as_the_python_sidebar_names_them() {

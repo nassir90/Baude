@@ -26,7 +26,7 @@ fn resolver_preserves_aliases_and_gtk_css() {
         assert!(theme.gtk_stylesheet(mode).ends_with(css));
     }
     assert_eq!(
-        theme.gpui_theme_set()["themes"][1]["colors"]["background"],
+        theme.gpui_theme_set()["themes"][1]["colors"]["list.background"],
         "#445566"
     );
     assert_eq!(Color::from_skin("#80332211").unwrap().css(), "#33221180");

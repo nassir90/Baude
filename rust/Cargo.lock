@@ -1100,6 +1100,7 @@ dependencies = [
  "baude-wire",
  "etcetera",
  "futures-util",
+ "jiff 0.2.46",
  "notify 9.0.0",
  "notify-debouncer-mini",
  "rustix 1.1.6",
@@ -2325,6 +2326,7 @@ dependencies = [
  "gpui-component",
  "gpui-component-assets",
  "image",
+ "jiff 0.2.46",
  "serde_json",
  "tokio",
 ]

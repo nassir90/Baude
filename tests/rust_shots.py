@@ -107,6 +107,14 @@ def python_shot(app, chat, panel, scheme, theme, path):
     return S.shoot(app, build, SIZE, path, scheme)
 
 
+def nudge():
+    """An event for the Rust window: gpui reads X events when its socket is readable, and those x11rb already read
+    while the window was made (MapNotify, Expose) wait until another comes; on an idle Xvfb none does, so it never
+    draws. Xvfb's own pointer is moved in and out (this display's, not anyone's mouse)."""
+    for x, y in ((SIZE[0] // 2, 8), (SIZE[0] + 200, SIZE[1] + 100)):
+        subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=False)
+
+
 def rust_shot(binary, chat, panel, scheme, theme, path):
     args = [binary, "--size", f"{SIZE[0]}x{SIZE[1]}", "--dark" if scheme == Adw.ColorScheme.FORCE_DARK else "--light",
             "--cwd", PROJ]
@@ -120,11 +128,16 @@ def rust_shot(binary, chat, panel, scheme, theme, path):
     env = dict(os.environ, BAUDE_READY_FILE=ready)
     proc = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
-        deadline = time.time() + 60
+        deadline, nudged = time.time() + 60, 0.0
         while not os.path.exists(ready):
+            if time.time() - nudged > 0.5:  # (see nudge)
+                nudge()
+                nudged = time.time()
             if proc.poll() is not None or time.time() > deadline:
-                out = proc.stdout.read().decode(errors="replace") if proc.poll() is not None else ""
-                return f"no frame (exit {proc.poll()}): {out[-2000:]}"
+                code = proc.poll()
+                proc.kill()
+                out = proc.stdout.read().decode(errors="replace")
+                return f"no frame (exit {code}): {out[-2000:]}"
             time.sleep(0.1)
         time.sleep(1.5)  # (transcripts and images in)
         ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).crop((0, 0, *SIZE)).save(path)
@@ -172,6 +185,9 @@ def main():
                         if why:
                             failed += 1
                             print(f"FAIL  rust {stem}: {why}")
+                            if os.environ.get("SHOTS_HOST_LOG"):
+                                log.flush()
+                                print(open(os.path.join(T.TMP, "host.log"), errors="replace").read()[-4000:])
                     rows.append(stem)
                     print(f"done  {stem}", flush=True)
         with open(os.path.join(out, "pairs.html"), "w") as f:

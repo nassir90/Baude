@@ -10,51 +10,67 @@ use client_core::{
     wire::types::SessionState,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div, img,
-    list, prelude::FluentBuilder, px, relative, svg,
+    AnyElement, App, ClickEvent, Context, Corner, Div, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    anchored, deferred, div, img, list, prelude::FluentBuilder, px, relative, svg,
 };
 use gpui_component::{
-    ActiveTheme, IconName, Selectable, Sizable, StyledExt, ThemeMode, TitleBar,
+    ActiveTheme, IconName, Selectable, Sizable, ThemeMode, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
     text::{TextView, TextViewStyle},
 };
 
 use super::{
-    Menu, Page, Panel, Shell,
+    Menu, Panel, Shell,
     skin::{Skin, hsla},
 };
 
-/// The side panel's pages: name, icon (sidepanel.py's).
-const PANELS: &[(Panel, &str, &str)] = &[
+/// The side panel's pages: their copy key, icon (sidepanel.py's), and whether this slice has built them. Those it
+/// hasn't stay in the switcher, as in the Python app, but can't be picked.
+const PANELS: &[(Panel, &str, &str, bool)] = &[
     (
         Panel::Subagents,
-        "Subagents",
+        "side_panel.subagents",
         "adwaita/system-users-symbolic.svg",
+        false,
     ),
     (
         Panel::Processes,
-        "Processes",
+        "side_panel.processes",
         "adwaita/utilities-terminal-symbolic.svg",
+        true,
     ),
     (
         Panel::SideQuestions,
-        "Side questions",
+        "side_panel.side_questions",
         "adwaita/dialog-question-symbolic.svg",
+        false,
     ),
     (
         Panel::Artifacts,
-        "Artifacts",
+        "side_panel.artifacts",
         "adwaita/x-office-document-symbolic.svg",
+        false,
     ),
-    (Panel::Files, "Files", "adwaita/folder-symbolic.svg"),
+    (
+        Panel::Files,
+        "lookup.files",
+        "adwaita/folder-symbolic.svg",
+        false,
+    ),
     (
         Panel::Git,
-        "Git",
+        "git.title",
         "adwaita/media-playlist-shuffle-symbolic.svg",
+        false,
     ),
-    (Panel::Signal, "Signal", "adwaita/insert-link-symbolic.svg"),
+    (
+        Panel::Signal,
+        "side_panel.signal",
+        "adwaita/insert-link-symbolic.svg",
+        false,
+    ),
 ];
 
 const SIDEBAR_WIDTH: f32 = 250.;
@@ -126,22 +142,26 @@ impl Render for Shell {
         let skin = self.skin.clone();
         let metrics = Metrics::of(&self.package);
         let scened = skin.scened();
-        let ui_font = skin
-            .font("label")
-            .or_else(|| skin.font("ui"))
-            .unwrap_or(theme.font_family.clone());
+        // (a theme's ui font; its label font is only for the presents' tags)
+        let ui_font = skin.font("ui").unwrap_or(theme.font_family.clone());
         let header = self.header(&skin, metrics, cx);
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
-        let body = match self.page {
-            Page::Chat => self.chat(&skin, metrics, window, cx).into_any_element(),
-            Page::Inbox => page(&say("inbox.title", &[]).replace("inbox.title", "Inbox"), cx)
-                .into_any_element(),
-            Page::Meta => page("Meta", cx).into_any_element(),
-            Page::Shared => page("Shared", cx).into_any_element(),
-        };
-        let panel = (self.view.side_panel_open && self.page == Page::Chat)
+        let body = self.chat(&skin, metrics, window, cx);
+        let panel = self
+            .view
+            .side_panel_open
             .then(|| self.side_panel(&skin, metrics, cx));
-        let menu = self.menu.map(|menu| self.menu_view(menu, cx));
+        // (a click outside an open menu closes it; the menu itself hangs from its button)
+        let dismiss = self.menu.map(|_| {
+            div()
+                .id("dismiss-menu")
+                .absolute()
+                .inset_0()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }))
+        });
         div()
             .relative()
             .size_full()
@@ -171,8 +191,29 @@ impl Render for Shell {
                         .children(panel),
                 ),
             )
-            .children(menu)
+            .children(dismiss)
     }
+}
+
+/// A button with its menu hanging under it when open: from its left edge, or (right) its right edge.
+fn hang(trigger: impl IntoElement, menu: Option<AnyElement>, right: bool) -> Div {
+    div().relative().child(trigger).children(menu.map(|menu| {
+        let spot = div().absolute().top_full().mt(px(4.));
+        let spot = if right { spot.right_0() } else { spot.left_0() };
+        spot.child(
+            deferred(
+                anchored()
+                    .anchor(if right {
+                        Corner::TopRight
+                    } else {
+                        Corner::TopLeft
+                    })
+                    .snap_to_window_with_margin(px(8.))
+                    .child(menu),
+            )
+            .with_priority(1),
+        )
+    }))
 }
 
 impl Shell {
@@ -207,9 +248,8 @@ impl Shell {
         };
         let title = self
             .current()
-            .map(desktop::chat_title)
-            .unwrap_or("New session")
-            .to_owned();
+            .map(|chat| desktop::chat_title(chat).to_owned())
+            .unwrap_or_else(|| say("sidebar.new_session", &[]));
         let title: String = if title.chars().count() > 48 {
             title.chars().take(47).chain(['…']).collect()
         } else {
@@ -217,11 +257,7 @@ impl Shell {
         };
         let model_value = self.model_value();
         let models = &self.frame.models.1;
-        let selected = models.iter().find(|m| {
-            model_value
-                .as_deref()
-                .is_some_and(|v| m.value.eq_ignore_ascii_case(v))
-        });
+        let selected = desktop::model_choice(models, model_value.as_deref());
         let model_name = selected
             .map(|m| m.label.clone())
             .or(model_value.clone())
@@ -246,14 +282,27 @@ impl Shell {
         let mode_label = modes
             .iter()
             .find(|(v, _)| *v == mode)
-            .map(|(_, l)| *l)
-            .unwrap_or("Mode");
+            .map(|(_, l)| l.clone())
+            .unwrap_or_else(|| say("report.mode", &[]));
         let fast = self
             .current()
             .map(|chat| chat.fast == Some(true))
             .unwrap_or(self.draft_options.fast);
         let has_efforts = selected.is_some_and(|m| !m.efforts.is_empty());
         let unhealthy = !self.frame.problems.is_empty();
+        let health_tip = if unhealthy {
+            let n = self.frame.problems.len().to_string();
+            say("health.tip_items", &[("n", &n)])
+        } else {
+            say("health.tip", &[])
+        };
+        let mut menu = self
+            .menu
+            .map(|open| (open, self.menu_view(open, cx).into_any_element()));
+        let mut menu_for = |which: Menu| {
+            menu.take_if(|(open, _)| *open == which)
+                .map(|(_, element)| element)
+        };
         let pressed = theme.foreground.opacity(0.1);
         let dropdown = |id: &'static str, label: String, enabled: bool| {
             flat(id).child(
@@ -273,7 +322,7 @@ impl Shell {
             .pl(px(8.))
             .child(
                 flat("sidebar-toggle")
-                    .tooltip("Sessions sidebar (Ctrl+B)")
+                    .tooltip(say("window.sidebar_tip", &[]))
                     .when(self.sidebar, |b| b.bg(pressed))
                     .child(gpui_component::Icon::new(IconName::PanelLeft).text_color(ink))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -281,13 +330,9 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .child(
+            .child(hang(
                 flat("health-light")
-                    .tooltip(if unhealthy {
-                        "Something needs looking at"
-                    } else {
-                        "Everything's working"
-                    })
+                    .tooltip(health_tip)
                     .child(tinted(
                         if unhealthy {
                             "adwaita/dialog-warning-symbolic.svg"
@@ -297,14 +342,16 @@ impl Shell {
                         if unhealthy { theme.warning } else { ink },
                     ))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Health, cx))),
-            );
+                menu_for(Menu::Health),
+                false,
+            ));
         let right = row()
             .gap(px(4.))
             .pr(px(4.))
             .when(selected.is_some_and(|m| m.fast) || fast, |el| {
                 el.child(
                     flat("fast")
-                        .tooltip("Fast mode")
+                        .tooltip(say("chat_header.fast_tip", &[]))
                         .child(tinted(
                             "baude/baude-fast-symbolic.svg",
                             if fast { theme.warning } else { ink },
@@ -314,9 +361,9 @@ impl Shell {
                         })),
                 )
             })
-            .child(
+            .child(hang(
                 flat("model")
-                    .tooltip("Model")
+                    .tooltip(say("common.model", &[]))
                     .child(
                         row()
                             .gap(px(6.))
@@ -336,36 +383,37 @@ impl Shell {
                             });
                         }
                     })),
-            )
-            .child(
+                menu_for(Menu::Model),
+                true,
+            ))
+            .child(hang(
                 dropdown(
                     "effort",
                     effort
                         .as_deref()
                         .map(desktop::effort_label)
-                        .unwrap_or("Effort")
-                        .to_owned(),
+                        .unwrap_or_else(|| say("meta_settings.effort", &[])),
                     has_efforts,
                 )
+                .tooltip(say("chat_header.effort_tip", &[]))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if has_efforts {
                         this.toggle_menu(Menu::Effort, cx)
                     }
                 })),
-            )
-            .child(
-                dropdown("mode", mode_label.to_owned(), true)
-                    .tooltip("Permission mode")
+                menu_for(Menu::Effort),
+                true,
+            ))
+            .child(hang(
+                dropdown("mode", mode_label, true)
+                    .tooltip(say("chat_header.mode_tip", &[]))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Mode, cx))),
-            )
-            .child(
-                flat("signal")
-                    .tooltip("Signal")
-                    .child(tinted("adwaita/insert-link-symbolic.svg", theme.link)),
-            )
+                menu_for(Menu::Mode),
+                true,
+            ))
             .child(
                 flat("panel-toggle")
-                    .tooltip("Side panel")
+                    .tooltip(say("side_panel.toggle_tip", &[]))
                     .when(self.view.side_panel_open, |b| b.bg(pressed))
                     .child(gpui_component::Icon::new(IconName::PanelRight).text_color(ink))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -373,12 +421,14 @@ impl Shell {
                         cx.notify();
                     })),
             )
-            .child(
+            .child(hang(
                 flat("main-menu")
-                    .tooltip("Main menu")
+                    .tooltip(say("window.menu_tip", &[]))
                     .child(gpui_component::Icon::new(IconName::Menu).text_color(ink))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Main, cx))),
-            );
+                menu_for(Menu::Main),
+                true,
+            ));
         TitleBar::new()
             .h(px(metrics.bar))
             .bg(gpui::transparent_black())
@@ -423,18 +473,15 @@ impl Shell {
         let host = self
             .host_for_new()
             .and_then(|key| self.frame.hosts.iter().find(|h| h.key == key))
-            .map(|h| {
-                if h.local {
-                    "local".to_owned()
-                } else {
-                    h.label.clone()
-                }
-            })
-            .unwrap_or_else(|| "local".into());
-        let inbox = if self.frame.waiting == 0 {
-            "Inbox".to_owned()
-        } else {
-            format!("Inbox  {}", self.frame.waiting)
+            .filter(|h| !h.local)
+            .map(|h| h.label.clone())
+            .unwrap_or_else(|| say("senders.local", &[]));
+        let mut menu = self
+            .menu
+            .map(|open| (open, self.menu_view(open, cx).into_any_element()));
+        let mut menu_for = |which: Menu| {
+            menu.take_if(|(open, _)| *open == which)
+                .map(|(_, element)| element)
         };
         let nav_row = |id: &'static str, path: &'static str, label: String| {
             row()
@@ -455,18 +502,23 @@ impl Shell {
             .text_size(px(metrics.caption))
             .font_weight(FontWeight::BOLD)
             .text_color(dim)
-            .child(
+            .child(hang(
                 flat("hosts")
                     .child(
                         row()
                             .gap(px(4.))
                             .text_size(px(metrics.caption))
-                            .child(filter_label("All hosts", self.view.sidebar_hosts.len()))
+                            .child(filter_label(
+                                &say("subscriptions.all_hosts", &[]),
+                                self.view.sidebar_hosts.len(),
+                            ))
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Hosts, cx))),
-            )
-            .child(
+                menu_for(Menu::Hosts),
+                false,
+            ))
+            .child(hang(
                 flat("groups")
                     .child(
                         row()
@@ -479,27 +531,9 @@ impl Shell {
                             .child(tinted("adwaita/pan-down-symbolic.svg", dim)),
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Groups, cx))),
-            );
-        let inbox_row = nav_row("inbox", "adwaita/mail-unread-symbolic.svg", inbox).on_click(
-            cx.listener(|this, _, _, cx| {
-                this.page = Page::Inbox;
-                this.menu = None;
-                cx.notify();
-            }),
-        );
-        let inbox_row = if dressed {
-            let foil = look.surface("inbox") == Some("foil");
-            let dressed = skin.inbox_row(div().w_full().child(inbox_row));
-            if foil {
-                dressed.when_some(skin.font("title"), |el, f| {
-                    el.font_family(f).text_size(px(metrics.body * 1.15))
-                })
-            } else {
-                dressed
-            }
-        } else {
-            div().child(inbox_row)
-        };
+                menu_for(Menu::Groups),
+                false,
+            ));
         let head = column()
             .gap(px(2.))
             .p(px(6.))
@@ -518,7 +552,7 @@ impl Shell {
                             this.start(cwd, None, cx)
                         })),
                     )
-                    .child(
+                    .child(hang(
                         flat("new-host")
                             .tooltip(say("sidebar.host_picker_tip", &[]))
                             .child(
@@ -531,45 +565,21 @@ impl Shell {
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Host, cx)),
                             ),
-                    ),
+                        menu_for(Menu::Host),
+                        true,
+                    )),
             )
             .child(
                 nav_row(
                     "folder",
                     "adwaita/folder-open-symbolic.svg",
-                    "Open folder".into(),
+                    say("feedback.open_folder", &[]),
                 )
+                .tooltip(|window, cx| {
+                    gpui_component::tooltip::Tooltip::new(say("sidebar.open_folder_tip", &[]))
+                        .build(window, cx)
+                })
                 .on_click(cx.listener(|this, _, window, cx| this.folder_dialog(window, cx))),
-            )
-            .child(inbox_row)
-            .child(
-                row()
-                    .id("meta")
-                    .h(px(34.))
-                    .px(px(10.))
-                    .gap(px(10.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.foreground.opacity(0.06)))
-                    .child(gpui_component::Icon::new(IconName::Settings2).size_4())
-                    .child("Meta")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.page = Page::Meta;
-                        this.menu = None;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                nav_row(
-                    "shared",
-                    "adwaita/text-x-generic-symbolic.svg",
-                    "Shared".into(),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.page = Page::Shared;
-                    this.menu = None;
-                    cx.notify();
-                })),
             )
             .child(
                 div().pt(px(4.)).child(
@@ -640,8 +650,7 @@ impl Shell {
                 continue;
             }
             for (chat, session) in &group.chats {
-                let active =
-                    self.page == Page::Chat && self.view.selected_chat.as_ref() == Some(chat);
+                let active = self.view.selected_chat.as_ref() == Some(chat);
                 let title = desktop::chat_title(session).to_owned();
                 let dot = match session.state {
                     Some(SessionState::Working) => Some(dim),
@@ -697,7 +706,10 @@ impl Shell {
                     self.frame
                         .hosts
                         .iter()
-                        .map(|h| format!("{}: {}", h.label, h.link))
+                        .map(|h| match &h.link {
+                            Some(link) => format!("{}: {link}", h.label),
+                            None => h.label.clone(),
+                        })
                         .collect()
                 } else {
                     self.frame.problems.clone()
@@ -707,31 +719,37 @@ impl Shell {
                 }
             }
             Menu::Main => {
-                for (mode, label) in [(ThemeMode::Light, "Light"), (ThemeMode::Dark, "Dark")] {
-                    entries =
-                        entries.child(menu_button(label, label, mode == theme.mode).on_click(
-                            cx.listener(move |this, _, window, cx| {
+                for (mode, key) in [
+                    (ThemeMode::Light, "phone_settings.light"),
+                    (ThemeMode::Dark, "phone_settings.dark"),
+                ] {
+                    entries = entries.child(
+                        menu_button(key, say(key, &[]), mode == theme.mode).on_click(cx.listener(
+                            move |this, _, window, cx| {
                                 gpui_component::Theme::change(mode, Some(window), cx);
                                 this.menu = None;
                                 cx.notify();
-                            }),
-                        ));
+                            },
+                        )),
+                    );
                 }
                 entries = entries.child(
-                    menu_button("load-theme", "Load theme…", false)
+                    menu_button("load-theme", say("theme_packages.install", &[]), false)
                         .on_click(cx.listener(|this, _, window, cx| this.load_theme(window, cx))),
                 );
                 entries = entries.child(
-                    menu_button("default-theme", "Baude's own look", false).on_click(cx.listener(
-                        |this, _, window, cx| {
-                            if let Ok(theme) = baude_theme::Theme::from_files("Default", None, None)
-                            {
-                                this.set_theme(theme, window, cx);
-                            }
-                            this.menu = None;
-                            cx.notify();
-                        },
-                    )),
+                    menu_button(
+                        "default-theme",
+                        say("meta_settings.effort_default", &[]),
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Ok(theme) = baude_theme::Theme::from_files("Default", None, None) {
+                            this.set_theme(theme, window, cx);
+                        }
+                        this.menu = None;
+                        cx.notify();
+                    })),
                 );
             }
             Menu::Host | Menu::Hosts | Menu::Groups => {
@@ -796,9 +814,11 @@ impl Shell {
                             m.label.to_lowercase().contains(&query)
                                 || m.value.to_lowercase().contains(&query)
                         }) {
-                            let picked = picked_model
-                                .as_deref()
-                                .is_some_and(|v| model.value.eq_ignore_ascii_case(v));
+                            let picked = desktop::model_choice(
+                                &self.frame.models.1,
+                                picked_model.as_deref(),
+                            )
+                            .is_some_and(|choice| choice.value == model.value);
                             options.push((
                                 model.value.clone(),
                                 model.label.clone(),
@@ -808,12 +828,8 @@ impl Shell {
                         }
                     }
                     Menu::Effort => {
-                        if let Some(model) = self
-                            .frame
-                            .models
-                            .1
-                            .iter()
-                            .find(|m| picked_model.as_deref() == Some(m.value.as_str()))
+                        if let Some(model) =
+                            desktop::model_choice(&self.frame.models.1, picked_model.as_deref())
                         {
                             let effort = self
                                 .current()
@@ -823,7 +839,7 @@ impl Shell {
                             for level in &model.efforts {
                                 options.push((
                                     level.clone(),
-                                    desktop::effort_label(level).to_owned(),
+                                    desktop::effort_label(level),
                                     effort.as_ref() == Some(level),
                                     ChatSetting::Effort(level.clone()),
                                 ));
@@ -837,12 +853,12 @@ impl Shell {
                             .or(self.draft_options.mode.clone());
                         options.extend(
                             desktop::permission_modes(picked_model.as_deref())
-                                .iter()
+                                .into_iter()
                                 .map(|(value, label)| {
                                     (
                                         value.to_string(),
-                                        label.to_string(),
-                                        mode.as_deref() == Some(*value),
+                                        label,
+                                        mode.as_deref() == Some(value),
                                         ChatSetting::Mode(value.to_string()),
                                     )
                                 }),
@@ -857,46 +873,31 @@ impl Shell {
                 }
             }
         }
-        let (top, left, right, width) = match menu {
-            Menu::Health => (44., Some(42.), None, 320.),
-            Menu::Main => (44., None, Some(8.), 220.),
-            Menu::Model => (44., None, Some(260.), 290.),
-            Menu::Effort => (44., None, Some(170.), 200.),
-            Menu::Mode => (44., None, Some(110.), 215.),
-            Menu::Host => (80., Some(120.), None, 194.),
-            Menu::Hosts => (300., Some(8.), None, 224.),
-            Menu::Groups => (300., Some(90.), None, 224.),
+        let width = match menu {
+            Menu::Health => 320.,
+            Menu::Main => 220.,
+            Menu::Model => 290.,
+            Menu::Effort => 200.,
+            Menu::Mode => 215.,
+            Menu::Host => 194.,
+            Menu::Hosts | Menu::Groups => 224.,
         };
-        div()
-            .absolute()
-            .inset_0()
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .id("dismiss-menu")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.menu = None;
-                        cx.notify();
-                    })),
-            )
-            .child(
-                column()
-                    .absolute()
-                    .top(px(top))
-                    .w(px(width))
-                    .when_some(left, |el, x| el.left(px(x)))
-                    .when_some(right, |el, x| el.right(px(x)))
-                    .p_1()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.popover)
-                    .text_color(theme.popover_foreground)
-                    .shadow_md()
-                    .occlude()
-                    .child(entries),
-            )
+        column()
+            .id("menu")
+            .w(px(width))
+            .p_1()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow_md()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .child(entries)
     }
 
     fn chat(
@@ -946,6 +947,14 @@ impl Shell {
                 Some(pane) => theme.list.opacity(pane),
                 None => theme.list,
             });
+        let send_key = say(
+            if cfg!(target_os = "macos") {
+                "composer.send_key_mac"
+            } else {
+                "composer.send_key"
+            },
+            &[],
+        );
         let send = if working {
             flat("stop")
                 .child(tinted(
@@ -957,7 +966,7 @@ impl Shell {
             Button::new("send")
                 .small()
                 .outline()
-                .tooltip("Send (Enter)")
+                .tooltip(say("composer.send", &[("key", &send_key)]))
                 .child(tinted("baude/baude-return-symbolic.svg", theme.foreground))
                 .on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         };
@@ -966,7 +975,7 @@ impl Shell {
             .gap(px(6.))
             .pl(px(10.))
             .pr(px(6.))
-            .py(px(5.))
+            .py(px(3.))
             .rounded(px(metrics.composer))
             .border_1()
             .border_color(theme.input)
@@ -977,11 +986,6 @@ impl Shell {
                     .min_w_0()
                     .pb(px(2.))
                     .child(Input::new(&self.composer).appearance(false)),
-            )
-            .child(
-                flat("attach")
-                    .tooltip("Attach files")
-                    .child(gpui_component::Icon::new(IconName::Plus).text_color(theme.foreground)),
             )
             .child(send);
         let chip = |text: String| {
@@ -998,14 +1002,9 @@ impl Shell {
             .selected_chat
             .as_ref()
             .and_then(|chat| self.frame.hosts.iter().find(|h| h.key == chat.host))
-            .map(|h| {
-                if h.local {
-                    "local".to_owned()
-                } else {
-                    h.label.clone()
-                }
-            })
-            .unwrap_or_else(|| "local".into());
+            .filter(|h| !h.local)
+            .map(|h| h.label.clone())
+            .unwrap_or_else(|| say("senders.local", &[]));
         let cwd = self
             .current()
             .and_then(|chat| chat.cwd.clone().flatten())
@@ -1024,11 +1023,11 @@ impl Shell {
             .as_ref()
             .and_then(|c| c["maxTokens"].as_f64().or(c["max"].as_f64()))
             .unwrap_or(200_000.);
-        let meter_text = format!(
-            "{} / {}",
-            used.map(tokens).unwrap_or_else(|| "—".into()),
-            tokens(max)
-        );
+        // (as the Python meter: a dash until the chat has said how much of its context it's used)
+        let meter_text = match used {
+            Some(used) => format!("{} / {}", tokens(used), tokens(max)),
+            None => "—".to_owned(),
+        };
         let fraction = used.map(|u| (u / max).clamp(0., 1.) as f32).unwrap_or(0.);
         let meter = div()
             .relative()
@@ -1074,14 +1073,17 @@ impl Shell {
         inside = inside
             .child(if empty {
                 let greeting = skin.look.greets.then(|| {
-                    let hour = chrono_hour();
-                    let words = if hour < 12 {
-                        "Good morning"
-                    } else if hour < 18 {
-                        "Good afternoon"
-                    } else {
-                        "Good evening"
-                    };
+                    let hour = jiff::Zoned::now().hour();
+                    let words = say(
+                        if hour < 12 {
+                            "chat_greeting.morning"
+                        } else if hour < 18 {
+                            "chat_greeting.afternoon"
+                        } else {
+                            "chat_greeting.evening"
+                        },
+                        &[],
+                    );
                     row()
                         .gap(px(14.))
                         .text_size(px(skin
@@ -1136,13 +1138,15 @@ impl Shell {
             .px(px(6.))
             .pt(px(2.))
             .pb(px(4.));
-        for (index, (page, name, path)) in PANELS.iter().enumerate() {
-            let page = *page;
+        for (index, (page, key, path, built)) in PANELS.iter().enumerate() {
+            let (page, built) = (*page, *built);
             let active = self.panel == page;
-            let short: String = if name.chars().count() > 7 && kind.is_none() {
-                name.chars().take(5).chain(['…']).collect()
-            } else {
-                name.to_string()
+            let name = say(key, &[]);
+            let words = || {
+                column().items_center().line_height(relative(1.1)).children(
+                    name.split_whitespace()
+                        .map(|word| div().whitespace_nowrap().child(word.to_owned())),
+                )
             };
             let face: AnyElement = match kind {
                 Some("shelf") => {
@@ -1169,7 +1173,7 @@ impl Shell {
                                 }))
                                 .when_some(skin.font("title"), |el, f| el.font_family(f))
                                 .text_size(px(metrics.caption))
-                                .child(short.clone()),
+                                .child(words()),
                         )
                         .into_any_element()
                 }
@@ -1183,12 +1187,13 @@ impl Shell {
                     column()
                         .items_center()
                         .gap(px(3.))
-                        .child(skin.orb(active, icon(path).into_any_element()))
+                        .child(skin.orb(active, icon(path).text_color(ink).into_any_element()))
                         .child(
                             div()
                                 .text_size(px(metrics.caption * 0.8))
                                 .text_color(ink)
-                                .child(short.clone()),
+                                .text_center()
+                                .child(words()),
                         )
                         .into_any_element()
                 }
@@ -1203,22 +1208,27 @@ impl Shell {
                     .child(
                         div()
                             .text_size(px(metrics.caption * 0.88))
-                            .child(short.clone()),
+                            .text_center()
+                            .line_height(relative(1.1))
+                            .child(words()),
                     )
                     .into_any_element(),
             };
             switcher = switcher.child(
                 div()
-                    .id(*name)
-                    .cursor_pointer()
-                    .flex_1()
+                    .id(*key)
+                    .flex_none()
                     .flex()
                     .justify_center()
                     .child(face)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.panel = page;
-                        cx.notify();
-                    })),
+                    .when(!built, |el| el.opacity(0.45))
+                    .when(built, |el| {
+                        el.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.panel = page;
+                                cx.notify();
+                            }))
+                    }),
             );
         }
         let switcher = match kind {
@@ -1239,15 +1249,7 @@ impl Shell {
             }
             _ => switcher.into_any_element(),
         };
-        let empty = match self.panel {
-            Panel::Subagents => "No subagents",
-            Panel::Processes => "No background processes",
-            Panel::SideQuestions => "No side questions",
-            Panel::Artifacts => "No artifacts",
-            Panel::Files => "No files",
-            Panel::Git => "Not a git repository",
-            Panel::Signal => "No names",
-        };
+        let empty = say("side_panel.no_processes", &[]);
         let commands = if self.panel == Panel::Processes {
             self.current()
                 .and_then(|chat| chat.commands.clone())
@@ -1290,10 +1292,12 @@ impl Shell {
                     .gap(px(8.))
                     .child(icon("adwaita/utilities-terminal-symbolic.svg"))
                     .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(command.what.clone().unwrap_or_else(|| "Running".into())),
+                        div().min_w_0().truncate().child(
+                            command
+                                .what
+                                .clone()
+                                .unwrap_or_else(|| say("signal.running", &[])),
+                        ),
                     ),
             );
         }
@@ -1316,33 +1320,12 @@ fn tokens(count: f64) -> String {
     }
 }
 
-/// The hour of the day here, for the greeting.
-fn chrono_hour() -> u32 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    ((now / 3600) % 24) as u32
-}
-
 fn filter_label(label: &str, count: usize) -> String {
     if count == 0 {
         label.to_owned()
     } else {
         format!("{label} ({count})")
     }
-}
-
-fn page(title: &str, cx: &App) -> Div {
-    column()
-        .flex_1()
-        .p(px(20.))
-        .gap(px(16.))
-        .rounded(px(4.))
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().list)
-        .child(div().text_xl().font_semibold().child(title.to_owned()))
 }
 
 fn menu_button(
@@ -1394,13 +1377,25 @@ fn transcript_item(
             .selectable(true)
             .style(style.code_block(refinement))
             .code_block_actions(move |block, _, _| {
+                let code = block.code();
+                let id = SharedString::from(format!("copy:{:x}", fxhash(&code)));
                 row()
                     .gap(px(6.))
                     .text_size(px(11.))
                     .text_color(dim)
                     .font_family(mono.clone())
                     .children(block.lang().map(|lang| div().child(lang)))
-                    .child(icon("adwaita/edit-copy-symbolic.svg").text_color(dim))
+                    .child(
+                        div()
+                            .id(id)
+                            .cursor_pointer()
+                            .child(icon("adwaita/edit-copy-symbolic.svg").text_color(dim))
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                    code.to_string(),
+                                ))
+                            }),
+                    )
             })
     };
     let item = match item {
@@ -1418,11 +1413,12 @@ fn transcript_item(
             .opacity(0.62)
             .child(markdown("thinking", text, window, cx)),
         ChatBlock::Tool(tool) => {
-            let pill = |label: &'static str| {
+            let pill = |key: &'static str| {
                 let shell = shell.clone();
-                let open = disclosed.contains(&(index, label));
+                let open = disclosed.contains(&(index, key));
+                let label = say(key, &[]);
                 div()
-                    .id((label, index))
+                    .id((key, index))
                     .px(px(7.))
                     .py(px(1.))
                     .rounded(px(4.))
@@ -1433,17 +1429,17 @@ fn transcript_item(
                     .child(label)
                     .on_click(move |_, _, cx| {
                         let _ = shell.update(cx, |this, cx| {
-                            if !this.disclosed.remove(&(index, label)) {
-                                this.disclosed.insert((index, label));
+                            if !this.disclosed.remove(&(index, key)) {
+                                this.disclosed.insert((index, key));
                             }
                             cx.notify();
                         });
                     })
             };
             let input_label = if tool.name == "Bash" {
-                "Command"
+                "common.command"
             } else {
-                "Input"
+                "meta.input"
             };
             let mut card = column()
                 .gap(px(4.))
@@ -1470,12 +1466,12 @@ fn transcript_item(
                             )
                         })
                         .child(pill(input_label))
-                        .when(tool.output.is_some(), |el| el.child(pill("Output"))),
+                        .when(tool.output.is_some(), |el| el.child(pill("meta.output"))),
                 );
             if disclosed.contains(&(index, input_label)) {
                 card = card.child(code_box(&tool.input, metrics, &theme));
             }
-            if disclosed.contains(&(index, "Output"))
+            if disclosed.contains(&(index, "meta.output"))
                 && let Some(output) = &tool.output
             {
                 card = card.child(code_box(output, metrics, &theme));
@@ -1495,7 +1491,7 @@ fn transcript_item(
 
 fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::Theme) -> impl IntoElement {
     div()
-        .id(SharedString::from(format!("code:{}", text.len())))
+        .id(SharedString::from(format!("code:{:x}", fxhash(text))))
         .max_h(px(320.))
         .overflow_y_scroll()
         .rounded(px(metrics.code))
@@ -1504,4 +1500,12 @@ fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::Theme) -> impl
         .font_family(theme.mono_font_family.clone())
         .text_size(px(metrics.mono))
         .child(text.to_owned())
+}
+
+/// A short id for a piece of text (element ids for code boxes and their copy buttons).
+fn fxhash(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }

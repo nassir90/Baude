@@ -1,5 +1,6 @@
 //! Package assets and resolved design tokens shared by the desktop renderers.
 
+mod look;
 mod package;
 mod palette;
 mod presentation;
@@ -7,6 +8,9 @@ mod presentation;
 use std::path::Path;
 
 pub use baude_tokens as tokens;
+pub use look::{
+    Backdrop, Blob, Face, Foil, Glass, LEAF, Look, Orbs, Paper, Picture, Shelf, Working, pick,
+};
 pub use package::{Artwork, Font, Image, Manifest, Scene, Skin, ThreeSlice, WireCompatibility};
 pub use palette::{Color, Palette};
 
@@ -81,6 +85,26 @@ impl Theme {
     }
 
     /// Available for package formats and wire ranges this desktop supports.
+    /// A design token's number by its dotted path (`radius.card`, `font.body`, `gap.chat-max`): a dimension's value
+    /// in px, or a plain number. The package's tokens over Baude's.
+    pub fn number(&self, mode: Mode, path: &str) -> Option<f32> {
+        let mut node = &self.palette(mode).tokens;
+        for part in path.split('.') {
+            node = node.get(part)?;
+        }
+        let value = node.get("$value")?;
+        value
+            .get("value")
+            .unwrap_or(value)
+            .as_f64()
+            .map(|v| v as f32)
+    }
+
+    /// A resolved colour by its token path (`libadwaita.window_bg_color`, `baude.rule`).
+    pub fn color(&self, mode: Mode, path: &str) -> Option<Color> {
+        self.palette(mode).colors.get(path).copied()
+    }
+
     pub fn artwork(&self) -> Option<&Artwork> {
         self.artwork.as_ref()
     }

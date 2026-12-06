@@ -11,6 +11,7 @@ members = [
     "kube",
     "mcp",
     "providers",
+    "scene",
     "telemetry",
     "theme",
 ]
@@ -31,6 +32,7 @@ baude-git = { path = "git" }
 baude-kube = { path = "kube" }
 baude-mcp = { path = "mcp" }
 baude-providers = { path = "providers" }
+baude-scene = { path = "scene" }
 baude-telemetry = { path = "telemetry" }
 baude-theme = { path = "theme" }
 
@@ -53,3 +55,7 @@ tokio = { version = "1", features = ["io-util", "net", "rt"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-opentelemetry = "0.34"
+
+[patch.crates-io]
+# gpui 0.2.2 reaches xattr 0.2.3 (through zed-async-tar), which names libc::ENOATTR on Linux, gone from libc.
+xattr = { path = "vendor/xattr-0.2.3" }

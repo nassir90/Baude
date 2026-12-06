@@ -1,0 +1,900 @@
+//! The Baude window: its state, what it does, and the network it shows. Drawing is in view.rs; a theme's skin in
+//! skin.rs.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
+
+use baude_theme::Theme;
+use client_core::{
+    connection::Identity,
+    desktop::{self, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup},
+    disk,
+    network::{Network, NetworkOptions},
+    state::{HostItem, LinkState, ViewState},
+    wire::{constants, types::Session},
+};
+use gpui::{
+    App, AppContext, Application, Bounds, Context, Entity, ListAlignment, ListState,
+    PathPromptOptions, SharedString, Window, WindowBounds, WindowDecorations, WindowOptions, point,
+    px, size,
+};
+use gpui_component::{
+    ActiveTheme, Root, ThemeMode, TitleBar,
+    input::{InputEvent, InputState},
+};
+
+use crate::assets::Assets;
+use client_core::copy::say;
+
+mod presents;
+mod scene;
+mod skin;
+mod view;
+
+/// The side panel's pages, in the Python app's order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    Subagents,
+    Processes,
+    SideQuestions,
+    Artifacts,
+    Files,
+    Git,
+    Signal,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Menu {
+    Model,
+    Effort,
+    Mode,
+    Host,
+    Hosts,
+    Groups,
+    Health,
+    Main,
+}
+
+#[derive(Default)]
+struct Launch {
+    theme: Option<PathBuf>,
+    mode: Option<ThemeMode>,
+    chat: Option<String>,
+    cwd: Option<String>,
+    panel: bool,
+    size: Option<(f32, f32)>,
+}
+
+impl Launch {
+    fn parse() -> Result<Self, Box<dyn std::error::Error>> {
+        let mut result = Self::default();
+        let mut args = std::env::args().skip(1);
+        while let Some(arg) = args.next() {
+            let mut value = |flag: &str| args.next().ok_or_else(|| format!("{flag} needs a value"));
+            match arg.as_str() {
+                "--theme" => result.theme = Some(value("--theme")?.into()),
+                "--light" => result.mode = Some(ThemeMode::Light),
+                "--dark" => result.mode = Some(ThemeMode::Dark),
+                "--chat" => result.chat = Some(value("--chat")?),
+                "--cwd" => result.cwd = Some(value("--cwd")?),
+                "--panel" => result.panel = true,
+                "--size" => {
+                    let text = value("--size")?;
+                    let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
+                    result.size = Some((w.parse()?, h.parse()?));
+                }
+                other => return Err(format!("unknown argument {other}").into()),
+            }
+        }
+        Ok(result)
+    }
+}
+
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let launch = Launch::parse()?;
+    let package = load_theme(launch.theme.as_deref())?;
+    let runtime = Arc::new(
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?,
+    );
+    let network = {
+        let _guard = runtime.enter();
+        Network::start(NetworkOptions {
+            identity: Identity::default(),
+            ..Default::default()
+        })?
+    };
+    Application::new()
+        .with_assets(Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            let mode = launch.mode.unwrap_or_else(|| cx.theme().mode);
+            if let Err(error) = frontend_gpui::theme::apply(&package, mode, None, cx) {
+                eprintln!("baude: the theme {}: {error}", package.name);
+            }
+            let (width, height) = launch.size.unwrap_or((1250., 760.));
+            let bounds = match launch.size {
+                Some(_) => Bounds {
+                    origin: point(px(0.), px(0.)),
+                    size: size(px(width), px(height)),
+                },
+                None => Bounds::centered(None, size(px(width), px(height)), cx),
+            };
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitleBar::title_bar_options()),
+                    window_decorations: Some(WindowDecorations::Client),
+                    app_id: Some("baude".into()),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    window.set_window_title("Baude");
+                    let shell =
+                        cx.new(|cx| Shell::new(launch, package, runtime, network, window, cx));
+                    cx.new(|cx| Root::new(shell, window, cx))
+                },
+            )
+            .expect("open the Baude window");
+            cx.activate(true);
+        });
+    Ok(())
+}
+
+fn load_theme(path: Option<&std::path::Path>) -> Result<Theme, baude_theme::Error> {
+    match path {
+        Some(path) if path.is_dir() => Theme::load_directory(path, constants::VERSION as i64),
+        Some(path) => Theme::load(path, constants::VERSION as i64),
+        None => Theme::from_files("Default", None, None),
+    }
+}
+
+/// One host as the window lists it.
+struct HostRow {
+    key: String,
+    label: String,
+    /// How the link to it is, when that's worth saying (not while it's connected).
+    link: Option<String>,
+    alive: bool,
+    local: bool,
+}
+
+/// What the window shows of the network, read out of it whenever it or the window's choices change.
+#[derive(Default)]
+struct Frame {
+    groups: Vec<SidebarGroup>,
+    hosts: Vec<HostRow>,
+    all_groups: Vec<String>,
+    local: Option<String>,
+    current: Option<Session>,
+    models: (Option<String>, Vec<ModelChoice>),
+    /// What's wrong: a host lost, a host's health items.
+    problems: Vec<String>,
+}
+
+struct Shell {
+    network: Network,
+    runtime: Arc<tokio::runtime::Runtime>,
+    view: ViewState,
+    panel: Panel,
+    sidebar: bool,
+    menu: Option<Menu>,
+    /// The folder the window works in: the open chat's, else where it was started.
+    cwd: Option<String>,
+    home: Option<String>,
+    new_host: Option<String>,
+    frame: Frame,
+    history: Rc<ChatHistory>,
+    /// The chat history is of; for one read from disk, the file's (modified, length) when read.
+    history_key: Option<HostItem>,
+    disk_stamp: Option<(std::time::SystemTime, u64)>,
+    /// This machine's Claude Code chats on disk (disk::list), read again every few seconds.
+    disk: Rc<Vec<Session>>,
+    window: gpui::AnyWindowHandle,
+    list: ListState,
+    disclosed: BTreeSet<(usize, &'static str)>,
+    attached: Option<HostItem>,
+    failure: Option<String>,
+    pending: bool,
+    draft_options: ChatOptions,
+    drafts: BTreeMap<HostItem, SharedString>,
+    composer: Entity<InputState>,
+    search: Entity<InputState>,
+    model_search: Entity<InputState>,
+    package: Theme,
+    skin: Rc<skin::Skin>,
+    /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.
+    backdrop: Option<scene::Backdrop>,
+    scene_frame: Option<Arc<gpui::RenderImage>>,
+    /// Start a new chat once this machine's host is reached (no chat was asked for).
+    start_draft: bool,
+    ready_file: Option<PathBuf>,
+}
+
+impl Shell {
+    fn new(
+        launch: Launch,
+        package: Theme,
+        runtime: Arc<tokio::runtime::Runtime>,
+        network: Network,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let composer = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(client_core::copy::say("sidebar.search", &[]))
+        });
+        let model_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(say("model_picker.search", &[])));
+        // Enter is a new line; Ctrl+Enter (⌘Enter) sends, as composer.send says
+        cx.subscribe_in(&composer, window, |this, _, event, window, cx| {
+            if matches!(event, InputEvent::PressEnter { secondary: true }) {
+                this.send(window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(&search, window, |this, input, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.view.sidebar_query = input.read(cx).value().to_string();
+                this.refresh(cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&model_search, window, |_, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let found = cx.background_executor().spawn(async { disk::list() }).await;
+                let gone = weak
+                    .update(cx, |this, cx| {
+                        if found
+                            .iter()
+                            .map(|c| (&c.id, &c.title, &c.said))
+                            .ne(this.disk.iter().map(|c| (&c.id, &c.title, &c.said)))
+                        {
+                            this.disk = Rc::new(found);
+                            this.refresh(cx);
+                        }
+                    })
+                    .is_err();
+                if gone {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let mut changes = network.changes();
+        cx.spawn(async move |weak, cx| {
+            while changes.changed().await.is_ok() {
+                if weak.update(cx, |this, cx| this.refresh(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let mut view = ViewState {
+            side_panel_open: launch.panel,
+            ..Default::default()
+        };
+        let start_draft = launch.chat.is_none();
+        let skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
+        let mut shell = Self {
+            network,
+            runtime,
+            panel: Panel::Processes,
+            sidebar: true,
+            menu: None,
+            cwd: launch.cwd.or_else(|| {
+                std::env::current_dir()
+                    .ok()
+                    .map(|dir| dir.to_string_lossy().into_owned())
+            }),
+            home: std::env::var("HOME").ok(),
+            new_host: None,
+            frame: Frame::default(),
+            history: Rc::new(ChatHistory::default()),
+            history_key: None,
+            disk_stamp: None,
+            disk: Rc::new(disk::list()),
+            window: window.window_handle(),
+            list: ListState::new(0, ListAlignment::Top, px(800.)),
+            disclosed: BTreeSet::new(),
+            attached: None,
+            failure: None,
+            pending: false,
+            draft_options: ChatOptions::default(),
+            drafts: BTreeMap::new(),
+            composer,
+            search,
+            model_search,
+            package,
+            skin,
+            backdrop: None,
+            scene_frame: None,
+            start_draft,
+            ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
+            view: ViewState::default(),
+        };
+        if let Some(id) = launch.chat {
+            // the host is known by its id once reached: picked then (refresh)
+            view.selected_chat = Some(HostItem {
+                host: String::new(),
+                id,
+            });
+        }
+        shell.view = view;
+        if let Some(path) = launch.theme.clone() {
+            shell.start_scene(path, window, cx);
+        }
+        shell.refresh(cx);
+        shell
+    }
+
+    /// Reads what the window shows out of the network, attaches the open chat, and redraws.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let here = self.cwd.clone();
+        let (frame, taken, before) = self.network.read(|state| {
+            let local = state
+                .hosts
+                .here_alive()
+                .map(|remote| remote.key.clone())
+                .or_else(|| {
+                    state
+                        .hosts
+                        .remotes
+                        .values()
+                        .find(|remote| remote.mine())
+                        .map(|remote| remote.key.clone())
+                });
+            // a chat asked for by id alone: on whichever host lists it
+            if let Some(chat) = self
+                .view
+                .selected_chat
+                .as_mut()
+                .filter(|chat| chat.host.is_empty())
+            {
+                if let Some(remote) = state
+                    .hosts
+                    .remotes
+                    .values()
+                    .find(|r| r.chats.iter().any(|c| c.id == chat.id))
+                {
+                    chat.host = remote.key.clone();
+                } else if let Some(local) = &local
+                    && self.disk.iter().any(|c| c.id == chat.id)
+                {
+                    chat.host = local.clone();
+                }
+            }
+            let selected = self
+                .view
+                .selected_chat
+                .clone()
+                .filter(|chat| !chat.host.is_empty());
+            let current = selected.as_ref().and_then(|chat| {
+                let remote = state.hosts.remotes.get(&chat.host)?;
+                remote
+                    .chats
+                    .iter()
+                    .find(|row| row.id == chat.id)
+                    .cloned()
+                    .or_else(|| remote.attached.get(&chat.id)?.session.clone())
+                    .or_else(|| {
+                        remote
+                            .is_local()
+                            .then(|| self.disk.iter().find(|c| c.id == chat.id).cloned())
+                            .flatten()
+                    })
+            });
+            let cwd = current
+                .as_ref()
+                .and_then(|chat| chat.cwd.clone().flatten())
+                .or(here);
+            let here_item = cwd.map(|folder| HostItem {
+                host: selected
+                    .as_ref()
+                    .map(|chat| chat.host.clone())
+                    .or_else(|| local.clone())
+                    .unwrap_or_default(),
+                id: folder,
+            });
+            let mut problems = Vec::new();
+            let hosts = state
+                .hosts
+                .remotes
+                .values()
+                .map(|remote| {
+                    let label = remote.label().unwrap_or(&remote.key).to_owned();
+                    let link = match &remote.link {
+                        LinkState::Connecting => Some(say("hosts.looking", &[("host", &label)])),
+                        LinkState::Connected => None,
+                        LinkState::Disconnected(reason) => {
+                            let line = say(
+                                "hosts.down_because",
+                                &[("host", &label), ("why", &reason.to_string())],
+                            );
+                            if !remote.mine() || remote.chats.is_empty() {
+                                problems.push(line.clone());
+                            }
+                            Some(line)
+                        }
+                        LinkState::Deactivated => {
+                            Some(say("hosts.deactivated", &[("host", &label)]))
+                        }
+                    };
+                    if let Some(health) = remote.info.as_ref().and_then(|info| info.health.as_ref())
+                        && let Ok(health) = serde_json::to_value(health)
+                    {
+                        for item in health["items"].as_array().into_iter().flatten() {
+                            if let Some(text) = item["text"].as_str().or(item["title"].as_str()) {
+                                problems.push(format!("{label}: {text}"));
+                            }
+                        }
+                    }
+                    HostRow {
+                        key: remote.key.clone(),
+                        label,
+                        link,
+                        alive: remote.alive(),
+                        local: remote.is_local(),
+                    }
+                })
+                .collect();
+            let preferred = selected
+                .as_ref()
+                .map(|chat| chat.host.as_str())
+                .or(self.new_host.as_deref())
+                .or(local.as_deref());
+            let frame = Frame {
+                groups: desktop::sidebar_groups(
+                    state,
+                    &self.view,
+                    here_item.as_ref(),
+                    self.home.as_deref(),
+                    &self.disk,
+                ),
+                hosts,
+                all_groups: state.hosts.groups(),
+                models: desktop::model_choices(state, preferred),
+                local,
+                current,
+                problems,
+            };
+            // the open chat's transcript: only what came of it since taken in (ChatHistory::update)
+            let before = self.history.blocks.len();
+            let taken = selected.as_ref().and_then(|chat| {
+                let transcript = state
+                    .hosts
+                    .remotes
+                    .get(&chat.host)?
+                    .transcripts
+                    .get(&chat.id)?;
+                let fresh = self.history_key.as_ref() != Some(chat);
+                if fresh {
+                    self.history = Rc::new(ChatHistory::default());
+                    self.history_key = Some(chat.clone());
+                    self.disk_stamp = None;
+                }
+                let grew = Rc::make_mut(&mut self.history).update(transcript);
+                Some((fresh, grew))
+            });
+            (frame, taken, before)
+        });
+        self.frame = frame;
+        // one the host doesn't list: read from its file on disk, again when it changes
+        let taken = taken.or_else(|| self.from_disk());
+        if let Some((fresh, grew)) = taken {
+            let now = self.history.blocks.len();
+            if fresh {
+                // (opened at its newest, as the Python chat is)
+                self.list.reset(now);
+                // (past the last: the list walks back up from its end as it's laid out)
+                self.list.scroll_to(gpui::ListOffset {
+                    item_ix: now,
+                    offset_in_item: px(0.),
+                });
+            } else if grew {
+                // (the last block again too: a reply streaming in grows in place)
+                let keep = before.saturating_sub(1).min(now);
+                self.list.splice(keep..before, now - keep);
+            }
+        }
+        self.keep_attached(cx);
+        if self.start_draft
+            && let Some(local) = self.frame.local.clone()
+            && self
+                .frame
+                .hosts
+                .iter()
+                .any(|host| host.key == local && host.alive)
+        {
+            self.start_draft = false;
+            self.new_host = Some(local);
+            self.start(self.cwd.clone(), None, cx);
+        }
+        self.maybe_ready(cx);
+        cx.notify();
+    }
+
+    /// The open chat's history read from its transcript on disk, for a chat its host doesn't list: (fresh, grew), or
+    /// None if it isn't one.
+    fn from_disk(&mut self) -> Option<(bool, bool)> {
+        let chat = self.view.selected_chat.clone()?;
+        let path = self
+            .disk
+            .iter()
+            .find(|c| c.id == chat.id)?
+            .transcript
+            .clone()
+            .flatten()?;
+        let meta = std::fs::metadata(&path).ok()?;
+        let stamp = (meta.modified().ok()?, meta.len());
+        let fresh = self.history_key.as_ref() != Some(&chat);
+        if !fresh && self.disk_stamp == Some(stamp) {
+            return Some((false, false));
+        }
+        let transcript = disk::transcript(std::path::Path::new(&path))?;
+        self.history = Rc::new(ChatHistory::read(&transcript));
+        self.history_key = Some(chat);
+        self.disk_stamp = Some(stamp);
+        Some((true, true))
+    }
+
+    /// The open chat attached on its host (its transcript and live messages come): once per connection.
+    fn keep_attached(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self
+            .view
+            .selected_chat
+            .clone()
+            .filter(|chat| !chat.host.is_empty())
+        else {
+            return;
+        };
+        let alive = self
+            .frame
+            .hosts
+            .iter()
+            .any(|host| host.key == chat.host && host.alive);
+        if !alive {
+            if self.attached.as_ref() == Some(&chat) {
+                self.attached = None;
+            }
+            return;
+        }
+        if self.attached.as_ref() == Some(&chat) {
+            return;
+        }
+        // (one only on disk, which the host doesn't list, is read from its file instead: from_disk)
+        let listed = self.network.read(|state| {
+            state.hosts.remotes.get(&chat.host).is_some_and(|remote| {
+                remote.chats.iter().any(|c| c.id == chat.id)
+                    || remote.attached.contains_key(&chat.id)
+            })
+        });
+        if !listed {
+            return;
+        }
+        let Some(client) = self.network.client(&chat.host) else {
+            return;
+        };
+        if let Some(previous) = self.attached.replace(chat.clone())
+            && let Some(old) = self.network.client(&previous.host)
+        {
+            self.runtime.spawn(async move {
+                let _ = old.detach_chat(&previous.id).await;
+            });
+        }
+        let id = chat.id.clone();
+        let task = self
+            .runtime
+            .spawn(async move { client.attach_chat(&id).await });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Err(error)) = task.await {
+                let _ = weak.update(cx, |this, cx| {
+                    this.failure = Some(error.to_string());
+                    this.attached = None;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Screenshots: a file written once the window has drawn what it was asked for.
+    fn maybe_ready(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.ready_file.clone() else {
+            return;
+        };
+        let shown = match &self.view.selected_chat {
+            Some(chat) => {
+                !chat.host.is_empty() && self.frame.current.is_some() && self.history_key.is_some()
+            }
+            None => false,
+        };
+        let empty_ready = self.view.selected_chat.is_some()
+            && self.history.blocks.is_empty()
+            && self
+                .frame
+                .current
+                .as_ref()
+                .is_some_and(|chat| chat.draft == Some(true));
+        let scene_in = self.backdrop.is_none() || self.scene_frame.is_some();
+        if (shown || empty_ready) && !self.frame.groups.is_empty() && scene_in {
+            self.ready_file = None;
+            cx.spawn(async move |_, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(600))
+                    .await;
+                let _ = std::fs::write(path, b"ready\n");
+            })
+            .detach();
+        }
+    }
+
+    fn host_for_new(&self) -> Option<String> {
+        self.new_host.clone().or_else(|| self.frame.local.clone())
+    }
+
+    fn current(&self) -> Option<&Session> {
+        self.frame.current.as_ref()
+    }
+
+    fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        if self.view.selected_chat.as_ref() != Some(&chat) {
+            let text = self.composer.read(cx).value();
+            if let Some(previous) = &self.view.selected_chat {
+                self.drafts.insert(previous.clone(), text);
+            }
+            let draft = self.drafts.get(&chat).cloned().unwrap_or_default();
+            self.composer
+                .update(cx, |input, cx| input.set_value(draft, window, cx));
+            self.view.open_chat(chat);
+            self.failure = None;
+            self.disclosed.clear();
+            self.history = Rc::new(ChatHistory::default());
+            self.history_key = None;
+            self.list.reset(0);
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    fn folder_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(say("feedback.open_folder", &[]).into()),
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(path) = paths.first()
+            {
+                let cwd = path.to_string_lossy().into_owned();
+                let _ = weak.update(cx, |this, cx| this.start(Some(cwd), None, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// A new chat on the host picked beside New session, in cwd; prompt sent once it's there.
+    fn start(&mut self, cwd: Option<String>, prompt: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        let Some(host) = self.host_for_new() else {
+            return;
+        };
+        let Some(client) = self.network.client(&host) else {
+            return;
+        };
+        self.pending = true;
+        self.failure = None;
+        if let Some(cwd) = &cwd {
+            self.cwd = Some(cwd.clone());
+        }
+        let options = self.draft_options.clone();
+        let task = self
+            .runtime
+            .spawn(async move { client.start_chat(cwd.as_deref(), &options).await });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.pending = false;
+                match result {
+                    Ok(Ok(session)) => {
+                        let chat = HostItem {
+                            host,
+                            id: session.id,
+                        };
+                        this.view.open_chat(chat.clone());
+                        this.history = Rc::new(ChatHistory::default());
+                        this.history_key = None;
+                        this.list.reset(0);
+                        this.refresh(cx);
+                        if let Some(prompt) = prompt {
+                            this.deliver(chat, prompt, cx);
+                        }
+                    }
+                    Ok(Err(error)) => this.failure = Some(error.to_string()),
+                    Err(error) => this.failure = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// What's in the composer, sent to the open chat; with none open, a new chat started with it.
+    fn send(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
+            return;
+        }
+        let text = self.composer.read(cx).value();
+        if text.trim().is_empty() {
+            return;
+        }
+        match self
+            .view
+            .selected_chat
+            .clone()
+            .filter(|chat| !chat.host.is_empty())
+        {
+            Some(chat) => self.deliver(chat, text, cx),
+            None => self.start(self.cwd.clone(), Some(text), cx),
+        }
+    }
+
+    /// text sent to chat; the composer emptied once it's taken (if it still holds that text), else the draft
+    /// kept for that chat dropped.
+    fn deliver(&mut self, chat: HostItem, text: SharedString, cx: &mut Context<Self>) {
+        let Some(client) = self.network.client(&chat.host) else {
+            return;
+        };
+        self.pending = true;
+        self.failure = None;
+        let sent = text.clone();
+        let id = chat.id.clone();
+        let task = self
+            .runtime
+            .spawn(async move { client.send_chat(&id, sent.trim()).await });
+        let window = self.window.clone();
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.pending = false;
+                match result {
+                    Ok(Ok(())) => {
+                        if this.composer.read(cx).value() == text {
+                            let composer = this.composer.clone();
+                            let _ = window.update(cx, |_, window, cx| {
+                                composer.update(cx, |input, cx| input.set_value("", window, cx));
+                            });
+                        }
+                        this.drafts.remove(&chat);
+                    }
+                    Ok(Err(error)) => this.failure = Some(error.to_string()),
+                    Err(error) => this.failure = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn setting(&mut self, setting: ChatSetting, cx: &mut Context<Self>) {
+        self.menu = None;
+        match self
+            .view
+            .selected_chat
+            .clone()
+            .filter(|chat| !chat.host.is_empty())
+        {
+            Some(chat) => {
+                let Some(client) = self.network.client(&chat.host) else {
+                    return;
+                };
+                let task = self
+                    .runtime
+                    .spawn(async move { client.control_chat(&chat.id, setting).await });
+                cx.spawn(async move |weak, cx| {
+                    if let Ok(Err(error)) = task.await {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.failure = Some(error.to_string());
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+            None => self.draft_options.apply(setting),
+        }
+        cx.notify();
+    }
+
+    fn load_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some(say("theme_packages.install", &[]).into()),
+        });
+        cx.spawn_in(window, async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = paths.await
+                && let Some(path) = paths.first()
+            {
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    match load_theme(Some(path)) {
+                        Ok(package) => {
+                            this.set_theme(package, window, cx);
+                            this.backdrop = None;
+                            this.scene_frame = None;
+                            this.start_scene(path.clone(), window, cx);
+                        }
+                        Err(error) => this.failure = Some(error.to_string()),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The scene of the package at path behind the window, its frames shown as they come (none: none drawn).
+    fn start_scene(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        use futures::StreamExt;
+        let (backdrop, mut frames) = scene::Backdrop::start(path);
+        self.backdrop = Some(backdrop);
+        cx.spawn_in(window, async move |weak, cx| {
+            while let Some(frame) = frames.next().await {
+                let gone = weak
+                    .update_in(cx, |this, window, cx| {
+                        if let Some(old) = this.scene_frame.replace(frame) {
+                            let _ = window.drop_image(old);
+                        }
+                        this.maybe_ready(cx);
+                        cx.notify();
+                    })
+                    .is_err();
+                if gone {
+                    return;
+                }
+            }
+            // (its thread ended: the package has no scene, or it couldn't be drawn; the backdrop stands in)
+            let _ = weak.update(cx, |this, cx| {
+                if this.scene_frame.is_none() {
+                    this.backdrop = None;
+                    this.maybe_ready(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn set_theme(&mut self, package: Theme, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = cx.theme().mode;
+        match frontend_gpui::theme::apply(&package, mode, Some(window), cx) {
+            Ok(()) => {
+                self.skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
+                self.package = package;
+            }
+            Err(error) => self.failure = Some(error.to_string()),
+        }
+    }
+}

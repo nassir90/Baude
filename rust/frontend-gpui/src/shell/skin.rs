@@ -51,6 +51,7 @@ impl Skin {
                         let k = page % shelf.presents.len();
                         let face = shelf.faces.get(k).and_then(Option::as_ref);
                         let icon = crate::assets::icon(icon);
+                        let icon = icon.as_deref();
                         super::presents::dress(&shelf.presents[k], face, icon, shelf.tag_ink)
                             .map(render_image)
                     })

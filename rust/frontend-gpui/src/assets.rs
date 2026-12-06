@@ -1,5 +1,6 @@
-//! Icons: Baude's own (schema/icons, the Python app's Adwaita and Baude symbolics), then gpui-component's Lucide set
-//! for those Adwaita has no copy of here (the window controls, the sidebar toggles, the main menu).
+//! Icons: Baude's own (all of schema/icons, the Python app's Adwaita and Baude symbolics, embedded whole), then
+//! gpui-component's Lucide set for those Adwaita has no copy of here (the window controls, the sidebar toggles, the
+//! main menu).
 
 use std::borrow::Cow;
 
@@ -7,41 +8,20 @@ use gpui::{AssetSource, SharedString};
 
 pub struct Assets;
 
-macro_rules! icons {
-    ($path:expr; $($group:ident / $name:literal),+ $(,)?) => {
-        match $path {
-            $(concat!(stringify!($group), "/", $name, ".svg") =>
-                Some(include_bytes!(concat!("../../../schema/icons/", stringify!($group), "/", $name, ".svg")).as_slice()),)+
-            _ => None,
-        }
-    };
-}
+/// schema/icons, every file, by its path under it (adwaita/…svg, baude/…svg, models/…).
+#[derive(rust_embed::Embed)]
+#[folder = "../../schema/icons/"]
+struct Icons;
 
-fn baude(path: &str) -> Option<&'static [u8]> {
-    icons!(path;
-        adwaita/"document-new-symbolic", adwaita/"folder-open-symbolic", adwaita/"mail-unread-symbolic",
-        adwaita/"x-office-document-symbolic", adwaita/"system-search-symbolic", adwaita/"folder-symbolic",
-        adwaita/"utilities-terminal-symbolic", adwaita/"go-down-symbolic", adwaita/"pan-down-symbolic",
-        adwaita/"document-open-recent-symbolic", adwaita/"dialog-warning-symbolic", adwaita/"insert-link-symbolic",
-        adwaita/"system-users-symbolic", adwaita/"dialog-question-symbolic", adwaita/"media-playlist-shuffle-symbolic",
-        adwaita/"list-add-symbolic", adwaita/"media-playback-stop-symbolic", adwaita/"edit-copy-symbolic",
-        adwaita/"web-browser-symbolic", adwaita/"document-edit-symbolic", adwaita/"text-x-generic-symbolic",
-        adwaita/"window-close-symbolic", adwaita/"window-maximize-symbolic",
-        baude/"baude-meta-symbolic", baude/"baude-fast-symbolic", baude/"baude-claude-symbolic", baude/"baude-dot-symbolic",
-        baude/"baude-no-connection-symbolic", baude/"baude-return-symbolic", baude/"baude-waiting-symbolic",
-        baude/"baude-filter-symbolic",
-    )
-}
-
-/// One of Baude's own icons by its asset path (adwaita/… or baude/…), if it's one of them.
-pub fn icon(path: &str) -> Option<&'static [u8]> {
-    baude(path)
+/// One of Baude's own icons by its asset path (adwaita/….svg or baude/….svg), if it's one of them.
+pub fn icon(path: &str) -> Option<Cow<'static, [u8]>> {
+    Icons::get(path).map(|file| file.data)
 }
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        match baude(path) {
-            Some(bytes) => Ok(Some(Cow::Borrowed(bytes))),
+        match icon(path) {
+            Some(bytes) => Ok(Some(bytes)),
             None => gpui_component_assets::Assets.load(path),
         }
     }

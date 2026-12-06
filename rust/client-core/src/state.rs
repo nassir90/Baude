@@ -459,6 +459,8 @@ pub struct HostItem {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewState {
+    /// What the main area shows: a chat's tabs, or a page of its own in their place.
+    pub main: MainPage,
     pub chats: Vec<ChatPane>,
     pub selected_chat: Option<HostItem>,
     pub inbox_open: bool,
@@ -471,6 +473,44 @@ pub struct ViewState {
     pub folded_groups: BTreeSet<String>,
     pub sidebar_query: String,
     pub side_panel_open: bool,
+}
+
+/// What takes the main area (baudewindow.BaudeWindow.show_main): the chat's tabs, or the Inbox's, Meta's, the Shared
+/// docs' or Ongoing Feedback's page in their place.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MainPage {
+    #[default]
+    Chat,
+    Inbox,
+    Meta,
+    Shared,
+    Feedback,
+}
+
+impl MainPage {
+    pub const ALL: [MainPage; 5] = [
+        MainPage::Chat,
+        MainPage::Inbox,
+        MainPage::Meta,
+        MainPage::Shared,
+        MainPage::Feedback,
+    ];
+
+    /// Its name, as a launch's --page and a stack's child name.
+    pub fn name(self) -> &'static str {
+        match self {
+            MainPage::Chat => "chat",
+            MainPage::Inbox => "inbox",
+            MainPage::Meta => "meta",
+            MainPage::Shared => "shared",
+            MainPage::Feedback => "feedback",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|page| page.name() == name)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -496,6 +536,7 @@ impl ViewState {
             });
         }
         self.selected_chat = Some(chat);
+        self.main = MainPage::Chat;
     }
 
     pub fn open_ask(&mut self, ask: HostItem) {
@@ -503,6 +544,7 @@ impl ViewState {
             self.inbox_tabs.push(ask.clone());
         }
         self.inbox_open = true;
+        self.main = MainPage::Inbox;
         self.selected_ask = Some(ask);
     }
 }

@@ -530,20 +530,7 @@ impl Sidebar {
         }
         adjustment.set_value(keep);
         glib::idle_add_local_once(move || adjustment.set_value(keep));
-        let asks = shell.network.read(|app| {
-            app.hosts
-                .remotes
-                .values()
-                .flat_map(|remote| remote.inbox.iter())
-                .filter(|ask| {
-                    serde_json::to_value(&ask.status)
-                        .ok()
-                        .and_then(|s| s.as_str().map(str::to_owned))
-                        .as_deref()
-                        == Some("waiting")
-                })
-                .count()
-        });
+        let asks = shell.network.read(client_core::inbox::waiting);
         self.inbox_count.set_visible(asks > 0);
         self.inbox_count.set_text(&asks.to_string());
     }

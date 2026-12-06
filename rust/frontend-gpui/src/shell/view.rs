@@ -7,6 +7,7 @@ use std::{collections::BTreeSet, rc::Rc};
 use client_core::{
     copy::say,
     desktop_gpui::{self as desktop, ChatBlock, ChatSetting},
+    state::MainPage,
     wire::types::SessionState,
 };
 use gpui::{
@@ -83,7 +84,7 @@ const PANEL_WIDTH: f32 = 362.;
 
 /// Sizes from schema/tokens, read once per frame from the theme.
 #[derive(Clone, Copy)]
-struct Metrics {
+pub(super) struct Metrics {
     body: f32,
     caption: f32,
     mono: f32,
@@ -151,7 +152,14 @@ impl Render for Shell {
         let ui_font = skin.font("ui").unwrap_or(theme.font_family.clone());
         let header = self.header(&skin, metrics, cx);
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
-        let body = self.chat(&skin, metrics, window, cx);
+        let body = match self.view.main {
+            MainPage::Chat => self.chat(&skin, metrics, window, cx).into_any_element(),
+            MainPage::Inbox => self.inbox_view(&skin, metrics, window, cx),
+            MainPage::Meta => self.meta_view(&skin, metrics, window, cx),
+            MainPage::Shared => self.shared_view(&skin, metrics, window, cx),
+            MainPage::Feedback => self.feedback_view(&skin, metrics, window, cx),
+        };
+        let meta_shell = self.metashell_view(&skin, metrics, window, cx);
         let panel = self
             .view
             .side_panel_open
@@ -191,12 +199,75 @@ impl Render for Shell {
                                 .min_w_0()
                                 .pb(px(8.))
                                 .pr(px(if panel.is_some() { 0. } else { 8. }))
-                                .child(body),
+                                .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+                                .child(meta_shell),
                         )
                         .children(panel),
                 ),
             )
             .children(dismiss)
+    }
+}
+
+impl Shell {
+    /// The Inbox's, Meta's and Shared's rows under Open folder (sessionsidebar.SessionSidebar's), each lit while its
+    /// page is the main area's; the Inbox's with how many asks wait.
+    fn page_rows(
+        &self,
+        theme: &gpui_component::Theme,
+        metrics: Metrics,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let waiting = self.network.read(client_core::inbox::waiting);
+        [
+            (
+                MainPage::Inbox,
+                "adwaita/mail-unread-symbolic.svg",
+                "inbox.title",
+                "inbox.tip",
+            ),
+            (
+                MainPage::Meta,
+                "baude/baude-meta-symbolic.svg",
+                "meta_settings.title",
+                "meta.row_tip",
+            ),
+            (
+                MainPage::Shared,
+                "adwaita/text-x-generic-symbolic.svg",
+                "shared_docs.title",
+                "shared_docs.row_tip",
+            ),
+        ]
+        .into_iter()
+        .map(|(page, path, title, tip)| {
+            let lit = self.view.main == page;
+            row()
+                .id(SharedString::from(format!("page:{}", page.name())))
+                .h(px(34.))
+                .px(px(10.))
+                .gap(px(10.))
+                .rounded(px(6.))
+                .cursor_pointer()
+                .when(lit, |el| el.bg(theme.foreground.opacity(0.1)))
+                .hover(|s| s.bg(theme.foreground.opacity(0.06)))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(say(tip, &[])).build(window, cx)
+                })
+                .child(icon(path).text_color(theme.foreground))
+                .child(div().flex_1().child(say(title, &[])))
+                .when(page == MainPage::Inbox && waiting > 0, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(metrics.caption))
+                            .text_color(theme.muted_foreground)
+                            .child(waiting.to_string()),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.show_main(page, cx)))
+                .into_any_element()
+        })
+        .collect()
     }
 }
 
@@ -296,7 +367,10 @@ impl Shell {
         let has_efforts = selected.is_some_and(|m| !m.efforts.is_empty());
         let unhealthy = !self.frame.problems.is_empty();
         let health_tip = if unhealthy {
-            say("health.tip_items", &[("n", self.frame.problems.len().into())])
+            say(
+                "health.tip_items",
+                &[("n", self.frame.problems.len().into())],
+            )
         } else {
             say("health.tip", &[])
         };
@@ -585,6 +659,7 @@ impl Shell {
                 })
                 .on_click(cx.listener(|this, _, window, cx| this.folder_dialog(window, cx))),
             )
+            .children(self.page_rows(&theme, metrics, cx))
             .child(
                 div().pt(px(4.)).child(
                     Input::new(&self.search)

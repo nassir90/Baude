@@ -12,10 +12,12 @@ use std::{
 use baude_theme::Theme;
 use client_core::{
     connection::Identity,
-    desktop_gpui::{self as desktop, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup},
+    desktop_gpui::{
+        self as desktop, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup,
+    },
     disk,
     network::{Network, NetworkOptions},
-    state::{HostItem, LinkState, ViewState},
+    state::{HostItem, LinkState, MainPage, ViewState},
     wire::{constants, types::Session},
 };
 use gpui::{
@@ -31,7 +33,13 @@ use gpui_component::{
 use crate::assets::Assets;
 use client_core::copy::say;
 
+mod feedback;
+mod inbox;
+mod meta;
+mod metashell;
+mod notify;
 mod presents;
+mod shared;
 mod skin;
 mod view;
 
@@ -67,6 +75,8 @@ struct Launch {
     cwd: Option<String>,
     panel: bool,
     size: Option<(f32, f32)>,
+    /// The main area's page at launch (--page inbox|meta|shared|feedback; an ask's tab: --page ask:<id>).
+    page: Option<String>,
 }
 
 impl Launch {
@@ -82,6 +92,7 @@ impl Launch {
                 "--chat" => result.chat = Some(value("--chat")?),
                 "--cwd" => result.cwd = Some(value("--cwd")?),
                 "--panel" => result.panel = true,
+                "--page" => result.page = Some(value("--page")?),
                 "--size" => {
                     let text = value("--size")?;
                     let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
@@ -211,6 +222,12 @@ struct Shell {
     /// Start a new chat once this machine's host is reached (no chat was asked for).
     start_draft: bool,
     ready_file: Option<PathBuf>,
+    inbox: inbox::InboxState,
+    meta: meta::MetaState,
+    meta_shell: metashell::MetashellState,
+    shared: shared::SharedState,
+    feedback: feedback::FeedbackState,
+    notify: notify::NotifyState,
 }
 
 impl Shell {
@@ -284,7 +301,7 @@ impl Shell {
             side_panel_open: launch.panel,
             ..Default::default()
         };
-        let start_draft = launch.chat.is_none();
+        let start_draft = launch.chat.is_none() && launch.page.is_none();
         let skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
         let mut shell = Self {
             network,
@@ -320,6 +337,12 @@ impl Shell {
             start_draft,
             ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
             view: ViewState::default(),
+            inbox: inbox::InboxState::new(window, cx),
+            meta: meta::MetaState::new(window, cx),
+            meta_shell: metashell::MetashellState::new(window, cx),
+            shared: shared::SharedState::new(window, cx),
+            feedback: feedback::FeedbackState::new(window, cx),
+            notify: notify::NotifyState::default(),
         };
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
@@ -327,6 +350,17 @@ impl Shell {
                 host: String::new(),
                 id,
             });
+        }
+        if let Some(page) = launch.page.as_deref() {
+            if let Some(id) = page.strip_prefix("ask:") {
+                // (an ask's tab: opened once its host lists it, as a launch's chat is)
+                view.open_ask(HostItem {
+                    host: String::new(),
+                    id: id.to_owned(),
+                });
+            } else if let Some(main) = MainPage::from_name(page) {
+                view.main = main;
+            }
         }
         shell.view = view;
         shell.refresh(cx);
@@ -409,12 +443,17 @@ impl Shell {
                 .map(|remote| {
                     let label = remote.label().unwrap_or(&remote.key).to_owned();
                     let link = match &remote.link {
-                        LinkState::Connecting => Some(say("hosts.looking", &[("host", label.as_str().into())])),
+                        LinkState::Connecting => {
+                            Some(say("hosts.looking", &[("host", label.as_str().into())]))
+                        }
                         LinkState::Connected => None,
                         LinkState::Disconnected(reason) => {
                             let line = say(
                                 "hosts.down_because",
-                                &[("host", label.as_str().into()), ("why", reason.to_string().into())],
+                                &[
+                                    ("host", label.as_str().into()),
+                                    ("why", reason.to_string().into()),
+                                ],
                             );
                             if !remote.mine() || remote.chats.is_empty() {
                                 problems.push(line.clone());
@@ -509,6 +548,7 @@ impl Shell {
             self.new_host = Some(local);
             self.start(self.cwd.clone(), None, cx);
         }
+        self.notify_refresh(cx);
         self.maybe_ready(cx);
         cx.notify();
     }
@@ -633,6 +673,13 @@ impl Shell {
 
     fn current(&self) -> Option<&Session> {
         self.frame.current.as_ref()
+    }
+
+    /// A page of its own in the main area in place of the chat's (the Inbox's, Meta's, Shared's, Feedback's).
+    fn show_main(&mut self, page: MainPage, cx: &mut Context<Self>) {
+        self.view.main = page;
+        self.menu = None;
+        cx.notify();
     }
 
     fn open_chat(&mut self, chat: HostItem, window: &mut Window, cx: &mut Context<Self>) {

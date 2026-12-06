@@ -17,7 +17,7 @@ use client_core::{
     desktop::{self, ChatOptions, ChatPart, ChatTranscript},
     models::{self, ModelChoices},
     network::{Network, NetworkOptions},
-    state::{HostItem, LinkState, SettingsFile, ViewState},
+    state::{HostItem, LinkState, MainPage, SettingsFile, ViewState},
     wire::types::{Session, SessionState},
 };
 use gtk::{gdk, gio, glib};
@@ -25,7 +25,10 @@ use gtk4 as gtk;
 use libadwaita::{self as adw, prelude::*};
 use serde_json::{Value, json};
 
-use crate::{chat, sidebar::Sidebar, style::Style, widgets::*};
+use crate::{
+    chat, feedback::FeedbackPage, inbox::InboxPage, meta::MetaPage, metashell::MetaShell,
+    notify::Notifier, shared::SharedPage, sidebar::Sidebar, style::Style, widgets::*,
+};
 
 /// The box's text margin, and its right one's beyond the buttons (composerview.Composer.PAD).
 const COMPOSER_PAD: i32 = 10;
@@ -40,6 +43,8 @@ struct Launch {
     panel: bool,
     dark: bool,
     scroll: Option<f64>,
+    /// The main area's page at launch (--page inbox|meta|shared|feedback; an ask's tab: --page ask:<id>).
+    page: Option<String>,
     /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
     check: bool,
 }
@@ -74,6 +79,7 @@ impl Launch {
                 Some("--scroll") => {
                     launch.scroll = value()?.to_str().and_then(|v| v.parse().ok());
                 }
+                Some("--page") => launch.page = Some(value()?.to_string_lossy().into_owned()),
                 Some("--panel") => launch.panel = true,
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
@@ -202,6 +208,12 @@ pub struct Shell {
     pub sidebar: Sidebar,
     pub main_stack: gtk::Stack,
     pub chat: ChatPane,
+    pub inbox: InboxPage,
+    pub meta: MetaPage,
+    pub meta_shell: MetaShell,
+    pub shared: SharedPage,
+    pub feedback: FeedbackPage,
+    pub notifier: Notifier,
     pub panel: SidePanel,
     panel_btn: gtk::ToggleButton,
 }
@@ -321,33 +333,25 @@ impl Shell {
         let chat = chat_pane();
         let main_stack = gtk::Stack::builder().hexpand(true).vexpand(true).build();
         main_stack.add_named(&inside(&chat.root, true), Some("chat"));
-        let inbox = column(8);
-        margins(&inbox, 16, 12);
-        main_stack.add_named(&inside(&scrolled(&inbox), true), Some("inbox"));
-        for (name, title, icon) in [
-            (
-                "meta",
-                say("meta_settings.title", &[]),
-                "baude-meta-symbolic",
-            ),
-            (
-                "shared",
-                say("shared_docs.title", &[]),
-                "text-x-generic-symbolic",
-            ),
-        ] {
-            let page = adw::StatusPage::builder()
-                .title(title)
-                .icon_name(icon)
-                .build();
-            main_stack.add_named(&inside(&page, true), Some(name));
-        }
+        let inbox = InboxPage::new();
+        main_stack.add_named(&inside(&inbox.root, true), Some(MainPage::Inbox.name()));
+        let meta = MetaPage::new();
+        main_stack.add_named(&inside(&meta.root, true), Some(MainPage::Meta.name()));
+        let shared = SharedPage::new();
+        main_stack.add_named(&inside(&shared.root, true), Some(MainPage::Shared.name()));
+        let feedback = FeedbackPage::new();
+        main_stack.add_named(
+            &inside(&feedback.root, true),
+            Some(MainPage::Feedback.name()),
+        );
+        let meta_shell = MetaShell::new();
         let main_column = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .hexpand(true)
             .vexpand(true)
             .build();
         main_column.append(&main_stack);
+        main_column.append(&meta_shell.root);
 
         let panel = side_panel();
         panel.root.set_visible(launch.panel);
@@ -427,6 +431,12 @@ impl Shell {
             sidebar,
             main_stack,
             chat,
+            inbox,
+            meta,
+            meta_shell,
+            shared,
+            feedback,
+            notifier: Notifier::default(),
             panel,
             panel_btn: panel_btn.clone(),
         });
@@ -437,6 +447,14 @@ impl Shell {
         });
         shell.actions();
         shell.sidebar.connect(&shell);
+        shell.inbox.connect(&shell);
+        shell.meta.connect(&shell);
+        shell.meta_shell.connect(&shell);
+        shell.shared.connect(&shell);
+        shell.feedback.connect(&shell);
+        if let Some(page) = launch.page.as_deref() {
+            shell.open_page(page);
+        }
         sidebar_btn
             .bind_property("active", &shell.sidebar.root, "visible")
             .sync_create()
@@ -600,6 +618,12 @@ impl Shell {
         self.refresh_transcript(false);
         self.refresh_status();
         self.refresh_processes();
+        self.inbox.refresh(self);
+        self.meta.refresh(self);
+        self.meta_shell.refresh(self);
+        self.shared.refresh(self);
+        self.feedback.refresh(self);
+        self.notifier.refresh(self);
     }
 
     /// The chat asked for at launch, opened once its host lists it.
@@ -1161,8 +1185,21 @@ impl Shell {
     }
 
     pub fn show_main(&self, page: &str) {
+        if let Some(main) = MainPage::from_name(page) {
+            self.view.borrow_mut().main = main;
+        }
         self.main_stack.set_visible_child_name(page);
         self.sidebar.main_shown(page);
+    }
+
+    /// A launch's --page: a page of the main area by name, or an ask's tab (ask:<id>, opened once its host lists it).
+    fn open_page(self: &Rc<Self>, page: &str) {
+        if let Some(id) = page.strip_prefix("ask:") {
+            self.inbox.open_when_listed(id);
+            self.show_main(MainPage::Inbox.name());
+        } else if MainPage::from_name(page).is_some() {
+            self.show_main(page);
+        }
     }
 
     pub fn choose_folder(self: &Rc<Self>) {

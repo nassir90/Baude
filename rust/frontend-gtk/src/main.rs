@@ -5,6 +5,18 @@ mod app;
 #[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
+mod feedback;
+#[cfg(feature = "gtk")]
+mod inbox;
+#[cfg(feature = "gtk")]
+mod meta;
+#[cfg(feature = "gtk")]
+mod metashell;
+#[cfg(feature = "gtk")]
+mod notify;
+#[cfg(feature = "gtk")]
+mod shared;
+#[cfg(feature = "gtk")]
 mod sidebar;
 #[cfg(feature = "gtk")]
 mod style;
@@ -32,6 +44,12 @@ mod tests {
             include_str!("chat.rs"),
             include_str!("sidebar.rs"),
             include_str!("widgets.rs"),
+            include_str!("inbox.rs"),
+            include_str!("meta.rs"),
+            include_str!("metashell.rs"),
+            include_str!("shared.rs"),
+            include_str!("feedback.rs"),
+            include_str!("notify.rs"),
         ];
         let mut seen = 0;
         for source in sources {

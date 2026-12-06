@@ -7,6 +7,7 @@ pub mod desktop_gpui;
 pub mod disk;
 mod files;
 pub mod hosts;
+pub mod inbox;
 pub mod models;
 pub mod network;
 pub mod state;

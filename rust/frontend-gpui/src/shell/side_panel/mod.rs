@@ -499,11 +499,8 @@ impl Shell {
             };
             // (one line, cut short when the button's too narrow for it: the narrow policy's titles)
             let line = || {
-                div()
-                    .max_w_full()
-                    .truncate()
-                    .text_center()
-                    .child(name.clone())
+                // (not centred itself: a line cut short ends in its ellipsis; the button centres a short one)
+                div().max_w_full().truncate().child(name.clone())
             };
             let face: AnyElement = match kind {
                 Some("shelf") => {

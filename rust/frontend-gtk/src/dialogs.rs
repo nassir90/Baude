@@ -1615,3 +1615,53 @@ fn mark_regions(shell: &Rc<Shell>, over: Option<&gtk::Widget>, at: usize, done: 
         None => dialog.present(Some(&shell.window)),
     }
 }
+
+/// A scene's dialog, page or menu opened over the window once it's settled (--open): settings[:subscriptions|
+/// dependencies|telemetry|access], changelog, mesh, feedback, menu, bot-settings:<chat>, chat-access:<chat>,
+/// waiting-for, add-subscription, quit.
+pub fn open_scene(shell: &Rc<Shell>, what: &str) {
+    SCENE.with(|s| s.set(Some(std::time::Instant::now())));
+    let (what, arg) = what.split_once(':').map_or((what, None), |(a, b)| (a, Some(b.to_owned())));
+    let (weak, what) = (Rc::downgrade(shell), what.to_owned());
+    glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+        let Some(shell) = weak.upgrade() else { return };
+        let host = shell.here().unwrap_or_default();
+        match what.as_str() {
+            "settings" => {
+                crate::settings::open(&shell, arg.as_deref());
+            }
+            "changelog" => changelog(&shell, None),
+            "mesh" => mesh(&shell),
+            "feedback" => open_feedback(&shell),
+            "capture" => {
+                CAPTURE_BAR.with(|b| {
+                    if let Some(bar) = b.borrow().as_ref() {
+                        bar.set_reveal_child(true);
+                    }
+                });
+            }
+            "menu" => {
+                if let Some(button) = shell.window.content().and_then(|c| crate::main_menu::menu_button(&c)) {
+                    button.popup();
+                }
+            }
+            "bot-settings" => bot_settings_dialog(&shell, &host, arg.as_deref().unwrap_or_default()),
+            "chat-access" => {
+                let id = arg.unwrap_or_default();
+                crate::settings::chat_access(&shell, &host, &id, &id);
+            }
+            "waiting-for" => waiting_for(&shell, Some(host), None, vec![], Box::new(|| {})),
+            "quit" => quit(&shell, false),
+            _ => eprintln!("baude: no scene {what}"),
+        }
+    });
+}
+
+thread_local! {
+    static SCENE: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+}
+
+/// A scene's --open still settling (opening, then its hosts' answers drawn): the snapshot waits.
+pub fn scene_settling() -> bool {
+    SCENE.with(|s| s.get().is_some_and(|at| at.elapsed() < Duration::from_secs(9)))
+}

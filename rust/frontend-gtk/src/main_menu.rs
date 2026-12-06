@@ -174,6 +174,11 @@ fn capture_pending() -> bool {
     false
 }
 
+/// ☰'s button.
+pub fn menu_button(root: &gtk::Widget) -> Option<gtk::MenuButton> {
+    find_menu_button(root)
+}
+
 fn find_menu_button(root: &gtk::Widget) -> Option<gtk::MenuButton> {
     let mut stack = vec![root.clone()];
     while let Some(w) = stack.pop() {

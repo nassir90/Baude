@@ -80,6 +80,24 @@ shot() {  # scene theme mode [args for both apps]
 }
 
 package=
+if [ "${SCENES:-}" = settings ]; then
+    # (Settings, its pages, the dialogs ☰ opens and ☰ itself: BaudeInternal#594)
+    settings_scenes=(settings settings:subscriptions settings:dependencies settings:telemetry settings:access
+                     changelog mesh feedback capture menu "bot-settings:$(id login)" "chat-access:$(id login)"
+                     waiting-for)
+    for package in "" "${packages[@]}"; do
+        name=default
+        if [ -n "$package" ]; then name=$(basename "$package" .baudetheme); name=${name%%-*}; fi
+        for mode in light dark; do
+            for scene in "${settings_scenes[@]}"; do
+                shot "$(echo "$scene" | sed 's/:/-/' | cut -c1-30)" "$name" "$mode" \
+                    --session "$(id login)" --open "$scene"
+            done
+        done
+    done
+    exit 0
+fi
+package=
 for mode in light dark; do
     shot chat default "$mode" --session "$(id login)" --panel
     shot empty default "$mode"

@@ -44,6 +44,8 @@ struct Launch {
     scroll: Option<f64>,
     /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
     check: bool,
+    /// A dialog, page or menu opened once the window's up (scenes): settings[:page], changelog, mesh, feedback, menu…
+    open: Option<String>,
 }
 
 impl Launch {
@@ -79,6 +81,7 @@ impl Launch {
                 Some("--panel") => launch.panel = true,
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
+                Some("--open") => launch.open = Some(value()?.to_string_lossy().into_owned()),
                 _ => return Err(format!("Unknown option {}", arg.to_string_lossy())),
             }
         }
@@ -122,6 +125,9 @@ pub fn run() -> ExitCode {
                     return;
                 }
                 shell.window.present();
+                if let Some(open) = launch.open.clone() {
+                    crate::dialogs::open_scene(&shell, &open);
+                }
                 if let Some(path) = launch.snapshot.clone() {
                     shell.capture(app, path, launch.scroll, Rc::clone(&result));
                 }
@@ -1485,7 +1491,7 @@ impl Shell {
             }
             let settled = quiet_since.is_some_and(|at| at.elapsed() > Duration::from_millis(1500));
             if start.elapsed() < Duration::from_secs(30)
-                && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0)
+                && (!shell.window.is_mapped() || waiting_for_chat || !settled || revision == 0 || crate::dialogs::scene_settling())
             {
                 return glib::ControlFlow::Continue;
             }

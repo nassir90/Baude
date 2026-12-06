@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use crate::app::Shell;
 
 pub use hosts_filter::HostsFilter;
+pub use access::chat_dialog as chat_access;
 pub use subscriptions::limit_grid;
 
 /// The accent drawn now: the one picked, else the system's.

@@ -394,12 +394,36 @@ out = task.terminal.run(["uname", "-a"], host="lab")   # a command run in a term
 """
 
 
+RUN_HEAD = "## The run: `baudetask`"
+
+
+def _run_area(bt):
+    """The baudetask module's own calls (say, ask, inbox, agent, decide...): its docstring's sketch, then each of
+    them with its signature and docstring."""
+    sketch, _, outside = inspect.getdoc(bt).split("\n\n", 1)[1].partition("\n\nRun outside a task")
+    out = [RUN_HEAD, "", "What a run is given (its inputs, its trigger's payload, its variables) and "
+           "what it does itself: its log, its Bot's answers and a person's, agents and deciders.", "", "```python",
+           textwrap.dedent(sketch).strip(), "```", "", _one("Run outside a task" + outside), ""]
+    for name in bt.__all__:
+        obj = getattr(bt, name, None) if name not in bt.SDK else None
+        if obj is None or not (inspect.isfunction(obj) or inspect.isclass(obj)) or not inspect.getdoc(obj):
+            continue
+        sig = "" if inspect.isclass(obj) and issubclass(obj, BaseException) else _sig(obj)
+        out += [f"### `baudetask.{name}{sig}`", "", _one(inspect.getdoc(obj)), ""]
+        if inspect.isclass(obj) and not issubclass(obj, BaseException):
+            calls = [f"- `.{n}{_sig(f)}`: {_one(inspect.getdoc(f))}" for n, f in vars(obj).items()
+                     if callable(f) and not n.startswith("_") and inspect.getdoc(f)]
+            out += calls + [""] if calls else []
+    return out
+
+
 def docs():
     """site/docs/tasks.md's text."""
     sys.path.insert(0, os.path.join(ROOT, "baudelib", "script"))
+    import baudetask as bt
     import baudetask_sdk as sdk
     from baudetask_sdk import generated as gen
-    out = [INTRO, "## Hosts, models, chats and sessions", ""]
+    out = [INTRO, *_run_area(bt), "## Hosts, models, chats and sessions", ""]
     for name in sdk.TOP:
         fn = getattr(sdk, name)
         out += [f"### `baudetask.{name}{_sig(fn)}`", "", _one(inspect.getdoc(fn)), ""]
@@ -441,6 +465,27 @@ def docs():
             "the wire's entities' and answers', listed in [mcp.md](mcp.md#entities).", "",
             ", ".join(f"`{n}`" for n in sorted(gen.TYPES)), ""]
     return "\n".join(out).rstrip() + "\n"
+
+
+def reference(topic=None):
+    """The SDK's reference (site/docs/tasks.md, as this writes it), for a model writing a script: with no topic, its
+    introduction and a list of its sections; with one, each section whose heading has it (any case), whole."""
+    try:
+        with open(DOCS, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        text = docs()
+    parts = re.split(r"(?m)^(?=## )", text)
+    heads = "\n".join(f"- {p.splitlines()[0][3:]}" for p in parts[1:])
+    topic = (topic or "").strip().lower()
+    if not topic:  # (the introduction, the run's own calls, and what else there is to ask for)
+        return "".join([parts[0], *(p for p in parts[1:] if p.startswith(RUN_HEAD))]) + \
+            f"## Sections\n\nAsk for one by a word of its heading, or a call's name:\n\n{heads}\n"
+    found = [p for p in parts[1:] if topic in p.splitlines()[0].lower() or
+             any(line.startswith("### ") and topic in line.lower() for line in p.splitlines())]
+    if not found:
+        return f"No section of the SDK's reference is about {topic!r}. Its sections:\n\n{heads}\n"
+    return "".join(found)
 
 
 def main():

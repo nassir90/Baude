@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
@@ -23,6 +25,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.isSpecified
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.Path
@@ -95,6 +98,60 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
     val leafCards: List<String> = cards.optJSONArray("leaf")?.let { a -> (0 until a.length()).map { a.getString(it) } }
         ?.takeIf { it.isNotEmpty() } ?: listOf("note", "tag", "kraft", "ticket", "airmail", "evergreen")
 
+    /** Whether it's a plain skin: one naming neither `surfaces` nor `cards`, so none of the looks above (paper cards,
+     * foil, glass, the shelf, blobs, orbs) are put on the app's surfaces, over a scene or not. Baude's own surfaces are
+     * drawn, in the theme's colours, with only what the keys below (fonts, greeting, working, buttons, avatars,
+     * shapes) say; those work under a paper skin too. */
+    val plain = !o.has("surfaces") && !o.has("cards")
+
+    /** The app's words (fonts.ui) and its titles (fonts.heading: a page's, a dialog's, the greeting), each a font file
+     * of the package, else null: the app's own. A variable font's drawn at the weight asked of it (its wght axis), at
+     * fonts.headingWeight for titles (500 if none). */
+    val headingWeight: Int = o.optJSONObject("fonts")?.optInt("headingWeight", 500)?.coerceIn(1, 1000) ?: 500
+    val ui: FontFamily? = font("ui", listOf(400, 500, 600, 700))
+    val heading: FontFamily? = font("heading", listOf(headingWeight, 700))
+
+    /** An empty chat's greeting (skin.json's welcome): the hour's words in the heading font at size sp (40 if none),
+     * picture before them at their height; null: no greeting. */
+    class Greeting(val picture: ImageBitmap?, val size: Float)
+    val greets: Greeting? = o.optJSONObject("welcome")?.let { g -> Greeting(image(g.optString("picture")), g.optDouble("size", 40.0).toFloat()) }
+
+    /** A turn at work (skin.json's working): picture, spun once a period (s) and/or breathing, as motion says ("spin",
+     * "pulse", "spin pulse"); null (or no picture): the app's dots and spinner. */
+    class Working(val picture: ImageBitmap, val spin: Boolean, val pulse: Boolean, val period: Float)
+    val working: Working? = o.optJSONObject("working")?.let { w ->
+        val words = w.optString("motion", "spin").split(Regex("\\s+")).toSet()
+        image(w.optString("picture"))?.let { Working(it, "spin" in words, "pulse" in words, w.optDouble("period", 2.4).toFloat().coerceAtLeast(0.1f)) }
+    }
+
+    /** A button's colours (skin.json's buttons): fill, its words' ink, and its fill hovered; a null one is the app's.
+     * themeInk: "ink", drawn in the theme's text colour, its words in the window's. */
+    class Button(val fill: Color?, val ink: Color?, val hover: Color?, val themeInk: Boolean = false)
+    private val buttons = o.optJSONObject("buttons") ?: JSONObject()
+    val primary: Button? = when (val p = buttons.opt("primary")) {
+        "ink" -> Button(null, null, null, themeInk = true)
+        is JSONObject -> button(p)
+        else -> null
+    }
+    val send: Button? = buttons.optJSONObject("send")?.let(::button)
+
+    /** A picture-less avatar's flat colours (skin.json's avatars.colors), picked as libadwaita's are, and its initials'
+     * ink; empty: libadwaita's own. */
+    val avatarFills: List<Color> = o.optJSONObject("avatars")?.optJSONArray("colors")
+        ?.let { a -> (0 until a.length()).mapNotNull { k -> runCatching { Color(android.graphics.Color.parseColor(a.getString(k))) }.getOrNull() } }.orEmpty()
+    val avatarInk: Color = color(o.optJSONObject("avatars")?.optString("ink"), Color.White)
+
+    /** Corner radii (skin.json's shapes, dp): control (buttons, fields, menu rows), card (cards, menus, popovers), the
+     * composer's; null: the app's. */
+    private val shapes = o.optJSONObject("shapes") ?: JSONObject()
+    val controlRadius: Dp? = shapes.optDouble("control").takeIf { !it.isNaN() }?.dp
+    val cardRadius: Dp? = shapes.optDouble("card").takeIf { !it.isNaN() }?.dp
+    val composerRadius: Dp? = shapes.optDouble("composer").takeIf { !it.isNaN() }?.dp
+
+    private fun button(b: JSONObject) = Button(b.optString("fill").ifEmpty { null }?.let { color(it, Color.Unspecified) }?.takeIf { it.isSpecified },
+        b.optString("ink").ifEmpty { null }?.let { color(it, Color.Unspecified) }?.takeIf { it.isSpecified },
+        b.optString("hover").ifEmpty { null }?.let { color(it, Color.Unspecified) }?.takeIf { it.isSpecified })
+
     /** The look a surface is given (skin.json's surfaces), or null: as the app has it. */
     fun look(surface: String): String? = o.optJSONObject("surfaces")?.optString(surface)?.ifEmpty { null }
 
@@ -106,9 +163,19 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
             p.optDouble("radius", 4.0).dp, image(p.optString("texture")), p)
     }
 
-    private fun font(key: String): FontFamily? = o.optJSONObject("fonts")?.optString(key)?.let(pkg::file)?.let {
-        FontFamily(androidx.compose.ui.text.font.Font(it))
-    }
+    /** fonts[key], a font file of the package, as a family: with weights, one face for each (a variable font's wght
+     * axis set to it; a static font's the same face at each, as it is); a face its axis can't be set on is the plain
+     * file's. */
+    private fun font(key: String, weights: List<Int> = emptyList()): FontFamily? =
+        o.optJSONObject("fonts")?.optString(key)?.ifEmpty { null }?.let(pkg::file)?.let { f ->
+            if (weights.isEmpty()) return@let FontFamily(androidx.compose.ui.text.font.Font(f))
+            FontFamily(weights.distinct().map { w ->
+                val weight = androidx.compose.ui.text.font.FontWeight(w)
+                runCatching { androidx.compose.ui.text.font.Font(f, weight, variationSettings =
+                    androidx.compose.ui.text.font.FontVariation.Settings(androidx.compose.ui.text.font.FontVariation.weight(w))) }
+                    .getOrElse { androidx.compose.ui.text.font.Font(f, weight) }
+            })
+        }
 
     private fun image(path: String?): ImageBitmap? = path?.takeIf { it.isNotEmpty() }?.let(pkg::file)?.let {
         BitmapFactory.decodeFile(it.path)?.asImageBitmap()
@@ -146,6 +213,10 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
 }
 
 val LocalSkin = staticCompositionLocalOf<Skin?> { null }
+
+/** The skin that dresses a screen over the theme's scene (Home, the Inbox, a pane over them): one with a scene to be
+ * over, and not plain (Skin.plain: a plain skin's app draws its own surfaces, opaque, in the theme's colours). */
+val sceneSkin: Skin? @Composable get() = LocalSkin.current?.takeIf { !it.plain && ThemeScene.active.value?.scene != null }
 
 /** Whether what's drawn is over a theme's scene (Home, the Inbox): bars see-through, surfaces in the skin's looks. */
 val LocalOverScene = androidx.compose.runtime.compositionLocalOf { false }
@@ -628,13 +699,85 @@ fun SkinTicker(skin: Skin?) {
             androidx.compose.runtime.withFrameNanos { now ->
                 if (now - stillChecked > 1_000_000_000L) { // (Battery Saver or animations off: still)
                     stillChecked = now
-                    still = pm.isPowerSaveMode || android.provider.Settings.Global.getFloat(ctx.contentResolver,
-                        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+                    still = motionStill(ctx, pm)
                 }
                 if (!still && now - last >= 33_000_000L) { if (last != 0L) SkinClock.t.floatValue += ((now - last) / 1e9f).coerceAtMost(0.1f); last = now }
                 if (still) last = 0L
             }
             if (still) kotlinx.coroutines.delay(500)
+        }
+    }
+}
+
+/** Whether the phone wants things still: Battery Saver on, or Remove animations (animator duration scale 0). */
+fun motionStill(ctx: android.content.Context, pm: android.os.PowerManager? = null): Boolean =
+    (pm ?: ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).isPowerSaveMode ||
+        android.provider.Settings.Global.getFloat(ctx.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+
+/** A turn at work drawn as the skin's working picture, side tall: turned once a period ("spin") and/or breathing
+ * ("pulse": opacity 1 to 0.55, size 1 to 0.88 and back, once a period), on its own clock while it's drawn (a frame
+ * clock: none while the app's behind); still, upright and whole while the phone wants things still (motionStill,
+ * looked at again each second). Its time is read in its layer, so a frame redraws it and never recomposes. */
+@Composable
+fun WorkingPicture(w: Skin.Working, side: Dp, modifier: Modifier = Modifier, label: String? = null) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val t = androidx.compose.runtime.remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    if (w.spin || w.pulse) androidx.compose.runtime.LaunchedEffect(w) {
+        val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        var last = 0L
+        var stillChecked = 0L
+        var still = motionStill(ctx, pm)
+        while (true) {
+            androidx.compose.runtime.withFrameNanos { now ->
+                if (now - stillChecked > 1_000_000_000L) { stillChecked = now; still = motionStill(ctx, pm) }
+                if (still) { t.floatValue = 0f; last = 0L }
+                else { if (last != 0L) t.floatValue = (t.floatValue + ((now - last) / 1e9f).coerceAtMost(0.1f)) % w.period; last = now }
+            }
+            if (still) kotlinx.coroutines.delay(500)
+        }
+    }
+    Image(w.picture, label, modifier.size(side).graphicsLayer {
+        val phase = t.floatValue / w.period // (0 to 1 through a period)
+        if (w.spin) rotationZ = phase * 360f
+        if (w.pulse) {
+            val k = (1f - cos(phase * 2f * PI.toFloat())) / 2f // (0 at the period's ends, 1 at its middle)
+            alpha = 1f - 0.45f * k
+            scaleX = 1f - 0.12f * k; scaleY = scaleX
+        }
+    })
+}
+
+/** The words an empty chat greets you with at hour (0 to 23; chat_greeting's): before noon, before six in the
+ * evening, after. */
+fun greetingFor(hour: Int): String = when {
+    hour < 12 -> Wording.ChatGreeting.morning
+    hour < 18 -> Wording.ChatGreeting.afternoon
+    else -> Wording.ChatGreeting.evening
+}
+
+/** An empty chat's greeting (Skin.greets): the hour's words in the heading font (the app's if the skin has none) at
+ * its size, its picture before them at their height, in the theme's text colour; on one line, made smaller (never
+ * bigger) to fit across a narrow screen. */
+@Composable
+fun ChatGreeting(skin: Skin, g: Skin.Greeting, modifier: Modifier = Modifier) {
+    val c = LocalBaude.current
+    val hour = androidx.compose.runtime.remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
+    val words = greetingFor(hour)
+    val style = TextStyle(fontSize = g.size.sp, fontFamily = skin.heading ?: skin.ui,
+        fontWeight = androidx.compose.ui.text.font.FontWeight(skin.headingWeight))
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier) {
+        // (the words' width and the picture's, with the gap between: 1.3 of the size beside the words)
+        val wide = measurer.measure(words, style).size.width + with(density) { g.size.sp.toPx() } * (if (g.picture != null) 1.3f else 0f)
+        val k = if (constraints.hasBoundedWidth && wide > 0) minOf(1f, constraints.maxWidth / wide) else 1f
+        val size = (g.size * k).sp
+        val tall = with(density) { size.toDp() }
+        androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(tall * 0.3f)) {
+            g.picture?.let { Image(it, null, Modifier.size(tall)) }
+            androidx.compose.material3.Text(words, color = c.fg, maxLines = 1, softWrap = false,
+                style = style.copy(fontSize = size, lineHeight = size * 1.15f))
         }
     }
 }

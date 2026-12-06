@@ -69,7 +69,7 @@ object Popups {
     val pad = Tokens.Popup.pad               // (above the first row, below the last, either side of a divider)
     val minWidth = Tokens.Popup.minWidth
     val margin = Tokens.Popup.margin         // (off the screen's edges)
-    val radius = Tokens.Radius.popover
+    val radius get() = ThemeScene.skin.value?.cardRadius ?: Tokens.Radius.popover // (a skin's shapes.card)
     val dialogInset = Tokens.Popup.dialogInset
     // (a dialog's sides at the chat's text: the inside's gap, its 1px edge, then the chat's gutter)
     val dialogGutter = Gap.inside + 1.dp + Tokens.Popup.dialogGutter
@@ -158,6 +158,8 @@ fun Popover(open: Boolean, dismiss: () -> Unit, offset: DpOffset = DpOffset.Zero
 fun MenuLine(enabled: Boolean = true, onLongClick: (() -> Unit)? = null, label: String? = null, onClick: () -> Unit,
              content: @Composable RowScope.() -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = Popups.row)
+        .then(LocalSkin.current?.controlRadius?.let { Modifier.clip(RoundedCornerShape(it)) } ?: Modifier) // (a skin's
+        // shapes.control: its press and hover rounded so)
         .combinedClickable(enabled = enabled, onClick = onClick.tapping(label, kind = "menu"), onLongClick = onLongClick)
         .padding(horizontal = Popups.inset), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Popups.gap), content = content)

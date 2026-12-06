@@ -25,10 +25,10 @@ class PaneTest(unittest.TestCase):
 
     def test_inbox_frosted_unless_the_skin_leaves_it_clear(self):
         with tempfile.TemporaryDirectory() as where:
-            css = themeskin.css(package({}, where))
+            css = themeskin.css(package({"surfaces": {"search": "glass"}}, where))
             self.assertIn("window.scene-on .baude-inside { background-color: alpha(@view_bg_color, 0.55);", css)
             self.assertNotIn("scene-inbox .baude-inside", css)  # (the Inbox's pane drawn as the chat's)
-            css = themeskin.css(package({"glass": {"pane": 0}}, where))
+            css = themeskin.css(package({"surfaces": {"search": "glass"}, "glass": {"pane": 0}}, where))
             self.assertIn("window.scene-on.scene-inbox .baude-inside { background-color: transparent;", css)
 
 

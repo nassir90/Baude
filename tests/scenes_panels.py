@@ -2615,4 +2615,41 @@ def _(app):
     assert win.panel.agent_rows, "the focused chat's subagents not shown"
     win.show_panel(True, "agents")
     T.pump(0.8)
+
+
+@scene("57e-tasks-inline", "A Bot's Tasks list with its task and the scripts it ran once (inline_task): one going, one "
+                           "done, one failed, each with when it ran, after the task", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = network_window(app, None)
+    lab_bots(win)
+    server = NET["lab"][0]
+    bot = NET["ids"]["Write the release notes for 2.4"]
+    with server.lock:
+        s = server.sessions[bot]
+        st = server.tasks.store(s)
+        task, script = baude.baudelib.tasks.clean({"name": "Deploy site", "runtime": "python",
+                                                   "script": "import baudetask as task\ntask.say('deployed')\n"})
+        st.put_script(task, script)
+        st.tasks.append(task)
+        st.save()
+        rids = [server.tasks.op(s, {"op": "run_task", "session": bot, "script": body, "name": name, "timeout_s": 60})[1]
+                ["run"]["id"] for name, body in (
+                    (None, "raise SystemExit(3)\n"),
+                    ("Check the sign-in page", "import baudetask as task\ntask.say('signed in')\n"),
+                    ("Wait for the release build", "import time\ntime.sleep(50)\n"))]
+    T.wait_for(lambda: [st.runs[r]["status"] for r in rids] == ["failed", "done", "running"], "the runs", 30)
+
+    def gone(*_):
+        with server.lock:
+            for r in rids:
+                server.tasks.stop(r, "")
+            st.tasks = [t for t in st.tasks if t["id"] != task["id"]]
+            st.forget(task["id"])
+            st.save()
+    win.connect("unrealize", gone)
+    win.sidebar.on_activate(win.sidebar.list, session_row(win, bot))
+    T.wait_for(lambda: win.session_id == bot and win.panel.tasks.sid == bot, "Fern open")
+    win.show_panel(True, "tasks")
+    win.panel.tasks.refresh()
+    T.pump(2)
     return win

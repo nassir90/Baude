@@ -117,6 +117,7 @@
           "issue": "BaudeInternal#504"
         }
       ]
-    }
+    },
+    {"said": "(the owner question on #941, answered: do both) should links to members found by name stop retrying a guessed .local name that doesn't resolve, and should a network change only reset links whose last error was a network error?", "rule": "A link to a member found through others doesn't try a name that didn't resolve again till this machine's network changes or the member's record names its machine otherwise. A network change (or waking from sleep) tries again, at once and from the start of its waits, only a link that last failed for the network (a name that didn't resolve, no answer, refused or reset connections); one refused for its login, its host key or by the host process there waits on as it was. Every link and host that's retried waits longer each time it fails, up to a cap.", "decided": "2026-12-06", "source": [{"issue": "nassir90/Baude#941"}]}
   ]
 }

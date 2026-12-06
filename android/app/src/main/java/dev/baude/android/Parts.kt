@@ -31,6 +31,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -197,11 +199,17 @@ private fun BarIn(title: String, start: (@Composable RowScope.() -> Unit)?, end:
 @Composable
 fun IconButton(icon: ImageVector, label: String, enabled: Boolean = true, tint: androidx.compose.ui.graphics.Color? = null,
                background: androidx.compose.ui.graphics.Color? = null, tip: String? = null,
-               side: androidx.compose.ui.unit.Dp = Gap.barButton, onClick: () -> Unit) {
+               side: androidx.compose.ui.unit.Dp = Gap.barButton, hover: androidx.compose.ui.graphics.Color? = null,
+               onClick: () -> Unit) {
     val c = LocalBaude.current
+    // (hover: its ground while a pointer's over it, a skin's Send's)
+    val pointer = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val over = hover != null && enabled && pointer.collectIsHoveredAsState().value
+    val ground = if (over) hover else background
     Box(
-        Modifier.size(side).clip(RoundedCornerShape(8.dp))
-            .then(if (background != null) Modifier.background(background) else Modifier)
+        Modifier.size(side).clip(RoundedCornerShape(Gap.controlRadius))
+            .then(if (hover != null) Modifier.hoverable(pointer) else Modifier)
+            .then(if (ground != null) Modifier.background(ground) else Modifier)
             .then(if (tip != null) Modifier.tip(tip) { if (enabled) onClick.tapping(label, tip)() } else Modifier.clickable(enabled = enabled, onClick = onClick.tapping(label))),
         contentAlignment = Alignment.Center,
     ) {
@@ -221,19 +229,37 @@ fun GreyBanner(text: String, onClick: (() -> Unit)? = null) {
     )
 }
 
-/** A button as libadwaita's pill-less ones: suggested (the accent), or plain (raised). */
+/** A skin's buttons.primary as (fill, ink) over the theme's colours c: "ink", the theme's text colour with the
+ * window's for its words; else its own, the accent's where it gives none (Button's, an Inbox ask's primary). */
+fun Skin.Button.colours(c: BaudeColors): Pair<Color, Color> =
+    if (themeInk) c.fg to (c.window.copy(alpha = 1f).takeIf { c.window.alpha > 0f } ?: c.inside.copy(alpha = 1f))
+    else (fill ?: c.accentBg) to (ink ?: c.accentFg)
+
+/** A button as libadwaita's pill-less ones: suggested (the accent; a skin's buttons.primary: the theme's text colour
+ * with the window's words, or its own fill, ink and hover), or plain (raised). */
 @Composable
 fun Button(label: String, suggested: Boolean = false, destructive: Boolean = false, enabled: Boolean = true,
            modifier: Modifier = Modifier, onClick: () -> Unit) {
     val c = LocalBaude.current
+    val primary = LocalSkin.current?.primary?.takeIf { suggested }
+    val pointer = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val over = primary?.hover != null && enabled && pointer.collectIsHoveredAsState().value
+    val fill = when {
+        !suggested -> c.fg.copy(alpha = 0.10f)
+        primary == null -> c.accentBg
+        over -> primary.hover!!
+        else -> primary.colours(c).first
+    }
+    val ink = primary?.colours(c)?.second ?: c.accentFg
     Box(
-        modifier.clip(RoundedCornerShape(8.dp))
-            .background((if (suggested) c.accentBg else c.fg.copy(alpha = 0.10f)).let { if (enabled) it else it.copy(alpha = it.alpha * 0.4f) })
+        modifier.clip(RoundedCornerShape(Gap.controlRadius))
+            .background(fill.let { if (enabled) it else it.copy(alpha = it.alpha * 0.4f) })
+            .then(if (primary?.hover != null) Modifier.hoverable(pointer) else Modifier)
             .clickable(enabled = enabled, onClick = onClick.tapping(label)).padding(horizontal = 16.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(label, style = Type.bold, maxLines = 1, overflow = TextOverflow.Ellipsis, color = when {
-            suggested -> c.accentFg
+            suggested -> ink
             destructive -> c.destructive
             else -> c.fg
         }.let { if (enabled) it else it.copy(alpha = it.alpha * 0.4f) })
@@ -252,7 +278,7 @@ fun Modifier.card(c: BaudeColors): Modifier =
 /** libadwaita's card (.card, list.boxed-list): card_bg_color rounded 12, and its shadows instead of an edge (a 1px ring
  * of RGB 0 0 6 at 3%, 0 1px 3px 1px at 7%, 0 2px 6px 2px at 3%; light and dark alike), drawn round it only, so a
  * dark card's see-through fill doesn't take them in. */
-fun Modifier.adwCard(c: BaudeColors, radius: Dp = 12.dp): Modifier = this.drawBehind {
+fun Modifier.adwCard(c: BaudeColors, radius: Dp = ThemeScene.skin.value?.cardRadius ?: 12.dp): Modifier = this.drawBehind {
     val r = radius.toPx()
     val card = androidx.compose.ui.graphics.Path().apply {
         addRoundRect(androidx.compose.ui.geometry.RoundRect(0f, 0f, size.width, size.height, r, r))

@@ -125,6 +125,8 @@ def _settings_read():
 CSS = tokens.css("""
 .update-bar button { font-weight: normal; }  /* (the text's own colour: white on a dark sidebar, as its rows are) */
 .cut-note { margin-top: 2px; }
+/* (the fast bolt a little nearer the model it's for: BaudeInternal#440) */
+headerbar button.baude-fast { margin-right: -4px; }
 /* (☰'s usage row: its words the menu's, in line with its items') */
 .baude-menu-usage { font-weight: normal; padding-left: 28px; }
 .baude-menu-usage .heading { font-weight: bold; }

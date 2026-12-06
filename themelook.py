@@ -139,12 +139,15 @@ def _package(theme):
             _state["package"] = None
             scene_failed(theme["name"], wording.say("theme_packages.other_baude", have=str(wire.VERSION),
                                                     wants=f"format {fmt}"))
+        if _state["package"] is not None and _state["package"].give_fonts():  # (its fonts, for its theme.css to
+            _load()  # name: its CSS read again, now they're there)
     else:
         return
     import themeskin
     themeskin.apply(_state["package"])
     import themescene
-    themescene.apply(_state["package"])
+    pkg = _state["package"]  # (a plain skin draws over no scene, as the phone's)
+    themescene.apply(None if pkg is not None and themeskin.plain(pkg.skin) else pkg)
 
 
 def scene_failed(name, why):

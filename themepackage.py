@@ -11,9 +11,11 @@ import zipfile
 from baudelib import paths, themes
 
 TOTAL_MAX = 200 * 1024 * 1024  # (unpacked, at most)
-FORMAT = 2  # (the newest package format the desktop draws, as the phone's ThemePackage.FORMAT: 1, the first; 2,
-# refraction (sceneColor), floating slots and slot sources, the blob and orbs skins. One newer is drawn as its colours)
+FORMAT = 3  # (the newest package format the desktop draws, as the phone's ThemePackage.FORMAT: 1, the first; 2,
+# refraction (sceneColor), floating slots and slot sources, the blob and orbs skins; 3, a plain skin and its keys. One
+# newer is drawn as its colours)
 KEPT = 3  # (packages kept unpacked: the newest few)
+FONT_FILES = (".ttf", ".otf", ".ttc")  # (what's given to Pango from a package's fonts/)
 _fonts = {}  # (a font file's path: the family Pango knows it by, once it's been added)
 
 
@@ -58,6 +60,16 @@ class ThemePackage:
         """The family of the skin's font key (fonts.title, fonts.label), added to Pango's fonts; None without one."""
         path = self.file(((self.skin or {}).get("fonts") or {}).get(key))
         return font_family(path) if path else None
+
+    def give_fonts(self):
+        """Every font in the package's fonts/ given to Pango (once each), so its theme.css can name their families
+        (IceWM's whole look is in DejaVu Sans, a font a Mac doesn't have): the families it could add."""
+        try:
+            names = sorted(os.listdir(os.path.join(self.dir, "fonts")))
+        except OSError:
+            return []
+        paths = [self.file("fonts/" + n) for n in names if n.lower().endswith(FONT_FILES)]
+        return [family for path in paths if path and (family := font_family(path))]
 
 
 def font_family(path):

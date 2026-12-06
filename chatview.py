@@ -8,6 +8,7 @@ chat mixins' methods), asked of the window, is its chat's (win.chat); what's the
 its bars, its side panel, its zoom, the Inbox, the pointer), asked of the chat, is its window's. Anything else either
 hasn't, it looks for in the other."""
 import collections
+import sys
 import time
 
 import gi
@@ -53,7 +54,7 @@ CHAT_STATE = frozenset((
     "cut_row", "cwd", "desktop_chat", "dots_timer", "draft_group", "draft_head", "draft_timer", "draft_wanted",
     "drawn_uuids", "drop_running", "drop_session", "drop_timer", "earlier_btn", "earlier_spin", "earlier_spin_y",
     "effort", "effort_dd", "end_heard", "enter_id", "estimate_tick", "estimated_per", "exhausted", "exhausted_timer",
-    "fast", "fast_btn", "fast_of", "fast_quiet", "fill_frame_at", "fill_held", "fill_jobs", "fill_reveal",
+    "fast", "fast_btn", "fast_of", "skin_greeting", "fast_quiet", "fill_frame_at", "fill_held", "fill_jobs", "fill_reveal",
     "fill_sweeping", "fill_tick", "fill_top", "folder_dialog", "folder_parts", "follow", "gone_tree", "hd",
     "held_after_revert", "held_turns", "history", "history_box", "history_final", "history_path", "history_refs",
     "host_allowed", "host_error", "host_label", "hq", "idle_look", "init_info", "input", "interrupting",
@@ -173,6 +174,7 @@ class ChatView(*MIXINS, Gtk.Box):
         # (Claude's fast mode, beside the model, only while it's one that has it: on_fast_toggled, BaudeInternal#440)
         self.fast_btn = Gtk.ToggleButton(icon_name="baude-fast-symbolic", tooltip_text=wording.say("chat_header.fast_tip"),
                                          valign=Gtk.Align.CENTER, visible=False)
+        self.fast_btn.add_css_class("baude-fast")
         self.fast_btn.connect("toggled", self.on_fast_toggled)
         self.controls = Gtk.Box(spacing=HEADER_SPACING)
         for w in (self.provider_dd, self.fast_btn, self.model_dd, self.effort_dd, self.mode_dd):
@@ -377,6 +379,9 @@ class ChatView(*MIXINS, Gtk.Box):
         self.earlier_spin, self.earlier_spin_y = widgets.Spinner(can_target=False, visible=False), None
         self.scroller.get_parent().add_overlay(self.earlier_spin)
         self.scroller.get_parent().connect("get-child-position", self.earlier_spin_position)
+        self.skin_greeting = None  # (an empty chat's greeting, under a theme's skin with one: themeskin.dress_window)
+        if (skin := sys.modules.get("themeskin")) is not None and skin.active():
+            skin.dress_window(self)
         root.append(composer)
         # (more said than the model's window holds: said over the box, its send button off, till a bigger model or a
         # new chat)

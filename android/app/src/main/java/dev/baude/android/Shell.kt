@@ -235,8 +235,8 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
         .onGloballyPositioned { pane.floor = if (keyboard) null else it.positionInWindow().y }
     // (over a theme's scene: the bar see-through, its title in the skin's font; the pages on frosted glass, the scene
     // blurred under them and tinted with the theme's own inside, drawing no ground of their own)
-    val over = LocalSkin.current != null && ThemeScene.active.value?.scene != null
-    val frosted = LocalSkin.current?.takeIf { over }?.let { Modifier.paneGround(it, c.inside) } ?: Modifier
+    val over = sceneSkin != null
+    val frosted = sceneSkin?.let { Modifier.paneGround(it, c.inside) } ?: Modifier
     val clear = androidx.compose.ui.graphics.Color.Transparent
     val onGlass = if (over) c.copy(frame = clear, inside = clear, window = clear) else c
     androidx.compose.runtime.CompositionLocalProvider(LocalMenuPane provides pane) {
@@ -368,7 +368,7 @@ fun BottomBar(pages: List<Page>, current: Int, modifier: Modifier = Modifier, pi
     if (skin != null) { ShelfBar(skin, pages, current, modifier, pick); return }
     LocalSkin.current?.takeIf { it.look("bottomBar") == "orbs" }?.let { OrbBar(it, pages, current, modifier, pick); return }
     val strip = rememberStrip(current)
-    val over = LocalSkin.current?.takeIf { c.frame.alpha == 0f && ThemeScene.active.value?.scene != null } // (the
+    val over = sceneSkin?.takeIf { c.frame.alpha == 0f } // (the
     // scene behind it, the page's frame clear over it: on the skin's panel)
     Box(modifier.fillMaxWidth().background(if (over != null) androidx.compose.ui.graphics.Color.Transparent else c.frame)
         .navigationBarsPadding(), contentAlignment = Alignment.Center) {

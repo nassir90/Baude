@@ -628,6 +628,130 @@ impl RestartToasts {
     }
 }
 
+/// What a window keeps of its chat for the banner, beside what the network says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatWatch {
+    /// The chat it's watching.
+    pub item: Option<crate::state::HostItem>,
+    /// It was attached since it was opened (a lost connection is then "dropped", not "gone", for its first seconds).
+    pub attached_once: bool,
+    /// When its connection was lost, if it is.
+    pub lost_at: Option<std::time::Instant>,
+    /// A failed attach or a refused op about this chat (cleared on reattach or chat switch).
+    pub host_error: Option<HostError>,
+    /// Its host has no such chat (the reason it gave, if any).
+    pub missing: Option<Option<String>>,
+    /// This machine's daemon and the app on different code: (apart, its checkout).
+    pub apart: Option<(Apart, Option<String>)>,
+}
+
+/// How long a dropped connection is said as dropped (retried about every 10 s) before it's said as the host gone.
+pub const DROPPED_S: u64 = 30;
+
+impl ChatWatch {
+    /// Another chat opened: what was said of the last one forgotten.
+    pub fn open(&mut self, item: Option<crate::state::HostItem>) {
+        if self.item != item {
+            let apart = self.apart.take();
+            *self = Self { item, apart, ..Self::default() };
+        }
+    }
+
+    /// An attach failed: its host doesn't have the chat, or another error (send gated).
+    pub fn attach_failed(&mut self, error: &str) {
+        let lower = error.to_lowercase();
+        if lower.contains("no such session") || lower.contains("no session") || lower.contains("unknown session") {
+            self.missing = Some(None);
+        } else {
+            self.host_error = Some(HostError { text: error.to_owned(), gate: true, action: None });
+        }
+    }
+}
+
+/// The banner's inputs for the chat a window shows, from the network's state and what the window keeps (update_banner).
+pub fn inputs_for(app: &crate::state::AppState, watch: &mut ChatWatch, app_name: &str, now: f64) -> BannerInputs {
+    let mut inputs = BannerInputs { now, ..Default::default() };
+    if let Some((apart, checkout)) = &watch.apart {
+        inputs.apart = Some((*apart, app_name.to_owned(), checkout.clone()));
+    }
+    let Some(item) = watch.item.clone() else {
+        return inputs;
+    };
+    let Some(remote) = app.hosts.remotes.get(&item.host) else {
+        return inputs;
+    };
+    let attached = remote.attached.contains_key(&item.id);
+    if attached {
+        watch.attached_once = true;
+        watch.lost_at = None;
+        watch.missing = None;
+        if watch.host_error.as_ref().is_some_and(|e| e.gate) {
+            watch.host_error = None;
+        }
+    }
+    let alive = remote.alive();
+    if !alive && watch.attached_once && watch.lost_at.is_none() {
+        watch.lost_at = Some(std::time::Instant::now());
+    }
+    let dropped = !alive
+        && watch.attached_once
+        && remote.link == LinkState::Connecting
+        && watch.lost_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(DROPPED_S));
+    let stopping = remote.stopping.as_ref().filter(|_| !alive || remote.stopping.as_ref().is_some_and(|s| s.left.is_some())).map(|s| Stop {
+        restart: s.restart == Some(true),
+        left: s.left,
+        procs: s.procs,
+    });
+    inputs.host = Some(HostSaid {
+        name: remote.label().unwrap_or(&remote.key).to_owned(),
+        mine: remote.mine(),
+        reach: if dropped { Reach::Alive } else { Reach::of(&remote.link) },
+        stopping: stopping.filter(|_| !alive),
+    });
+    inputs.viewing = !attached;
+    inputs.dropped = dropped;
+    inputs.missing = watch.missing.clone().filter(|_| alive);
+    inputs.host_error = watch.host_error.clone();
+    let chat = remote.chats.iter().find(|c| c.id == item.id);
+    if let Some(chat) = chat {
+        inputs.live_elsewhere = chat.desktop == Some(true) && chat.elsewhere == Some(true);
+        let exhausted = (chat.account_exhausted == Some(true)).then(|| {
+            chat.account_resets
+                .as_ref()
+                .and_then(Option::as_ref)
+                .and_then(serde_json::Number::as_f64)
+                .filter(|at| *at > now)
+        });
+        if chat.account_disabled == Some(true) || exhausted.is_some() {
+            inputs.subscription = Some(SubscriptionOut {
+                name: chat.account.as_ref().and_then(Option::as_ref).and_then(|a| {
+                    serde_json::to_value(a).ok()?.get("name")?.as_str().map(str::to_owned)
+                }),
+                disabled: chat.account_disabled == Some(true),
+                exhausted: exhausted.filter(|at| at.is_some() || chat.account_resets.is_none()),
+            });
+        }
+    }
+    if let Some(transcript) = remote.transcripts.get(&item.id) {
+        inputs.retrying = retrying(&transcript.live);
+    }
+    inputs
+}
+
+/// claude retrying the model's API: its last live message, if that's an api_retry (gone once the next thing comes).
+pub fn retrying(live: &[serde_json::Value]) -> Option<Retry> {
+    let last = live.last()?;
+    let msg = last.get("message").unwrap_or(last);
+    (msg["type"] == "system" && msg["subtype"] == "api_retry").then(|| Retry {
+        status: msg["error_status"]
+            .as_i64()
+            .map(|s| s.to_string())
+            .or_else(|| msg["error_status"].as_str().map(str::to_owned)),
+        attempt: msg["attempt"].as_i64(),
+        max: msg["max_retries"].as_i64(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

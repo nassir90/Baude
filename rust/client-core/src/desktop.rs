@@ -182,6 +182,7 @@ pub fn sidebar_groups(
     let mut archived: Vec<SidebarRow> = Vec::new();
     let mut bots: Vec<Vec<SidebarRow>> = Vec::new();
     let mut latest: BTreeMap<String, f64> = BTreeMap::new();
+    let assigned = &view.chat_groups;
     for (key, remote) in &app.hosts.remotes {
         if !view.sidebar_hosts.is_empty() && !view.sidebar_hosts.contains(key) {
             continue;
@@ -220,13 +221,9 @@ pub fn sidebar_groups(
             dead,
         };
         for chat in chats.iter().copied().filter(|chat| parent(chat).is_none()) {
-            let group = chat
-                .group
-                .as_ref()
-                .and_then(Option::as_deref)
-                .or(host_group)
-                .unwrap_or("");
-            if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(group) {
+            // (Baude's own groups: the one it's put in, Desktop, or the one it was started in: groups::chat_group)
+            let group = crate::groups::chat_group(chat, host_group, assigned);
+            if !view.sidebar_groups.is_empty() && !view.sidebar_groups.contains(&group) {
                 continue;
             }
             let folder = chat.cwd.as_ref().and_then(Option::as_deref);

@@ -330,6 +330,68 @@ pub fn date_group(at: f64, now: f64) -> (String, String) {
     }
 }
 
+/// The sidebar's groups regrouped by day (Created: the day the top chat of each tree was made, newest made first;
+/// Updated: the day any chat of a tree was last used), Bots kept first and Archived last; Folder leaves them as they are.
+pub fn regroup(
+    groups: Vec<crate::desktop::SidebarGroup>,
+    by: GroupBy,
+    now: f64,
+) -> Vec<crate::desktop::SidebarGroup> {
+    use crate::desktop::{SidebarGroup, last_used};
+    if by == GroupBy::Folder {
+        return groups;
+    }
+    let (mut first, mut last, mut trees) = (Vec::new(), Vec::new(), Vec::new());
+    for group in groups {
+        match group.key.as_str() {
+            "bots" => first.push(group),
+            "archived" => last.push(group),
+            _ => {
+                for row in group.rows {
+                    if row.depth == 0 || trees.is_empty() {
+                        trees.push(Vec::new());
+                    }
+                    if let Some(tree) = trees.last_mut() {
+                        tree.push(row);
+                    }
+                }
+            }
+        }
+    }
+    let when = |tree: &Vec<crate::desktop::SidebarRow>| -> f64 {
+        match by {
+            GroupBy::Created => {
+                let top = &tree[0].chat;
+                top.created
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .and_then(serde_json::Number::as_f64)
+                    .unwrap_or_else(|| last_used(top))
+            }
+            _ => tree.iter().map(|row| last_used(&row.chat)).fold(0.0, f64::max),
+        }
+    };
+    let mut timed: Vec<(f64, Vec<crate::desktop::SidebarRow>)> = trees.into_iter().map(|t| (when(&t), t)).collect();
+    timed.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut days: Vec<SidebarGroup> = Vec::new();
+    for (at, tree) in timed {
+        let (key, title) = date_group(at, now);
+        match days.iter_mut().find(|g| g.key == key) {
+            Some(group) => group.rows.extend(tree),
+            None => days.push(SidebarGroup {
+                key,
+                tooltip: title.clone(),
+                title,
+                rows: tree,
+                bots: false,
+                current: false,
+                start_in: None,
+            }),
+        }
+    }
+    first.into_iter().chain(days).chain(last).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

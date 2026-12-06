@@ -13,6 +13,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// One request to a host and its first reply (an error reply is a reply too), within 30 s.
+pub async fn ask(
+    client: &crate::connection::Client,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, crate::connection::Error> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        let mut replies = client.request(request).await?;
+        replies.recv().await
+    })
+    .await
+    .map_err(|_| crate::connection::Error::Timeout)?
+}
+
 /// The GTK theme asked for (GTK_THEME, its ":dark" variant split off), if any but Adwaita's own.
 pub fn gtk_theme() -> Option<(String, bool)> {
     let theme = std::env::var("GTK_THEME").ok()?;

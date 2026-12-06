@@ -5,6 +5,8 @@ mod app;
 #[cfg(feature = "gtk")]
 mod chat;
 #[cfg(feature = "gtk")]
+mod side_panel;
+#[cfg(feature = "gtk")]
 mod sidebar;
 #[cfg(feature = "gtk")]
 mod style;
@@ -32,6 +34,18 @@ mod tests {
             include_str!("chat.rs"),
             include_str!("sidebar.rs"),
             include_str!("widgets.rs"),
+            include_str!("side_panel/mod.rs"),
+            include_str!("side_panel/artifacts.rs"),
+            include_str!("side_panel/browser.rs"),
+            include_str!("side_panel/files.rs"),
+            include_str!("side_panel/git.rs"),
+            include_str!("side_panel/memory.rs"),
+            include_str!("side_panel/processes.rs"),
+            include_str!("side_panel/side_questions.rs"),
+            include_str!("side_panel/signal.rs"),
+            include_str!("side_panel/subagents.rs"),
+            include_str!("side_panel/tasks.rs"),
+            include_str!("side_panel/widgets.rs"),
         ];
         let mut seen = 0;
         for source in sources {

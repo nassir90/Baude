@@ -25,7 +25,7 @@ use gtk4 as gtk;
 use libadwaita::{self as adw, prelude::*};
 use serde_json::{Value, json};
 
-use crate::{chat, sidebar::Sidebar, style::Style, widgets::*};
+use crate::{chat, side_panel::SidePanel, sidebar::Sidebar, style::Style, widgets::*};
 
 /// The box's text margin, and its right one's beyond the buttons (composerview.Composer.PAD).
 const COMPOSER_PAD: i32 = 10;
@@ -38,6 +38,10 @@ struct Launch {
     snapshot: Option<PathBuf>,
     size: Option<(i32, i32)>,
     panel: bool,
+    /// The side panel page shown at launch (its key: client_core::side_panel::Page::key); the panel open.
+    page: Option<String>,
+    /// What the scenes ask of the side panel's pages once the chat's in (each page reads those it knows: Shell.scene).
+    scene: Vec<String>,
     dark: bool,
     scroll: Option<f64>,
     /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
@@ -75,6 +79,11 @@ impl Launch {
                     launch.scroll = value()?.to_str().and_then(|v| v.parse().ok());
                 }
                 Some("--panel") => launch.panel = true,
+                Some("--page") => {
+                    launch.page = Some(value()?.to_string_lossy().into_owned());
+                    launch.panel = true;
+                }
+                Some("--scene") => launch.scene.push(value()?.to_string_lossy().into_owned()),
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
                 _ => return Err(format!("Unknown option {}", arg.to_string_lossy())),
@@ -156,13 +165,6 @@ pub struct ChatPane {
     pub tasks_label: gtk::Label,
 }
 
-/// The side panel: its page switcher and pages (sidepanel.SidePanel). Processes is the page that works.
-pub struct SidePanel {
-    pub root: gtk::Box,
-    pub stack: adw::ViewStack,
-    pub processes: gtk::ListBox,
-}
-
 /// The bar's controls for the chat (ChatView.make_header).
 struct Controls {
     fast: gtk::ToggleButton,
@@ -204,6 +206,8 @@ pub struct Shell {
     pub chat: ChatPane,
     pub panel: SidePanel,
     panel_btn: gtk::ToggleButton,
+    /// What the scenes asked of the side panel's pages (--scene), for the pages to act on once their data's in.
+    pub scene: Vec<String>,
 }
 
 impl Shell {
@@ -349,7 +353,7 @@ impl Shell {
             .build();
         main_column.append(&main_stack);
 
-        let panel = side_panel();
+        let panel = SidePanel::new();
         panel.root.set_visible(launch.panel);
         panel.root.set_size_request(260, -1);
         let split = gtk::Paned::builder()
@@ -429,6 +433,7 @@ impl Shell {
             chat,
             panel,
             panel_btn: panel_btn.clone(),
+            scene: launch.scene.clone(),
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
         shell.window.connect_close_request(move |_| {
@@ -437,6 +442,13 @@ impl Shell {
         });
         shell.actions();
         shell.sidebar.connect(&shell);
+        shell.panel.connect(&shell);
+        if let Some(page) = launch.page.as_deref() {
+            match client_core::side_panel::Page::from_key(page) {
+                Some(page) => shell.panel.show(page),
+                None => eprintln!("baude: no side panel page {page}"),
+            }
+        }
         sidebar_btn
             .bind_property("active", &shell.sidebar.root, "visible")
             .sync_create()
@@ -454,7 +466,7 @@ impl Shell {
         });
         clicked(&shell.chat.tasks, &shell, |shell| {
             shell.panel_btn.set_active(true);
-            shell.panel.stack.set_visible_child_name("processes");
+            shell.panel.show_default(shell);
         });
         clicked(&shell.chat.send, &shell, |shell| {
             if shell.is_busy() {
@@ -599,7 +611,7 @@ impl Shell {
         self.sidebar.refresh(self);
         self.refresh_transcript(false);
         self.refresh_status();
-        self.refresh_processes();
+        self.panel.refresh(self);
     }
 
     /// The chat asked for at launch, opened once its host lists it.
@@ -618,6 +630,12 @@ impl Shell {
             self.initial_session.borrow_mut().take();
             self.open(HostItem { host, id });
         }
+    }
+
+    /// The open chat's listing, as its host last sent it.
+    pub fn current_chat(&self) -> Option<Session> {
+        let item = self.view.borrow().selected_chat.clone()?;
+        self.network.read(|app| app.session(&item).cloned())
     }
 
     pub fn here(&self) -> Option<String> {
@@ -1079,50 +1097,6 @@ impl Shell {
                 asked.usage = request_id;
             }
         });
-    }
-
-    fn refresh_processes(&self) {
-        let item = self.view.borrow().selected_chat.clone();
-        let commands: Vec<(String, String)> = self.network.read(|app| {
-            item.as_ref()
-                .and_then(|item| app.session(item))
-                .and_then(|chat| chat.commands.clone())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|command| {
-                    let value = serde_json::to_value(&command).unwrap_or_default();
-                    (
-                        value["what"].as_str().unwrap_or("").to_owned(),
-                        value["command"].as_str().unwrap_or("").to_owned(),
-                    )
-                })
-                .collect()
-        });
-        if !self.changed("processes", &commands) {
-            return;
-        }
-        // (row by row: remove_all takes the list's placeholder with them)
-        while let Some(row) = self.panel.processes.row_at_index(0) {
-            self.panel.processes.remove(&row);
-        }
-        for (what, command) in commands {
-            let row = adw::ActionRow::builder()
-                .title(if what.is_empty() {
-                    command.as_str()
-                } else {
-                    what.as_str()
-                })
-                .subtitle(if what.is_empty() {
-                    ""
-                } else {
-                    command.as_str()
-                })
-                .use_markup(false)
-                .css_classes(["process-row"])
-                .build();
-            row.add_prefix(&gtk::Spinner::builder().spinning(true).build());
-            self.panel.processes.append(&row);
-        }
     }
 
     fn draft(&self) -> String {
@@ -1740,124 +1714,6 @@ fn chat_pane() -> ChatPane {
         dots,
         tasks,
         tasks_label,
-    }
-}
-
-/// The side panel: a switcher over its pages, Processes the one that works (SidePanel).
-fn side_panel() -> SidePanel {
-    let root = column(0);
-    root.add_css_class("side-panel");
-    let stack = adw::ViewStack::builder()
-        .vexpand(true)
-        .hhomogeneous(false)
-        .build();
-    stack.add_css_class("side-pages");
-    let switcher = adw::ViewSwitcher::builder()
-        .stack(&stack)
-        .policy(adw::ViewSwitcherPolicy::Narrow)
-        .margin_top(6)
-        .margin_bottom(6)
-        .halign(gtk::Align::Center)
-        .build();
-    let switcher_scroll = gtk::ScrolledWindow::builder()
-        .child(&switcher)
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_width(true)
-        .propagate_natural_height(true)
-        .build();
-    root.append(&switcher_scroll);
-    root.append(&stack);
-    let empty = |text: String| {
-        gtk::Label::builder()
-            .label(text)
-            .margin_top(24)
-            .margin_bottom(24)
-            .css_classes(["dim-label"])
-            .build()
-    };
-    let page_list = |placeholder: String| {
-        let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
-            .css_classes(["boxed-list"])
-            .build();
-        list.set_placeholder(Some(&empty(placeholder)));
-        list
-    };
-    let page_scroll = |child: &gtk::ListBox| {
-        child.set_margin_start(10);
-        child.set_margin_end(10);
-        child.set_margin_top(10);
-        child.set_margin_bottom(10);
-        child.set_valign(gtk::Align::Start);
-        gtk::ScrolledWindow::builder()
-            .child(child)
-            .vexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .build()
-    };
-    // (a chat's host's browser, its own Emission: the page's there for every chat, its view a later slice)
-    stack
-        .add_titled(
-            &adw::StatusPage::builder()
-                .icon_name("web-browser-symbolic")
-                .build(),
-            Some("browser"),
-            &say("bot_browser.title", &[]),
-        )
-        .set_icon_name(Some("web-browser-symbolic"));
-    let agents = page_list(say("side_panel.no_subagents", &[]));
-    stack
-        .add_titled(
-            &page_scroll(&agents),
-            Some("agents"),
-            &say("side_panel.subagents", &[]),
-        )
-        .set_icon_name(Some("system-users-symbolic"));
-    let processes = page_list(say("side_panel.no_processes", &[]));
-    stack
-        .add_titled(
-            &page_scroll(&processes),
-            Some("processes"),
-            &say("side_panel.processes", &[]),
-        )
-        .set_icon_name(Some("utilities-terminal-symbolic"));
-    for (name, title, icon) in [
-        (
-            "btw",
-            say("side_panel.side_questions", &[]),
-            "dialog-question-symbolic",
-        ),
-        (
-            "artifacts",
-            say("side_panel.artifacts", &[]),
-            themed_icon("globe-symbolic", "web-browser-symbolic"),
-        ),
-        ("files", say("lookup.files", &[]), "folder-symbolic"),
-        (
-            "git",
-            say("git.title", &[]),
-            themed_icon("vcs-branch-symbolic", "media-playlist-shuffle-symbolic"),
-        ),
-        (
-            "refs",
-            say("side_panel.signal", &[]),
-            themed_icon("insert-link-symbolic", "emblem-symbolic-link-symbolic"),
-        ),
-    ] {
-        stack
-            .add_titled(
-                &adw::StatusPage::builder().icon_name(icon).build(),
-                Some(name),
-                &title,
-            )
-            .set_icon_name(Some(icon));
-    }
-    stack.set_visible_child_name("processes");
-    SidePanel {
-        root,
-        stack,
-        processes,
     }
 }
 

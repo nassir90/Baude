@@ -12,7 +12,9 @@ use std::{
 use baude_theme::Theme;
 use client_core::{
     connection::Identity,
-    desktop_gpui::{self as desktop, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup},
+    desktop_gpui::{
+        self as desktop, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup,
+    },
     disk,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, ViewState},
@@ -32,20 +34,9 @@ use crate::assets::Assets;
 use client_core::copy::say;
 
 mod presents;
+mod side_panel;
 mod skin;
 mod view;
-
-/// The side panel's pages, in the Python app's order.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Panel {
-    Subagents,
-    Processes,
-    SideQuestions,
-    Artifacts,
-    Files,
-    Git,
-    Signal,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Menu {
@@ -66,6 +57,10 @@ struct Launch {
     chat: Option<String>,
     cwd: Option<String>,
     panel: bool,
+    /// The side panel page shown at launch (Page::key), the panel open.
+    page: Option<client_core::side_panel::Page>,
+    /// What the scenes ask of the side panel's pages.
+    scene: Vec<String>,
     size: Option<(f32, f32)>,
 }
 
@@ -82,6 +77,15 @@ impl Launch {
                 "--chat" => result.chat = Some(value("--chat")?),
                 "--cwd" => result.cwd = Some(value("--cwd")?),
                 "--panel" => result.panel = true,
+                "--page" => {
+                    let key = value("--page")?;
+                    result.page = Some(
+                        client_core::side_panel::Page::from_key(&key)
+                            .ok_or_else(|| format!("no side panel page {key}"))?,
+                    );
+                    result.panel = true;
+                }
+                "--scene" => result.scene.push(value("--scene")?),
                 "--size" => {
                     let text = value("--size")?;
                     let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
@@ -181,7 +185,9 @@ struct Shell {
     network: Network,
     runtime: Arc<tokio::runtime::Runtime>,
     view: ViewState,
-    panel: Panel,
+    side: side_panel::Side,
+    /// Whether the skin's presents were dealt for a Bot's pages.
+    skin_bot: bool,
     sidebar: bool,
     menu: Option<Menu>,
     /// The folder the window works in: the open chat's, else where it was started.
@@ -285,11 +291,16 @@ impl Shell {
             ..Default::default()
         };
         let start_draft = launch.chat.is_none();
-        let skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
+        let skin = Rc::new(skin::Skin::new(&package, &side_panel::shown_icons(false)));
         let mut shell = Self {
             network,
             runtime,
-            panel: Panel::Processes,
+            side: side_panel::Side {
+                page: launch.page.unwrap_or_default(),
+                scene: launch.scene.clone(),
+                ..Default::default()
+            },
+            skin_bot: false,
             sidebar: true,
             menu: None,
             cwd: launch.cwd.or_else(|| {
@@ -409,12 +420,17 @@ impl Shell {
                 .map(|remote| {
                     let label = remote.label().unwrap_or(&remote.key).to_owned();
                     let link = match &remote.link {
-                        LinkState::Connecting => Some(say("hosts.looking", &[("host", label.as_str().into())])),
+                        LinkState::Connecting => {
+                            Some(say("hosts.looking", &[("host", label.as_str().into())]))
+                        }
                         LinkState::Connected => None,
                         LinkState::Disconnected(reason) => {
                             let line = say(
                                 "hosts.down_because",
-                                &[("host", label.as_str().into()), ("why", reason.to_string().into())],
+                                &[
+                                    ("host", label.as_str().into()),
+                                    ("why", reason.to_string().into()),
+                                ],
                             );
                             if !remote.mine() || remote.chats.is_empty() {
                                 problems.push(line.clone());
@@ -839,7 +855,10 @@ impl Shell {
         let mode = cx.theme().mode;
         match frontend_gpui::theme::apply(&package, mode, Some(window), cx) {
             Ok(()) => {
-                self.skin = Rc::new(skin::Skin::new(&package, &view::panel_icons()));
+                self.skin = Rc::new(skin::Skin::new(
+                    &package,
+                    &side_panel::shown_icons(self.skin_bot),
+                ));
                 self.package = package;
             }
             Err(error) => self.failure = Some(error.to_string()),

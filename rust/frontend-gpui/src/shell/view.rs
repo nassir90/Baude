@@ -21,84 +21,28 @@ use gpui_component::{
     text::{TextView, TextViewStyle},
 };
 
-use super::{
-    Menu, Panel, Shell,
-    skin::{Skin, hsla},
-};
-
-/// The side panel's pages: their copy key, icon (sidepanel.py's), and whether this slice has built them. Those it
-/// hasn't stay in the switcher, as in the Python app, but can't be picked.
-const PANELS: &[(Panel, &str, &str, bool)] = &[
-    (
-        Panel::Subagents,
-        "side_panel.subagents",
-        "adwaita/system-users-symbolic.svg",
-        false,
-    ),
-    (
-        Panel::Processes,
-        "side_panel.processes",
-        "adwaita/utilities-terminal-symbolic.svg",
-        true,
-    ),
-    (
-        Panel::SideQuestions,
-        "side_panel.side_questions",
-        "adwaita/dialog-question-symbolic.svg",
-        false,
-    ),
-    (
-        Panel::Artifacts,
-        "side_panel.artifacts",
-        "adwaita/web-browser-symbolic.svg",
-        false,
-    ),
-    (
-        Panel::Files,
-        "lookup.files",
-        "adwaita/folder-symbolic.svg",
-        false,
-    ),
-    (
-        Panel::Git,
-        "git.title",
-        "adwaita/media-playlist-shuffle-symbolic.svg",
-        false,
-    ),
-    (
-        Panel::Signal,
-        "side_panel.signal",
-        "adwaita/insert-link-symbolic.svg",
-        false,
-    ),
-];
-
-/// The side panel pages' icons, in order (the shelf's presents carry them).
-pub(super) fn panel_icons() -> Vec<&'static str> {
-    PANELS.iter().map(|(_, _, icon, _)| *icon).collect()
-}
+use super::{Menu, Shell, skin::Skin};
 
 const SIDEBAR_WIDTH: f32 = 250.;
-const PANEL_WIDTH: f32 = 362.;
 
 /// Sizes from schema/tokens, read once per frame from the theme.
 #[derive(Clone, Copy)]
-struct Metrics {
-    body: f32,
-    caption: f32,
-    mono: f32,
-    bar: f32,
-    chat_max: f32,
-    chat_h: f32,
-    message: f32,
-    bubble: f32,
-    card: f32,
-    code: f32,
-    composer: f32,
+pub(super) struct Metrics {
+    pub(super) body: f32,
+    pub(super) caption: f32,
+    pub(super) mono: f32,
+    pub(super) bar: f32,
+    pub(super) chat_max: f32,
+    pub(super) chat_h: f32,
+    pub(super) message: f32,
+    pub(super) bubble: f32,
+    pub(super) card: f32,
+    pub(super) code: f32,
+    pub(super) composer: f32,
 }
 
 impl Metrics {
-    fn of(theme: &baude_theme::Theme) -> Self {
+    pub(super) fn of(theme: &baude_theme::Theme) -> Self {
         let n = |path, fallback| {
             theme
                 .number(baude_theme::Mode::Light, path)
@@ -120,30 +64,31 @@ impl Metrics {
     }
 }
 
-fn column() -> Div {
+pub(super) fn column() -> Div {
     div().flex().flex_col().min_h_0().min_w_0()
 }
 
-fn row() -> Div {
+pub(super) fn row() -> Div {
     div().flex().flex_row().items_center().min_w_0()
 }
 
-fn icon(path: &'static str) -> gpui::Svg {
+pub(super) fn icon(path: &'static str) -> gpui::Svg {
     svg().path(path).size(px(16.)).flex_shrink_0()
 }
 
-fn tinted(path: &'static str, color: Hsla) -> impl IntoElement {
+pub(super) fn tinted(path: &'static str, color: Hsla) -> impl IntoElement {
     icon(path).text_color(color)
 }
 
 /// A flat header or sidebar button: an icon, a label, or both (pressed: the toggle's shade).
-fn flat(id: impl Into<gpui::ElementId>) -> Button {
+pub(super) fn flat(id: impl Into<gpui::ElementId>) -> Button {
     Button::new(id).ghost().small()
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        self.deal_presents();
         let skin = self.skin.clone();
         let metrics = Metrics::of(&self.package);
         let scened = skin.scened();
@@ -155,7 +100,7 @@ impl Render for Shell {
         let panel = self
             .view
             .side_panel_open
-            .then(|| self.side_panel(&skin, metrics, cx));
+            .then(|| self.side_panel(&skin, metrics, window, cx));
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let dismiss = self.menu.map(|_| {
             div()
@@ -296,7 +241,10 @@ impl Shell {
         let has_efforts = selected.is_some_and(|m| !m.efforts.is_empty());
         let unhealthy = !self.frame.problems.is_empty();
         let health_tip = if unhealthy {
-            say("health.tip_items", &[("n", self.frame.problems.len().into())])
+            say(
+                "health.tip_items",
+                &[("n", self.frame.problems.len().into())],
+            )
         } else {
             say("health.tip", &[])
         };
@@ -1125,194 +1073,6 @@ impl Shell {
                     .child(status),
             );
         div().flex().flex_1().min_h_0().child(inside)
-    }
-
-    fn side_panel(
-        &self,
-        skin: &Rc<Skin>,
-        metrics: Metrics,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let dim = theme.muted_foreground;
-        let kind = skin.switcher();
-        let mut switcher = row()
-            .w_full()
-            .justify_between()
-            .px(px(6.))
-            .pt(px(2.))
-            .pb(px(4.));
-        for (index, (page, key, path, built)) in PANELS.iter().enumerate() {
-            let (page, built) = (*page, *built);
-            let active = self.panel == page;
-            let name = say(key, &[]);
-            let words = || {
-                column().items_center().line_height(relative(1.1)).children(
-                    name.split_whitespace()
-                        .map(|word| div().whitespace_nowrap().child(word.to_owned())),
-                )
-            };
-            let face: AnyElement = match kind {
-                Some("shelf") => {
-                    let tag = skin.look.shelf.as_ref().unwrap();
-                    column()
-                        .items_center()
-                        .children(skin.present(index).map(|p| {
-                            img(p)
-                                .h(px(if active { 50. } else { 46. }))
-                                .mt(px(if active { 0. } else { 4. }))
-                        }))
-                        .child(
-                            div()
-                                .mt(px(3.))
-                                .px(px(4.))
-                                .rounded(px(3.))
-                                .bg(hsla(tag.tag))
-                                .border_1()
-                                .border_color(hsla(tag.twine))
-                                .text_color(hsla(tag.tag_ink).opacity(if active {
-                                    1.
-                                } else {
-                                    0.75
-                                }))
-                                .when_some(skin.font("title"), |el, f| el.font_family(f))
-                                .text_size(px(metrics.caption))
-                                .child(words()),
-                        )
-                        .into_any_element()
-                }
-                Some("orbs") => {
-                    let ink = skin
-                        .look
-                        .orbs
-                        .as_ref()
-                        .map(|o| hsla(o.ink))
-                        .unwrap_or(theme.foreground);
-                    column()
-                        .items_center()
-                        .gap(px(3.))
-                        .child(skin.orb(active, icon(path).text_color(ink).into_any_element()))
-                        .child(
-                            div()
-                                .text_size(px(metrics.caption * 0.8))
-                                .text_color(ink)
-                                .text_center()
-                                .child(words()),
-                        )
-                        .into_any_element()
-                }
-                _ => column()
-                    .items_center()
-                    .gap(px(2.))
-                    .px(px(4.))
-                    .py(px(4.))
-                    .rounded(px(6.))
-                    .when(active, |el| el.bg(theme.foreground.opacity(0.1)))
-                    .child(icon(path).text_color(theme.foreground))
-                    .child(
-                        div()
-                            .text_size(px(metrics.caption * 0.88))
-                            .text_center()
-                            .line_height(relative(1.1))
-                            .child(words()),
-                    )
-                    .into_any_element(),
-            };
-            switcher = switcher.child(
-                div()
-                    .id(*key)
-                    .flex_none()
-                    .flex()
-                    .justify_center()
-                    .child(face)
-                    .when(!built, |el| el.opacity(0.45))
-                    .when(built, |el| {
-                        el.cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.panel = page;
-                                cx.notify();
-                            }))
-                    }),
-            );
-        }
-        let switcher = match kind {
-            Some("shelf") => skin.shelf(switcher.pb(px(5.))).into_any_element(),
-            Some("orbs") => {
-                let bar = skin.look.blob.as_ref().map(|b| b.bar).unwrap();
-                div()
-                    .mx(px(4.))
-                    .rounded(px(26.))
-                    .py(px(4.))
-                    .bg(gpui::linear_gradient(
-                        180.,
-                        gpui::linear_color_stop(hsla(bar[0]), 0.),
-                        gpui::linear_color_stop(hsla(bar[1]), 1.),
-                    ))
-                    .child(switcher)
-                    .into_any_element()
-            }
-            _ => switcher.into_any_element(),
-        };
-        let empty = say("side_panel.no_processes", &[]);
-        let commands = if self.panel == Panel::Processes {
-            self.current()
-                .and_then(|chat| chat.commands.clone())
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let pane = skin
-            .look
-            .glass
-            .filter(|_| skin.scened())
-            .map(|glass| glass.pane);
-        let card_bg = match pane {
-            Some(pane) => theme.list.opacity(pane),
-            None => theme.list,
-        };
-        let mut list_box = column()
-            .rounded(px(metrics.card + 4.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(card_bg)
-            .when(
-                skin.look.surface("toolCard") == Some("blob") || skin.look.blob.is_some(),
-                |el| el.rounded(px(18.)),
-            );
-        if commands.is_empty() {
-            list_box = list_box.child(
-                div()
-                    .py(px(20.))
-                    .flex()
-                    .justify_center()
-                    .text_color(dim)
-                    .child(empty),
-            );
-        }
-        for command in commands {
-            list_box = list_box.child(
-                row()
-                    .p(px(10.))
-                    .gap(px(8.))
-                    .child(icon("adwaita/utilities-terminal-symbolic.svg"))
-                    .child(
-                        div().min_w_0().truncate().child(
-                            command
-                                .what
-                                .clone()
-                                .unwrap_or_else(|| say("signal.running", &[])),
-                        ),
-                    ),
-            );
-        }
-        column()
-            .w(px(PANEL_WIDTH))
-            .flex_shrink_0()
-            .px(px(8.))
-            .pb(px(8.))
-            .gap(px(8.))
-            .child(switcher)
-            .child(list_box)
     }
 }
 

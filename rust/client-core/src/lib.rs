@@ -9,6 +9,7 @@ mod files;
 pub mod hosts;
 pub mod models;
 pub mod network;
+pub mod side_panel;
 pub mod state;
 
 pub use baude_wire as wire;

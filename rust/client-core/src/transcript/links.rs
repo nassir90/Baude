@@ -337,6 +337,29 @@ impl PrState {
 pub struct Pulls {
     states: HashMap<String, HashMap<u64, PrState>>,
     asked: std::collections::HashSet<String>,
+    /// gh said it's signed out (a read of any repository's).
+    signed_out: bool,
+}
+
+/// The gh CLI, or None (fixes.gh_path): BAUDE_GH another (a stand-in, for tests), or empty for none.
+pub fn gh_path() -> Option<PathBuf> {
+    if let Some(gh) = std::env::var_os("BAUDE_GH") {
+        return (!gh.is_empty()).then(|| PathBuf::from(gh));
+    }
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|d| d.join("gh"))
+        .chain(["/opt/homebrew/bin/gh", "/usr/local/bin/gh"].map(PathBuf::from))
+        .find(|p| p.is_file())
+}
+
+/// Whether a pull request of repo's is drawn as a pill (markdownview.pr_pill): its pull requests have been read, or
+/// it's a link whose shape says it's one (any_repo) and gh can read them (there, not signed out). Else it stays the
+/// link it was, as written.
+pub fn pillable(repo: &str, any_repo: bool) -> bool {
+    let key = repo.to_lowercase();
+    let _ = pr_state(&key, 0);
+    let known = pulls().lock().unwrap();
+    known.states.contains_key(&key) || (any_repo && gh_path().is_some() && !known.signed_out)
 }
 
 fn pulls() -> &'static Mutex<Pulls> {
@@ -353,8 +376,9 @@ pub fn pr_state(repo: &str, number: u64) -> Option<PrState> {
         return found.get(&number).copied();
     }
     if known.asked.insert(key.clone()) {
+        let Some(gh) = gh_path() else { return None };
         std::thread::spawn(move || {
-            let read = std::process::Command::new("gh")
+            let out = std::process::Command::new(gh)
                 .args([
                     "pr",
                     "list",
@@ -368,9 +392,21 @@ pub fn pr_state(repo: &str, number: u64) -> Option<PrState> {
                     "number,state,isDraft",
                 ])
                 .output()
-                .ok()
+                .ok();
+            if out
+                .as_ref()
+                .is_some_and(|o| String::from_utf8_lossy(&o.stderr).contains("gh auth login"))
+            {
+                pulls().lock().unwrap().signed_out = true;
+                return;
+            }
+            let Some(read) = out
                 .filter(|out| out.status.success())
-                .and_then(|out| serde_json::from_slice::<serde_json::Value>(&out.stdout).ok());
+                .and_then(|out| serde_json::from_slice::<serde_json::Value>(&out.stdout).ok())
+            else {
+                return;
+            };
+            let read = Some(read);
             let mut found = HashMap::new();
             for pr in read
                 .as_ref()

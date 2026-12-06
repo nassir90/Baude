@@ -386,7 +386,7 @@ impl Shell {
             was_busy: Cell::new(false),
             drafts: RefCell::default(),
             history: RefCell::default(),
-            transcript_view: TranscriptView::new(chat.transcript.clone(), chat.scroller.clone()),
+            transcript_view: TranscriptView::new(chat.transcript.clone(), chat.scroller.clone(), Rc::clone(&chat.stick)),
             opened: Rc::default(),
             open_all: launch.open,
             drawn: RefCell::default(),
@@ -930,6 +930,7 @@ impl Shell {
                 .is_none_or(|m| client_core::models::program(&m) == "claude"),
             artifacts: Rc::new(RefCell::new(history.artifacts.clone())),
             open_all: self.open_all,
+            view: Rc::downgrade(&self.transcript_view),
         };
         let adjustment = self.chat.scroller.vadjustment();
         let follow =

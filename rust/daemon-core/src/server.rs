@@ -637,6 +637,7 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
                 Dispatch::Continue
             };
         }
+        op if crate::hostops::handles(op) => crate::hostops::handle(host, &mut server, conn, &msg),
         _ => sessions::handle(&mut server, conn, &msg),
     };
     if let Some(result) = result {

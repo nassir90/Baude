@@ -1,0 +1,10 @@
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "off"
+
+[alias]
+build-cached = ["build", "--locked", "--workspace", "--config", 'build.rustc-wrapper="sccache"']
+build-mold = ["build", "--locked", "--workspace", "--config", 'target.aarch64-unknown-linux-gnu.rustflags=["-C", "link-arg=-fuse-ld=mold"]']
+
+[env]
+SCCACHE_ALLOW_INCREMENTAL = "1"

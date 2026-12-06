@@ -1,0 +1,70 @@
+use baude_wire::{
+    Kind, Message, decode_line, encode_line,
+    types::{Claude, Error, Hello, HelloReply, Input, Open, PeekReply, QueueChanged, Sessions},
+};
+use serde_json::{Value, json};
+
+const SESSION_FIXTURE: &str = include_str!("../../../tests/parity/fixtures/sessions.json");
+const TRANSCRIPT_FIXTURE: &str = include_str!("../../../tests/parity/fixtures/tools.jsonl");
+
+fn roundtrip<T: Message>(json: &Value) -> T {
+    let line = format!("{json}\n");
+    let message = decode_line::<T>(line.as_bytes()).unwrap();
+    let encoded = encode_line(&message).unwrap();
+    assert_eq!(encoded.last(), Some(&b'\n'));
+    assert_eq!(&serde_json::from_slice::<Value>(&encoded).unwrap(), json);
+    message
+}
+
+#[test]
+fn same_operation_in_different_directions() {
+    assert_eq!(Hello::OP, HelloReply::OP);
+    assert_eq!(Hello::KIND, Kind::Request);
+    assert_eq!(HelloReply::KIND, Kind::Reply);
+    let request = roundtrip::<Hello>(&json!({"op":"hello","as":"é","req":null}));
+    let reply = roundtrip::<HelloReply>(&json!({"op":"hello"}));
+    assert_eq!(request.req, Some(None));
+    assert_eq!(reply.req, None);
+    assert!(decode_line::<Hello>(br#"{"op":"ping"}"#).is_err());
+    assert!(decode_line::<Hello>(br#"{"op":"hello","here":null}"#).is_err());
+    assert!(decode_line::<Hello>(br#"{"op":"hello","unknown":1}"#).is_err());
+    roundtrip::<PeekReply>(&json!({"op":"peek","session":"s","browser":null,"terminal":null}));
+    assert!(decode_line::<PeekReply>(br#"{"op":"peek","session":"s","browser":null}"#).is_err());
+}
+
+#[test]
+fn existing_parity_fixtures_round_trip_as_wire_events() {
+    let mut fixture: Value = serde_json::from_str(SESSION_FIXTURE).unwrap();
+    let sessions = fixture["sessions"].as_array_mut().unwrap();
+    for session in sessions.iter_mut() {
+        let session = session.as_object_mut().unwrap();
+        let folder = session.remove("folder").unwrap();
+        session.insert("cwd".into(), folder);
+        session.remove("ago");
+    }
+    roundtrip::<Sessions>(&json!({"op":"sessions","sessions":sessions}));
+
+    for line in TRANSCRIPT_FIXTURE.lines() {
+        let record: Value = serde_json::from_str(line).unwrap();
+        roundtrip::<Claude>(&json!({"op":"claude","session":sessions[0]["id"],"msg":record}));
+    }
+}
+
+#[test]
+fn open_extensions_and_nested_union_round_trip() {
+    roundtrip::<Input>(&json!({
+        "op":"input",
+        "session":"s",
+        "msg":{"type":"user","message":{"content":[{"type":"text","text":"Olá"}]}},
+        "trace":{"id":"a","span":"b","parent":null,"future":{"sampled":true}},
+    }));
+    roundtrip::<QueueChanged>(&json!({
+        "op":"queue_changed",
+        "session":"s",
+        "queue":{"rev":1,"turns":[{"id":"q","text":"a","content":[{"type":"text","text":"a"}]}]},
+    }));
+    roundtrip::<Error>(
+        &json!({"op":"error","code":"invalid_data_type","error":"invalid data type","req":3}),
+    );
+    roundtrip::<Open>(&json!({"op":"open","to":"h","t":17,"from":"another"}));
+}

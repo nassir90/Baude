@@ -1,0 +1,16 @@
+[package]
+name = "baude-wire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+heck = "0.5"
+proc-macro2 = "1"
+quote = "1"
+serde_json.workspace = true

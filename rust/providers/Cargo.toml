@@ -1,0 +1,13 @@
+[package]
+name = "baude-providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+provider-runtime = ["dep:backon", "dep:tokio"]
+
+[dependencies]
+backon = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }

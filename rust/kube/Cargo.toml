@@ -1,0 +1,13 @@
+[package]
+name = "baude-kube"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+kubernetes = ["dep:k8s-openapi", "dep:kube"]
+
+[dependencies]
+k8s-openapi = { workspace = true, optional = true }
+kube = { workspace = true, optional = true }

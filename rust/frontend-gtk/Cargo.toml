@@ -1,0 +1,15 @@
+[package]
+name = "frontend-gtk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+gtk = ["dep:gtk4", "dep:libadwaita"]
+
+[dependencies]
+baude-theme.workspace = true
+client-core.workspace = true
+gtk4 = { workspace = true, optional = true }
+libadwaita = { workspace = true, optional = true }

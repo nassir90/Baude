@@ -1481,6 +1481,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 {
                     session.meta["cli_id"] = json!(cli);
                     session.meta.as_object_mut().unwrap().shift_remove("path");
+                    let _ = session.save(&server.dir);
                 }
                 if matches!(kind.as_str(), "assistant" | "stream_event")
                     && msg["parent_tool_use_id"].is_null()
@@ -1524,8 +1525,14 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         }
                     }
                 }
-                let _ = session.rescan(&server.dir);
-                let _ = session.save(&server.dir);
+                // (as Python: kept on disk as claude changes what it's in, and at a turn's end; a stream event
+                // writes nothing to its transcript either)
+                if kind != "stream_event" {
+                    let _ = session.rescan(&server.dir);
+                }
+                if kind == "result" {
+                    let _ = session.save(&server.dir);
+                }
                 server.session_event(
                     &session,
                     json!({"op":"claude","session":sid,"msg":msg}),

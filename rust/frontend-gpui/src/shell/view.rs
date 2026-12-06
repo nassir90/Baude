@@ -2,17 +2,16 @@
 //! panel, in the Python app's layout (baudewindow.py, sessionsidebar.py, chatview.py, composerview.py, sidepanel.py)
 //! and sizes (schema/tokens), dressed by the theme's skin where it has one.
 
-use std::{collections::BTreeSet, rc::Rc};
+use std::rc::Rc;
 
 use client_core::{
     chat::{self, ChatSetting},
     copy::say,
     desktop::{self, Dot},
-    history::{self, ChatBlock},
     wire::types::SessionState,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Corner, Div, FontWeight, Hsla, InteractiveElement,
+    AnyElement, ClickEvent, Context, Corner, Div, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, Window, anchored, deferred, div, img, list, prelude::FluentBuilder, px, relative,
     svg,
@@ -21,7 +20,6 @@ use gpui_component::{
     ActiveTheme, IconName, Selectable, Sizable, ThemeMode, TitleBar,
     button::{Button, ButtonVariants},
     input::Input,
-    text::{TextView, TextViewStyle},
 };
 
 use super::{
@@ -89,15 +87,12 @@ const PANEL_WIDTH: f32 = 362.;
 struct Metrics {
     body: f32,
     caption: f32,
-    mono: f32,
     bar: f32,
     chat_max: f32,
     chat_tighten: f32,
     chat_h: f32,
     message: f32,
-    bubble: f32,
     card: f32,
-    code: f32,
     composer: f32,
 }
 
@@ -111,15 +106,12 @@ impl Metrics {
         Self {
             body: n("font.body", 15.),
             caption: n("font.caption", 12.5),
-            mono: n("font.mono", 13.5),
             bar: n("gap.bar", 46.),
             chat_max: n("gap.chat-max", 860.),
             chat_tighten: n("gap.chat-tighten", 600.),
             chat_h: n("gap.chat-h", 16.),
             message: n("gap.message", 8.),
-            bubble: n("radius.bubble", 12.),
             card: n("radius.card", 8.),
-            code: n("radius.code", 6.),
             composer: n("radius.composer", 12.),
         }
     }
@@ -211,6 +203,17 @@ impl Render for Shell {
                 ),
             )
             .children(dismiss)
+            .children(self.lightbox.as_ref().map(|lb| {
+                let entity = cx.entity().downgrade();
+                lb.view(
+                    window.viewport_size(),
+                    Rc::new(move |what, window, cx| {
+                        let _ = entity.update(cx, |this, cx| this.lightbox_act(what, window, cx));
+                    }),
+                )
+            }))
+            .track_focus(&self.transcript_focus)
+            .on_key_down(cx.listener(|this, event, window, cx| this.transcript_key(event, window, cx)))
     }
 }
 
@@ -261,7 +264,7 @@ impl Shell {
             (w - left - right).max(1.),
             (h - metrics.bar - 8.).max(1.),
         );
-        let home = self.history.blocks.is_empty();
+        let home = self.history.items.is_empty();
         let shot = if home {
             baude_scene::Shot::Home
         } else {
@@ -1028,20 +1031,45 @@ impl Shell {
             metrics.chat_tighten,
         );
         let history = Rc::clone(&self.history);
+        let rows = Rc::clone(&self.rows);
         let entity = cx.entity().downgrade();
-        let disclosed = self.disclosed.clone();
-        let dark = theme.mode.is_dark();
-        let transcript = list(self.list.clone(), move |index, window, cx| {
-            transcript_item(
-                &history.blocks[index],
-                index,
-                &disclosed,
-                &entity,
-                metrics,
-                dark,
-                window,
-                cx,
-            )
+        let chat = self.current().cloned();
+        let folder = chat.as_ref().and_then(|c| c.cwd.clone().flatten()).map(std::path::PathBuf::from);
+        let mine = self.view.selected_chat.as_ref().is_none_or(|item| self.frame.local.as_deref() == Some(item.host.as_str()));
+        let ctx = super::transcript::Ctx {
+            paths: client_core::transcript::Paths {
+                base: folder.clone(),
+                home: if mine { self.home.clone().map(std::path::PathBuf::from) } else { None },
+                // (another host's paths: not looked for here, so not made links)
+                remote: (!mine).then(|| std::sync::Arc::new(|_: &str| false) as _),
+            },
+            repo: folder.filter(|_| mine).and_then(|f| client_core::transcript::links::repo_of(&f)),
+            open: Rc::clone(&self.opened),
+            act: Rc::new(move |act, window, cx| {
+                let _ = entity.update(cx, |this, cx| this.act(act, window, cx));
+            }),
+            look: super::transcript::Look::of(&self.package, &theme, f32::from(window.viewport_size().height) - metrics.bar - 120.),
+            claude: chat
+                .as_ref()
+                .and_then(|c| c.model.clone().flatten())
+                .is_none_or(|m| client_core::models::program(&m) == "claude"),
+            artifacts: Rc::new(history.artifacts.clone()),
+            focus: self.transcript_focus.clone(),
+            can_revert: chat.as_ref().is_some_and(|c| c.state != Some(SessionState::Working))
+                && chat.as_ref().and_then(|c| c.model.clone().flatten()).is_none_or(|m| client_core::models::program(&m) == "claude"),
+            row: 0,
+        };
+        let transcript = list(self.list.clone(), move |index, _window, _cx| {
+            let ctx = super::transcript::Ctx { row: index, ..ctx.clone() };
+            let Some(row) = rows.get(index) else { return div().into_any_element() };
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .px(px(metrics.chat_h))
+                .py(px(metrics.message / 2.))
+                .child(div().w_full().max_w(px(metrics.chat_max)).child(super::transcript::row(&history, row, &ctx)))
+                .into_any_element()
         })
         .flex_1()
         .min_h_0()
@@ -1054,7 +1082,7 @@ impl Shell {
         let glass = skin.look.glass.filter(|_| skin.scened());
         // (as themeskin's scene-home rules: while the chat's empty the inside's left clear, a stage for the tree, and
         // the composer sits on glass; once it has something the inside is glass, the scene behind it)
-        let home = glass.is_some() && self.history.blocks.is_empty();
+        let home = glass.is_some() && self.history.items.is_empty();
         let mut inside = column()
             .flex_1()
             .rounded(px(4.))
@@ -1191,7 +1219,7 @@ impl Shell {
             })
             .child(format!("${cost:.4}"))
             .child(meter);
-        let empty = self.history.blocks.is_empty();
+        let empty = self.history.items.is_empty();
         inside = inside
             .child(if empty {
                 let greeting = skin.look.greets.then(|| {
@@ -1483,174 +1511,4 @@ fn menu_button(
         .w_full()
         .justify_start()
         .when(selected, |button| button.selected(true))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn transcript_item(
-    item: &ChatBlock,
-    index: usize,
-    disclosed: &BTreeSet<(usize, &'static str)>,
-    shell: &gpui::WeakEntity<Shell>,
-    metrics: Metrics,
-    dark: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let theme = cx.theme().clone();
-    let markdown = |id: &'static str, text: &str, window: &mut Window, cx: &mut App| {
-        let mono = theme.mono_font_family.clone();
-        let code_bg = theme.foreground.opacity(0.06);
-        let dim = theme.muted_foreground;
-        let mut style = TextViewStyle::default()
-            .paragraph_gap(gpui::rems(0.35))
-            .heading_font_size(move |level, _| {
-                px(match level {
-                    1 => 22.,
-                    2 => 18.,
-                    3 => 16.,
-                    _ => 15.,
-                })
-            });
-        style.is_dark = dark;
-        if dark {
-            style.highlight_theme =
-                gpui_component::highlighter::HighlightTheme::default_dark().clone();
-        }
-        let mut refinement = gpui::StyleRefinement::default();
-        refinement.background = Some(code_bg.into());
-        TextView::markdown((id, index), text.to_owned(), window, cx)
-            .selectable(true)
-            .style(style.code_block(refinement))
-            .code_block_actions(move |block, _, _| {
-                let code = block.code();
-                let id = SharedString::from(format!("copy:{:x}", fxhash(&code)));
-                row()
-                    .gap(px(6.))
-                    .text_size(px(11.))
-                    .text_color(dim)
-                    .font_family(mono.clone())
-                    .children(block.lang().map(|lang| div().child(lang)))
-                    .child(
-                        div()
-                            .id(id)
-                            .cursor_pointer()
-                            .child(icon("adwaita/edit-copy-symbolic.svg").text_color(dim))
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                    code.to_string(),
-                                ))
-                            }),
-                    )
-            })
-    };
-    let item = match item {
-        ChatBlock::User(text) => row().justify_end().child(
-            div()
-                .max_w(relative(0.86))
-                .rounded(px(metrics.bubble))
-                .bg(theme.primary.opacity(0.15))
-                .px(px(12.))
-                .py(px(8.))
-                .child(markdown("user", text, window, cx)),
-        ),
-        ChatBlock::Reply(text) => column().child(markdown("reply", text, window, cx)),
-        ChatBlock::Thinking(text) => column()
-            .opacity(0.62)
-            .child(markdown("thinking", text, window, cx)),
-        ChatBlock::Tool(tool) => {
-            let pill = |key: &'static str| {
-                let shell = shell.clone();
-                let open = disclosed.contains(&(index, key));
-                let label = say(key, &[]);
-                div()
-                    .id((key, index))
-                    .px(px(7.))
-                    .py(px(1.))
-                    .rounded(px(4.))
-                    .text_size(px(metrics.body * 0.85 * 0.9))
-                    .font_weight(FontWeight::BOLD)
-                    .cursor_pointer()
-                    .bg(theme.foreground.opacity(if open { 0.18 } else { 0.1 }))
-                    .child(label)
-                    .on_click(move |_, _, cx| {
-                        let _ = shell.update(cx, |this, cx| {
-                            if !this.disclosed.remove(&(index, key)) {
-                                this.disclosed.insert((index, key));
-                            }
-                            cx.notify();
-                        });
-                    })
-            };
-            let input_label = history::input_key(&tool.name);
-            let mut card = column()
-                .gap(px(4.))
-                .px(px(10.))
-                .py(px(6.))
-                .border_1()
-                .border_color(if tool.failed {
-                    theme.danger
-                } else {
-                    theme.border
-                })
-                .rounded(px(metrics.card))
-                .child(
-                    row()
-                        .gap(px(6.))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .font_weight(FontWeight::BOLD)
-                                .child(history::tool_label(&tool.name)),
-                        )
-                        .when(!tool.description.is_empty(), |el| {
-                            el.child(
-                                div()
-                                    .truncate()
-                                    .text_color(theme.muted_foreground)
-                                    .child(tool.description.clone()),
-                            )
-                        })
-                        .child(pill(input_label))
-                        .when(tool.output.is_some(), |el| el.child(pill("meta.output"))),
-                );
-            if disclosed.contains(&(index, input_label)) {
-                card = card.child(code_box(&tool.body, metrics, &theme));
-            }
-            if disclosed.contains(&(index, "meta.output"))
-                && let Some(output) = &tool.output
-            {
-                card = card.child(code_box(output, metrics, &theme));
-            }
-            card
-        }
-    };
-    div()
-        .w_full()
-        .flex()
-        .justify_center()
-        .px(px(metrics.chat_h))
-        .py(px(metrics.message / 2.))
-        .child(div().w_full().max_w(px(metrics.chat_max)).child(item))
-        .into_any_element()
-}
-
-fn code_box(text: &str, metrics: Metrics, theme: &gpui_component::Theme) -> impl IntoElement {
-    div()
-        .id(SharedString::from(format!("code:{:x}", fxhash(text))))
-        .max_h(px(320.))
-        .overflow_y_scroll()
-        .rounded(px(metrics.code))
-        .bg(theme.foreground.opacity(0.06))
-        .p(px(8.))
-        .font_family(theme.mono_font_family.clone())
-        .text_size(px(metrics.mono))
-        .child(text.to_owned())
-}
-
-/// A short id for a piece of text (element ids for code boxes and their copy buttons).
-fn fxhash(text: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
 }

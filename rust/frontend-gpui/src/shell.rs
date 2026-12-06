@@ -2,7 +2,7 @@
 //! skin.rs.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -15,7 +15,7 @@ use client_core::{
     connection::Identity,
     desktop::{self, SidebarGroup},
     disk,
-    history::ChatHistory,
+    transcript::{History, Item, Row},
     models::ModelChoices,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, ViewState},
@@ -196,7 +196,16 @@ struct Shell {
     home: Option<String>,
     new_host: Option<String>,
     frame: Frame,
-    history: Rc<ChatHistory>,
+    history: Rc<History>,
+    /// Its rows (History::rows), and what each was drawn from, to redraw only what changed.
+    rows: Rc<Vec<Row>>,
+    drawn_rows: Vec<(Row, Vec<Item>)>,
+    /// What's been opened in the transcript (a card's toggles, a group, a summary), by key.
+    opened: Rc<std::cell::RefCell<std::collections::HashSet<String>>>,
+    /// The large view of a chat's pictures, while it's open.
+    lightbox: Option<transcript::Lightbox>,
+    /// Focused by a click in the transcript's text: ⌘C / Ctrl+C there copies what's selected.
+    transcript_focus: gpui::FocusHandle,
     /// The chat history is of; for one read from disk, the file's (modified, length) when read.
     history_key: Option<HostItem>,
     disk_stamp: Option<(std::time::SystemTime, u64)>,
@@ -204,7 +213,6 @@ struct Shell {
     disk: Rc<Vec<Session>>,
     window: gpui::AnyWindowHandle,
     list: ListState,
-    disclosed: BTreeSet<(usize, &'static str)>,
     attached: Option<HostItem>,
     failure: Option<String>,
     pending: bool,
@@ -310,13 +318,17 @@ impl Shell {
             home: std::env::var("HOME").ok(),
             new_host: None,
             frame: Frame::default(),
-            history: Rc::new(ChatHistory::default()),
+            history: Rc::new(History::default()),
+            rows: Rc::default(),
+            drawn_rows: Vec::new(),
+            opened: Rc::default(),
+            lightbox: None,
+            transcript_focus: cx.focus_handle(),
             history_key: None,
             disk_stamp: None,
             disk: Rc::new(disk::list()),
             window: window.window_handle(),
             list: ListState::new(0, ListAlignment::Top, px(800.)),
-            disclosed: BTreeSet::new(),
             attached: None,
             failure: None,
             pending: false,
@@ -477,8 +489,8 @@ impl Shell {
                 current,
                 problems,
             };
-            // the open chat's transcript: only what came of it since taken in (ChatHistory::update)
-            let before = self.history.blocks.len();
+            // the open chat's transcript: only what came of it since taken in (History::update)
+            let before = self.rows.len();
             let taken = selected.as_ref().and_then(|chat| {
                 let transcript = state
                     .hosts
@@ -488,7 +500,7 @@ impl Shell {
                     .get(&chat.id)?;
                 let fresh = self.history_key.as_ref() != Some(chat);
                 if fresh {
-                    self.history = Rc::new(ChatHistory::default());
+                    self.history = Rc::new(History::default());
                     self.history_key = Some(chat.clone());
                     self.disk_stamp = None;
                 }
@@ -500,8 +512,9 @@ impl Shell {
         self.frame = frame;
         // one the host doesn't list: read from its file on disk, again when it changes
         let taken = taken.or_else(|| self.from_disk());
-        if let Some((fresh, grew)) = taken {
-            let now = self.history.blocks.len();
+        if let Some((fresh, _grew)) = taken {
+            let keep = self.take_rows(fresh);
+            let now = self.rows.len();
             if fresh {
                 // (opened at its newest, as the Python chat is)
                 self.list.reset(now);
@@ -510,9 +523,8 @@ impl Shell {
                     item_ix: now,
                     offset_in_item: px(0.),
                 });
-            } else if grew {
-                // (the last block again too: a reply streaming in grows in place)
-                let keep = before.saturating_sub(1).min(now);
+            } else if keep < before || keep < now {
+                // (from the first row that changed: a reply streaming in grows in place)
                 self.list.splice(keep..before, now - keep);
             }
         }
@@ -533,6 +545,34 @@ impl Shell {
         cx.notify();
     }
 
+    /// The history's rows taken in (the asks its host lists put on their calls, a saved chat's running calls
+    /// settled): how many rows from the start are as they were drawn (all of them, if fresh: none).
+    fn take_rows(&mut self, fresh: bool) -> usize {
+        let chat = self.current().cloned();
+        let asks: Vec<(String, Option<String>, Option<serde_json::Value>)> = chat
+            .as_ref()
+            .and_then(|c| c.asks.clone())
+            .into_iter()
+            .flatten()
+            .map(|a| {
+                let input = a.input.flatten().map(|m| serde_json::Value::Object(m.into_iter().collect()));
+                (a.request_id, a.tool.flatten(), input)
+            })
+            .collect();
+        let history = Rc::make_mut(&mut self.history);
+        history.set_asks(&asks);
+        if chat.as_ref().is_none_or(|c| c.state != Some(client_core::wire::types::SessionState::Working)) {
+            history.settle();
+        }
+        let rows = history.rows();
+        let now: Vec<(Row, Vec<Item>)> =
+            rows.iter().map(|r| (r.clone(), r.items().iter().map(|i| history.items[*i].clone()).collect())).collect();
+        let keep = if fresh { 0 } else { self.drawn_rows.iter().zip(&now).take_while(|(a, b)| a == b).count() };
+        self.rows = Rc::new(rows);
+        self.drawn_rows = now;
+        keep
+    }
+
     /// The open chat's history read from its transcript on disk, for a chat its host doesn't list: (fresh, grew), or
     /// None if it isn't one.
     fn from_disk(&mut self) -> Option<(bool, bool)> {
@@ -551,7 +591,7 @@ impl Shell {
             return Some((false, false));
         }
         let transcript = disk::transcript(std::path::Path::new(&path))?;
-        self.history = Rc::new(ChatHistory::read(&transcript));
+        self.history = Rc::new(History::read(&transcript));
         self.history_key = Some(chat);
         self.disk_stamp = Some(stamp);
         Some((true, true))
@@ -629,7 +669,7 @@ impl Shell {
             None => false,
         };
         let empty_ready = self.view.selected_chat.is_some()
-            && self.history.blocks.is_empty()
+            && self.history.items.is_empty()
             && self
                 .frame
                 .current
@@ -668,8 +708,8 @@ impl Shell {
                 .update(cx, |input, cx| input.set_value(draft, window, cx));
             self.view.open_chat(chat);
             self.failure = None;
-            self.disclosed.clear();
-            self.history = Rc::new(ChatHistory::default());
+            self.opened.borrow_mut().clear();
+            self.history = Rc::new(History::default());
             self.history_key = None;
             self.list.reset(0);
             self.refresh(cx);
@@ -726,7 +766,7 @@ impl Shell {
                             id: session.id,
                         };
                         this.view.open_chat(chat.clone());
-                        this.history = Rc::new(ChatHistory::default());
+                        this.history = Rc::new(History::default());
                         this.history_key = None;
                         this.list.reset(0);
                         this.refresh(cx);

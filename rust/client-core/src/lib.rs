@@ -10,7 +10,6 @@ pub mod disk;
 mod files;
 pub mod format;
 pub mod glossary;
-pub mod history;
 pub mod hosts;
 pub mod model_menus;
 pub mod models;

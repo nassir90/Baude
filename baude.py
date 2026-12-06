@@ -301,29 +301,23 @@ class BaudeApp(Adw.Application):
         daemon(False)
 
     def update_now(self, win):
-        """The bar clicked: restarted now. Nothing running: straight away; what's running, stopped: said first, and
-        asked."""
-        why = [w for w in self.update_blockers() if w != wording.say("window.blocker_using")]
+        """The bar clicked: restarted now. Nothing running: straight away; else what it waits for shown first
+        (meshui.restart_dialog, This Mac's host process's restart with Baude's own blockers under it): Restart, once
+        nothing runs; Force Restart, now."""
+        own = [w for w in self.update_blockers() if w != wording.say("window.blocker_using")
+               and not w.startswith(f"{THIS_MACHINE}'s host process")]
+        host = local_host()
+        held = bool(host is not None and host.info.get("update"))
 
-        def go():
-            host = local_host()
-            held = bool(host is not None and host.info.get("update"))  # (its commands said above, if it's held)
+        def go(now=held):
             if self.updater is not None and self.updater.pending():  # (the daemon always brought along)
                 self.updater.apply(lambda note: meshui.update_daemon(
-                    local_host(), note.get("to"), win.restart_host, lambda: self.restart(note), now=held))
+                    local_host(), note.get("to"), win.restart_host, lambda: self.restart(note), now=now))
             elif held:
-                win.restart_host(now=True)  # (it starts again on the new version, and comes back)
-        if not why:
+                win.restart_host(now=now)  # (it starts again on the new version, and comes back)
+        if not own and not held:
             return go()
-        dlg = Adw.AlertDialog(heading=wording.say("window.restart_now_heading"), default_response="cancel",
-                              close_response="cancel",
-                              body="The new version is picked up now. These are stopped, and their chats can be "
-                                   "continued after:\n" + "\n".join(f"• {w}" for w in why))
-        dlg.add_response("cancel", wording.say("common.cancel"))
-        dlg.add_response("go", wording.say("window.restart_now"))
-        dlg.set_response_appearance("go", Adw.ResponseAppearance.DESTRUCTIVE)
-        dlg.connect("response", lambda _d, r: r == "go" and go())
-        dlg.present(win)
+        meshui.restart_dialog(host, win, go, lambda b: win.see_blocker(host, b), own=own)
 
     def restart(self, updated=None):
         """This process replaced by a fresh baude (a new version picked up) that puts back every window as it was

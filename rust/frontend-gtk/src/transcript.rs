@@ -10,18 +10,18 @@ use std::{
     sync::atomic::{AtomicI32, Ordering},
 };
 
+use adw::prelude::AnimationExt;
 use client_core::{
     copy::say,
     transcript::{
-        self as model, Attachment, Compaction, History, InputPart, Item, Link, Paths, Picture, Row, Summary,
-        ToolCall, ToolState, Turn,
+        self as model, Attachment, Compaction, History, InputPart, Item, Link, Paths, Picture, Row,
+        Summary, ToolCall, ToolState, Turn,
         highlight::{self, Tok},
         links::{PrState, pr_state},
         markdown::{self, Block, Span},
         tool,
     },
 };
-use adw::prelude::AnimationExt;
 use gtk::{gdk, glib, pango, prelude::*};
 use gtk4 as gtk;
 use libadwaita as adw;
@@ -123,7 +123,10 @@ fn markup_of(spans: &[Span], links: &mut Vec<Link>, ctx: &Ctx) -> String {
         if let Some(link) = &span.link {
             let n = links.len();
             links.push(link.clone());
-            let title = link.tooltip().map(|t| format!(" title=\"{}\"", escape(&t))).unwrap_or_default();
+            let title = link
+                .tooltip()
+                .map(|t| format!(" title=\"{}\"", escape(&t)))
+                .unwrap_or_default();
             match link {
                 Link::Pr { repo, number, .. } => {
                     let state = pr_state(repo, *number);
@@ -171,7 +174,10 @@ pub fn sel_label(markup: &str, links: Vec<Link>, ctx: &Ctx) -> gtk::Widget {
     {
         let (links, actions) = (Rc::clone(&links), Rc::clone(&ctx.actions));
         label.connect_activate_link(move |_, uri| {
-            if let Some(link) = uri.strip_prefix('L').and_then(|n| n.parse::<usize>().ok()).and_then(|n| links.get(n))
+            if let Some(link) = uri
+                .strip_prefix('L')
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| links.get(n))
             {
                 actions.open_link(link);
             }
@@ -193,9 +199,16 @@ fn link_menu(label: &gtk::Label, links: &Rc<Vec<Link>>) {
     let click = gtk::GestureClick::builder().button(3).build();
     let links = Rc::clone(links);
     click.connect_pressed(move |gesture, _, x, y| {
-        let Some(label) = gesture.widget().and_downcast::<gtk::Label>() else { return };
-        let Some(uri) = uri_at(&label, x, y) else { return };
-        let Some(link) = uri.strip_prefix('L').and_then(|n| n.parse::<usize>().ok()).and_then(|n| links.get(n))
+        let Some(label) = gesture.widget().and_downcast::<gtk::Label>() else {
+            return;
+        };
+        let Some(uri) = uri_at(&label, x, y) else {
+            return;
+        };
+        let Some(link) = uri
+            .strip_prefix('L')
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| links.get(n))
         else {
             return;
         };
@@ -203,7 +216,10 @@ fn link_menu(label: &gtk::Label, links: &Rc<Vec<Link>>) {
         let menu = gtk::Popover::builder().has_arrow(false).build();
         let col = column(0);
         for (word, copied) in link.menu() {
-            let button = gtk::Button::builder().label(&word).css_classes(["flat"]).build();
+            let button = gtk::Button::builder()
+                .label(&word)
+                .css_classes(["flat"])
+                .build();
             let menu_ = menu.clone();
             button.connect_clicked(move |b| {
                 b.clipboard().set_text(&copied);
@@ -231,7 +247,10 @@ fn uri_at(label: &gtk::Label, x: f64, y: f64) -> Option<String> {
     if !inside {
         return None;
     }
-    let (text, _) = pango::parse_markup(&label.label(), '\0').ok().map(|(_, t, _)| (t, ())).unwrap_or_default();
+    let (text, _) = pango::parse_markup(&label.label(), '\0')
+        .ok()
+        .map(|(_, t, _)| (t, ()))
+        .unwrap_or_default();
     let _ = text;
     // (the label's markup read for its links' byte ranges, as markup_links does)
     let markup = label.label();
@@ -279,7 +298,10 @@ fn uri_at(label: &gtk::Label, x: f64, y: f64) -> Option<String> {
 /// patch drawn there over the label (refkinds.LinkLabel).
 fn pills(label: &gtk::Label, links: &Rc<Vec<Link>>) -> gtk::Widget {
     let text = label.text();
-    let size = (label.pango_context().font_description().map_or(15.0 * pango::SCALE as f64, |f| f.size() as f64)
+    let size = (label
+        .pango_context()
+        .font_description()
+        .map_or(15.0 * pango::SCALE as f64, |f| f.size() as f64)
         / pango::SCALE as f64)
         .max(8.0)
         * 0.9;
@@ -288,7 +310,12 @@ fn pills(label: &gtk::Label, links: &Rc<Vec<Link>>) -> gtk::Widget {
     let marks: Vec<usize> = text.match_indices(PILL_MARK).map(|(i, _)| i).collect();
     for (k, at) in marks.iter().enumerate() {
         let width = if k % 2 == 0 { logo + 3 } else { 5 };
-        let rect = pango::Rectangle::new(0, -size as i32 * pango::SCALE, width * pango::SCALE, size as i32 * pango::SCALE);
+        let rect = pango::Rectangle::new(
+            0,
+            -size as i32 * pango::SCALE,
+            width * pango::SCALE,
+            size as i32 * pango::SCALE,
+        );
         let mut shape = pango::AttrShape::new(&rect, &rect);
         shape.set_start_index(*at as u32);
         shape.set_end_index((*at + PILL_MARK.len_utf8()) as u32);
@@ -316,7 +343,11 @@ fn pills(label: &gtk::Label, links: &Rc<Vec<Link>>) -> gtk::Widget {
             let a = layout.index_to_pos(*open as i32);
             let b = layout.index_to_pos(*close as i32);
             let s = pango::SCALE as f64;
-            let (x0, y0, h) = (ox as f64 + a.x() as f64 / s, oy as f64 + a.y() as f64 / s, a.height() as f64 / s);
+            let (x0, y0, h) = (
+                ox as f64 + a.x() as f64 / s,
+                oy as f64 + a.y() as f64 / s,
+                a.height() as f64 / s,
+            );
             let x1 = ox as f64 + (b.x() + b.width()) as f64 / s;
             if (b.y() - a.y()).abs() > a.height() / 2 {
                 continue;
@@ -330,17 +361,39 @@ fn pills(label: &gtk::Label, links: &Rc<Vec<Link>>) -> gtk::Widget {
             cr.new_sub_path();
             cr.arc(x1 - r, top + r, r, -std::f64::consts::FRAC_PI_2, 0.0);
             cr.arc(x1 - r, bottom - r, r, 0.0, std::f64::consts::FRAC_PI_2);
-            cr.arc(x0 + r, bottom - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
-            cr.arc(x0 + r, top + r, r, std::f64::consts::PI, 1.5 * std::f64::consts::PI);
+            cr.arc(
+                x0 + r,
+                bottom - r,
+                r,
+                std::f64::consts::FRAC_PI_2,
+                std::f64::consts::PI,
+            );
+            cr.arc(
+                x0 + r,
+                top + r,
+                r,
+                std::f64::consts::PI,
+                1.5 * std::f64::consts::PI,
+            );
             cr.close_path();
-            cr.set_source_rgba(color.red() as f64, color.green() as f64, color.blue() as f64, 0.16);
+            cr.set_source_rgba(
+                color.red() as f64,
+                color.green() as f64,
+                color.blue() as f64,
+                0.16,
+            );
             let _ = cr.fill();
             // (git's merge logo: two branch ends, one bending into the other: schema/icons/links/merge.svg)
             let scale = (bottom - top) * 0.8 / 16.0;
             cr.save().ok();
             cr.translate(x0 + 4.0, top + (bottom - top) * 0.1);
             cr.scale(scale, scale);
-            cr.set_source_rgba(color.red() as f64, color.green() as f64, color.blue() as f64, color.alpha() as f64);
+            cr.set_source_rgba(
+                color.red() as f64,
+                color.green() as f64,
+                color.blue() as f64,
+                color.alpha() as f64,
+            );
             cr.set_line_width(1.35);
             for (cx, cy) in [(4.6, 3.3), (4.6, 12.7), (11.6, 9.0)] {
                 cr.new_sub_path();
@@ -383,8 +436,15 @@ pub fn markdown_blocks(blocks: &[Block], ctx: &Ctx) -> gtk::Box {
                 w.add_css_class(&format!("md-h{}", (*level).min(3)));
                 w
             }
-            Block::Item { depth, marker, spans } => {
-                let row = gtk::Box::builder().spacing(6).margin_start(6 + 18 * *depth as i32).build();
+            Block::Item {
+                depth,
+                marker,
+                spans,
+            } => {
+                let row = gtk::Box::builder()
+                    .spacing(6)
+                    .margin_start(6 + 18 * *depth as i32)
+                    .build();
                 let mark = gtk::Label::builder()
                     .label(marker.as_str())
                     .yalign(0.0)
@@ -403,7 +463,11 @@ pub fn markdown_blocks(blocks: &[Block], ctx: &Ctx) -> gtk::Box {
                 w.add_css_class("md-quote");
                 w
             }
-            Block::Rule => gtk::Separator::builder().margin_top(4).margin_bottom(4).build().upcast(),
+            Block::Rule => gtk::Separator::builder()
+                .margin_top(4)
+                .margin_bottom(4)
+                .build()
+                .upcast(),
             Block::Code { lang, text } => code_block(text, lang, lang, "", false).upcast(),
             Block::Table(rows) => markdown_table(rows, ctx).upcast(),
             Block::Image { alt, src } => markdown_image(alt, src, ctx),
@@ -416,15 +480,27 @@ pub fn markdown_blocks(blocks: &[Block], ctx: &Ctx) -> gtk::Box {
 /// A table (markdownview.markdown_table): its header bold on the raised fill, faint rules between rows, columns over
 /// 40 characters sharing the width and wrapping, sideways scrolling when it still can't fit.
 fn markdown_table(rows: &[Vec<Vec<Span>>], ctx: &Ctx) -> gtk::ScrolledWindow {
-    let grid = gtk::Grid::builder().halign(gtk::Align::Start).css_classes(["md-table"]).build();
+    let grid = gtk::Grid::builder()
+        .halign(gtk::Align::Start)
+        .css_classes(["md-table"])
+        .build();
     let width = rows.iter().map(Vec::len).max().unwrap_or(0);
     let long: Vec<bool> = (0..width)
-        .map(|c| rows.iter().any(|r| r.get(c).is_some_and(|cell| markdown::plain(cell).chars().count() > 40)))
+        .map(|c| {
+            rows.iter().any(|r| {
+                r.get(c)
+                    .is_some_and(|cell| markdown::plain(cell).chars().count() > 40)
+            })
+        })
         .collect();
     for (r, cells) in rows.iter().enumerate() {
         for c in 0..width {
             let cell = cells.get(c).cloned().unwrap_or_default();
-            let w = spans_label(&cell, ctx, |m| if r == 0 { format!("<b>{m}</b>") } else { m });
+            let w = spans_label(
+                &cell,
+                ctx,
+                |m| if r == 0 { format!("<b>{m}</b>") } else { m },
+            );
             if let Some(label) = w.downcast_ref::<gtk::Label>() {
                 label.set_wrap(long[c]);
                 if long[c] {
@@ -460,7 +536,10 @@ fn markdown_image(alt: &str, src: &str, ctx: &Ctx) -> gtk::Widget {
         && let Ok(data) = std::fs::read(&path)
         && let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(data.clone()))
     {
-        let link = Link::File { path: path.clone(), line: None };
+        let link = Link::File {
+            path: path.clone(),
+            line: None,
+        };
         let markup = format!(
             "<a href=\"L0\" title=\"{}\">{}</a>",
             glib::markup_escape_text(&say("images.open_with_default_app", &[])),
@@ -472,8 +551,19 @@ fn markdown_image(alt: &str, src: &str, ctx: &Ctx) -> gtk::Widget {
             l.set_wrap(false);
         }
         col.append(&line);
-        let picture = Picture { data: data.into(), path: Some(path), media_type: None };
-        col.append(&picture_widget(&texture, &picture, vec![picture.clone()], 0, ctx, alt));
+        let picture = Picture {
+            data: data.into(),
+            path: Some(path),
+            media_type: None,
+        };
+        col.append(&picture_widget(
+            &texture,
+            &picture,
+            vec![picture.clone()],
+            0,
+            ctx,
+            alt,
+        ));
         return col.upcast();
     }
     let markup = format!(
@@ -509,7 +599,11 @@ fn picture_widget(
         .overflow(gtk::Overflow::Hidden)
         .build();
     view.set_cursor_from_name(Some("zoom-in"));
-    let name = if name.is_empty() { say("images.unnamed", &[]) } else { name.to_owned() };
+    let name = if name.is_empty() {
+        say("images.unnamed", &[])
+    } else {
+        name.to_owned()
+    };
     view.set_tooltip_text(Some(&say("images.click_tip", &[("name", name.into())])));
     let click = gtk::GestureClick::new();
     let actions = Rc::clone(&ctx.actions);
@@ -576,7 +670,11 @@ fn code_markup(text: &str, spans: &[(std::ops::Range<usize>, Tok)], dark: bool) 
         if look.alpha < 1.0 {
             let _ = write!(attrs, " alpha=\"{}%\"", (look.alpha * 100.0) as u32);
         }
-        let _ = write!(out, "<span{attrs}>{}</span>", glib::markup_escape_text(&text[range.clone()]));
+        let _ = write!(
+            out,
+            "<span{attrs}>{}</span>",
+            glib::markup_escape_text(&text[range.clone()])
+        );
         at = range.end;
     }
     out.push_str(&glib::markup_escape_text(&text[at.min(text.len())..]));
@@ -585,7 +683,13 @@ fn code_markup(text: &str, spans: &[(std::ops::Range<usize>, Tok)], dark: bool) 
 
 /// A block of code (markdownview.CodeBlock): coloured as its language (syntax) or file (path), in a scroller at most
 /// 2/3 of the chat tall, its tag (shown) and Copy over its top right corner; numbered: a Read's output.
-pub fn code_block(code: &str, shown: &str, syntax: &str, path: &str, numbered: bool) -> gtk::Overlay {
+pub fn code_block(
+    code: &str,
+    shown: &str,
+    syntax: &str,
+    path: &str,
+    numbered: bool,
+) -> gtk::Overlay {
     let code = code.trim_end_matches('\n').to_owned();
     let text = gtk::Label::builder()
         .xalign(0.0)
@@ -595,9 +699,18 @@ pub fn code_block(code: &str, shown: &str, syntax: &str, path: &str, numbered: b
         .css_classes(["mono"])
         .build();
     let paint = {
-        let (text, code, syntax, path) = (text.clone(), code.clone(), syntax.to_owned(), path.to_owned());
+        let (text, code, syntax, path) = (
+            text.clone(),
+            code.clone(),
+            syntax.to_owned(),
+            path.to_owned(),
+        );
         move || {
-            let spans = if numbered { highlight::numbered_spans(&code, &path) } else { highlight::spans(&code, &syntax, &path) };
+            let spans = if numbered {
+                highlight::numbered_spans(&code, &path)
+            } else {
+                highlight::spans(&code, &syntax, &path)
+            };
             if spans.is_empty() {
                 text.set_text(&code);
             } else {
@@ -634,7 +747,10 @@ pub fn code_block(code: &str, shown: &str, syntax: &str, path: &str, numbered: b
             w = widget.parent();
         }
     });
-    let block = gtk::Overlay::builder().child(&scroll).css_classes(["codeblock"]).build();
+    let block = gtk::Overlay::builder()
+        .child(&scroll)
+        .css_classes(["codeblock"])
+        .build();
     let corner = gtk::Box::builder()
         .spacing(4)
         .halign(gtk::Align::End)
@@ -642,7 +758,12 @@ pub fn code_block(code: &str, shown: &str, syntax: &str, path: &str, numbered: b
         .css_classes(["code-corner"])
         .build();
     if !shown.is_empty() {
-        corner.append(&gtk::Label::builder().label(shown).css_classes(["code-lang"]).build());
+        corner.append(
+            &gtk::Label::builder()
+                .label(shown)
+                .css_classes(["code-lang"])
+                .build(),
+        );
     }
     let copy = icon_button("edit-copy-symbolic", &say("common.copy", &[]));
     copy.add_css_class("code-copy");
@@ -684,7 +805,10 @@ pub fn diff_block(old: &str, new: &str, path: &str) -> gtk::Overlay {
         .max_content_height(CODE_MAX.load(Ordering::Relaxed))
         .css_classes(["code-scroll"])
         .build();
-    let block = gtk::Overlay::builder().child(&scroll).css_classes(["codeblock"]).build();
+    let block = gtk::Overlay::builder()
+        .child(&scroll)
+        .css_classes(["codeblock"])
+        .build();
     let text = format!("{old}\n{new}");
     let corner = gtk::Box::builder()
         .spacing(4)
@@ -779,8 +903,16 @@ fn input_part(part: &InputPart, ctx: &Ctx) -> gtk::Widget {
         }
         InputPart::Text(text) => sel_label(&escape(text), vec![], ctx),
         InputPart::Strong { text, dim } => {
-            let dim = if dim.is_empty() { String::new() } else { format!("  <span alpha='60%'>{}</span>", escape(dim)) };
-            let text = if text.starts_with("  ") { escape(text) } else { format!("<b>{}</b>", escape(text)) };
+            let dim = if dim.is_empty() {
+                String::new()
+            } else {
+                format!("  <span alpha='60%'>{}</span>", escape(dim))
+            };
+            let text = if text.starts_with("  ") {
+                escape(text)
+            } else {
+                format!("<b>{}</b>", escape(text))
+            };
             sel_label(&format!("{text}{dim}"), vec![], ctx)
         }
         InputPart::Markdown(text) => markdown(text, ctx).upcast(),
@@ -790,7 +922,11 @@ fn input_part(part: &InputPart, ctx: &Ctx) -> gtk::Widget {
             ctx,
         ),
         InputPart::Todo { mark, text, done } => {
-            let text = if *done { format!("<s>{}</s>", escape(text)) } else { escape(text) };
+            let text = if *done {
+                format!("<s>{}</s>", escape(text))
+            } else {
+                escape(text)
+            };
             sel_label(&format!("{mark}  {text}"), vec![], ctx)
         }
         InputPart::Rows(rows) => kv_rows(rows, ctx, 0),
@@ -798,9 +934,17 @@ fn input_part(part: &InputPart, ctx: &Ctx) -> gtk::Widget {
 }
 
 fn kv_rows(rows: &[(String, serde_json::Value)], ctx: &Ctx, depth: usize) -> gtk::Widget {
-    let grid = gtk::Grid::builder().column_spacing(12).row_spacing(4).build();
+    let grid = gtk::Grid::builder()
+        .column_spacing(12)
+        .row_spacing(4)
+        .build();
     for (r, (key, value)) in rows.iter().enumerate() {
-        let k = gtk::Label::builder().label(key).xalign(1.0).yalign(0.0).css_classes(["dim-label"]).build();
+        let k = gtk::Label::builder()
+            .label(key)
+            .xalign(1.0)
+            .yalign(0.0)
+            .css_classes(["dim-label"])
+            .build();
         let v: gtk::Widget = match tool::value_text(value) {
             Some(text) => sel_label(&glib::markup_escape_text(&text), vec![], ctx),
             None => match value {
@@ -862,7 +1006,10 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
         title.set_ellipsize(pango::EllipsizeMode::End);
         title.set_max_width_chars(40);
     }
-    title.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(&call.title())));
+    title.set_markup(&format!(
+        "<b>{}</b>",
+        glib::markup_escape_text(&call.title())
+    ));
     let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     let summary = call.summary();
     let mut shown = glib::markup_escape_text(&summary).to_string();
@@ -879,9 +1026,18 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
     let tail: String = call
         .tail()
         .iter()
-        .map(|t| format!("  <span alpha='55%'>· {}</span>", glib::markup_escape_text(t)))
+        .map(|t| {
+            format!(
+                "  <span alpha='55%'>· {}</span>",
+                glib::markup_escape_text(t)
+            )
+        })
         .collect();
-    let markup = if shown.is_empty() { tail.trim_start().to_owned() } else { format!("{shown}{tail}") };
+    let markup = if shown.is_empty() {
+        tail.trim_start().to_owned()
+    } else {
+        format!("{shown}{tail}")
+    };
     let header = gtk::Label::builder()
         .xalign(0.0)
         .ellipsize(pango::EllipsizeMode::End)
@@ -913,31 +1069,48 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
         if call.opened_to_ask() {
             ctx.set_open(&key, true);
         }
-        disclosure(&toggles, &grid, 1, &call.input_word(), key, ctx, move || {
-            let col = column(6);
-            for part in tool::input_view(&name, &input) {
-                col.append(&input_part(&part, &ctx_));
-            }
-            col.upcast()
-        });
+        disclosure(
+            &toggles,
+            &grid,
+            1,
+            &call.input_word(),
+            key,
+            ctx,
+            move || {
+                let col = column(6);
+                for part in tool::input_view(&name, &input) {
+                    col.append(&input_part(&part, &ctx_));
+                }
+                col.upcast()
+            },
+        );
     }
     if let Some(word) = call.output_word() {
         let outputs = call.outputs.clone();
-        let read = (call.base() == "Read").then(|| call.input["file_path"].as_str().unwrap_or("").to_owned());
+        let read = (call.base() == "Read")
+            .then(|| call.input["file_path"].as_str().unwrap_or("").to_owned());
         let ctx_ = ctx.clone();
-        disclosure(&toggles, &grid, 2, &word, format!("{id}:output"), ctx, move || {
-            let col = column(6);
-            for out in &outputs {
-                if out.markdown {
-                    col.append(&markdown(&out.text, &ctx_));
-                } else if let Some(path) = &read {
-                    col.append(&code_block(&out.text, "", "", path, true));
-                } else {
-                    col.append(&code_block(&out.text, &out.lang, "", "", false));
+        disclosure(
+            &toggles,
+            &grid,
+            2,
+            &word,
+            format!("{id}:output"),
+            ctx,
+            move || {
+                let col = column(6);
+                for out in &outputs {
+                    if out.markdown {
+                        col.append(&markdown(&out.text, &ctx_));
+                    } else if let Some(path) = &read {
+                        col.append(&code_block(&out.text, "", "", path, true));
+                    } else {
+                        col.append(&code_block(&out.text, &out.lang, "", "", false));
+                    }
                 }
-            }
-            col.upcast()
-        });
+                col.upcast()
+            },
+        );
     }
     // (a subagent's: View opens it in the side panel's Subagents page)
     if call.is_subagent() && call.state != ToolState::Error {
@@ -994,7 +1167,13 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
             media.append(&label(&say("tool_calls.image_not_decoded", &[])));
         }
         if let Some(artifact) = &call.artifact {
-            media.append(&artifact_line(&artifact.url, &artifact.title, artifact.version, ctx, false));
+            media.append(&artifact_line(
+                &artifact.url,
+                &artifact.title,
+                artifact.version,
+                ctx,
+                false,
+            ));
         }
         grid.attach(&media, 0, 3, 1, 1);
     }
@@ -1005,10 +1184,22 @@ pub fn tool_card(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
 }
 
 /// "Published <title> ↗ v2" (an Artifact card's line, or Claude Desktop's record of one: dim).
-fn artifact_line(url: &str, title: &str, version: Option<u64>, ctx: &Ctx, quiet: bool) -> gtk::Widget {
+fn artifact_line(
+    url: &str,
+    title: &str,
+    version: Option<u64>,
+    ctx: &Ctx,
+    quiet: bool,
+) -> gtk::Widget {
     let escape = |t: &str| glib::markup_escape_text(t).to_string();
-    let version = version.map(|v| format!("  <span alpha='55%'>v{v}</span>")).unwrap_or_default();
-    let markup = format!("Published <a href=\"L0\" title=\"{}\">{} ↗</a>{version}", escape(url), escape(title));
+    let version = version
+        .map(|v| format!("  <span alpha='55%'>v{v}</span>"))
+        .unwrap_or_default();
+    let markup = format!(
+        "Published <a href=\"L0\" title=\"{}\">{} ↗</a>{version}",
+        escape(url),
+        escape(title)
+    );
     let w = sel_label(&markup, vec![Link::Artifact(url.to_owned())], ctx);
     w.add_css_class(if quiet { "sysnote" } else { "artifact-line" });
     w
@@ -1020,14 +1211,23 @@ fn ask_buttons(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
         return question_form(call, ctx);
     }
     let row = gtk::Box::builder().spacing(6).margin_top(8).build();
-    let title = model::tool::describe(&call.name).map(|(_, t)| t).unwrap_or_else(|| call.base().to_owned());
+    let title = model::tool::describe(&call.name)
+        .map(|(_, t)| t)
+        .unwrap_or_else(|| call.base().to_owned());
     for (word, answer, class) in [
         (say("common.allow", &[]), "allow", Some("suggested-action")),
-        (say("asks.always_allow", &[("tool", title.into())]), "always", None),
+        (
+            say("asks.always_allow", &[("tool", title.into())]),
+            "always",
+            None,
+        ),
         (say("common.deny", &[]), "deny", Some("destructive-action")),
     ] {
         let button = gtk::Button::builder().build();
-        let text = gtk::Label::builder().label(&word).ellipsize(pango::EllipsizeMode::End).build();
+        let text = gtk::Label::builder()
+            .label(&word)
+            .ellipsize(pango::EllipsizeMode::End)
+            .build();
         button.set_child(Some(&text));
         if let Some(class) = class {
             button.add_css_class(class);
@@ -1044,16 +1244,27 @@ fn ask_buttons(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
 fn question_form(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
     let form = column(10);
     form.set_margin_top(8);
-    type Pick = (String, Vec<(String, gtk::CheckButton)>, gtk::CheckButton, gtk::Entry);
+    type Pick = (
+        String,
+        Vec<(String, gtk::CheckButton)>,
+        gtk::CheckButton,
+        gtk::Entry,
+    );
     let picks: Rc<RefCell<Vec<Pick>>> = Rc::default();
-    let send = gtk::Button::builder().label(say("asks.answer", &[])).css_classes(["suggested-action"]).build();
+    let send = gtk::Button::builder()
+        .label(say("asks.answer", &[]))
+        .css_classes(["suggested-action"])
+        .build();
     let answers = {
         let picks = Rc::clone(&picks);
         move || {
             let mut out = serde_json::Map::new();
             for (question, opts, other, entry) in picks.borrow().iter() {
-                let mut chosen: Vec<String> =
-                    opts.iter().filter(|(_, b)| b.is_active()).map(|(l, _)| l.clone()).collect();
+                let mut chosen: Vec<String> = opts
+                    .iter()
+                    .filter(|(_, b)| b.is_active())
+                    .map(|(l, _)| l.clone())
+                    .collect();
                 if other.is_active() && !entry.text().trim().is_empty() {
                     chosen.push(entry.text().trim().to_owned());
                 }
@@ -1065,28 +1276,59 @@ fn question_form(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
     let answers = Rc::new(answers);
     let sync = {
         let (answers, send) = (Rc::clone(&answers), send.clone());
-        Rc::new(move || send.set_sensitive(answers().values().all(|v| v.as_str().is_some_and(|s| !s.is_empty()))))
+        Rc::new(move || {
+            send.set_sensitive(
+                answers()
+                    .values()
+                    .all(|v| v.as_str().is_some_and(|s| !s.is_empty())),
+            )
+        })
     };
     for q in call.input["questions"].as_array().into_iter().flatten() {
-        let Some(asked) = q["question"].as_str() else { continue };
+        let Some(asked) = q["question"].as_str() else {
+            continue;
+        };
         let qbox = column(4);
         let head = q["header"].as_str().unwrap_or("");
         let head = if head.is_empty() {
             String::new()
         } else {
-            format!("<span alpha='60%'>{}</span>  ", glib::markup_escape_text(head))
+            format!(
+                "<span alpha='60%'>{}</span>  ",
+                glib::markup_escape_text(head)
+            )
         };
-        qbox.append(&sel_label(&format!("{head}<b>{}</b>", glib::markup_escape_text(asked)), vec![], ctx));
+        qbox.append(&sel_label(
+            &format!("{head}<b>{}</b>", glib::markup_escape_text(asked)),
+            vec![],
+            ctx,
+        ));
         let multi = q["multiSelect"] == true;
         let mut group: Option<gtk::CheckButton> = None;
         let mut opts = Vec::new();
         for option in q["options"].as_array().into_iter().flatten() {
-            let label_text = option["label"].as_str().map(str::to_owned).unwrap_or_else(|| option.to_string());
+            let label_text = option["label"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| option.to_string());
             let b = gtk::CheckButton::new();
             let text = column(0);
-            text.append(&gtk::Label::builder().label(&label_text).xalign(0.0).wrap(true).build());
+            text.append(
+                &gtk::Label::builder()
+                    .label(&label_text)
+                    .xalign(0.0)
+                    .wrap(true)
+                    .build(),
+            );
             if let Some(desc) = option["description"].as_str().filter(|d| !d.is_empty()) {
-                text.append(&gtk::Label::builder().label(desc).xalign(0.0).wrap(true).css_classes(["dim-label"]).build());
+                text.append(
+                    &gtk::Label::builder()
+                        .label(desc)
+                        .xalign(0.0)
+                        .wrap(true)
+                        .css_classes(["dim-label"])
+                        .build(),
+                );
             }
             b.set_child(Some(&text));
             if !multi {
@@ -1102,7 +1344,11 @@ fn question_form(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
         if !multi {
             other.set_group(group.as_ref());
         }
-        let entry = gtk::Entry::builder().placeholder_text(say("asks.own_answer", &[])).hexpand(true).visible(false).build();
+        let entry = gtk::Entry::builder()
+            .placeholder_text(say("asks.own_answer", &[]))
+            .hexpand(true)
+            .visible(false)
+            .build();
         {
             let (entry, sync) = (entry.clone(), Rc::clone(&sync));
             other.connect_toggled(move |b| {
@@ -1119,12 +1365,18 @@ fn question_form(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
         }
         qbox.append(&other);
         qbox.append(&entry);
-        picks.borrow_mut().push((asked.to_owned(), opts, other, entry));
+        picks
+            .borrow_mut()
+            .push((asked.to_owned(), opts, other, entry));
         form.append(&qbox);
     }
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     {
-        let (actions, id, answers) = (Rc::clone(&ctx.actions), call.id.clone(), Rc::clone(&answers));
+        let (actions, id, answers) = (
+            Rc::clone(&ctx.actions),
+            call.id.clone(),
+            Rc::clone(&answers),
+        );
         send.connect_clicked(move |_| actions.answer(&id, &serde_json::Value::Object(answers())));
     }
     let skip = gtk::Button::with_label(&say("asks.skip", &[]));
@@ -1140,7 +1392,14 @@ fn question_form(call: &ToolCall, ctx: &Ctx) -> gtk::Widget {
 }
 
 /// A fold's line (widgets.Disclosure): a 16px arrow, its label, what it opens under it; open state kept under key.
-fn fold(label_text: &str, key: String, ctx: &Ctx, opens: bool, spin: bool, build: impl Fn() -> gtk::Widget + 'static) -> gtk::Widget {
+fn fold(
+    label_text: &str,
+    key: String,
+    ctx: &Ctx,
+    opens: bool,
+    spin: bool,
+    build: impl Fn() -> gtk::Widget + 'static,
+) -> gtk::Widget {
     // (ToolGroup: its line a box of its toggle, an arrow and its label, and a spinner while a call runs; what it opens
     // under it, built when first opened. A group that opens by itself (pictures, a call asking) is opened; a click
     // after that closes it, its key then saying so.)
@@ -1181,7 +1440,11 @@ fn fold(label_text: &str, key: String, ctx: &Ctx, opens: bool, spin: bool, build
                 reveal.set_child(Some(&child));
             }
             reveal.set_reveal_child(on);
-            arrow.set_icon_name(Some(if on { "pan-down-symbolic" } else { "pan-end-symbolic" }));
+            arrow.set_icon_name(Some(if on {
+                "pan-down-symbolic"
+            } else {
+                "pan-end-symbolic"
+            }));
         })
     };
     if ctx.is_open(&key) != opens || ctx.open_all {
@@ -1239,17 +1502,20 @@ fn bubble(turn: &Turn, ctx: &Ctx, class: &str) -> gtk::Box {
                         let click = gtk::GestureClick::new();
                         let (actions, all, at) = (Rc::clone(&ctx.actions), pictures.clone(), i);
                         click.connect_released(move |g, _, _, _| {
-        if let Some(w) = g.widget() {
-            actions.view_images(all.clone(), at, &w)
-        }
-    });
+                            if let Some(w) = g.widget() {
+                                actions.view_images(all.clone(), at, &w)
+                            }
+                        });
                         thumb.add_controller(click);
                         row.append(&thumb);
                     }
                     i += 1;
                 }
                 Attachment::Document(name) => {
-                    let chip = gtk::Box::builder().spacing(4).css_classes(["attach-chip"]).build();
+                    let chip = gtk::Box::builder()
+                        .spacing(4)
+                        .css_classes(["attach-chip"])
+                        .build();
                     chip.append(&gtk::Image::from_icon_name("x-office-document-symbolic"));
                     chip.append(&label(name));
                     row.append(&chip);
@@ -1268,11 +1534,20 @@ fn bubble(turn: &Turn, ctx: &Ctx, class: &str) -> gtk::Box {
 /// fading in (150ms) just left of it with the pointer on the row.
 fn user_turn(turn: &Turn, ctx: &Ctx, sender: bool) -> gtk::Widget {
     let row = gtk::Box::builder().spacing(6).hexpand(true).build();
-    let b = if sender { sender_bubble(turn, ctx) } else { bubble(turn, ctx, "") };
+    let b = if sender {
+        sender_bubble(turn, ctx)
+    } else {
+        bubble(turn, ctx, "")
+    };
     b.set_hexpand(false);
     b.set_halign(gtk::Align::End);
     let revert = gtk::Button::builder()
-        .child(&gtk::Image::builder().icon_name("view-refresh-symbolic").pixel_size(12).build())
+        .child(
+            &gtk::Image::builder()
+                .icon_name("view-refresh-symbolic")
+                .pixel_size(12)
+                .build(),
+        )
         .tooltip_text(say("chat_turns.revert", &[]))
         .hexpand(true)
         .halign(gtk::Align::End)
@@ -1290,7 +1565,13 @@ fn user_turn(turn: &Turn, ctx: &Ctx, sender: bool) -> gtk::Widget {
     }
     row.append(&revert);
     row.append(&b);
-    let fade = adw::TimedAnimation::new(&revert, 0.0, 1.0, 150, adw::PropertyAnimationTarget::new(&revert, "opacity"));
+    let fade = adw::TimedAnimation::new(
+        &revert,
+        0.0,
+        1.0,
+        150,
+        adw::PropertyAnimationTarget::new(&revert, "opacity"),
+    );
     fade.set_easing(adw::Easing::EaseOutQuad);
     let hover = gtk::EventControllerMotion::new();
     let can = turn.uuid.is_some();
@@ -1321,7 +1602,11 @@ fn sender_bubble(turn: &Turn, ctx: &Ctx) -> gtk::Box {
     for class in ["user-bubble", "sender-bubble", "agent-bubble"] {
         b.add_css_class(class);
     }
-    let side = if turn.outgoing { gtk::Align::Start } else { gtk::Align::End };
+    let side = if turn.outgoing {
+        gtk::Align::Start
+    } else {
+        gtk::Align::End
+    };
     let head = gtk::Box::builder().spacing(6).halign(side).build();
     if let Some(sender) = &turn.sender {
         if sender.has_picture() {
@@ -1342,7 +1627,10 @@ fn sender_bubble(turn: &Turn, ctx: &Ctx) -> gtk::Box {
         let mut markup = glib::markup_escape_text(&line).to_string();
         if let Some(fail) = &turn.not_sent {
             let _ = fail;
-            markup.push_str(&format!(" · {}", glib::markup_escape_text(&say("senders.not_sent", &[]))));
+            markup.push_str(&format!(
+                " · {}",
+                glib::markup_escape_text(&say("senders.not_sent", &[]))
+            ));
         }
         let who_label = gtk::Label::builder()
             .xalign(if turn.outgoing { 0.0 } else { 1.0 })
@@ -1354,7 +1642,14 @@ fn sender_bubble(turn: &Turn, ctx: &Ctx) -> gtk::Box {
         head.append(&who_label);
         b.append(&head);
     }
-    let body = bubble(&Turn { sender: None, ..turn.clone() }, ctx, "");
+    let body = bubble(
+        &Turn {
+            sender: None,
+            ..turn.clone()
+        },
+        ctx,
+        "",
+    );
     body.remove_css_class("user-bubble");
     // (cut 160px down, Show more under it, as these run long)
     let clip = gtk::ScrolledWindow::builder()
@@ -1377,7 +1672,9 @@ fn sender_bubble(turn: &Turn, ctx: &Ctx) -> gtk::Box {
         let body_ = body.clone();
         clip.vadjustment().connect_upper_notify(move |adj| {
             let _ = &body_;
-            more_.set_visible(adj.upper() > 162.0 || more_.label().as_deref() != Some(&say("git.show_more", &[])));
+            more_.set_visible(
+                adj.upper() > 162.0 || more_.label().as_deref() != Some(&say("git.show_more", &[])),
+            );
         });
     }
     {
@@ -1385,12 +1682,24 @@ fn sender_bubble(turn: &Turn, ctx: &Ctx) -> gtk::Box {
         more.connect_clicked(move |m| {
             let open = clip.max_content_height() == 160;
             clip.set_max_content_height(if open { -1 } else { 160 });
-            m.set_label(&say(if open { "inbox.show_less" } else { "git.show_more" }, &[]));
+            m.set_label(&say(
+                if open {
+                    "inbox.show_less"
+                } else {
+                    "git.show_more"
+                },
+                &[],
+            ));
         });
     }
     b.append(&more);
     if let Some(why) = &turn.not_sent {
-        let reason = gtk::Label::builder().label(why).xalign(0.0).wrap(true).css_classes(["error"]).build();
+        let reason = gtk::Label::builder()
+            .label(why)
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["error"])
+            .build();
         b.append(&reason);
     }
     b
@@ -1417,7 +1726,12 @@ fn start_prompt(turn: &Turn, ctx: &Ctx) -> gtk::Widget {
             .max_content_height(260)
             .build(),
     );
-    col.append(&gtk::Separator::builder().margin_top(6).margin_bottom(6).build());
+    col.append(
+        &gtk::Separator::builder()
+            .margin_top(6)
+            .margin_bottom(6)
+            .build(),
+    );
     col.upcast()
 }
 
@@ -1425,7 +1739,11 @@ fn note(text: &str, link: Option<&(Link, String)>, ctx: &Ctx) -> gtk::Widget {
     let mut markup = glib::markup_escape_text(text).to_string();
     let mut links = Vec::new();
     if let Some((target, words)) = link {
-        let _ = write!(markup, "  <a href=\"L0\">{}</a>", glib::markup_escape_text(words));
+        let _ = write!(
+            markup,
+            "  <a href=\"L0\">{}</a>",
+            glib::markup_escape_text(words)
+        );
         links.push(target.clone());
     }
     let w = sel_label(&markup, links, ctx);
@@ -1447,7 +1765,10 @@ fn api_error(text: &str, ctx: &Ctx) -> gtk::Widget {
 
 /// A compaction's summary folded (summary_fold): its heading (the tools it had used on its tooltip), the summary.
 fn summary_fold(summary: &Summary, key: String, ctx: &Ctx) -> gtk::Widget {
-    let head = gtk::Label::builder().label(say("compaction.summary", &[])).css_classes(["sysnote"]).build();
+    let head = gtk::Label::builder()
+        .label(say("compaction.summary", &[]))
+        .css_classes(["sysnote"])
+        .build();
     if !summary.tools.is_empty() {
         head.set_tooltip_text(Some(&summary.tools.join(", ")));
     }
@@ -1498,7 +1819,11 @@ fn opened_summary(fold: &gtk::Expander, open: bool) {
     PINS.with_borrow(|pins| {
         for pin in pins.iter().filter_map(|p| p.upgrade()) {
             pin.queue_allocate();
-            if let Some(scroller) = pin.parent().and_then(|o| o.first_child()).and_downcast::<gtk::ScrolledWindow>() {
+            if let Some(scroller) = pin
+                .parent()
+                .and_then(|o| o.first_child())
+                .and_downcast::<gtk::ScrolledWindow>()
+            {
                 place_pin(&pin, &scroller);
             }
         }
@@ -1509,7 +1834,10 @@ fn opened_summary(fold: &gtk::Expander, open: bool) {
 /// summary's still in view (chatparts.SummaryPin): the same heading, opened; clicked, the summary folds and the chat's
 /// scrolled back to its mark. Goes over the chat's scroller, in an overlay.
 pub fn summary_pin(scroller: &gtk::ScrolledWindow) -> gtk::Expander {
-    let head = gtk::Label::builder().label(say("compaction.summary", &[])).css_classes(["sysnote"]).build();
+    let head = gtk::Label::builder()
+        .label(say("compaction.summary", &[]))
+        .css_classes(["sysnote"])
+        .build();
     let pin = gtk::Expander::builder()
         .label_widget(&head)
         .expanded(true)
@@ -1542,10 +1870,17 @@ pub fn summary_pin(scroller: &gtk::ScrolledWindow) -> gtk::Expander {
         }
         pin.set_expanded(true); // (it stays the heading of an open summary; the summary itself folds)
         pin.set_visible(false);
-        let Some(scroller) = scroller_.upgrade() else { return };
+        let Some(scroller) = scroller_.upgrade() else {
+            return;
+        };
         if let Some(fold) = pin_target(&scroller) {
-            let mark = fold.parent().filter(|p| p.has_css_class("compact-mark")).unwrap_or(fold.clone().upcast());
-            let top = mark.compute_point(&scroller, &gtk::graphene::Point::zero()).map(|p| p.y() as f64);
+            let mark = fold
+                .parent()
+                .filter(|p| p.has_css_class("compact-mark"))
+                .unwrap_or(fold.clone().upcast());
+            let top = mark
+                .compute_point(&scroller, &gtk::graphene::Point::zero())
+                .map(|p| p.y() as f64);
             fold.set_expanded(false);
             if let Some(top) = top {
                 let adj = scroller.vadjustment();
@@ -1564,7 +1899,9 @@ fn pin_target(scroller: &gtk::ScrolledWindow) -> Option<gtk::Expander> {
                 && fold.is_ancestor(scroller)
                 && fold
                     .compute_point(scroller, &gtk::graphene::Point::zero())
-                    .is_some_and(|top| top.y() < 0.0 && top.y() + fold.height() as f32 > 1.0_f32.max(30.0))
+                    .is_some_and(|top| {
+                        top.y() < 0.0 && top.y() + fold.height() as f32 > 1.0_f32.max(30.0)
+                    })
         })
     })
 }
@@ -1572,7 +1909,9 @@ fn pin_target(scroller: &gtk::ScrolledWindow) -> Option<gtk::Expander> {
 fn place_pin(pin: &gtk::Expander, scroller: &gtk::ScrolledWindow) {
     match pin_target(scroller) {
         Some(fold) => {
-            let x = fold.compute_point(scroller, &gtk::graphene::Point::zero()).map_or(0.0, |p| p.x());
+            let x = fold
+                .compute_point(scroller, &gtk::graphene::Point::zero())
+                .map_or(0.0, |p| p.x());
             pin.set_margin_start(x.round().max(0.0) as i32);
             pin.set_size_request(fold.width(), -1);
             pin.set_visible(true);
@@ -1583,7 +1922,12 @@ fn place_pin(pin: &gtk::Expander, scroller: &gtk::ScrolledWindow) {
 
 /// Where Claude Code compacted the conversation (chatparts.CompactMark): a quiet line between two rules, dots while
 /// it runs, its summary folded under it.
-fn compact_mark(state: &Compaction, summary: Option<&Summary>, key: String, ctx: &Ctx) -> gtk::Widget {
+fn compact_mark(
+    state: &Compaction,
+    summary: Option<&Summary>,
+    key: String,
+    ctx: &Ctx,
+) -> gtk::Widget {
     let col = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
@@ -1595,7 +1939,11 @@ fn compact_mark(state: &Compaction, summary: Option<&Summary>, key: String, ctx:
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     let said = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let (text, error, running) = match state {
-        Compaction::Running(Some(n)) => (say("compaction.running_written", &[("written", (*n).into())]), false, true),
+        Compaction::Running(Some(n)) => (
+            say("compaction.running_written", &[("written", (*n).into())]),
+            false,
+            true,
+        ),
         Compaction::Running(None) => (say("compaction.running", &[]), false, true),
         Compaction::Done(text) => (text.clone(), false, false),
         Compaction::Failed(text) => (text.clone(), true, false),
@@ -1617,9 +1965,19 @@ fn compact_mark(state: &Compaction, summary: Option<&Summary>, key: String, ctx:
         dots.set_margin_start(2);
         said.append(&dots);
     }
-    row.append(&gtk::Separator::builder().hexpand(true).valign(gtk::Align::Center).build());
+    row.append(
+        &gtk::Separator::builder()
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build(),
+    );
     row.append(&said);
-    row.append(&gtk::Separator::builder().hexpand(true).valign(gtk::Align::Center).build());
+    row.append(
+        &gtk::Separator::builder()
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build(),
+    );
     col.append(&row);
     if let Some(summary) = summary {
         col.append(&summary_fold(summary, key, ctx));
@@ -1629,11 +1987,17 @@ fn compact_mark(state: &Compaction, summary: Option<&Summary>, key: String, ctx:
 
 /// Working dots (widgets.WorkingDots): •, ••, ••• cycling, 10 a second at most, still when unmapped.
 fn working_dots() -> gtk::Label {
-    let dots = gtk::Label::builder().label("•").width_chars(3).xalign(0.0).build();
+    let dots = gtk::Label::builder()
+        .label("•")
+        .width_chars(3)
+        .xalign(0.0)
+        .build();
     let step = Rc::new(Cell::new(0u32));
     let weak = dots.downgrade();
     glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
-        let Some(dots) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let Some(dots) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
         if dots.is_mapped() {
             let n = step.get() % 3 + 1;
             step.set(n);
@@ -1647,7 +2011,12 @@ fn working_dots() -> gtk::Label {
 /// A background task's ending whose card isn't drawn (task_note_widget): one quiet line, red when it failed.
 fn task_note(note: &model::TaskNote, ctx: &Ctx) -> gtk::Widget {
     let e = |t: &str| glib::markup_escape_text(t).to_string();
-    let markup = format!("<b>{}</b> · {} — {}", e(&note.what), e(&note.description), e(&note.ending));
+    let markup = format!(
+        "<b>{}</b> · {} — {}",
+        e(&note.what),
+        e(&note.description),
+        e(&note.ending)
+    );
     let w = sel_label(&markup, vec![], ctx);
     w.add_css_class(if note.failed { "error" } else { "dim-label" });
     w.add_css_class("task-note");
@@ -1660,23 +2029,55 @@ fn task_note(note: &model::TaskNote, ctx: &Ctx) -> gtk::Widget {
 
 /// The sign-in card in place of the turn's error (chatinput.LoginCard).
 fn login_card(login: &model::Login, ctx: &Ctx) -> gtk::Widget {
-    let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["perm-card"]).build();
-    card.append(&gtk::Label::builder().label(format!("<b>{}</b>", glib::markup_escape_text(&login.title()))).use_markup(true).xalign(0.0).build());
+    let card = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .css_classes(["perm-card"])
+        .build();
+    card.append(
+        &gtk::Label::builder()
+            .label(format!(
+                "<b>{}</b>",
+                glib::markup_escape_text(&login.title())
+            ))
+            .use_markup(true)
+            .xalign(0.0)
+            .build(),
+    );
     let line = login.line();
     if !line.is_empty() {
-        card.append(&gtk::Label::builder().label(&line).xalign(0.0).wrap(true).css_classes(["dim-label"]).build());
+        card.append(
+            &gtk::Label::builder()
+                .label(&line)
+                .xalign(0.0)
+                .wrap(true)
+                .css_classes(["dim-label"])
+                .build(),
+        );
     }
     if login.state == "signing_in" {
         if let Some(url) = &login.url {
             let words = say("sign_in.open_page", &[]);
-            let text = say("sign_in.browser_opened", &[("link", format!("<a href=\"L0\">{}</a>", glib::markup_escape_text(&words)).into())]);
+            let text = say(
+                "sign_in.browser_opened",
+                &[(
+                    "link",
+                    format!("<a href=\"L0\">{}</a>", glib::markup_escape_text(&words)).into(),
+                )],
+            );
             card.append(&sel_label(&text, vec![Link::Web(url.clone())], ctx));
         }
-        let entry = gtk::Entry::builder().placeholder_text(say("sign_in.code_hint", &[])).build();
+        let entry = gtk::Entry::builder()
+            .placeholder_text(say("sign_in.code_hint", &[]))
+            .build();
         card.append(&entry);
     }
     if let Some(word) = login.button() {
-        let button = gtk::Button::builder().label(&word).halign(gtk::Align::Start).css_classes(["suggested-action"]).build();
+        let button = gtk::Button::builder()
+            .label(&word)
+            .halign(gtk::Align::Start)
+            .css_classes(["suggested-action"])
+            .build();
         let actions = Rc::clone(&ctx.actions);
         button.connect_clicked(move |_| actions.sign_in());
         card.append(&button);
@@ -1686,16 +2087,32 @@ fn login_card(login: &model::Login, ctx: &Ctx) -> gtk::Widget {
 
 /// "Cut short by a restart" and Continue at the chat's end; "Continuing…" with a spinner after it's clicked.
 fn cut_short(continuing: bool, ctx: &Ctx) -> gtk::Widget {
-    let row = gtk::Box::builder().spacing(8).css_classes(["cut-note"]).build();
+    let row = gtk::Box::builder()
+        .spacing(8)
+        .css_classes(["cut-note"])
+        .build();
     if continuing {
         row.append(&spinner());
-        row.append(&gtk::Label::builder().label(say("cut_short.continuing", &[])).css_classes(["dim-label"]).build());
+        row.append(
+            &gtk::Label::builder()
+                .label(say("cut_short.continuing", &[]))
+                .css_classes(["dim-label"])
+                .build(),
+        );
         return row.upcast();
     }
-    row.append(&gtk::Label::builder().label(say("cut_short.line", &[])).css_classes(["dim-label"]).build());
+    row.append(
+        &gtk::Label::builder()
+            .label(say("cut_short.line", &[]))
+            .css_classes(["dim-label"])
+            .build(),
+    );
     let button = gtk::Button::builder()
         .label(say("common.continue", &[]))
-        .tooltip_text(say("cut_short.tip", &[("message", say("cut_short.message", &[]).into())]))
+        .tooltip_text(say(
+            "cut_short.tip",
+            &[("message", say("cut_short.message", &[]).into())],
+        ))
         .build();
     let actions = Rc::clone(&ctx.actions);
     button.connect_clicked(move |_| actions.continue_turn());
@@ -1717,12 +2134,17 @@ pub fn item(item: &Item, index: usize, ctx: &Ctx) -> gtk::Widget {
         Item::Tool(call) => tool_card(call, ctx),
         Item::ApiError(text) => api_error(text, ctx),
         Item::Note { text, link } => note(text, link.as_ref(), ctx),
-        Item::Compact { state, summary } => compact_mark(state, summary.as_ref(), format!("summary:{index}"), ctx),
+        Item::Compact { state, summary } => {
+            compact_mark(state, summary.as_ref(), format!("summary:{index}"), ctx)
+        }
         Item::LoneSummary(summary) => summary_fold(summary, format!("summary:{index}"), ctx),
         Item::TaskNote(note) => task_note(note, ctx),
         Item::CiEvent { title, text } => {
             let (text, ctx_) = (text.clone(), ctx.clone());
-            let e = gtk::Expander::builder().label(title).css_classes(["sysnote"]).build();
+            let e = gtk::Expander::builder()
+                .label(title)
+                .css_classes(["sysnote"])
+                .build();
             let built = Cell::new(false);
             e.connect_expanded_notify(move |e| {
                 if e.is_expanded() && !built.replace(true) {
@@ -1859,13 +2281,16 @@ impl TranscriptView {
                     id.remove();
                 }
                 let weak = Rc::downgrade(&view);
-                view.still.set(Some(glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
-                    if let Some(view) = weak.upgrade() {
-                        view.still.set(None);
-                        view.moving.set(false);
-                        view.cull();
-                    }
-                })));
+                view.still.set(Some(glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(400),
+                    move || {
+                        if let Some(view) = weak.upgrade() {
+                            view.still.set(None);
+                            view.moving.set(false);
+                            view.cull();
+                        }
+                    },
+                )));
             }
         });
         view
@@ -1876,10 +2301,22 @@ impl TranscriptView {
         let rows = history.rows();
         let now: Vec<(Row, Vec<Item>)> = rows
             .iter()
-            .map(|r| (r.clone(), r.items().iter().map(|i| history.items[*i].clone()).collect()))
+            .map(|r| {
+                (
+                    r.clone(),
+                    r.items()
+                        .iter()
+                        .map(|i| history.items[*i].clone())
+                        .collect(),
+                )
+            })
             .collect();
         let mut shown = self.shown.borrow_mut();
-        let keep = if reset { 0 } else { shown.iter().zip(&now).take_while(|(a, b)| a == b).count() };
+        let keep = if reset {
+            0
+        } else {
+            shown.iter().zip(&now).take_while(|(a, b)| a == b).count()
+        };
         if keep == shown.len() && keep == now.len() {
             return;
         }
@@ -1905,7 +2342,12 @@ impl TranscriptView {
             }
             let _ = n;
             self.root.append(&slot);
-            chunks.push(Chunk { slot, drawn: true, height: 0, widgets });
+            chunks.push(Chunk {
+                slot,
+                drawn: true,
+                height: 0,
+                widgets,
+            });
         }
         *shown = now;
         drop(chunks);
@@ -2006,7 +2448,9 @@ impl TranscriptView {
         let (top, bottom) = (adj.value() - reach, adj.value() + page + reach);
         let mut chunks = self.chunks.borrow_mut();
         for chunk in chunks.iter_mut() {
-            let Some(bounds) = chunk.slot.compute_bounds(&self.root) else { continue };
+            let Some(bounds) = chunk.slot.compute_bounds(&self.root) else {
+                continue;
+            };
             let (y0, y1) = (bounds.y() as f64, (bounds.y() + bounds.height()) as f64);
             let near = y1 >= top && y0 <= bottom;
             if near && !chunk.drawn {

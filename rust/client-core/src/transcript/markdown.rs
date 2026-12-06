@@ -27,7 +27,11 @@ pub struct Span {
 
 impl Span {
     pub fn plain(text: impl Into<String>) -> Self {
-        Self { text: text.into(), style: Style::default(), link: None }
+        Self {
+            text: text.into(),
+            style: Style::default(),
+            link: None,
+        }
     }
 }
 
@@ -38,15 +42,25 @@ pub enum Block {
     /// A heading, its level 1–6 (# 1.44em, ## 1.2em, ### and on at body size, all bold).
     Heading(u8, Vec<Span>),
     /// A list item: its depth (18px a level from 6px), its marker (•, ◦, "1.", "2)"), its text.
-    Item { depth: usize, marker: String, spans: Vec<Span> },
+    Item {
+        depth: usize,
+        marker: String,
+        spans: Vec<Span>,
+    },
     Quote(Vec<Span>),
     Rule,
     /// A fenced (or indented) code block: its fence's tag and its text.
-    Code { lang: String, text: String },
+    Code {
+        lang: String,
+        text: String,
+    },
     /// A table: its rows (the first its header), each a row of cells of spans; short rows padded.
     Table(Vec<Vec<Vec<Span>>>),
     /// An image alone on its line: its alt text and where it's from.
-    Image { alt: String, src: String },
+    Image {
+        alt: String,
+        src: String,
+    },
 }
 
 /// Text as its spans' words, the way a copy gives it.
@@ -62,7 +76,8 @@ pub fn bullet_for(depth: usize) -> &'static str {
 /// Reads markdown into blocks, its paths looked up in `paths`; `repo`: the chat's GitHub repository, what a bare #12
 /// names.
 pub fn parse(source: &str, paths: &Paths, repo: Option<&str>) -> Vec<Block> {
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    let options =
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut blocks = Vec::new();
     let mut spans: Vec<Span> = Vec::new();
     let mut style = Style::default();
@@ -91,7 +106,11 @@ pub fn parse(source: &str, paths: &Paths, repo: Option<&str>) -> Vec<Block> {
         blocks.push(if let Some(level) = heading {
             Block::Heading(level, taken)
         } else if let Some((depth, marker)) = items.last() {
-            Block::Item { depth: *depth, marker: marker.clone(), spans: taken }
+            Block::Item {
+                depth: *depth,
+                marker: marker.clone(),
+                spans: taken,
+            }
         } else if quotes > 0 {
             Block::Quote(taken)
         } else {
@@ -105,7 +124,10 @@ pub fn parse(source: &str, paths: &Paths, repo: Option<&str>) -> Vec<Block> {
                 Event::Text(t) => text.push_str(&t),
                 Event::End(TagEnd::CodeBlock) => {
                     let (lang, text) = code.take().unwrap();
-                    blocks.push(Block::Code { lang, text: text.trim_end_matches('\n').to_owned() });
+                    blocks.push(Block::Code {
+                        lang,
+                        text: text.trim_end_matches('\n').to_owned(),
+                    });
                 }
                 _ => {}
             }
@@ -122,7 +144,11 @@ pub fn parse(source: &str, paths: &Paths, repo: Option<&str>) -> Vec<Block> {
                         blocks.push(Block::Image { alt, src });
                     } else {
                         let link = links::classify(&src, paths);
-                        spans.push(Span { text: if alt.is_empty() { src } else { alt }, style, link });
+                        spans.push(Span {
+                            text: if alt.is_empty() { src } else { alt },
+                            style,
+                            link,
+                        });
                     }
                 }
                 _ => {}
@@ -164,19 +190,32 @@ pub fn parse(source: &str, paths: &Paths, repo: Option<&str>) -> Vec<Block> {
             Event::Start(Tag::CodeBlock(kind)) => {
                 flush(&mut blocks, &mut spans, heading, &items, quotes);
                 let lang = match kind {
-                    CodeBlockKind::Fenced(tag) => tag.split_whitespace().next().unwrap_or("").to_owned(),
+                    CodeBlockKind::Fenced(tag) => {
+                        tag.split_whitespace().next().unwrap_or("").to_owned()
+                    }
                     CodeBlockKind::Indented => String::new(),
                 };
                 code = Some((lang, String::new()));
             }
-            Event::Start(Tag::Image { dest_url, .. }) => image = Some((String::new(), dest_url.into_string())),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                image = Some((String::new(), dest_url.into_string()))
+            }
             Event::Text(text) => push(&mut spans, &text, style, link),
             Event::Html(text) | Event::InlineHtml(text) => push(&mut spans, &text, style, link),
             Event::Code(text) => {
                 let link = link.or_else(|| {
-                    paths.resolve(&text).map(|(path, line)| Link::File { path, line })
+                    paths
+                        .resolve(&text)
+                        .map(|(path, line)| Link::File { path, line })
                 });
-                spans.push(Span { text: text.into_string(), style: Style { code: true, ..style }, link });
+                spans.push(Span {
+                    text: text.into_string(),
+                    style: Style {
+                        code: true,
+                        ..style
+                    },
+                    link,
+                });
             }
             Event::Start(Tag::Strong) => style.bold = true,
             Event::End(TagEnd::Strong) => style.bold = false,
@@ -194,7 +233,9 @@ pub fn parse(source: &str, paths: &Paths, repo: Option<&str>) -> Vec<Block> {
                 // (a pull request's link reads as its number, the pill's logo saying it's one: no "#"; one that
                 // can't be a pill yet stays the link it was, as written)
                 let link = match link {
-                    Some(Link::Pr { repo, url, .. }) if !links::pillable(&repo, true) => Some(Link::Web(url)),
+                    Some(Link::Pr { repo, url, .. }) if !links::pillable(&repo, true) => {
+                        Some(Link::Web(url))
+                    }
                     other => other,
                 };
                 if let Some(Link::Pr { number, .. }) = &link {
@@ -207,7 +248,11 @@ pub fn parse(source: &str, paths: &Paths, repo: Option<&str>) -> Vec<Block> {
                     && plain(&spans[start..]) == *url
                 {
                     spans.truncate(start);
-                    spans.push(Span { text: url.clone(), style, link: link.clone() });
+                    spans.push(Span {
+                        text: url.clone(),
+                        style,
+                        link: link.clone(),
+                    });
                 }
             }
             Event::Start(Tag::Heading { level, .. }) => {
@@ -279,13 +324,18 @@ pub fn parse(source: &str, paths: &Paths, repo: Option<&str>) -> Vec<Block> {
                 flush(&mut blocks, &mut spans, heading, &items, quotes);
                 blocks.push(Block::Rule);
             }
-            Event::TaskListMarker(done) => push(&mut spans, if done { "☑ " } else { "☐ " }, style, None),
+            Event::TaskListMarker(done) => {
+                push(&mut spans, if done { "☑ " } else { "☐ " }, style, None)
+            }
             _ => {}
         }
     }
     if let Some((lang, text)) = code.take() {
         // (an unclosed fence while streaming: a code block up to the end)
-        blocks.push(Block::Code { lang, text: text.trim_end_matches('\n').to_owned() });
+        blocks.push(Block::Code {
+            lang,
+            text: text.trim_end_matches('\n').to_owned(),
+        });
     }
     flush(&mut blocks, &mut spans, heading, &items, quotes);
     blocks
@@ -316,11 +366,18 @@ fn push(spans: &mut Vec<Span>, text: &str, style: Style, link: Option<Link>) {
         last.text.push_str(text);
         return;
     }
-    spans.push(Span { text: text.to_owned(), style, link });
+    spans.push(Span {
+        text: text.to_owned(),
+        style,
+        link,
+    });
 }
 
 fn trim(spans: &mut Vec<Span>) {
-    while spans.last().is_some_and(|s| s.text.trim().is_empty() && !s.style.code) {
+    while spans
+        .last()
+        .is_some_and(|s| s.text.trim().is_empty() && !s.style.code)
+    {
         spans.pop();
     }
     if let Some(last) = spans.last_mut()
@@ -328,16 +385,24 @@ fn trim(spans: &mut Vec<Span>) {
     {
         last.text = last.text.trim_end().to_owned();
     }
-    while spans.first().is_some_and(|s| s.text.trim().is_empty() && !s.style.code) {
+    while spans
+        .first()
+        .is_some_and(|s| s.text.trim().is_empty() && !s.style.code)
+    {
         spans.remove(0);
     }
 }
 
 /// A pull request's own #12 (PR #12, pull request #12, owner/name#12) as its number alone (markdownview.pr_numbered).
 pub fn pr_numbered(text: &str, number: u64) -> String {
-    let re = regex::Regex::new(r"(?i)(?:(?:PR|pull request) ?)?(?:[\w.-]+/[\w.-]+)?#(\d+)").unwrap();
+    let re =
+        regex::Regex::new(r"(?i)(?:(?:PR|pull request) ?)?(?:[\w.-]+/[\w.-]+)?#(\d+)").unwrap();
     re.replace_all(text, |caps: &regex::Captures| {
-        if caps[1].parse::<u64>().ok() == Some(number) { caps[1].to_owned() } else { caps[0].to_owned() }
+        if caps[1].parse::<u64>().ok() == Some(number) {
+            caps[1].to_owned()
+        } else {
+            caps[0].to_owned()
+        }
     })
     .into_owned()
 }
@@ -367,7 +432,10 @@ fn enrich(spans: Vec<Span>, paths: &Paths, repo: Option<&str>) -> Vec<Span> {
             }
         }
         for (range, link) in paths.find(&text) {
-            if !found.iter().any(|(r, _)| r.start < range.end && range.start < r.end) {
+            if !found
+                .iter()
+                .any(|(r, _)| r.start < range.end && range.start < r.end)
+            {
                 found.push((range, link));
             }
         }
@@ -385,9 +453,20 @@ fn enrich(spans: Vec<Span>, paths: &Paths, repo: Option<&str>) -> Vec<Span> {
                 if !links::known_pr(repo, number) {
                     continue;
                 }
-                if !found.iter().any(|(r, _)| r.start < m.end() && m.start() < r.end) {
+                if !found
+                    .iter()
+                    .any(|(r, _)| r.start < m.end() && m.start() < r.end)
+                {
                     let url = format!("https://github.com/{repo}/pull/{number}");
-                    found.push((m.range(), Link::Pr { repo: repo.to_owned(), number, url, bare: true }));
+                    found.push((
+                        m.range(),
+                        Link::Pr {
+                            repo: repo.to_owned(),
+                            number,
+                            url,
+                            bare: true,
+                        },
+                    ));
                 }
             }
         }
@@ -398,21 +477,38 @@ fn enrich(spans: Vec<Span>, paths: &Paths, repo: Option<&str>) -> Vec<Span> {
                 continue;
             }
             if range.start > at {
-                out.push(Span { text: text[at..range.start].to_owned(), style: span.style, link: None });
+                out.push(Span {
+                    text: text[at..range.start].to_owned(),
+                    style: span.style,
+                    link: None,
+                });
             }
             let link = match link {
-                Link::Pr { repo, url, bare: false, .. } if !links::pillable(&repo, true) => Link::Web(url),
+                Link::Pr {
+                    repo,
+                    url,
+                    bare: false,
+                    ..
+                } if !links::pillable(&repo, true) => Link::Web(url),
                 other => other,
             };
             let shown = match &link {
                 Link::Pr { number, .. } => number.to_string(),
                 _ => text[range.clone()].to_owned(),
             };
-            out.push(Span { text: shown, style: span.style, link: Some(link) });
+            out.push(Span {
+                text: shown,
+                style: span.style,
+                link: Some(link),
+            });
             at = range.end;
         }
         if at < text.len() {
-            out.push(Span { text: text[at..].to_owned(), style: span.style, link: None });
+            out.push(Span {
+                text: text[at..].to_owned(),
+                style: span.style,
+                link: None,
+            });
         }
     }
     out
@@ -424,7 +520,10 @@ mod tests {
 
     fn spans_of(block: &Block) -> &[Span] {
         match block {
-            Block::Para(s) | Block::Heading(_, s) | Block::Quote(s) | Block::Item { spans: s, .. } => s,
+            Block::Para(s)
+            | Block::Heading(_, s)
+            | Block::Quote(s)
+            | Block::Item { spans: s, .. } => s,
             _ => &[],
         }
     }
@@ -440,7 +539,9 @@ mod tests {
         assert!(matches!(&blocks[4], Block::Item { marker, .. } if marker == "2)"));
         assert_eq!(plain(spans_of(&blocks[5])), "q1\nq2");
         assert!(matches!(&blocks[6], Block::Rule));
-        assert!(matches!(&blocks[7], Block::Code { lang, text } if lang == "py" && text == "x = 1"));
+        assert!(
+            matches!(&blocks[7], Block::Code { lang, text } if lang == "py" && text == "x = 1")
+        );
         assert!(matches!(&blocks[8], Block::Table(rows) if rows.len() == 2 && rows[1].len() == 2));
     }
 
@@ -449,8 +550,16 @@ mod tests {
         let md = "See [the PR](https://github.com/a/b/pull/12) and https://example.com/x. -- ok\n\n![shot](https://x/y.png)";
         let blocks = parse(md, &Paths::default(), None);
         let spans = spans_of(&blocks[0]);
-        assert!(spans.iter().any(|s| matches!(s.link, Some(Link::Pr { number: 12, .. }))));
-        assert!(spans.iter().any(|s| s.text == "https://example.com/x" && matches!(s.link, Some(Link::Web(_)))));
+        assert!(
+            spans
+                .iter()
+                .any(|s| matches!(s.link, Some(Link::Pr { number: 12, .. })))
+        );
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.text == "https://example.com/x" && matches!(s.link, Some(Link::Web(_))))
+        );
         assert!(plain(spans).contains("— ok"));
         assert!(matches!(&blocks[1], Block::Image { alt, .. } if alt == "shot"));
         assert_eq!(pr_numbered("PR #12", 12), "12");

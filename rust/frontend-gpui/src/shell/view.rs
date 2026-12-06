@@ -133,6 +133,20 @@ fn tinted(path: &'static str, color: Hsla) -> impl IntoElement {
     icon(path).text_color(color)
 }
 
+/// A flat button with an icon only, tinted (the chrome's: chat_chrome.rs).
+pub(super) fn flat_icon(id: impl Into<gpui::ElementId>, path: &'static str, color: Hsla) -> Button {
+    flat(id).child(tinted(path, color))
+}
+
+/// A menu's entry (the chrome's: chat_chrome.rs).
+pub(super) fn menu_button_pub(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+) -> Button {
+    menu_button(id, label, selected)
+}
+
 /// A flat header or sidebar button: an icon, a label, or both (pressed: the toggle's shade).
 fn flat(id: impl Into<gpui::ElementId>) -> Button {
     Button::new(id).ghost().small()
@@ -150,6 +164,7 @@ impl Render for Shell {
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         self.show_scene(metrics, window);
         let body = self.chat(&skin, metrics, window, cx);
+        let body = self.chrome_chat(body, cx);
         let panel = self
             .view
             .side_panel_open
@@ -203,6 +218,10 @@ impl Render for Shell {
                 ),
             )
             .children(dismiss)
+            .children(self.chrome_overlays(cx))
+            .capture_key_down(
+                cx.listener(|this, event, window, cx| this.chrome_key(event, window, cx)),
+            )
             .children(self.lightbox.as_ref().map(|lb| {
                 let entity = cx.entity().downgrade();
                 lb.view(
@@ -213,7 +232,9 @@ impl Render for Shell {
                 )
             }))
             .track_focus(&self.transcript_focus)
-            .on_key_down(cx.listener(|this, event, window, cx| this.transcript_key(event, window, cx)))
+            .on_key_down(
+                cx.listener(|this, event, window, cx| this.transcript_key(event, window, cx)),
+            )
     }
 }
 
@@ -775,9 +796,20 @@ impl Shell {
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .children(dot.map(|color| div().size(px(8.)).rounded_full().bg(color)))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_chat(item.clone(), window, cx)
+                    .on_mouse_down(gpui::MouseButton::Right, {
+                        let item = item.clone();
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.open_row_menu(item.clone(), event.position, cx)
+                        })
+                    })
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if !this.row_clicked(&item, event) {
+                            this.open_chat(item.clone(), window, cx)
+                        }
+                        cx.notify();
                     }));
+                let (lit, cut) = self.row_lit(chat);
+                let content = content.when(cut, |el| el.opacity(0.55));
                 rows = rows.child(if dressed {
                     let kind = look.card_for(&chat.id, 0, group.bots);
                     skin.card(&kind, &chat.id, active, div().child(content))
@@ -791,6 +823,7 @@ impl Shell {
                         .items_center()
                         .rounded(px(6.))
                         .when(active, |el| el.bg(theme.foreground.opacity(0.1)))
+                        .when(lit, |el| el.bg(theme.primary.opacity(0.25)))
                         .hover(|s| s.bg(theme.foreground.opacity(0.05)))
                         .child(content.w_full().px(px(1.)))
                 });
@@ -800,7 +833,9 @@ impl Shell {
             .w(px(SIDEBAR_WIDTH))
             .flex_shrink_0()
             .child(head)
+            .children(self.host_note(cx))
             .child(rows)
+            .children(self.update_bar(cx))
             .when(!skin.scened(), |el| el.bg(theme.sidebar))
     }
 
@@ -865,11 +900,7 @@ impl Shell {
             }
             Menu::Host | Menu::Hosts | Menu::Groups => {
                 let choices: Vec<(String, String)> = if menu == Menu::Groups {
-                    self.frame
-                        .all_groups
-                        .iter()
-                        .map(|g| (g.clone(), g.clone()))
-                        .collect()
+                    self.frame.all_groups.clone()
                 } else {
                     self.frame
                         .hosts
@@ -883,35 +914,48 @@ impl Shell {
                         Menu::Hosts => self.view.sidebar_hosts.contains(&key),
                         _ => self.view.sidebar_groups.contains(&key),
                     };
-                    entries = entries.child(
-                        menu_button(SharedString::from(key.clone()), label, picked).on_click(
-                            cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                let modifiers = event.modifiers();
-                                let additive =
-                                    modifiers.shift || modifiers.platform || modifiers.control;
-                                match menu {
-                                    Menu::Host => {
-                                        this.new_host = Some(key.clone());
-                                        this.menu = None;
-                                    }
-                                    Menu::Hosts => desktop::pick_filter(
-                                        &mut this.view.sidebar_hosts,
-                                        &key,
-                                        additive,
-                                    ),
-                                    _ => desktop::pick_filter(
-                                        &mut this.view.sidebar_groups,
-                                        &key,
-                                        additive,
-                                    ),
-                                }
-                                if !additive {
+                    let button = menu_button(SharedString::from(key.clone()), label, picked);
+                    let button = if menu == Menu::Groups {
+                        super::chat_chrome::group_row_menu(button, &key, cx)
+                    } else {
+                        button
+                    };
+                    let groups_menu = menu == Menu::Groups;
+                    entries = entries.child(button.on_click(cx.listener(
+                        move |this, event: &ClickEvent, _, cx| {
+                            let modifiers = event.modifiers();
+                            let additive =
+                                modifiers.shift || modifiers.platform || modifiers.control;
+                            match menu {
+                                Menu::Host => {
+                                    this.new_host = Some(key.clone());
                                     this.menu = None;
                                 }
-                                this.refresh(cx);
-                            }),
-                        ),
-                    );
+                                Menu::Hosts => desktop::pick_filter(
+                                    &mut this.view.sidebar_hosts,
+                                    &key,
+                                    additive,
+                                ),
+                                _ => desktop::pick_filter(
+                                    &mut this.view.sidebar_groups,
+                                    &key,
+                                    additive,
+                                ),
+                            }
+                            if groups_menu {
+                                // (the picks kept: P655)
+                                let picks = this.view.sidebar_groups.clone();
+                                if let Some(settings) = &this.chrome.settings {
+                                    let _ =
+                                        settings.update(client_core::groups::picked_saved(&picks));
+                                }
+                            }
+                            if !additive {
+                                this.menu = None;
+                            }
+                            this.refresh(cx);
+                        },
+                    )));
                 }
             }
             Menu::Model | Menu::Mode | Menu::Effort => {
@@ -982,6 +1026,9 @@ impl Shell {
                 }
             }
         }
+        if menu == Menu::Groups {
+            entries = super::chat_chrome::groups_extra(self, entries, cx);
+        }
         let width = match menu {
             Menu::Health => 320.,
             Menu::Main => 220.,
@@ -1019,6 +1066,11 @@ impl Shell {
         let theme = cx.theme().clone();
         // (the transcript's column as Adw.Clamp sizes the Python one: its maximum, narrowing as the inside does)
         let mut metrics = metrics;
+        // (the chat's zoom: its text, not the window's)
+        let zoom = self.chrome.zoom.zoom as f32;
+        metrics.body *= zoom;
+        let gates = self.chrome.gates;
+        let found = self.found_part();
         let left = if self.sidebar { SIDEBAR_WIDTH } else { 0. };
         let right = if self.view.side_panel_open {
             PANEL_WIDTH
@@ -1033,42 +1085,77 @@ impl Shell {
         let history = Rc::clone(&self.history);
         let rows = Rc::clone(&self.rows);
         let entity = cx.entity().downgrade();
+        let accent = theme.ring;
         let chat = self.current().cloned();
-        let folder = chat.as_ref().and_then(|c| c.cwd.clone().flatten()).map(std::path::PathBuf::from);
-        let mine = self.view.selected_chat.as_ref().is_none_or(|item| self.frame.local.as_deref() == Some(item.host.as_str()));
+        let folder = chat
+            .as_ref()
+            .and_then(|c| c.cwd.clone().flatten())
+            .map(std::path::PathBuf::from);
+        let mine = self
+            .view
+            .selected_chat
+            .as_ref()
+            .is_none_or(|item| self.frame.local.as_deref() == Some(item.host.as_str()));
         let ctx = super::transcript::Ctx {
             paths: client_core::transcript::Paths {
                 base: folder.clone(),
-                home: if mine { self.home.clone().map(std::path::PathBuf::from) } else { None },
+                home: if mine {
+                    self.home.clone().map(std::path::PathBuf::from)
+                } else {
+                    None
+                },
                 // (another host's paths: not looked for here, so not made links)
                 remote: (!mine).then(|| std::sync::Arc::new(|_: &str| false) as _),
             },
-            repo: folder.filter(|_| mine).and_then(|f| client_core::transcript::links::repo_of(&f)),
+            repo: folder
+                .filter(|_| mine)
+                .and_then(|f| client_core::transcript::links::repo_of(&f)),
             open: Rc::clone(&self.opened),
             act: Rc::new(move |act, window, cx| {
                 let _ = entity.update(cx, |this, cx| this.act(act, window, cx));
             }),
-            look: super::transcript::Look::of(&self.package, &theme, f32::from(window.viewport_size().height) - metrics.bar - 120.),
+            look: super::transcript::Look::of(
+                &self.package,
+                &theme,
+                f32::from(window.viewport_size().height) - metrics.bar - 120.,
+            ),
             claude: chat
                 .as_ref()
                 .and_then(|c| c.model.clone().flatten())
                 .is_none_or(|m| client_core::models::program(&m) == "claude"),
             artifacts: Rc::new(history.artifacts.clone()),
             focus: self.transcript_focus.clone(),
-            can_revert: chat.as_ref().is_some_and(|c| c.state != Some(SessionState::Working))
-                && chat.as_ref().and_then(|c| c.model.clone().flatten()).is_none_or(|m| client_core::models::program(&m) == "claude"),
+            can_revert: chat
+                .as_ref()
+                .is_some_and(|c| c.state != Some(SessionState::Working))
+                && chat
+                    .as_ref()
+                    .and_then(|c| c.model.clone().flatten())
+                    .is_none_or(|m| client_core::models::program(&m) == "claude"),
             row: 0,
         };
         let transcript = list(self.list.clone(), move |index, _window, _cx| {
-            let ctx = super::transcript::Ctx { row: index, ..ctx.clone() };
-            let Some(row) = rows.get(index) else { return div().into_any_element() };
+            let ctx = super::transcript::Ctx {
+                row: index,
+                ..ctx.clone()
+            };
+            let Some(row) = rows.get(index) else {
+                return div().into_any_element();
+            };
+            let marked = found.is_some_and(|f| row.items().contains(&f));
             div()
                 .w_full()
                 .flex()
                 .justify_center()
+                .when(marked, |d| d.border_l_2().border_color(accent))
                 .px(px(metrics.chat_h))
                 .py(px(metrics.message / 2.))
-                .child(div().w_full().max_w(px(metrics.chat_max)).child(super::transcript::row(&history, row, &ctx)))
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(metrics.chat_max))
+                        .child(super::transcript::row(&history, row, &ctx)),
+                )
                 .into_any_element()
         })
         .flex_1()
@@ -1267,7 +1354,7 @@ impl Shell {
                     .w_full()
                     .px(px(10.))
                     .pt(px(4.))
-                    .child(composer)
+                    .when(!gates.composer_hidden, |el| el.child(composer))
                     .child(status),
             );
         div().flex().flex_1().min_h_0().child(inside)

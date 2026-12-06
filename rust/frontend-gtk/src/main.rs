@@ -5,13 +5,15 @@ mod app;
 #[cfg(feature = "gtk")]
 mod chat_chrome;
 #[cfg(feature = "gtk")]
+mod chrome_menus;
+#[cfg(feature = "gtk")]
 mod composer;
+#[cfg(feature = "gtk")]
+mod lightbox;
 #[cfg(feature = "gtk")]
 mod sidebar;
 #[cfg(feature = "gtk")]
 mod style;
-#[cfg(feature = "gtk")]
-mod lightbox;
 #[cfg(feature = "gtk")]
 mod transcript;
 #[cfg(feature = "gtk")]
@@ -39,6 +41,8 @@ mod tests {
             include_str!("transcript.rs"),
             include_str!("sidebar.rs"),
             include_str!("widgets.rs"),
+            include_str!("chat_chrome.rs"),
+            include_str!("chrome_menus.rs"),
         ];
         let mut seen = 0;
         for source in sources {

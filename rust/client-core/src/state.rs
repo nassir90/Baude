@@ -470,6 +470,8 @@ pub struct ViewState {
     pub inbox_hosts: BTreeSet<String>,
     pub folded_groups: BTreeSet<String>,
     pub sidebar_query: String,
+    /// The groups chats have been put in (settings.json's chat_groups): what ⋮ → Groups lists them by.
+    pub chat_groups: BTreeMap<String, String>,
     pub side_panel_open: bool,
 }
 

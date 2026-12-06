@@ -96,9 +96,17 @@ impl Task {
 #[derive(Clone, Debug, PartialEq)]
 pub enum InputPart {
     /// Code in a code block: a command, a pattern, a file's contents.
-    Code { text: String, lang: String, path: String },
+    Code {
+        text: String,
+        lang: String,
+        path: String,
+    },
     /// An edit's change: the old lines on red, the new on green, coloured as the file's code.
-    Diff { old: String, new: String, path: String },
+    Diff {
+        old: String,
+        new: String,
+        path: String,
+    },
     /// A path in the code's letters, with a dim note after it (lines 1–40, 3 edits).
     Path { path: String, extra: String },
     /// A line of plain text.
@@ -110,7 +118,11 @@ pub enum InputPart {
     /// A web address, as a link.
     Link(String),
     /// A to-do: its mark, its words, struck when done.
-    Todo { mark: &'static str, text: String, done: bool },
+    Todo {
+        mark: &'static str,
+        text: String,
+        done: bool,
+    },
     /// Labelled rows: a key (in words) and its value.
     Rows(Vec<(String, Value)>),
 }
@@ -214,22 +226,25 @@ pub fn describe(name: &str) -> Option<(Option<String>, String)> {
             let (s, t) = rest.split_once("__").unwrap_or((rest, ""));
             (s.to_owned(), t.to_owned())
         });
-    let bare = re(r"^(claude_ai_|plugin_[^_]+_)").replace(&server, "").into_owned();
-    let title = if let Some((_, _, title)) = TITLES.iter().find(|(s, t, _)| *s == server && *t == tool) {
-        (*title).to_owned()
-    } else {
-        let mut tool = tool.as_str();
-        let prefix = format!("{}_", bare.to_lowercase());
-        if tool.to_lowercase().starts_with(&prefix) {
-            tool = &tool[prefix.len()..];
-        }
-        let words = humanize(tool);
-        let mut chars = words.chars();
-        match chars.next() {
-            Some(first) => first.to_uppercase().chain(chars).collect(),
-            None => tool.to_owned(),
-        }
-    };
+    let bare = re(r"^(claude_ai_|plugin_[^_]+_)")
+        .replace(&server, "")
+        .into_owned();
+    let title =
+        if let Some((_, _, title)) = TITLES.iter().find(|(s, t, _)| *s == server && *t == tool) {
+            (*title).to_owned()
+        } else {
+            let mut tool = tool.as_str();
+            let prefix = format!("{}_", bare.to_lowercase());
+            if tool.to_lowercase().starts_with(&prefix) {
+                tool = &tool[prefix.len()..];
+            }
+            let words = humanize(tool);
+            let mut chars = words.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => tool.to_owned(),
+            }
+        };
     let source = if let Some((_, title)) = SERVERS.iter().find(|(key, _)| *key == server) {
         Some((*title).to_owned())
     } else if re(r"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$").is_match(&bare) {
@@ -271,7 +286,13 @@ pub fn selected(query: &Value) -> Option<Vec<String>> {
 
 /// A value's first line, at most `limit` characters (toolcards._first_line).
 pub fn first_line(text: &str, limit: usize) -> String {
-    text.trim().lines().next().unwrap_or("").chars().take(limit).collect()
+    text.trim()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(limit)
+        .collect()
 }
 
 fn json_short(value: &Value) -> String {
@@ -299,7 +320,9 @@ pub fn answer_line(answer: &Value, text: &Value) -> String {
             .join(" · ");
         return first_line(&joined, 120);
     }
-    text.as_str().map(|text| first_line(text, 120)).unwrap_or_default()
+    text.as_str()
+        .map(|text| first_line(text, 120))
+        .unwrap_or_default()
 }
 
 /// What a Write, Edit or Skill's whole result says when it only went through (toolcards.FILE_WRITTEN, SKILL_LAUNCHED).
@@ -326,7 +349,9 @@ pub fn summarize(name: &str, input: &Value) -> String {
         return String::new();
     };
     if name == "AskUserQuestion"
-        && let Some(questions) = input["questions"].as_array().filter(|q| q.first().is_some_and(Value::is_object))
+        && let Some(questions) = input["questions"]
+            .as_array()
+            .filter(|q| q.first().is_some_and(Value::is_object))
     {
         if let Some(answers) = input["answers"].as_object().filter(|a| !a.is_empty()) {
             return questions
@@ -334,7 +359,10 @@ pub fn summarize(name: &str, input: &Value) -> String {
                 .filter_map(|q| {
                     let asked = q["question"].as_str()?;
                     let picked = answers.get(asked)?;
-                    let head = q["header"].as_str().filter(|h| !h.is_empty()).unwrap_or(asked);
+                    let head = q["header"]
+                        .as_str()
+                        .filter(|h| !h.is_empty())
+                        .unwrap_or(asked);
                     Some(format!("{head}: {}", json_short(picked)))
                 })
                 .collect::<Vec<_>>()
@@ -356,10 +384,16 @@ pub fn summarize(name: &str, input: &Value) -> String {
     if name == "ToolSearch"
         && let Some(picked) = selected(&input["query"])
     {
-        return picked.iter().map(|n| label(n)).collect::<Vec<_>>().join(", ");
+        return picked
+            .iter()
+            .map(|n| label(n))
+            .collect::<Vec<_>>()
+            .join(", ");
     }
     if input["command"].is_string()
-        && input["description"].as_str().is_none_or(|d| d.trim().is_empty())
+        && input["description"]
+            .as_str()
+            .is_none_or(|d| d.trim().is_empty())
     {
         return String::new();
     }
@@ -375,7 +409,11 @@ pub fn summarize(name: &str, input: &Value) -> String {
         "path",
         "skill",
     ] {
-        if let Some(text) = map.get(key).and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
+        if let Some(text) = map
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|t| !t.trim().is_empty())
+        {
             return first_line(text, 120);
         }
     }
@@ -443,11 +481,18 @@ pub fn value_text(value: &Value) -> Option<String> {
     match value {
         Value::String(text) if text.contains('\n') => None,
         Value::String(text) => Some(text.clone()),
-        Value::Bool(on) => Some(say(if *on { "tool_calls.yes" } else { "tool_calls.no" }, &[])),
+        Value::Bool(on) => Some(say(
+            if *on {
+                "tool_calls.yes"
+            } else {
+                "tool_calls.no"
+            },
+            &[],
+        )),
         Value::Number(n) => Some(n.to_string()),
-        Value::Array(items) if items.iter().all(|x| !x.is_object() && !x.is_array()) => Some(
-            items.iter().map(json_short).collect::<Vec<_>>().join(", "),
-        ),
+        Value::Array(items) if items.iter().all(|x| !x.is_object() && !x.is_array()) => {
+            Some(items.iter().map(json_short).collect::<Vec<_>>().join(", "))
+        }
         Value::Array(items)
             if items
                 .iter()
@@ -471,12 +516,25 @@ pub fn input_view(name: &str, input: &Value) -> Vec<InputPart> {
     let Some(map) = input.as_object().filter(|m| !m.is_empty()) else {
         return out;
     };
-    let text = |key: &str| map.get(key).and_then(Value::as_str).unwrap_or("").to_owned();
+    let text = |key: &str| {
+        map.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
     let base = base(name);
     let rest = match base {
         "Bash" | "BashOutput" | "PowerShell" if map.contains_key("command") => {
-            let shell = if base == "PowerShell" { "powershell" } else { "bash" };
-            out.push(InputPart::Code { text: text("command"), lang: shell.into(), path: String::new() });
+            let shell = if base == "PowerShell" {
+                "powershell"
+            } else {
+                "bash"
+            };
+            out.push(InputPart::Code {
+                text: text("command"),
+                lang: shell.into(),
+                path: String::new(),
+            });
             rows(input, &["command", "description"])
         }
         "Codex file changes" => {
@@ -497,7 +555,11 @@ pub fn input_view(name: &str, input: &Value) -> Vec<InputPart> {
             if input["replace_all"] == true {
                 out.push(InputPart::Text(say("tool_calls.all_occurrences", &[])));
             }
-            out.push(InputPart::Diff { old: text("old_string"), new: text("new_string"), path: text("file_path") });
+            out.push(InputPart::Diff {
+                old: text("old_string"),
+                new: text("new_string"),
+                path: text("file_path"),
+            });
             None
         }
         "MultiEdit" if map.contains_key("file_path") => {
@@ -518,14 +580,29 @@ pub fn input_view(name: &str, input: &Value) -> Vec<InputPart> {
         "Write" if map.contains_key("file_path") => {
             let content = text("content");
             let lines: Vec<&str> = content.lines().collect();
-            out.push(InputPart::Text(say("tool_calls.line_count", &[("n", lines.len().into())])));
-            let mut shown = lines.iter().take(2000).copied().collect::<Vec<_>>().join("\n");
+            out.push(InputPart::Text(say(
+                "tool_calls.line_count",
+                &[("n", lines.len().into())],
+            )));
+            let mut shown = lines
+                .iter()
+                .take(2000)
+                .copied()
+                .collect::<Vec<_>>()
+                .join("\n");
             if lines.len() > 2000 {
                 shown.push('\n');
-                shown.push_str(&say("tool_calls.more_lines", &[("n", (lines.len() - 2000).into())]));
+                shown.push_str(&say(
+                    "tool_calls.more_lines",
+                    &[("n", (lines.len() - 2000).into())],
+                ));
             }
             let path = text("file_path");
-            out.push(InputPart::Code { text: shown, lang: lang_of(&path).into(), path });
+            out.push(InputPart::Code {
+                text: shown,
+                lang: lang_of(&path).into(),
+                path,
+            });
             None
         }
         "Read" if map.contains_key("file_path") => {
@@ -536,19 +613,29 @@ pub fn input_view(name: &str, input: &Value) -> Vec<InputPart> {
                 match limit {
                     Some(limit) => say(
                         "code_view.lines",
-                        &[("start", start.into()), ("end", (start + limit).saturating_sub(1).into())],
+                        &[
+                            ("start", start.into()),
+                            ("end", (start + limit).saturating_sub(1).into()),
+                        ],
                     ),
                     None => say("tool_calls.from_line", &[("start", start.into())]),
                 }
             } else {
                 String::new()
             };
-            out.push(InputPart::Path { path: text("file_path"), extra });
+            out.push(InputPart::Path {
+                path: text("file_path"),
+                extra,
+            });
             rows(input, &["file_path", "offset", "limit"])
         }
         "Grep" | "Glob" if map.contains_key("pattern") => {
             let lang = if base == "Grep" { "regex" } else { "glob" };
-            out.push(InputPart::Code { text: text("pattern"), lang: lang.into(), path: String::new() });
+            out.push(InputPart::Code {
+                text: text("pattern"),
+                lang: lang.into(),
+                path: String::new(),
+            });
             rows(input, &["pattern"])
         }
         "WebFetch" if map.contains_key("url") => {
@@ -564,9 +651,17 @@ pub fn input_view(name: &str, input: &Value) -> Vec<InputPart> {
         }
         "AskUserQuestion" if input["questions"].is_array() => {
             let answers = input["answers"].as_object().cloned().unwrap_or_default();
-            for q in input["questions"].as_array().into_iter().flatten().filter(|q| q.is_object()) {
+            for q in input["questions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|q| q.is_object())
+            {
                 let asked = q["question"].as_str().unwrap_or("").to_owned();
-                out.push(InputPart::Strong { text: asked.clone(), dim: String::new() });
+                out.push(InputPart::Strong {
+                    text: asked.clone(),
+                    dim: String::new(),
+                });
                 for option in q["options"].as_array().into_iter().flatten() {
                     let (label, desc) = match option {
                         Value::Object(_) => (
@@ -575,7 +670,10 @@ pub fn input_view(name: &str, input: &Value) -> Vec<InputPart> {
                         ),
                         other => (json_short(other), String::new()),
                     };
-                    out.push(InputPart::Strong { text: format!("  •  {label}"), dim: desc });
+                    out.push(InputPart::Strong {
+                        text: format!("  •  {label}"),
+                        dim: desc,
+                    });
                 }
                 if let Some(answer) = answers.get(&asked) {
                     out.push(InputPart::Text(format!("  →  {}", json_short(answer))));
@@ -604,7 +702,10 @@ pub fn input_view(name: &str, input: &Value) -> Vec<InputPart> {
             }
             None
         }
-        _ if name == "mcp__mesh__call_op" => input["args"].is_object().then(|| rows(&input["args"], &[])).flatten(),
+        _ if name == "mcp__mesh__call_op" => input["args"]
+            .is_object()
+            .then(|| rows(&input["args"], &[]))
+            .flatten(),
         "ToolSearch" if selected(&input["query"]).is_some() => {
             for picked in selected(&input["query"]).unwrap_or_default() {
                 out.push(InputPart::Text(label(&picked)));
@@ -636,12 +737,17 @@ pub fn html_title(path: &str) -> Option<String> {
             .replace("&#39;", "'");
         return (!words.is_empty()).then_some(words);
     }
-    re(r"(?m)^#\s+(.+)$").captures(&head).map(|caps| caps[1].trim().to_owned())
+    re(r"(?m)^#\s+(.+)$")
+        .captures(&head)
+        .map(|caps| caps[1].trim().to_owned())
 }
 
 /// What an Artifact call published (toolcards.artifact_from_tool), or None.
 pub fn artifact_from_tool(input: &Value, result: &str) -> Option<Artifact> {
-    let published = re(&format!(r"Published (\S+) at ({})", artifact_url().as_str()));
+    let published = re(&format!(
+        r"Published (\S+) at ({})",
+        artifact_url().as_str()
+    ));
     let caps = published.captures(result);
     let mut url = caps.as_ref().map(|c| c[2].to_owned());
     if url.is_none() && input["type_url"].as_str().is_some_and(|t| !t.is_empty()) {
@@ -652,7 +758,9 @@ pub fn artifact_from_tool(input: &Value, result: &str) -> Option<Artifact> {
         .as_ref()
         .map(|c| c[1].to_owned())
         .or_else(|| input["file_path"].as_str().map(str::to_owned));
-    let version = re(r"\(Version (\d+)").captures(result).and_then(|c| c[1].parse().ok());
+    let version = re(r"\(Version (\d+)")
+        .captures(result)
+        .and_then(|c| c[1].parse().ok());
     let icon = re(r#"Icon: "([\w-]+)""#)
         .captures(result)
         .map(|c| c[1].to_owned())
@@ -664,10 +772,16 @@ pub fn artifact_from_tool(input: &Value, result: &str) -> Option<Artifact> {
         .or_else(|| path.as_deref().and_then(html_title))
         .or_else(|| {
             let path = path.as_deref()?;
-            let stem = path.rsplit('/').next()?.rsplit_once('.').map_or(path, |(stem, _)| stem);
+            let stem = path
+                .rsplit('/')
+                .next()?
+                .rsplit_once('.')
+                .map_or(path, |(stem, _)| stem);
             let words = humanize(stem);
             let mut chars = words.chars();
-            chars.next().map(|c| c.to_uppercase().chain(chars).collect())
+            chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
         })
         .unwrap_or_else(|| say("artifacts.untitled", &[]));
     Some(Artifact {
@@ -687,7 +801,10 @@ pub fn ask_made(text: &str) -> Option<String> {
         let joined: String = content.iter().filter_map(|c| c["text"].as_str()).collect();
         got = serde_json::from_str(&joined).ok()?;
     }
-    got["ask"].as_str().filter(|a| !a.is_empty()).map(str::to_owned)
+    got["ask"]
+        .as_str()
+        .filter(|a| !a.is_empty())
+        .map(str::to_owned)
 }
 
 /// What an answer_task call came back with ({task, run, values or text}), or None (toolcards.answer_result).
@@ -734,7 +851,12 @@ pub struct ToolCall {
 
 impl ToolCall {
     pub fn new(id: &str, name: &str) -> Self {
-        Self { id: id.into(), name: name.into(), input: Value::Object(Default::default()), ..Default::default() }
+        Self {
+            id: id.into(),
+            name: name.into(),
+            input: Value::Object(Default::default()),
+            ..Default::default()
+        }
     }
 
     pub fn base(&self) -> &str {
@@ -820,9 +942,18 @@ impl ToolCall {
         if self.is_subagent() && self.state != ToolState::Error {
             return None;
         }
-        (!self.outputs.is_empty() || (self.state == ToolState::Error && self.is_subagent())).then(|| {
-            say(if self.state == ToolState::Error { "meta.error" } else { "meta.output" }, &[])
-        })
+        (!self.outputs.is_empty() || (self.state == ToolState::Error && self.is_subagent())).then(
+            || {
+                say(
+                    if self.state == ToolState::Error {
+                        "meta.error"
+                    } else {
+                        "meta.output"
+                    },
+                    &[],
+                )
+            },
+        )
     }
 
     /// A subagent's call: Prompt then View (opening it in the side panel's Subagents page).
@@ -863,9 +994,15 @@ impl ToolCall {
     pub fn set_result(&mut self, content: &Value, is_error: bool) {
         self.asking = None;
         let mut texts = Vec::new();
-        for part in content.as_array().cloned().unwrap_or_else(|| vec![content.clone()]) {
+        for part in content
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| vec![content.clone()])
+        {
             match &part {
-                Value::Object(_) if part["type"] == "image" && part["source"]["data"].is_string() => {
+                Value::Object(_)
+                    if part["type"] == "image" && part["source"]["data"].is_string() =>
+                {
                     use base64::Engine;
                     match base64::engine::general_purpose::STANDARD
                         .decode(part["source"]["data"].as_str().unwrap_or(""))
@@ -887,7 +1024,11 @@ impl ToolCall {
                 _ => {}
             }
         }
-        let text = texts.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n");
+        let text = texts
+            .into_iter()
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
         if let Some(task) = &mut self.task
             && let Some(caps) = re(r"Output is being written to: (\S+)").captures(&text)
             && task.output_file.is_none()
@@ -898,18 +1039,38 @@ impl ToolCall {
         if !text.is_empty() && self.is_subagent() && !text.starts_with("Async agent launched") {
             if self.report.as_deref() != Some(text.trim()) {
                 self.report = Some(text.trim().to_owned());
-                self.outputs.push(Output { text: text.clone(), lang: String::new(), markdown: true });
+                self.outputs.push(Output {
+                    text: text.clone(),
+                    lang: String::new(),
+                    markdown: true,
+                });
             }
-        } else if self.name == ANSWER_TASK && !is_error && let Some(got) = answer_result(&text) {
+        } else if self.name == ANSWER_TASK
+            && !is_error
+            && let Some(got) = answer_result(&text)
+        {
             self.answer = Some(got);
-        } else if ASKS_PERSON.contains(&self.name.as_str()) && !is_error && let Some(ask) = ask_made(&text) {
+        } else if ASKS_PERSON.contains(&self.name.as_str())
+            && !is_error
+            && let Some(ask) = ask_made(&text)
+        {
             self.ask = Some(ask);
-        } else if !text.is_empty() && !is_error && base == "WebSearch" && !text.trim_start().starts_with(['{', '[']) {
-            self.outputs.push(Output { text: text.clone(), lang: String::new(), markdown: true });
+        } else if !text.is_empty()
+            && !is_error
+            && base == "WebSearch"
+            && !text.trim_start().starts_with(['{', '['])
+        {
+            self.outputs.push(Output {
+                text: text.clone(),
+                lang: String::new(),
+                markdown: true,
+            });
         } else if !text.is_empty() && !said_nothing(&base, &text, is_error) {
             self.add_output(&text, "");
         }
-        self.artifact = (base == "Artifact").then(|| artifact_from_tool(&self.input, &text)).flatten();
+        self.artifact = (base == "Artifact")
+            .then(|| artifact_from_tool(&self.input, &text))
+            .flatten();
         let in_background = self.task.as_ref().is_some_and(Task::running);
         self.state = if is_error {
             ToolState::Error
@@ -926,9 +1087,19 @@ impl ToolCall {
             text.to_owned()
         } else {
             let cut: String = text.chars().take(200_000).collect();
-            format!("{cut}\n{}", say("tool_calls.cut_chars", &[("n", text.chars().count().into())]))
+            format!(
+                "{cut}\n{}",
+                say(
+                    "tool_calls.cut_chars",
+                    &[("n", text.chars().count().into())]
+                )
+            )
         };
-        self.outputs.push(Output { text: shown, lang: lang.into(), markdown: false });
+        self.outputs.push(Output {
+            text: shown,
+            lang: lang.into(),
+            markdown: false,
+        });
     }
 
     /// The CLI made it a background task (ToolCard.bind_task).
@@ -947,14 +1118,22 @@ impl ToolCall {
             && self.report.as_deref() != Some(summary.trim())
         {
             self.report = Some(summary.trim().to_owned());
-            self.outputs.push(Output { text: summary.to_owned(), lang: String::new(), markdown: true });
+            self.outputs.push(Output {
+                text: summary.to_owned(),
+                lang: String::new(),
+                markdown: true,
+            });
         }
         if let Some(out) = tail.filter(|t| !t.is_empty() && local_bash) {
             self.add_output(&out, "output");
         } else if local_bash && let Some(summary) = task.summary.as_deref() {
             self.add_output(summary, &task.status);
         }
-        self.state = if task.status == "completed" { ToolState::Done } else { ToolState::Error };
+        self.state = if task.status == "completed" {
+            ToolState::Done
+        } else {
+            ToolState::Error
+        };
         self.task = Some(task);
     }
 
@@ -983,7 +1162,11 @@ pub fn read_tail(path: &str, limit: u64) -> String {
     let mut data = Vec::new();
     let _ = file.read_to_end(&mut data);
     let text = String::from_utf8_lossy(&data).into_owned();
-    if size > limit { format!("… {text}") } else { text }
+    if size > limit {
+        format!("… {text}")
+    } else {
+        text
+    }
 }
 
 #[cfg(test)]
@@ -996,16 +1179,31 @@ mod tests {
         assert_eq!(label("mcp__mesh__tasks"), "Mesh / Tasks");
         assert_eq!(label("mcp__github__create_issue"), "GitHub / Create issue");
         assert_eq!(label("mcp__mesh__call_op"), "Mesh / Call operation");
-        assert_eq!(label("mcp__claude_ai_Slack__slack_send_message"), "Slack / Send message");
+        assert_eq!(
+            label("mcp__claude_ai_Slack__slack_send_message"),
+            "Slack / Send message"
+        );
         assert_eq!(label("Bash"), "Bash");
-        let card = ToolCall { name: "ToolSearch".into(), input: json!({"query": "select:mcp__mesh__tasks,Read"}), ..Default::default() };
+        let card = ToolCall {
+            name: "ToolSearch".into(),
+            input: json!({"query": "select:mcp__mesh__tasks,Read"}),
+            ..Default::default()
+        };
         assert_eq!(card.summary(), "Mesh / Tasks, Read");
     }
 
     #[test]
     fn a_result_that_only_says_it_went_through_has_no_output() {
-        assert!(said_nothing("Edit", "The file /a/b.py has been updated successfully.", false));
-        assert!(said_nothing("Write", "File created successfully at: /a/b.py", false));
+        assert!(said_nothing(
+            "Edit",
+            "The file /a/b.py has been updated successfully.",
+            false
+        ));
+        assert!(said_nothing(
+            "Write",
+            "File created successfully at: /a/b.py",
+            false
+        ));
         assert!(said_nothing("Edit", "The file was edited.", false));
         assert!(said_nothing(
             "Edit",
@@ -1013,11 +1211,22 @@ mod tests {
             false
         ));
         assert!(said_nothing("Skill", "Launching skill: review", false));
-        assert!(!said_nothing("Edit", "The file /a/b.py has been updated successfully.", true));
-        assert!(!said_nothing("Bash", "File created successfully at: x", false));
+        assert!(!said_nothing(
+            "Edit",
+            "The file /a/b.py has been updated successfully.",
+            true
+        ));
+        assert!(!said_nothing(
+            "Bash",
+            "File created successfully at: x",
+            false
+        ));
         let mut card = ToolCall::new("1", "Edit");
         card.set_input(&json!({"file_path": "/a/b.py", "old_string": "a", "new_string": "b"}));
-        card.set_result(&json!("The file /a/b.py has been updated successfully."), false);
+        card.set_result(
+            &json!("The file /a/b.py has been updated successfully."),
+            false,
+        );
         assert_eq!(card.output_word(), None);
         assert_eq!(card.input_word(), "Diff");
         assert!(matches!(card.input_view()[0], InputPart::Diff { .. }));
@@ -1026,8 +1235,17 @@ mod tests {
     #[test]
     fn commands_without_a_description_say_nothing_on_their_line() {
         assert_eq!(summarize("Bash", &json!({"command": "ls"})), "");
-        assert_eq!(summarize("Bash", &json!({"command": "ls", "description": "List files"})), "List files");
-        assert_eq!(summarize("Read", &json!({"file_path": "/a/b.py"})), "/a/b.py");
+        assert_eq!(
+            summarize(
+                "Bash",
+                &json!({"command": "ls", "description": "List files"})
+            ),
+            "List files"
+        );
+        assert_eq!(
+            summarize("Read", &json!({"file_path": "/a/b.py"})),
+            "/a/b.py"
+        );
     }
 
     #[test]

@@ -21,13 +21,25 @@ pub enum Link {
     /// A file or folder that exists, at a line (opened in a code tab or the editor).
     File { path: String, line: Option<u32> },
     /// A pull request, drawn as its pill (its logo then its number). bare: written as a bare #12, copied as it reads.
-    Pr { repo: String, number: u64, url: String, bare: bool },
+    Pr {
+        repo: String,
+        number: u64,
+        url: String,
+        bare: bool,
+    },
     /// An issue (opened on GitHub; the feedback repository's in the Feedback tab).
-    Issue { repo: String, number: u64, url: String },
+    Issue {
+        repo: String,
+        number: u64,
+        url: String,
+    },
     /// A claude.ai artifact, read as its title then ↗.
     Artifact(String),
     /// The Git page on a branch, in a folder (a repository-changed note's Show in Git).
-    Git { branch: Option<String>, folder: Option<String> },
+    Git {
+        branch: Option<String>,
+        folder: Option<String>,
+    },
 }
 
 impl Link {
@@ -36,7 +48,9 @@ impl Link {
         match self {
             Link::Web(url) | Link::Artifact(url) => url.clone(),
             Link::File { path, line } => file_href(path, *line),
-            Link::Pr { number, bare: true, .. } => number.to_string(),
+            Link::Pr {
+                number, bare: true, ..
+            } => number.to_string(),
             Link::Pr { url, .. } | Link::Issue { url, .. } => url.clone(),
             Link::Git { branch, .. } => branch.clone().unwrap_or_default(),
         }
@@ -55,8 +69,13 @@ impl Link {
     /// The right-click menu's entries for it (P763): (copy key, what it copies).
     pub fn menu(&self) -> Vec<(String, String)> {
         match self {
-            Link::File { path, line } => vec![(say("code_view.copy_path", &[]), file_href(path, *line))],
-            Link::Git { branch: Some(branch), .. } => vec![(say("references.copy_name", &[]), branch.clone())],
+            Link::File { path, line } => {
+                vec![(say("code_view.copy_path", &[]), file_href(path, *line))]
+            }
+            Link::Git {
+                branch: Some(branch),
+                ..
+            } => vec![(say("references.copy_name", &[]), branch.clone())],
             Link::Pr { url, .. } => vec![(say("tabs.copy_link", &[]), url.clone())],
             other => vec![(say("tabs.copy_link", &[]), other.copied())],
         }
@@ -96,7 +115,10 @@ pub struct Paths {
 
 impl std::fmt::Debug for Paths {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Paths").field("base", &self.base).field("home", &self.home).finish()
+        f.debug_struct("Paths")
+            .field("base", &self.base)
+            .field("home", &self.home)
+            .finish()
     }
 }
 
@@ -134,7 +156,11 @@ fn normalize(path: &Path) -> PathBuf {
 
 impl Paths {
     pub fn local(base: impl Into<PathBuf>) -> Self {
-        Self { base: Some(base.into()), home: std::env::var_os("HOME").map(PathBuf::from), remote: None }
+        Self {
+            base: Some(base.into()),
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            remote: None,
+        }
     }
 
     fn absolute(&self, raw: &str) -> Option<PathBuf> {
@@ -146,7 +172,11 @@ impl Paths {
         } else {
             PathBuf::from(raw)
         };
-        let path = if path.is_absolute() { path } else { self.base.as_ref()?.join(path) };
+        let path = if path.is_absolute() {
+            path
+        } else {
+            self.base.as_ref()?.join(path)
+        };
         Some(normalize(&path))
     }
 
@@ -174,9 +204,13 @@ impl Paths {
         if whole.start() != 0 || whole.end() != text.len() || caps[1].len() < 3 {
             return None;
         }
-        let line = caps.get(2).and_then(|l| l.as_str().parse().ok()).or(hash_line);
+        let line = caps
+            .get(2)
+            .and_then(|l| l.as_str().parse().ok())
+            .or(hash_line);
         let path = self.absolute(&caps[1])?;
-        self.exists(&path).then(|| (path.to_string_lossy().into_owned(), line))
+        self.exists(&path)
+            .then(|| (path.to_string_lossy().into_owned(), line))
     }
 
     /// A [text](target) link's file (markdownview.resolve_link): a link says it's a path, so no extension is needed.
@@ -195,7 +229,8 @@ impl Paths {
             _ => (url, None),
         };
         let path = self.absolute(raw)?;
-        self.exists(&path).then(|| (path.to_string_lossy().into_owned(), line))
+        self.exists(&path)
+            .then(|| (path.to_string_lossy().into_owned(), line))
     }
 
     /// Plain text's paths that exist, as (byte range, link) (markdownview.link_paths).
@@ -224,7 +259,9 @@ impl Paths {
 /// A GitHub pull request link's (repo, number) (markdownview._PR_URL).
 pub fn pr_of(url: &str) -> Option<(String, u64)> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)(?:[/?#]\S*)?$").unwrap());
+    let re = RE.get_or_init(|| {
+        Regex::new(r"^https://github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)(?:[/?#]\S*)?$").unwrap()
+    });
     let caps = re.captures(url)?;
     Some((caps[1].to_owned(), caps[2].parse().ok()?))
 }
@@ -232,7 +269,9 @@ pub fn pr_of(url: &str) -> Option<(String, u64)> {
 /// A GitHub issue link's (repo, number).
 pub fn issue_of(url: &str) -> Option<(String, u64)> {
     static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)(?:[/?#]\S*)?$").unwrap());
+    let re = RE.get_or_init(|| {
+        Regex::new(r"^https://github\.com/([\w.-]+/[\w.-]+)/issues/(\d+)(?:[/?#]\S*)?$").unwrap()
+    });
     let caps = re.captures(url)?;
     Some((caps[1].to_owned(), caps[2].parse().ok()?))
 }
@@ -240,16 +279,30 @@ pub fn issue_of(url: &str) -> Option<(String, u64)> {
 /// What a link with this target is: a pull request's pill, an artifact, a file that exists, else the web.
 pub fn classify(url: &str, paths: &Paths) -> Option<Link> {
     if let Some((repo, number)) = pr_of(url) {
-        return Some(Link::Pr { repo, number, url: url.to_owned(), bare: false });
+        return Some(Link::Pr {
+            repo,
+            number,
+            url: url.to_owned(),
+            bare: false,
+        });
     }
     if let Some((repo, number)) = issue_of(url) {
-        return Some(Link::Issue { repo, number, url: url.to_owned() });
+        return Some(Link::Issue {
+            repo,
+            number,
+            url: url.to_owned(),
+        });
     }
-    if super::tool::artifact_url().find(url).is_some_and(|m| m.start() == 0 && m.end() == url.len()) {
+    if super::tool::artifact_url()
+        .find(url)
+        .is_some_and(|m| m.start() == 0 && m.end() == url.len())
+    {
         return Some(Link::Artifact(url.to_owned()));
     }
     if !url.contains("://") || url.starts_with("file://") {
-        return paths.resolve_link(url).map(|(path, line)| Link::File { path, line });
+        return paths
+            .resolve_link(url)
+            .map(|(path, line)| Link::File { path, line });
     }
     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
         return Some(Link::Web(url.to_owned()));
@@ -326,10 +379,24 @@ pub fn pr_state(repo: &str, number: u64) -> Option<PrState> {
         let Some(gh) = gh_path() else { return None };
         std::thread::spawn(move || {
             let out = std::process::Command::new(gh)
-                .args(["pr", "list", "--repo", &key, "--state", "all", "--limit", "300", "--json", "number,state,isDraft"])
+                .args([
+                    "pr",
+                    "list",
+                    "--repo",
+                    &key,
+                    "--state",
+                    "all",
+                    "--limit",
+                    "300",
+                    "--json",
+                    "number,state,isDraft",
+                ])
                 .output()
                 .ok();
-            if out.as_ref().is_some_and(|o| String::from_utf8_lossy(&o.stderr).contains("gh auth login")) {
+            if out
+                .as_ref()
+                .is_some_and(|o| String::from_utf8_lossy(&o.stderr).contains("gh auth login"))
+            {
                 pulls().lock().unwrap().signed_out = true;
                 return;
             }
@@ -341,8 +408,15 @@ pub fn pr_state(repo: &str, number: u64) -> Option<PrState> {
             };
             let read = Some(read);
             let mut found = HashMap::new();
-            for pr in read.as_ref().and_then(|v| v.as_array()).into_iter().flatten() {
-                let Some(number) = pr["number"].as_u64() else { continue };
+            for pr in read
+                .as_ref()
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+            {
+                let Some(number) = pr["number"].as_u64() else {
+                    continue;
+                };
                 let state = match (pr["state"].as_str(), pr["isDraft"] == true) {
                     (Some("MERGED"), _) => PrState::Merged,
                     (Some("CLOSED"), _) => PrState::Closed,
@@ -397,7 +471,9 @@ pub fn repo_of(folder: &Path) -> Option<String> {
                 let line = line.trim();
                 if line.starts_with('[') {
                     in_origin = line == "[remote \"origin\"]";
-                } else if in_origin && let Some(url) = line.strip_prefix("url =").or(line.strip_prefix("url=")) {
+                } else if in_origin
+                    && let Some(url) = line.strip_prefix("url =").or(line.strip_prefix("url="))
+                {
                     let url = url.trim().trim_end_matches(".git");
                     found = url
                         .split_once("github.com")
@@ -428,8 +504,15 @@ mod tests {
         let (range, link) = &found[0];
         assert_eq!(range.start, 4);
         assert!(matches!(link, Link::File { line: Some(42), .. }));
-        assert_eq!(link.copied(), format!("{}/src/app.py:42", dir.path().display()));
-        assert!(paths.resolve_link("src/app.py#L3").is_some_and(|(_, l)| l == Some(3)));
+        assert_eq!(
+            link.copied(),
+            format!("{}/src/app.py:42", dir.path().display())
+        );
+        assert!(
+            paths
+                .resolve_link("src/app.py#L3")
+                .is_some_and(|(_, l)| l == Some(3))
+        );
     }
 
     #[test]
@@ -439,7 +522,13 @@ mod tests {
             classify("https://github.com/a/b/pull/12", &paths),
             Some(Link::Pr { number: 12, .. })
         ));
-        assert!(matches!(classify("https://claude.ai/artifact/x1", &paths), Some(Link::Artifact(_))));
-        assert!(matches!(classify("https://example.com", &paths), Some(Link::Web(_))));
+        assert!(matches!(
+            classify("https://claude.ai/artifact/x1", &paths),
+            Some(Link::Artifact(_))
+        ));
+        assert!(matches!(
+            classify("https://example.com", &paths),
+            Some(Link::Web(_))
+        ));
     }
 }

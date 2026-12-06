@@ -16,10 +16,10 @@ use client_core::{
     connection::Error,
     copy::say,
     desktop,
-    transcript::{self as model, History, Link, Picture, act},
     models::{ModelChoice, ModelChoices},
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, SettingsFile, ViewState},
+    transcript::{self as model, History, Link, Picture, act},
     wire::types::{Session, SessionState},
 };
 use gtk::{gdk, gio, glib};
@@ -221,7 +221,8 @@ pub struct Shell {
     pub main_stack: gtk::Stack,
     pub chat: ChatPane,
     pub panel: SidePanel,
-    panel_btn: gtk::ToggleButton,
+    pub panel_btn: gtk::ToggleButton,
+    pub chrome: crate::chat_chrome::Chrome,
 }
 
 impl Shell {
@@ -451,6 +452,7 @@ impl Shell {
             chat,
             panel,
             panel_btn: panel_btn.clone(),
+            chrome: crate::chat_chrome::Chrome::new(),
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
         shell.window.connect_close_request(move |_| {
@@ -509,6 +511,7 @@ impl Shell {
             glib::Propagation::Stop
         });
         shell.window.add_controller(keys);
+        crate::chat_chrome::install(&shell);
         shell.refresh();
         Ok(shell)
     }
@@ -601,6 +604,16 @@ impl Shell {
         self.drawn.borrow_mut().insert(part, hash) != Some(hash)
     }
 
+    pub fn settings(&self) -> &SettingsFile {
+        &self.settings
+    }
+
+    /// Every part drawn again (the theme's light or dark changed).
+    pub fn redraw_all(self: &Rc<Self>) {
+        self.drawn.borrow_mut().clear();
+        self.refresh();
+    }
+
     fn redraw(&self, part: &'static str) {
         self.drawn.borrow_mut().remove(part);
     }
@@ -622,6 +635,7 @@ impl Shell {
         self.refresh_transcript(false);
         self.refresh_status();
         self.refresh_processes();
+        crate::chat_chrome::refresh(self);
     }
 
     /// The chat asked for at launch, opened once its host lists it.
@@ -981,9 +995,20 @@ impl Shell {
     fn refresh_transcript(self: &Rc<Self>, reset: bool) {
         let item = self.view.borrow().selected_chat.clone();
         let (found, key, chat, home, mine) = self.network.read(|app| {
-            let remote = item.as_ref().and_then(|item| app.hosts.remotes.get(&item.host));
-            let found = item.as_ref().and_then(|item| remote?.transcripts.get(&item.id));
-            let key = found.map(|t| (t.size, t.chunks.len(), t.chunks.values().map(|c| c.next).max(), t.live.len()));
+            let remote = item
+                .as_ref()
+                .and_then(|item| app.hosts.remotes.get(&item.host));
+            let found = item
+                .as_ref()
+                .and_then(|item| remote?.transcripts.get(&item.id));
+            let key = found.map(|t| {
+                (
+                    t.size,
+                    t.chunks.len(),
+                    t.chunks.values().map(|c| c.next).max(),
+                    t.live.len(),
+                )
+            });
             let chat = item.as_ref().and_then(|item| app.session(item)).cloned();
             let mut history = self.history.borrow_mut();
             if history.0 != item || found.is_none() {
@@ -1007,7 +1032,11 @@ impl Shell {
                     .iter()
                     .flatten()
                     .map(|a| {
-                        let input = a.input.clone().flatten().map(|m| Value::Object(m.into_iter().collect()));
+                        let input = a
+                            .input
+                            .clone()
+                            .flatten()
+                            .map(|m| Value::Object(m.into_iter().collect()));
                         (a.request_id.clone(), a.tool.clone().flatten(), input)
                     })
                     .collect()
@@ -1032,15 +1061,24 @@ impl Shell {
             "status_bar.cost",
             &[("cost", format!("{:.4}", history.cost.unwrap_or(0.0)).into())],
         ));
-        let folder = chat.as_ref().and_then(|chat| chat.cwd.clone().flatten()).map(PathBuf::from);
+        let folder = chat
+            .as_ref()
+            .and_then(|chat| chat.cwd.clone().flatten())
+            .map(PathBuf::from);
         let ctx = Ctx {
             paths: model::Paths {
                 base: folder.clone(),
-                home: if mine { std::env::var_os("HOME").map(PathBuf::from) } else { home.map(PathBuf::from) },
+                home: if mine {
+                    std::env::var_os("HOME").map(PathBuf::from)
+                } else {
+                    home.map(PathBuf::from)
+                },
                 // (another host's paths: not looked for here, so not made links)
                 remote: (!mine).then(|| std::sync::Arc::new(|_: &str| false) as _),
             },
-            repo: folder.filter(|_| mine).and_then(|f| model::links::repo_of(&f)),
+            repo: folder
+                .filter(|_| mine)
+                .and_then(|f| model::links::repo_of(&f)),
             actions: Rc::new(ShellActions(Rc::downgrade(self))),
             open: Rc::clone(&self.opened),
             claude: chat
@@ -1052,7 +1090,8 @@ impl Shell {
             view: Rc::downgrade(&self.transcript_view),
         };
         let adjustment = self.chat.scroller.vadjustment();
-        let follow = reset || adjustment.upper() - adjustment.value() - adjustment.page_size() < 36.0;
+        let follow =
+            reset || adjustment.upper() - adjustment.value() - adjustment.page_size() < 36.0;
         self.transcript_view.show(&history, &ctx, reset);
         if follow {
             self.chat.stick.set(true);
@@ -1225,6 +1264,7 @@ impl Shell {
         );
         self.show_main("chat");
         self.refresh_transcript(true);
+        crate::chat_chrome::chat_opened(self);
         self.refresh();
         self.chat.input.grab_focus();
     }
@@ -1297,6 +1337,7 @@ impl Shell {
         self.show_main("chat");
         self.refresh_transcript(true);
         self.redraw("sidebar");
+        crate::chat_chrome::chat_opened(self);
         self.refresh();
     }
 
@@ -1314,9 +1355,20 @@ impl Shell {
                 client.read_chat(&id).await.map(|()| None)
             }
         });
-        self.finish(task, move |shell, asked| {
-            if let Some(asked) = asked {
-                shell.asked.borrow_mut().insert(item, asked);
+        // (what goes wrong attaching is said in the chat's banner: #759)
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = task.await;
+            let Some(shell) = weak.upgrade() else { return };
+            match result {
+                Ok(Ok(Some(asked))) => {
+                    shell.asked.borrow_mut().insert(item, asked);
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(error)) => {
+                    crate::chat_chrome::attach_failed(&shell, &item, &error.to_string())
+                }
+                Err(error) => shell.failed(error.to_string()),
             }
         });
     }
@@ -1646,7 +1698,10 @@ fn chat_pane() -> ChatPane {
     });
     let root = column(0);
     // (an open compaction summary's heading pinned over the chat while it's read: chatparts.SummaryPin)
-    let over = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
+    let over = gtk::Overlay::builder()
+        .child(&scroller)
+        .vexpand(true)
+        .build();
     over.add_overlay(&transcript::summary_pin(&scroller));
     root.append(&over);
 
@@ -1932,7 +1987,7 @@ pub fn inside(widget: &impl IsA<gtk::Widget>, under_bar: bool) -> gtk::Widget {
 /// Baude's icons, where the icon theme looks for them (widgets.ensure_icons).
 /// Where Baude's icons are: an icons folder beside the binary (a copied build's), else the checkout's schema/icons
 /// (a dev run's, from cargo).
-fn icons_folder() -> PathBuf {
+pub(crate) fn icons_folder() -> PathBuf {
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.canonicalize().ok())
@@ -1967,13 +2022,21 @@ struct ShellActions(std::rc::Weak<Shell>);
 
 impl ShellActions {
     /// The open chat's agent sent something, through its host.
-    fn with_chat<T: Send + 'static, F>(&self, call: impl FnOnce(client_core::connection::Client, String) -> F)
-    where
+    fn with_chat<T: Send + 'static, F>(
+        &self,
+        call: impl FnOnce(client_core::connection::Client, String) -> F,
+    ) where
         F: std::future::Future<Output = Result<T, Error>> + Send + 'static,
     {
-        let Some(shell) = self.0.upgrade() else { return };
-        let Some(item) = shell.view.borrow().selected_chat.clone() else { return };
-        let Some(client) = shell.network.client(&item.host) else { return };
+        let Some(shell) = self.0.upgrade() else {
+            return;
+        };
+        let Some(item) = shell.view.borrow().selected_chat.clone() else {
+            return;
+        };
+        let Some(client) = shell.network.client(&item.host) else {
+            return;
+        };
         let task = tokio::spawn(call(client, item.id));
         shell.finish(task, |_, _| {});
     }
@@ -1987,10 +2050,15 @@ impl Actions for ShellActions {
     /// A link clicked (markdownview.on_link): a web page, pull request, issue or artifact in the browser, a file with
     /// the app that opens it.
     fn open_link(&self, link: &Link) {
-        let Some(shell) = self.0.upgrade() else { return };
+        let Some(shell) = self.0.upgrade() else {
+            return;
+        };
         let window = shell.window.clone();
         match link {
-            Link::Web(url) | Link::Artifact(url) | Link::Pr { url, .. } | Link::Issue { url, .. } => {
+            Link::Web(url)
+            | Link::Artifact(url)
+            | Link::Pr { url, .. }
+            | Link::Issue { url, .. } => {
                 gtk::UriLauncher::new(url).launch(Some(&window), gio::Cancellable::NONE, |_| {});
             }
             Link::File { path, .. } => {
@@ -2005,8 +2073,12 @@ impl Actions for ShellActions {
     }
 
     fn allow(&self, tool_id: &str, answer: &str) {
-        let Some(call) = self.call(tool_id) else { return };
-        let Some(rid) = call.asking.clone() else { return };
+        let Some(call) = self.call(tool_id) else {
+            return;
+        };
+        let Some(rid) = call.asking.clone() else {
+            return;
+        };
         let response = act::permission(answer, &call.input);
         let tool = (answer == "always").then(|| call.name.clone());
         self.with_chat(move |client, session| async move {
@@ -2018,24 +2090,36 @@ impl Actions for ShellActions {
     }
 
     fn answer(&self, tool_id: &str, answers: &Value) {
-        let Some(call) = self.call(tool_id) else { return };
-        let Some(rid) = call.asking.clone() else { return };
+        let Some(call) = self.call(tool_id) else {
+            return;
+        };
+        let Some(rid) = call.asking.clone() else {
+            return;
+        };
         let response = act::answers(&call.input, answers);
-        self.with_chat(move |client, session| async move { act::respond(&client, &session, &rid, response).await });
+        self.with_chat(move |client, session| async move {
+            act::respond(&client, &session, &rid, response).await
+        });
     }
 
     fn background(&self, tool_id: &str) {
         let id = tool_id.to_owned();
-        self.with_chat(move |client, session| async move { act::background(&client, &session, &id).await });
+        self.with_chat(move |client, session| async move {
+            act::background(&client, &session, &id).await
+        });
     }
 
     fn continue_turn(&self) {
         let message = say("cut_short.message", &[]);
-        self.with_chat(move |client, session| async move { client.send_chat(&session, &message).await });
+        self.with_chat(
+            move |client, session| async move { client.send_chat(&session, &message).await },
+        );
     }
 
     fn view_images(&self, pictures: Vec<Picture>, at: usize, from: &gtk::Widget) {
-        let Some(shell) = self.0.upgrade() else { return };
+        let Some(shell) = self.0.upgrade() else {
+            return;
+        };
         crate::lightbox::open(&shell.window, pictures, at, Some(from));
     }
 }

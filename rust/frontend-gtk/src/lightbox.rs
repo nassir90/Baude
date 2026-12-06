@@ -62,7 +62,9 @@ mod imp {
     impl WidgetImpl for ZoomPicture {
         fn snapshot(&self, snap: &gtk::Snapshot) {
             let obj = self.obj();
-            let Some(tex) = self.texture.borrow().clone() else { return };
+            let Some(tex) = self.texture.borrow().clone() else {
+                return;
+            };
             if obj.width() == 0 || obj.height() == 0 {
                 return;
             }
@@ -71,11 +73,27 @@ mod imp {
                 None => ((x, y, w, h), 1.0),
                 Some((t, None)) => {
                     let k = 1.0 - FROM_MIDDLE * (1.0 - t);
-                    ((x + w * (1.0 - k) / 2.0, y + h * (1.0 - k) / 2.0, w * k, h * k), t)
+                    (
+                        (
+                            x + w * (1.0 - k) / 2.0,
+                            y + h * (1.0 - k) / 2.0,
+                            w * k,
+                            h * k,
+                        ),
+                        t,
+                    )
                 }
                 Some((t, Some(from))) => {
                     let lerp = |a: f32, b: f64| a as f64 + (b - a as f64) * t;
-                    ((lerp(from.x(), x), lerp(from.y(), y), lerp(from.width(), w), lerp(from.height(), h)), 1.0)
+                    (
+                        (
+                            lerp(from.x(), x),
+                            lerp(from.y(), y),
+                            lerp(from.width(), w),
+                            lerp(from.height(), h),
+                        ),
+                        1.0,
+                    )
                 }
             };
             snap.push_opacity(opacity);
@@ -119,7 +137,10 @@ impl ZoomPicture {
 
     fn set_texture(&self, tex: Option<gdk::Texture>) {
         // (big images fill the window; small ones aren't blown up into a blur)
-        self.imp().scale_down.set(tex.as_ref().is_some_and(|t| t.width().max(t.height()) < 400));
+        self.imp().scale_down.set(
+            tex.as_ref()
+                .is_some_and(|t| t.width().max(t.height()) < 400),
+        );
         self.imp().texture.replace(tex);
         self.queue_draw();
     }
@@ -130,7 +151,9 @@ impl ZoomPicture {
 
     /// Its image's size fitted: (width, height).
     fn fitted(&self) -> (f64, f64) {
-        let Some(tex) = self.texture() else { return (0.0, 0.0) };
+        let Some(tex) = self.texture() else {
+            return (0.0, 0.0);
+        };
         let (iw, ih) = (tex.width().max(1) as f64, tex.height().max(1) as f64);
         let mut k = (self.width() as f64 / iw).min(self.height() as f64 / ih);
         if self.imp().scale_down.get() {
@@ -145,7 +168,12 @@ impl ZoomPicture {
         let zoom = self.imp().zoom.get();
         let (w, h) = (w * zoom, h * zoom);
         let (px, py) = self.imp().pan.get();
-        ((self.width() as f64 - w) / 2.0 + px, (self.height() as f64 - h) / 2.0 + py, w, h)
+        (
+            (self.width() as f64 - w) / 2.0 + px,
+            (self.height() as f64 - h) / 2.0 + py,
+            w,
+            h,
+        )
     }
 }
 
@@ -185,7 +213,9 @@ thread_local! {
 fn of(window: &impl IsA<gtk::Window>) -> Rc<Inner> {
     let window = window.upcast_ref::<gtk::Window>().clone();
     if let Some(found) = VIEWS.with_borrow(|v| {
-        v.iter().find(|(w, _)| w.upgrade().as_ref() == Some(&window)).map(|(_, i)| Rc::clone(i))
+        v.iter()
+            .find(|(w, _)| w.upgrade().as_ref() == Some(&window))
+            .map(|(_, i)| Rc::clone(i))
     }) {
         return found;
     }
@@ -206,13 +236,26 @@ fn of(window: &impl IsA<gtk::Window>) -> Rc<Inner> {
 }
 
 fn build() -> Rc<Inner> {
-    let root = gtk::Overlay::builder().visible(false).focusable(true).css_classes(["lightbox"]).build();
+    let root = gtk::Overlay::builder()
+        .visible(false)
+        .focusable(true)
+        .css_classes(["lightbox"])
+        .build();
     // (what's behind it dimmed, here and not in the CSS: it fades with the flight, the image over it at full strength)
-    let shade = gtk::DrawingArea::builder().hexpand(true).vexpand(true).build();
+    let shade = gtk::DrawingArea::builder()
+        .hexpand(true)
+        .vexpand(true)
+        .build();
     root.set_child(Some(&shade));
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     root.add_overlay(&content);
-    let bar = gtk::Box::builder().spacing(8).margin_start(16).margin_end(12).margin_top(10).margin_bottom(6).build();
+    let bar = gtk::Box::builder()
+        .spacing(8)
+        .margin_start(16)
+        .margin_end(12)
+        .margin_top(10)
+        .margin_bottom(6)
+        .build();
     bar.add_css_class("view-bar");
     let title = gtk::Label::builder()
         .xalign(0.0)
@@ -224,13 +267,22 @@ fn build() -> Rc<Inner> {
     bar.append(&title);
     bar.append(&info);
     let button = |label: &str, tip: &str| {
-        let b = gtk::Button::builder().label(label).tooltip_text(tip).build();
+        let b = gtk::Button::builder()
+            .label(label)
+            .tooltip_text(tip)
+            .build();
         bar.append(&b);
         b
     };
     let copy = button(&say("common.copy", &[]), &say("images.copy_image", &[]));
-    let folder = button(&say("images.show_in_folder", &[]), &say("images.open_its_folder", &[]));
-    let open = button(&say("common.open", &[]), &say("images.open_with_the_default_app", &[]));
+    let folder = button(
+        &say("images.show_in_folder", &[]),
+        &say("images.open_its_folder", &[]),
+    );
+    let open = button(
+        &say("common.open", &[]),
+        &say("images.open_with_the_default_app", &[]),
+    );
     let close = gtk::Button::builder()
         .icon_name("window-close-symbolic")
         .tooltip_text(say("images.close", &[]))
@@ -239,7 +291,11 @@ fn build() -> Rc<Inner> {
     bar.append(&close);
     let handle = gtk::WindowHandle::builder().child(&bar).build();
     content.append(&handle);
-    let stage = gtk::Overlay::builder().vexpand(true).hexpand(true).overflow(gtk::Overflow::Hidden).build();
+    let stage = gtk::Overlay::builder()
+        .vexpand(true)
+        .hexpand(true)
+        .overflow(gtk::Overflow::Hidden)
+        .build();
     let picture = ZoomPicture::new();
     stage.set_child(Some(&picture));
     let arrow = |icon: &str, align: gtk::Align| {
@@ -266,7 +322,11 @@ fn build() -> Rc<Inner> {
         picture: picture.clone(),
         prev: prev.clone(),
         next: next.clone(),
-        chrome: vec![handle.upcast(), prev.clone().upcast(), next.clone().upcast()],
+        chrome: vec![
+            handle.upcast(),
+            prev.clone().upcast(),
+            next.clone().upcast(),
+        ],
         items: RefCell::default(),
         index: Cell::new(0),
         target: Cell::new((1.0, 0.0, 0.0)),
@@ -307,7 +367,9 @@ fn build() -> Rc<Inner> {
     let weak = Rc::downgrade(&inner);
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
     scroll.connect_scroll(move |controller, dx, dy| {
-        let Some(i) = weak.upgrade() else { return glib::Propagation::Proceed };
+        let Some(i) = weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
         let at = i.pointer.get();
         let held = controller
             .current_event_state()
@@ -328,12 +390,18 @@ fn build() -> Rc<Inner> {
         let (weak, stage_, pic) = (Rc::downgrade(&inner), stage.clone(), picture.clone());
         motion.connect_motion(move |_, x, y| {
             if let Some(i) = weak.upgrade() {
-                i.pointer.set(stage_.compute_point(&pic, &graphene::Point::new(x as f32, y as f32)).map(|p| (p.x() as f64, p.y() as f64)));
+                i.pointer.set(
+                    stage_
+                        .compute_point(&pic, &graphene::Point::new(x as f32, y as f32))
+                        .map(|p| (p.x() as f64, p.y() as f64)),
+                );
             }
         });
     }
     stage.add_controller(motion);
-    let drag = gtk::GestureDrag::builder().button(gdk::BUTTON_PRIMARY).build();
+    let drag = gtk::GestureDrag::builder()
+        .button(gdk::BUTTON_PRIMARY)
+        .build();
     {
         let weak = Rc::downgrade(&inner);
         drag.connect_drag_begin(move |_, _, _| {
@@ -365,14 +433,18 @@ fn build() -> Rc<Inner> {
             if let Some(i) = weak.upgrade() {
                 let at = g
                     .bounding_box_center()
-                    .and_then(|(x, y)| stage_.compute_point(&pic, &graphene::Point::new(x as f32, y as f32)))
+                    .and_then(|(x, y)| {
+                        stage_.compute_point(&pic, &graphene::Point::new(x as f32, y as f32))
+                    })
                     .map(|p| (p.x() as f64, p.y() as f64));
                 i.zoom_to(i.pinched_from.get() * scale, at, false);
             }
         });
     }
     stage.add_controller(pinch);
-    let twice = gtk::GestureClick::builder().button(gdk::BUTTON_PRIMARY).build();
+    let twice = gtk::GestureClick::builder()
+        .button(gdk::BUTTON_PRIMARY)
+        .build();
     {
         let weak = Rc::downgrade(&inner);
         twice.connect_pressed(move |_, n, x, y| {
@@ -392,10 +464,17 @@ fn build() -> Rc<Inner> {
             let Some(i) = weak.upgrade() else { return };
             // (a click off the image, not on a button, closes it)
             let hit = i.root.pick(x, y, gtk::PickFlags::DEFAULT);
-            if hit.as_ref().is_some_and(|h| h.ancestor(gtk::Button::static_type()).is_some() || h.is::<gtk::Button>()) {
+            if hit.as_ref().is_some_and(|h| {
+                h.ancestor(gtk::Button::static_type()).is_some() || h.is::<gtk::Button>()
+            }) {
                 return;
             }
-            let Some(p) = i.root.compute_point(&i.picture, &graphene::Point::new(x as f32, y as f32)) else { return };
+            let Some(p) = i
+                .root
+                .compute_point(&i.picture, &graphene::Point::new(x as f32, y as f32))
+            else {
+                return;
+            };
             if !i.on_image(p.x() as f64, p.y() as f64) {
                 i.close();
             }
@@ -406,8 +485,14 @@ fn build() -> Rc<Inner> {
     {
         let weak = Rc::downgrade(&inner);
         keys.connect_key_pressed(move |_, key, _, _| {
-            let Some(i) = weak.upgrade() else { return glib::Propagation::Proceed };
-            if i.on_key(key) { glib::Propagation::Stop } else { glib::Propagation::Proceed }
+            let Some(i) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if i.on_key(key) {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
         });
     }
     root.add_controller(keys);
@@ -432,7 +517,9 @@ impl Inner {
     }
 
     fn most_zoom(&self) -> f64 {
-        let Some(tex) = self.picture.texture() else { return 1.0 };
+        let Some(tex) = self.picture.texture() else {
+            return 1.0;
+        };
         let (fw, _) = self.picture.fitted();
         if fw <= 0.0 {
             return 1.0;
@@ -455,8 +542,20 @@ impl Inner {
         let (mut x, mut y) = (x, y);
         if pic.texture().is_some() && pic.width() > 0 {
             let (w, h) = pic.fitted();
-            x = Self::kept_in(w * zoom, pic.width() as f64, pic.margin_start() as f64, pic.margin_end() as f64, x);
-            y = Self::kept_in(h * zoom, pic.height() as f64, pic.margin_top() as f64, pic.margin_bottom() as f64, y);
+            x = Self::kept_in(
+                w * zoom,
+                pic.width() as f64,
+                pic.margin_start() as f64,
+                pic.margin_end() as f64,
+                x,
+            );
+            y = Self::kept_in(
+                h * zoom,
+                pic.height() as f64,
+                pic.margin_top() as f64,
+                pic.margin_bottom() as f64,
+                y,
+            );
         }
         self.target.set((zoom, x, y));
         if let Some(anim) = self.anim.take() {
@@ -492,7 +591,12 @@ impl Inner {
         let (w, h) = (pic.width() as f64, pic.height() as f64);
         let (ax, ay) = at.unwrap_or((w / 2.0, h / 2.0));
         let (ax, ay) = (ax - w / 2.0, ay - h / 2.0);
-        self.move_to(zoom, ax - (ax - x) * zoom / now, ay - (ay - y) * zoom / now, animate);
+        self.move_to(
+            zoom,
+            ax - (ax - x) * zoom / now,
+            ay - (ay - y) * zoom / now,
+            animate,
+        );
     }
 
     fn on_image(&self, x: f64, y: f64) -> bool {
@@ -509,18 +613,35 @@ impl Inner {
                 "{}×{} · {}",
                 tex.width(),
                 tex.height(),
-                bytes(Some(original(&p).map_or(p.data.len(), |(d, _)| d.len()) as i64), ByteStyle::Image, false)
+                bytes(
+                    Some(original(&p).map_or(p.data.len(), |(d, _)| d.len()) as i64),
+                    ByteStyle::Image,
+                    false
+                )
             ),
             _ => String::new(),
         };
-        let place = if n > 1 { format!("{} / {n}", self.index.get() + 1) } else { String::new() };
-        let zoomed = if self.zoomed() { format!("{}%", (zoom * 100.0).round()) } else { String::new() };
+        let place = if n > 1 {
+            format!("{} / {n}", self.index.get() + 1)
+        } else {
+            String::new()
+        };
+        let zoomed = if self.zoomed() {
+            format!("{}%", (zoom * 100.0).round())
+        } else {
+            String::new()
+        };
         self.info.set_text(
-            &[what, place, zoomed].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("  ·  "),
+            &[what, place, zoomed]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("  ·  "),
         );
         self.prev.set_visible(n > 1 && !self.zoomed());
         self.next.set_visible(n > 1 && !self.zoomed());
-        self.picture.set_cursor_from_name(self.zoomed().then_some("grab"));
+        self.picture
+            .set_cursor_from_name(self.zoomed().then_some("grab"));
     }
 
     /// The picture as it is here at once, then its file at full size if that's a better copy (P242), read off the
@@ -537,17 +658,26 @@ impl Inner {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| say("images.untitled", &[])),
         );
-        self.folder.set_visible(p.path.as_deref().is_some_and(|f| std::path::Path::new(f).exists()));
+        self.folder.set_visible(
+            p.path
+                .as_deref()
+                .is_some_and(|f| std::path::Path::new(f).exists()),
+        );
         if p.path.is_some() {
             let (weak, index) = (Rc::downgrade(self), self.index.get());
             let picture = p.clone();
             glib::spawn_future_local(async move {
-                let found = gio::spawn_blocking(move || original(&picture).map(|(d, _)| d)).await.ok().flatten();
+                let found = gio::spawn_blocking(move || original(&picture).map(|(d, _)| d))
+                    .await
+                    .ok()
+                    .flatten();
                 let Some(i) = weak.upgrade() else { return };
                 if i.index.get() != index || !i.root.is_visible() {
                     return;
                 }
-                if let Some(tex) = found.and_then(|d| gdk::Texture::from_bytes(&glib::Bytes::from_owned(d)).ok()) {
+                if let Some(tex) =
+                    found.and_then(|d| gdk::Texture::from_bytes(&glib::Bytes::from_owned(d)).ok())
+                {
                     let fitted = i.picture.fitted();
                     i.picture.set_texture(Some(tex));
                     if i.picture.fitted() != fitted {
@@ -566,7 +696,8 @@ impl Inner {
             if let Some(f) = self.flying.borrow().as_ref() {
                 f.skip();
             }
-            self.index.set(((self.index.get() as isize + delta).rem_euclid(n as isize)) as usize);
+            self.index
+                .set(((self.index.get() as isize + delta).rem_euclid(n as isize)) as usize);
             self.show_current();
         }
     }
@@ -592,7 +723,12 @@ impl Inner {
             _ if nudge.is_some() && self.zoomed() => {
                 let (nx, ny) = nudge.unwrap();
                 let pic = &self.picture;
-                self.move_to(zoom, x + nx * pic.width() as f64 / 5.0, y + ny * pic.height() as f64 / 5.0, true);
+                self.move_to(
+                    zoom,
+                    x + nx * pic.width() as f64 / 5.0,
+                    y + ny * pic.height() as f64 / 5.0,
+                    true,
+                );
             }
             K::Left | K::KP_Left => self.step(-1),
             K::Right | K::KP_Right => self.step(1),
@@ -614,7 +750,10 @@ impl Inner {
             let p = root.compute_point(&self.picture, &graphene::Point::new(r.x(), r.y()))?;
             Some(graphene::Rect::new(p.x(), p.y(), r.width(), r.height()))
         });
-        self.picture.imp().flight.set(Some((self.shown.get(), from)));
+        self.picture
+            .imp()
+            .flight
+            .set(Some((self.shown.get(), from)));
         let weak = Rc::downgrade(self);
         let frame = move |t: f64| {
             let Some(i) = weak.upgrade() else { return };
@@ -634,7 +773,13 @@ impl Inner {
             return;
         }
         let target = adw::CallbackAnimationTarget::new(frame);
-        let flying = adw::TimedAnimation::new(&self.root, self.shown.get(), if opening { 1.0 } else { 0.0 }, FLY_MS, target);
+        let flying = adw::TimedAnimation::new(
+            &self.root,
+            self.shown.get(),
+            if opening { 1.0 } else { 0.0 },
+            FLY_MS,
+            target,
+        );
         flying.set_easing(adw::Easing::EaseInOutCubic);
         let weak = Rc::downgrade(self);
         flying.connect_done(move |_| {
@@ -684,7 +829,9 @@ impl Inner {
     }
 
     fn show_folder(&self) {
-        let Some(path) = self.current().and_then(|p| p.path) else { return };
+        let Some(path) = self.current().and_then(|p| p.path) else {
+            return;
+        };
         let window = self.root.root().and_downcast::<gtk::Window>();
         gtk::FileLauncher::new(Some(&gio::File::for_path(path))).open_containing_folder(
             window.as_ref(),
@@ -699,8 +846,13 @@ impl Inner {
             Some(path) => PathBuf::from(path),
             None => {
                 // (a picture with no file of its own: written out to open)
-                let ext = p.media_type.as_deref().and_then(|m| m.strip_prefix("image/")).unwrap_or("png");
-                let path = std::env::temp_dir().join(format!("baude-image-{}.{ext}", glib::random_int()));
+                let ext = p
+                    .media_type
+                    .as_deref()
+                    .and_then(|m| m.strip_prefix("image/"))
+                    .unwrap_or("png");
+                let path =
+                    std::env::temp_dir().join(format!("baude-image-{}.{ext}", glib::random_int()));
                 if std::fs::write(&path, &p.data[..]).is_err() {
                     return;
                 }
@@ -708,7 +860,11 @@ impl Inner {
             }
         };
         let window = self.root.root().and_downcast::<gtk::Window>();
-        gtk::FileLauncher::new(Some(&gio::File::for_path(path))).launch(window.as_ref(), gio::Cancellable::NONE, |_| {});
+        gtk::FileLauncher::new(Some(&gio::File::for_path(path))).launch(
+            window.as_ref(),
+            gio::Cancellable::NONE,
+            |_| {},
+        );
     }
 }
 
@@ -723,12 +879,19 @@ fn original(p: &Picture) -> Option<(Vec<u8>, String)> {
 }
 
 /// pictures opened large over window, from at; flying out of from (the picture clicked), if given.
-pub fn open(window: &impl IsA<gtk::Window>, pictures: Vec<Picture>, at: usize, from: Option<&gtk::Widget>) {
+pub fn open(
+    window: &impl IsA<gtk::Window>,
+    pictures: Vec<Picture>,
+    at: usize,
+    from: Option<&gtk::Widget>,
+) {
     if pictures.is_empty() {
         return;
     }
     let inner = of(window);
-    inner.focus_back.replace(GtkWindowExt::focus(window.upcast_ref::<gtk::Window>()));
+    inner
+        .focus_back
+        .replace(GtkWindowExt::focus(window.upcast_ref::<gtk::Window>()));
     inner.source.set(from.and_then(|w| {
         let root = w.root()?;
         w.compute_bounds(&root)

@@ -49,7 +49,12 @@ pub struct Look {
 impl Tok {
     /// Its look in Pygments' default (light) or github-dark (dark) style.
     pub fn look(self, dark: bool) -> Look {
-        let l = |rgb: u32, bold: bool, italic: bool| Look { rgb: Some(rgb), bold, italic, alpha: 1.0 };
+        let l = |rgb: u32, bold: bool, italic: bool| Look {
+            rgb: Some(rgb),
+            bold,
+            italic,
+            alpha: 1.0,
+        };
         use Tok::*;
         if dark {
             match self {
@@ -66,7 +71,12 @@ impl Tok {
                 Tag => l(0x7ee787, false, false),
                 Entity => l(0xffa657, false, false),
                 Preproc => l(0x8b949e, true, true),
-                LineNumber => Look { rgb: None, bold: false, italic: false, alpha: 0.45 },
+                LineNumber => Look {
+                    rgb: None,
+                    bold: false,
+                    italic: false,
+                    alpha: 0.45,
+                },
             }
         } else {
             match self {
@@ -86,7 +96,12 @@ impl Tok {
                 Attribute => l(0x687822, false, false),
                 Entity => l(0x717171, true, false),
                 Preproc => l(0x9c6500, false, false),
-                LineNumber => Look { rgb: None, bold: false, italic: false, alpha: 0.45 },
+                LineNumber => Look {
+                    rgb: None,
+                    bold: false,
+                    italic: false,
+                    alpha: 0.45,
+                },
             }
         }
     }
@@ -121,17 +136,28 @@ fn tok_of(scope: Scope) -> Option<Tok> {
         Tok::KeywordType
     } else if starts("storage") {
         Tok::Keyword
-    } else if starts("entity.name.function") || starts("support.function") && !starts("support.function.builtin") {
+    } else if starts("entity.name.function")
+        || starts("support.function") && !starts("support.function.builtin")
+    {
         Tok::Function
-    } else if starts("support.function.builtin") || starts("support.type") || starts("support.class.builtin") {
+    } else if starts("support.function.builtin")
+        || starts("support.type")
+        || starts("support.class.builtin")
+    {
         Tok::Builtin
-    } else if starts("entity.name.class") || starts("entity.name.type") || starts("entity.name.struct") {
+    } else if starts("entity.name.class")
+        || starts("entity.name.type")
+        || starts("entity.name.struct")
+    {
         Tok::Class
     } else if starts("entity.name.tag") {
         Tok::Tag
     } else if starts("entity.other.attribute-name") {
         Tok::Attribute
-    } else if starts("meta.annotation") || starts("entity.name.function.decorator") || starts("meta.decorator") {
+    } else if starts("meta.annotation")
+        || starts("entity.name.function.decorator")
+        || starts("meta.decorator")
+    {
         Tok::Decorator
     } else if starts("variable.other.readwrite.shell") || starts("variable.other.normal.shell") {
         Tok::Variable
@@ -164,11 +190,16 @@ fn syntax_for(lang: &str, path: &str) -> Option<&'static SyntaxReference> {
         return set
             .find_syntax_by_token(alias)
             .or_else(|| set.find_syntax_by_name(alias))
-            .or_else(|| set.syntaxes().iter().find(|s| s.name.eq_ignore_ascii_case(alias)));
+            .or_else(|| {
+                set.syntaxes()
+                    .iter()
+                    .find(|s| s.name.eq_ignore_ascii_case(alias))
+            });
     }
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e).unwrap_or(name);
-    set.find_syntax_by_extension(ext).or_else(|| set.find_syntax_by_extension(name))
+    set.find_syntax_by_extension(ext)
+        .or_else(|| set.find_syntax_by_extension(name))
 }
 
 /// Token spans of code (byte ranges), by its language (a fence's tag, a tool's shell, regex) or else its file's
@@ -196,20 +227,21 @@ pub fn spans(text: &str, lang: &str, path: &str) -> Vec<(Range<usize>, Tok)> {
             break;
         };
         let mut last = 0;
-        let emit = |stack: &ScopeStack, from: usize, to: usize, out: &mut Vec<(Range<usize>, Tok)>| {
-            if from >= to || line[from..to].trim().is_empty() {
-                return;
-            }
-            let to = from + line[from..to].trim_end().len();
-            let Some(tok) = stack.as_slice().iter().rev().find_map(|s| tok_of(*s)) else {
-                return;
+        let emit =
+            |stack: &ScopeStack, from: usize, to: usize, out: &mut Vec<(Range<usize>, Tok)>| {
+                if from >= to || line[from..to].trim().is_empty() {
+                    return;
+                }
+                let to = from + line[from..to].trim_end().len();
+                let Some(tok) = stack.as_slice().iter().rev().find_map(|s| tok_of(*s)) else {
+                    return;
+                };
+                let range = at + from..at + to;
+                match out.last_mut() {
+                    Some((prev, t)) if *t == tok && prev.end == range.start => prev.end = range.end,
+                    _ => out.push((range, tok)),
+                }
             };
-            let range = at + from..at + to;
-            match out.last_mut() {
-                Some((prev, t)) if *t == tok && prev.end == range.start => prev.end = range.end,
-                _ => out.push((range, tok)),
-            }
-        };
         for (offset, op) in ops {
             emit(&stack, last, offset, &mut out);
             let _ = stack.apply(&op);
@@ -275,7 +307,12 @@ pub fn regex_spans(text: &str) -> Vec<(Range<usize>, Tok)> {
             b'{' => {
                 let close = text[i..].find('}').map(|n| i + n);
                 match close {
-                    Some(end) if text[i + 1..end].chars().all(|c| c.is_ascii_digit() || c == ',') && end > i + 1 => {
+                    Some(end)
+                        if text[i + 1..end]
+                            .chars()
+                            .all(|c| c.is_ascii_digit() || c == ',')
+                            && end > i + 1 =>
+                    {
                         i = end + 1;
                         Some(Tok::Function)
                     }
@@ -313,7 +350,13 @@ pub fn numbered_spans(text: &str, path: &str) -> Vec<(Range<usize>, Tok)> {
         let lead = line.len() - digits.len();
         let n = digits.bytes().take_while(u8::is_ascii_digit).count();
         let rest = &digits[n..];
-        let sep = if rest.starts_with('\t') { 1 } else if rest.starts_with('→') { '→'.len_utf8() } else { 0 };
+        let sep = if rest.starts_with('\t') {
+            1
+        } else if rest.starts_with('→') {
+            '→'.len_utf8()
+        } else {
+            0
+        };
         if n > 0 && (sep > 0 || rest.is_empty() || rest == "\n") {
             out.push((at..at + lead + n, Tok::LineNumber));
             map.push((code.len(), at + lead + n + sep));
@@ -325,7 +368,9 @@ pub fn numbered_spans(text: &str, path: &str) -> Vec<(Range<usize>, Tok)> {
         at += line.len();
     }
     for (range, tok) in spans(&code, "", path) {
-        let i = map.partition_point(|(c, _)| *c <= range.start).saturating_sub(1);
+        let i = map
+            .partition_point(|(c, _)| *c <= range.start)
+            .saturating_sub(1);
         let (c, t) = map[i];
         let start = t + (range.start - c);
         let end = start + range.len();
@@ -356,9 +401,16 @@ mod tests {
         let got = regex_spans(r"^a\d+(b|c)[x-z]{2}$");
         let kinds: Vec<_> = got.iter().map(|(_, t)| *t).collect();
         assert_eq!(kinds[0], Tok::Entity);
-        assert!(kinds.contains(&Tok::Escape) && kinds.contains(&Tok::String) && kinds.contains(&Tok::Keyword));
+        assert!(
+            kinds.contains(&Tok::Escape)
+                && kinds.contains(&Tok::String)
+                && kinds.contains(&Tok::Keyword)
+        );
         let got = numbered_spans("     1\tx = 1\n     2\t# hi\n", "a.py");
         assert_eq!(got[0], (0..6, Tok::LineNumber));
-        assert!(got.iter().any(|(r, t)| *t == Tok::Comment && &"     1\tx = 1\n     2\t# hi\n"[r.clone()] == "# hi"));
+        assert!(
+            got.iter().any(|(r, t)| *t == Tok::Comment
+                && &"     1\tx = 1\n     2\t# hi\n"[r.clone()] == "# hi")
+        );
     }
 }

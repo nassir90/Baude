@@ -36,7 +36,11 @@ pub fn bytes(n: Option<i64>, style: ByteStyle, signed: bool) -> String {
     } else {
         ""
     };
-    let v = if signed { n.unsigned_abs() as f64 } else { n.max(0) as f64 };
+    let v = if signed {
+        n.unsigned_abs() as f64
+    } else {
+        n.max(0) as f64
+    };
     const MIB: f64 = (1u64 << 20) as f64;
     const GIB: f64 = (1u64 << 30) as f64;
     match style {
@@ -45,20 +49,40 @@ pub fn bytes(n: Option<i64>, style: ByteStyle, signed: bool) -> String {
                 let kb = v / 1024.0;
                 say(
                     "images.size_kb",
-                    &[("kb", if v < 10240.0 { format!("{kb:.1}") } else { format!("{kb:.0}") }.into())],
+                    &[(
+                        "kb",
+                        if v < 10240.0 {
+                            format!("{kb:.1}")
+                        } else {
+                            format!("{kb:.0}")
+                        }
+                        .into(),
+                    )],
                 )
             } else if v >= GIB {
-                say("telemetry.size_gb", &[("gb", format!("{:.1}", v / GIB).into())])
+                say(
+                    "telemetry.size_gb",
+                    &[("gb", format!("{:.1}", v / GIB).into())],
+                )
             } else {
-                say("images.size_mb", &[("mb", format!("{:.0}", v / MIB).into())])
+                say(
+                    "images.size_mb",
+                    &[("mb", format!("{:.0}", v / MIB).into())],
+                )
             };
             return format!("{sign}{said}");
         }
         ByteStyle::Image => {
             let said = if v >= MIB {
-                say("images.size_mb", &[("mb", format!("{:.1}", v / MIB).into())])
+                say(
+                    "images.size_mb",
+                    &[("mb", format!("{:.1}", v / MIB).into())],
+                )
             } else {
-                say("images.size_kb", &[("kb", format!("{:.0}", v / 1024.0).into())])
+                say(
+                    "images.size_kb",
+                    &[("kb", format!("{:.0}", v / 1024.0).into())],
+                )
             };
             return format!("{sign}{said}");
         }
@@ -88,12 +112,18 @@ pub fn span(seconds: f64) -> String {
     if s >= 3600 {
         say(
             "time.hours_minutes",
-            &[("hours", (s / 3600).to_string().into()), ("minutes", (s % 3600 / 60).to_string().into())],
+            &[
+                ("hours", (s / 3600).to_string().into()),
+                ("minutes", (s % 3600 / 60).to_string().into()),
+            ],
         )
     } else if s >= 60 {
         say(
             "time.minutes_seconds",
-            &[("minutes", (s / 60).to_string().into()), ("seconds", (s % 60).to_string().into())],
+            &[
+                ("minutes", (s / 60).to_string().into()),
+                ("seconds", (s % 60).to_string().into()),
+            ],
         )
     } else {
         say("time.seconds", &[("seconds", s.to_string().into())])
@@ -118,7 +148,10 @@ pub fn clock_when_in(at: f64, now: jiff::Timestamp, zone: &jiff::tz::TimeZone) -
     if day == today {
         return at.strftime("%H:%M").to_string();
     }
-    let days = day.until(today).map(|span| span.get_days()).unwrap_or(i32::MAX);
+    let days = day
+        .until(today)
+        .map(|span| span.get_days())
+        .unwrap_or(i32::MAX);
     if (0..7).contains(&days) {
         at.strftime("%a %H:%M").to_string()
     } else {
@@ -156,8 +189,17 @@ mod tests {
         let zone = jiff::tz::TimeZone::UTC;
         let now: jiff::Timestamp = "2026-12-06T15:00:00Z".parse().unwrap();
         let at = |s: &str| s.parse::<jiff::Timestamp>().unwrap().as_second() as f64;
-        assert_eq!(clock_when_in(at("2026-12-06T09:12:00Z"), now, &zone), "09:12");
-        assert_eq!(clock_when_in(at("2026-11-30T09:12:00Z"), now, &zone), "Mon 09:12");
-        assert_eq!(clock_when_in(at("2026-11-03T09:12:00Z"), now, &zone), "3 Nov");
+        assert_eq!(
+            clock_when_in(at("2026-12-06T09:12:00Z"), now, &zone),
+            "09:12"
+        );
+        assert_eq!(
+            clock_when_in(at("2026-11-30T09:12:00Z"), now, &zone),
+            "Mon 09:12"
+        );
+        assert_eq!(
+            clock_when_in(at("2026-11-03T09:12:00Z"), now, &zone),
+            "3 Nov"
+        );
     }
 }

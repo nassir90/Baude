@@ -76,13 +76,14 @@ shot() {  # scene theme mode [args for both apps]
     fi
     # (the Python app first: the settings file it writes, Baude's first save, is the one both read)
     timeout 90 dbus-run-session -- python3 "$here/python_shot.py" "$root" "$base-python.png" "${both[@]}" \
-        "${python[@]}" >"$base-python.log" 2>&1 || { echo "python $scene $theme $mode failed:"; tail -5 "$base-python.log"; }
+        "${python[@]}" >"$base-python.log" 2>&1 || { echo "python $scene $theme $mode failed:"; tail -5 "$base-python.log" || true; }
     timeout 90 dbus-run-session -- "$bin" --snapshot "$base-rust.png" "${both[@]}" "${rust[@]}" \
-        >"$base-rust.log" 2>&1 || { echo "rust $scene $theme $mode failed:"; grep -m3 -A3 panicked "$base-rust.log"; }
+        >"$base-rust.log" 2>&1 || { echo "rust $scene $theme $mode failed:"; grep -m3 -A3 panicked "$base-rust.log" || tail -3 "$base-rust.log"; }
     [ -f "$base-python.png" ] && [ -f "$base-rust.png" ] && python3 "$here/pair.py" "$base-python.png" "$base-rust.png" "$base.png" "$scene · $theme · $mode"
     echo "drew $scene $theme $mode"
 }
 
+if [ -z "${CHROME_ONLY:-}" ]; then
 package=
 [ "${TRANSCRIPT_ONLY:-}" = 1 ] || for mode in light dark; do
     shot chat default "$mode" --session "$(id login)" --panel
@@ -98,3 +99,6 @@ done
     done
 done
 transcript_scenes
+fi
+# (the chat chrome's: banners, bars, menus, dialogs, tiles)
+source "$here/chrome.sh"

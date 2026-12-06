@@ -186,25 +186,45 @@ pub enum Item {
     User(Turn),
     /// The prompt a session was started with from outside, at its top.
     StartPrompt(Turn),
-    Reply { text: String, uuid: Option<String> },
+    Reply {
+        text: String,
+        uuid: Option<String>,
+    },
     /// Claude's narration between steps, dimmed; elide: a Gemini trace, folded into "› N Thoughts".
-    Thinking { text: String, elide: bool },
+    Thinking {
+        text: String,
+        elide: bool,
+    },
     Tool(ToolCall),
     /// "API Error: …", in the error red, "API Error" bold.
     ApiError(String),
     /// A quiet line; link: (its target, its words) after it; error: in red.
-    Note { text: String, link: Option<(Link, String)> },
-    Compact { state: Compaction, summary: Option<Summary> },
+    Note {
+        text: String,
+        link: Option<(Link, String)>,
+    },
+    Compact {
+        state: Compaction,
+        summary: Option<Summary>,
+    },
     /// A compaction's summary drawn before its mark.
     LoneSummary(Summary),
     TaskNote(TaskNote),
     /// A pull request event the desktop app reported: a dim fold, its text as markdown.
-    CiEvent { title: String, text: String },
+    CiEvent {
+        title: String,
+        text: String,
+    },
     /// Claude Desktop's record of an artifact it published: "Published <title> ↗".
-    Artifact { url: String, title: String },
+    Artifact {
+        url: String,
+        title: String,
+    },
     Login(Login),
     /// A restart cut the last turn short: Continue; continuing: "Continuing…" till the turn starts.
-    CutShort { continuing: bool },
+    CutShort {
+        continuing: bool,
+    },
 }
 
 impl Item {
@@ -212,7 +232,9 @@ impl Item {
     pub fn words(&self) -> String {
         match self {
             Item::User(turn) | Item::StartPrompt(turn) => turn.text.clone(),
-            Item::Reply { text, .. } | Item::Thinking { text, .. } | Item::ApiError(text) => text.clone(),
+            Item::Reply { text, .. } | Item::Thinking { text, .. } | Item::ApiError(text) => {
+                text.clone()
+            }
             Item::Note { text, .. } => text.clone(),
             Item::Tool(call) => format!("{} {}", call.title(), call.summary()),
             Item::Compact { state, .. } => match state {
@@ -220,7 +242,9 @@ impl Item {
                 Compaction::Done(text) | Compaction::Failed(text) => text.clone(),
             },
             Item::LoneSummary(summary) => summary.text.clone(),
-            Item::TaskNote(note) => format!("{} · {} — {}", note.what, note.description, note.ending),
+            Item::TaskNote(note) => {
+                format!("{} · {} — {}", note.what, note.description, note.ending)
+            }
             Item::CiEvent { title, .. } => title.clone(),
             Item::Artifact { title, .. } => format!("Published {title} ↗"),
             Item::Login(login) => login.title(),
@@ -250,7 +274,10 @@ impl Row {
 /// A group's line: "6 tool calls, 1 failed, 2 interrupted", and whether one in it runs (a spinner after it).
 pub fn group_line(calls: &[&ToolCall]) -> (String, bool) {
     let failed = calls.iter().filter(|c| c.state == ToolState::Error).count();
-    let cut = calls.iter().filter(|c| c.state == ToolState::Interrupted).count();
+    let cut = calls
+        .iter()
+        .filter(|c| c.state == ToolState::Interrupted)
+        .count();
     let mut label = say("tool_calls.count", &[("n", calls.len().into())]);
     if failed > 0 {
         label.push_str(&say("tool_calls.failed", &[("n", failed.into())]));
@@ -280,7 +307,11 @@ pub fn thought_count(text: &str) -> usize {
 /// "› 1 Thought" / "› N Thoughts".
 pub fn thoughts_line(texts: &[&str]) -> String {
     let n = texts.iter().map(|t| thought_count(t)).sum::<usize>().max(1);
-    if n == 1 { say("tool_calls.thought_one", &[]) } else { say("tool_calls.thought_many", &[("n", n.into())]) }
+    if n == 1 {
+        say("tool_calls.thought_one", &[])
+    } else {
+        say("tool_calls.thought_many", &[("n", n.into())])
+    }
 }
 
 /// Whether a model's thinking is elided (Gemini's verbose traces).
@@ -312,12 +343,21 @@ pub fn strip_reminders(text: &str) -> String {
 /// A compaction summary without its tools list, and the tools' names (transcripts.summary_tools).
 pub fn summary_tools(text: &str) -> (String, Vec<String>) {
     let mut names = Vec::new();
-    let tools = Regex::new(r"(?s)<tools-used-before-summary>(.*?)</tools-used-before-summary>").unwrap();
+    let tools =
+        Regex::new(r"(?s)<tools-used-before-summary>(.*?)</tools-used-before-summary>").unwrap();
     for caps in tools.captures_iter(text) {
-        names.extend(caps[1].split(',').map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned));
+        names.extend(
+            caps[1]
+                .split(',')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned),
+        );
     }
     let text = tools.replace_all(text, "");
-    let text = Regex::new(r"<system-reminder>\s*</system-reminder>").unwrap().replace_all(&text, "");
+    let text = Regex::new(r"<system-reminder>\s*</system-reminder>")
+        .unwrap()
+        .replace_all(&text, "");
     let text = Regex::new(r"\n{3,}").unwrap().replace_all(&text, "\n\n");
     (text.trim().to_owned(), names)
 }
@@ -329,13 +369,20 @@ fn command_text(text: &str) -> String {
         return text.to_owned();
     };
     let args = Regex::new(r"(?s)<command-args>(.*?)</command-args>").unwrap();
-    let args = args.captures(text).map(|c| c[1].trim().to_owned()).unwrap_or_default();
+    let args = args
+        .captures(text)
+        .map(|c| c[1].trim().to_owned())
+        .unwrap_or_default();
     format!("{} {args}", caps[1].trim()).trim().to_owned()
 }
 
 /// Paste wrappers clients put round pasted text, dropped (transcripts.clean_prompt).
 fn clean_prompt(text: &str) -> String {
-    Regex::new(r"</?pasted_content[^>]*>").unwrap().replace_all(text, "").trim().to_owned()
+    Regex::new(r"</?pasted_content[^>]*>")
+        .unwrap()
+        .replace_all(text, "")
+        .trim()
+        .to_owned()
 }
 
 /// The <baude-sender …>…</baude-sender> line a host puts at a message's head for the agent: who it's from, and the
@@ -389,10 +436,22 @@ pub fn task_notification(text: &str) -> Option<Task> {
 pub fn ci_event(text: &str) -> Option<(String, String)> {
     let re = Regex::new(r"(?s)\A\s*<ci-monitor-event>(.*?)(?:</ci-monitor-event>|\z)").unwrap();
     let body = re.captures(text)?[1].trim().to_owned();
-    let said = body.split_once("\n\n").map(|(_, rest)| rest.split("\n\n").next().unwrap_or("")).unwrap_or("");
-    let title = Regex::new(r" at head commit |\. |\n").unwrap().split(said).next().unwrap_or("").trim();
+    let said = body
+        .split_once("\n\n")
+        .map(|(_, rest)| rest.split("\n\n").next().unwrap_or(""))
+        .unwrap_or("");
+    let title = Regex::new(r" at head commit |\. |\n")
+        .unwrap()
+        .split(said)
+        .next()
+        .unwrap_or("")
+        .trim();
     let title: String = title.chars().take(120).collect();
-    let title = if title.is_empty() { say("transcript_notes.ci_event", &[]) } else { title };
+    let title = if title.is_empty() {
+        say("transcript_notes.ci_event", &[])
+    } else {
+        title
+    };
     Some((title, body))
 }
 
@@ -409,7 +468,8 @@ pub fn stop_said(text: &str) -> bool {
 
 /// Whether a turn's end (its result) is what stopping it says (toolcards.ended_by_stop).
 pub fn ended_by_stop(result: &Value) -> bool {
-    result["subtype"] == "error_during_execution" || stop_said(result["result"].as_str().unwrap_or(""))
+    result["subtype"] == "error_during_execution"
+        || stop_said(result["result"].as_str().unwrap_or(""))
 }
 
 /// Whether an error is one signing in again would fix (hostlogin.needs_login).
@@ -427,16 +487,27 @@ pub fn needs_login(text: &str) -> bool {
 
 /// A sign-in error as its card says why: its first sentence, at most 200 characters (hostlogin.reason).
 pub fn login_reason(text: &str) -> String {
-    let text = Regex::new(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]").unwrap().replace_all(text, "");
+    let text = Regex::new(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]")
+        .unwrap()
+        .replace_all(text, "");
     let text = text.trim();
-    let first = Regex::new(r"[.!?]\s+").unwrap().find(text).map_or(text, |m| &text[..m.start() + 1]);
+    let first = Regex::new(r"[.!?]\s+")
+        .unwrap()
+        .find(text)
+        .map_or(text, |m| &text[..m.start() + 1]);
     first.chars().take(200).collect()
 }
 
 /// What a compaction did, as its mark says it (chatparts.compact_text).
 pub fn compact_text(meta: &Value) -> String {
-    let pre = meta["pre_tokens"].as_u64().or(meta["preTokens"].as_u64()).filter(|n| *n > 0);
-    let post = meta["post_tokens"].as_u64().or(meta["postTokens"].as_u64()).filter(|n| *n > 0);
+    let pre = meta["pre_tokens"]
+        .as_u64()
+        .or(meta["preTokens"].as_u64())
+        .filter(|n| *n > 0);
+    let post = meta["post_tokens"]
+        .as_u64()
+        .or(meta["postTokens"].as_u64())
+        .filter(|n| *n > 0);
     let took = meta["duration_ms"].as_f64().or(meta["durationMs"].as_f64());
     let mut parts = vec![say(
         match meta["trigger"].as_str() {
@@ -451,7 +522,10 @@ pub fn compact_text(meta: &Value) -> String {
         parts.push(match post {
             Some(post) => say(
                 "compaction.tokens_before_after",
-                &[("pre", pre.into()), ("post", crate::chat::fmt_tokens(post).into())],
+                &[
+                    ("pre", pre.into()),
+                    ("post", crate::chat::fmt_tokens(post).into()),
+                ],
             ),
             None => say("compaction.tokens_before", &[("pre", pre.into())]),
         });
@@ -470,11 +544,17 @@ pub fn claude_event(msg: &Value) -> Option<(String, Option<(Link, String)>)> {
         let branch = msg["branch"].as_str().unwrap_or("");
         let said = say(
             "claude_events.repository",
-            &[("kind", msg["kind"].as_str().unwrap_or("").into()), ("branch", branch.into())],
+            &[
+                ("kind", msg["kind"].as_str().unwrap_or("").into()),
+                ("branch", branch.into()),
+            ],
         );
         let link = Link::Git {
             branch: (!branch.is_empty()).then(|| branch.to_owned()),
-            folder: msg["cwd"].as_str().filter(|c| !c.is_empty()).map(str::to_owned),
+            folder: msg["cwd"]
+                .as_str()
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned),
         };
         return Some((said, Some((link, say("signal.show_in_git", &[])))));
     }
@@ -514,7 +594,12 @@ pub fn claude_event(msg: &Value) -> Option<(String, Option<(Link, String)>)> {
 }
 
 fn task_of(msg: &Value) -> Task {
-    let s = |key: &str| msg[key].as_str().filter(|t| !t.is_empty()).map(str::to_owned);
+    let s = |key: &str| {
+        msg[key]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+    };
     Task {
         task_id: s("task_id").unwrap_or_default(),
         tool_use_id: s("tool_use_id"),
@@ -543,7 +628,11 @@ fn merge_task(into: &mut Task, from: Task) {
 /// A task's ending line (task_note_widget's words): what, its description, how it ended.
 pub fn task_note(task: &Task, card: Option<&ToolCall>) -> TaskNote {
     let summary = task.summary.clone().unwrap_or_default();
-    let summary = summary.replace("&quot;", "\"").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">");
+    let summary = summary
+        .replace("&quot;", "\"")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">");
     let mut ending = match task.status.as_str() {
         "completed" | "" => say("task_notes.finished", &[]),
         "failed" | "error" => say("task_notes.failed", &[]),
@@ -551,7 +640,13 @@ pub fn task_note(task: &Task, card: Option<&ToolCall>) -> TaskNote {
         other => other.to_owned(),
     };
     if let Some(caps) = Regex::new(r"exit code (\d+)").unwrap().captures(&summary) {
-        ending = say("task_notes.ending_exit", &[("ending", ending.into()), ("code", caps[1].to_owned().into())]);
+        ending = say(
+            "task_notes.ending_exit",
+            &[
+                ("ending", ending.into()),
+                ("code", caps[1].to_owned().into()),
+            ],
+        );
     }
     let what = match card {
         Some(card) => card.base().to_owned(),
@@ -601,8 +696,8 @@ fn content_pictures(content: &Value) -> Vec<Attachment> {
     let mut out = Vec::new();
     for part in content.as_array().into_iter().flatten() {
         if part["type"] == "image" && part["source"]["type"] == "base64" {
-            if let Ok(data) =
-                base64::engine::general_purpose::STANDARD.decode(part["source"]["data"].as_str().unwrap_or(""))
+            if let Ok(data) = base64::engine::general_purpose::STANDARD
+                .decode(part["source"]["data"].as_str().unwrap_or(""))
             {
                 out.push(Attachment::Image(Picture {
                     data: data.into(),
@@ -611,7 +706,9 @@ fn content_pictures(content: &Value) -> Vec<Attachment> {
                 }));
             }
         } else if part["type"] == "document" {
-            out.push(Attachment::Document(part["title"].as_str().unwrap_or("document.pdf").to_owned()));
+            out.push(Attachment::Document(
+                part["title"].as_str().unwrap_or("document.pdf").to_owned(),
+            ));
         }
     }
     out
@@ -631,7 +728,9 @@ fn prompt_texts(content: &Value) -> Vec<String> {
     texts
         .into_iter()
         .map(|t| strip_reminders(&t))
-        .filter(|t| !t.trim().is_empty() && !NOT_TYPED.iter().any(|p| t.trim_start().starts_with(p)))
+        .filter(|t| {
+            !t.trim().is_empty() && !NOT_TYPED.iter().any(|p| t.trim_start().starts_with(p))
+        })
         .collect()
 }
 
@@ -678,23 +777,30 @@ impl History {
     /// Takes in what came since it was last updated: false if nothing did. Read again from the start when the
     /// transcript was replaced or an earlier page came.
     pub fn update(&mut self, transcript: &Transcript) -> bool {
-        let replaced = self
-            .pages
-            .iter()
-            .any(|(offset, next)| transcript.chunks.get(offset).is_none_or(|chunk| chunk.next != *next))
-            || transcript.live.len() < self.live;
+        let replaced = self.pages.iter().any(|(offset, next)| {
+            transcript
+                .chunks
+                .get(offset)
+                .is_none_or(|chunk| chunk.next != *next)
+        }) || transcript.live.len() < self.live;
         let last = self.pages.keys().next_back().copied();
-        let earlier = transcript
-            .chunks
-            .keys()
-            .any(|offset| !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last));
+        let earlier = transcript.chunks.keys().any(|offset| {
+            !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
+        });
         if replaced || earlier {
-            let keep = (std::mem::take(&mut self.senders), self.claude, std::mem::take(&mut self.artifacts));
+            let keep = (
+                std::mem::take(&mut self.senders),
+                self.claude,
+                std::mem::take(&mut self.artifacts),
+            );
             *self = Self::default();
             (self.senders, self.claude, self.artifacts) = keep;
         }
-        let pages: Vec<_> =
-            transcript.chunks.values().filter(|chunk| !self.pages.contains_key(&chunk.offset)).collect();
+        let pages: Vec<_> = transcript
+            .chunks
+            .values()
+            .filter(|chunk| !self.pages.contains_key(&chunk.offset))
+            .collect();
         if pages.is_empty() && transcript.live.len() == self.live {
             return replaced || earlier;
         }
@@ -755,7 +861,10 @@ impl History {
             } else if let Item::Tool(call) = item
                 && call.state == ToolState::Background
                 && call.task.as_ref().is_some_and(|t| t.running())
-                && !self.tasks.get(&call.task.as_ref().unwrap().task_id).is_some_and(|t| !t.running())
+                && !self
+                    .tasks
+                    .get(&call.task.as_ref().unwrap().task_id)
+                    .is_some_and(|t| !t.running())
             {
                 call.state = ToolState::Interrupted;
             }
@@ -824,8 +933,13 @@ impl History {
                         .iter()
                         .any(|i| matches!(i, Item::Tool(c) if c.artifact.as_ref().is_some_and(|a| a.url == url)));
                     if !drawn {
-                        self.artifacts.entry(url.to_owned()).or_insert_with(|| title.clone());
-                        self.push(Item::Artifact { url: url.to_owned(), title });
+                        self.artifacts
+                            .entry(url.to_owned())
+                            .or_insert_with(|| title.clone());
+                        self.push(Item::Artifact {
+                            url: url.to_owned(),
+                            title,
+                        });
                     }
                 }
                 return;
@@ -833,8 +947,11 @@ impl History {
             "assistant" | "user" => {}
             _ => return,
         }
-        if let Some(id) = row["uuid"].as_str().or_else(|| row["message"]["id"].as_str().filter(|_| kind == "assistant"))
-            && !self.seen.insert(id.to_owned())
+        if let Some(id) = row["uuid"].as_str().or_else(|| {
+            row["message"]["id"]
+                .as_str()
+                .filter(|_| kind == "assistant")
+        }) && !self.seen.insert(id.to_owned())
         {
             // (the same message again: a whole message after its stream, or the tail after the history)
             if kind == "assistant" {
@@ -848,17 +965,33 @@ impl History {
         let content = &row["message"]["content"];
         if kind == "assistant" {
             self.stream.clear();
-            if let Some(model) = row["message"]["model"].as_str().filter(|m| *m != "<synthetic>") {
+            if let Some(model) = row["message"]["model"]
+                .as_str()
+                .filter(|m| *m != "<synthetic>")
+            {
                 self.model = Some(model.to_owned());
             }
-            if self.compacting.is_some_and(|i| matches!(self.items.get(i), Some(Item::Compact { state: Compaction::Done(_), .. }))) {
+            if self.compacting.is_some_and(|i| {
+                matches!(
+                    self.items.get(i),
+                    Some(Item::Compact {
+                        state: Compaction::Done(_),
+                        ..
+                    })
+                )
+            }) {
                 self.compacting = None;
             }
             return self.assistant(row, live);
         }
         // a user record
-        if row["isCompactSummary"] == true || (row["isSynthetic"] == true && row["isReplay"] != true && content.is_string()) {
-            let text = prompt_texts(content).into_iter().next().unwrap_or_else(|| content.as_str().unwrap_or("").to_owned());
+        if row["isCompactSummary"] == true
+            || (row["isSynthetic"] == true && row["isReplay"] != true && content.is_string())
+        {
+            let text = prompt_texts(content)
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| content.as_str().unwrap_or("").to_owned());
             return self.summary(&text);
         }
         if self.first_user.is_none() {
@@ -869,7 +1002,9 @@ impl History {
             return self.task_ended(task);
         }
         let first_text = stripped.clone().or_else(|| {
-            content.as_array()?.iter().find(|p| p["type"] == "text")?["text"].as_str().map(str::to_owned)
+            content.as_array()?.iter().find(|p| p["type"] == "text")?["text"]
+                .as_str()
+                .map(str::to_owned)
         });
         if let Some((title, text)) = first_text.as_deref().and_then(ci_event) {
             return self.push(Item::CiEvent { title, text });
@@ -890,14 +1025,27 @@ impl History {
         if texts.is_empty() && attachments.is_empty() {
             return;
         }
-        let text = texts.iter().map(|t| clean_prompt(&command_text(t))).collect::<Vec<_>>().join("\n\n");
+        let text = texts
+            .iter()
+            .map(|t| clean_prompt(&command_text(t)))
+            .collect::<Vec<_>>()
+            .join("\n\n");
         let (from_line, text) = baude_sender(&text);
         let uuid = row["uuid"].as_str().map(str::to_owned);
-        let sender = uuid.as_ref().and_then(|u| self.senders.get(u).cloned()).or(from_line);
+        let sender = uuid
+            .as_ref()
+            .and_then(|u| self.senders.get(u).cloned())
+            .or(from_line);
         self.turn_calls.clear();
         self.stop_said = false;
         let outside = row["turnOrigin"].as_str().is_some_and(|o| o != "human");
-        let turn = Turn { text, attachments, uuid: uuid.clone(), sender, ..Default::default() };
+        let turn = Turn {
+            text,
+            attachments,
+            uuid: uuid.clone(),
+            sender,
+            ..Default::default()
+        };
         if outside && self.first_user == uuid && turn.sender.is_none() {
             self.push(Item::StartPrompt(turn));
         } else {
@@ -923,10 +1071,16 @@ impl History {
         if api_error || row["error"] == "authentication_failed" {
             if live && (row["error"] == "authentication_failed" || needs_login(&text)) {
                 // (a live turn's sign-in ran out: the card in its place)
-                let reason = login_reason(if text.is_empty() { row["error"].as_str().unwrap_or("") } else { &text });
-                let expired = Regex::new(r"(?i)\b(?:expired|time limit|cannot be renewed|can't be renewed)\b")
-                    .unwrap()
-                    .is_match(&text);
+                let reason = login_reason(if text.is_empty() {
+                    row["error"].as_str().unwrap_or("")
+                } else {
+                    &text
+                });
+                let expired = Regex::new(
+                    r"(?i)\b(?:expired|time limit|cannot be renewed|can't be renewed)\b",
+                )
+                .unwrap()
+                .is_match(&text);
                 self.items.retain(|i| !matches!(i, Item::Login(_)));
                 return self.push(Item::Login(Login {
                     state: "needed".into(),
@@ -944,7 +1098,10 @@ impl History {
         let uuid = row["uuid"].as_str().map(str::to_owned);
         if let Some(text) = content.as_str() {
             if !text.trim().is_empty() {
-                self.push(Item::Reply { text: text.to_owned(), uuid });
+                self.push(Item::Reply {
+                    text: text.to_owned(),
+                    uuid,
+                });
             }
             return;
         }
@@ -969,13 +1126,19 @@ impl History {
                             .entry(url.as_str().to_owned())
                             .or_insert_with(|| say("references.claude_artifact", &[]));
                     }
-                    self.push(Item::Reply { text: text.to_owned(), uuid: None });
+                    self.push(Item::Reply {
+                        text: text.to_owned(),
+                        uuid: None,
+                    });
                 }
             }
             Some("thinking") if !user => {
                 if let Some(text) = text("thinking") {
                     let elide = is_gemini(model.or(self.model.as_deref()).unwrap_or(""));
-                    self.push(Item::Thinking { text: text.to_owned(), elide });
+                    self.push(Item::Thinking {
+                        text: text.to_owned(),
+                        elide,
+                    });
                 }
             }
             Some("tool_use" | "server_tool_use") if !user => {
@@ -984,7 +1147,9 @@ impl History {
                     call.set_input(&block["input"]);
                 } else {
                     let mut call = ToolCall::new(&id, block["name"].as_str().unwrap_or("Tool"));
-                    if block["input"].as_object().is_some_and(|m| !m.is_empty()) || !block["partial"].is_string() {
+                    if block["input"].as_object().is_some_and(|m| !m.is_empty())
+                        || !block["partial"].is_string()
+                    {
                         call.set_input(&block["input"]);
                     }
                     if let Some(partial) = block["partial"].as_str() {
@@ -1000,9 +1165,18 @@ impl History {
                 }
             }
             Some(kind) if kind.ends_with("_tool_result") && !user => {
-                let failed = block["content"]["type"].as_str().is_some_and(|t| t.ends_with("_error"));
-                if let Some(call) = block["tool_use_id"].as_str().and_then(|id| self.tool_mut(id)) {
-                    call.state = if failed { ToolState::Error } else { ToolState::Done };
+                let failed = block["content"]["type"]
+                    .as_str()
+                    .is_some_and(|t| t.ends_with("_error"));
+                if let Some(call) = block["tool_use_id"]
+                    .as_str()
+                    .and_then(|id| self.tool_mut(id))
+                {
+                    call.state = if failed {
+                        ToolState::Error
+                    } else {
+                        ToolState::Done
+                    };
                 }
             }
             _ => {}
@@ -1037,23 +1211,35 @@ impl History {
             let task_id = caps[1].to_owned();
             let task = self.tasks.entry(task_id.clone()).or_insert_with(|| Task {
                 task_id: task_id.clone(),
-                status: if from_file { "running".into() } else { "running".into() },
+                status: if from_file {
+                    "running".into()
+                } else {
+                    "running".into()
+                },
                 task_type: Some("local_bash".into()),
                 ..Default::default()
             });
             task.tool_use_id = Some(id.clone());
-            task.output_file.get_or_insert(caps[2].trim_end_matches('.').to_owned());
+            task.output_file
+                .get_or_insert(caps[2].trim_end_matches('.').to_owned());
             task.clone()
         });
         let is_error = part["is_error"] == true;
-        let ended = task.as_ref().and_then(|t| self.tasks.get(&t.task_id)).filter(|t| !t.running()).cloned();
+        let ended = task
+            .as_ref()
+            .and_then(|t| self.tasks.get(&t.task_id))
+            .filter(|t| !t.running())
+            .cloned();
         if let Some(call) = self.tool_mut(&id) {
             if let Some(task) = task {
                 call.task = Some(task);
             }
             call.set_result(&content, is_error);
             if let Some(task) = ended {
-                let tail = task.output_file.as_deref().map(|f| tool::read_tail(f, 6000));
+                let tail = task
+                    .output_file
+                    .as_deref()
+                    .map(|f| tool::read_tail(f, 6000));
                 call.finish_task(task, tail);
             }
             if let Some(artifact) = call.artifact.clone() {
@@ -1061,13 +1247,21 @@ impl History {
             }
         }
         // (its task's ending line drawn before it, an earlier part read later: the card says it ended now)
-        self.items.retain(|item| !matches!(item, Item::TaskNote(n) if n.tool_use_id.as_deref() == Some(&id)));
+        self.items.retain(
+            |item| !matches!(item, Item::TaskNote(n) if n.tool_use_id.as_deref() == Some(&id)),
+        );
     }
 
     fn summary(&mut self, text: &str) {
         let summary = Summary::of(text);
-        if let Some(Item::Compact { summary: slot @ None, .. }) =
-            self.items.iter_mut().rev().find(|i| matches!(i, Item::Compact { .. }))
+        if let Some(Item::Compact {
+            summary: slot @ None,
+            ..
+        }) = self
+            .items
+            .iter_mut()
+            .rev()
+            .find(|i| matches!(i, Item::Compact { .. }))
         {
             *slot = Some(summary);
             return;
@@ -1084,13 +1278,19 @@ impl History {
             return;
         }
         let running = matches!(state, Compaction::Running(_));
-        self.push(Item::Compact { state, summary: None });
+        self.push(Item::Compact {
+            state,
+            summary: None,
+        });
         let index = self.items.len() - 1;
         if running {
             self.compacting = Some(index);
         }
         // (a summary drawn before its mark: adopted by it)
-        if let Some(lone) = self.items.iter().rposition(|i| matches!(i, Item::LoneSummary(_)))
+        if let Some(lone) = self
+            .items
+            .iter()
+            .rposition(|i| matches!(i, Item::LoneSummary(_)))
             && let Item::LoneSummary(summary) = self.items.remove(lone)
             && let Some(Item::Compact { summary: slot, .. }) = self.items.last_mut()
         {
@@ -1107,10 +1307,20 @@ impl History {
                 }
             }
             "compact_boundary" => {
-                let meta = if msg["compact_metadata"].is_object() { &msg["compact_metadata"] } else { &msg["compactMetadata"] };
+                let meta = if msg["compact_metadata"].is_object() {
+                    &msg["compact_metadata"]
+                } else {
+                    &msg["compactMetadata"]
+                };
                 let done = Compaction::Done(compact_text(meta));
                 if let Some(index) = self.compacting.filter(|i| {
-                    matches!(self.items.get(*i), Some(Item::Compact { state: Compaction::Running(_), .. }))
+                    matches!(
+                        self.items.get(*i),
+                        Some(Item::Compact {
+                            state: Compaction::Running(_),
+                            ..
+                        })
+                    )
                 }) && let Some(Item::Compact { state, .. }) = self.items.get_mut(index)
                 {
                     *state = done;
@@ -1127,7 +1337,9 @@ impl History {
                     match msg["compact_result"].as_str() {
                         Some("failed") => {
                             let said = match msg["compact_error"].as_str() {
-                                Some(error) => say("compaction.failed_because", &[("error", error.into())]),
+                                Some(error) => {
+                                    say("compaction.failed_because", &[("error", error.into())])
+                                }
                                 None => say("compaction.failed", &[]),
                             };
                             self.compact_mark(Compaction::Failed(said));
@@ -1137,7 +1349,13 @@ impl History {
                         _ if msg.get("permissionMode").is_none() => {
                             // (it ended making none: its mark goes)
                             if let Some(index) = self.compacting.take()
-                                && matches!(self.items.get(index), Some(Item::Compact { state: Compaction::Running(_), .. }))
+                                && matches!(
+                                    self.items.get(index),
+                                    Some(Item::Compact {
+                                        state: Compaction::Running(_),
+                                        ..
+                                    })
+                                )
                             {
                                 self.items.remove(index);
                                 self.reindex();
@@ -1164,15 +1382,19 @@ impl History {
                 if incoming.task_id.is_empty() {
                     return;
                 }
-                let task = self.tasks.entry(incoming.task_id.clone()).or_insert_with(|| Task {
-                    task_id: incoming.task_id.clone(),
-                    status: "running".into(),
-                    ..Default::default()
-                });
+                let task = self
+                    .tasks
+                    .entry(incoming.task_id.clone())
+                    .or_insert_with(|| Task {
+                        task_id: incoming.task_id.clone(),
+                        status: "running".into(),
+                        ..Default::default()
+                    });
                 merge_task(task, incoming);
                 let task = task.clone();
                 if subtype == "task_started" {
-                    if let Some(call) = task.tool_use_id.as_deref().and_then(|id| self.tool_mut(id)) {
+                    if let Some(call) = task.tool_use_id.as_deref().and_then(|id| self.tool_mut(id))
+                    {
                         call.bind_task(task);
                     }
                 } else if subtype == "task_notification" {
@@ -1215,7 +1437,10 @@ impl History {
         let card = task.tool_use_id.clone();
         if let Some(call) = card.as_deref().and_then(|id| self.tool_mut(id)) {
             if call.state.spins() || call.state == ToolState::Interrupted || call.task.is_none() {
-                let tail = task.output_file.as_deref().map(|f| tool::read_tail(f, 6000));
+                let tail = task
+                    .output_file
+                    .as_deref()
+                    .map(|f| tool::read_tail(f, 6000));
                 call.finish_task(task, tail);
             }
             return;
@@ -1228,7 +1453,8 @@ impl History {
 
     fn stopped(&mut self) {
         let cut = self.turn_calls.iter().any(|id| {
-            self.tool(id).is_some_and(|c| matches!(c.state, ToolState::Running | ToolState::Interrupted))
+            self.tool(id)
+                .is_some_and(|c| matches!(c.state, ToolState::Running | ToolState::Interrupted))
         });
         if !self.stop_said && !cut {
             self.note(say("chat_notes.interrupted", &[]), None);
@@ -1248,14 +1474,23 @@ impl History {
             }
         }
         if let Some(index) = self.compacting.take()
-            && let Some(Item::Compact { state: state @ Compaction::Running(_), .. }) = self.items.get_mut(index)
+            && let Some(Item::Compact {
+                state: state @ Compaction::Running(_),
+                ..
+            }) = self.items.get_mut(index)
         {
             *state = Compaction::Failed(say("compaction.unfinished", &[]));
         }
         if msg["is_error"] != true {
             return;
         }
-        let said = msg["result"].as_str().unwrap_or("").trim().trim_start_matches('⚠').trim().to_owned();
+        let said = msg["result"]
+            .as_str()
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches('⚠')
+            .trim()
+            .to_owned();
         if ended_by_stop(msg) {
             if !cut && !self.stop_said {
                 self.note(say("chat_notes.interrupted", &[]), None);
@@ -1265,7 +1500,9 @@ impl History {
         }
         if needs_login(&said) {
             if !self.items.iter().any(|i| matches!(i, Item::Login(_))) {
-                let expired = Regex::new(r"(?i)\b(?:expired|time limit|cannot be renewed)\b").unwrap().is_match(&said);
+                let expired = Regex::new(r"(?i)\b(?:expired|time limit|cannot be renewed)\b")
+                    .unwrap()
+                    .is_match(&said);
                 self.push(Item::Login(Login {
                     state: "needed".into(),
                     expired,
@@ -1277,9 +1514,16 @@ impl History {
             return;
         }
         // (unless the reply already showed this error as an API error line)
-        let shown = self.items.iter().rev().take(4).any(|i| matches!(i, Item::ApiError(t) if t.trim_start_matches('⚠').trim() == said));
+        let shown =
+            self.items.iter().rev().take(4).any(
+                |i| matches!(i, Item::ApiError(t) if t.trim_start_matches('⚠').trim() == said),
+            );
         if !shown {
-            let why = if said.is_empty() { msg["subtype"].as_str().unwrap_or("").to_owned() } else { said };
+            let why = if said.is_empty() {
+                msg["subtype"].as_str().unwrap_or("").to_owned()
+            } else {
+                said
+            };
             self.note(say("chat_notes.turn_error", &[("why", why.into())]), None);
         }
     }
@@ -1300,15 +1544,26 @@ impl History {
         if text.trim().is_empty() {
             return;
         }
-        let uuid = a["source_uuid"].as_str().or(row["uuid"].as_str()).map(str::to_owned);
+        let uuid = a["source_uuid"]
+            .as_str()
+            .or(row["uuid"].as_str())
+            .map(str::to_owned);
         if uuid.as_ref().is_some_and(|u| !self.seen.insert(u.clone())) {
             return;
         }
         let (from_line, text) = baude_sender(&text);
-        let sender = uuid.as_ref().and_then(|u| self.senders.get(u).cloned()).or(from_line);
+        let sender = uuid
+            .as_ref()
+            .and_then(|u| self.senders.get(u).cloned())
+            .or(from_line);
         self.turn_calls.clear();
         self.stop_said = false;
-        self.push(Item::User(Turn { text, uuid, sender, ..Default::default() }));
+        self.push(Item::User(Turn {
+            text,
+            uuid,
+            sender,
+            ..Default::default()
+        }));
     }
 
     /// The host's sender store came (or changed): messages it says are someone else's turn into theirs, in place.
@@ -1339,7 +1594,9 @@ impl History {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, item)| match item {
-                    Item::Tool(c) if &c.name == tool && c.state.spins() && !taken.contains(&i) => Some(i),
+                    Item::Tool(c) if &c.name == tool && c.state.spins() && !taken.contains(&i) => {
+                        Some(i)
+                    }
                     _ => None,
                 })
                 .collect();
@@ -1356,7 +1613,11 @@ impl History {
                 c.asking = asking.remove(&i);
             }
         }
-        before != self.tool_calls().map(|c| c.asking.clone()).collect::<Vec<_>>()
+        before
+            != self
+                .tool_calls()
+                .map(|c| c.asking.clone())
+                .collect::<Vec<_>>()
     }
 
     fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
@@ -1442,7 +1703,11 @@ fn stopped_mark(content: &Value) -> bool {
 
 /// A stream event taken into the message streaming in: its text, thinking and tool calls' input as they come.
 fn stream(blocks: &mut Vec<Value>, event: &Value) {
-    let index = || event["index"].as_u64().and_then(|index| usize::try_from(index).ok());
+    let index = || {
+        event["index"]
+            .as_u64()
+            .and_then(|index| usize::try_from(index).ok())
+    };
     match event["type"].as_str() {
         Some("message_start") => blocks.clear(),
         Some("content_block_start") if index() == Some(blocks.len()) => {
@@ -1454,7 +1719,11 @@ fn stream(blocks: &mut Vec<Value>, event: &Value) {
                 blocks.push(json!({"type": "text", "text": ""}));
             }
             if let Some(block) = blocks.get_mut(index().unwrap_or(0)) {
-                for (field, into) in [("text", "text"), ("thinking", "thinking"), ("partial_json", "partial")] {
+                for (field, into) in [
+                    ("text", "text"),
+                    ("thinking", "thinking"),
+                    ("partial_json", "partial"),
+                ] {
                     if let Some(text) = delta[field].as_str() {
                         let mut combined = block[into].as_str().unwrap_or("").to_owned();
                         combined.push_str(text);
@@ -1478,7 +1747,12 @@ mod tests {
             bytes.push(b'\n');
         }
         let next = offset + bytes.len() as u64;
-        crate::state::TranscriptChunk { offset, next, size: next, bytes }
+        crate::state::TranscriptChunk {
+            offset,
+            next,
+            size: next,
+            bytes,
+        }
     }
 
     fn of(rows: &[Value]) -> History {
@@ -1499,8 +1773,14 @@ mod tests {
 
     #[test]
     fn takes_in_only_what_came_and_matches_reading_it_whole() {
-        let tool = assistant("t", json!([{"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": "ls"}}]));
-        let result = user("r", json!([{"type": "tool_result", "tool_use_id": "x", "content": "a.txt"}]));
+        let tool = assistant(
+            "t",
+            json!([{"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": "ls"}}]),
+        );
+        let result = user(
+            "r",
+            json!([{"type": "tool_result", "tool_use_id": "x", "content": "a.txt"}]),
+        );
         let mut transcript = Transcript::default();
         let first = page(0, &[user("1", json!("hi")), tool]);
         let next = first.next;
@@ -1510,15 +1790,21 @@ mod tests {
         let second = page(next, &[result]);
         transcript.size = second.size;
         transcript.chunks.insert(next, second);
-        transcript.live.push(json!({"type": "stream_event", "event": {"type": "message_start"}}));
+        transcript
+            .live
+            .push(json!({"type": "stream_event", "event": {"type": "message_start"}}));
         transcript.live.push(json!({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"text": "so"}}}));
         assert!(history.update(&transcript));
         assert!(!history.update(&transcript));
-        assert!(matches!(&history.items[1], Item::Tool(c) if c.outputs[0].text == "a.txt" && c.state == ToolState::Done));
+        assert!(
+            matches!(&history.items[1], Item::Tool(c) if c.outputs[0].text == "a.txt" && c.state == ToolState::Done)
+        );
         assert!(matches!(history.items.last(), Some(Item::Reply { text, .. }) if text == "so"));
         transcript.live.push(assistant("a", json!("so done")));
         history.update(&transcript);
-        assert!(matches!(history.items.last(), Some(Item::Reply { text, .. }) if text == "so done"));
+        assert!(
+            matches!(history.items.last(), Some(Item::Reply { text, .. }) if text == "so done")
+        );
         assert_eq!(history.items.len(), 3);
     }
 
@@ -1544,13 +1830,22 @@ mod tests {
         let h = of(&[
             user("1", json!("go")),
             assistant("2", json!([{"type": "text", "text": "ok"}])),
-            user("3", json!([{"type": "text", "text": "[Request interrupted by user]"}])),
+            user(
+                "3",
+                json!([{"type": "text", "text": "[Request interrupted by user]"}]),
+            ),
             json!({"type": "assistant", "uuid": "4", "isApiErrorMessage": true, "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "API Error: Request was aborted."}]}}),
         ]);
-        let notes: Vec<_> = h.items.iter().filter(|i| matches!(i, Item::Note { .. })).collect();
+        let notes: Vec<_> = h
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Note { .. }))
+            .collect();
         assert_eq!(notes.len(), 1);
         assert!(!h.items.iter().any(|i| matches!(i, Item::ApiError(_))));
-        let h = of(&[json!({"type": "assistant", "uuid": "5", "isApiErrorMessage": true, "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "API Error: 529 Overloaded"}]}})]);
+        let h = of(&[
+            json!({"type": "assistant", "uuid": "5", "isApiErrorMessage": true, "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "API Error: 529 Overloaded"}]}}),
+        ]);
         assert!(matches!(&h.items[0], Item::ApiError(t) if t == "API Error: 529 Overloaded"));
     }
 
@@ -1561,14 +1856,22 @@ mod tests {
             json!({"type": "user", "uuid": "s", "isCompactSummary": true, "message": {"content": "Summary.\n<tools-used-before-summary>Bash, Read</tools-used-before-summary>"}}),
         ]);
         match &h.items[0] {
-            Item::Compact { state: Compaction::Done(text), summary: Some(summary) } => {
-                assert_eq!(text, "Conversation compacted automatically · 167k tokens of context → 18k · 41s");
+            Item::Compact {
+                state: Compaction::Done(text),
+                summary: Some(summary),
+            } => {
+                assert_eq!(
+                    text,
+                    "Conversation compacted automatically · 167k tokens of context → 18k · 41s"
+                );
                 assert_eq!(summary.tools, vec!["Bash", "Read"]);
                 assert_eq!(summary.text, "Summary.");
             }
             other => panic!("{other:?}"),
         }
-        let h = of(&[json!({"type": "user", "uuid": "s", "isCompactSummary": true, "message": {"content": "Alone"}})]);
+        let h = of(&[
+            json!({"type": "user", "uuid": "s", "isCompactSummary": true, "message": {"content": "Alone"}}),
+        ]);
         assert!(matches!(&h.items[0], Item::LoneSummary(s) if s.text == "Alone"));
     }
 
@@ -1576,9 +1879,17 @@ mod tests {
     fn start_prompts_senders_and_injected_text() {
         let h = of(&[
             json!({"type": "user", "uuid": "1", "turnOrigin": "agent", "message": {"content": "<system-reminder>x</system-reminder>Do the thing"}}),
-            user("2", json!("<baude-sender name=\"Fern\" host=\"h\" host_name=\"mac\" kind=\"bot\">A message from Fern</baude-sender>\nHello")),
+            user(
+                "2",
+                json!(
+                    "<baude-sender name=\"Fern\" host=\"h\" host_name=\"mac\" kind=\"bot\">A message from Fern</baude-sender>\nHello"
+                ),
+            ),
             user("3", json!("<local-command-stdout>x</local-command-stdout>")),
-            user("4", json!("<command-name>/compact</command-name><command-args>now</command-args>")),
+            user(
+                "4",
+                json!("<command-name>/compact</command-name><command-args>now</command-args>"),
+            ),
         ]);
         assert!(matches!(&h.items[0], Item::StartPrompt(t) if t.text == "Do the thing"));
         match &h.items[1] {
@@ -1594,10 +1905,26 @@ mod tests {
     #[test]
     fn background_task_endings_finish_their_cards_or_get_a_line() {
         let h = of(&[
-            assistant("1", json!([{"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": "sleep 9", "description": "Wait"}}])),
-            user("2", json!([{"type": "tool_result", "tool_use_id": "x", "content": "Command running in background with ID: b1. Output is being written to: /nope"}])),
-            user("3", json!("<task-notification><task-id>b1</task-id><tool-use-id>x</tool-use-id><status>failed</status><summary>Background command \"sleep\" failed with exit code 2</summary></task-notification>")),
-            user("4", json!("<task-notification><task-id>b9</task-id><status>completed</status><summary>Background command \"make all\" completed (exit code 0)</summary></task-notification>")),
+            assistant(
+                "1",
+                json!([{"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": "sleep 9", "description": "Wait"}}]),
+            ),
+            user(
+                "2",
+                json!([{"type": "tool_result", "tool_use_id": "x", "content": "Command running in background with ID: b1. Output is being written to: /nope"}]),
+            ),
+            user(
+                "3",
+                json!(
+                    "<task-notification><task-id>b1</task-id><tool-use-id>x</tool-use-id><status>failed</status><summary>Background command \"sleep\" failed with exit code 2</summary></task-notification>"
+                ),
+            ),
+            user(
+                "4",
+                json!(
+                    "<task-notification><task-id>b9</task-id><status>completed</status><summary>Background command \"make all\" completed (exit code 0)</summary></task-notification>"
+                ),
+            ),
         ]);
         assert!(matches!(&h.items[0], Item::Tool(c) if c.state == ToolState::Error));
         match &h.items[1] {
@@ -1616,10 +1943,19 @@ mod tests {
             json!({"type": "system", "subtype": "vcs_state_changed", "kind": "commit", "branch": "main"}),
             json!({"type": "system", "subtype": "agents_killed"}),
             json!({"type": "system", "subtype": "whatever"}),
-            user("c", json!("<ci-monitor-event>PR 12\n\nChecks failed at head commit abc</ci-monitor-event>")),
+            user(
+                "c",
+                json!(
+                    "<ci-monitor-event>PR 12\n\nChecks failed at head commit abc</ci-monitor-event>"
+                ),
+            ),
         ]);
-        assert!(matches!(&h.items[0], Item::Note { text, link: Some(_) } if text == "Committed on main"));
-        assert!(matches!(&h.items[1], Item::Note { text, .. } if text == "Background agents stopped"));
+        assert!(
+            matches!(&h.items[0], Item::Note { text, link: Some(_) } if text == "Committed on main")
+        );
+        assert!(
+            matches!(&h.items[1], Item::Note { text, .. } if text == "Background agents stopped")
+        );
         assert!(matches!(&h.items[2], Item::CiEvent { title, .. } if title == "Checks failed"));
     }
 
@@ -1640,7 +1976,9 @@ mod tests {
     #[test]
     fn gemini_thoughts_fold() {
         assert_eq!(thought_count("**Alpha**\nx\n\n**Beta**\ny"), 2);
-        let h = of(&[json!({"type": "assistant", "uuid": "1", "message": {"model": "gemini-3-pro", "content": [{"type": "thinking", "thinking": "**A**\nx"}]}})]);
+        let h = of(&[
+            json!({"type": "assistant", "uuid": "1", "message": {"model": "gemini-3-pro", "content": [{"type": "thinking", "thinking": "**A**\nx"}]}}),
+        ]);
         assert_eq!(h.rows(), vec![Row::Thoughts(vec![0])]);
     }
 }
@@ -1648,9 +1986,16 @@ mod tests {
 /// Whether a call's input is what an ask lists (the host cuts its long strings short: a cut one matches the start).
 fn inputs_match(call: &Value, asked: &Value) -> bool {
     match (call, asked) {
-        (Value::Object(a), Value::Object(b)) => b.iter().all(|(k, v)| a.get(k).is_some_and(|w| inputs_match(w, v))),
+        (Value::Object(a), Value::Object(b)) => b
+            .iter()
+            .all(|(k, v)| a.get(k).is_some_and(|w| inputs_match(w, v))),
         (Value::String(a), Value::String(b)) => {
-            a == b || a.starts_with(b.trim_end_matches(['…', '.']).trim_end_matches("[cut]").trim_end())
+            a == b
+                || a.starts_with(
+                    b.trim_end_matches(['…', '.'])
+                        .trim_end_matches("[cut]")
+                        .trim_end(),
+                )
         }
         (a, b) => a == b,
     }
@@ -1672,7 +2017,11 @@ mod asks_tests {
                 ..Default::default()
             }));
         }
-        assert!(h.set_asks(&[("r1".into(), Some("Bash".into()), Some(json!({"command": "ls"})))]));
+        assert!(h.set_asks(&[(
+            "r1".into(),
+            Some("Bash".into()),
+            Some(json!({"command": "ls"}))
+        )]));
         assert_eq!(h.tool("a").unwrap().asking.as_deref(), Some("r1"));
         assert!(h.tool("b").unwrap().asking.is_none());
         assert!(h.set_asks(&[]));
@@ -1690,8 +2039,11 @@ pub mod act {
     use crate::connection::{Client, Error};
 
     async fn input(client: &Client, session: &str, msg: Value) -> Result<(), Error> {
-        let _: Accepted =
-            client.call(&serde_json::from_value::<Input>(json!({"op": "input", "session": session, "msg": msg}))?).await?;
+        let _: Accepted = client
+            .call(&serde_json::from_value::<Input>(
+                json!({"op": "input", "session": session, "msg": msg}),
+            )?)
+            .await?;
         Ok(())
     }
 
@@ -1713,7 +2065,12 @@ pub mod act {
         json!({"behavior": "allow", "updatedInput": given})
     }
 
-    pub async fn respond(client: &Client, session: &str, request_id: &str, response: Value) -> Result<(), Error> {
+    pub async fn respond(
+        client: &Client,
+        session: &str,
+        request_id: &str,
+        response: Value,
+    ) -> Result<(), Error> {
         input(
             client,
             session,
@@ -1725,7 +2082,12 @@ pub mod act {
     /// A control request: its id (send_to_background's background_tasks, commit_revert's rewind_conversation).
     pub async fn control(client: &Client, session: &str, request: Value) -> Result<String, Error> {
         let request_id = uuid::Uuid::new_v4().to_string();
-        input(client, session, json!({"type": "control_request", "request_id": request_id, "request": request})).await?;
+        input(
+            client,
+            session,
+            json!({"type": "control_request", "request_id": request_id, "request": request}),
+        )
+        .await?;
         Ok(request_id)
     }
 
@@ -1739,8 +2101,17 @@ pub mod act {
         Ok(())
     }
 
-    pub async fn background(client: &Client, session: &str, tool_id: &str) -> Result<String, Error> {
-        control(client, session, json!({"subtype": "background_tasks", "tool_use_id": tool_id})).await
+    pub async fn background(
+        client: &Client,
+        session: &str,
+        tool_id: &str,
+    ) -> Result<String, Error> {
+        control(
+            client,
+            session,
+            json!({"subtype": "background_tasks", "tool_use_id": tool_id}),
+        )
+        .await
     }
 
     pub async fn rewind(client: &Client, session: &str, uuid: &str) -> Result<String, Error> {

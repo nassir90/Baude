@@ -4,11 +4,18 @@ mod access;
 mod agent;
 mod atomic;
 mod bot;
+mod emission;
 mod health;
 mod mesh;
+mod multiplex;
+mod phones;
+mod reports;
 mod server;
 mod sessions;
 mod state;
+mod tasks;
+mod taskvars;
+mod terminal;
 mod toolnames;
 mod track;
 

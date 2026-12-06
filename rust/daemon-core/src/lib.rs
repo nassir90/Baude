@@ -5,11 +5,13 @@ mod agent;
 mod atomic;
 mod bot;
 mod health;
+mod hostops;
 mod mesh;
 mod server;
 mod sessions;
 mod state;
 mod toolnames;
+mod themes;
 mod track;
 
 pub use baude_wire as wire;

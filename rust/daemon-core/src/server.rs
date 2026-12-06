@@ -532,6 +532,13 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
         server.send(conn, deny(&msg, cap));
         return Dispatch::Continue;
     }
+    // BaudeInternal#603's modules: accounts, providers, models, telemetry, themes, deps, updates (hostops.rs).
+    if let Some(result) = crate::hostops::handle(host, &mut server, conn, &msg) {
+        if let Some(result) = result {
+            server.send(conn, result);
+        }
+        return Dispatch::Continue;
+    }
     let result = match op {
         "join" | "relay" => {
             let tunneled = server.connections[&conn].origin.is_some();

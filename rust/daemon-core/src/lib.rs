@@ -4,7 +4,12 @@ mod access;
 mod agent;
 mod atomic;
 mod bot;
+mod drafts;
+#[allow(dead_code)] // (till the Inbox and tasks ports use them)
+mod forms;
 mod health;
+#[allow(dead_code)] // (till the Inbox and tasks ports use them)
+mod imagehead;
 mod mesh;
 mod server;
 mod sessions;

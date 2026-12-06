@@ -75,7 +75,30 @@ shot() {  # scene theme mode [args for both apps]
         "${python[@]}" >"$base-python.log" 2>&1 || { echo "python $scene $theme $mode failed:"; tail -5 "$base-python.log"; }
     timeout 90 dbus-run-session -- "$bin" --snapshot "$base-rust.png" "${both[@]}" "${rust[@]}" \
         >"$base-rust.log" 2>&1 || { echo "rust $scene $theme $mode failed:"; grep -m3 -A3 panicked "$base-rust.log"; }
-    [ -f "$base-python.png" ] && [ -f "$base-rust.png" ] && python3 "$here/pair.py" "$base-python.png" "$base-rust.png" "$base.png" "$scene · $theme · $mode"
+    if [ -n "${BAUDE_GPUI_BIN:-}" ]; then  # (the GPUI app too: its own flags, a ready file, the screen grabbed)
+        local gpui=(--size "$size" --cwd "$proj")
+        [ "$mode" = dark ] && gpui+=(--dark) || gpui+=(--light)
+        [ "$theme" != default ] && gpui+=(--theme "$package")
+        local args=("$@") i
+        for ((i = 0; i < ${#args[@]}; i++)); do
+            case "${args[i]}" in
+                --session) gpui+=(--chat "${args[i+1]}"); i=$((i+1)) ;;
+                --dark) ;;
+                *) gpui+=("${args[i]}") ;;
+            esac
+        done
+        rm -f "$base-gpui.ready"
+        BAUDE_READY_FILE="$base-gpui.ready" VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-/usr/share/vulkan/icd.d/nvidia_icd.json} \
+            setsid "$BAUDE_GPUI_BIN" "${gpui[@]}" >"$base-gpui.log" 2>&1 </dev/null &
+        local gp=$!
+        for _ in $(seq 120); do [ -f "$base-gpui.ready" ] && break; sleep 0.5; done
+        sleep 0.5
+        python3 -c "import sys; from PIL import ImageGrab; w, h = map(int, sys.argv[2].split('x')); ImageGrab.grab(bbox=(0, 0, w, h)).save(sys.argv[1])" \
+            "$base-gpui.png" "$size" || echo "gpui $scene $theme $mode: no grab"
+        kill -TERM -- "-$gp" 2>/dev/null || kill "$gp" 2>/dev/null || true
+        sleep 0.5
+    fi
+    [ -f "$base-python.png" ] && [ -f "$base-rust.png" ] && python3 "$here/pair.py" "$base-python.png" "$base-rust.png" "$base.png" "$scene · $theme · $mode" ${BAUDE_GPUI_BIN:+"$base-gpui.png"}
     echo "drew $scene $theme $mode"
 }
 

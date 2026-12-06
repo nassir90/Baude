@@ -10,6 +10,8 @@ pub mod hosts;
 pub mod inbox;
 pub mod models;
 pub mod network;
+pub mod pictures;
 pub mod state;
+pub mod toolnames;
 
 pub use baude_wire as wire;

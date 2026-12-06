@@ -170,6 +170,50 @@ pub fn family(value: &str, label: &str) -> Option<&'static str> {
     None
 }
 
+/// A model's name where no host lists it (providers.model_name's fallback): as its id reads by families.json's names
+/// (claude-opus-4-7 is "Opus 4.7"), else its name to what serves it ("qwen3:4b" for "ollama/qwen3:4b"), else its value.
+pub fn display_name(value: &str) -> String {
+    static NAMES: OnceLock<Vec<(Regex, String)>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let doc: Value =
+            serde_json::from_str(include_str!("../../../schema/icons/models/families.json"))
+                .expect("families.json is JSON");
+        doc["families"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|f| f["names"].as_array().cloned().unwrap_or_default())
+            .filter_map(|n| {
+                let re = Regex::new(&format!("(?i)^(?:{})$", n["match"].as_str()?)).ok()?;
+                Some((re, n["as"].as_str()?.to_owned()))
+            })
+            .collect()
+    });
+    for (re, said) in names {
+        if let Some(m) = re.captures(value) {
+            let mut out = said.clone();
+            for i in (1..m.len()).rev() {
+                let group = m
+                    .get(i)
+                    .map_or(String::new(), |g| g.as_str().replace(['-', '_'], " "));
+                out = out.replace(&format!("{{{i}}}"), &group);
+            }
+            let mut chars = out.trim().chars();
+            return chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default();
+        }
+    }
+    if let Some(rest) = value.strip_prefix("ollama/") {
+        return rest.to_owned();
+    }
+    if let Some(rest) = value.strip_prefix("openai/") {
+        return rest.split_once('/').map_or(rest, |(_, m)| m).to_owned();
+    }
+    value.to_owned()
+}
+
 /// The icon drawn beside a model (pickers.model_icon).
 pub fn icon(value: &str, label: &str) -> Option<String> {
     family(value, label).map(|key| format!("baude-model-{key}-symbolic"))
@@ -209,5 +253,11 @@ mod tests {
         assert_eq!(family("ollama/qwen3:8b", "qwen3:8b"), Some("qwen"));
         assert_eq!(family("antigravity/x", "X"), Some("gemini"));
         assert_eq!(family("mystery", "Mystery"), None);
+    }
+
+    #[test]
+    fn names_read_from_ids() {
+        assert_eq!(display_name("claude-opus-4-7"), "Opus 4.7");
+        assert_eq!(display_name("ollama/qwen3:4b"), "qwen3:4b");
     }
 }

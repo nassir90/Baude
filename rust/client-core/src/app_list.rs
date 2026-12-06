@@ -108,7 +108,9 @@ pub fn place() -> String {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default()
 }
 
 /// A test's or rig's folder for every launcher (BAUDE_LAUNCHERS), not the user's.
@@ -153,7 +155,8 @@ pub fn installed() -> bool {
 }
 
 fn icon_svg(icon: &str) -> String {
-    fs::read_to_string(prefs::checkout().join(format!("schema/icons/apps/{icon}.svg"))).unwrap_or_default()
+    fs::read_to_string(prefs::checkout().join(format!("schema/icons/apps/{icon}.svg")))
+        .unwrap_or_default()
 }
 
 /// An app's logo (schema/icons/apps/<icon>.svg) with its tile (its first rect's fill) in the accent; as drawn for
@@ -196,7 +199,10 @@ pub fn icon_png(svg: &str, size: u32, mac: bool) -> Option<Vec<u8>> {
     let svg = if mac {
         let k = 112.0 * 1024.0 / 824.0;
         let o = 64.0 - k / 2.0;
-        svg.replace(r#"viewBox="0 0 128 128""#, &format!(r#"viewBox="{o} {o} {k} {k}""#))
+        svg.replace(
+            r#"viewBox="0 0 128 128""#,
+            &format!(r#"viewBox="{o} {o} {k} {k}""#),
+        )
     } else {
         svg.to_owned()
     };
@@ -214,7 +220,12 @@ pub fn icon_png(svg: &str, size: u32, mac: bool) -> Option<Vec<u8>> {
 /// A logo as macOS's .icns: its ic07–ic10 PNGs, 128 to 1024 px.
 fn icns(svg: &str) -> Vec<u8> {
     let mut entries = Vec::new();
-    for (kind, size) in [(b"ic07", 128), (b"ic08", 256), (b"ic09", 512), (b"ic10", 1024)] {
+    for (kind, size) in [
+        (b"ic07", 128),
+        (b"ic08", 256),
+        (b"ic09", 512),
+        (b"ic10", 1024),
+    ] {
         if let Some(png) = icon_png(svg, size, true) {
             entries.extend_from_slice(kind);
             entries.extend_from_slice(&(8 + png.len() as u32).to_be_bytes());
@@ -391,7 +402,11 @@ fn install_one(app: &App, svg: &str, command: &[String]) -> io::Result<Vec<PathB
             "#!/bin/sh\ncd \"$HOME\"\nexec \"${{SHELL:-/bin/zsh}}\" -lc 'exec \"$0\" \"$@\"' {} \"$@\"\n",
             args.join(" ")
         );
-        write_mode(&contents.join(format!("MacOS/{}", app.name)), script.as_bytes(), 0o755)?;
+        write_mode(
+            &contents.join(format!("MacOS/{}", app.name)),
+            script.as_bytes(),
+            0o755,
+        )?;
         if registers() && Path::new(LSREGISTER).exists() {
             let _ = Command::new(LSREGISTER).arg("-f").arg(&paths[0]).output();
         }
@@ -402,7 +417,13 @@ fn install_one(app: &App, svg: &str, command: &[String]) -> io::Result<Vec<PathB
     }
     let exec: Vec<String> = command
         .iter()
-        .map(|a| if field_code(a) { a.clone() } else { exec_quote(a) })
+        .map(|a| {
+            if field_code(a) {
+                a.clone()
+            } else {
+                exec_quote(a)
+            }
+        })
         .collect();
     let mut lines = vec![
         "[Desktop Entry]".to_owned(),
@@ -444,8 +465,15 @@ pub fn install_all(accent: Option<&str>) -> io::Result<Vec<PathBuf>> {
 pub fn uninstall_all() -> io::Result<Vec<PathBuf>> {
     let mut gone = vec![];
     for app in &APPS {
-        let there: Vec<PathBuf> = launchers(app, true).into_iter().filter(|p| p.exists()).collect();
-        if cfg!(target_os = "macos") && !there.is_empty() && registers() && Path::new(LSREGISTER).exists() {
+        let there: Vec<PathBuf> = launchers(app, true)
+            .into_iter()
+            .filter(|p| p.exists())
+            .collect();
+        if cfg!(target_os = "macos")
+            && !there.is_empty()
+            && registers()
+            && Path::new(LSREGISTER).exists()
+        {
             let _ = Command::new(LSREGISTER).arg("-u").arg(&there[0]).output();
         }
         for path in &there {
@@ -470,7 +498,8 @@ pub fn redraw_logos(accent: Option<&str>) {
             continue;
         }
         if cfg!(target_os = "macos") {
-            let plist = fs::read_to_string(paths[0].join("Contents/Info.plist")).unwrap_or_default();
+            let plist =
+                fs::read_to_string(paths[0].join("Contents/Info.plist")).unwrap_or_default();
             if !plist.contains(&format!("<string>{}</string>", app.id)) {
                 continue;
             }

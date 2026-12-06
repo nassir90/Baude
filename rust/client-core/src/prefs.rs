@@ -139,13 +139,21 @@ impl GeneralSettings for Settings {
 
     /// "text_scale" or "icon_scale", 1.0 the usual (widgets.scale_setting).
     fn scale(&self, key: &str) -> f64 {
-        let value = self.0.get(key).and_then(Value::as_f64).filter(|v| *v != 0.0);
+        let value = self
+            .0
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|v| *v != 0.0);
         round2(value.unwrap_or(1.0).clamp(SCALE_MIN, SCALE_MAX))
     }
 
     /// Global Scale: the chat zoom Ctrl+0 goes back to.
     fn zoom_default(&self) -> f64 {
-        let value = self.0.get("zoom_default").and_then(Value::as_f64).filter(|v| *v != 0.0);
+        let value = self
+            .0
+            .get("zoom_default")
+            .and_then(Value::as_f64)
+            .filter(|v| *v != 0.0);
         round2(value.unwrap_or(1.0).clamp(ZOOM_MIN, ZOOM_MAX))
     }
 

@@ -610,6 +610,11 @@ pub struct Replies {
 }
 
 impl Replies {
+    /// The request's number, which its answers carry back (another message on the same request sends it too).
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+
     pub async fn recv(&mut self) -> Result<Value, Error> {
         self.rx.recv().await.ok_or(Error::Closed)
     }

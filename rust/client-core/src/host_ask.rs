@@ -46,7 +46,10 @@ pub fn said(reply: &Value) -> String {
             return text.to_owned();
         }
     }
-    reply["op"].as_str().unwrap_or("unexpected host reply").to_owned()
+    reply["op"]
+        .as_str()
+        .unwrap_or("unexpected host reply")
+        .to_owned()
 }
 
 pub fn error(why: String) -> Value {

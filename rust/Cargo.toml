@@ -2,6 +2,7 @@
 members = [
     "baude-daemon",
     "baude-wire",
+    "baude-tokens",
     "client-core",
     "daemon-core",
     "frontend-gpui",
@@ -23,6 +24,7 @@ publish = false
 
 [workspace.dependencies]
 baude-wire = { path = "baude-wire" }
+baude-tokens = { path = "baude-tokens" }
 client-core = { path = "client-core" }
 daemon-core = { path = "daemon-core" }
 baude-git = { path = "git" }
@@ -48,5 +50,6 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 tokio = { version = "1", features = ["io-util", "net", "rt"] }
+thiserror = "2"
 tracing = "0.1"
 tracing-opentelemetry = "0.34"

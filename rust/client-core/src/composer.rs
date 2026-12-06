@@ -1,1 +1,376 @@
-//! The composer: text, drafts, @ mentions, slash commands, attachments, queued and held turns (#597).
+//! The composer: the box a message is written in, at the foot of the chat (composerview.Composer, windowproc's keys
+//! and sending, windowdrafts' drafts and queue, chatinput's completers and attachments). The frontends draw it; what
+//! it does is here, once:
+//!
+//! - `text`: its markdown shown as typed, and the edits its keys make;
+//! - `slash` and `mentions`: the / and @ lists;
+//! - `attach`: what's attached;
+//! - `draft`: a host's chat's draft kept on its host, the same on every head;
+//! - `queue`: messages written while the agent works;
+//! - `Drafts`: each chat's draft (text, caret, attachments, queue) kept here while another is open, over a restart;
+//! - `route`: what Enter does with what's written.
+
+pub mod attach;
+pub mod draft;
+pub mod mentions;
+pub mod queue;
+pub mod slash;
+pub mod text;
+
+use std::{collections::VecDeque, path::PathBuf};
+
+use crate::copy::say;
+use attach::Attachment;
+use queue::Queued;
+
+/// Drafts kept at most; the longest left go first (WindowDrafts.MAX_DRAFTS).
+pub const MAX_DRAFTS: usize = 200;
+/// The box's least height is a button's with this inset above and below (schema/tokens composer.*).
+pub const PAD: i32 = 10;
+/// Past this the box scrolls (about nine lines).
+pub const MOST_HEIGHT: i32 = 220;
+
+/// Whether Enter with these modifiers sends what's written (composerview.sends): Ctrl+Enter, ⌘Enter on a Mac too.
+pub fn sends(ctrl: bool, meta: bool) -> bool {
+    ctrl || cfg!(target_os = "macos") && meta
+}
+
+/// The send button's tooltip when idle: "Send (Ctrl+Enter)", "New line: Enter", "@: a chat, a file, a pull request…".
+pub fn send_tip() -> String {
+    let key = say(
+        if cfg!(target_os = "macos") {
+            "composer.send_key_mac"
+        } else {
+            "composer.send_key"
+        },
+        &[],
+    );
+    format!(
+        "{}\n@: a chat, a file, a pull request…",
+        say("composer.send", &[("key", key.into())])
+    )
+}
+
+/// What Enter (or Send) does with what's written (WindowProc.send_box).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// Nothing to send, or sending's gated.
+    Nothing,
+    /// The turn stopped (Send while it works with nothing written).
+    Interrupt,
+    /// Queued under the conversation (written mid-turn, or the chat's subscription is out).
+    Queue,
+    /// A fresh session on the chat's host (/new, /clear).
+    New,
+    /// The conversation moved to another folder (/cd).
+    Cd(String),
+    /// A side question (/btw), even mid-turn.
+    Btw(String),
+    /// claude auth login, with its options.
+    Login(Vec<String>),
+    Logout,
+    /// Sent to the chat: its markdown.
+    Send(String),
+}
+
+/// What decides Enter's route.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Situation {
+    /// A turn is running.
+    pub busy: bool,
+    /// Something keeps what's written from being sent (the context exhausted, a host gone or its connection dropped).
+    pub gated: bool,
+    /// The chat's subscription is disabled or exhausted: what's written is queued on its host.
+    pub subscription_out: bool,
+    /// Something is attached.
+    pub attached: bool,
+}
+
+/// typed: the box's markdown (to_markdown's), trimmed.
+pub fn route(typed: &str, s: Situation) -> Route {
+    let typed = typed.trim();
+    let some = !typed.is_empty() || s.attached;
+    let folder_or_new = matches!(typed, "/clear" | "/new" | "/cd") || typed.starts_with("/cd ");
+    if s.gated && !s.busy && !slash::always_goes(typed) {
+        return Route::Nothing;
+    }
+    if typed == "/btw" || typed.starts_with("/btw ") {
+        let question = typed[4..].trim();
+        return if question.is_empty() {
+            Route::Nothing
+        } else {
+            Route::Btw(question.to_owned())
+        };
+    }
+    if typed == "/logout" {
+        return Route::Logout;
+    }
+    if typed == "/login" || typed.starts_with("/login ") {
+        return Route::Login(typed[6..].split_whitespace().map(str::to_owned).collect());
+    }
+    if !s.busy && some && !typed.starts_with('/') && s.subscription_out {
+        return Route::Queue;
+    }
+    if s.busy {
+        return if some && !folder_or_new {
+            Route::Queue
+        } else {
+            Route::Interrupt
+        };
+    }
+    if !some {
+        return Route::Nothing;
+    }
+    match typed {
+        "/clear" | "/new" => Route::New,
+        "/cd" => Route::Cd("~".into()),
+        _ if typed.starts_with("/cd ") => Route::Cd(typed[4..].trim().to_owned()),
+        _ => Route::Send(typed.to_owned()),
+    }
+}
+
+/// One chat's draft kept while another is open (WindowDrafts.DRAFTS): what's written, the caret, what's attached,
+/// whether its host hadn't taken it (dirty) and from what, and its queue.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Kept {
+    pub text: String,
+    pub caret: Option<(usize, usize)>,
+    pub atts: Vec<Attachment>,
+    pub dirty: bool,
+    pub epoch: i64,
+    pub base: String,
+    #[serde(default)]
+    pub queue: Vec<Queued>,
+    #[serde(default)]
+    pub upto: Option<String>,
+}
+
+impl Kept {
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.atts.is_empty() && self.queue.is_empty()
+    }
+}
+
+/// Two drafts for one chat as one (WindowDrafts.join_drafts): first's text, then then's (the same text once: one that
+/// has the other's already is the two), what's attached to either, both queues.
+pub fn join(first: Kept, then: Kept) -> Kept {
+    let (a, b) = (first.text.trim(), then.text.trim());
+    let (text, caret) = if a.is_empty() || b.contains(a) {
+        (then.text.clone(), then.caret)
+    } else if b.is_empty() || a.contains(b) {
+        (first.text.clone(), first.caret)
+    } else {
+        let n = text::chars(&first.text) + 2;
+        (
+            format!("{}\n\n{}", first.text, then.text),
+            Some(then.caret.map_or((n + text::chars(&then.text), n + text::chars(&then.text)), |(x, y)| (x + n, y + n))),
+        )
+    };
+    let mut atts = first.atts.clone();
+    atts.extend(then.atts.iter().filter(|a| !first.atts.contains(a)).cloned());
+    let mut queue = first.queue;
+    queue.extend(then.queue);
+    Kept {
+        text,
+        caret,
+        atts,
+        dirty: first.dirty || then.dirty,
+        epoch: then.epoch,
+        base: then.base,
+        queue,
+        upto: then.upto.or(first.upto),
+    }
+}
+
+/// Every chat's kept draft, by its key: its session's id, or "" for the one new chat's (every new chat opens with it).
+#[derive(Default)]
+pub struct Drafts {
+    kept: VecDeque<(String, Kept)>,
+    path: Option<PathBuf>,
+}
+
+impl Drafts {
+    /// Where the Rust desktop keeps them over a restart: its state folder's drafts.json.
+    pub fn default_path() -> Option<PathBuf> {
+        use etcetera::BaseStrategy;
+        let base = etcetera::choose_base_strategy().ok()?;
+        Some(base.state_dir().unwrap_or_else(|| base.data_dir()).join("baude/drafts.json"))
+    }
+
+    /// Those kept at path, as the last run left them.
+    pub fn load(path: Option<PathBuf>) -> Self {
+        let kept = path
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|bytes| serde_json::from_slice::<Vec<(String, Kept)>>(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            kept: kept.into(),
+            path,
+        }
+    }
+
+    /// Written to its file (as the app quits or restarts).
+    pub fn save(&self) -> std::io::Result<()> {
+        let Some(path) = &self.path else { return Ok(()) };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&self.kept)?)?;
+        std::fs::rename(tmp, path)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Kept> {
+        self.kept.iter().find(|(k, _)| k == key).map(|(_, d)| d)
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Kept> {
+        self.kept.iter_mut().find(|(k, _)| k == key).map(|(_, d)| d)
+    }
+
+    /// The box's draft kept as key's (keep_draft), joined with one kept there already; an empty one keeps nothing.
+    pub fn keep(&mut self, key: &str, mut draft: Kept, hosts: bool) {
+        if draft.is_empty() {
+            return;
+        }
+        if let Some(mut other) = self.take(key) {
+            // (another copy of what its host had: older than this box's, which went on from it)
+            if hosts && !other.dirty {
+                other.text.clear();
+            }
+            let (epoch, base, dirty) = (draft.epoch, draft.base.clone(), draft.dirty || other.dirty);
+            draft = join(other, draft);
+            draft.epoch = epoch;
+            draft.base = base;
+            draft.dirty = dirty;
+        }
+        self.kept.push_back((key.to_owned(), draft));
+        while self.kept.len() > MAX_DRAFTS {
+            self.kept.pop_front();
+        }
+    }
+
+    /// The chat just opened: its kept draft, taken.
+    pub fn take(&mut self, key: &str) -> Option<Kept> {
+        let at = self.kept.iter().position(|(k, _)| k == key)?;
+        self.kept.remove(at).map(|(_, d)| d)
+    }
+
+    /// A chat deleted or trashed: its draft gone with it.
+    pub fn forget(&mut self, key: &str) {
+        self.kept.retain(|(k, _)| k != key);
+    }
+
+    /// The keys of the chats left with something queued (sent as their turns end: send_left_queues).
+    pub fn queued(&self) -> Vec<String> {
+        self.kept
+            .iter()
+            .filter(|(_, d)| !d.queue.is_empty())
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// A left chat's turn over: its queue, up to the one whose ↑ stopped it, taken to send (left_turn_ended).
+    pub fn take_queue(&mut self, key: &str) -> Vec<Queued> {
+        let Some(d) = self.get_mut(key) else { return vec![] };
+        let n = d
+            .upto
+            .take()
+            .and_then(|u| d.queue.iter().position(|t| t.id == u))
+            .map_or(d.queue.len(), |at| at + 1);
+        let due: Vec<Queued> = d.queue.drain(..n).collect();
+        if d.is_empty() {
+            self.forget(key);
+        }
+        due
+    }
+
+    /// One sent from a left chat's queue that its host didn't take: back at its queue's front, by the same id.
+    pub fn put_back(&mut self, key: &str, turn: Queued) {
+        if self.get(key).is_none() {
+            self.kept.push_back((key.to_owned(), Kept::default()));
+        }
+        self.get_mut(key).unwrap().queue.insert(0, turn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(busy: bool) -> Situation {
+        Situation {
+            busy,
+            ..Situation::default()
+        }
+    }
+
+    #[test]
+    fn enter_routes() {
+        assert_eq!(route("hi", s(false)), Route::Send("hi".into()));
+        assert_eq!(route("hi", s(true)), Route::Queue);
+        assert_eq!(route("", s(true)), Route::Interrupt);
+        assert_eq!(route("/new", s(true)), Route::Interrupt);
+        assert_eq!(route("/clear", s(false)), Route::New);
+        assert_eq!(route("/cd ~/x", s(false)), Route::Cd("~/x".into()));
+        assert_eq!(route("/btw why?", s(true)), Route::Btw("why?".into()));
+        assert_eq!(route("/login --sso", s(false)), Route::Login(vec!["--sso".into()]));
+        let gated = Situation {
+            gated: true,
+            ..Situation::default()
+        };
+        assert_eq!(route("hi", gated), Route::Nothing);
+        assert_eq!(route("/clear", gated), Route::New);
+        let out = Situation {
+            subscription_out: true,
+            ..Situation::default()
+        };
+        assert_eq!(route("hi", out), Route::Queue);
+        assert_eq!(route("", s(false)), Route::Nothing);
+        assert!(send_tip().contains("New line: Enter"));
+    }
+
+    #[test]
+    fn drafts_kept_by_chat_joined_and_capped() {
+        let mut drafts = Drafts::default();
+        let kept = |t: &str| Kept {
+            text: t.into(),
+            ..Kept::default()
+        };
+        drafts.keep("a", kept("one"), false);
+        drafts.keep("a", kept("two"), false);
+        assert_eq!(drafts.get("a").unwrap().text, "one\n\ntwo");
+        drafts.keep("a", kept("one\n\ntwo more"), false);
+        assert_eq!(drafts.get("a").unwrap().text, "one\n\ntwo more");
+        drafts.keep("b", kept(""), false);
+        assert!(drafts.get("b").is_none());
+        for n in 0..250 {
+            drafts.keep(&n.to_string(), kept("x"), false);
+        }
+        assert_eq!(drafts.kept.len(), MAX_DRAFTS);
+        assert!(drafts.get("a").is_none());
+        assert_eq!(drafts.take("249").unwrap().text, "x");
+    }
+
+    #[test]
+    fn a_left_chats_queue_goes_once() {
+        let mut drafts = Drafts::default();
+        let mut q = queue::Queue::default();
+        q.add("later", vec![], false);
+        drafts.keep(
+            "c",
+            Kept {
+                queue: q.turns.clone(),
+                ..Kept::default()
+            },
+            false,
+        );
+        assert_eq!(drafts.queued(), ["c"]);
+        let due = drafts.take_queue("c");
+        assert_eq!(due.len(), 1);
+        assert!(drafts.get("c").is_none());
+        drafts.put_back("c", due[0].clone());
+        assert_eq!(drafts.queued(), ["c"]);
+    }
+}

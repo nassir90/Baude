@@ -4,6 +4,7 @@
 //! their summaries, background tasks' endings, CI events, artifacts, the sign-in card and the cut-short line. Taken in
 //! as more of the transcript comes (History::update): only what came since is read.
 
+pub mod highlight;
 pub mod links;
 pub mod markdown;
 pub mod tool;

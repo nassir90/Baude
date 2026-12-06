@@ -675,6 +675,16 @@ impl Shell {
                 }
             }
             Menu::Main => {
+                // (the chat alone, and back: Ctrl+Shift+Enter, panels.toggle_maximised)
+                let maximised = self.side.frame.maximised.is_some();
+                entries = entries.child(
+                    menu_button("maximise", say("window.maximise", &[]), maximised).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.menu = None;
+                            this.toggle_maximised(cx);
+                        }),
+                    ),
+                );
                 for (mode, key) in [
                     (ThemeMode::Light, "phone_settings.light"),
                     (ThemeMode::Dark, "phone_settings.dark"),

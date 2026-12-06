@@ -59,11 +59,19 @@ pub struct Ctx {
     pub artifacts: Rc<RefCell<std::collections::BTreeMap<String, String>>>,
     /// Everything that opens drawn open (a scene's --open: every toggle, group and summary).
     pub open_all: bool,
+    /// The view it's drawn in (a toggle clicked holds its place there).
+    pub view: std::rc::Weak<TranscriptView>,
 }
 
 impl Ctx {
     fn is_open(&self, key: &str) -> bool {
         self.open_all || self.open.borrow().contains(key)
+    }
+
+    fn hold_toggle(&self, revealer: &gtk::Revealer, opening: bool) {
+        if let Some(view) = self.view.upgrade() {
+            view.hold_toggle(revealer, opening);
+        }
     }
 
     fn set_open(&self, key: &str, on: bool) {
@@ -712,7 +720,11 @@ fn disclosure(
         .css_classes(["tool-toggle"])
         .build();
     toggles.append(&button);
-    let reveal = gtk::Revealer::builder().reveal_child(false).build();
+    let reveal = gtk::Revealer::builder()
+        .reveal_child(false)
+        .transition_type(gtk::RevealerTransitionType::SlideDown)
+        .transition_duration(120)
+        .build();
     grid.attach(&reveal, 0, row, 1, 1);
     let built = Cell::new(false);
     let open = {
@@ -733,12 +745,14 @@ fn disclosure(
         button.set_active(true);
         reveal.set_transition_duration(0);
         open(true);
-        reveal.set_transition_duration(250);
+        reveal.set_transition_duration(120);
     }
     {
         let open = Rc::clone(&open);
+        let reveal = reveal.clone();
         button.connect_toggled(move |button| {
             ctx_.set_open(&key, button.is_active());
+            ctx_.hold_toggle(&reveal, button.is_active());
             open(button.is_active());
         });
     }
@@ -1178,10 +1192,12 @@ fn fold(label_text: &str, key: String, ctx: &Ctx, opens: bool, spin: bool, build
     }
     let click = gtk::GestureClick::new();
     let ctx_ = ctx.clone();
+    let reveal_ = reveal.clone();
     click.connect_released(move |_, _, _, _| {
         let on = !expanded.get();
         // (the key flips: it marks what differs from how the fold comes)
         ctx_.set_open(&key, on != opens);
+        ctx_.hold_toggle(&reveal_, on);
         open(on);
     });
     head.add_controller(click);
@@ -1782,6 +1798,22 @@ pub struct TranscriptView {
     chunks: RefCell<Vec<Chunk>>,
     still: Cell<Option<glib::SourceId>>,
     moving: Cell<bool>,
+    /// Following the chat's end (the window's: kept there as what's drawn grows).
+    stick: Rc<Cell<bool>>,
+    /// The row at the view's top, where it was, the chat's width then, and how far into it the top was (a fraction,
+    /// or pixels for a row taller than the view): windowview.note_view_anchor.
+    anchor: RefCell<Option<(gtk::Widget, f32, i32, Into)>>,
+    /// When it was last scrolled by hand: a reflow meanwhile isn't held (they're scrolling).
+    read_at: Cell<Option<std::time::Instant>>,
+    /// Blank room left under the last row after a toggle closed near the end (set_slack): its least height.
+    slack: Cell<Option<i32>>,
+    holding: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+enum Into {
+    Fraction(f32),
+    Pixels(f32),
 }
 
 struct Chunk {
@@ -1792,18 +1824,35 @@ struct Chunk {
 }
 
 impl TranscriptView {
-    pub fn new(root: gtk::Box, scroller: gtk::ScrolledWindow) -> Rc<Self> {
+    pub fn new(root: gtk::Box, scroller: gtk::ScrolledWindow, stick: Rc<Cell<bool>>) -> Rc<Self> {
         let view = Rc::new(Self {
-            root,
+            root: root.clone(),
             scroller: scroller.clone(),
             shown: RefCell::default(),
             chunks: RefCell::default(),
             still: Cell::new(None),
             moving: Cell::new(false),
+            stick,
+            anchor: RefCell::default(),
+            read_at: Cell::new(None),
+            slack: Cell::new(None),
+            holding: Cell::new(false),
+        });
+        // (after each frame's layout: the view held to the row at its top, then that row noted again)
+        let weak = Rc::downgrade(&view);
+        root.add_tick_callback(move |_, _| {
+            let Some(view) = weak.upgrade() else { return glib::ControlFlow::Break };
+            view.hold_anchor();
+            view.note_anchor();
+            glib::ControlFlow::Continue
         });
         let weak = Rc::downgrade(&view);
         scroller.vadjustment().connect_value_changed(move |_| {
             if let Some(view) = weak.upgrade() {
+                if !view.holding.get() {
+                    view.read_at.set(Some(std::time::Instant::now()));
+                    view.trim_slack();
+                }
                 view.moving.set(true);
                 view.cull();
                 if let Some(id) = view.still.take() {
@@ -1834,6 +1883,7 @@ impl TranscriptView {
         if keep == shown.len() && keep == now.len() {
             return;
         }
+        self.trim_slack();
         let mut chunks = self.chunks.borrow_mut();
         // (rows from keep on dropped: their chunks' widgets taken out)
         let first_chunk = keep / CHUNK;
@@ -1864,6 +1914,87 @@ impl TranscriptView {
             let root = self.root.clone();
             move || root.queue_allocate()
         });
+    }
+
+    /// The view's top, in the chat box's coordinates, and the page's height.
+    fn view_top(&self) -> Option<(f32, f32)> {
+        let p = self.root.compute_point(&self.scroller, &gtk::graphene::Point::zero())?;
+        Some((-p.y(), self.scroller.height() as f32))
+    }
+
+    fn rows_drawn(&self) -> Vec<gtk::Widget> {
+        self.chunks.borrow().iter().filter(|c| c.drawn).flat_map(|c| c.widgets.clone()).collect()
+    }
+
+    fn note_anchor(&self) {
+        if self.stick.get() || self.root.width() <= 0 {
+            self.anchor.replace(None);
+            return;
+        }
+        let Some((top, page)) = self.view_top() else { return };
+        let found = self.rows_drawn().into_iter().find_map(|w| {
+            let b = w.compute_bounds(&self.root)?;
+            (b.y() + b.height() > top + 1.0).then_some((w, b))
+        });
+        self.anchor.replace(found.map(|(w, b)| {
+            let into = if b.height() > page && page > 0.0 {
+                Into::Pixels(top - b.y())
+            } else {
+                Into::Fraction(if b.height() > 0.0 { (top - b.y()) / b.height() } else { 0.0 })
+            };
+            (w, b.y(), self.root.width(), into)
+        }));
+    }
+
+    /// The view moved by as much as the row noted at its top has: reflowed to a new width, as far into it as it was
+    /// (#559); else by how much it moved (what's above grew or shrank).
+    fn hold_anchor(&self) {
+        let Some((row, y, width, into)) = self.anchor.borrow().clone() else { return };
+        if self.stick.get() || !row.is_ancestor(&self.root) {
+            return;
+        }
+        let Some(b) = row.compute_bounds(&self.root) else { return };
+        let Some((top, _)) = self.view_top() else { return };
+        let adj = self.scroller.vadjustment();
+        let now = self.root.width();
+        let shift = if width != now {
+            if self.read_at.get().is_some_and(|t| t.elapsed().as_secs_f32() < 0.5) {
+                return;
+            }
+            let want = b.y() + match into {
+                Into::Fraction(f) => f * b.height(),
+                Into::Pixels(px) => px.min(b.height()),
+            };
+            want - top
+        } else {
+            b.y() - y
+        };
+        if shift.abs() >= 0.5 {
+            self.holding.set(true);
+            adj.set_value(adj.value() + shift as f64);
+            self.holding.set(false);
+        }
+    }
+
+    /// A toggle clicked (a card's, a group's arrow): it stays where it is on screen and what it opens pushes what's
+    /// below down, closing pulls it up (windowview.hold_toggle). The end isn't followed from then on; closed with less
+    /// below the view than it closes, blank room's left under the last row instead of the view jumping (set_slack),
+    /// trimmed as it's scrolled or more comes.
+    pub fn hold_toggle(&self, revealer: &gtk::Revealer, opening: bool) {
+        self.stick.set(false);
+        let adj = self.scroller.vadjustment();
+        let below = adj.upper() - adj.value() - adj.page_size();
+        if !opening && revealer.height() as f64 > below + 0.5 {
+            let least = (self.root.height() as f64 - below).ceil() as i32;
+            self.slack.set(Some(least));
+            self.root.set_size_request(-1, least);
+        }
+    }
+
+    fn trim_slack(&self) {
+        if self.slack.take().is_some() {
+            self.root.set_size_request(-1, -1);
+        }
     }
 
     /// Chunks far from the view stood in for by their height; near ones drawn back (a jump into an undrawn part

@@ -310,7 +310,7 @@ class ServerSessions:
                 "if it's given you here). Its docs are in docs/ (mcp__mesh__bot_docs lists and reads them): read "
                 "Home.md if it isn't below, and the ones relevant to "
                 "your task before you work. Its tasks are yours to create and run (mcp__mesh__set_task, "
-                "run_task), and a script runs once with inline_task. If the owner must decide something, raise it "
+                "run_task), and a script runs once with inline_task (task_sdk: what a script can call). If the owner must decide something, raise it "
                 "with mcp__chat__ask_user.")
         if memory is None and (home := self.sessions.get(bot["id"])) is not None and home.meta.get("bot"):
             try:

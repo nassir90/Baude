@@ -32,6 +32,9 @@ STOP_ON = {"type": ["string", "array"], "items": {"type": "string"},
                           "(as given, case and all) stops the run at once, that line given as why, and the run's "
                           "record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a "
                           "refusal"}
+SDK_SAID = ("A Python script imports baudetask: its inputs, payload and variables, say, ask (you), inbox (a person), "
+            "agent, decide, secret, and everything your own tools reach (emission, terminal, kube, docker, db, hosts, "
+            "sessions); task_sdk gives the whole reference.")
 SCHEMAS = {
     "hosts": ("The mesh's hosts (this one first): each one's id, name, whether it's reachable now, and the models it "
               "can run (their values are what start_session's model takes).", {}, []),
@@ -121,17 +124,13 @@ SCHEMAS = {
     "tasks": ("Your tasks (a Bot's; another Bot's, by its session): scripts your host runs, by hand or as a trigger "
               "fires (a schedule; a git push to a branch of a repo on the host), each one's triggers, form, last run "
               "and version. Their scripts call you mid-run (import baudetask: ask, fallback) when they can't decide "
-              "or fail: see task for one's script.", {"session": BOT, "host": BOT_HOST}, []),
+              "or fail: see task for one's script, task_sdk for what a script can call.", {"session": BOT, "host": BOT_HOST}, []),
     "task": ("One of your tasks: its script, triggers, form and variables (what each's bound to, and a warning for "
              "one bound to what isn't there now), and its latest runs (when, what started each, how long, how it "
              "ended, the version it ran).", {"session": BOT, "host": BOT_HOST, "id": {"type": "string"}}, ["id"]),
     "set_task": ("Make one of your tasks, or change one (by its id; a field left out kept as it was, but triggers and "
-                 "form, given, are given whole; variables and bindings too). A Python script imports baudetask: "
-                 "baudetask.inputs (its form, filled), baudetask.payload (its trigger's event), baudetask.vars (its "
-                 "variables: vars[\"Translation Model\"] or vars.translation_model, typed, None if unbound, .warning "
-                 "if what it's bound to isn't there now; a model one passed straight to agent(model=)), say(text) "
-                 "(a line in its log), ask(text, form=None) (asks you: your answer, or the form's values), fallback(error), and @baudetask.main (an "
-                 "exception handed to you). A shell script gets its inputs as $BAUDE_IN_<FIELD>. A trigger's payload "
+                 "form, given, are given whole; variables and bindings too). " + SDK_SAID + " A shell script gets "
+                 "its inputs as $BAUDE_IN_<FIELD>. A trigger's payload "
                  "fills a field of the same name, or the one fills maps it to. Saving a new script makes a new "
                  "version.",
                  {"session": BOT, "host": BOT_HOST,
@@ -174,12 +173,9 @@ SCHEMAS = {
                   "stop_on": STOP_ON,
                   "wait": {"type": "boolean", "description": "Wait for the run to end. Default: false for your own "
                                                              "task, true for another Bot's"}}, ["id"]),
-    "inline_task": ("Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one): the "
-                    "same baudetask module and SDK (from baudetask_sdk import emission, terminal, chats, sessions, ops, "
-                    "kube, docker, db: everything your own tools reach, your browser and terminals included), its "
-                    "inputs as baudetask.inputs, its asks put to you. say(text, pictures=) (paths, bytes, or what "
-                    "emission.screenshot answered) comes back to you as images; secret(value) masks a value (a "
-                    "texted code, a password) as [secret] in all the run keeps from then on. For waits and fixed sequences, not "
+    "inline_task": ("Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one). "
+                    + SDK_SAID + " Its asks are put to you; what say(text, pictures=) shows comes back to you as "
+                    "images. For waits and fixed sequences, not "
                     "where you'd look between steps. It waits until the run ends or asks you (you answer once this "
                     "turn's over), unless wait is false: then you're told as it ends. Gives its record, log and the "
                     "latest pictures it said; task_run reads it again. Kept in your runs as the task \"inline\".",
@@ -190,6 +186,11 @@ SCHEMAS = {
                      "inputs": {"type": "object"}, "timeout_s": {"type": "integer"}, "stop_on": STOP_ON,
                      "wait": {"type": "boolean", "description": "Wait for the run to end. Default: true"}},
                     ["script"]),
+    "task_sdk": ("The reference of what a task's Python script can call (import baudetask), as site/docs/tasks.md "
+                 "has it: with no topic, how calls work, the run's own calls (inputs, say, ask, inbox, agent, decide, "
+                 "secret...) and a list of the rest; with a topic (a word of a section's heading, or a call's name: "
+                 "emission, terminal, kube, docker, db, sessions, inbox, decide...), those sections whole.",
+                 {"topic": {"type": "string", "description": "A word of a section's heading, or a call's name"}}, []),
     "task_run": ("One run of one of your tasks, and its log.",
                  {"session": BOT, "host": BOT_HOST, "run": {"type": "string"}}, ["run"]),
     "answer_task": ("Answer an ask of one of your tasks' runs whose message says to answer with this tool "
@@ -722,6 +723,10 @@ class Mesh:
         return self.run_task(a, {k: a[k] for k in ("script", "runtime", "name", "timeout_s", "stop_on")
                                  if a.get(k) is not None})
 
+    def task_sdk(self, a):
+        from baudelib import tasksdk
+        return tasksdk.reference(a.get("topic"))
+
     def task_run(self, a):
         return self._task_run(*self._bot_at(a), a["run"])
 
@@ -980,7 +985,8 @@ def serve_tools(name, schemas, call, rfile=None, wfile=None, started=None):
             raise ValueError(f"no tool {tool}")
         got = call(tool, args)
         images = got.pop(IMAGES, None) if isinstance(got, dict) else None
-        return {"content": [{"type": "text", "text": json.dumps(got, indent=1, ensure_ascii=False)},
+        text = got if isinstance(got, str) else json.dumps(got, indent=1, ensure_ascii=False)  # (a text: as it is)
+        return {"content": [{"type": "text", "text": text},
                             *(mcpserver.image(p["data"], p.get("mime") or "image/png") for p in images or ())]}
     mcpserver.serve(name, toolnames.SERVERS.get(name, name), lambda: listed(schemas, name), run, rfile, wfile,
                     threads=True, started=started)

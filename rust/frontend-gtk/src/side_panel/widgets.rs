@@ -1,5 +1,5 @@
 //! Pieces the side panel's pages share: a page's empty line, its list scrolled at its margins (sidepanel._empty,
-//! _scrolled), a boxed list.
+//! _scrolled).
 
 use gtk::prelude::*;
 use gtk4 as gtk;
@@ -12,16 +12,6 @@ pub fn empty(text: &str) -> gtk::Label {
         .margin_bottom(24)
         .css_classes(["dim-label"])
         .build()
-}
-
-/// A boxed list with text as its empty state.
-pub fn boxed_list(placeholder: &str) -> gtk::ListBox {
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .css_classes(["boxed-list"])
-        .build();
-    list.set_placeholder(Some(&empty(placeholder)));
-    list
 }
 
 /// child in the page's scroller, 10px in on each side (sidepanel._scrolled).

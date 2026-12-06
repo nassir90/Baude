@@ -4,6 +4,7 @@
 
 pub mod artifacts;
 pub mod browser;
+pub mod code;
 pub mod files;
 pub mod git;
 pub mod memory;

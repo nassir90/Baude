@@ -4,8 +4,11 @@
 
 pub mod artifacts;
 pub mod browser;
+pub mod code;
+pub mod expand;
 pub mod files;
 pub mod git;
+pub mod lists;
 pub mod memory;
 pub mod processes;
 pub mod side_questions;

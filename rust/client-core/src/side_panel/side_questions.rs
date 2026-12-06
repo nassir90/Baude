@@ -41,6 +41,9 @@ pub struct SideQuestion {
     pub draft: String,
     /// Why it couldn't be asked, if it couldn't (its question kept in its box, to send again).
     pub refused: Option<String>,
+    /// Its get_context_usage requests (its meter's), latest last; and how many results it had at the last.
+    pub usage_asks: Vec<String>,
+    pub usage_at: usize,
 }
 
 /// What a side question's session has said, read from its live messages.
@@ -52,6 +55,10 @@ pub struct Said {
     pub mark: Option<Mark>,
     /// Its thread, for the transcript drawing.
     pub thread: Transcript,
+    /// Its meter's count and fill, once its agent's said (get_context_usage).
+    pub context: Option<(String, f64)>,
+    /// How many answers it's had (its meter's asked again after each).
+    pub answers: usize,
 }
 
 impl SideQuestion {
@@ -105,9 +112,22 @@ impl SideQuestion {
                 thread.push(frame.clone());
             }
         }
+        let context = live.iter().rev().find_map(|f| {
+            let response = &f["response"];
+            (f["type"] == "control_response"
+                && response["subtype"] == "success"
+                && self
+                    .usage_asks
+                    .iter()
+                    .any(|id| response["request_id"].as_str() == Some(id)))
+            .then(|| desktop::context_count(&response["response"]))
+            .flatten()
+        });
         Said {
             busy,
             mark,
+            context,
+            answers: results.len(),
             thread: Transcript {
                 live: thread,
                 ..Transcript::default()
@@ -199,6 +219,11 @@ pub async fn stop(client: &Client, session: &str) -> Result<(), Error> {
     desktop::control(client, session, json!({"subtype": "interrupt"}))
         .await
         .map(|_| ())
+}
+
+/// Its meter asked again (get_context_usage): the request's id.
+pub async fn ask_usage(client: &Client, session: &str) -> Result<String, Error> {
+    desktop::control(client, session, json!({"subtype": "get_context_usage"})).await
 }
 
 /// Let go of: its session goes once nobody's attached.

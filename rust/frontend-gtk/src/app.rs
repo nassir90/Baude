@@ -1075,10 +1075,14 @@ impl Shell {
         let (count, fill) = context.unwrap_or_else(|| (say("context_usage.nothing", &[]), 0.0));
         self.chat.context_count.set_text(&count);
         self.chat.context_bar.set_value(fill);
-        self.chat.tasks.set_visible(commands > 0);
-        self.chat
-            .tasks_label
-            .set_text(&format!("{commands} running"));
+        // (its subagents and processes running, as the side panel lists them: update_tasks_indicator)
+        let running = crate::side_panel::lists::running_said(self);
+        self.chat.tasks.set_visible(running.is_some());
+        if let Some((said, tip)) = running {
+            self.chat.tasks_label.set_text(&said);
+            self.chat.tasks.set_tooltip_text(Some(&tip));
+        }
+        let _ = commands;
     }
 
     fn ask_usage(self: &Rc<Self>) {
@@ -1326,7 +1330,7 @@ impl Shell {
         });
     }
 
-    fn failed(self: &Rc<Self>, error: String) {
+    pub fn failed(self: &Rc<Self>, error: String) {
         self.pending.set(false);
         *self.note.borrow_mut() = error;
         self.redraw("status");

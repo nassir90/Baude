@@ -29,7 +29,11 @@ One JSON object per line:
   introduced.
 - **Overridden rows** stay in the ledger, so nobody brings the old behaviour back. Where a later PR changed only part
   of a row, the row was split: the part that survived stays live, and the part that went is overridden.
-- **Cross-check.** Every `schema/ui` entry maps to at least one live row. A new `schema/ui` entry needs a row too.
+- **Cross-check.** Every `schema/ui` entry maps to at least one live row, and to one row per user-visible item it
+  lists (each menu item, settings row, dialog action), so ticking one row can't stand for a whole surface. A new
+  `schema/ui` entry or part needs its rows too.
+- **Banners.** The chat banner shows one message at a time. Its rows each name one banner and where it stands in the
+  precedence row (P759-2).
 
 ## Ticking rows from a Rust PR
 
@@ -39,9 +43,10 @@ Put a line in the PR's body naming the rows it covers, by id, separated by comma
 Parity: P124-1, P131-2, P131-3, B-12
 ```
 
-You can use more than one `Parity:` line. A row counts as ticked once a **merged** PR names it. Tick a row only when
-the Rust code does everything the row says: for a `desktop` row, in both Rust frontends. Don't tick overridden rows.
-Follow the later PR's row instead.
+The list can carry on over the next lines, or be written as bullets under `Parity:`. The key is matched in any case,
+but only at the start of a line or a bullet, never mid-sentence. You can use more than one `Parity:` line. A row
+counts as ticked once a **merged** PR names it. Tick a row only when the Rust code does everything the row says: for a
+`desktop` row, in both Rust frontends. Don't tick overridden rows. Follow the later PR's row instead.
 
 When a new Python PR lands while the rewrite is going on, add its rows to the end of `ledger.jsonl` with the next
 free ids, and set `overridden_by` on any row it replaces.
@@ -55,5 +60,6 @@ python3 rust/parity/coverage.py --area daemon --json
 ```
 
 It reads the merged PRs' bodies with `gh` (or `--prs-json FILE`, gh's JSON with `number` and `body`). It warns about
-ids that aren't in the ledger and about ticks on overridden rows. It exits 0 once every counted row is ticked, so CI
-can gate the last Python removal on it.
+ids that aren't in the ledger, about ticks on overridden rows, and when it read no PR bodies at all. An unknown
+`--area` is an error (exit 2). It exits 0 once every counted row is ticked, so CI can gate the last Python removal
+on it.

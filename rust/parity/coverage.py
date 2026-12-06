@@ -2,7 +2,8 @@
 """List the parity ledger's live rows that no merged Rust PR has ticked yet.
 
 A Rust PR ticks rows with a line in its body:  Parity: P124-1, P131-2, B-7
-Rows in area "process" are never counted. See README.md beside this file.
+The list may go on over the next lines, or be written as bullets; the "Parity:" key is matched in any case, at the
+start of a line or of a bullet. Rows in area "process" are never counted. See README.md beside this file.
 """
 import argparse
 import json
@@ -14,8 +15,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 LEDGER = os.path.join(HERE, "ledger.jsonl")
 REPO = "nassir90/Baude"
-PARITY = re.compile(r"^\s*Parity:\s*(.+)$", re.I | re.M)
+AREAS = ("daemon", "desktop", "Record", "Emission", "Multiplex", "phone-only", "theme", "build", "process")
+BULLET = r"^\s*(?:[-*+]\s+)?"
+KEY = re.compile(BULLET + r"parity:\s*(.*)$", re.I)
 ROW_ID = re.compile(r"\b(?:P\d+-\d+|B-\d+)\b")
+ONLY_IDS = re.compile(BULLET + r"(?:(?:P\d+-\d+|B-\d+)[\s,;]*)+$")
 
 
 def load_ledger(path):
@@ -40,8 +44,18 @@ def ticks(bodies):
     """Row id -> the merged PRs whose Parity lines name it."""
     found = {}
     for number, body in bodies.items():
-        for line in PARITY.findall(body):
-            for rid in ROW_ID.findall(line):
+        lines = body.splitlines()
+        i = 0
+        while i < len(lines):
+            m = KEY.match(lines[i])
+            i += 1
+            if not m:
+                continue
+            said = ROW_ID.findall(m.group(1))
+            while i < len(lines) and ONLY_IDS.match(lines[i]):  # (the list wrapped, or as bullets)
+                said += ROW_ID.findall(lines[i])
+                i += 1
+            for rid in said:
                 found.setdefault(rid, set()).add(number)
     return found
 
@@ -58,7 +72,14 @@ def main():
 
     rows = load_ledger(args.ledger)
     by_id = {r["id"]: r for r in rows}
-    ticked = ticks(merged_bodies(args.repo, args.prs_json))
+    known = set(AREAS) | {r["area"] for r in rows}
+    for a in args.area or ():
+        if a not in known:
+            ap.error(f"unknown area {a!r}: one of {', '.join(sorted(known))}")
+    bodies = merged_bodies(args.repo, args.prs_json)
+    if not any(b.strip() for b in bodies.values()):
+        print(f"warning: read no PR bodies ({len(bodies)} merged PRs): nothing can count as ticked", file=sys.stderr)
+    ticked = ticks(bodies)
 
     for rid in sorted(ticked):
         if rid not in by_id:

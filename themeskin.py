@@ -375,6 +375,8 @@ def dress_shelf(switcher):
     if mine is None:  # (each switcher its own rules: two windows' panels can show different pages)
         mine = switcher.shelf_class = f"skin-shelf-{id(switcher)}"
         switcher.add_css_class(mine)
+        switcher.connect("unrealize", lambda *_: _drop_shelf(mine))  # (its window closed: its rules go too;
+        switcher.connect("realize", lambda *_: dress_shelf(switcher))  # back if it's shown again)
     rules = []
     if on:
         import themeshelf
@@ -402,6 +404,12 @@ def dress_shelf(switcher):
         _state["shelf"] = Gtk.CssProvider()
         Gtk.StyleContext.add_provider_for_display(switcher.get_display(), _state["shelf"], PRIORITY + 1)
     _state["shelf"].load_from_string("\n".join(v for v in sheets.values() if v))
+
+
+def _drop_shelf(mine):
+    sheets = _state.get("shelf_rules") or {}
+    if sheets.pop(mine, None) is not None and _state.get("shelf") is not None:
+        _state["shelf"].load_from_string("\n".join(v for v in sheets.values() if v))
 
 
 # ---- pictures, drawn once into the package's cache folder

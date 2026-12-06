@@ -25,4 +25,4 @@ sha1 = "0.11"
 regex = "1"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "fs"] }

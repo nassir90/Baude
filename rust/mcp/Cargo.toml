@@ -7,6 +7,11 @@ publish.workspace = true
 
 [features]
 mcp = ["dep:rmcp"]
+# The relay Claude Code runs as an app's MCP server (Meta's tools): stdio MCP in, a line of JSON a call on the app's
+# Unix socket out (metaagent.ToolSocket's protocol, mcpserver.relay's).
+relay = ["dep:rmcp", "dep:tokio", "dep:serde_json"]
 
 [dependencies]
-rmcp = { workspace = true, optional = true }
+rmcp = { workspace = true, optional = true, features = ["server"] }
+tokio = { workspace = true, optional = true, features = ["io-std", "io-util", "net", "rt", "macros"] }
+serde_json = { workspace = true, optional = true }

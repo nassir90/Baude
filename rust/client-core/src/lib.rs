@@ -8,6 +8,7 @@ pub mod copy;
 pub mod desktop;
 pub mod disk;
 mod files;
+pub mod format;
 pub mod glossary;
 pub mod history;
 pub mod hosts;

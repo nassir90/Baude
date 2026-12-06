@@ -1138,6 +1138,7 @@ dependencies = [
  "jiff 0.2.46",
  "notify 9.0.0",
  "notify-debouncer-mini",
+ "pulldown-cmark",
  "regex",
  "rustix 1.1.6",
  "serde",

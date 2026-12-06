@@ -63,8 +63,8 @@ def own_writes(proc, exiting=False):
     from baudewindow import BaudeWindow  # (here: baudewindow imports this module)
     app = Gio.Application.get_default()
     for w in app.get_windows() if app is not None else []:
-        if isinstance(w, BaudeWindow):
-            w.own_mtimes[proc.path] = max(mtime, time.time() + 2) if exiting else mtime
+        for chat in getattr(w, "chats", None) or [w] if isinstance(w, BaudeWindow) else ():  # (each pane's)
+            chat.own_mtimes[proc.path] = max(mtime, time.time() + 2) if exiting else mtime
 
 
 class WindowProc:
@@ -880,15 +880,16 @@ class WindowProc:
         self.tasks.clear()
         self.sub_tails.clear()
         self.artifacts.clear()
-        if not closing:  # (they're every window's: one closing leaves the others theirs)
-            ARTIFACT_TITLES.clear()
+        if not closing and len(getattr(self, "chats", None) or [self]) == 1:  # (they're every window's, every
+            ARTIFACT_TITLES.clear()                                         # pane's: one closing leaves the others')
         self.ref_surfaces.clear()
         self.reply_views.clear()
         self.orphan_results.clear()  # (results whose calls the chat before never drew: output, images and all)
         self.history, self.chunk_slots, self.looked_in = None, None, (None, set())
         self.drop_fills()
         self.chat_find.close()  # (its matches are the chat before's labels: not kept, nor looked for in the next)
-        self.panel.reset()
+        if self.has_keys():  # (the side panel's the chat with the keys')
+            self.panel.reset()
         self.update_tasks_indicator()
 
     # ---- swapping the chat, with Claude's fade: the chat goes lighter, swaps, and the new one comes back
@@ -928,8 +929,9 @@ class WindowProc:
         return inbox if inbox is not None and self.main_stack.get_visible_child_name() == "inbox" else self.tabs
 
     def focus_composer(self):
-        """Put the caret in the chat's message box when the chat is shown and writable (opening a chat or New session)."""
-        if self.composer.get_visible() and (not self.get_mapped() or self.composer.get_mapped()):
+        """Put the caret in the chat's message box when the chat is shown and writable (opening a chat or New session),
+        if it's the chat with the keys (one opening in another pane doesn't take them)."""
+        if self.has_keys() and self.composer.get_visible() and (not self.get_mapped() or self.composer.get_mapped()):
             self.input.grab_focus()
 
     def new_session(self, run_in=None, group=None, carry=False, agent=False):

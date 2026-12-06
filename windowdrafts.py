@@ -1865,7 +1865,8 @@ class WindowDrafts:
         self.session_title = title
         shown = self.bot_name() or title
         self.title_label.set_text(shown or wording.say("sidebar.new_session"))
-        self.set_title(f"Baude — {shown}" if shown else "Baude")
+        if self.has_keys():  # (the window's: the chat with the keys' title)
+            self.set_title(f"Baude — {shown}" if shown else "Baude")
 
     def bot_name(self):
         """The open chat's Bot's name, as its host lists it; None if it isn't a Bot."""
@@ -1905,7 +1906,8 @@ class WindowDrafts:
             task["noted"] = True
             if (line := self.task_note(task)) is not None:  # (none while its card's in the chat: it says so)
                 self.add(line)
-        self.panel.update_task(task)
+        if self.has_keys():  # (the side panel's the chat with the keys')
+            self.panel.update_task(task)
         self.update_tasks_indicator()
 
     def on_tasks_changed(self, running):
@@ -1913,7 +1915,8 @@ class WindowDrafts:
         for t in running:
             if isinstance(t, dict) and t.get("task_id"):
                 self.tasks.setdefault(t["task_id"], {"status": "running"}).update(t)
-                self.panel.update_task(self.tasks[t["task_id"]])
+                if self.has_keys():
+                    self.panel.update_task(self.tasks[t["task_id"]])
         self.update_tasks_indicator()
 
     def running_tasks(self):
@@ -2198,7 +2201,8 @@ class WindowDrafts:
         self.artifacts[info["url"]] = merged
         if merged.get("title") and merged["title"] != wording.say("references.claude_artifact"):
             ARTIFACT_TITLES[merged["url"]] = merged["title"]  # links in replies read as the title
-        self.panel.update_artifact(merged)
+        if self.has_keys():
+            self.panel.update_artifact(merged)
         return merged
 
     def add_artifact_chips(self, text, parent=None):

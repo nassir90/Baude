@@ -520,8 +520,9 @@ def background_proc(session_id, window):
     (BaudeWindow.detach_proc), if any."""
     app = Gio.Application.get_default()
     for w in app.get_windows() if app is not None and session_id else []:
-        if isinstance(w, window) and session_id in w.background:
-            return w.background[session_id]
+        for chat in getattr(w, "chats", None) or [w] if isinstance(w, window) else ():  # (each pane's chat)
+            if session_id in chat.background:
+                return chat.background[session_id]
     return None
 
 

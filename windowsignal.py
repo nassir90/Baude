@@ -410,7 +410,8 @@ class WindowSignal:
                         GLib.source_remove(source)
         self.tail.stop()
         self.panel.meta.close_agent()  # (Meta's session: the window's own)
-        for fn in (self.on_network, self.sidebar.on_network):  # (the network's news isn't this window's any more)
+        for fn in (getattr(self, "network_changed", None), self.on_network, self.sidebar.on_network):  # (the network's
+            # news isn't this window's any more)
             if fn in network().listeners:
                 network().listeners.remove(fn)
         providerslib.unlisten(self.providers_found)
@@ -445,7 +446,7 @@ class WindowSignal:
             ref.links_only()  # (another window shows its links; none runs it now)
         elif ran and ref.runners:
             ref.steer((runner := next(iter(ref.runners))).ref_transcript(), runner)  # (its reader reads the chat that runs it now)
-        if markdownview.SIGNAL is ref:
+        if markdownview.SIGNAL is ref and not ref.listeners:  # (another pane's chat still showing its links: kept)
             markdownview.SIGNAL = None
 
     def git_chat(self):

@@ -2513,6 +2513,110 @@ def _(app):
     return win
 
 
+@scene("98k-tiles-chat-browser-chat", "Two full chats with Emission between them (chat | browser | chat): each chat "
+                                      "its own conversation, box and status line", size=(1500 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id}, {"kind": "browser"}, {"kind": "chat"}],
+                          "sizes": [3, 3, 3]})
+    T.pump(1.5)
+    first, second = win.chats
+    assert second.transcript is not first.transcript and second.input is not first.input
+    win.tiles.focused(next(t for t in win.tiles.chats() if t.info["view"] is second))
+    T.type_and_send(second, "SUBAGENT")  # (its own claude: the first chat's untouched)
+    T.wait_for(lambda: "subagent counted" in T.labels_text(second.transcript) and not second.busy, "done", 15)
+    assert "subagent counted" not in T.labels_text(first.transcript)
+    assert second.proc is not first.proc
+    T.pump(0.5)
+    return win
+
+
+@scene("98l-tiles-chat-focus", "The second chat's pane clicked: it's the chat with the keys (outlined), the window's "
+                               "bar shows its title and model", size=(1500 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id}, {"kind": "chat"}]})
+    T.pump(1.2)
+    first, second = win.chats
+    second.title_label.set_text("Lightbox keyboard")
+    second.render_assistant([{"type": "text", "text": "Done. Want a test that opens and closes it from the keyboard?"}])
+    tile = next(t for t in win.tiles.chats() if t.info["view"] is second)
+    win.tiles.focused(tile)
+    T.pump(0.8)
+    assert win.chat is second and win.header_bar.get_title_widget() is second.title_label
+    assert win.transcript is second.transcript  # (what's asked of the window: the chat with the keys)
+    win.tiles.focused(next(t for t in win.tiles.chats() if t.info["view"] is first))
+    assert win.chat is first
+    win.tiles.focused(tile)
+    T.pump(0.5)
+    return win
+
+
+@scene("98m-tiles-chat-closed", "The second chat's pane closed: the first chat has the window again, the last chat's "
+                                "pane can't be closed", size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id}, {"kind": "chat"}]})
+    T.pump(1.0)
+    second = win.chats[1]
+    tile = next(t for t in win.tiles.chats() if t.info["view"] is second)
+    win.tiles.focused(tile)
+    assert win.tiles.close(tile)
+    T.pump(0.5)
+    assert win.chats == [win.chat] and len(win.tiles.tiles()) == 1
+    assert not win.tiles.close(win.tiles.chat)
+    return win
+
+
+@scene("98n-tiles-restored", "The panes as a restart keeps them, put back: the second chat opened again in its pane",
+       size=(1200 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id}, {"kind": "chat"}]})
+    T.pump(1.0)
+    first, second = win.chats
+    win.tiles.focused(next(t for t in win.tiles.chats() if t.info["view"] is second))
+    T.type_and_send(second, "SUBAGENT")
+    T.wait_for(lambda: "subagent counted" in T.labels_text(second.transcript) and not second.busy, "done", 15)
+    sid = second.session_id
+    win.tiles.focused(next(t for t in win.tiles.chats() if t.info["view"] is first))
+    saved = win.tiles.saved()
+    win.tiles.close(next(t for t in win.tiles.chats() if t.info["view"] is second))
+    T.pump(0.5)
+    T.wait_for(lambda: win.sidebar.find_info(sid) is not None, "listed", 10)
+    win.tiles.restore(saved)
+    T.pump(0.5)
+    again = next(v for v in win.chats if v is not first)  # (its conversation read back as a chat's is opened: the
+    T.wait_for(lambda: again.session_id == sid, "opened", 10)  # fake host writes no transcript to read)
+    assert win.chat is first
+    assert len(win.tiles.tiles()) == 2
+    T.pump(0.5)
+    return win
+
+
+@scene("98o-tiles-panel-follows", "A subagent run in the chat without the keys stays out of the side panel; that chat "
+                                  "focused, the panel shows its subagents", size=(1500 + SIDEBAR, H))
+def _(app):
+    win = app.window(opts())
+    _tiles_chat(win)
+    win.tiles.set_layout({"row": [{"pane": win.tiles.chat.id}, {"kind": "chat"}]})
+    T.pump(1.0)
+    first, second = win.chats
+    assert win.chat is first
+    T.type_and_send(second, "SUBAGENT")
+    T.wait_for(lambda: "subagent counted" in T.labels_text(second.transcript) and not second.busy, "done", 15)
+    assert not win.panel.agent_rows, "the other chat's subagents in the side panel"
+    win.tiles.focused(next(t for t in win.tiles.chats() if t.info["view"] is second))
+    T.pump(0.3)
+    assert win.panel.agent_rows, "the focused chat's subagents not shown"
+    win.show_panel(True, "agents")
+    T.pump(0.8)
+
+
 @scene("57e-tasks-inline", "A Bot's Tasks list with its task and the scripts it ran once (inline_task): one going, one "
                            "done, one failed, each with when it ran, after the task", size=(1200 + SIDEBAR, H))
 def _(app):

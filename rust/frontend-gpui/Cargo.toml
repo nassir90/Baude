@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-gpui = ["dep:gpui", "dep:gpui-component", "dep:serde_json", "dep:tokio", "dep:image"]
+gpui = ["dep:gpui", "dep:gpui-component", "dep:serde_json", "dep:tokio", "dep:image", "dep:gpui-component-assets", "dep:env_logger"]
 runtime-shaders = ["gpui", "gpui/runtime_shaders"]
 
 [dependencies]
@@ -14,6 +14,8 @@ baude-theme.workspace = true
 client-core.workspace = true
 gpui = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
+gpui-component-assets = { version = "0.5.1", optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
 serde_json = { workspace = true, optional = true }
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"], optional = true }

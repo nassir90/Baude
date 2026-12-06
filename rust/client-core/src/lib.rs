@@ -1,6 +1,7 @@
 //! Desktop protocol client and shared application and view state.
 
 pub mod connection;
+pub mod copy;
 pub mod desktop;
 mod files;
 pub mod hosts;

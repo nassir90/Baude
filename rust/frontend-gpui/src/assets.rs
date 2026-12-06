@@ -1,10 +1,13 @@
+//! Icons: Baude's own (schema/icons, the Python app's Adwaita and Baude symbolics), then gpui-component's Lucide set
+//! for those Adwaita has no copy of here (the window controls, the sidebar toggles, the main menu).
+
 use std::borrow::Cow;
 
 use gpui::{AssetSource, SharedString};
 
 pub struct Assets;
 
-macro_rules! assets {
+macro_rules! icons {
     ($path:expr; $($group:ident / $name:literal),+ $(,)?) => {
         match $path {
             $(concat!(stringify!($group), "/", $name, ".svg") =>
@@ -14,22 +17,31 @@ macro_rules! assets {
     };
 }
 
+fn baude(path: &str) -> Option<&'static [u8]> {
+    icons!(path;
+        adwaita/"document-new-symbolic", adwaita/"folder-open-symbolic", adwaita/"mail-unread-symbolic",
+        adwaita/"x-office-document-symbolic", adwaita/"system-search-symbolic", adwaita/"folder-symbolic",
+        adwaita/"utilities-terminal-symbolic", adwaita/"go-down-symbolic", adwaita/"pan-down-symbolic",
+        adwaita/"document-open-recent-symbolic", adwaita/"dialog-warning-symbolic", adwaita/"insert-link-symbolic",
+        adwaita/"system-users-symbolic", adwaita/"dialog-question-symbolic", adwaita/"media-playlist-shuffle-symbolic",
+        adwaita/"list-add-symbolic", adwaita/"media-playback-stop-symbolic", adwaita/"edit-copy-symbolic",
+        adwaita/"web-browser-symbolic", adwaita/"document-edit-symbolic", adwaita/"text-x-generic-symbolic",
+        adwaita/"window-close-symbolic", adwaita/"window-maximize-symbolic",
+        baude/"baude-meta-symbolic", baude/"baude-fast-symbolic", baude/"baude-claude-symbolic", baude/"baude-dot-symbolic",
+        baude/"baude-no-connection-symbolic", baude/"baude-return-symbolic", baude/"baude-waiting-symbolic",
+        baude/"baude-filter-symbolic",
+    )
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
-        Ok(assets!(path;
-            adwaita/"document-new-symbolic", adwaita/"folder-open-symbolic",
-            adwaita/"mail-unread-symbolic", adwaita/"x-office-document-symbolic",
-            adwaita/"system-search-symbolic", adwaita/"folder-symbolic",
-            adwaita/"network-server-symbolic", adwaita/"sidebar-show-right-symbolic",
-            adwaita/"view-list-symbolic", adwaita/"mail-send-symbolic",
-            adwaita/"go-down-symbolic", adwaita/"utilities-terminal-symbolic",
-            baude/"baude-meta-symbolic", baude/"baude-fast-symbolic",
-            baude/"baude-claude-symbolic", baude/"baude-dot-symbolic",
-            baude/"baude-no-connection-symbolic",
-        ).map(Cow::Borrowed))
+        match baude(path) {
+            Some(bytes) => Ok(Some(Cow::Borrowed(bytes))),
+            None => gpui_component_assets::Assets.load(path),
+        }
     }
 
-    fn list(&self, _path: &str) -> gpui::Result<Vec<SharedString>> {
-        Ok(Vec::new())
+    fn list(&self, path: &str) -> gpui::Result<Vec<SharedString>> {
+        gpui_component_assets::Assets.list(path)
     }
 }

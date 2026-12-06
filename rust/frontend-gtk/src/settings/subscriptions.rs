@@ -790,6 +790,8 @@ impl Page {
         }
         let card_stop = Rc::clone(&card);
         dialog.connect_response(None, move |_, _| card_stop.stop());
+        // (Tab: the name, the picked box, the button, then the switcher: BaudeInternal#529)
+        crate::dialogs::tab_order(&dialog, vec![name.clone().upcast(), token.clone().upcast(), folder.clone().upcast(), submit.clone().upcast(), tabs.clone().upcast()]);
         if let Some(shell) = self.shell() {
             dialog.present(Some(&shell.window));
         }

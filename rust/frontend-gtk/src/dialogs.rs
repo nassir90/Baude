@@ -875,8 +875,9 @@ pub fn bot_settings_dialog(shell: &Rc<Shell>, host: &str, session: &str) {
         .show_initials(true)
         .halign(gtk::Align::Center)
         .build();
-    let choose = gtk::Button::builder().label(say("bot_settings.choose_picture", &[])).build();
-    let remove = gtk::Button::builder().label(say("bot_settings.remove_picture", &[])).visible(false).build();
+    // (Tab: the name, Cancel, then Save, as the Python dialogs' one helper has it: the picture's buttons by click)
+    let choose = gtk::Button::builder().label(say("bot_settings.choose_picture", &[])).can_focus(false).build();
+    let remove = gtk::Button::builder().label(say("bot_settings.remove_picture", &[])).visible(false).can_focus(false).build();
     let pick: Rc<RefCell<Option<Vec<u8>>>> = Rc::default();
     if bot.as_ref().is_some_and(|b| b["picture"].as_str().is_some_and(|p| !p.is_empty())) {
         let (client, avatar, remove, pick, session) =
@@ -1780,3 +1781,31 @@ fn markdown_tags(buffer: &gtk::TextBuffer) {
     }
 }
 
+
+/// Tab and Shift+Tab move through order and round again (widgets.dialog_tabs: a dialog's own order, not its
+/// widgets' place in it); the hidden and greyed skipped.
+pub fn tab_order(dialog: &impl IsA<gtk::Widget>, order: Vec<gtk::Widget>) {
+    let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+    keys.connect_key_pressed(move |c, key, _, state| {
+        if key != gdk::Key::Tab && key != gdk::Key::ISO_Left_Tab {
+            return glib::Propagation::Proceed;
+        }
+        let back = key == gdk::Key::ISO_Left_Tab || state.contains(gdk::ModifierType::SHIFT_MASK);
+        let live: Vec<&gtk::Widget> = order.iter().filter(|w| w.is_visible() && w.is_sensitive() && w.is_mapped()).collect();
+        if live.is_empty() {
+            return glib::Propagation::Proceed;
+        }
+        let root = c.widget().and_then(|w| w.root());
+        let focus = root.and_then(|r| r.focus());
+        let at = focus.and_then(|f| live.iter().position(|w| f == **w || f.is_ancestor(*w)));
+        let n = live.len();
+        let next = match at {
+            Some(i) if back => (i + n - 1) % n,
+            Some(i) => (i + 1) % n,
+            None => 0,
+        };
+        live[next].grab_focus();
+        glib::Propagation::Stop
+    });
+    dialog.add_controller(keys);
+}

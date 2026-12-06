@@ -354,6 +354,7 @@ pub struct ViewState {
     pub selected_ask: Option<HostItem>,
     pub dismissed_inbox_open: bool,
     pub sidebar_hosts: BTreeSet<String>,
+    pub sidebar_groups: BTreeSet<String>,
     pub inbox_hosts: BTreeSet<String>,
     pub folded_groups: BTreeSet<String>,
     pub sidebar_query: String,

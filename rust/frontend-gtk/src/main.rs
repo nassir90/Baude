@@ -1,6 +1,19 @@
 //! GTK 4 desktop application.
 
+#[cfg(feature = "gtk")]
+mod app;
+#[cfg(feature = "gtk")]
+mod chat;
+#[cfg(feature = "gtk")]
+mod style;
+
+#[cfg(feature = "gtk")]
 fn main() -> std::process::ExitCode {
-    eprintln!("This Baude frontend is under development.");
+    app::run()
+}
+
+#[cfg(not(feature = "gtk"))]
+fn main() -> std::process::ExitCode {
+    eprintln!("Build Baude with --features gtk.");
     std::process::ExitCode::FAILURE
 }

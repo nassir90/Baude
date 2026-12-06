@@ -41,7 +41,7 @@
     },
     "over": {
       "enum": ["finished", "stopped", "failed"],
-      "description": "A chat a task's run started: how the turn it reports ended (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn did)."
+      "description": "A chat a task's run started, or one this chat started or messaged without waiting: how the turn it reports ended (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn did)."
     }
   },
   "required": ["kind"],

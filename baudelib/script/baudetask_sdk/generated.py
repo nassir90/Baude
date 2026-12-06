@@ -1243,9 +1243,9 @@ class Sender(Obj):
             run").
         run (string): A task's run's: the id of the run, on its Bot's Tasks page (its Bot: bot, else its
             session).
-        over ('finished' | 'stopped' | 'failed'): A chat a task's run started: how the turn it reports ended
-            (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn
-            did).
+        over ('finished' | 'stopped' | 'failed'): A chat a task's run started, or one this chat started or
+            messaged without waiting: how the turn it reports ended (finished; stopped: interrupted or stopped;
+            failed: an error, or its agent ended before its turn did).
     """
 
 
@@ -1395,9 +1395,9 @@ class StoredSender(Obj):
             run").
         run (string): A task's run's: the id of the run, on its Bot's Tasks page (its Bot: bot, else its
             session).
-        over ('finished' | 'stopped' | 'failed'): A chat a task's run started: how the turn it reports ended
-            (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn
-            did).
+        over ('finished' | 'stopped' | 'failed'): A chat a task's run started, or one this chat started or
+            messaged without waiting: how the turn it reports ended (finished; stopped: interrupted or stopped;
+            failed: an error, or its agent ended before its turn did).
         shown (string): What heads show of the message in place of its text: set by the host only (a held answer
             sent: its shown, its agent having been told more).
     """
@@ -2255,7 +2255,7 @@ class UsageReading(Obj):
 
 
 class WaitTarget(Obj):
-    """Another chat's answer a session's agent waits on.
+    """Another chat's answer a session's agent waits on, or (notify) one it's to be sent as a message once it's there.
 
         session (string): That chat.
         host (string or None): The member it's on; null for this host.
@@ -2264,6 +2264,12 @@ class WaitTarget(Obj):
         offset (integer): Its transcript's size as it was asked.
         until (number): When the wait ends, epoch seconds.
         title (string): The chat's title.
+        key (string): A notify one's own, among others on the same chat: each turn asked for followed apart.
+        skip (integer): A notify one's: the turns the chat had to end before it as it was sent (1: it was at
+            one), for its host's first look at a chat that doesn't show it yet.
+        notify (boolean): Not waited on (start_session's or message_chat's wait false): its host follows it at
+            once and sends the session its answer, what stopped it, or the permission it waits on, as a message
+            from that chat between its turns.
     """
 
 

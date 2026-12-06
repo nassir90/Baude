@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-gtk = ["dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio"]
+gtk = ["dep:baude-mcp", "dep:gtk4", "dep:libadwaita", "dep:pulldown-cmark", "dep:serde_json", "dep:tokio"]
 # Hot patching under `dx serve --hot-patch` (Dioxus's subsecond): an edit to the window's drawing code is patched into
 # the running app, which redraws. See rust/frontend-gtk/HOTPATCH.md.
 hotpatch = ["gtk", "dep:subsecond", "dep:dioxus-devtools"]
@@ -14,6 +14,7 @@ hotpatch = ["gtk", "dep:subsecond", "dep:dioxus-devtools"]
 [dependencies]
 baude-theme.workspace = true
 client-core.workspace = true
+baude-mcp = { workspace = true, optional = true, features = ["relay"] }
 gtk4 = { workspace = true, optional = true, features = ["v4_16"] }
 libadwaita = { workspace = true, optional = true, features = ["v1_6"] }
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }

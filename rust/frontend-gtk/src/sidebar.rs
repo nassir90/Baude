@@ -41,6 +41,8 @@ pub struct Sidebar {
     /// Folded groups' keys (settings' collapsed_folders: Archived folded at first).
     folded: RefCell<BTreeSet<String>>,
     syncing: std::cell::Cell<bool>,
+    /// Rows a Meta card lights while the pointer is over it.
+    lit: RefCell<BTreeSet<String>>,
 }
 
 /// A list's New … button: an icon and a word, flat (pickers.sidebar_action).
@@ -178,6 +180,7 @@ impl Sidebar {
             scroller,
             folded: RefCell::new(BTreeSet::from(["archived".to_owned()])),
             syncing: std::cell::Cell::new(false),
+            lit: RefCell::default(),
         }
     }
 
@@ -223,6 +226,32 @@ impl Sidebar {
         if let Some(at) = self.new_hosts.borrow().iter().position(|key| key == host) {
             self.new_host.set_selected(at as u32);
         }
+    }
+
+    /// A host picked for New session (Meta's button:host): the left bar lists its chats.
+    pub fn pick_host(&self, shell: &Rc<Shell>, host: &str) {
+        self.pick_new_host(host);
+        shell.refresh();
+    }
+
+    /// Meta's marks changed: the rows drawn again.
+    pub fn meta_marks(&self, shell: &Rc<Shell>) {
+        self.fill(shell);
+    }
+
+    /// What a Meta card's changes are, lit brighter while the pointer's over it.
+    pub fn light(&self, shell: &Rc<Shell>, keys: &[String], on: bool) {
+        {
+            let mut lit = self.lit.borrow_mut();
+            for k in keys {
+                if on {
+                    lit.insert(k.clone());
+                } else {
+                    lit.remove(k);
+                }
+            }
+        }
+        self.fill(shell);
     }
 
     pub fn new_host(&self) -> Option<String> {
@@ -426,7 +455,14 @@ impl Sidebar {
         });
         let selected = view.selected_chat.clone();
         drop(view);
-        if !shell_changed(shell, "sidebar", (&rows, &selected)) {
+        // (Meta's changes not yet kept, marked as it marks them: added, removed, moved, archived; lit under its card)
+        let marks: BTreeMap<String, String> = shell
+            .meta
+            .core()
+            .and_then(|c| c.try_borrow().ok().map(|c| c.chat_marks().into_iter().map(|(k, m)| (k, m.how)).collect()))
+            .unwrap_or_default();
+        let lit = self.lit.borrow().clone();
+        if !shell_changed(shell, "sidebar", (&rows, &selected, &marks, &lit)) {
             return;
         }
         let adjustment = self.scroller.vadjustment();
@@ -516,6 +552,12 @@ impl Sidebar {
                     }
                     if selected.as_ref() == Some(&item) {
                         current = Some(row.clone());
+                    }
+                    if let Some(how) = marks.get(&item.id) {
+                        row.add_css_class(&format!("meta-mark-{how}"));
+                        if lit.contains(&item.id) {
+                            row.add_css_class("meta-lit");
+                        }
                     }
                     unsafe { row.set_data("item", item) };
                     self.list.append(&row);

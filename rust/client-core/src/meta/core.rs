@@ -106,6 +106,7 @@ pub struct WindowInfo {
 }
 
 /// A turn: what the reply's made of as it comes (metacards' turn dict).
+#[derive(Default)]
 pub struct Turn {
     pub agent: u64,
     /// Its parts in order: {"kind": "text"|"tool"|"compact", ...}, as meta.json keeps a reply's items.

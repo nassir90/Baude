@@ -412,8 +412,7 @@ pub fn changes_bar(core: &MetaCore) -> Option<(String, usize)> {
     if unkept.is_empty() {
         return None;
     }
-    let n: usize = unkept.iter().filter_map(|i| core.store.action(i)).map(|a| a["marks"].as_array().map_or(0, Vec::len)).sum();
-    Some((text::say_n("meta.changes", n.max(1), &[]), n))
+    Some((text::say_n("meta.changes", unkept.len(), &[]), unkept.len()))
 }
 
 #[cfg(test)]

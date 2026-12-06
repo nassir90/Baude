@@ -2484,6 +2484,7 @@ dependencies = [
 name = "frontend-gtk"
 version = "0.1.0"
 dependencies = [
+ "baude-mcp",
  "baude-theme",
  "client-core",
  "dioxus-devtools",

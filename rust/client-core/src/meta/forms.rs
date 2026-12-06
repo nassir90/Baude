@@ -575,6 +575,18 @@ pub fn set_pinned(core: &mut MetaCore, id: &str, pinned: bool) {
     core.push_effect(Effect::RedrawLive);
 }
 
+/// A scene's: a reply that brought a form up (open_form, as Meta calls it), kept in the conversation.
+pub fn scene_form(core: &mut MetaCore, name: &str, said: &str) {
+    let mut turn = super::core::Turn::default();
+    turn.items.push(json!({"kind": "tool", "id": "t1", "name": "open_form", "input": {"form": name}, "state": "done", "shown": [], "actions": []}));
+    turn.at = Some(0);
+    core.turn = Some(turn);
+    let _ = open_form(core, &json!({"form": name}));
+    let items = core.turn.take().map(|t| t.items).unwrap_or_default();
+    core.store.messages.push(json!({"role": "meta", "text": said, "t": 0, "items": items}));
+    core.push_effect(Effect::Redraw);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

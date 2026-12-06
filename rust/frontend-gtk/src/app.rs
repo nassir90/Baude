@@ -49,6 +49,8 @@ struct Launch {
     page: Option<String>,
     /// Built, connected and listed, never shown: what it found said on stdout, then it quits.
     check: bool,
+    /// What a scene does once the window's up (Meta's: busy, form:<name>, type:<text>; meta-shell, shell-type:<text>).
+    dos: Vec<String>,
 }
 
 impl Launch {
@@ -85,6 +87,7 @@ impl Launch {
                 Some("--panel") => launch.panel = true,
                 Some("--dark") => launch.dark = true,
                 Some("--check") => launch.check = true,
+                Some("--do") => launch.dos.push(value()?.to_string_lossy().into_owned()),
                 _ => return Err(format!("Unknown option {}", arg.to_string_lossy())),
             }
         }
@@ -223,6 +226,7 @@ pub struct Shell {
     pub notifier: Notifier,
     pub panel: SidePanel,
     panel_btn: gtk::ToggleButton,
+    toasts: adw::ToastOverlay,
 }
 
 impl Shell {
@@ -390,7 +394,9 @@ impl Shell {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_css_class("baude-frame");
         toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&outer));
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&outer));
+        toolbar.set_content(Some(&toasts));
         window.set_content(Some(&toolbar));
         // (the panel the width it was dragged to, else about a third of the window: windowdrafts.place_split)
         let place_split = {
@@ -448,6 +454,7 @@ impl Shell {
             notifier: Notifier::default(),
             panel,
             panel_btn: panel_btn.clone(),
+            toasts,
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
         shell.window.connect_close_request(move |_| {
@@ -464,6 +471,28 @@ impl Shell {
         if let Some(page) = launch.page.as_deref() {
             shell.open_page(page);
         }
+        for what in &launch.dos {
+            shell.scene_do(what);
+        }
+        // (Ctrl+M, Ctrl+/: before a box takes them, Ctrl+/ being a text view's Select All)
+        let meta_keys = gtk::EventControllerKey::new();
+        meta_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&shell);
+        meta_keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(shell) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if !state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK) {
+                return glib::Propagation::Proceed;
+            }
+            match key {
+                gdk::Key::m | gdk::Key::M => shell.meta.toggle(&shell),
+                gdk::Key::slash => shell.meta_shell.toggle(&shell),
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        shell.window.add_controller(meta_keys);
         sidebar_btn
             .bind_property("active", &shell.sidebar.root, "visible")
             .sync_create()
@@ -545,6 +574,19 @@ impl Shell {
         });
         for action in [theme, default_theme, scheme] {
             self.window.add_action(&action);
+        }
+        // (Meta's desktop notification clicked: the window up, Meta shown)
+        if let Some(app) = self.window.application() {
+            let show_meta = gio::SimpleAction::new("show-meta", None);
+            let weak = Rc::downgrade(self);
+            show_meta.connect_activate(move |_, _| {
+                if let Some(shell) = weak.upgrade() {
+                    shell.window.present();
+                    shell.show_main(MainPage::Meta.name());
+                    shell.meta.input.grab_focus();
+                }
+            });
+            app.add_action(&show_meta);
         }
     }
 
@@ -1111,7 +1153,7 @@ impl Shell {
             .set_text(&desktop::pretty_path(&path, home.as_deref()));
         self.chat.dots.set_visible(busy);
         self.chat.dots.set_text("•••");
-        set_send_button(&self.chat.send, busy);
+        send_button(&self.chat.send, busy);
         self.chat
             .send
             .set_sensitive(busy || (!self.pending.get() && host.is_some()));
@@ -1221,6 +1263,32 @@ impl Shell {
         self.refresh_transcript(true);
         self.refresh();
         self.chat.input.grab_focus();
+    }
+
+    /// A toast over the window (a refusal, what's in Baude's trash).
+    pub fn toast(&self, said: &str) {
+        self.toasts.add_toast(adw::Toast::new(said));
+    }
+
+    /// Meta's reply or question while it's out of sight: a desktop notification, clicked to bring Meta up.
+    pub fn notify_meta(&self, said: &str) {
+        let Some(app) = self.window.application() else { return };
+        let note = gio::Notification::new("Meta");
+        note.set_body(Some(said));
+        note.set_default_action("app.show-meta");
+        app.send_notification(Some("meta"), &note);
+    }
+
+    /// A scene's --do, once the window's up.
+    pub fn scene_do(self: &Rc<Self>, what: &str) {
+        if what == "meta-shell" {
+            self.meta_shell.open(self);
+        } else if let Some(text) = what.strip_prefix("shell-type:") {
+            self.meta_shell.open(self);
+            self.meta.input.buffer().set_text(text);
+        } else {
+            self.meta.scene_do(self, what);
+        }
     }
 
     pub fn show_main(&self, page: &str) {
@@ -1590,7 +1658,7 @@ fn busy(chat: &Session) -> bool {
     )
 }
 
-fn set_send_button(send: &gtk::Button, busy: bool) {
+pub fn send_button(send: &gtk::Button, busy: bool) {
     if busy {
         send.set_icon_name("media-playback-stop-symbolic");
         send.set_tooltip_text(Some(&say("composer.stop", &[])));
@@ -1708,7 +1776,7 @@ fn chat_pane() -> ChatPane {
     let send = gtk::Button::builder()
         .css_classes(["composer-send"])
         .build();
-    set_send_button(&send, false);
+    send_button(&send, false);
     actions.append(&attach);
     actions.append(&send);
     composer.add_overlay(&actions);

@@ -993,6 +993,43 @@ mod tests {
     }
 
     #[test]
+    fn a_subagents_own_subagents_come_from_its_file() {
+        use base64::Engine;
+        let mut work = Work::default();
+        work.take(
+            &json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_out", "name": "Agent", "input": {"description": "Outer"}}]}}),
+            true,
+        );
+        work.take(
+            &json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_out",
+                    "content": "Async agent launched successfully.\nagentId: out1 (internal ID)"}]}}),
+            true,
+        );
+        let lines = [
+            json!({"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "toolu_in", "name": "Agent", "input": {"description": "Inner"}}]}}),
+            json!({"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "toolu_in", "content": "28"}]}}),
+        ];
+        let jsonl: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+        let reply: SubagentsReply = serde_json::from_value(json!({"op": "subagents", "session": "s", "files": [
+            {"name": "agent-out1.jsonl", "size": jsonl.len(), "mtime": 1, "offset": 0, "next": jsonl.len(), "data": b64(&jsonl)},
+            {"name": "agent-out1.meta.json", "size": 2, "mtime": 1, "offset": 0, "next": 2,
+             "data": b64(r#"{"toolUseId": "toolu_out"}"#)},
+        ]}))
+        .unwrap();
+        let mut files = Subagents::default();
+        files.take(&reply);
+        work.take_subagents(&files);
+        let rows = work.agent_rows(None);
+        let ids: Vec<_> = rows.iter().map(|r| (r.id.as_str(), r.depth, r.mark)).collect();
+        assert_eq!(ids, [("toolu_out", 0, Mark::Interrupted), ("toolu_in", 1, Mark::Done)]);
+        assert!(!files.transcript("toolu_out", None).chunks.is_empty());
+    }
+
+    #[test]
     fn notes_end_tasks_and_listing_settles_the_rest() {
         let mut work = Work::default();
         work.take(

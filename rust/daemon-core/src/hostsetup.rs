@@ -129,6 +129,10 @@ pub(crate) struct Setup {
     pub telemetry: Option<std::sync::Arc<crate::telemetry::Telemetry>>,
     /// Sign-ins running on a connection: (kind, its connection) -> the program.
     pub running: std::collections::BTreeMap<(&'static str, u64), crate::accounts::Running>,
+    /// Chats whose claude session's been remembered on their account (claude.py's remember_profile, once each).
+    pub remembered: std::collections::BTreeSet<String>,
+    /// When the usage limit that last refused a chat's turn resets (claude.py's limit_reset), by session.
+    pub limit_resets: std::collections::BTreeMap<String, f64>,
     /// Each chat's sign-in (ChatLogin), by session.
     pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogin>,
 }
@@ -213,4 +217,80 @@ fn chat_name(s: &crate::state::Session) -> Value {
         None if !prompt.is_empty() => serde_json::json!(prompt),
         None => Value::Null,
     }
+}
+
+/// A connection's latest requests (Python's Conn.asked): each one's req, op and trace, the latest 64; and what its
+/// hello said it is, for one with no trace of its own.
+#[derive(Default)]
+pub(crate) struct Asked {
+    asked: std::collections::VecDeque<(Value, Value, Value)>,
+    hello: Value,
+}
+
+impl Asked {
+    /// A request come: its op and trace kept by its req.
+    pub(crate) fn asking(&mut self, msg: &Value) {
+        if msg["op"] == "hello" {
+            self.hello = serde_json::json!({"app": msg["client"], "commit": msg["commit"], "here": msg["here"] == true});
+        }
+        let trace = if msg["trace"].is_object() { msg["trace"].clone() } else { Value::Null };
+        let req = msg.get("req").cloned().unwrap_or(Value::Null);
+        self.asked.retain(|(r, ..)| *r != req);
+        self.asked.push_back((req, msg.get("op").cloned().unwrap_or(Value::Null), trace));
+        if self.asked.len() > 64 {
+            self.asked.pop_front();
+        }
+    }
+}
+
+/// An error answered on a connection, kept as the host's own (telemetry's errors) with the op it answered and its
+/// request's trace (who sent it: its trace's from, else the connection's own), as Python's wire_errored keeps it.
+pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
+    if msg["op"] != "error" {
+        return;
+    }
+    let (telemetry, origin, host_id) = {
+        let server = host.lock().unwrap();
+        let Some(t) = server.setup.telemetry.clone() else { return };
+        let origin = server.connections.get(&conn).and_then(|c| c.origin.as_ref()).map(|o| o.member.clone());
+        (t, origin, server.id().to_owned())
+    };
+    let req = msg.get("req").cloned().unwrap_or(Value::Null);
+    let (op, trace) = match asked.asked.iter().find(|(r, ..)| *r == req) {
+        Some((_, op, trace)) if trace.is_object() => (op.clone(), trace.clone()),
+        Some((_, op, _)) => (op.clone(), untraced(asked, origin, &host_id)),
+        None => (Value::Null, untraced(asked, origin, &host_id)),
+    };
+    let code = [&msg["code"], &msg["denied"]].into_iter().find(|c| crate::state::truthy(c)).cloned().unwrap_or(Value::Null);
+    let type_ = if crate::state::truthy(&op) { baude_wire::py::py_str(&op) } else { "?".to_owned() };
+    let raw = if crate::state::truthy(&msg["error"]) { baude_wire::py::py_str(&msg["error"]) } else { String::new() };
+    let message = errorbook_plain(&raw);
+    let key = if code.is_null() { errorbook_shape(&raw) } else { baude_wire::py::py_str(&code) };
+    let mut err = serde_json::json!({"kind": "wire", "type": type_.chars().take(300).collect::<String>(),
+        "message": if message.is_empty() { type_.clone() } else { message },
+        "fingerprint": format!("wire:{type_}:{key}"), "stack": [], "wire_op": op, "code": code});
+    if trace.is_object() {
+        err["trace"] = trace;
+    }
+    telemetry.note(&err);
+}
+
+fn untraced(asked: &Asked, origin: Option<String>, host_id: &str) -> Value {
+    let hello = &asked.hello;
+    let app = hello["app"].as_str().filter(|a| !a.is_empty()).unwrap_or("?");
+    let here = origin.map(Value::from).unwrap_or(if hello["here"] == true { Value::from(host_id) } else { Value::Null });
+    serde_json::json!({"from": {"app": app, "pid": null, "commit": hello["commit"], "host": here}})
+}
+
+/// errorbook.plain: text's first line, as an error's message says it.
+fn errorbook_plain(text: &str) -> String {
+    let text = baude_wire::py::strip(text);
+    baude_wire::py::splitlines(text).first().map(|l| l.chars().take(300).collect()).unwrap_or_default()
+}
+
+/// errorbook.shape: the first line with numbers, addresses and ids each a #.
+fn errorbook_shape(text: &str) -> String {
+    static NUMBERS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = NUMBERS.get_or_init(|| regex::Regex::new(r"0x[0-9a-fA-F]+|[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\d+").unwrap());
+    re.replace_all(&errorbook_plain(text), "#").chars().take(120).collect()
 }

@@ -2122,3 +2122,60 @@ fn walk(dir: &Path, each: &mut dyn FnMut(&Path)) {
         }
     }
 }
+
+/// What a chat's claude said, as its account hears it (claude.py's reader): the session it's in remembered on its
+/// account, a usage limit that refused its turn kept (till when), its rate_limit_events kept as its subscription's
+/// usage (usage_seen.json) and the subscription auto-disabled where that says it's exhausted; and its sign-in
+/// moved (heard).
+pub(crate) fn claude_message(server: &mut Server, session: &mut crate::state::Session, msg: &Value) {
+    if crate::sessions::program(&session.meta["model"]) != "claude" {
+        return;
+    }
+    let sid = session.session_id().to_owned();
+    let profile = profile(&session.meta);
+    if msg["type"] == "system"
+        && msg["subtype"] == "init"
+        && let Some(cli) = msg["session_id"].as_str().filter(|c| !c.is_empty())
+        && !profile.is_empty()
+        && server.setup.remembered.insert(sid.clone())
+    {
+        let _ = store::remember_claude_session(cli, &profile);
+    }
+    if let Some(reset) = claude_limit(msg) {
+        server.setup.limit_resets.insert(sid.clone(), reset);
+    }
+    if msg["type"] == "rate_limit_event" {
+        let key = store::usage_key("claude", &profile);
+        let reset = server.setup.limit_resets.get(&sid).copied();
+        let until = reset.map(|r| (r.max(crate::state::now()) + RESUME_MARGIN_S).round_ties_even());
+        if note_limits(&server.dir, &key, &msg["rate_limit_info"]) && store::exhausted(&key, until) {
+            if subscription(&session.meta).as_deref() == Some(key.as_str())
+                && let Some(proc) = session.process.as_mut().filter(|p| !p.stopping)
+            {
+                proc.stop(false, false);
+                eprintln!("baude-server: {sid}: its subscription's disabled: its agent stopped");
+            }
+            subscription_disabled(server, &key);
+        }
+    }
+    heard(server, &sid, msg);
+}
+
+/// hostresume.MARGIN: a chat's resumed (and its subscription enabled again) this long after its limit resets.
+const RESUME_MARGIN_S: f64 = 60.0;
+
+/// hostresume.claude_limit: when the limit a Claude Code message says refused its request resets, or None.
+fn claude_limit(msg: &Value) -> Option<f64> {
+    let info = if msg["type"] == "rate_limit_event" {
+        &msg["rate_limit_info"]
+    } else if msg["type"] == "assistant" && msg["error"] == "rate_limit" {
+        let p = &msg["apiErrorParams"]["rate_limit_info"];
+        if crate::state::truthy(p) { p } else { &msg["rate_limit_info"] }
+    } else {
+        return None;
+    };
+    if !info.is_object() || info["status"] != "rejected" {
+        return None;
+    }
+    store::reset_time(&info["resetsAt"])
+}

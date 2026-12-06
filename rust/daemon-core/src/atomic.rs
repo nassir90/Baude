@@ -82,18 +82,6 @@ pub(crate) fn dumps(value: &Value, indent: Option<usize>) -> Vec<u8> {
     out
 }
 
-/// value as Python's json.dumps(value, separators=(",", ":")) writes it.
-pub(crate) fn dumps_compact(value: &Value) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut python = Python::new(None);
-    python.compact = true;
-    let mut ser = serde_json::Serializer::with_formatter(&mut out, python);
-    value
-        .serialize(&mut ser)
-        .expect("a JSON value always serializes");
-    out
-}
-
 /// value written to path as JSON, as Python's atomicfile.write_json does.
 pub(crate) fn write_json(
     path: &Path,
@@ -109,8 +97,6 @@ struct Python {
     indent: Option<usize>,
     depth: usize,
     has_value: bool,
-    /// separators=(",", ":")
-    compact: bool,
 }
 
 impl Python {
@@ -119,7 +105,6 @@ impl Python {
             indent,
             depth: 0,
             has_value: false,
-            compact: false,
         }
     }
 
@@ -149,7 +134,7 @@ impl Python {
 
     fn item<W: ?Sized + Write>(&mut self, out: &mut W, first: bool) -> io::Result<()> {
         if !first {
-            out.write_all(if self.indent.is_some() || self.compact { b"," } else { b", " })?;
+            out.write_all(if self.indent.is_some() { b"," } else { b", " })?;
         }
         self.newline(out)
     }
@@ -186,7 +171,7 @@ impl Formatter for Python {
     }
 
     fn begin_object_value<W: ?Sized + Write>(&mut self, out: &mut W) -> io::Result<()> {
-        out.write_all(if self.compact { b":" } else { b": " })
+        out.write_all(b": ")
     }
 
     fn end_object_value<W: ?Sized + Write>(&mut self, _out: &mut W) -> io::Result<()> {

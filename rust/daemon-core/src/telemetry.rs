@@ -1224,7 +1224,7 @@ fn roll_file(path: &Path, kind: &str, span: i64) -> std::io::Result<()> {
     };
     let mut out = Vec::new();
     for r in rolled {
-        out.extend(crate::atomic::dumps_compact(&r));
+        out.extend(compact(&r));
         out.push(b'\n');
     }
     crate::state::write_atomic(path, &out)
@@ -1794,7 +1794,7 @@ impl Telemetry {
         Self::cap_errors(errs);
         let body = json!({"errors": errs.iter().map(|(_, e)| e.clone()).collect::<Vec<_>>()});
         let written = crate::state::mkdir(&self.dir)
-            .and_then(|()| crate::state::write_atomic(&self.dir.join("errors.json"), &crate::atomic::dumps_compact(&body)));
+            .and_then(|()| crate::state::write_atomic(&self.dir.join("errors.json"), &compact(&body)));
         if let Err(e) = written {
             eprintln!("baude-server: telemetry: errors not written: {}", crate::state::os_text(&e, None));
         }
@@ -1865,7 +1865,7 @@ impl Telemetry {
         let mut by_day: Vec<(String, Vec<u8>)> = Vec::new();
         for r in &rows {
             let day = day_of(r["at"].as_f64().unwrap_or(0.0));
-            let mut line = crate::atomic::dumps_compact(r);
+            let mut line = compact(r);
             line.push(b'\n');
             match by_day.iter_mut().find(|(d, _)| *d == day) {
                 Some((_, b)) => b.extend(line),
@@ -2191,6 +2191,11 @@ impl Telemetry {
     }
 }
 
+/// json.dumps(value, separators=(",", ":")) as bytes.
+fn compact(value: &Value) -> Vec<u8> {
+    baude_wire::py::write(value, baude_wire::py::Style { compact: true, ascii: true, ..Default::default() }).into_bytes()
+}
+
 /// os.makedirs(path, mode=0o700, exist_ok=True)
 fn mkdirs(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
@@ -2244,7 +2249,7 @@ mod tests {
         let ver = version(&json!("abcdef1234567890"), &json!(57));
         let got = event_of(&json!({"at": 5, "kind": "chat_front", "host": "h", "session": "s", "seconds": 1.23456}), "baude", Some(&ver)).unwrap();
         assert_eq!(
-            String::from_utf8(crate::atomic::dumps_compact(&got)).unwrap(),
+            String::from_utf8(compact(&got)).unwrap(),
             r#"{"at":5.0,"app":"baude","kind":"chat_front","commit":"abcdef123456","wire":57,"host":"h","session":"s","seconds":1.235}"#
         );
         assert!(event_of(&json!({"at": 5, "kind": "chat_front", "host": "h"}), "baude", None).is_none());

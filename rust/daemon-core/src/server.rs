@@ -67,6 +67,10 @@ pub(crate) struct Connection {
     pub archived: bool,
     pub origin: Option<Origin>,
     pub head: Option<Value>,
+    /// The chat (or a task's Bot) this connection's tools act for: its hello's `as` (Python's conn.acting).
+    pub acting: Option<String>,
+    /// A task's script's connection: {run, bot} (Python's conn.task), set by the tasks port.
+    pub task: Option<Value>,
 }
 
 pub(crate) struct Server {
@@ -85,6 +89,10 @@ pub(crate) struct Server {
     pub agents: mpsc::UnboundedSender<agent::Event>,
     pub dirty: bool,
     pub info_dirty: bool,
+    /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints (Python's
+    /// Mesh.changed), written the first time the mesh changes and again only if what it says does.
+    pub endpoints: PathBuf,
+    pub endpoints_told: Option<Value>,
     pub stopped: bool,
     pub restart: bool,
     restart_requested: bool,
@@ -268,6 +276,7 @@ impl Server {
         {
             self.info_dirty = true;
             Mesh::publish(self);
+            Mesh::changed(self);
         }
         if self.restart_holds.remove(&conn) {
             self.info_dirty = true;
@@ -503,6 +512,11 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
             );
             return Dispatch::Continue;
         }
+        if server.connections[&conn].task.is_none()
+            && let Some(sid) = id(&msg["as"])
+        {
+            server.connections.get_mut(&conn).unwrap().acting = Some(sid.to_owned());
+        }
         if let Some(started) = id(&msg["as"])
             .and_then(|sid| server.sessions.get(sid))
             .map(|s| &s.meta["started_by"])
@@ -564,11 +578,16 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
         "subscribe" => {
             let archived = msg["archived"] == true;
             let connection = server.connections.get_mut(&conn).unwrap();
-            let head_changed = !connection.subscribed && connection.head.is_some();
+            let first = !connection.subscribed;
+            let head_changed = first && connection.head.is_some();
             connection.subscribed = true;
             connection.archived = archived;
             if head_changed {
                 Mesh::publish(&mut server);
+            }
+            if first {
+                // (Python looks at this machine's providers again for a head that's come, and tells the mesh)
+                Mesh::changed(&mut server);
             }
             let dir = server.dir.clone();
             for session in server.sessions.values_mut() {
@@ -683,6 +702,8 @@ where
                 archived: false,
                 origin,
                 head: None,
+                acting: None,
+                task: None,
             },
         );
         id
@@ -690,17 +711,20 @@ where
     let silent = tokio::time::sleep(SILENT);
     tokio::pin!(silent);
     let mut handoff = None;
+    let mut asked = crate::hostsetup::Asked::default();
     loop {
         tokio::select! {
             biased;
             message = outgoing.recv() => {
                 let Some(message) = message else { break };
+                crate::hostsetup::errored(&host, conn, &asked, &message);
                 if !send(&mut output, &message).await { break; }
             }
             _ = &mut silent => break,
             message = input.read(), if handoff.is_none() => {
                 let Ok(Some(message)) = message else { break };
                 silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
+                asked.asking(&message);
                 match dispatch(&host, conn, message) {
                     Dispatch::Continue => {}
                     // Kept open as the host stops, so it hears each agent go; let go of once the last has.
@@ -802,6 +826,12 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     }
     let (agents, mut agent_events) = mpsc::unbounded_channel();
     let (shutdown, mut stopped) = oneshot::channel();
+    let endpoints = options
+        .socket
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .join("mesh-endpoints.json");
     let local = Arc::new(Mutex::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
         setup: crate::hostsetup::Setup::default(),
@@ -820,6 +850,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         next: 0,
         dirty: false,
         info_dirty: false,
+        endpoints: endpoints.clone(),
+        endpoints_told: None,
         stopped: false,
         restart: false,
         restart_requested: false,
@@ -834,20 +866,6 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         last_info: Value::Null,
     }));
     let (mut listener, mut inode) = bind(&options.socket)?;
-    let socket_dir = options
-        .socket
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let endpoints = socket_dir.join("mesh-endpoints.json");
-    {
-        let server = local.lock().unwrap();
-        write_json(
-            &endpoints,
-            &json!({"pid":std::process::id(),"endpoints":[],"agents":[],"proxy":null,
-            "me":{"id":server.id(),"name":server.name()}}),
-        )?;
-    }
     {
         let server = local.lock().unwrap();
         println!(

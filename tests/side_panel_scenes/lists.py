@@ -30,8 +30,14 @@ def notified(host, sid, task_id, timeout=30):
               and (m.get("msg") or {}).get("task_id") == task_id, timeout, f"{task_id}'s end")
 
 
+def answered(host, sid, timeout=60):
+    """sid's turn ended (its result)."""
+    host.seen(lambda m: m.get("op") == "claude" and m.get("session") == sid
+              and (m.get("msg") or {}).get("type") == "result", timeout, f"{sid}'s answer")
+
+
 def subagent_run(host):
-    sid = host.start("SUBAGENT")
+    sid = host.start("SUBAGENT", wait=False)
     notified(host, sid, "ag1")
     settle(host, 1.5)  # (the turn the CLI starts itself on its end)
     return sid
@@ -138,10 +144,6 @@ def artifacts(host):
     return {"session": adopt(host, sid, cwd)}
 
 
-def artifacts_empty(host):
-    return {"session": host.start("hello there")}
-
-
 def background_tail(host):
     cwd = os.path.join(PROJ, "bg-tail")
     os.makedirs(cwd, exist_ok=True)
@@ -151,7 +153,10 @@ def background_tail(host):
 
 
 def chat(host):
-    return host.start("hello there")
+    sid = host.start("SUBAGENT", wait=False)
+    answered(host, sid)
+    settle(host, 1)
+    return sid
 
 
 def btw_two(host):

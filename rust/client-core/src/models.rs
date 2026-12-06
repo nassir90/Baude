@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::state::AppState;
 
 /// A model a chat can run on, as claude's initialize lists it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ModelChoice {
     pub value: String,
     /// The model claude runs for it (resolvedModel): what a chat's model may be named by.

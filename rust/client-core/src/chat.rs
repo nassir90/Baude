@@ -191,7 +191,11 @@ impl Client {
         Ok(request_id)
     }
 
-    pub async fn control_chat(&self, session: &str, setting: &ChatSetting) -> Result<String, Error> {
+    pub async fn control_chat(
+        &self,
+        session: &str,
+        setting: &ChatSetting,
+    ) -> Result<String, Error> {
         self.control(session, setting.request()).await
     }
 }
@@ -243,8 +247,12 @@ impl ChatAsked {
     pub async fn ask(client: &Client, id: &str) -> Result<Self, Error> {
         Ok(Self {
             initialize: client.control(id, json!({"subtype": "initialize"})).await?,
-            settings: client.control(id, json!({"subtype": "get_settings"})).await?,
-            usage: client.control(id, json!({"subtype": "get_context_usage"})).await?,
+            settings: client
+                .control(id, json!({"subtype": "get_settings"}))
+                .await?,
+            usage: client
+                .control(id, json!({"subtype": "get_context_usage"}))
+                .await?,
         })
     }
 

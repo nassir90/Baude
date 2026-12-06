@@ -11,9 +11,12 @@ use std::{
 
 use baude_theme::Theme;
 use client_core::{
+    chat::{ChatOptions, ChatSetting},
     connection::Identity,
-    desktop_gpui::{self as desktop, ChatHistory, ChatOptions, ChatSetting, ModelChoice, SidebarGroup},
+    desktop::{self, SidebarGroup},
     disk,
+    history::ChatHistory,
+    models::ModelChoices,
     network::{Network, NetworkOptions},
     state::{HostItem, LinkState, ViewState},
     wire::{constants, types::Session},
@@ -173,7 +176,7 @@ struct Frame {
     all_groups: Vec<String>,
     local: Option<String>,
     current: Option<Session>,
-    models: (Option<String>, Vec<ModelChoice>),
+    models: ModelChoices,
     /// What's wrong: a host lost, a host's health items.
     problems: Vec<String>,
 }
@@ -418,12 +421,17 @@ impl Shell {
                 .map(|remote| {
                     let label = remote.label().unwrap_or(&remote.key).to_owned();
                     let link = match &remote.link {
-                        LinkState::Connecting => Some(say("hosts.looking", &[("host", label.as_str().into())])),
+                        LinkState::Connecting => {
+                            Some(say("hosts.looking", &[("host", label.as_str().into())]))
+                        }
                         LinkState::Connected => None,
                         LinkState::Disconnected(reason) => {
                             let line = say(
                                 "hosts.down_because",
-                                &[("host", label.as_str().into()), ("why", reason.to_string().into())],
+                                &[
+                                    ("host", label.as_str().into()),
+                                    ("why", reason.to_string().into()),
+                                ],
                             );
                             if !remote.mine() || remote.chats.is_empty() {
                                 problems.push(line.clone());
@@ -458,16 +466,10 @@ impl Shell {
                 .or(self.new_host.as_deref())
                 .or(local.as_deref());
             let frame = Frame {
-                groups: desktop::sidebar_groups(
-                    state,
-                    &self.view,
-                    here_item.as_ref(),
-                    self.home.as_deref(),
-                    &self.disk,
-                ),
+                groups: desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &self.disk),
                 hosts,
                 all_groups: state.hosts.groups(),
-                models: desktop::model_choices(state, preferred),
+                models: ModelChoices::offered(state, preferred),
                 local,
                 current,
                 problems,
@@ -599,7 +601,7 @@ impl Shell {
         let id = chat.id.clone();
         let task = self
             .runtime
-            .spawn(async move { client.attach_chat(&id).await });
+            .spawn(async move { client.attach_chat(&id, false).await });
         cx.spawn(async move |weak, cx| {
             if let Ok(Err(error)) = task.await {
                 let _ = weak.update(cx, |this, cx| {
@@ -709,7 +711,7 @@ impl Shell {
         let options = self.draft_options.clone();
         let task = self
             .runtime
-            .spawn(async move { client.start_chat(cwd.as_deref(), &options).await });
+            .spawn(async move { client.start_chat(cwd.as_deref(), &options, "").await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -811,7 +813,7 @@ impl Shell {
                 };
                 let task = self
                     .runtime
-                    .spawn(async move { client.control_chat(&chat.id, setting).await });
+                    .spawn(async move { client.control_chat(&chat.id, &setting).await });
                 cx.spawn(async move |weak, cx| {
                     if let Ok(Err(error)) = task.await {
                         let _ = weak.update(cx, |this, cx| {

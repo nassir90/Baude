@@ -267,15 +267,19 @@ pub fn is_shell(name: &str) -> bool {
     matches!(base(name), "Bash" | "BashOutput" | "PowerShell")
 }
 
-/// What a card's input toggle says (toolcards._input_word): Command, Prompt, Diff or Input.
-pub fn input_word(name: &str) -> String {
-    let key = match base(name) {
+/// The schema/copy key of what a card's input toggle says (toolcards._input_word): Command, Prompt, Diff or Input.
+pub fn input_key(name: &str) -> &'static str {
+    match base(name) {
         "Bash" | "BashOutput" | "PowerShell" => "common.command",
         "Task" | "Agent" => "common.prompt",
         "Edit" | "MultiEdit" => "tool_calls.diff",
         _ => "meta.input",
-    };
-    say(key, &[])
+    }
+}
+
+/// What a card's input toggle says (input_key).
+pub fn input_word(name: &str) -> String {
+    say(input_key(name), &[])
 }
 
 /// A tool's name as it's shown (toolnames.label): an MCP server's tool as "Server / Tool".
@@ -403,7 +407,9 @@ mod tests {
 
     #[test]
     fn a_line_cut_between_pages_is_read_whole() {
-        let row = serde_json::to_vec(&json!({"type": "user", "uuid": "1", "message": {"content": "hi"}})).unwrap();
+        let row =
+            serde_json::to_vec(&json!({"type": "user", "uuid": "1", "message": {"content": "hi"}}))
+                .unwrap();
         let mut bytes = row.clone();
         bytes.push(b'\n');
         let mut transcript = Transcript {
@@ -422,14 +428,23 @@ mod tests {
                 },
             );
         }
-        assert_eq!(ChatHistory::read(&transcript).blocks, [ChatBlock::User("hi".into())]);
+        assert_eq!(
+            ChatHistory::read(&transcript).blocks,
+            [ChatBlock::User("hi".into())]
+        );
     }
 
     #[test]
     fn tools_are_described_as_toolcards_describes_them() {
         assert_eq!(summarize_tool(&json!({"command": "ls"})), "");
-        assert_eq!(summarize_tool(&json!({"command": "ls", "description": "List"})), "List");
+        assert_eq!(
+            summarize_tool(&json!({"command": "ls", "description": "List"})),
+            "List"
+        );
         assert_eq!(summarize_tool(&json!({"file_path": "/a/b"})), "/a/b");
-        assert_eq!(tool_label("mcp__chat_tools__ask_user"), "Chat Tools / Ask user");
+        assert_eq!(
+            tool_label("mcp__chat_tools__ask_user"),
+            "Chat Tools / Ask user"
+        );
     }
 }

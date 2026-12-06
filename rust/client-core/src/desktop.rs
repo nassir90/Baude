@@ -381,7 +381,6 @@ pub fn pick_filter(picks: &mut BTreeSet<String>, key: &str, additive: bool) {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -390,10 +389,16 @@ mod tests {
     fn folders_are_named_as_the_python_sidebar_names_them() {
         let home = Some("/home/me");
         let (key, name, tip) = folder_group(Some("/home/me/code/app"), home);
-        assert_eq!((key.as_str(), name.as_str(), tip.as_str()), ("/home/me/code/app", "app", "~/code/app"));
+        assert_eq!(
+            (key.as_str(), name.as_str(), tip.as_str()),
+            ("/home/me/code/app", "app", "~/code/app")
+        );
         assert_eq!(folder_group(Some("/home/me"), home).1, "~");
         let scratch = folder_group(Some("/home/me/.config/Claude/scratch-workspaces/a/b"), home);
-        assert_eq!((scratch.0.as_str(), scratch.1.as_str()), ("scratch", "No folder (Claude Desktop)"));
+        assert_eq!(
+            (scratch.0.as_str(), scratch.1.as_str()),
+            ("scratch", "No folder (Claude Desktop)")
+        );
         assert_eq!(folder_group(None, home).1, "Unknown folder");
         assert_eq!(pretty_path("/home/meow/x", home), "/home/meow/x");
     }

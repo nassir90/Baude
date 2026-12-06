@@ -5,8 +5,10 @@
 use std::{collections::BTreeSet, rc::Rc};
 
 use client_core::{
+    chat::{self, ChatSetting},
     copy::say,
-    desktop_gpui::{self as desktop, ChatBlock, ChatSetting},
+    desktop::{self, Dot},
+    history::{self, ChatBlock},
     wire::types::SessionState,
 };
 use gpui::{
@@ -306,16 +308,11 @@ impl Shell {
             .frame
             .groups
             .iter()
-            .flat_map(|group| {
-                group
-                    .chats
-                    .iter()
-                    .map(move |(chat, session)| (group.bots, chat, session))
-            })
+            .flat_map(|group| group.rows.iter().map(move |row| (group.bots, &row.chat)))
             .take(14)
-            .map(|(bot, chat, session)| baude_scene::Item {
-                key: chat.id.clone(),
-                label: desktop::chat_title(session).to_owned(),
+            .map(|(bot, session)| baude_scene::Item {
+                key: session.id.clone(),
+                label: desktop::chat_title(session),
                 kind: if bot { "bot" } else { "chat" }.into(),
             })
             .collect();
@@ -342,7 +339,7 @@ impl Shell {
         self.current()
             .and_then(|chat| chat.model.clone().flatten())
             .or_else(|| self.draft_options.model.clone())
-            .or_else(|| self.frame.models.0.clone())
+            .or_else(|| self.frame.models.default.clone())
     }
 
     fn header(
@@ -359,7 +356,7 @@ impl Shell {
         };
         let title = self
             .current()
-            .map(|chat| desktop::chat_title(chat).to_owned())
+            .map(desktop::chat_title)
             .unwrap_or_else(|| say("sidebar.new_session", &[]));
         let title: String = if title.chars().count() > 48 {
             title.chars().take(47).chain(['…']).collect()
@@ -367,8 +364,7 @@ impl Shell {
             title
         };
         let model_value = self.model_value();
-        let models = &self.frame.models.1;
-        let selected = desktop::model_choice(models, model_value.as_deref());
+        let selected = self.frame.models.find(model_value.as_deref());
         let model_name = selected
             .map(|m| m.label.clone())
             .or(model_value.clone())
@@ -380,12 +376,12 @@ impl Shell {
             .or_else(|| selected.and_then(|m| m.default_effort.clone()))
             // (none said: the picker's first level, as the Python one shows, while the model has levels)
             .or_else(|| selected.and_then(|m| m.efforts.first().cloned()));
-        let modes = desktop::permission_modes(model_value.as_deref());
+        let modes = chat::permission_modes(model_value.as_deref());
         let mode = self
             .current()
             .and_then(|chat| chat.mode.clone().flatten())
             .or(self.draft_options.mode.clone())
-            .unwrap_or_else(|| desktop::default_mode(model_value.as_deref()).into());
+            .unwrap_or_else(|| chat::default_mode(model_value.as_deref()).into());
         let mode_label = modes
             .iter()
             .find(|(v, _)| *v == mode)
@@ -398,7 +394,10 @@ impl Shell {
         let has_efforts = selected.is_some_and(|m| !m.efforts.is_empty());
         let unhealthy = !self.frame.problems.is_empty();
         let health_tip = if unhealthy {
-            say("health.tip_items", &[("n", self.frame.problems.len().into())])
+            say(
+                "health.tip_items",
+                &[("n", self.frame.problems.len().into())],
+            )
         } else {
             say("health.tip", &[])
         };
@@ -497,7 +496,7 @@ impl Shell {
                     "effort",
                     effort
                         .as_deref()
-                        .map(desktop::effort_label)
+                        .map(chat::effort_label)
                         .unwrap_or_else(|| say("meta_settings.effort", &[])),
                     has_efforts,
                 )
@@ -736,9 +735,9 @@ impl Shell {
                         .when_some(skin.font("title").filter(|_| dressed), |el, font| {
                             el.font_family(font).text_size(px(metrics.body * 1.45))
                         })
-                        .child(group.name.clone()),
+                        .child(group.title.clone()),
                 )
-                .when(group.folder.is_some(), |el| {
+                .when(group.start_in.is_some(), |el| {
                     el.child(
                         gpui_component::Icon::new(IconName::Plus)
                             .size_4()
@@ -755,18 +754,21 @@ impl Shell {
             if folded {
                 continue;
             }
-            for (chat, session) in &group.chats {
+            for chat_row in &group.rows {
+                let chat = &chat_row.item();
                 let active = self.view.selected_chat.as_ref() == Some(chat);
-                let title = desktop::chat_title(session).to_owned();
-                let dot = match session.state {
-                    Some(SessionState::Working) => Some(dim),
-                    Some(SessionState::Waiting) => Some(theme.warning),
-                    _ => None,
+                let title = desktop::chat_title(&chat_row.chat);
+                let dot = match chat_row.dot {
+                    Dot::Working => Some(dim),
+                    Dot::Waiting => Some(theme.warning),
+                    Dot::Done | Dot::Inactive => None,
                 };
+                let indent = px(14. * chat_row.depth as f32);
                 let item = chat.clone();
                 let content = row()
                     .id(SharedString::from(format!("{}:{}", chat.host, chat.id)))
                     .gap(px(8.))
+                    .pl(indent)
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .children(dot.map(|color| div().size(px(8.)).rounded_full().bg(color)))
                     .cursor_pointer()
@@ -891,12 +893,12 @@ impl Shell {
                                     }
                                     Menu::Hosts => desktop::pick_filter(
                                         &mut this.view.sidebar_hosts,
-                                        key.clone(),
+                                        &key,
                                         additive,
                                     ),
                                     _ => desktop::pick_filter(
                                         &mut this.view.sidebar_groups,
-                                        key.clone(),
+                                        &key,
                                         additive,
                                     ),
                                 }
@@ -916,15 +918,15 @@ impl Shell {
                     Menu::Model => {
                         entries = entries.child(Input::new(&self.model_search).small());
                         let query = self.model_search.read(cx).value().to_lowercase();
-                        for model in self.frame.models.1.iter().filter(|m| {
+                        for model in self.frame.models.models.iter().filter(|m| {
                             m.label.to_lowercase().contains(&query)
                                 || m.value.to_lowercase().contains(&query)
                         }) {
-                            let picked = desktop::model_choice(
-                                &self.frame.models.1,
-                                picked_model.as_deref(),
-                            )
-                            .is_some_and(|choice| choice.value == model.value);
+                            let picked = self
+                                .frame
+                                .models
+                                .find(picked_model.as_deref())
+                                .is_some_and(|choice| choice.value == model.value);
                             options.push((
                                 model.value.clone(),
                                 model.label.clone(),
@@ -934,9 +936,7 @@ impl Shell {
                         }
                     }
                     Menu::Effort => {
-                        if let Some(model) =
-                            desktop::model_choice(&self.frame.models.1, picked_model.as_deref())
-                        {
+                        if let Some(model) = self.frame.models.find(picked_model.as_deref()) {
                             let effort = self
                                 .current()
                                 .and_then(|chat| chat.effort.clone().flatten())
@@ -945,7 +945,7 @@ impl Shell {
                             for level in &model.efforts {
                                 options.push((
                                     level.clone(),
-                                    desktop::effort_label(level),
+                                    chat::effort_label(level),
                                     effort.as_ref() == Some(level),
                                     ChatSetting::Effort(level.clone()),
                                 ));
@@ -958,7 +958,7 @@ impl Shell {
                             .and_then(|chat| chat.mode.clone().flatten())
                             .or(self.draft_options.mode.clone());
                         options.extend(
-                            desktop::permission_modes(picked_model.as_deref())
+                            chat::permission_modes(picked_model.as_deref())
                                 .into_iter()
                                 .map(|(value, label)| {
                                     (
@@ -1581,11 +1581,7 @@ fn transcript_item(
                         });
                     })
             };
-            let input_label = if tool.name == "Bash" {
-                "common.command"
-            } else {
-                "meta.input"
-            };
+            let input_label = history::input_key(&tool.name);
             let mut card = column()
                 .gap(px(4.))
                 .px(px(10.))
@@ -1601,7 +1597,11 @@ fn transcript_item(
                     row()
                         .gap(px(6.))
                         .min_w_0()
-                        .child(div().font_weight(FontWeight::BOLD).child(tool.name.clone()))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .child(history::tool_label(&tool.name)),
+                        )
                         .when(!tool.description.is_empty(), |el| {
                             el.child(
                                 div()
@@ -1614,7 +1614,7 @@ fn transcript_item(
                         .when(tool.output.is_some(), |el| el.child(pill("meta.output"))),
                 );
             if disclosed.contains(&(index, input_label)) {
-                card = card.child(code_box(&tool.input, metrics, &theme));
+                card = card.child(code_box(&tool.body, metrics, &theme));
             }
             if disclosed.contains(&(index, "meta.output"))
                 && let Some(output) = &tool.output

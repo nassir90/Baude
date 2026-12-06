@@ -173,6 +173,11 @@ pub struct SceneRenderer {
     size: (f32, f32),
     last_time: Option<f64>,
     frame_no: u64,
+    /// A still frame (themescene's: animations off, or frames too slow to move): its animations at stillTime, its
+    /// presents settled at once.
+    still: bool,
+    /// Frames drawn since something changed (a still scene settles its presents over its first three).
+    drawn: u64,
     point_pos: Vec<f32>,
     point_col: Vec<f32>,
     // (last, so it's dropped after everything above: its context goes with it, and every GL object)
@@ -291,6 +296,8 @@ impl SceneRenderer {
             size: (1.0, 1.0),
             last_time: None,
             frame_no: 0,
+            still: false,
+            drawn: 0,
             point_pos: vec![0.0; MAX_LIGHTS * 4],
             point_col: vec![0.0; MAX_LIGHTS * 4],
             gl,
@@ -360,8 +367,111 @@ impl SceneRenderer {
         }
         self.slots = next;
         self.items_shown = true;
+        self.drawn = 0;
         self.settle = SETTLE_STEPS;
         Ok(())
+    }
+
+    /// The key of the present under (x, y) (the area's px, as last drawn), the nearest along the ray from the eye:
+    /// each body's box a little larger, as scenerender.press picks. None where there's none, or no physics.
+    pub fn present_at(&self, x: f32, y: f32) -> Option<String> {
+        let ph = self.physics.as_ref()?;
+        let (w, h) = self.size;
+        if w <= 0.0 || h <= 0.0 {
+            return None;
+        }
+        let inv = self.cam.view_proj.inverse();
+        let (nx, ny) = (x / w * 2.0 - 1.0, 1.0 - y / h * 2.0);
+        let near = inv.project_point3(Vec3::new(nx, ny, -1.0));
+        let far = inv.project_point3(Vec3::new(nx, ny, 1.0));
+        let (o, d) = (near, (far - near).normalize_or_zero());
+        let mut best: Option<(f32, &str)> = None;
+        for s in &self.slots {
+            let Some(b) = s.body.and_then(|b| ph.bodies.get(b)) else {
+                continue;
+            };
+            let inv_q = b.q.inverse();
+            let (lo, ld) = (inv_q * (o - b.p), inv_q * d);
+            let (mut t0, mut t1) = (f32::MIN, f32::MAX);
+            let mut hit = true;
+            for k in 0..3 {
+                let hk = b.half[k] * 1.15 + 0.05;
+                if ld[k].abs() < 1e-6 {
+                    hit &= lo[k].abs() <= hk;
+                    continue;
+                }
+                let (a, c) = ((-hk - lo[k]) / ld[k], (hk - lo[k]) / ld[k]);
+                t0 = t0.max(a.min(c));
+                t1 = t1.min(a.max(c));
+            }
+            if hit && t0 <= t1 && t1 > 0.0 && best.is_none_or(|(t, _)| t0 < t) {
+                best = Some((t0, &s.key));
+            }
+        }
+        best.map(|(_, key)| key.to_owned())
+    }
+
+    /// Still frames (animations off, or frames too slow to move) or moving ones.
+    pub fn set_still(&mut self, still: bool) {
+        if self.still != still {
+            self.still = still;
+            self.drawn = 0;
+        }
+    }
+
+    pub fn still(&self) -> bool {
+        self.still
+    }
+
+    /// Whether a still frame wouldn't do: a present falling or tumbling (one floating at home bobs forever).
+    pub fn busy(&self) -> bool {
+        self.physics
+            .as_ref()
+            .is_some_and(|ph| ph.bodies.iter().any(|b| !b.asleep && b.home.is_none()))
+    }
+
+    /// Frames drawn since something changed (a still scene wants three: its presents settled over them).
+    pub fn drawn(&self) -> u64 {
+        self.drawn
+    }
+
+    /// The present `key` hops (the pointer's come to it): a little kick up, a floating one a turn too. Whether it
+    /// could (scenerender.hop: not in a still scene).
+    pub fn hop(&mut self, key: &str) -> bool {
+        if self.still {
+            return false;
+        }
+        self.kick(key, |b| {
+            if b.home.is_some() {
+                b.v.y += 0.9;
+            } else {
+                b.v.y += 1.7;
+                b.w.y += 1.0;
+            }
+        })
+    }
+
+    /// The present `key` is tapped (its chat's opened): it jumps (scenerender.release_press).
+    pub fn tap(&mut self, key: &str) -> bool {
+        self.kick(key, |b| b.v.y += 2.2)
+    }
+
+    fn kick(&mut self, key: &str, push: impl FnOnce(&mut Body)) -> bool {
+        let Some(b) = self
+            .slots
+            .iter()
+            .find(|s| s.key == key)
+            .and_then(|s| s.body)
+        else {
+            return false;
+        };
+        let Some(body) = self.physics.as_mut().and_then(|ph| ph.bodies.get_mut(b)) else {
+            return false;
+        };
+        push(body);
+        body.wake();
+        self.drawn = 0;
+        true
     }
 
     /// A frame of the scene filling `width` × `height` px at `time_s` seconds (its animations and lights' cycles
@@ -396,8 +506,16 @@ impl SceneRenderer {
         };
         let jump = self.last_time.is_none();
         self.last_time = Some(time_s);
+        if self.shot != shot {
+            self.drawn = 0;
+        }
         self.shot = shot;
-        let t = time_s as f32;
+        let t = if self.still {
+            f32_or(&self.scene, "stillTime", 4.0)
+        } else {
+            time_s as f32
+        };
+        let busy = self.busy();
         if let Some(ph) = &mut self.physics {
             ph.face = Some(self.cam.pos);
             if self.settle > 0 {
@@ -405,15 +523,25 @@ impl SceneRenderer {
                     ph.step(1.0 / 60.0);
                 }
                 self.settle = 0;
-            } else if dt > 0.0 {
-                ph.step(dt);
+            } else if !self.still {
+                if dt > 0.0 {
+                    ph.step(dt);
+                }
+            } else if self.drawn < 3 {
+                for _ in 0..90 {
+                    ph.step(1.0 / 60.0);
+                }
             }
         }
         self.camera(dt, jump);
         self.animate(t);
         self.slots_frame();
         let lights = self.lights_now(t);
-        self.shadow_pass(t, lights)?;
+        // (the shadows again every fourth frame while nothing's moving: scenerender's)
+        if self.still || self.drawn % 4 == 0 || busy {
+            self.shadow_pass(t, lights)?;
+        }
+        self.drawn += 1;
         self.main_pass(t, lights)?;
         self.post();
         self.read()
@@ -1056,7 +1184,11 @@ impl SceneRenderer {
         let c = obj(&self.scene, "camera").clone();
         if let Some((pos, at, fov)) = self.shot_spec() {
             self.cam.fov = fov;
-            let k = if jump { 1.0 } else { 1.0 - (-3.2 * dt).exp() };
+            let k = if jump || self.still {
+                1.0
+            } else {
+                1.0 - (-3.2 * dt).exp()
+            };
             self.cam.pos += (pos - self.cam.pos) * k;
             self.cam.at += (at - self.cam.at) * k;
         }

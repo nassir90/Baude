@@ -26,13 +26,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (Some(package), Some(out)) = (args.next(), args.next()) else {
         return Err(
             "usage: render PACKAGE OUT.png [--size WxH] [--time S] [--shot home|inbox|chat] \
-                    [--stage X,Y,W,H] [--items a;b;c] [--frames N]"
+                    [--stage X,Y,W,H] [--items a;b;c] [--frames N] [--pick X,Y]..."
                 .into(),
         );
     };
     let (mut size, mut time, mut shot, mut stage, mut frames) =
         ((1250, 760), 4.0, Shot::Home, None, 1);
     let mut glass = Vec::new();
+    let mut picks = Vec::new();
     let mut items = "Login bug;Refactor settings;Check every module;List the files;Recipe box web app;Install uv and node"
         .to_owned();
     while let Some(flag) = args.next() {
@@ -58,6 +59,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }),
             "--items" => items = value,
             "--frames" => frames = value.parse::<u32>()?.max(1),
+            "--pick" => {
+                let (x, y) = value.split_once(',').ok_or("--pick is X,Y")?;
+                picks.push((x.parse::<f32>()?, y.parse::<f32>()?));
+            }
             _ => return Err(format!("unknown option {flag}").into()),
         }
     }
@@ -87,6 +92,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!(
             "frame in {:.0} ms",
             started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    // (the present under each point asked, as a click there picks it: SceneRenderer::present_at)
+    for (x, y) in picks {
+        println!(
+            "{x},{y}: {}",
+            scene.present_at(x, y).as_deref().unwrap_or("-")
         );
     }
     let image = image.expect("a frame was drawn");

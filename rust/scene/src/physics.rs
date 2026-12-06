@@ -75,7 +75,7 @@ impl Body {
         self.wake();
     }
 
-    fn wake(&mut self) {
+    pub fn wake(&mut self) {
         self.asleep = false;
         self.still = 0.0;
     }

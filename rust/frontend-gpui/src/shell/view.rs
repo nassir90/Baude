@@ -186,13 +186,31 @@ impl Render for Shell {
             .font_family(ui_font)
             .text_size(px(metrics.body))
             .children(match self.scene_frame.clone() {
+                // (the pointer over it, where nothing of the window's own is, picks its presents: Shell::scene_at)
                 Some(frame) => Some(
                     div()
+                        .id("scene")
                         .absolute()
                         .inset_0()
+                        .when(self.scene_hovered.is_some(), |el| el.cursor_pointer())
+                        .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, _| {
+                            this.scene_pointer(event.position)
+                        }))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                                this.scene_press(event.position)
+                            }),
+                        )
+                        .on_mouse_up(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, event: &gpui::MouseUpEvent, _, _| {
+                                this.scene_release(event.position)
+                            }),
+                        )
                         .child(img(frame).size_full().object_fit(gpui::ObjectFit::Fill)),
                 ),
-                None => skin.backdrop(),
+                None => skin.backdrop().map(|el| el.id("scene")),
             })
             .child(
                 column().absolute().inset_0().child(header).child(
@@ -278,14 +296,17 @@ impl Shell {
                 radius: 0.,
             });
         }
+        self.scene_open = None;
         if home {
             // (the composer and its status line, at the stage's foot)
             let composer = rect(
                 stage.x + 10.,
                 stage.y + stage.height - 74.,
                 stage.width - 20.,
-                46.,
+                74.,
             );
+            self.scene_open = Some((stage, composer));
+            let composer = rect(composer.x, composer.y, composer.width, 46.);
             frost.push(baude_scene::Pane {
                 rect: composer,
                 radius: metrics.composer,

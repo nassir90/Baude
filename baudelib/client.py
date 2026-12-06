@@ -17,7 +17,7 @@ import threading
 import time
 import urllib.parse
 
-from baudelib import atomicfile, claude, counters, errorbook, mesh, paths, selfupdate, toolnames, wire, wording
+from baudelib import atomicfile, backoff, claude, counters, errorbook, mesh, paths, selfupdate, toolnames, wire, wording
 
 FORGET_S = 7 * 86400
 RETRY_S = (1, 2, 5, 10, 30)  # a dead host is tried again after these, then every last one
@@ -236,7 +236,7 @@ class Remote:
             self.wake.set()
 
     def _run(self):
-        tries = 0
+        waits = backoff.Backoff(RETRY_SSH_S if self.where.get("via") == "ssh" else RETRY_S)
         while not self.stopped:
             if self.deactivated:  # (listed as it was last seen, grayed, and not reached till it's activated)
                 if self.state != "dead":
@@ -244,7 +244,7 @@ class Remote:
                     self.network.changed()
                 self.wake.wait()
                 self.wake.clear()
-                tries = 0
+                waits.tries = 0
                 continue
             self.tried = time.monotonic()
             try:
@@ -259,8 +259,9 @@ class Remote:
                 ch.close()
                 continue
             if ch is not None:
-                tries = 0
+                since = time.monotonic()
                 self._serve(ch, info)
+                waits.held(time.monotonic() - since)  # (served a while: tried again soon; dropped at once: backed off)
             if self.stopped:
                 break
             if self.state != "dead":
@@ -269,10 +270,9 @@ class Remote:
             if self.where.get("via") == "mesh":  # (tried again soon while the mesh lists it, else once it does)
                 self.wake.wait(10 if self.mesh else None)
             else:
-                retry = RETRY_SSH_S if self.where.get("via") == "ssh" else RETRY_S
-                self.wake.wait(retry[min(tries, len(retry) - 1)])
+                waits.steps = RETRY_SSH_S if self.where.get("via") == "ssh" else RETRY_S
+                self.wake.wait(waits.failed(False))
             self.wake.clear()
-            tries += 1
 
     def _serve(self, ch, info):
         with self.lock:

@@ -36,6 +36,7 @@ fn takes(op: &str) -> bool {
             | "accounts"
             | "login"
             | "login_code"
+            | "trust_folder"
     )
 }
 
@@ -66,6 +67,7 @@ pub(crate) fn handle(
             });
             None
         }
+        "trust_folder" => Some(crate::claudetrust::handle(server, msg)),
         "accounts" => crate::accounts::accounts(host, server, conn, msg),
         "login" => crate::accounts::login(host, server, conn, msg),
         "login_code" => crate::accounts::login_code(server, conn, msg),

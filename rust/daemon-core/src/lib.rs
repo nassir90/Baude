@@ -5,6 +5,7 @@ mod accounts;
 mod agent;
 mod atomic;
 mod bot;
+mod claudetrust;
 mod deps;
 mod health;
 mod hostdb;

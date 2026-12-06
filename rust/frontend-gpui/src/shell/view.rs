@@ -148,6 +148,14 @@ fn flat(id: impl Into<gpui::ElementId>) -> Button {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(path) = self.scene_path.take() {
+            self.area_ready(path, window, cx);
+        }
+        let overlays = self.area_overlays(window, cx);
+        if self.menu == Some(Menu::Main) {
+            let entries = self.main_menu_entries(window, cx);
+            *self.main_entries.borrow_mut() = Some(entries);
+        }
         let theme = cx.theme().clone();
         let skin = self.skin.clone();
         let metrics = Metrics::of(&self.package);
@@ -211,6 +219,10 @@ impl Render for Shell {
                 ),
             )
             .children(dismiss)
+            .children(overlays)
+            .on_action(cx.listener(Self::on_open_settings))
+            .on_action(cx.listener(Self::on_send_feedback))
+            .on_action(cx.listener(Self::on_maximise))
     }
 }
 
@@ -827,38 +839,9 @@ impl Shell {
                 }
             }
             Menu::Main => {
-                for (mode, key) in [
-                    (ThemeMode::Light, "phone_settings.light"),
-                    (ThemeMode::Dark, "phone_settings.dark"),
-                ] {
-                    entries = entries.child(
-                        menu_button(key, say(key, &[]), mode == theme.mode).on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                gpui_component::Theme::change(mode, Some(window), cx);
-                                this.menu = None;
-                                cx.notify();
-                            },
-                        )),
-                    );
+                for entry in self.main_entries.borrow_mut().take().unwrap_or_default() {
+                    entries = entries.child(entry);
                 }
-                entries = entries.child(
-                    menu_button("load-theme", say("theme_packages.install", &[]), false)
-                        .on_click(cx.listener(|this, _, window, cx| this.load_theme(window, cx))),
-                );
-                entries = entries.child(
-                    menu_button(
-                        "default-theme",
-                        say("meta_settings.effort_default", &[]),
-                        false,
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Ok(theme) = baude_theme::Theme::from_files("Default", None, None) {
-                            this.set_theme(theme, window, cx);
-                        }
-                        this.menu = None;
-                        cx.notify();
-                    })),
-                );
             }
             Menu::Host | Menu::Hosts | Menu::Groups => {
                 let choices: Vec<(String, String)> = if menu == Menu::Groups {
@@ -981,7 +964,7 @@ impl Shell {
         }
         let width = match menu {
             Menu::Health => 320.,
-            Menu::Main => 220.,
+            Menu::Main => Shell::main_menu_width(),
             Menu::Model => 290.,
             Menu::Effort => 200.,
             Menu::Mode => 215.,

@@ -775,6 +775,15 @@ fn provider_menu(shell: &Rc<Shell>, hosts: &[(String, Vec<(String, String)>)], p
 /// What Settings follows for the whole app: the accent (its CSS, a 200 ms cross-fade, the logos), and the theme
 /// picked, as settings.json changes (here or in another app).
 pub fn follow_app(shell: &Rc<Shell>) {
+    // (the code font Settings has, set up as the app starts: a change is the next start's)
+    if let Some(display) = gdk::Display::default() {
+        let font = gtk::CssProvider::new();
+        font.load_from_string(&format!(
+            ".mono, .monospace, .code-block textview, .tool-card textview {{ font-family: \"{}\"; }}",
+            crate::dialogs::running_code_font()
+        ));
+        gtk::style_context_add_provider_for_display(&display, &font, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2);
+    }
     let accent_css = gtk::CssProvider::new();
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(

@@ -26,6 +26,7 @@ pub mod prefs;
 pub mod restart;
 pub mod state;
 pub mod subscriptions;
+pub mod telemetry_events;
 pub mod telemetry_page;
 pub mod transcript_report;
 pub mod when;

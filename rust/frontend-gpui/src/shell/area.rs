@@ -179,6 +179,8 @@ pub struct Area {
     pub menu_usage: Option<(client_core::main_menu::UsageTarget, client_core::main_menu::UsageRow, Instant)>,
     pub maximised: Option<(bool, bool)>,
     pub ticking: bool,
+    pub recorder: client_core::telemetry_events::Recorder,
+    pub expanded: std::collections::BTreeSet<String>,
 }
 
 impl Default for Area {
@@ -210,6 +212,8 @@ impl Default for Area {
             menu_usage: None,
             maximised: None,
             ticking: false,
+            recorder: client_core::telemetry_events::Recorder::new("baude"),
+            expanded: Default::default(),
         }
     }
 }
@@ -239,8 +243,38 @@ impl Shell {
             }
         })
         .detach();
-        let _ = super::dialogs_running_font();
+        // (the code font Settings has, set up as the app starts: a change is the next start's)
+        let font = super::dialogs_running_font();
+        gpui_component::Theme::global_mut(cx).mono_font_family = font.into();
         feedback::keep_filing();
+        self.tick_area(cx);
+    }
+
+    /// Telemetry's chat events as the window changes (telemetryview.Recorder.look), told to this machine's host
+    /// while it collects.
+    pub(super) fn telemetry_look(&mut self, window_active: bool, cx: &mut Context<Self>) {
+        let Some(here) = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())) else { return };
+        let (on, pid) = self.network.read(|app| {
+            let info = app.hosts.remotes.get(&here).and_then(|r| r.info.as_ref()).and_then(|i| serde_json::to_value(i).ok()).unwrap_or(Value::Null);
+            (info["telemetry"]["on"].as_bool() == Some(true), info["pid"].as_i64())
+        });
+        let chat = self.view.selected_chat.clone().and_then(|item| {
+            let id = self.network.read(|app| app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).map(|i| i.id.clone()))?;
+            Some((id, item.id))
+        });
+        let front = chat.clone().filter(|_| window_active);
+        let hello = self.area.recorder.heard(on, pid);
+        self.area.recorder.look(&chat.into_iter().collect::<Vec<_>>(), front.as_ref());
+        if !self.area.recorder.on {
+            return;
+        }
+        let Some(msg) = self.area.recorder.message(hello) else { return };
+        let m = msg.clone();
+        self.ask_host(&here, msg, cx, move |this, reply, _| {
+            if reply["op"] != "telemetry_kept" {
+                this.area.recorder.give_back(&m);
+            }
+        });
     }
 
     /// One change kept in settings.json.
@@ -372,6 +406,10 @@ impl Shell {
                         }
                         if !this.area.overlays.is_empty() {
                             cx.notify();
+                        }
+                        if n % 2 == 0 {
+                            let active = this.window.update(cx, |_, window, _| window.is_window_active()).unwrap_or(false);
+                            this.telemetry_look(active, cx);
                         }
                     })
                     .is_ok();

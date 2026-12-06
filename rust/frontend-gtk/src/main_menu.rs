@@ -34,6 +34,17 @@ fn open_view(shell: &Rc<Shell>, action: Action, host: Option<String>) {
     let found = VIEWS.with(|v| v.borrow().iter().find(|(a, _)| *a == action).map(|(_, f)| Rc::clone(f)));
     match found {
         Some(open) => open(shell, host),
+        // (☰ → Browser on this machine: Emission's window brought to the front, else started: menufamily.open_browser)
+        None if action == Action::Browser && (host.is_none() || host == shell.here()) => {
+            let client = shell.here().and_then(|k| shell.network.client(&k));
+            let weak = Rc::downgrade(shell);
+            glib::spawn_future_local(async move {
+                let reply = tokio_ask(client, serde_json::json!({"op": "browser_open"})).await;
+                if let (Some(e), Some(shell)) = (client_core::host_ask::failed(&reply), weak.upgrade()) {
+                    crate::dialogs::toast(&shell.window, e);
+                }
+            });
+        }
         None => crate::dialogs::toast(&shell.window, &action.label()),
     }
 }
@@ -146,6 +157,12 @@ pub fn install(shell: &Rc<Shell>) {
         ));
     }
     window.add_controller(keys);
+    let weak = Rc::downgrade(shell);
+    window.connect_is_active_notify(move |_| {
+        if let Some(shell) = weak.upgrade() {
+            crate::dialogs::telemetry_look(&shell);
+        }
+    });
     // (the menu button's popover: its custom rows put in)
     if let Some(button) = find_menu_button(window.upcast_ref())
         && let Some(popover) = button.popover().and_downcast::<gtk::PopoverMenu>()
@@ -165,6 +182,7 @@ pub fn install(shell: &Rc<Shell>) {
         while changes.changed().await.is_ok() {
             let Some(shell) = weak.upgrade() else { break };
             crate::dialogs::apply_read_only(&shell);
+            crate::dialogs::telemetry_look(&shell);
             glib::timeout_future(std::time::Duration::from_millis(250)).await;
         }
     });

@@ -1222,7 +1222,8 @@ impl Shell {
                     .w_full()
                     .px(px(10.))
                     .pt(px(4.))
-                    .child(composer)
+                    // (read-only by choice, or archived: no text box at all, ☰ → Read-only session)
+                    .when(!self.read_only().0, |c| c.child(composer))
                     .child(status),
             );
         div().flex().flex_1().min_h_0().child(inside)

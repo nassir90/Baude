@@ -160,7 +160,21 @@ impl Shell {
 
     /// A view over the window opened on a host (None: the active one). The pages that own them hook in here.
     pub(super) fn open_view(&mut self, action: Action, host: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let _ = (host, window);
+        let _ = window;
+        let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
+        let local = host.is_none() || host == here;
+        // (☰ → Browser on this machine: Emission's window brought to the front, else started: menufamily.open_browser)
+        if action == Action::Browser && local
+            && let Some(here) = here
+        {
+            self.ask_host(&here, json!({"op": "browser_open"}), cx, |this, reply, cx| {
+                if let Some(e) = client_core::host_ask::failed(&reply) {
+                    let e = e.to_owned();
+                    this.toast(e, cx);
+                }
+            });
+            return;
+        }
         self.toast(action.label(), cx);
     }
 

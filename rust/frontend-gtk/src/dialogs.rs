@@ -1665,3 +1665,40 @@ thread_local! {
 pub fn scene_settling() -> bool {
     SCENE.with(|s| s.get().is_some_and(|at| at.elapsed() < Duration::from_secs(9)))
 }
+
+thread_local! {
+    static RECORDER: RefCell<client_core::telemetry_events::Recorder> =
+        RefCell::new(client_core::telemetry_events::Recorder::new("baude"));
+}
+
+/// Telemetry's chat events as the window changes (telemetryview.Recorder.look): told to this machine's host while
+/// it collects.
+pub fn telemetry_look(shell: &Rc<Shell>) {
+    let Some(here) = shell.here() else { return };
+    let (on, pid) = shell.network.read(|app| {
+        let info = app.hosts.remotes.get(&here).and_then(|r| r.info.as_ref()).and_then(|i| serde_json::to_value(i).ok());
+        let info = info.unwrap_or(Value::Null);
+        (info["telemetry"]["on"].as_bool() == Some(true), info["pid"].as_i64())
+    });
+    let chat = shell.view.borrow().selected_chat.clone().and_then(|item| {
+        let host_id = shell.network.read(|app| {
+            app.hosts.remotes.get(&item.host).and_then(|r| r.info.as_ref()).map(|i| i.id.clone())
+        })?;
+        Some((host_id, item.id))
+    });
+    let front = chat.clone().filter(|_| shell.window.is_active());
+    let msg = RECORDER.with(|r| {
+        let mut r = r.borrow_mut();
+        let hello = r.heard(on, pid);
+        r.look(&chat.into_iter().collect::<Vec<_>>(), front.as_ref());
+        r.message(hello).filter(|_| r.on)
+    });
+    let Some(msg) = msg else { return };
+    let client = shell.network.client(&here);
+    glib::spawn_future_local(async move {
+        let reply = tokio_ask(client, msg.clone()).await;
+        if reply["op"] != "telemetry_kept" {
+            RECORDER.with(|r| r.borrow_mut().give_back(&msg));
+        }
+    });
+}

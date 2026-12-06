@@ -335,6 +335,7 @@ impl Shell {
             ready_file: std::env::var_os("BAUDE_READY_FILE").map(PathBuf::from),
             view: ViewState::default(),
         };
+        shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
         if let Some(id) = launch.chat {
             // the host is known by its id once reached: picked then (refresh)
             view.selected_chat = Some(HostItem {

@@ -97,10 +97,11 @@ impl Render for Shell {
         let header = self.header(&skin, metrics, cx);
         let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
         let body = self.chat(&skin, metrics, window, cx);
-        let panel = self
-            .view
-            .side_panel_open
-            .then(|| self.side_panel(&skin, metrics, window, cx));
+        // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
+        let split = f32::from(window.viewport_size().width)
+            - if self.sidebar { SIDEBAR_WIDTH } else { 0. }
+            - 8.;
+        let panel = self.side_panel_column(split, &skin, metrics, window, cx);
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let dismiss = self.menu.map(|_| {
             div()
@@ -112,7 +113,7 @@ impl Render for Shell {
                     cx.notify();
                 }))
         });
-        div()
+        Self::panel_frame_listeners(div(), cx)
             .relative()
             .size_full()
             .overflow_hidden()
@@ -365,12 +366,15 @@ impl Shell {
             ))
             .child(
                 flat("panel-toggle")
-                    .tooltip(say("side_panel.toggle_tip", &[]))
+                    .tooltip(format!(
+                        "{} (Ctrl+Alt+B)",
+                        say("side_panel.toggle_tip", &[])
+                    ))
                     .when(self.view.side_panel_open, |b| b.bg(pressed))
                     .child(gpui_component::Icon::new(IconName::PanelRight).text_color(ink))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.view.side_panel_open = !this.view.side_panel_open;
-                        cx.notify();
+                        let open = this.view.side_panel_open;
+                        this.set_panel(!open, cx);
                     })),
             )
             .child(hang(
@@ -1016,6 +1020,18 @@ impl Shell {
             .text_color(theme.muted_foreground)
             .child(chip(host))
             .child(div().flex_1().min_w_0().truncate().child(cwd))
+            // (what runs in the background, the panel a click away: update_tasks_indicator)
+            .when_some(
+                client_core::side_panel::running_line(&self.running_tasks()),
+                |el, (said, tip)| {
+                    el.child(
+                        flat("tasks-indicator")
+                            .label(said)
+                            .tooltip(tip)
+                            .on_click(cx.listener(|this, _, _, cx| this.show_default_page(cx))),
+                    )
+                },
+            )
             .when_some(self.failure.clone(), |el, failure| {
                 el.child(div().text_color(theme.danger).truncate().child(failure))
             })

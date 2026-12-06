@@ -14,12 +14,16 @@ pub mod subagents;
 pub mod tasks;
 pub mod widgets;
 
-use std::rc::Rc;
+use std::{rc::Rc, time::Instant};
 
-use client_core::side_panel::{self as core, Page};
+use client_core::{
+    side_panel::{self as core, Page, RunningTask, slide::Slide, width},
+    state::SettingsFile,
+};
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, px, relative,
+    AnyElement, App, AppContext, Context, DragMoveEvent, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Task,
+    Window, div, img, prelude::FluentBuilder, px, relative,
 };
 use gpui_component::ActiveTheme;
 
@@ -29,8 +33,50 @@ use super::{
     view::{Metrics, column, icon, row},
 };
 
-/// The panel's width before it's dragged (the Python app's first width in the scenes' window).
+/// The panel's width before it's placed (the Python app's first width in the scenes' window).
 pub const PANEL_WIDTH: f32 = 362.;
+/// The least the chat beside the panel can be (what the Python chat's column measures: its composer's least): the
+/// side bars stop there (P115).
+pub const CHAT_LEAST: f32 = 360.;
+/// The rule's grab: this far either side of it (GTK's paned handle).
+const GRIP: f32 = 6.;
+
+/// The panel's place in the window (baudewindow's split, panels.PaneSlide, windowdrafts.place_split and
+/// split_dragged): its width, the width a drag left it (saved), its slide open or shut, a drag of its rule.
+#[derive(Default)]
+pub struct Frame {
+    /// Its width while open (None: not placed yet, place_split's to say).
+    pub width: Option<f32>,
+    /// The width a drag of the rule gave it (settings panel_width): it opens at that.
+    pub remembered: Option<f32>,
+    /// Sliding open or shut: the width drawn meanwhile.
+    pub slide: Option<Slide>,
+    /// The split it's the end of, as last drawn: the window less the sessions sidebar.
+    pub split: f32,
+    /// A drag of the rule: where it started (the pointer's x, the panel's width), and whether it's dragged shut.
+    pub drag: Option<(f32, f32)>,
+    pub held_shut: bool,
+    pub settings: Option<Rc<SettingsFile>>,
+    save: Option<Task<()>>,
+    /// The bars that were shown before Maximise (sidebar, panel).
+    pub maximised: Option<(bool, bool)>,
+    /// The scenes' asks of the panel itself done (--scene panel:…).
+    pub scene_done: bool,
+    /// The switcher's sideways scroll, and the page it last brought into view.
+    pub switcher: ScrollHandle,
+    in_view: Option<(Page, i32)>,
+}
+
+/// What's dragged as the rule is.
+struct RuleDrag;
+
+struct Nothing;
+
+impl Render for Nothing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 /// Each page's state, kept while another page is shown.
 #[derive(Default)]
@@ -48,6 +94,46 @@ pub struct Side {
     pub signal: signal::State,
     /// What the scenes asked of the pages (--scene), for each page to act on once its data's in.
     pub scene: Vec<String>,
+    /// The panel's place in the window: its width, slide and rule.
+    pub frame: Frame,
+}
+
+impl Frame {
+    /// The settings file read for the width a drag left the panel.
+    pub fn open_settings(&mut self) {
+        if let Ok(file) = SettingsFile::open_default() {
+            self.remembered = file
+                .current()
+                .0
+                .get(width::KEY)
+                .and_then(serde_json::Value::as_f64)
+                .map(|w| w as f32);
+            self.settings = Some(Rc::new(file));
+        }
+    }
+
+    /// The most the panel can be: what leaves the chat its least (P115).
+    fn most(&self) -> f32 {
+        width::most(self.split as i32, CHAT_LEAST as i32, width::LEAST) as f32
+    }
+
+    /// The width it opens at (place_split).
+    fn placed(&self) -> f32 {
+        width::open(
+            self.split as i32,
+            self.remembered.map(|w| w as i32),
+            CHAT_LEAST as i32,
+        ) as f32
+    }
+
+    /// Its width drawn now: sliding, where the slide's got to.
+    fn drawn(&self, open: bool, now: Instant) -> f32 {
+        match self.slide {
+            Some(slide) => slide.at(now) as f32,
+            None if open => self.width.unwrap_or(PANEL_WIDTH),
+            None => 0.,
+        }
+    }
 }
 
 /// A page's icon as an asset path: its own where schema/icons has it, else its fallback (themed_icon).
@@ -82,19 +168,303 @@ impl Shell {
 
     /// The panel shown on page.
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        self.view.side_panel_open = true;
+        self.set_panel(true, cx);
         self.side.page = page;
         cx.notify();
     }
 
     /// The page the panel opens on when what opens it names none (the status bar's ⚙ button).
     pub(super) fn show_default_page(&mut self, cx: &mut Context<Self>) {
-        let running = subagents::running(self);
+        let running =
+            subagents::running(self) || self.running_tasks().iter().any(|task| task.subagent);
         self.show_page(core::default_page(running), cx);
+    }
+
+    /// What the open chat's agent runs in the background, for the status bar's button (its count and tooltip). The
+    /// Subagents page may say its subagents' descriptions here.
+    pub(super) fn running_tasks(&self) -> Vec<RunningTask> {
+        self.current().map(core::running_tasks).unwrap_or_default()
+    }
+
+    /// The panel slid open (at the width it opens at) or shut (SideSlide.set_shown), from wherever it's got to.
+    pub(super) fn set_panel(&mut self, show: bool, cx: &mut Context<Self>) {
+        if show == self.view.side_panel_open {
+            return;
+        }
+        let now = Instant::now();
+        let frame = &mut self.side.frame;
+        let from = frame.drawn(self.view.side_panel_open, now);
+        self.view.side_panel_open = show;
+        let to = if show {
+            let width = frame
+                .placed()
+                .min(frame.most().max(width::OPEN_LEAST as f32));
+            frame.width = Some(width);
+            width
+        } else {
+            0.
+        };
+        frame.slide = Some(Slide::new(from as f64, to as f64));
+        cx.notify();
+    }
+
+    /// Ctrl+Alt+B: the panel opened on its default page, or shut (show_panel).
+    pub(super) fn toggle_panel(&mut self, cx: &mut Context<Self>) {
+        if self.view.side_panel_open {
+            self.set_panel(false, cx);
+        } else {
+            self.show_default_page(cx);
+        }
+    }
+
+    /// The chat alone in the window (Ctrl+Shift+Enter, ☰ → Maximise: panels.toggle_maximised), or the bars back as
+    /// they were. A bar opened meanwhile ends it: then this maximises again, from how it is now.
+    pub(super) fn toggle_maximised(&mut self, cx: &mut Context<Self>) {
+        let shown = (self.sidebar, self.view.side_panel_open);
+        match self.side.frame.maximised.take() {
+            Some((sidebar, panel)) if !shown.0 && !shown.1 => {
+                self.sidebar = sidebar;
+                self.set_panel(panel, cx);
+            }
+            _ => {
+                self.side.frame.maximised = Some(shown);
+                self.sidebar = false;
+                self.set_panel(false, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The window's keys for the panel, before the focused box has them: Ctrl+Alt+B (toggle), Ctrl+Shift+Enter
+    /// (Maximise).
+    pub(super) fn panel_keys(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let keys = &event.keystroke;
+        let m = keys.modifiers;
+        if (m.control || m.platform) && m.alt && !m.shift && keys.key == "b" {
+            self.toggle_panel(cx);
+            true
+        } else if m.control && m.shift && !m.alt && keys.key == "enter" {
+            self.toggle_maximised(cx);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The rule dragged (PaneSlide._drag_update): the panel follows, stopping at its least and the chat's; dragged on
+    /// till it'd be SHUT wide it slides shut, and out again it slides back.
+    fn rule_dragged(&mut self, event: &DragMoveEvent<RuleDrag>, cx: &mut Context<Self>) {
+        let frame = &mut self.side.frame;
+        let Some((x, from)) = frame.drag else {
+            return;
+        };
+        let want = from + (x - f32::from(event.event.position.x));
+        let now = Instant::now();
+        let drawn = frame.drawn(true, now);
+        match width::dragged(
+            want as i32,
+            frame.split as i32,
+            CHAT_LEAST as i32,
+            width::LEAST,
+        ) {
+            None if !frame.held_shut => {
+                frame.held_shut = true;
+                frame.slide = Some(Slide::new(drawn as f64, 0.));
+            }
+            None => {}
+            Some(to) => {
+                let to = to as f32;
+                if frame.held_shut {
+                    frame.held_shut = false;
+                    frame.slide = Some(Slide::new(drawn as f64, to as f64));
+                }
+                frame.width = Some(to);
+                if frame.slide.is_none() {
+                    // (the width yours from now on, saved once the dragging stops: split_dragged)
+                    frame.remembered = Some(to);
+                    self.save_width_soon(cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The drag's over (PaneSlide._drag_end): shut as it ended, it's closed, to open at the width it was.
+    fn rule_dropped(&mut self, cx: &mut Context<Self>) {
+        let frame = &mut self.side.frame;
+        let Some((_, from)) = frame.drag.take() else {
+            return;
+        };
+        if frame.held_shut {
+            frame.held_shut = false;
+            frame.width = Some(from);
+            frame.remembered = Some(from);
+            self.view.side_panel_open = false;
+            self.save_width(from);
+        }
+        cx.notify();
+    }
+
+    fn save_width_soon(&mut self, cx: &mut Context<Self>) {
+        self.side.frame.save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(width::SAVE_AFTER_MS))
+                .await;
+            let _ = this.update(cx, |this, _| {
+                if let Some(w) = this.side.frame.remembered {
+                    this.save_width(w);
+                }
+            });
+        }));
+    }
+
+    fn save_width(&self, w: f32) {
+        if let Some(settings) = &self.side.frame.settings {
+            let mut changes = serde_json::Map::new();
+            changes.insert(width::KEY.into(), serde_json::Value::from(w.round() as i64));
+            if let Err(error) = settings.update(changes) {
+                eprintln!("baude: the panel's width not saved: {error}");
+            }
+        }
+    }
+
+    /// The panel's column as the window lays it out (its slide's frame asked for while it moves), with its rule, or
+    /// None while it's shut. split: the width it shares with the chat.
+    pub(super) fn side_panel_column(
+        &mut self,
+        split: f32,
+        skin: &Rc<Skin>,
+        metrics: Metrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let now = Instant::now();
+        let open = self.view.side_panel_open;
+        let frame = &mut self.side.frame;
+        frame.split = split;
+        if frame.slide.is_some_and(|slide| slide.done(now)) {
+            frame.slide = None;
+        }
+        if open {
+            // (placed as it first shows; then kept where the chat has its least, as the window narrows)
+            let (placed, most) = (frame.placed(), frame.most());
+            let width = frame.width.get_or_insert(placed);
+            *width = width.min(most).max(width::LEAST as f32);
+        }
+        if !frame.scene_done {
+            frame.scene_done = true;
+            for ask in self.side.scene.clone() {
+                match core::scene_width(&ask) {
+                    Some(core::SceneWidth::Shut) => self.view.side_panel_open = false,
+                    Some(core::SceneWidth::Narrowest) => {
+                        self.side.frame.width = Some(width::LEAST as f32)
+                    }
+                    Some(core::SceneWidth::Widest) => {
+                        self.side.frame.width = Some(self.side.frame.most())
+                    }
+                    Some(core::SceneWidth::Width(w)) => {
+                        self.side.frame.width =
+                            Some((w as f32).clamp(width::LEAST as f32, self.side.frame.most()))
+                    }
+                    None => {}
+                }
+            }
+        }
+        let open = self.view.side_panel_open;
+        let frame = &self.side.frame;
+        if frame.slide.is_some() {
+            window.request_animation_frame();
+        } else if !open {
+            return None;
+        }
+        let drawn = frame.drawn(open, now);
+        let full = frame.width.unwrap_or(PANEL_WIDTH).max(drawn);
+        let panel = self.side_panel(full, skin, metrics, window, cx);
+        // (the rule: dragged from GRIP either side of the panel's edge)
+        let rule = div()
+            .id("panel-rule")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(-GRIP))
+            .w(px(GRIP * 2.))
+            .cursor_col_resize()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
+                    let frame = &mut this.side.frame;
+                    if frame.slide.is_none() {
+                        frame.drag = Some((
+                            f32::from(event.position.x),
+                            frame.width.unwrap_or(PANEL_WIDTH),
+                        ));
+                    }
+                }),
+            )
+            .on_drag(RuleDrag, |_, _, _, cx: &mut App| cx.new(|_| Nothing));
+        Some(
+            div()
+                .relative()
+                .flex_shrink_0()
+                .h_full()
+                .w(px(drawn))
+                .child(div().size_full().overflow_hidden().child(panel))
+                .child(rule)
+                .into_any_element(),
+        )
+    }
+
+    /// The window's root, taking the rule's drag and the panel's keys.
+    pub(super) fn panel_frame_listeners(
+        root: gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        root.id("window-root")
+            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<RuleDrag>, _, cx| {
+                this.rule_dragged(event, cx)
+            }))
+            .on_drop(cx.listener(|this, _: &RuleDrag, _, cx| this.rule_dropped(cx)))
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.panel_keys(event, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+    }
+
+    /// The switcher scrolled so the page shown is in view as it's switched to or the panel's width changes: only as far
+    /// as that takes, not at all if it's in view already (SidePanel.page_in_view, BaudeInternal#535).
+    fn page_in_view(&mut self, pages: &[Page], shown: Page, panel_width: f32) {
+        let frame = &mut self.side.frame;
+        let key = (shown, panel_width.round() as i32);
+        if frame.in_view == Some(key) {
+            return;
+        }
+        let handle = &frame.switcher;
+        let Some(index) = pages.iter().position(|page| *page == shown) else {
+            return;
+        };
+        let (Some(item), view) = (handle.bounds_for_item(index), handle.bounds()) else {
+            return; // (not laid out yet: next frame)
+        };
+        let at = -f32::from(handle.offset().x);
+        let start = f32::from(item.left() - view.left());
+        let stop = f32::from(item.right() - view.left());
+        let end = f32::from(handle.max_offset().width);
+        if let Some(to) = core::page_in_view(
+            at as f64,
+            f32::from(view.size.width) as f64,
+            end as f64,
+            start as f64,
+            stop as f64,
+        ) {
+            handle.set_offset(gpui::point(px(-(to as f32)), px(0.)));
+        }
+        frame.in_view = Some(key);
     }
 
     pub(super) fn side_panel(
         &mut self,
+        panel_width: f32,
         skin: &Rc<Skin>,
         metrics: Metrics,
         window: &mut Window,
@@ -105,9 +475,15 @@ impl Shell {
         let pages = core::pages(self.current());
         let shown = core::page_for(self.current(), self.side.page);
         self.side.page = shown;
+        // (its pages in a row that scrolls sideways once the panel's narrower than they are, the page shown kept in
+        // view: they never hold the panel wide; P748)
+        self.page_in_view(&pages, shown, panel_width);
         let mut switcher = row()
-            .w_full()
+            .id("switcher")
+            .min_w_full()
             .justify_between()
+            .overflow_x_scroll()
+            .track_scroll(&self.side.frame.switcher)
             .px(px(6.))
             .pt(px(2.))
             .pb(px(4.));
@@ -202,7 +578,9 @@ impl Shell {
             );
         }
         let switcher = match kind {
-            Some("shelf") => skin.shelf(switcher.pb(px(5.))).into_any_element(),
+            Some("shelf") => skin
+                .shelf(div().w_full().child(switcher.pb(px(5.))))
+                .into_any_element(),
             Some("orbs") => {
                 let bar = skin.look.blob.as_ref().map(|b| b.bar).unwrap();
                 div()
@@ -231,13 +609,32 @@ impl Shell {
             Page::Git => git::render(self, skin, metrics, window, cx),
             Page::Signal => signal::render(self, skin, metrics, window, cx),
         };
+        // (over a theme's scene the pages are frosted as the chat is, its tint and fine edge; the switcher stands on the
+        // scene, not on glass: P801, SidePanel.region 2026-12-03)
+        let pane = skin
+            .look
+            .glass
+            .filter(|_| skin.scened())
+            .map(|glass| glass.pane);
         column()
-            .w(px(PANEL_WIDTH))
+            .w(px(panel_width))
+            .h_full()
             .flex_shrink_0()
             .px(px(8.))
             .pb(px(8.))
             .gap(px(8.))
-            .child(switcher)
-            .child(column().flex_1().min_h_0().child(body))
+            .child(div().w_full().overflow_hidden().child(switcher))
+            .child(
+                column()
+                    .flex_1()
+                    .min_h_0()
+                    .when_some(pane, |el, pane| {
+                        el.rounded(px(4.))
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.list.opacity(pane))
+                    })
+                    .child(body),
+            )
     }
 }

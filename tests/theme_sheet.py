@@ -7,6 +7,7 @@ Run through tests/screenshots.sh (headless, inside Xvfb):
     tests/screenshots.sh --themes -k kubernetes    # only the items whose name has this in it
     tests/screenshots.sh --themes --parts desktop  # the desktop apps' shots only (phone, sheets: the others)
     tests/screenshots.sh --themes --package FILE   # another .baudetheme installed too
+    tests/screenshots.sh --themes --only Claude    # Default and these themes only (a comma between more)
 
 The themes: Default, then every theme installed on this machine's host, each light and dark. A run's host is a
 throwaway one (tests/test_baude.py's), whose themes are tests/scenes_themes.py's three, the sample package (Lanterns)
@@ -34,7 +35,12 @@ ROOT = os.path.dirname(HERE)
 # The important scenes: (item, its scenes). A scene is one of tests/scenes_*.py's by name, record-<shot>,
 # multiplex-<shot> or emission-<shot> (APP_SCENES'), or phone:<Screens.kt's test>:<the shot it saves>.
 SHEET = [
+    ("An empty chat", ["01-empty"]),
     ("A finished turn", ["02-turn-complete"]),
+    ("Working", ["03-working"]),
+    ("Code", ["30-markdown-gallery"]),
+    ("The composer", ["40-composer-markdown"]),
+    ("A menu", ["53b-sidebar-menu"]),
     ("A permission card", ["10-permission-bash"]),
     ("The sidebar", ["55v2-network-sub-bot"]),
     ("The Inbox", ["inbox-list", "inbox-chat-ask"]),
@@ -134,7 +140,7 @@ def still():
     Gtk.Settings.get_default().set_property("gtk-cursor-blink", False)
 
 
-def baude_pass(out, items, themes_wanted):
+def baude_pass(out, items, themes_wanted, only=()):
     """Baude's scenes of items under every theme, in this process: the themes it ran under."""
     import screenshots as S
     import scenes_themes
@@ -149,7 +155,7 @@ def baude_pass(out, items, themes_wanted):
     themes.install_package(scenes_themes.LANTERNS)
     for path in themes_wanted:
         themes.install_package(path)
-    names = ["Default"] + themes.names()
+    names = ["Default"] + [n for n in themes.names() if not only or n in only]
     by_name = {sc[0]: sc for sc in SCENES}
     schemes = {"light": Adw.ColorScheme.FORCE_LIGHT, "dark": Adw.ColorScheme.FORCE_DARK}
     failed = []
@@ -463,6 +469,7 @@ def main():
     ap.add_argument("-k", default="", help="only the items whose name has this in it")
     ap.add_argument("--out", default=os.path.join(ROOT, "theme-sheet"))
     ap.add_argument("--package", action="append", default=[], help="a .baudetheme installed too (again for more)")
+    ap.add_argument("--only", default="", help="Default and only these themes (names, a comma between)")
     ap.add_argument("--parts", default=",".join(PARTS),
                     help="what's done, of desktop (Baude's and Record's shots), phone (the phone's) and sheets; the "
                          "themes are the last desktop part's (another machine's, its --out copied here)")
@@ -486,7 +493,8 @@ def main():
     state_file = os.path.join(out, "state.json")  # (the themes, and what each part couldn't draw)
     state = json.load(open(state_file)) if os.path.exists(state_file) else {"names": ["Default"], "failed": {}}
     if "desktop" in parts:
-        names, failed, folder = baude_pass(out, items, [os.path.abspath(p) for p in args.package])
+        names, failed, folder = baude_pass(out, items, [os.path.abspath(p) for p in args.package],
+                                           [n for n in args.only.split(",") if n])
         state.update(names=names)
         state["failed"]["desktop"] = failed + apps_pass(out, items, names, folder)
     if "phone" in parts:

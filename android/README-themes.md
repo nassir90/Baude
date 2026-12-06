@@ -22,7 +22,8 @@ the tests install it.
   limit; the wire version is `schema/variables/VERSION.json`'s, the one number the phone, desktop and hosts share).
   An app refuses a package made for another Baude and never takes an update it can't draw.
 - `format` is the package format it's written in: `1`, the first; `2` adds refraction (`sceneColor`), floating
-  slots and slot sources, and the `blob` and `orbs` skins. An app draws formats up to its own newest
+  slots and slot sources, and the `blob` and `orbs` skins; `3`, a plain skin and its keys (below: an older app would
+  draw a plain skin's surfaces as paper). An app draws formats up to its own newest
   (`ThemePackage.FORMAT`) and refuses a newer one, whatever wire version it gives: a package using an engine feature
   says the format that brought it.
 - **The site is the theme index.** `site/build_shots.py` publishes each `.baudetheme` in the folder
@@ -195,6 +196,32 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   bottom, left) puts its words on the art's field, in `ink`; `tabs` gives the picked tab its own `selected`
   (`selected2x`, `selectedMiddle`, `selectedMiddle2x`) and `selectedInk`. Without `art`, they're drawn as the theme's
   colours have them.
+
+### A plain skin: the app's own surfaces, restyled
+
+A skin with neither `surfaces` nor `cards` puts none of the looks above (paper cards, foil, glass, the shelf) on the
+app's surfaces: Baude's own are drawn, in the theme's colours, with only what these keys say, over no scene (a
+package's scene is drawn only under a skin that names its surfaces). They work under any
+skin, a paper one's too.
+
+- `fonts.ui`, `fonts.heading`: font files of the package. The app's words in `ui`; titles (a page's and a dialog's,
+  the greeting) in `heading`, at `fonts.headingWeight` (500 if none: a variable font's weight).
+- `welcome`: `{"picture"?, "size"?}`: an empty chat greets you, "Good morning", "Good afternoon" or "Good evening"
+  by the hour (`chat_greeting`'s copy), in the heading font at `size` (px on the desktop, sp on the phone; 40 if
+  none), `picture` before it at the words' height. No greeting without the key.
+- `working`: `{"picture", "motion"?, "period"?}`: a turn at work (the working dots, a running tool call's spinner)
+  drawn as `picture`: `motion` `"spin"` turns it once a `period` (s, 2.4 if none), `"pulse"` breathes it (opacity 1
+  to 0.55, size 1 to 0.88 and back, once a `period`), `"spin pulse"` both. Still while animations are off.
+- `buttons`: `primary`, the suggested action: `"ink"` (drawn in the theme's text colour, its words in the window's:
+  off-white on a dark theme, ink on a light one) or `{"fill", "ink", "hover"}`; `send`: `{"fill", "ink", "hover"}`,
+  the composer's Send (not while it's Stop).
+- `avatars`: `{"colors": [...], "ink"}`: a picture-less avatar (initials) on one of these flat colours, picked by its
+  name as now (mod their count), its initials in `ink`.
+- `shapes`: `{"control", "card", "composer"}`: corner radii (px, dp): buttons, fields and menu rows; cards, menus and
+  popovers; the composer.
+
+The desktop's theme.css (in the package, as a host theme's) does the rest of a desktop look: these keys are what the
+phone, which has no CSS, draws too.
 
 ## How it behaves on the phone
 

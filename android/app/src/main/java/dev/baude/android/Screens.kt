@@ -389,6 +389,13 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             if (session?.resumeAt != null && chat.sender == null) item(key = "limit-resume") { ResumeLine(chat) }
         }
         SummaryPin(list, Gap.chatH + side, Modifier.align(Alignment.TopStart))
+        // (an empty chat, under a skin with a greeting (skin.json's welcome): the hour's, in the middle of where its
+        // lines go; read to its end first, unless it has no transcript at all (a new chat, never read: never loaded))
+        val greeter = LocalSkin.current
+        val greets = greeter?.greets
+        if (greets != null && (chat.loaded.value || (session?.size?.toLong() ?: 0L) == 0L) && chat.lines.isEmpty() && chat.sent.isEmpty() && chat.stream.parts.isEmpty() &&
+            chat.asks.isEmpty() && chat.queued.isEmpty() && !chat.earlier.value)
+            ChatGreeting(greeter, greets, Modifier.align(Alignment.Center).padding(horizontal = Gap.chatH + side))
         if (placed && !follow) EndStrip(list, Gap.chatH + side, Modifier.align(Alignment.BottomCenter)) {
             placed = true; restored = true; follow = true // (back at its newest, following them again: the follow loop)
         }
@@ -556,9 +563,12 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     if (busy && stop != null && text.isBlank() && files.isEmpty())
                         IconButton(Adwaita.MediaPlaybackStop, Wording.Composer.stop, tint = c.destructive,
                             background = c.destructive.copy(alpha = 0.2f), side = Gap.composerButton, onClick = stop)
-                    else
-                        IconButton(Adwaita.Return, Wording.Common.send, enabled = sendable, tint = c.fg,
-                            background = c.fg.copy(alpha = 0.10f), tip = sendTip, side = Gap.composerButton) { if (text.isNotBlank() || files.isNotEmpty()) send() }
+                    else { // (a skin's buttons.send: its fill, ink and hover; never Stop's)
+                        val own = LocalSkin.current?.send
+                        IconButton(Adwaita.Return, Wording.Common.send, enabled = sendable, tint = own?.ink ?: c.fg,
+                            background = own?.fill ?: c.fg.copy(alpha = 0.10f), tip = sendTip, side = Gap.composerButton,
+                            hover = own?.hover) { if (text.isNotBlank() || files.isNotEmpty()) send() }
+                    }
                 }
             }
         }
@@ -1089,7 +1099,7 @@ private const val MAX_FILE = 20L * 1024 * 1024
 @Composable
 fun Field(value: String, set: (String) -> Unit, hint: String) {
     val c = LocalBaude.current
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(Gap.controlRadius)).background(c.fg.copy(alpha = 0.08f))
         .padding(horizontal = 10.dp, vertical = 9.dp)) {
         if (value.isEmpty()) Text(hint, style = Type.body, color = c.dim)
         BasicTextField(value, set, singleLine = true, textStyle = Type.body.copy(color = c.fg),
@@ -1101,7 +1111,7 @@ fun Field(value: String, set: (String) -> Unit, hint: String) {
 @Composable
 fun Field(value: TextFieldValue, set: (TextFieldValue) -> Unit, hint: String) {
     val c = LocalBaude.current
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(Gap.controlRadius)).background(c.fg.copy(alpha = 0.08f))
         .padding(horizontal = 10.dp, vertical = 9.dp)) {
         if (value.text.isEmpty()) Text(hint, style = Type.body, color = c.dim)
         BasicTextField(value, set, singleLine = true, textStyle = Type.body.copy(color = c.fg),

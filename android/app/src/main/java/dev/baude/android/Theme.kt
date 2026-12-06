@@ -18,6 +18,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 
 /** Baude's colours (libadwaita's, as GTK resolves them, light and dark: theming.CSS's baude_frame, _inside, _rule and
@@ -113,11 +114,15 @@ object Gap {
     val bubbleRadius = Tokens.Radius.bubble         // (.user-bubble: its radius and padding)
     val bubbleV = Tokens.Gap.bubbleV
     val bubbleH = Tokens.Gap.bubbleH
-    val composerRadius = Tokens.Radius.composer     // (.composer-box: a 1px ring of the rule)
+    val composerRadius get() = ThemeScene.skin.value?.composerRadius ?: Tokens.Radius.composer // (.composer-box: a 1px
+    // ring of the rule; a skin's shapes.composer)
     val barButton = Tokens.Gap.barButton            // (a flat button in a bar: IconButton)
     val composerButton = Tokens.Composer.button     // (.composer-actions button: + and send)
     val composerInset = Tokens.Composer.inset       // (those buttons, in from the box's edges)
-    val cardRadius = Tokens.Radius.card             // (.tool-card: border 1px, its radius and padding)
+    val cardRadius get() = ThemeScene.skin.value?.cardRadius ?: Tokens.Radius.card // (.tool-card: border 1px, its
+    // radius and padding; a skin's shapes.card)
+    val controlRadius get() = ThemeScene.skin.value?.controlRadius ?: 8.dp // (a button's, a field's: libadwaita's 8; a
+    // skin's shapes.control, a menu's rows rounded so too)
     val cardV = Tokens.Gap.cardV
     val cardH = Tokens.Gap.cardH
     val codeRadius = Tokens.Radius.code             // (.codeblock)
@@ -130,14 +135,20 @@ val LocalBaude = staticCompositionLocalOf { LightBaude }
 /** The theme's own palette before OnPaper overrides LocalBaude (restored inside popovers over dark dialog grounds). */
 val LocalThemeBaude = staticCompositionLocalOf { LightBaude }
 
-/** Text as Baude's is: libadwaita's 11pt body (about 15sp), .caption and .sysnote smaller, .heading bold. */
+/** Text as Baude's is: libadwaita's 11pt body (about 15sp), .caption and .sysnote smaller, .heading bold. Under a
+ * skin with fonts.ui its words are in that font, and a page's and a dialog's titles in fonts.heading at its
+ * headingWeight (Skin.ui, Skin.heading): read as they're drawn, so a theme picked restyles what's shown. */
 object Type {
-    val body = TextStyle(fontSize = Tokens.Font.body, lineHeight = Tokens.Font.bodyLine)
-    val bold = body.copy(fontWeight = Tokens.Font.semibold)  // (.bot-name)
-    val caption = TextStyle(fontSize = Tokens.Font.caption, lineHeight = Tokens.Font.captionLine)
-    val folder = TextStyle(fontSize = Tokens.Font.caption, fontWeight = Tokens.Font.bold)  // (.sidebar-folder, at 0.6)
-    val title = TextStyle(fontSize = Tokens.Font.body, fontWeight = Tokens.Font.bold)
-    val dialogTitle = TextStyle(fontSize = Tokens.Font.title, fontWeight = Tokens.Font.bold)  // (Adw.AlertDialog's heading)
+    private val ui: FontFamily? get() = ThemeScene.skin.value?.ui
+    /** A title's style made of style: in the skin's heading font at its weight, else as it is. */
+    private fun heading(style: TextStyle): TextStyle = ThemeScene.skin.value?.takeIf { it.heading != null }
+        ?.let { style.copy(fontFamily = it.heading, fontWeight = androidx.compose.ui.text.font.FontWeight(it.headingWeight)) } ?: style
+    val body get() = TextStyle(fontSize = Tokens.Font.body, lineHeight = Tokens.Font.bodyLine, fontFamily = ui)
+    val bold get() = body.copy(fontWeight = Tokens.Font.semibold)  // (.bot-name)
+    val caption get() = TextStyle(fontSize = Tokens.Font.caption, lineHeight = Tokens.Font.captionLine, fontFamily = ui)
+    val folder get() = TextStyle(fontSize = Tokens.Font.caption, fontWeight = Tokens.Font.bold, fontFamily = ui)  // (.sidebar-folder, at 0.6)
+    val title get() = heading(TextStyle(fontSize = Tokens.Font.body, fontWeight = Tokens.Font.bold, fontFamily = ui))
+    val dialogTitle get() = heading(TextStyle(fontSize = Tokens.Font.title, fontWeight = Tokens.Font.bold, fontFamily = ui))  // (Adw.AlertDialog's heading)
     val mono = TextStyle(fontSize = Tokens.Font.mono, fontFamily = CodeFont.family)  // (.mono: Settings → Code Font's, from the next start)
     val deviceCode = TextStyle(fontSize = Tokens.Font.deviceCode, fontFamily = CodeFont.family, fontWeight = Tokens.Font.bold,
         letterSpacing = 0.08.em)  // (.device-code: a device-code sign-in's one-time code)
@@ -159,6 +170,7 @@ fun BaudeTheme(content: @Composable () -> Unit) {
     val accent = Settings.accentBg(ctx)
     val c = (if (dark) DarkBaude else LightBaude).copy(accentBg = accent, accent = Settings.standalone(accent, dark))
         .themed(Settings.themeColours.value)
+    val skin = ThemeScene.skin.value
     val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
         primary = c.accentBg, onPrimary = c.accentFg, background = c.inside, onBackground = c.fg,
         surface = c.inside, onSurface = c.fg, surfaceVariant = c.frame, onSurfaceVariant = c.dim,
@@ -171,7 +183,24 @@ fun BaudeTheme(content: @Composable () -> Unit) {
         androidx.compose.ui.platform.LocalDensity provides
         androidx.compose.ui.unit.Density(density.density * Settings.BASE_SCALE * Settings.globalScale.value,
             density.fontScale * Settings.textScale.value)) {
-        MaterialTheme(colorScheme = scheme, typography = Typography(bodyLarge = Type.body, bodyMedium = Type.body)) {
+        // (Material's own text (a menu's, a button's) in the skin's fonts.ui too, and its shapes the skin's: fields and
+        // the small ones its control's, menus, cards and sheets its card's)
+        val type = Typography(bodyLarge = Type.body, bodyMedium = Type.body).let { t ->
+            val ui = skin?.ui ?: return@let t
+            Typography(displayLarge = t.displayLarge.copy(fontFamily = ui), displayMedium = t.displayMedium.copy(fontFamily = ui),
+                displaySmall = t.displaySmall.copy(fontFamily = ui), headlineLarge = t.headlineLarge.copy(fontFamily = ui),
+                headlineMedium = t.headlineMedium.copy(fontFamily = ui), headlineSmall = t.headlineSmall.copy(fontFamily = ui),
+                titleLarge = t.titleLarge.copy(fontFamily = ui), titleMedium = t.titleMedium.copy(fontFamily = ui),
+                titleSmall = t.titleSmall.copy(fontFamily = ui), bodyLarge = t.bodyLarge, bodyMedium = t.bodyMedium,
+                bodySmall = t.bodySmall.copy(fontFamily = ui), labelLarge = t.labelLarge.copy(fontFamily = ui),
+                labelMedium = t.labelMedium.copy(fontFamily = ui), labelSmall = t.labelSmall.copy(fontFamily = ui))
+        }
+        val shapes = androidx.compose.material3.Shapes().let { m ->
+            val control = skin?.controlRadius?.let { androidx.compose.foundation.shape.RoundedCornerShape(it) }
+            val card = skin?.cardRadius?.let { androidx.compose.foundation.shape.RoundedCornerShape(it) }
+            m.copy(extraSmall = control ?: m.extraSmall, small = control ?: m.small, medium = card ?: m.medium, large = card ?: m.large)
+        }
+        MaterialTheme(colorScheme = scheme, typography = type, shapes = shapes) {
             SkinTicker(ThemeScene.skin.value) // (a skin that moves: its clock, while it's shown)
             // (turned on its side: kept clear of the phone's buttons and a camera cut-out at either edge, on every screen)
             // (a theme's scene behind: nothing drawn over it here, each screen its own ground)
@@ -185,11 +214,16 @@ fun BaudeTheme(content: @Composable () -> Unit) {
 }
 
 /** libadwaita's avatar colours (AdwAvatar's .color1 to .color14, Tokens.avatar: a gradient's two ends, and its
- * initials'), picked as it picks them: g_str_hash of the name, mod 14. */
-fun avatarColors(name: String): Triple<Color, Color, Color> {
+ * initials'), picked as it picks them: g_str_hash of the name, mod 14. Under a skin with avatars.colors, a flat one
+ * of those (both ends) for that colorN, as the desktop maps them (colors[(N - 1) mod their count]), its initials in
+ * avatars.ink. */
+fun avatarColors(name: String, flat: List<Color> = ThemeScene.skin.value?.avatarFills.orEmpty(),
+                 ink: Color = ThemeScene.skin.value?.avatarInk ?: Color.White): Triple<Color, Color, Color> {
     var h = 5381u
     for (b in name.toByteArray(Charsets.UTF_8)) h = (h shl 5) + h + b.toInt().toUInt()  // (glib: signed char)
-    val (top, bottom, fg) = Tokens.avatar[(h % Tokens.avatar.size.toUInt()).toInt()]
+    val n = (h % Tokens.avatar.size.toUInt()).toInt()
+    if (flat.isNotEmpty()) return flat[n % flat.size].let { Triple(it, it, ink) }
+    val (top, bottom, fg) = Tokens.avatar[n]
     return Triple(top, bottom, fg)
 }
 

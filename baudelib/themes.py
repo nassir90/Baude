@@ -12,6 +12,8 @@ A theme.css styles the apps' own classes (theming.CSS has them) and GTK's; a few
 sessions sidebar itself (and Record's left bar) is .baude-sidebar (.session-sidebar is its rows' look, which others share), its top (New
 session down to the search) .sidebar-top, each chat's row in it .chat-row (a sub-chat's .sub-row too; a folder's heading
 has neither), and the Inbox is .inbox-page, in its own pane (its tabs: .inbox-tabs, a .baude-inside as the chat's is).
+The composer's Send is .composer-send (a Stop too, while a reply comes: then .destructive-action), and an empty chat's
+greeting (a package's skin.json welcome) .chat-greeting.
 Pictures go in as data: URLs (url("data:image/jpeg;base64,...")), the file staying under SIZE_MAX.
 While a desktop app draws a package's scene behind a window, that window has .scene-on (themescene: added as the scene
 is put in, taken off when it's taken away or can't be drawn; kept while it's paused, its last frame showing), with

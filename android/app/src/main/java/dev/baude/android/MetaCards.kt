@@ -244,7 +244,7 @@ fun MetaToolCard(call: MetaCall, batch: List<Action>) {
                 Text(summary, style = Type.body, color = if (undone) c.dim else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
                 if (batch.isNotEmpty()) BatchControls(batch)
-                if (call.state == "running") Spinner()
+                if (call.state == "running") RunningSpinner()
             }
             AnimatedVisibility(call.inputOpen && input.length() > 0, enter = expandVertically(slide), exit = shrinkVertically(slide)) {
                 SelectionContainer {

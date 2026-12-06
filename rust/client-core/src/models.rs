@@ -2,98 +2,155 @@
 //! host last heard it), its "default" alias dropped and the model it resolves to shown in its place; each model's
 //! family (schema/icons/models/families.json: the icon drawn beside it); and its effort levels and fast mode.
 
-use std::sync::OnceLock;
+use std::{collections::BTreeSet, sync::OnceLock};
 
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-/// The models a chat offers and the one shown picked.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ModelChoices {
-    /// (value, name) in claude's order, without the "default" alias.
-    pub models: Vec<(String, String)>,
-    /// The model shown: the one chosen, or what claude's own default resolves to.
-    pub shown: Option<String>,
-    /// The shown model's effort levels (empty: it has none).
+use crate::state::AppState;
+
+/// A model a chat can run on, as claude's initialize lists it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ModelChoice {
+    pub value: String,
+    /// The model claude runs for it (resolvedModel): what a chat's model may be named by.
+    pub resolved: Option<String>,
+    pub label: String,
+    /// Its effort levels (empty: it has none).
     pub efforts: Vec<String>,
-    /// The shown model's own default effort.
     pub default_effort: Option<String>,
-    /// The shown model has fast mode.
+    /// It has fast mode.
     pub fast: bool,
 }
 
-impl ModelChoices {
-    /// listed: initialize's models ({value, displayName, resolvedModel, supportedEffortLevels, ...}); chosen: the
-    /// model picked for the chat (None: claude's own default).
-    pub fn new(listed: &[Value], chosen: Option<&str>) -> Self {
-        let listed: Vec<&Value> = listed
-            .iter()
-            .filter(|m| m["value"].as_str().is_some_and(|v| !v.is_empty()))
-            .collect();
-        let default = listed.iter().find(|m| m["value"] == "default");
-        let models: Vec<&Value> = listed
-            .iter()
-            .copied()
-            .filter(|m| m["value"] != "default")
-            .collect();
-        let want = chosen
-            .filter(|c| *c != "default")
-            .or_else(|| default.and_then(|d| d["resolvedModel"].as_str()));
-        let hit = want.map(|want| {
-            models
-                .iter()
-                .find(|m| {
-                    m["value"].as_str() == Some(want) || m["resolvedModel"].as_str() == Some(want)
-                })
-                .and_then(|m| m["value"].as_str())
-                .unwrap_or(want)
-                .to_owned()
-        });
-        let info = hit
-            .as_deref()
-            .and_then(|hit| models.iter().find(|m| m["value"].as_str() == Some(hit)));
-        let efforts = info
-            .filter(|m| m["supportsEffort"] == true)
-            .and_then(|m| m["supportedEffortLevels"].as_array())
-            .map(|levels| {
-                levels
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut names: Vec<(String, String)> = models
-            .iter()
-            .map(|m| {
-                let value = m["value"].as_str().unwrap_or_default().to_owned();
-                let name = m["displayName"]
-                    .as_str()
-                    .map_or_else(|| value.clone(), str::to_owned);
-                (value, name)
-            })
-            .collect();
-        if let Some(hit) = &hit
-            && !names.iter().any(|(v, _)| v == hit)
-        {
-            names.push((hit.clone(), hit.clone()));
-        }
+impl ModelChoice {
+    fn new(model: &Value) -> Option<Self> {
+        let value = model["value"].as_str().filter(|v| !v.is_empty())?;
+        Some(Self {
+            value: value.to_owned(),
+            resolved: model["resolvedModel"].as_str().map(str::to_owned),
+            label: model["displayName"].as_str().unwrap_or(value).to_owned(),
+            efforts: (model["supportsEffort"] != false)
+                .then(|| model["supportedEffortLevels"].as_array())
+                .flatten()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect(),
+            default_effort: model["defaultEffort"].as_str().map(str::to_owned),
+            fast: model["supportsFastMode"] == true,
+        })
+    }
+
+    /// One the list doesn't have, named by its value.
+    fn unlisted(value: &str) -> Self {
         Self {
-            models: names,
-            shown: hit,
-            efforts,
-            default_effort: info
-                .and_then(|m| m["defaultEffort"].as_str())
-                .map(str::to_owned),
-            fast: info.is_some_and(|m| m["supportsFastMode"] == true),
+            value: value.to_owned(),
+            resolved: None,
+            label: value.to_owned(),
+            efforts: Vec::new(),
+            default_effort: None,
+            fast: false,
         }
     }
 
-    pub fn name(&self, value: &str) -> Option<&str> {
+    /// Whether a chat's model (its value, or the model it resolves to) is this one, as windowdrafts.py matches them.
+    pub fn is(&self, model: &str) -> bool {
+        self.value.eq_ignore_ascii_case(model)
+            || self
+                .resolved
+                .as_deref()
+                .is_some_and(|resolved| resolved.eq_ignore_ascii_case(model))
+    }
+
+    /// The icon drawn beside it (pickers.model_icon).
+    pub fn icon(&self) -> Option<String> {
+        icon(&self.value, &self.label)
+    }
+}
+
+/// The models a chat offers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModelChoices {
+    /// In claude's order, without the "default" alias.
+    pub models: Vec<ModelChoice>,
+    /// The model claude's own default resolves to.
+    pub default: Option<String>,
+}
+
+impl ModelChoices {
+    /// listed: initialize's models ({value, displayName, resolvedModel, supportedEffortLevels, ...}).
+    pub fn new(listed: &[Value]) -> Self {
+        let mut choices = Self::default();
+        let mut seen = BTreeSet::new();
+        for model in listed {
+            let Some(choice) = ModelChoice::new(model) else {
+                continue;
+            };
+            if choice.value == "default" {
+                choices.default = choices.default.take().or(choice.resolved);
+            } else if seen.insert(choice.value.to_lowercase()) {
+                choices.models.push(choice);
+            }
+        }
+        choices
+    }
+
+    /// Every model the hosts offer, preferred's first: each one's claude (its initialize, else the catalog it last
+    /// heard) and its other providers'.
+    pub fn offered(app: &AppState, preferred: Option<&str>) -> Self {
+        let remotes = &app.hosts.remotes;
+        let hosts = preferred.and_then(|id| remotes.get(id)).into_iter().chain(
+            remotes
+                .iter()
+                .filter(|(id, _)| Some(id.as_str()) != preferred)
+                .map(|(_, host)| host),
+        );
+        let mut listed = Vec::new();
+        for info in hosts.filter_map(|host| host.info.as_ref()) {
+            listed.extend(
+                info.init
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .and_then(|init| init.get("models"))
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
+            );
+            listed.extend(info.models.iter().flatten().map(|model| json!(model)));
+            listed.extend(
+                info.providers
+                    .iter()
+                    .flatten()
+                    .flat_map(|p| p.models.iter().flatten())
+                    .map(|model| json!(model)),
+            );
+        }
+        Self::new(&listed)
+    }
+
+    /// The choice a chat's model is: by value first, then by what it resolves to.
+    pub fn find(&self, model: Option<&str>) -> Option<&ModelChoice> {
+        let model = model?;
         self.models
             .iter()
-            .find(|(v, _)| v == value)
-            .map(|(_, n)| n.as_str())
+            .find(|choice| choice.value.eq_ignore_ascii_case(model))
+            .or_else(|| self.models.iter().find(|choice| choice.is(model)))
+    }
+
+    /// The model shown picked: the one chosen (None or "default": what claude's default resolves to); one the list
+    /// doesn't have, by its value.
+    pub fn shown(&self, chosen: Option<&str>) -> Option<ModelChoice> {
+        let want = chosen
+            .filter(|c| *c != "default")
+            .or(self.default.as_deref())?;
+        Some(
+            self.find(Some(want))
+                .cloned()
+                .unwrap_or_else(|| ModelChoice::unlisted(want)),
+        )
     }
 }
 
@@ -170,6 +227,50 @@ pub fn family(value: &str, label: &str) -> Option<&'static str> {
     None
 }
 
+/// A model's name where no host lists it (providers.model_name's fallback): as its id reads by families.json's names
+/// (claude-opus-4-7 is "Opus 4.7"), else its name to what serves it ("qwen3:4b" for "ollama/qwen3:4b"), else its value.
+pub fn display_name(value: &str) -> String {
+    static NAMES: OnceLock<Vec<(Regex, String)>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let doc: Value =
+            serde_json::from_str(include_str!("../../../schema/icons/models/families.json"))
+                .expect("families.json is JSON");
+        doc["families"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|f| f["names"].as_array().cloned().unwrap_or_default())
+            .filter_map(|n| {
+                let re = Regex::new(&format!("(?i)^(?:{})$", n["match"].as_str()?)).ok()?;
+                Some((re, n["as"].as_str()?.to_owned()))
+            })
+            .collect()
+    });
+    for (re, said) in names {
+        if let Some(m) = re.captures(value) {
+            let mut out = said.clone();
+            for i in (1..m.len()).rev() {
+                let group = m
+                    .get(i)
+                    .map_or(String::new(), |g| g.as_str().replace(['-', '_'], " "));
+                out = out.replace(&format!("{{{i}}}"), &group);
+            }
+            let mut chars = out.trim().chars();
+            return chars
+                .next()
+                .map(|c| c.to_uppercase().chain(chars).collect())
+                .unwrap_or_default();
+        }
+    }
+    if let Some(rest) = value.strip_prefix("ollama/") {
+        return rest.to_owned();
+    }
+    if let Some(rest) = value.strip_prefix("openai/") {
+        return rest.split_once('/').map_or(rest, |(_, m)| m).to_owned();
+    }
+    value.to_owned()
+}
+
 /// The icon drawn beside a model (pickers.model_icon).
 pub fn icon(value: &str, label: &str) -> Option<String> {
     family(value, label).map(|key| format!("baude-model-{key}-symbolic"))
@@ -192,15 +293,17 @@ mod tests {
 
     #[test]
     fn default_shows_what_it_resolves_to() {
-        let choices = ModelChoices::new(&listed(), None);
-        assert_eq!(choices.shown.as_deref(), Some("opus"));
+        let choices = ModelChoices::new(&listed());
+        let shown = choices.shown(None).unwrap();
+        assert_eq!(shown.value, "opus");
         assert_eq!(choices.models.len(), 2);
-        assert_eq!(choices.efforts, ["low", "medium", "high"]);
-        assert!(choices.fast);
-        let haiku = ModelChoices::new(&listed(), Some("claude-haiku-4-5"));
+        assert_eq!(shown.efforts, ["low", "medium", "high"]);
+        assert!(shown.fast);
+        let haiku = choices.shown(Some("claude-haiku-4-5")).unwrap();
         assert!(haiku.efforts.is_empty() && !haiku.fast);
-        let unlisted = ModelChoices::new(&listed(), Some("claude-fable-5-2"));
-        assert_eq!(unlisted.name("claude-fable-5-2"), Some("claude-fable-5-2"));
+        let unlisted = choices.shown(Some("claude-fable-5-2")).unwrap();
+        assert_eq!(unlisted.label, "claude-fable-5-2");
+        assert_eq!(choices.find(Some("claude-opus-5-5")).unwrap().value, "opus");
     }
 
     #[test]
@@ -209,5 +312,11 @@ mod tests {
         assert_eq!(family("ollama/qwen3:8b", "qwen3:8b"), Some("qwen"));
         assert_eq!(family("antigravity/x", "X"), Some("gemini"));
         assert_eq!(family("mystery", "Mystery"), None);
+    }
+
+    #[test]
+    fn names_read_from_ids() {
+        assert_eq!(display_name("claude-opus-4-7"), "Opus 4.7");
+        assert_eq!(display_name("ollama/qwen3:4b"), "qwen3:4b");
     }
 }

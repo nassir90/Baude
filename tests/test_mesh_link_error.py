@@ -8,7 +8,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from baudelib import mesh, wire, wording  # noqa: E402
+from baudelib import backoff, mesh, wire, wording  # noqa: E402
 
 BONJOUR = {"via": "ssh", "dest": "Lab-Air.local", "strict": True}
 GUESS = {"via": "ssh", "dest": "lab.local", "strict": True}
@@ -65,6 +65,9 @@ class FakeMesh:
 
     def unfound(self, _found):
         pass
+
+    def backoff_of(self, _member):
+        return backoff.Backoff(mesh.FOUND_RETRY_S)
 
 
 def run_found(wheres, reach, passes=1, take=None):

@@ -185,7 +185,7 @@ pub struct Shell {
     pub cwd: RefCell<PathBuf>,
     options: RefCell<ChatOptions>,
     /// settings.json, watched: what another app (or this) changes in it is taken as it's written.
-    settings: SettingsFile,
+    pub settings: SettingsFile,
     /// What each chat's agent was asked as it was opened (its models, effort, context), by chat.
     asked: RefCell<std::collections::HashMap<HostItem, desktop::ChatAsked>>,
     initial_session: RefCell<Option<String>>,
@@ -205,7 +205,6 @@ pub struct Shell {
     pub main_stack: gtk::Stack,
     pub chat: ChatPane,
     pub panel: SidePanel,
-    panel_btn: gtk::ToggleButton,
     /// What the scenes asked of the side panel's pages (--scene), for the pages to act on once their data's in.
     pub scene: Vec<String>,
 }
@@ -265,6 +264,7 @@ impl Shell {
         let look = gio::Menu::new();
         look.append(Some("Open theme package…"), Some("win.theme"));
         look.append(Some("Default theme"), Some("win.default-theme"));
+        look.append(Some(&say("window.maximise", &[])), Some("win.maximise"));
         menu.append_section(None, &look);
         let scheme = gio::Menu::new();
         scheme.append(Some("Light"), Some("win.scheme::light"));
@@ -355,7 +355,6 @@ impl Shell {
 
         let panel = SidePanel::new();
         panel.root.set_visible(launch.panel);
-        panel.root.set_size_request(260, -1);
         let split = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
             .start_child(&main_column)
@@ -384,26 +383,6 @@ impl Shell {
         toolbar.add_top_bar(&header);
         toolbar.set_content(Some(&outer));
         window.set_content(Some(&toolbar));
-        // (the panel the width it was dragged to, else about a third of the window: windowdrafts.place_split)
-        let place_split = {
-            let split = split.clone();
-            let panel_width = settings.current();
-            move || {
-                let width = split.width();
-                if width > 0 {
-                    let dragged = panel_width.0.get("panel_width").and_then(Value::as_i64);
-                    let want = dragged.map_or_else(
-                        || ((width as f64 * 0.36) as i32).clamp(320, 460),
-                        |w| w as i32,
-                    );
-                    let chat = split
-                        .start_child()
-                        .map_or(0, |child| child.measure(gtk::Orientation::Horizontal, -1).0);
-                    split.set_position(width - want.min(width - chat).max(320));
-                }
-            }
-        };
-
         let cwd = launch.cwd.clone().unwrap_or(std::env::current_dir()?);
         let shell = Rc::new(Self {
             window,
@@ -432,7 +411,6 @@ impl Shell {
             main_stack,
             chat,
             panel,
-            panel_btn: panel_btn.clone(),
             scene: launch.scene.clone(),
         });
         let owner = RefCell::new(Some(Rc::clone(&shell)));
@@ -449,24 +427,17 @@ impl Shell {
                 None => eprintln!("baude: no side panel page {page}"),
             }
         }
-        sidebar_btn
-            .bind_property("active", &shell.sidebar.root, "visible")
-            .sync_create()
-            .build();
-        let weak = Rc::downgrade(&shell);
-        panel_btn.connect_toggled(move |button| {
-            if let Some(shell) = weak.upgrade() {
-                shell.panel.root.set_visible(button.is_active());
-                shell.view.borrow_mut().side_panel_open = button.is_active();
-            }
-        });
-        shell.panel.root.connect_map(move |_| {
-            let place = place_split.clone();
-            glib::idle_add_local_once(place);
-        });
+        // (the side bars slide in and out, the panel at the width it was dragged to: side_panel::slide)
+        shell.panel.attach(
+            &shell,
+            &split,
+            &panel_btn,
+            &outer,
+            shell.sidebar.root.upcast_ref(),
+            &sidebar_btn,
+        );
         clicked(&shell.chat.tasks, &shell, |shell| {
-            shell.panel_btn.set_active(true);
-            shell.panel.show_default(shell);
+            shell.panel.show_panel(shell, true, None);
         });
         clicked(&shell.chat.send, &shell, |shell| {
             if shell.is_busy() {
@@ -491,9 +462,9 @@ impl Shell {
                 }
                 gdk::Key::n => shell.new_chat(shell.cwd.borrow().clone()),
                 gdk::Key::b if state.contains(gdk::ModifierType::ALT_MASK) => {
-                    shell.panel_btn.set_active(!shell.panel_btn.is_active())
+                    shell.panel.toggle_panel(&shell)
                 }
-                gdk::Key::b => sidebar_btn.set_active(!sidebar_btn.is_active()),
+                gdk::Key::b => shell.panel.frame().sidebar_slide.toggle(),
                 _ => return glib::Propagation::Proceed,
             }
             glib::Propagation::Stop
@@ -1038,10 +1009,8 @@ impl Shell {
             .as_ref()
             .and_then(|chat| chat.cwd.clone().flatten())
             .unwrap_or(cwd);
-        let commands = chat
-            .as_ref()
-            .and_then(|chat| chat.commands.as_ref().map(Vec::len))
-            .unwrap_or(0);
+        // (the status bar's ⚙ button: what runs in the background, update_tasks_indicator)
+        let commands = client_core::side_panel::running_line(&self.panel.running_tasks(self));
         let state = (
             busy,
             &path,
@@ -1049,7 +1018,7 @@ impl Shell {
             &home,
             mine,
             context.as_ref().map(|(c, f)| (c, f.to_bits())),
-            commands,
+            &commands,
             self.pending.get(),
         );
         if !self.changed("status", state) {
@@ -1075,10 +1044,12 @@ impl Shell {
         let (count, fill) = context.unwrap_or_else(|| (say("context_usage.nothing", &[]), 0.0));
         self.chat.context_count.set_text(&count);
         self.chat.context_bar.set_value(fill);
-        self.chat.tasks.set_visible(commands > 0);
+        self.chat.tasks.set_visible(commands.is_some());
+        let (said, tip) = commands.unwrap_or_default();
+        self.chat.tasks_label.set_text(&said);
         self.chat
-            .tasks_label
-            .set_text(&format!("{commands} running"));
+            .tasks
+            .set_tooltip_text((!tip.is_empty()).then_some(tip.as_str()));
     }
 
     fn ask_usage(self: &Rc<Self>) {

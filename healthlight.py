@@ -21,7 +21,7 @@ class HealthLight(Gtk.MenuButton):
     """host(): this machine's host (a client Remote, its info's health), or None; machine: its name."""
 
     def __init__(self, host, machine):
-        super().__init__(icon_name="document-open-recent-symbolic", valign=Gtk.Align.CENTER, margin_start=6,
+        super().__init__(icon_name="document-open-recent-symbolic", valign=Gtk.Align.CENTER, margin_start=2,
                          tooltip_text=wording.say("health.tip"))  # (room from the sidebar's button: BaudeInternal#561)
         self.add_css_class("flat")
         self.host, self.machine, self.items = host, machine, []

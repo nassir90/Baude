@@ -103,33 +103,48 @@ impl Page {
         }
     }
 
-    /// Shown only while the open chat is a Bot or one of a Bot's chats.
+    /// Shown for some chats only (Memory, Browser, Tasks: see shown_for).
     pub fn bot_only(self) -> bool {
         matches!(self, Page::Memory | Page::Browser | Page::Tasks)
     }
+
+    /// Whether the switcher shows it for chat (sidepanel.bot_changed): Memory for a Bot and its subchats (its Bot's
+    /// memory: P687), Tasks for a Bot, Browser for every chat on a host (P666), the rest always.
+    pub fn shown_for(self, chat: Option<&Session>) -> bool {
+        match self {
+            Page::Memory => is_bot(chat) || is_bot_chat(chat),
+            Page::Tasks => is_bot(chat),
+            Page::Browser => chat.is_some(),
+            _ => true,
+        }
+    }
 }
 
-/// Whether chat is a Bot's: the Bot's own chat, or one of its chats (bot_of: P687); they show the Bot-only pages.
+/// Whether chat is a Bot.
+pub fn is_bot(chat: Option<&Session>) -> bool {
+    chat.is_some_and(|chat| matches!(chat.bot, Some(Some(_))))
+}
+
+/// Whether chat is a Bot or one of a Bot's chats (bot_of: P687).
 pub fn is_bot_chat(chat: Option<&Session>) -> bool {
-    chat.is_some_and(|chat| chat.bot.is_some() || matches!(chat.bot_of, Some(Some(_))))
+    is_bot(chat) || chat.is_some_and(|chat| matches!(chat.bot_of, Some(Some(_))))
 }
 
 /// The pages the switcher shows for chat, in order. (Meta isn't one: it opens in the main area, from its row under the
 /// Inbox: BaudeInternal#428.)
 pub fn pages(chat: Option<&Session>) -> Vec<Page> {
-    let bot = is_bot_chat(chat);
     Page::ALL
         .into_iter()
-        .filter(|page| bot || !page.bot_only())
+        .filter(|page| page.shown_for(chat))
         .collect()
 }
 
-/// The page shown after switching to chat: a Bot-only page falls back to the default page when the chat isn't a Bot's.
+/// The page shown after switching to chat: one the chat doesn't have falls back to Subagents (bot_changed).
 pub fn page_for(chat: Option<&Session>, shown: Page) -> Page {
-    if shown.bot_only() && !is_bot_chat(chat) {
-        Page::default()
-    } else {
+    if shown.shown_for(chat) {
         shown
+    } else {
+        Page::Subagents
     }
 }
 

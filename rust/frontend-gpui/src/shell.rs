@@ -186,8 +186,8 @@ struct Shell {
     runtime: Arc<tokio::runtime::Runtime>,
     view: ViewState,
     side: side_panel::Side,
-    /// Whether the skin's presents were dealt for a Bot's pages.
-    skin_bot: bool,
+    /// The pages the skin's presents were dealt over.
+    skin_pages: Vec<client_core::side_panel::Page>,
     sidebar: bool,
     menu: Option<Menu>,
     /// The folder the window works in: the open chat's, else where it was started.
@@ -291,7 +291,10 @@ impl Shell {
             ..Default::default()
         };
         let start_draft = launch.chat.is_none();
-        let skin = Rc::new(skin::Skin::new(&package, &side_panel::shown_icons(false)));
+        let skin = Rc::new(skin::Skin::new(
+            &package,
+            &side_panel::icons(&client_core::side_panel::pages(None)),
+        ));
         let mut shell = Self {
             network,
             runtime,
@@ -300,7 +303,7 @@ impl Shell {
                 scene: launch.scene.clone(),
                 ..Default::default()
             },
-            skin_bot: false,
+            skin_pages: client_core::side_panel::pages(None),
             sidebar: true,
             menu: None,
             cwd: launch.cwd.or_else(|| {
@@ -857,7 +860,7 @@ impl Shell {
             Ok(()) => {
                 self.skin = Rc::new(skin::Skin::new(
                     &package,
-                    &side_panel::shown_icons(self.skin_bot),
+                    &side_panel::icons(&self.skin_pages),
                 ));
                 self.package = package;
             }

@@ -62,30 +62,21 @@ pub fn icon_path(page: Page) -> &'static str {
     Box::leak(path(pick).into_boxed_str())
 }
 
-/// The icons of the pages shown for a chat (bot: a Bot's), in order: the shelf's presents are dealt over them.
-pub fn shown_icons(bot: bool) -> Vec<&'static str> {
-    core::Page::ALL
-        .into_iter()
-        .filter(|page| bot || !page.bot_only())
-        .map(icon_path)
-        .collect()
+/// The icons of pages, in order: the shelf's presents are dealt over them.
+pub fn icons(pages: &[Page]) -> Vec<&'static str> {
+    pages.iter().copied().map(icon_path).collect()
 }
 
 impl Shell {
-    /// The open chat is a Bot's (its Memory, Browser and Tasks pages shown).
-    pub(super) fn bot_chat(&self) -> bool {
-        core::is_bot_chat(self.current())
-    }
-
-    /// The skin's presents dealt again over the pages shown when the Bot-only pages come or go (themeskin.dress_shelf,
+    /// The skin's presents dealt again over the pages shown when pages come or go (themeskin.dress_shelf,
     /// BaudeInternal#592).
     pub(super) fn deal_presents(&mut self) {
-        let bot = self.bot_chat();
-        if bot != self.skin_bot {
-            self.skin_bot = bot;
+        let pages = core::pages(self.current());
+        if pages != self.skin_pages {
             if self.skin.look.shelf.is_some() {
-                self.skin = Rc::new(Skin::new(&self.package, &shown_icons(bot)));
+                self.skin = Rc::new(Skin::new(&self.package, &icons(&pages)));
             }
+            self.skin_pages = pages;
         }
     }
 

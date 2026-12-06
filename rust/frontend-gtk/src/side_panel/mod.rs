@@ -173,12 +173,12 @@ impl SidePanel {
         self.show(core::default_page(self.pages.subagents.running(shell)));
     }
 
-    /// The switcher's buttons for the open chat (the Bot-only ones only for a Bot's), and the page shown drawn.
+    /// The switcher's buttons for the open chat (Memory, Browser and Tasks only for the chats that have them), and the
+    /// page shown drawn.
     pub fn refresh(&self, shell: &Rc<Shell>) {
         let chat = shell.current_chat();
-        let bot = core::is_bot_chat(chat.as_ref());
         for (page, added) in &self.stack_pages {
-            added.set_visible(bot || !page.bot_only());
+            added.set_visible(page.shown_for(chat.as_ref()));
         }
         let shown = core::page_for(chat.as_ref(), self.page());
         if shown != self.page() {

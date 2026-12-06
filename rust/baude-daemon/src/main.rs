@@ -7,6 +7,10 @@ use std::{
 use daemon_core::{Options, connect, runtime_dir, serve};
 
 fn main() -> ExitCode {
+    if let Some(path) = daemon_core::widened_path() {
+        // SAFETY: no other thread is running yet; the runtime starts below.
+        unsafe { env::set_var("PATH", path) };
+    }
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

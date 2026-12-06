@@ -214,7 +214,7 @@ impl Server {
         let mesh = self.mesh.view(self);
         let mut info = json!({
             "id": self.id(), "name": self.name(), "group": self.identity["group"], "groups": groups,
-            "version": constants::VERSION, "traces": true, "models": self.models, "host": self.host,
+            "version": constants::VERSION, "traces": true, "models": self.listed_models(), "host": self.host,
             "home": home(), "pid": std::process::id(), "checkout": self.checkout, "init": self.identity["init"],
             "commit": self.commit, "made": self.made, "heads": self.heads(),
             "update": null, "restart": self.restart_state(), "providers": [], "mesh": mesh,
@@ -246,6 +246,19 @@ impl Server {
             ));
         }
         info
+    }
+
+    /// Models as hello lists them: Codex's and Antigravity's whole, the rest by value and name.
+    fn listed_models(&self) -> Vec<Value> {
+        self.models
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| match sessions::program(&m["value"]) {
+                "codex" | "antigravity" => m.clone(),
+                _ => json!({"value": m["value"], "displayName": text(&m["displayName"]).map_or(&m["value"], |_| &m["displayName"])}),
+            })
+            .collect()
     }
 
     pub fn allowed(&self, conn: u64, name: &str, session: Option<&Session>) -> bool {
@@ -313,6 +326,7 @@ impl Server {
         }
         self.expire_drafts();
         self.dirty |= sessions::resolve_asks(&mut self.sessions);
+        sessions::rename_overdue(self);
         if self.restart_requested && self.restart_holds.is_empty() && self.blockers().is_empty() {
             self.halt(true);
             return;
@@ -680,12 +694,8 @@ where
                 silent.as_mut().reset(tokio::time::Instant::now() + SILENT);
                 match dispatch(&host, conn, message) {
                     Dispatch::Continue => {}
-                    Dispatch::Stop => {
-                        while let Ok(message) = outgoing.try_recv() {
-                            if !send(&mut output, &message).await { break; }
-                        }
-                        break;
-                    }
+                    // Kept open as the host stops, so it hears each agent go; let go of once the last has.
+                    Dispatch::Stop => {}
                     mode => {
                         handoff = Some(mode);
                         while let Ok(message) = outgoing.try_recv() {
@@ -845,13 +855,15 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         }
     }
     Mesh::start(&local);
+    let mut connections = tokio::task::JoinSet::new();
     let mut watch = interval(Duration::from_millis(500));
     loop {
         tokio::select! {
             result = listener.accept() => match result {
                 Ok((stream, _)) => {
                     let (input, output) = stream.into_split();
-                    tokio::spawn(serve_channel(local.clone(), input, output, None));
+                    while connections.try_join_next().is_some() {}
+                    connections.spawn(serve_channel(local.clone(), input, output, None));
                 }
                 Err(error) => {
                     eprintln!("baude-server: {error}");
@@ -880,21 +892,31 @@ pub async fn serve(options: Options) -> io::Result<bool> {
             .count()
     };
     let total = count();
-    let _ = timeout(Duration::from_secs(7), async {
-        while count() > 0 {
-            if let Some(event) = agent_events.recv().await {
-                sessions::agent_event(&mut local.lock().unwrap(), event);
-                let left = count();
+    let _ = timeout(Duration::from_secs(GRACE_S + 2), async {
+        let mut left = total;
+        while left > 0 {
+            let Some(event) = agent_events.recv().await else {
+                break;
+            };
+            sessions::agent_event(&mut local.lock().unwrap(), event);
+            let now = count();
+            if now != left {
+                left = now;
                 local.lock().unwrap().quitting(left, total);
             }
         }
     })
     .await;
-    tokio::task::yield_now().await;
+    // Its connections let go of, what each was told written first.
+    local.lock().unwrap().connections.clear();
+    let _ = timeout(Duration::from_secs(1), async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await;
     if fs::metadata(&options.socket).is_ok_and(|st| st.ino() == inode) {
         let _ = fs::remove_file(&options.socket);
     }
-    let _ = fs::remove_file(options.state.join(".stopping"));
+    // .stopping stays: the next host to start takes it away as it takes the lock, as Python's does.
     if read_json(&endpoints).is_some_and(|info| info["pid"] == std::process::id()) {
         let _ = fs::remove_file(endpoints);
     }

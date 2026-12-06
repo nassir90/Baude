@@ -15,7 +15,7 @@ use tokio::{
     time::{Instant, sleep_until},
 };
 
-use crate::state::{Session, home, text};
+use crate::state::{GRACE_S, Session, home, text};
 
 pub(crate) enum Event {
     Message(String, u32, Value),
@@ -125,6 +125,8 @@ impl Agent {
             let mut err_open = true;
             let mut commands_open = true;
             let mut deadline = None;
+            // Told to go (SIGTERM) at the first deadline when it was asked first; killed at the next.
+            let mut term_next = false;
             let mut exit = None;
             loop {
                 tokio::select! {
@@ -157,10 +159,12 @@ impl Agent {
                         }
                         Some(Input::Stop(graceful)) => {
                             stdin.take();
+                            // Asked first (stdin closed); half the grace on, told to (SIGTERM); at its end, killed.
                             if !graceful {
                                 signal_group(pid, libc::SIGTERM);
                             }
-                            deadline = Some(Instant::now() + Duration::from_secs(if graceful { 5 } else { 3 }));
+                            term_next = graceful;
+                            deadline = Some(Instant::now() + Duration::from_secs(if graceful { GRACE_S / 2 } else { 3 }));
                         }
                         None => {
                             commands_open = false;
@@ -177,8 +181,13 @@ impl Agent {
                         if exit.is_some() {
                             break;
                         }
-                        signal_group(pid, libc::SIGKILL);
-                        deadline = None;
+                        if std::mem::take(&mut term_next) {
+                            signal_group(pid, libc::SIGTERM);
+                            deadline = Some(Instant::now() + Duration::from_secs(GRACE_S - GRACE_S / 2));
+                        } else {
+                            signal_group(pid, libc::SIGKILL);
+                            deadline = None;
+                        }
                     }
                 }
                 if exit.is_some() && !out_open && !err_open {

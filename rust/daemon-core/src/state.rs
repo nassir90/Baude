@@ -88,6 +88,39 @@ pub(crate) fn own_socket(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// How long a stopping host gives its agents to go, its whole stop, before it kills them.
+pub(crate) const GRACE_S: u64 = 10;
+
+/// Where installers put commands, put after PATH's own as Python's baudelib does at import: a host started by
+/// launchd or over ssh has a short PATH.
+pub fn widened_path() -> Option<std::ffi::OsString> {
+    const BIN_FOLDERS: &[&str] = &[
+        "~/.local/bin",
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "~/.npm-global/bin",
+        "~/.bun/bin",
+        "/snap/bin",
+    ];
+    let path = env::var_os("PATH").unwrap_or_default();
+    let have: Vec<PathBuf> = env::split_paths(&path)
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    let more: Vec<PathBuf> = BIN_FOLDERS
+        .iter()
+        .map(|f| {
+            f.strip_prefix("~/")
+                .map_or_else(|| PathBuf::from(f), |rest| home().join(rest))
+        })
+        .filter(|d| !have.contains(d) && d.is_dir())
+        .collect();
+    if more.is_empty() {
+        return None;
+    }
+    env::join_paths(have.into_iter().chain(more)).ok()
+}
+
 pub(crate) fn lock(dir: &Path, host: &str) -> io::Result<File> {
     mkdir(dir)?;
     let name: String = host
@@ -112,12 +145,13 @@ pub(crate) fn lock(dir: &Path, host: &str) -> io::Result<File> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(dir.join(format!("host-{name}.lock")))?;
+    // One stopping gives its agents GRACE_S to go before it lets go of the lock: waited for, and a little more.
     let wait = if dir.join(".stopping").exists() {
-        12
+        Duration::from_secs(GRACE_S + 10)
     } else {
-        0
+        Duration::from_millis(500)
     };
-    let deadline = std::time::Instant::now() + Duration::from_millis(wait * 1000 + 500);
+    let deadline = std::time::Instant::now() + wait;
     // flock is held by the returned file descriptor until the host exits.
     while unsafe {
         libc::flock(
@@ -260,6 +294,10 @@ pub(crate) struct Session {
     pub commands: BTreeMap<String, Value>,
     pub queue_held: bool,
     pub scan: TranscriptInfo,
+    /// The request id of the host's own get_context_usage still unanswered.
+    pub context_route: Option<String>,
+    /// Renames its claude was asked to make: route id -> (connection, request, title, when it's done without it).
+    pub renames: BTreeMap<String, (u64, Value, String, Instant)>,
 }
 
 impl Session {
@@ -311,6 +349,28 @@ impl Session {
         Ok(())
     }
 
+    /// Bash and PowerShell calls running, oldest first; a call waiting on its own permission ask hasn't started.
+    pub fn running_commands(&self) -> Vec<Value> {
+        let asked: Vec<&Value> = self
+            .asks
+            .values()
+            .map(|ask| &ask["request"]["tool_use_id"])
+            .collect();
+        let mut running: Vec<_> = self
+            .commands
+            .values()
+            .filter(|call| !asked.contains(&&call["id"]))
+            .cloned()
+            .collect();
+        running.sort_by(|a, b| {
+            a["since"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .total_cmp(&b["since"].as_f64().unwrap_or(0.0))
+        });
+        running
+    }
+
     pub fn listing(&self, dir: &Path) -> Value {
         let path = if self.keeps_transcript() {
             self.transcript(dir)
@@ -360,7 +420,7 @@ impl Session {
             "state": if self.process.is_none() {"stopped"} else if !self.asks.is_empty() {"waiting"} else if self.busy {"working"} else {"idle"},
             "prompts": info.prompts, "transcript": path,
             "subagents": subagents(path.as_deref().filter(|_| !self.keeps_transcript())).values().map(|st| mtime_ns(st)).max().unwrap_or(0),
-            "commands": self.commands.values().collect::<Vec<_>>(), "running_tasks": [], "task_asks": [], "task_runs": [], "autofix": null, "acting": false,
+            "commands": self.running_commands(), "running_tasks": [], "task_asks": [], "task_runs": [], "autofix": null, "acting": false,
             "doing": [], "peeks": [], "on_phone": false, "elsewhere": false, "account": null,
             "account_gone": text(&self.meta["profiles"][profile]).is_some(), "account_disabled": false, "account_exhausted": false, "account_resets": null,
             "context": context, "bot": bot_name.map(|name| json!({"name": name, "since": bot["since"], "picture": fs::metadata(bot_dir(dir,&self.meta).join("picture")).ok().map(|st| mtime(&st))})),
@@ -395,6 +455,50 @@ impl Session {
             listing[field] = json!(self.meta[field] == true);
         }
         listing
+    }
+}
+
+/// An agent's context count as it's kept: None for one with neither a window nor a wish to be shown without one.
+pub(crate) fn context_kept(usage: &Value) -> Option<Value> {
+    let usage = usage.as_object()?;
+    let total = usage
+        .get("maxTokens")
+        .filter(|t| t.is_i64() || t.is_u64())
+        .filter(|t| t.as_f64().unwrap_or(0.0) > 0.0)
+        .cloned();
+    let show = usage.get("showWithoutLimit").is_some_and(truthy);
+    if total.is_none() && !show {
+        return None;
+    }
+    let used = usage
+        .get("totalTokens")
+        .filter(|t| t.is_i64() || t.is_u64())
+        .cloned();
+    let categories: Vec<Value> = usage
+        .get("categories")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|c| c["name"].is_string() && (c["tokens"].is_null() || c["tokens"].is_number()))
+        .map(|c| {
+            json!({"name": c["name"], "tokens": c["tokens"].as_f64().unwrap_or(0.0) as i64,
+                   "kind": if c["kind"].is_string() { c["kind"].clone() } else { Value::Null }})
+        })
+        .collect();
+    Some(
+        json!({"totalTokens": used, "maxTokens": total, "showWithoutLimit": show, "categories": categories}),
+    )
+}
+
+/// Python's truthiness, for fields a head may send as any JSON.
+pub(crate) fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(o) => !o.is_empty(),
     }
 }
 

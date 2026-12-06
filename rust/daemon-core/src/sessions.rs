@@ -79,13 +79,34 @@ fn display(value: &Value) -> String {
         .unwrap_or_else(|| repr(value))
 }
 
-fn program(model: &Value) -> &str {
-    let model = model.as_str().unwrap_or_default();
-    match model.split_once('/') {
-        Some(("codex", _)) => "codex",
-        Some(("antigravity", _)) => "antigravity",
-        Some(_) => "pi",
-        None => "claude",
+/// The program a model runs on, as Python's models.model_program has it (without its MLX folder scan).
+pub(crate) fn program(model: &Value) -> &'static str {
+    let Some(model) = model.as_str() else {
+        return "claude";
+    };
+    if matches!(model, "opus" | "sonnet" | "haiku" | "fable") || model.starts_with("claude-") {
+        return "claude";
+    }
+    if let Some(rest) = model.strip_prefix("agent/")
+        && let Some((member, inner)) = rest.split_once('/')
+        && !member.is_empty()
+        && !inner.is_empty()
+    {
+        return if inner == "apple" { "apple" } else { "pi" };
+    }
+    if model.starts_with("codex/") {
+        "codex"
+    } else if model.starts_with("antigravity/") {
+        "antigravity"
+    } else if model == "apple" {
+        "apple"
+    } else if model.starts_with("ollama/")
+        || model.starts_with("openai/")
+        || model.starts_with("mlx-")
+    {
+        "pi"
+    } else {
+        "claude"
     }
 }
 
@@ -417,8 +438,6 @@ fn session_request(
         return Ok(Some(deny(msg, capability)));
     }
     let simple = |op| reply(msg, op, json!({"session": sid}));
-    let with_listing =
-        |op, session: &Session| reply(msg, op, json!({"session": session.listing(&server.dir)}));
     let bad = |detail: &str| Ok(Some(error(msg, detail)));
     let mut changed = false;
     let result = match op {
@@ -604,27 +623,24 @@ fn session_request(
             if title.is_empty() || msg["title"].is_null() {
                 return Err(invalid("a title can't be empty"));
             }
-            if let Some(path) = session
-                .transcript(&server.dir)
-                .filter(|_| !session.keeps_transcript())
+            // A running claude writes it in its transcript itself (rename_session); else it's written here.
+            if !session.keeps_transcript()
+                && let Some(proc) = session.process.as_ref().filter(|p| !p.stopping)
             {
-                let cli = id(&session.meta["cli_id"]).unwrap_or(&sid);
-                let mut file = OpenOptions::new().append(true).open(&path)?;
-                writeln!(
-                    file,
-                    "{}",
-                    json!({"type":"custom-title","customTitle":title,"sessionId":cli})
-                )?;
-                if session.process.is_none() {
-                    session.meta["written"] = json!(fs::metadata(path)?.len());
-                }
-                session.meta.as_object_mut().unwrap().shift_remove("title");
-            } else {
-                session.meta["title"] = json!(title);
+                let key = format!("srv_{}", server.token());
+                proc.send(json!({"type":"control_request","request_id":key,
+                    "request":{"subtype":"rename_session","title":title}}));
+                let due = Instant::now() + Duration::from_secs(RENAME_S);
+                session.renames.insert(key, (conn, msg.clone(), title, due));
+                return Ok(None);
             }
-            session.rescan(&server.dir)?;
+            write_title(server, session, &title, false)?;
             changed = true;
-            with_listing("renamed", session)
+            reply(
+                msg,
+                "renamed",
+                json!({"session": session.listing(&server.dir)}),
+            )
         }
         "senders" => {
             let path = senders_path(&server.dir, &sid);
@@ -1097,7 +1113,9 @@ fn input(
             let meta = session.meta.as_object_mut().unwrap();
             meta.shift_remove("cut");
             meta.shift_remove("resume_at");
-            if meta.shift_remove("draft") == Some(json!(true))
+            // A start's own prompt leaves its draft mark as it is (Python's send_user); written in, it's a chat.
+            if !start
+                && meta.shift_remove("draft") == Some(json!(true))
                 && text(&session.meta["prompt"]).is_none()
             {
                 let content = &value["message"]["content"];
@@ -1231,7 +1249,13 @@ fn input(
                 session.queue_held = session.busy;
                 ensure(server, session)?;
             }
-            if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
+            if kind == "get_context_usage" && session.meta["context_usage"].is_object() {
+                // What it last said, categories too: the listing has its count only.
+                server.send(
+                    conn,
+                    json!({"op":"claude","session":sid,"msg":control(&rid,session.meta["context_usage"].clone())}),
+                );
+            } else if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
                 let key = format!("srv_{}", server.token());
                 session.routes.insert(key.clone(), (conn, rid));
                 value["request_id"] = json!(key);
@@ -1320,11 +1344,26 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         msg["response"]["response"]["models"] = server.models.clone();
                         let _ = session.save(&server.dir);
                         server.info_dirty = true;
+                        if session.meta["context_usage"].is_null() {
+                            ask_context(server, &mut session);
+                        }
                     }
                     for (conn, theirs) in session.init.drain(..) {
                         msg["response"]["request_id"] = theirs;
                         server.send(conn, json!({"op":"claude","session":sid,"msg":msg}));
                     }
+                } else if session.renames.contains_key(rid) {
+                    let rid = rid.to_owned();
+                    let by_claude = msg["response"]["subtype"] == "success";
+                    finish_rename(server, &mut session, &rid, by_claude);
+                } else if session.context_route.as_deref() == Some(rid) {
+                    session.context_route = None;
+                    if msg["response"]["subtype"] == "success" {
+                        let usage = msg["response"]["response"].clone();
+                        keep_context(server, &mut session, &usage);
+                    }
+                    server.sessions.insert(sid, session);
+                    return;
                 } else if let Some((conn, theirs)) = session.routes.remove(rid) {
                     if msg["response"]["subtype"] == "success"
                         && msg["response"]["response"]["running"] == false
@@ -1380,17 +1419,33 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     session.ask_due.clear();
                     session.meta["said"] = json!(now());
                     session.meta.as_object_mut().unwrap().shift_remove("cut");
+                    let mut end = Value::Null;
+                    note_written(&server.dir, &mut session);
                     if let Some(path) = session.transcript(&server.dir)
                         && let Ok(stat) = fs::metadata(path)
                     {
-                        session.meta["written"] = json!(stat.len());
                         if session.meta["spawned_by"].is_null()
                             && session.meta["task_run"].is_null()
                         {
-                            session.meta["ended"] = json!({"size":stat.len(),"uuid":id(&msg["uuid"]).map(str::to_owned).unwrap_or_else(new_id)});
+                            end = json!({"uuid":id(&msg["uuid"]).map(str::to_owned).unwrap_or_else(new_id),"size":stat.len()});
+                            session.meta["ended"] = end.clone();
+                            msg["uuid"] = end["uuid"].clone();
                             if session.meta["seen"]["size"].as_u64().unwrap_or(0) > stat.len() {
                                 session.meta.as_object_mut().unwrap().shift_remove("seen");
                             }
+                        }
+                    }
+                    // Told as it happens, so a turn too short for a listing to see isn't missed.
+                    let ended = json!({"op":"turn_ended","session":sid,"uuid":end["uuid"],"size":end["size"],
+                        "result":msg["result"],"is_error":truthy(&msg["is_error"]),"cost":msg["total_cost_usd"],
+                        "turns":msg["num_turns"],"duration_ms":msg["duration_ms"]});
+                    let archived = session.meta["archived"] == true;
+                    for (&conn, c) in &server.connections {
+                        if c.subscribed
+                            && (c.archived || !archived)
+                            && server.allowed(conn, "manage_read", Some(&session))
+                        {
+                            server.send(conn, ended.clone());
                         }
                     }
                 }
@@ -1403,6 +1458,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     None,
                 );
                 if kind == "result" {
+                    ask_context(server, &mut session);
                     let held = std::mem::take(&mut session.queue_held);
                     if !held
                         && !server.stopped
@@ -1415,6 +1471,14 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             }
         }
         Event::Exit(_, _, code) => {
+            // Renames it never answered: written here.
+            for key in session.renames.keys().cloned().collect::<Vec<_>>() {
+                finish_rename(server, &mut session, &key, false);
+            }
+            let Some(proc) = session.process.as_mut() else {
+                server.sessions.insert(sid, session);
+                return;
+            };
             let stopping = proc.stopping;
             let restarting = proc.restarting;
             session.process = None;
@@ -1438,11 +1502,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     }}}),
                 );
             }
-            if let Some(path) = session.transcript(&server.dir)
-                && let Ok(stat) = fs::metadata(path)
-            {
-                session.meta["written"] = json!(stat.len());
-            }
+            note_written(&server.dir, &mut session);
             let _ = session.rescan(&server.dir);
             let _ = session.save(&server.dir);
             if !server.stopped && !restarting {
@@ -1471,25 +1531,166 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
 }
 
 fn track_commands(session: &mut Session, msg: &Value) {
+    let kind = msg["type"].as_str().unwrap_or_default();
+    if kind == "result" {
+        // A turn's result ends every call still unanswered.
+        session.commands.clear();
+        return;
+    }
     for block in msg["message"]["content"].as_array().into_iter().flatten() {
-        if block["type"] == "tool_use"
+        if kind == "assistant"
+            && block["type"] == "tool_use"
             && matches!(block["name"].as_str(), Some("Bash" | "PowerShell"))
-            && let Some(id) = text(&block["id"])
+            && let Some(id) = block["id"].as_str()
+            && !session.commands.contains_key(id)
         {
-            let what = text(&block["input"]["description"])
-                .or_else(|| text(&block["input"]["command"]))
-                .unwrap_or_else(|| block["name"].as_str().unwrap_or_default());
+            let what = what(&block["input"]["description"], &block["input"]["command"]);
             session.commands.insert(
                 id.to_owned(),
-                json!({"what":shorten(what,400),"since":now(),"id":id,"background":false}),
+                json!({"id":id,"what":what,"since":now(),"background":false}),
             );
         }
-        if block["type"] == "tool_result"
-            && let Some(id) = text(&block["tool_use_id"])
+        if kind == "user"
+            && block["type"] == "tool_result"
+            && let Some(id) = id(&block["tool_use_id"])
         {
             session.commands.remove(id);
         }
     }
+}
+
+/// A command as a listing shows it: what it says it's for, else its first line; cut short.
+fn what(description: &Value, command: &Value) -> String {
+    const SHOWN: usize = 80;
+    let text = match (description.as_str(), command.as_str()) {
+        (Some(d), _) if !d.trim().is_empty() => d,
+        (_, Some(c)) => c.trim().lines().next().unwrap_or(""),
+        _ => "",
+    };
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= SHOWN {
+        text
+    } else {
+        text.chars().take(SHOWN - 1).chain(['…']).collect()
+    }
+}
+
+/// How long its transcript is as its own claude left it: listed, so a head can tell another writer's lines.
+fn note_written(dir: &Path, session: &mut Session) {
+    session.meta["written"] = session
+        .transcript(dir)
+        .and_then(|path| fs::metadata(path).ok())
+        .map_or(Value::Null, |stat| json!(stat.len()));
+}
+
+/// What a claude asked to rename its session is given to answer: then it's done without it.
+const RENAME_S: u64 = 15;
+
+/// A session's title, as Claude Code keeps it: by_claude, its claude wrote it in its transcript; else the record
+/// claude writes for a rename, put in its transcript here; the server's own for a transcript it keeps.
+fn write_title(
+    server: &mut Server,
+    session: &mut Session,
+    title: &str,
+    by_claude: bool,
+) -> io::Result<()> {
+    let path = session
+        .transcript(&server.dir)
+        .filter(|_| !session.keeps_transcript());
+    if let Some(path) = &path
+        && !by_claude
+    {
+        let cli = id(&session.meta["cli_id"])
+            .unwrap_or(session.session_id())
+            .to_owned();
+        let mut file = OpenOptions::new().append(true).open(path)?;
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"custom-title","customTitle":title,"sessionId":cli})
+        )?;
+        if session.process.is_none() {
+            session.meta["written"] = json!(fs::metadata(path)?.len());
+        }
+    }
+    if path.is_some() {
+        session.meta.as_object_mut().unwrap().shift_remove("title");
+    } else {
+        session.meta["title"] = json!(title);
+    }
+    session.save(&server.dir)?;
+    session.rescan(&server.dir)?;
+    server.dirty = true;
+    Ok(())
+}
+
+/// A rename its claude was asked for, done: by it (answered), or here (refused, gone, or not answered in time).
+fn finish_rename(server: &mut Server, session: &mut Session, key: &str, by_claude: bool) {
+    let Some((conn, request, title, _)) = session.renames.remove(key) else {
+        return;
+    };
+    let answer = match write_title(server, session, &title, by_claude) {
+        Ok(()) => reply(
+            &request,
+            "renamed",
+            json!({"session": session.listing(&server.dir)}),
+        ),
+        Err(issue) => failure(&request, issue.into()),
+    };
+    server.send(conn, answer);
+}
+
+/// Renames whose claude didn't answer in time, done here.
+pub(crate) fn rename_overdue(server: &mut Server) {
+    let now = Instant::now();
+    let due: Vec<(String, String)> = server
+        .sessions
+        .iter()
+        .flat_map(|(sid, s)| {
+            s.renames
+                .iter()
+                .filter(|(_, (.., at))| *at <= now)
+                .map(|(key, _)| (sid.clone(), key.clone()))
+        })
+        .collect();
+    for (sid, key) in due {
+        if let Some(mut session) = server.sessions.remove(&sid) {
+            finish_rename(server, &mut session, &key, false);
+            server.sessions.insert(sid, session);
+        }
+    }
+}
+
+/// How much of its window the agent has used, asked of it; Codex says it itself.
+fn ask_context(server: &mut Server, session: &mut Session) {
+    if program(&session.meta["model"]) == "codex" {
+        return;
+    }
+    let key = format!("srv_{}", server.token());
+    if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
+        session.context_route = Some(key.clone());
+        proc.send(json!({"type":"control_request","request_id":key,"request":{"subtype":"get_context_usage"}}));
+    }
+}
+
+/// What the agent said of its context, kept as every head is told it.
+fn keep_context(server: &mut Server, session: &mut Session, usage: &Value) {
+    let Some(kept) = context_kept(usage) else {
+        return;
+    };
+    let shown = |v: &Value| {
+        let mut v = v.clone();
+        if let Some(o) = v.as_object_mut() {
+            o.shift_remove("categories");
+        }
+        v
+    };
+    let listed = shown(&kept) != shown(&session.meta["context_usage"]);
+    session.meta["context_usage"] = kept;
+    if !session.busy {
+        let _ = session.save(&server.dir);
+    }
+    server.dirty |= listed;
 }
 
 fn sent_by(server: &Server, conn: u64, msg: &Value) -> Value {

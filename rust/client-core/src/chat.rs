@@ -24,10 +24,10 @@ pub struct ChatOptions {
 }
 
 impl ChatOptions {
-    /// A new chat's: claude's own model and effort, Auto mode till another's picked (chatview's self.mode).
+    /// A new chat's: claude's own model and effort, its mode not the last one's (default_mode).
     pub fn new_chat() -> Self {
         Self {
-            mode: Some("auto".into()),
+            mode: Some(default_mode(None).into()),
             ..Self::default()
         }
     }
@@ -101,7 +101,15 @@ impl Client {
         for (key, value) in [
             ("cwd", cwd),
             ("model", options.model.as_deref()),
-            ("mode", options.mode.as_deref()),
+            (
+                "mode",
+                Some(
+                    options
+                        .mode
+                        .as_deref()
+                        .unwrap_or(default_mode(options.model.as_deref())),
+                ),
+            ),
             ("effort", options.effort.as_deref()),
         ] {
             if let Some(value) = value {
@@ -285,6 +293,15 @@ pub fn context_count(usage: &Value) -> Option<(String, f64)> {
         ],
     );
     Some((count, (used as f64 / total as f64).min(1.0)))
+}
+
+/// The mode a new chat starts in, not the last one's (windowdrafts.default_mode): Codex's manual, else auto.
+pub fn default_mode(model: Option<&str>) -> &'static str {
+    if permission_modes(model).len() == 3 {
+        "default"
+    } else {
+        "auto"
+    }
 }
 
 /// The permission modes a chat on this model can be in (baudelib.claude.MODES, fewer for Codex and Antigravity):

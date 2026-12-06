@@ -2,6 +2,7 @@
   "description": "Words many features say alike, in every app: buttons, menu items and states.",
   "messages": {
     "open": "Open",
+    "not_running": "Not running",
     "command": "Command",
     "prompt": "Prompt",
     "copy": "Copy",

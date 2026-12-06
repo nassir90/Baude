@@ -6,6 +6,6 @@
     "activate": "Activate Signal",
     "activate_detail": "Look up the names in this chat's replies as they come, and let the reader (a model session) read the chat",
     "tip_off": "Signal is off. Click for its switches: Show links draws the files, code, commits, env vars, routes, Kubernetes objects and tools Claude names as links; Activate Signal looks them up",
-    "tip_links": "Signal shows its links but isn't running: {$status}.\nClick for its switches"
+    "tip_links": "Signal shows its links but isn't running.\nClick for its switches"
   }
 }

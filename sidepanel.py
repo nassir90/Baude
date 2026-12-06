@@ -177,6 +177,7 @@ class SidePanel(Gtk.Box):
         self.win, self.agent_rows, self.agent_boxes, self.proc_rows = win, {}, {}, {}
         # (as wide at least as the page shown, not the widest page: the panel narrows as far as that page goes)
         self.stack = Adw.ViewStack(vexpand=True, hhomogeneous=False)  # without vexpand the pages get 0px of height
+        self.stack.add_css_class("side-pages")  # (on glass over a theme's scene, as Record's right bar's: themeskin)
         switcher = Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.NARROW,
                                     margin_top=6, margin_bottom=6, halign=Gtk.Align.CENTER)
         # (its pages in a row that scrolls sideways once the panel's narrower than they are, as the phone's bottom
@@ -619,6 +620,15 @@ class SidePanel(Gtk.Box):
             bits.append(task["activity"])
         return " · ".join(bits)
 
+    @staticmethod
+    def row_line(task):
+        """A task's line on its list row: what it's doing while it runs; once ended, nothing, unless it went wrong in a
+        way its ✓, ✕ or spinner doesn't say (failed, killed). Its type and numbers are on its page (describe)."""
+        status = task.get("status", "running")
+        if status == "running":
+            return task.get("activity") or ""
+        return "" if status in ("completed", "interrupted") else status
+
     def _agent_list(self):
         """Another list of subagents' rows as agent_list is (Finished's section): opening a row opens its page."""
         lst = TreeList(line_x=8, selection_mode=Gtk.SelectionMode.NONE)
@@ -665,7 +675,7 @@ class SidePanel(Gtk.Box):
             else:
                 self.agent_list.prepend(row)
         row.set_title(html.escape(task.get("description") or wording.say("side_panel.subagent")))
-        row.set_subtitle(html.escape(self.describe(task, marked=True)))
+        row.set_subtitle(html.escape(self.row_line(task)))
         row.status.set_state({"running": "running", "completed": "done",
                               "interrupted": "interrupted"}.get(task.get("status"), "error"))
         self.agent_done.set_finished(row, task.get("status") != "running")
@@ -754,7 +764,7 @@ class SidePanel(Gtk.Box):
             elif row.title.get_text() != getattr(row.title, "command_text", None):
                 paint_command(row.title, row.title.get_text())
         # (no tooltip: it was the whole command, and a command's often far too long for one; opened, it's all there)
-        row.head.set_subtitle(html.escape(self.describe(task, marked=True)))
+        row.head.set_subtitle(html.escape(self.row_line(task)))
         running = task.get("status", "running") == "running"
         row.stop.set_visible(running)
         row.status.set_state("running" if running else {"completed": "done", "interrupted": "interrupted"}
@@ -887,7 +897,7 @@ class SignalPage(panels.ExpandStack):
                                          GObject.BindingFlags.BIDIRECTIONAL | GObject.BindingFlags.SYNC_CREATE)
         options.append(self.master)  # (in line with what it may use)
         top.append(options)
-        self.summary = Gtk.Label(xalign=0, wrap=True, selectable=True)  # (the glossary folder it names: copied)
+        self.summary = Gtk.Label(xalign=0, wrap=True)  # (the glossary's folder: its tooltip)
         self.summary.add_css_class("dim-label")
         self.summary.add_css_class("caption")
         top.append(self.summary)
@@ -1199,8 +1209,8 @@ class SignalPage(panels.ExpandStack):
             ("pending", lambda n: wording.say("signal.looking_up", n=n)),
             ("not_found", lambda n: wording.say("signal.not_found", n=n)),
             ("stale", lambda n: wording.say("signal.stale", n=n))) if counts.get(k)]
-        self.summary.set_label(" · ".join(parts) + "\n" +
-                               wording.say("signal.glossary", path=pretty_path(self.win.signal.dir)))
+        self.summary.set_label(" · ".join(parts))
+        self.summary.set_tooltip_text(wording.say("signal.glossary", path=pretty_path(self.win.signal.dir)))
         self.summary.set_visible(True)
         self.empty.set_label(wording.say("signal.empty"))
         self.empty.set_visible(not refs)
@@ -1243,7 +1253,7 @@ class SignalPage(panels.ExpandStack):
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
         name = Gtk.Label(label=r.surface, xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE)
         name.add_css_class("mono")
-        sub = Gtk.Label(label=r.summary(), xalign=0, ellipsize=Pango.EllipsizeMode.END)
+        sub = Gtk.Label(label=r.line(), xalign=0, ellipsize=Pango.EllipsizeMode.END)
         sub.add_css_class("dim-label")
         sub.add_css_class("caption")
         text.append(name)

@@ -83,15 +83,20 @@ if (!globalThis.__em) globalThis.__em = (() => {
     if (nm) s += ' "' + nm.replace(/"/g, '\\"') + '"';
     s += ' [' + ref(el) + ']';
     if (el.tagName === 'A' && el.getAttribute('href')) s += ' href="' + clip(el.getAttribute('href'), 120) + '"';
+    if (r === 'iframe' && el.getAttribute('src')) s += ' src="' + clip(el.getAttribute('src'), 120) + '"';
     if (['textbox', 'searchbox', 'combobox', 'slider', 'spinbutton'].includes(r) && 'value' in el && el.value)
       s += ' value="' + clip(String(el.value), 80) + '"';
     if (el.type === 'checkbox' || el.type === 'radio') s += el.checked ? ' checked' : ' unchecked';
+    const aria = k => el.getAttribute('aria-' + k);
+    if (aria('expanded')) s += aria('expanded') === 'true' ? ' expanded' : ' collapsed';
+    if (aria('selected') === 'true') s += ' selected';
+    if (aria('pressed') === 'true') s += ' pressed';
     if (el.disabled) s += ' disabled';
     if (el === document.activeElement) s += ' focused';
     return s;
   };
-  const keeps = (el, all) => all ? !!role(el) : (acts(el) || role(el) === 'heading');
-  const LEAVES = ['link', 'button', 'option', 'img'];
+  const keeps = (el, all) => all ? !!role(el) : (acts(el) || ['heading', 'iframe'].includes(role(el)));
+  const LEAVES = ['link', 'button', 'option', 'img', 'iframe'];
   const up = el => el.assignedSlot || el.parentElement || (el.parentNode instanceof ShadowRoot ? el.parentNode.host
     : null);
   const boxes = () => {
@@ -124,7 +129,7 @@ if (!globalThis.__em) globalThis.__em = (() => {
   const read = (root, all, max, near) => {
     // (near: only what's within that many screens of the viewport, and of any box it's scrolled in; the rest counted,
     // above and below; null: all of root)
-    const out = [], H = innerHeight, clips = boxes();
+    const out = [], H = window.innerHeight, clips = boxes();
     let size = 0, above = 0, below = 0;
     let cut = false;
     const put = l => { if (size + l.length + 1 > max) { cut = true; return; } out.push(l); size += l.length + 1; };
@@ -160,7 +165,7 @@ if (!globalThis.__em) globalThis.__em = (() => {
   const onscreen = () => {
     // (read_page's elements, links, buttons, fields and headings, in the viewport now, and not clipped out of it by a
     // box they're scrolled in: in the page's order)
-    const out = [], W = innerWidth, H = innerHeight, clips = boxes();
+    const out = [], W = window.innerWidth, H = window.innerHeight, clips = boxes();
     const shown = el => {
       const b = el.getBoundingClientRect();
       let l = Math.max(b.left, 0), t = Math.max(b.top, 0), r = Math.min(b.right, W), bt = Math.min(b.bottom, H);
@@ -182,31 +187,182 @@ if (!globalThis.__em) globalThis.__em = (() => {
     walk(document.body);
     return out;
   };
-  const came = (before, most, max) => {
-    // (what's in the viewport now that wasn't in before, a Set of elements: at most most lines, max characters)
-    const now = onscreen().filter(el => !before.has(el)), out = [];
-    let size = 0;
-    for (const el of now) {
-      const l = line(el, 0);
-      if (out.length >= most || size + l.length > max) break;
-      out.push(l);
+  const LIVE = '[role=alert], [role=alertdialog], [role=dialog], dialog[open], [role=status], [aria-live=assertive]';
+  const watched = () => [...new Set([...onscreen(), ...[...document.querySelectorAll(LIVE)].filter(visible)])];
+  const state = el => line(el, 0).replace(/ focused$/, '');
+  const snaps = new Map();
+  const texts = () => ((document.body && document.body.innerText) || '').split('\n').map(t => t.trim()).filter(t => t);
+  const snap = () => {
+    // (what's on screen now, and what each says, for changes to compare with: its id said back, so a page come back
+    // from the history with an old snapshot isn't compared with it)
+    const at = {els: new Map(watched().map(el => [el, state(el)])), focus: document.activeElement, text: texts(),
+      id: Math.random().toString(36).slice(2), quiet: performance.now()};
+    at.obs = new MutationObserver(rs => {
+      if (rs.some(r => r.type !== 'attributes' || r.attributeName !== 'style')) at.quiet = performance.now();
+    });
+    at.obs.observe(document, {subtree: true, childList: true, attributes: true, characterData: true});
+    for (const [k, old] of snaps) if (snaps.size > 8) { old.obs.disconnect(); snaps.delete(k); }
+    snaps.set(at.id, at);
+    return at.id;
+  };
+  const changes = async (id, most, max, came) => {
+    // (what changed on screen since snap id, once the page has been still for a moment (a second at most), said in
+    // at most most lines, max characters: what appeared, changed and went, text the page has that it hadn't, and
+    // where focus went; a page other than
+    // the one snapped, its headings; came: only what came into view, as a scroll says it)
+    const b = snaps.get(id);
+    snaps.delete(id);
+    let size = 0, left = 0;
+    const out = [];
+    const put = (head, els) => {
+      const lines = [];
+      for (const el of els) {
+        const l = line(el, 0);
+        if (out.length + lines.length >= most || size + l.length + head.length > max) { left++; continue; }
+        lines.push(l);
+        size += l.length + 1;
+      }
+      if (lines.length) { out.push(head); out.push(...lines); size += head.length + 1; }
+    };
+    if (!b) {
+      const els = onscreen(), heads = els.filter(el => role(el) === 'heading');
+      put('Headings:', heads);
+      const n = els.length - heads.length;
+      return ['A new page: ' + n + ' links, buttons and fields on screen (read_page lists them).', ...out].join('\n') +
+        (left ? '\n(… and ' + left + ' more headings)' : '');
+    }
+    const t0 = performance.now();
+    while (performance.now() - t0 < 1000 && performance.now() - b.quiet < 250) await sleep(50);
+    b.obs.disconnect();
+    const now = watched(), still = new Set(now);
+    const appeared = now.filter(el => !b.els.has(el));
+    if (came) {
+      put('Came into view:', appeared);
+      return out.length ? out.join('\n') + (left ? '\n(… and ' + left + ' more: read_page lists them)' : '')
+        : 'Nothing new came into view.';
+    }
+    put('Appeared:', appeared);
+    put('Changed:', now.filter(el => b.els.has(el) && b.els.get(el) !== state(el)));
+    put('Gone:', [...b.els.keys()].filter(el => !still.has(el)));
+    const had = new Map();  // (the page's text lines then, counted: those it has more of now are new)
+    for (const t of b.text) had.set(t, (had.get(t) || 0) + 1);
+    const said = out.join('\n'), fresh = [];
+    for (const t of texts()) {
+      if (had.get(t)) { had.set(t, had.get(t) - 1); continue; }
+      if (!said.includes(clip(t))) fresh.push(t);
+    }
+    const lines = [];
+    for (const t of fresh) {
+      const l = '- "' + clip(t, 160) + '"';
+      if (out.length + lines.length + 1 >= most || size + l.length + 6 > max) { left++; continue; }
+      lines.push(l);
       size += l.length + 1;
     }
-    return {lines: out, more: now.length - out.length};
+    if (lines.length) out.push('Text:', ...lines);
+    const f = document.activeElement;
+    if (f !== b.focus && f && f !== document.body && f !== document.documentElement) {
+      out.push('Focused: ' + state(f).slice(2));
+    }
+    if (!out.length) return 'Nothing on screen changed yet. (wait waits for text or an element to show.)';
+    return out.join('\n') + (left ? '\n(… and ' + left + ' more: read_page lists them)' : '');
+  };
+  const met = w => {
+    // (wait's condition: ref's element, a selector's, or text, shown on the page)
+    if (w.ref) { const r = refs.get(w.ref), el = r && r.deref(); return !!el && el.isConnected && visible(el); }
+    if (w.selector) {
+      let found;
+      try { found = document.querySelectorAll(w.selector); } catch (e) { return 'not a CSS selector: ' + w.selector; }
+      return [...found].some(visible);
+    }
+    return ((document.body && document.body.innerText) || '').toLowerCase().includes(String(w.text).toLowerCase());
+  };
+  const ROLE_WORDS = {textbox: ['textbox', 'searchbox', 'combobox', 'spinbutton'], field: ['textbox', 'searchbox',
+    'combobox', 'spinbutton'], input: ['textbox', 'searchbox', 'combobox', 'spinbutton', 'checkbox', 'radio'],
+    box: ['textbox', 'searchbox', 'combobox', 'checkbox'], text: ['textbox', 'searchbox'], textarea: ['textbox'],
+    search: ['searchbox'], searchbox: ['searchbox'], button: ['button'], btn: ['button'], link: ['link'],
+    checkbox: ['checkbox', 'switch'], check: ['checkbox', 'switch'], toggle: ['switch', 'checkbox'],
+    switch: ['switch', 'checkbox'], radio: ['radio'], dropdown: ['combobox', 'listbox'], select: ['combobox', 'listbox'],
+    combobox: ['combobox'], menu: ['menu', 'menuitem', 'button'], option: ['option', 'menuitem'], tab: ['tab'],
+    slider: ['slider'], heading: ['heading'], title: ['heading'], image: ['img'], picture: ['img'], img: ['img']};
+  const ONLY_ROLE = new Set(['textbox', 'field', 'input', 'box', 'textarea', 'searchbox', 'button', 'btn', 'link',
+    'checkbox', 'check', 'toggle', 'switch', 'radio', 'dropdown', 'select', 'combobox', 'slider']);  // (the rest of
+  // ROLE_WORDS name things too: search, menu, tab, title, …)
+  const FILLER = new Set(['the', 'a', 'an', 'to', 'of', 'for', 'in', 'on', 'at', 'with', 'and', 'or', 'my', 'your',
+    'this', 'that', 'element', 'labelled', 'labeled', 'named', 'called']);
+  const words = t => (t || '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(w => w);
+  const near = (a, b) => {
+    // (a typo apart: one letter changed, added or taken out; long words only)
+    if (a.length < 5 || Math.abs(a.length - b.length) > 1) return false;
+    let i = 0, j = 0, miss = 0;
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) { i++; j++; continue; }
+      if (++miss > 1) return false;
+      if (a.length > b.length) i++; else if (b.length > a.length) j++; else { i++; j++; }
+    }
+    return miss + (a.length - i) + (b.length - j) <= 1;
   };
   const find = (q, limit) => {
-    q = q.toLowerCase();
-    const out = [];
+    // (elements ranked by how well they answer q, words in any order: each word found in an element's name, label,
+    // placeholder, id, name or link (whole, as a prefix, or a typo apart), its role named (textbox, field, button,
+    // link, …), the whole of q in its name; those on screen first among equals. Nothing matching every word: those
+    // matching most, so there's always something to try; a role named, only that role's if any match)
+    const ws = words(q).filter(w => !FILLER.has(w));
+    const roles = new Set(ws.flatMap(w => ROLE_WORDS[w] || []));
+    const terms = ws.filter(w => !ONLY_ROLE.has(w) || ws.every(x => ONLY_ROLE.has(x)));
+    const phrase = terms.join(' '), H = innerHeight, got = [];
     for (const el of document.querySelectorAll('*')) {
-      if (out.length >= limit) break;
       const r = role(el);
       if (!(r || acts(el)) || !visible(el)) continue;
-      const hay = [r, name(el), el.getAttribute('placeholder'), el.id, el.getAttribute('name'),
-        el.tagName === 'A' ? el.getAttribute('href') : ''].join(' ').toLowerCase();
-      if (hay.includes(q)) out.push(line(el, 0));
+      const nm = name(el).toLowerCase();
+      const hay = words([nm, el.getAttribute('placeholder'), el.getAttribute('aria-label'), el.getAttribute('title'),
+        el.id, el.getAttribute('name'),
+        el.tagName === 'A' ? el.getAttribute('href') : r === 'iframe' ? el.getAttribute('src') : ''].join(' '));
+      let score = 0, hit = 0;
+      for (const w of terms) {
+        const s = hay.includes(w) || (ROLE_WORDS[w] || []).includes(r) ? 3
+          : hay.some(h => h.startsWith(w) || (w.length > 3 && h.includes(w))) ? 2 : hay.some(h => near(w, h)) ? 1 : 0;
+        if (s) hit++;
+        score += s;
+      }
+      if (roles.size) score += roles.has(r) ? 2 : terms.length ? -1 : -99;
+      if (phrase && nm.includes(phrase)) score += 2;
+      if (score <= 0 || (terms.length && !hit)) continue;
+      const b = el.getBoundingClientRect();
+      got.push({el, score, all: hit === terms.length && (!roles.size || roles.has(r)), on: b.bottom > 0 && b.top < H});
     }
-    return out;
+    got.sort((a, b) => (b.all - a.all) || (b.score - a.score) || (b.on - a.on));
+    const all = got.filter(g => g.all);
+    return {found: (all.length ? all : got).slice(0, limit).map(g => line(g.el, 0)), partly: !all.length && !!got.length};
   };
+  const aim = (ref, q) => {
+    // (type's field: ref's, else find's best editable one for q, else the focused one, else the only one on screen;
+    // focused. None: an error naming those it could be)
+    let el = ref ? get(ref) : null;
+    if (el && !editable(el)) throw new Error('not a field to type into: ' + line(el, 0).slice(2));
+    if (!el && q) {
+      const r = find(q, 50).found.map(l => get(l.match(/\[(ref_[^\]]+)\]/)[1])).find(editable);
+      if (!r) throw new Error('no field for ' + JSON.stringify(q) + ': ' + (fields().map(f => line(f, 0)).join('; ') || 'none on the page'));
+      el = r;
+    }
+    let focused = document.activeElement;
+    while (focused && /^I?FRAME$/.test(focused.tagName)) {
+      let d = null;
+      try { d = focused.contentDocument; } catch (e) { d = null; }
+      if (!d || !d.activeElement || d.activeElement === d.body) break;
+      focused = d.activeElement;
+    }
+    if (!el && editable(focused)) el = focused;
+    if (!el) {
+      const on = fields().filter(f => { const b = f.getBoundingClientRect(); return b.bottom > 0 && b.top < window.innerHeight; });
+      if (on.length === 1) el = on[0];
+      else throw new Error((on.length ? 'which field? ' : 'nothing to type into is focused, and no field is on screen') +
+        (on.length ? on.slice(0, 8).map(f => line(f, 0)).join('; ') : '') + ' (give its ref, or query)');
+    }
+    if (el !== el.ownerDocument.activeElement) el.focus();
+    return el;
+  };
+  const fields = () => [...document.querySelectorAll('input, textarea, [contenteditable]')].filter(f => editable(f) &&
+    visible(f) && !f.disabled && !f.readOnly);
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const centre = async el => {
     el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
@@ -225,10 +381,118 @@ if (!globalThis.__em) globalThis.__em = (() => {
     el.dispatchEvent(new Event('input', {bubbles: true}));
     el.dispatchEvent(new Event('change', {bubbles: true}));
   };
-  return {ref, get, read, onscreen, came, find, centre, line, editable, setValue, sleep, visible};
+  return {ref, get, read, onscreen, snap, changes, met, find, aim, centre, line, editable, setValue, sleep, visible};
 })();
 const em = globalThis.__em;
 """
+
+EM_REF = "id = 'ref_' + (++n)"  # (PAGE_JS's ref naming: a frame's em names its refs after its frame's, ref_5.3)
+FRAME_REF = "id = __fr + '.' + (++n)"
+FRAME_CROSS, FRAME_AT, FRAME_IN = "\u2063cross", "\u2063at", "\u2063in"  # (FRAME_RUN's answers)
+FRAME_RUN = r"""const __names = [], __root = __ROOT__;
+for (const p of __SPEC__) {
+  if (!/^ref_[\w.]+$/.test(p)) { __names.push(p); continue; }
+  __names.length = 0;
+  const bits = p.split('.');
+  for (let i = 1; i <= bits.length; i++) {
+    const r = bits.slice(0, i).join('.');
+    if (!__root || r.startsWith(__root + '.')) __names.push(r);
+  }
+}
+const __mk = (__w, __fr) => ((globalThis, window, document, getComputedStyle, ShadowRoot, Element, HTMLInputElement,
+    HTMLTextAreaElement, HTMLSelectElement, Event) => {
+__PAGE__
+return em;
+})(__w, __w, __w.document, __w.getComputedStyle.bind(__w), __w.ShadowRoot, __w.Element, __w.HTMLInputElement,
+  __w.HTMLTextAreaElement, __w.HTMLSelectElement, __w.Event);
+let __fem = em, __w = window;
+const __path = [], __fs = [];
+const __off = () => {
+  let x = 0, y = 0, sx = 1, sy = 1;
+  for (const [f, w] of __fs) {
+    const b = f.getBoundingClientRect(), st = w.getComputedStyle(f);
+    const kx = f.offsetWidth ? b.width / f.offsetWidth : 1, ky = f.offsetHeight ? b.height / f.offsetHeight : 1;
+    x += sx * (b.left + (f.clientLeft + (parseFloat(st.paddingLeft) || 0)) * kx);
+    y += sy * (b.top + (f.clientTop + (parseFloat(st.paddingTop) || 0)) * ky);
+    sx *= kx;
+    sy *= ky;
+  }
+  return [x, y, sx, sy];
+};
+for (let k = 0; k < __names.length; k++) {
+  const p = __names[k], d = __w.document;
+  let f = null;
+  if (/^ref_[\w.]+$/.test(p)) f = __fem.get(p);
+  else try { f = d.querySelector(p); } catch (e) { throw new Error(JSON.stringify(p) + " isn't a CSS selector or a ref"); }
+  if (!f) throw new Error('no frame ' + p + ' on the page now: read_page lists the frames');
+  if (!/^I?FRAME$/.test(f.tagName)) throw new Error(p + ' is a ' + f.tagName.toLowerCase() + ', not a frame (an iframe)');
+  __fs.push([f, __w]);
+  let i = 0;
+  while (i < __w.frames.length && __w.frames[i] !== f.contentWindow) i++;
+  __path.push(i);
+  const r = __fem.ref(f);
+  let inner = null;
+  try { inner = f.contentDocument; } catch (e) { inner = null; }
+  if (!inner) {
+    let origin = 'null';
+    try { origin = new URL(f.getAttribute('src') || 'about:blank', d.baseURI).origin; } catch (e) { origin = 'null'; }
+    if (f.hasAttribute('sandbox') && !/allow-same-origin/.test(f.getAttribute('sandbox') || '')) origin = 'null';
+    return {"\u2063cross": {frame: p, ref: r, origin, path: __path, off: __off(), rest: __names.slice(k + 1)}};
+  }
+  __w = f.contentWindow;
+  __fem = __mk(__w, r);
+}
+if (__PATHONLY__) return {"\u2063at": __path};
+const __g = k => { try { const v = __w[k]; return typeof v === 'function' ? v.bind(__w) : v; } catch (e) { return undefined; } };
+const __got = await (async (em, window, self, document, location, history, localStorage, sessionStorage, frames, parent,
+    performance, getComputedStyle, getSelection, scrollTo, scrollBy, innerWidth, innerHeight, scrollX, scrollY) => {
+__BODY__
+})(__fem, __w, __w, __w.document, __g('location'), __g('history'), __g('localStorage'), __g('sessionStorage'),
+  __g('frames'), __g('parent'), __g('performance'), __g('getComputedStyle'), __g('getSelection'), __g('scrollTo'),
+  __g('scrollBy'), __w.innerWidth, __w.innerHeight, __w.scrollX, __w.scrollY);
+return {"\u2063in": __got === undefined ? null : __got, off: __off()};"""  # (body run in a frame of the page:
+# __SPEC__'s, a list of CSS selectors and refs, each a frame inside the one before (a ref: its frames from the top, or
+# from __ROOT__'s, the frame it's run in); its em the frame's own (__PAGE__, PAGE_JS naming its refs after the frame's:
+# FRAME_REF), the frame's window, document and the like in place of the page's; answered with what it gave and where
+# the frame is on the page once it's run (off: [x, y, sx, sy], a point of the frame's at x + sx * its x, CSS pixels), or with only the frames' path (__PATHONLY__: for FRAME_PAGE). A frame
+# from another site: said, with how to reach it, for the engine to run the rest in it if it can)
+FRAME_PAGE = r"""let __w = window;
+for (const i of __PATH__) __w = __w.frames[i];
+const __g = k => { try { const v = __w[k]; return typeof v === 'function' ? v.bind(__w) : v; } catch (e) { return undefined; } };
+return await (async (window, self, document, location, history, localStorage, sessionStorage, frames, parent,
+    performance, getComputedStyle, getSelection, scrollTo, scrollBy, innerWidth, innerHeight, scrollX, scrollY) => {
+__BODY__
+})(__w, __w, __w.document, __g('location'), __g('history'), __g('localStorage'), __g('sessionStorage'),
+  __g('frames'), __g('parent'), __g('performance'), __g('getComputedStyle'), __g('getSelection'), __g('scrollTo'),
+  __g('scrollBy'), __w.innerWidth, __w.innerHeight, __w.scrollX, __w.scrollY);"""  # (body run in the page's own
+# world in the frame at __PATH__ (window.frames' indexes, from FRAME_RUN), the frame's window and document in place of
+# the page's: javascript's)
+
+
+NO_OFFSET = (0.0, 0.0, 1.0, 1.0)  # (where the page is in itself: js's offset)
+
+
+def within(outer, inner):
+    """Where a frame is on the page (js's offset), from where the frame it's in is (outer) and where it is in that
+    one (inner)."""
+    return (outer[0] + outer[2] * inner[0], outer[1] + outer[3] * inner[1], outer[2] * inner[2], outer[3] * inner[3])
+
+
+def frame_parts(msg):
+    """The frames an op works in, outermost first, or None for the page itself: a ref's own (ref_5.3 is in ref_5's
+    frame), else msg's frame (CSS selectors or refs, a frame inside another after " >> ")."""
+    ref = str(msg.get("ref") or "")
+    if ref and "." not in ref and str(msg.get("frame") or "").strip():
+        raise ValueError(f"{ref} is the page's own, not a frame's: a ref inside a frame is ref_N.M, as read_page and "
+                         "find give it (it needs no frame)")
+    if ref:
+        return [ref.rsplit(".", 1)[0]] if "." in ref else None
+    return [p.strip() for p in str(msg.get("frame") or "").split(">>") if p.strip()] or None
+
+
+def another_site(origin):
+    return ("from another site (" + origin + ")" if origin and origin != "null" else
+            "sandboxed (an origin of its own)")
 
 
 def guarded_by(answer):
@@ -258,6 +522,9 @@ el.dispatchEvent(new MouseEvent('contextmenu', {...init, buttons: 2}));
 el.dispatchEvent(new PointerEvent('pointerup', {...init, ...pointer, buttons: 0}));
 el.dispatchEvent(new MouseEvent('mouseup', {...init, buttons: 0}));
 return true"""  # (a right click's events, in a press's order, at x, y with mods: those given before it)
+FRAME_LISTED = "- iframe "  # (read_page listing a frame: what's in it isn't listed, FRAME_NOTE says how to read it)
+FRAME_NOTE = "\n(What's in a frame isn't listed: give frame (its ref) to read_page, find, get_page_text, type, scroll " \
+             "or javascript_tool, and they work in it. Refs inside a frame need no frame.)"
 REPL_THREW = "\u2063threw"  # (what a REPL's run answers when its text throws: its error)
 REPL_RUN = """let __v;
 try { __v = await (async () => {
@@ -321,7 +588,7 @@ class Control:
     TYPE_GAP_MS = 12  # (between characters typed: xdotool type's own pace)
     LOAD_S = 30  # (a page's load waited for this long at most)
     JS_S = 120  # (a script's end waited for this long at most: past what a Bot's tools wait for an answer)
-    SHOT_MAX = wire.CONSTANTS["SHOT_MAX"]  # (a screenshot's longest side: about XGA's, as computer use has it; zoom for
+    SHOT_MAX = wire.CONSTANTS["SHOT_MAX"]  # (a screenshot's longest side, unless its width is asked for: zoom for
     # more)
     ZOOM_MAX = wire.CONSTANTS["ZOOM_MAX"]  # (a zoom's longest side: what a model sees whole)
     NEAR = 1  # (read_page: what's shown, and this many screens above and below it)
@@ -378,9 +645,58 @@ class Control:
             return False
         GLib.timeout_add(100, look)
 
-    def js(self, t, body, answer, then=None, page=False, failed=None):
+    def js(self, t, body, answer, then=None, page=False, failed=None, frame=None, offset=False):
         """body run in t's page (Emission's world, PAGE_JS's em there; page: the page's own world, for javascript):
-        then(result) given what it returned, or the error answered (or given to failed, if there's one)."""
+        then(result) given what it returned, or the error answered (or given to failed, if there's one). frame: in
+        that frame of it instead (frame_parts), its em the frame's own. offset: then(result, (x, y, sx, sy)), where
+        the frame it ran in is on the page once it's run: a point of the frame's at x + sx * its x (CSS pixels)."""
+        if frame:
+            return self.framed(t, body, answer, then, page, failed, frame, offset)
+        ok = then or (lambda v: answer({"result": v}))
+        self.run_in(t, t.web.run_js, body if page else PAGE_JS + body, answer,
+                    (lambda v: ok(v, NO_OFFSET)) if offset else ok, page, failed)
+
+    def framed(self, t, body, answer, then, page, failed, parts, offset, measuring=False):
+        """js's body run in the frame parts name (FRAME_RUN): a frame from another site in the engine's own way, if it
+        has one (run_js_in_frame, by its path from the top), each frame inside it the same; else said it can't.
+        Where a frame from another site was gone through, where the frame is is asked again after (what was run may
+        have scrolled the page)."""
+        fail = failed or (lambda why: answer({"error": why}))
+        ok = then or (lambda v: answer({"result": v}))
+        where = {"path": [], "off": NO_OFFSET, "hops": 0}
+
+        def step(runner, root, parts, page_js, body):
+            code = FRAME_RUN.replace("__SPEC__", json.dumps(parts)).replace("__ROOT__", json.dumps(root)) \
+                .replace("__PATHONLY__", json.dumps(page)).replace("__PAGE__", PAGE_JS.replace(EM_REF, FRAME_REF)) \
+                .replace("__BODY__", "" if page else body)
+            self.run_in(t, runner, page_js + code, answer, lambda v: got(runner, v), False, failed)
+
+        def got(runner, v):
+            if isinstance(v, dict) and FRAME_CROSS in v:
+                c = v[FRAME_CROSS]
+                inside = getattr(t.web, "run_js_in_frame", None)
+                if inside is None:
+                    return fail(f"frame {c['frame']} is {another_site(c['origin'])}: this system's browser can't "
+                                "reach into another site's frame")
+                where["path"] = path = where["path"] + c["path"]
+                where["off"] = within(where["off"], c["off"])
+                where["hops"] += 1
+                return step(lambda code, done, page=False: inside(path, code, done, page=page), c["ref"], c["rest"],
+                            PAGE_JS.replace(EM_REF, f"id = {json.dumps(c['ref'])} + '.' + (++n)"), body)
+            if page:
+                return self.run_in(t, runner, FRAME_PAGE.replace("__PATH__", json.dumps(v[FRAME_AT]))
+                                   .replace("__BODY__", body), answer, ok, True, failed)
+            if not offset:
+                return ok(v[FRAME_IN])
+            if not where["hops"] or measuring:
+                return ok(v[FRAME_IN], within(where["off"], v["off"]))
+            value = v[FRAME_IN]
+            self.framed(t, "return null", answer, lambda _v, off: ok(value, off), False, failed, parts, True, True)
+        step(t.web.run_js, "", parts, PAGE_JS, body)
+
+    def run_in(self, t, runner, code, answer, then, page, failed):
+        """code run by runner (t.web.run_js, or its run in a frame): then(what it gave), or the error answered (or
+        given to failed)."""
         if t.web.view is None or t not in self.win.tabs.values():
             answer({"error": f"tab {t.id} has closed: tabs_context lists the open ones"})
             return
@@ -397,7 +713,7 @@ class Control:
                 value = json.loads(text)
             except ValueError:
                 value = text
-            (then or (lambda v: answer({"result": v})))(value)
+            then(value)
         finish = once(guarded(done, answer))
         # (a script that never settles, a promise nothing resolves: said so once whoever asked has stopped waiting,
         # so its request and connection go, and input queued behind it gets its turn)
@@ -408,20 +724,46 @@ class Control:
             if timer:
                 GLib.source_remove(timer.pop())
             finish(text, why)
-        t.web.run_js(body if page else PAGE_JS + body, ended, page=page)
+        runner(code, ended, page=page)
 
     INPUT = {"click", "drag", "hover", "type", "key", "scroll", "form_input", "navigate", "new_tab", "close_tab",
              "select_tab", "answer_prompt", "resize", "copy", "paste"}  # (what changes the page: done in the order it came)
+
+    DIFFED = {"click", "type", "key", "form_input", "navigate", "wait"}  # (an agent's: answered with what changed)
 
     def run(self, op, msg, answer):
         fn = getattr(self, "op_" + str(op), None)
         if fn is None:
             raise ValueError(f"no such request: {op}")
+        if op in self.DIFFED and not msg.get("from_pane"):
+            fn = self.diffed(fn)
         if op not in self.INPUT:
             return fn(msg, answer)
         self.queue.append((fn, msg, answer))
         if len(self.queue) == 1:
             self.next_input()
+
+    def diffed(self, fn):
+        """fn, its answer saying what changed on screen meanwhile (changed: em.snap before it, em.changes after); if
+        the page can't say (a prompt waiting on it, the tab closed), fn's answer as it is. In the frame it works in,
+        if it does (frame_parts)."""
+        def run(msg, answer):
+            t, frame = self.tab(msg), frame_parts(msg)
+
+            @once
+            def start(sid):
+                def said(reply):
+                    if sid is None or "error" in reply or t.web.view is None or t not in self.win.tabs.values():
+                        return answer(reply)
+                    self.js(t, f"return await em.changes({json.dumps(sid)}, {self.CAME_LINES}, {self.CAME_CHARS})",
+                            lambda _e: answer(reply), lambda text: answer({**reply, "changed": text}),
+                            failed=lambda _w: answer(reply), frame=frame)
+                try:
+                    fn(msg, said)
+                except Exception as e:
+                    answer({"error": str(e) if isinstance(e, (ValueError, OSError)) else f"{type(e).__name__}: {e}"})
+            self.js(t, "return em.snap()", lambda _e: start(None), start, failed=lambda _w: start(None), frame=frame)
+        return run
 
     def next_input(self):
         """The first of what's waiting done (the next once it's answered, whatever the answer), once (doing): this
@@ -553,7 +895,7 @@ class Control:
 
         def shot(pic, view):
             w, h = view["w"], view["h"]
-            scale = min(1.0, self.SHOT_MAX / max(w, h))
+            scale = min(1.0, max(100.0, float(msg["width"])) / w if msg.get("width") else self.SHOT_MAX / max(w, h))
             pw, ph = max(1, round(w * scale)), max(1, round(h * scale))
             image = self.jpeg_of(pic, 0, 0, pic.get_width(), pic.get_height(), pw, ph,
                                  wire.CONSTANTS["SHOT_QUALITY"])
@@ -608,8 +950,10 @@ class Control:
             if off:
                 text += (f"\n(Not listed: {' and '.join(off).replace(' ', ' elements ', 1)}, more than a screen "
                          "from what's shown. Scroll, or find, reaches them.)")
+            if FRAME_LISTED in text:
+                text += FRAME_NOTE
             asked = (t.web.state().get("url") or "", msg.get("filter") or "", msg.get("ref") or "",
-                     msg.get("max_chars") or 0)
+                     msg.get("frame") or "", msg.get("max_chars") or 0)
             seen = (asked, hashlib.sha1(text.encode()).hexdigest())
             if self.reads.get(t.id) == seen:
                 del self.reads[t.id]
@@ -618,25 +962,26 @@ class Control:
             self.reads[t.id] = seen
             answer({**self.describe(t), "page": text})
         self.js(t, f"return em.read({root}, {json.dumps(msg.get('filter') == 'all')}, "
-                   f"{int(msg.get('max_chars') or 30000)}, {json.dumps(near)})", answer, read)
+                   f"{int(msg.get('max_chars') or 30000)}, {json.dumps(near)})", answer, read, frame=frame_parts(msg))
 
     def op_find(self, msg, answer):
         t = self.tab(msg)
         if not str(msg.get("query") or "").strip():
             raise ValueError("find needs a query")
-        self.js(t, f"return em.find({json.dumps(str(msg['query']))}, {int(msg.get('limit') or 20)})",
-                answer, lambda found: answer({**self.describe(t), "found": found}))
+        self.js(t, f"return em.find({json.dumps(str(msg['query']))}, {int(msg.get('limit') or 10)})",
+                answer, lambda got: answer({**self.describe(t), "found": got["found"], **(
+                    {"note": "nothing matches every word: the closest"} if got["partly"] else {})}), frame=frame_parts(msg))
 
     def op_get_text(self, msg, answer):
         t = self.tab(msg)
         cap = int(msg.get("max_chars") or 50000)
-        if (pdf := getattr(t.web, "pdf_text", lambda _cap: None)(cap)) is not None:  # (a PDF in Emission's viewer:
+        if not frame_parts(msg) and (pdf := getattr(t.web, "pdf_text", lambda _cap: None)(cap)) is not None:  # (a PDF in Emission's viewer:
             return self.js(t, pdf, answer, lambda text: answer(  # its text, every page)
                 {**self.describe(t), "text": text}), page=True)
         self.js(t, f"const el = document.querySelector('main, article, [role=main]') || document.body;"
                    f"const t = (el.innerText || ''); return t.length > {cap} ? t.slice(0, {cap}) + "
                    f"'\\n(… ' + (t.length - {cap}) + ' more characters)' : t", answer,
-                lambda text: answer({**self.describe(t), "text": text}))
+                lambda text: answer({**self.describe(t), "text": text}), frame=frame_parts(msg))
 
     def op_javascript(self, msg, answer):
         """text run in the page's own world as a REPL runs it (its last expression's value back, await anywhere): the
@@ -646,7 +991,8 @@ class Control:
         t = self.tab(msg)
         if "text" not in msg:
             return self.js(t, str(msg.get("code") or ""), answer,
-                           lambda value: answer({**self.describe(t), "result": value}), page=True)
+                           lambda value: answer({**self.describe(t), "result": value}), page=True,
+                           frame=frame_parts(msg))
         bodies = repl_bodies(str(msg.get("text") or ""))
 
         def ran(value):
@@ -655,10 +1001,11 @@ class Control:
             answer({**self.describe(t), "result": value})
 
         def run(i):
-            self.js(t, REPL_RUN.replace("BODY", bodies[i]), answer, ran, page=True)
+            self.js(t, REPL_RUN.replace("BODY", bodies[i]), answer, ran, page=True, frame=frame_parts(msg))
 
         def tried(i):  # (where it couldn't be compiled there, each reading run in turn until one isn't a SyntaxError)
-            self.js(t, REPL_RUN.replace("BODY", bodies[i]), answer, ran, page=True, failed=lambda why: (
+            self.js(t, REPL_RUN.replace("BODY", bodies[i]), answer, ran, page=True, frame=frame_parts(msg),
+                    failed=lambda why: (
                 tried(i + 1) if "SyntaxError" in str(why) and i + 1 < len(bodies) else answer({"error": why})))
 
         def chose(got):
@@ -679,7 +1026,9 @@ class Control:
         """then(x, y, covered) for a ref's centre (scrolled to first), or for x and y as the last screenshot had them."""
         if msg.get("ref"):
             self.js(t, f"return await em.centre(em.get({json.dumps(msg['ref'])}))", answer,
-                    lambda c: then(c["x"], c["y"], c.get("covered")))
+                    lambda c, off: then(off[0] + off[2] * c["x"], off[1] + off[3] * c["y"], c.get("covered")),
+                    frame=frame_parts(msg),
+                    offset=True)
         elif msg.get("x") is not None and msg.get("y") is not None:
             scale = 1.0 if msg.get("css") else self.scales.get(t.id, 1.0)  # (css: the page's own pixels)
             then(float(msg["x"]) / scale, float(msg["y"]) / scale, None)
@@ -737,11 +1086,11 @@ class Control:
                                                      GLib.timeout_add(80, lambda: answer(self.describe(t)) and False)))
 
     def op_type(self, msg, answer):
-        """text typed into the focused field (or ref's, focused first), a key press a character at a time, as a
-        keyboard would type it (a character no key here makes: put in as the page's own editing would)."""
+        """text typed into a field (em.aim: ref's, query's, the focused one, the only one on screen; focused first), a
+        key press a character at a time, as a keyboard would type it (a character no key here makes: put in as the
+        page's own editing would)."""
         t, text = self.tab(msg), str(msg.get("text") or "")
-        focus = f"em.get({json.dumps(msg['ref'])}).focus();" if msg.get("ref") else ""
-        left = list(text)
+        left, frame = list(text), frame_parts(msg)
 
         def read_back():
             self.js(t, "const el = em.typed;"
@@ -749,7 +1098,8 @@ class Control:
                        "const v = 'value' in el ? String(el.value) : el.textContent;"
                        "return v.length > 2000 ? v.slice(0, 2000) + '…' : v", answer,
                     lambda value: answer({**self.describe(t), "value": value} if value is not None else
-                                         {**self.describe(t), "note": "the field's gone (the page changed)"}))
+                                         {**self.describe(t), "note": "the field's gone (the page changed)"}),
+                    frame=frame)
 
         @guarded_by(answer)
         def next_char():
@@ -759,20 +1109,21 @@ class Control:
             ch = left.pop(0)
             if not t.web.type_char(ch):
                 self.js(t, f"const ch = {json.dumps(ch)}, el = em.typed;"
-                           "if (!document.execCommand('insertText', false, ch) && el) {"
+                           "if (!(el ? el.ownerDocument : document).execCommand('insertText', false, ch) && el) {"
                            "  if ('value' in el) em.setValue(el, el.value + ch); else el.textContent += ch; }"
                            "return true", answer,
-                        lambda _v: GLib.timeout_add(self.TYPE_GAP_MS, next_char))
+                        lambda _v: GLib.timeout_add(self.TYPE_GAP_MS, next_char), frame=frame)
                 return False
             return True
 
         def ready(_v):
             if next_char():
                 GLib.timeout_add(self.TYPE_GAP_MS, next_char)
-        anywhere = json.dumps(bool(msg.get("anywhere")))
-        self.js(t, focus + "const el = document.activeElement;"
-                f"if (!em.editable(el) && !{anywhere}) throw new Error('nothing to type into is focused: click the "
-                "field, or give its ref'); em.typed = em.editable(el) ? el : null; return true", answer, ready)
+        if msg.get("anywhere"):  # (the Browser page's own keys: wherever the page has them)
+            return self.js(t, "const el = document.activeElement; em.typed = em.editable(el) ? el : null; return true",
+                           answer, ready, frame=frame)
+        self.js(t, f"em.typed = em.aim({json.dumps(msg.get('ref') or None)}, {json.dumps(msg.get('query') or None)});"
+                   "return true", answer, ready, frame=frame)
 
     def op_copy(self, msg, answer):
         """The text for a watcher's own clipboard (its ⌘C or Ctrl+C): what the page's own copy (cut: cut) handler
@@ -867,8 +1218,11 @@ class Control:
                 answer({"scrolled": [dx, dy]})
             return self.point(t, msg, answer, turned)
 
-        def at(x, y, _c):
+        frame, off = frame_parts(msg), list(NO_OFFSET)  # (where the frame is on the page: the scripts' x, y the frame's)
+
+        def at(sid, x, y):
             self.pointed(msg, t, "scroll", x, y, dx=dx, dy=dy)
+            fx, fy = (x - off[0]) / (off[2] or 1), (y - off[1]) / (off[3] or 1)
 
             def chosen(inner):
                 how = "wheel"
@@ -879,26 +1233,58 @@ class Control:
                     how = "script"
                     extra = f"s.scrollBy({{left: {dx}, top: {dy}, behavior: 'instant'}});"
                 GLib.timeout_add(250, guarded(lambda: self.js(
-                    t, under.format(x=x, y=y) + extra + "await em.sleep(120);"
-                    f"const came = em.came(em.seen || new Set(), {self.CAME_LINES}, {self.CAME_CHARS});"
-                    "em.seen = null;"
+                    t, under.format(x=fx, y=fy) + extra + "await em.sleep(120);"
+                    f"const came = await em.changes({json.dumps(sid)}, {self.CAME_LINES}, {self.CAME_CHARS}, true);"
                     "return {where: {x: s.scrollLeft, y: s.scrollTop, height: s.scrollHeight, inner}, came}", answer,
                     lambda got: answer({**self.describe(t), "scrolled": got["where"], "by": how,
-                                        "in_view": in_view(got["came"])})) and False, answer))
-            self.js(t, under.format(x=x, y=y) + "return inner", answer, chosen)
-
-        def in_view(came):
-            if not came["lines"]:
-                return "Nothing new came into view."
-            more = f"\n(… and {came['more']} more: read_page lists them)" if came["more"] else ""
-            return "Came into view:\n" + "\n".join(came["lines"]) + more
+                                        "in_view": got["came"]}), frame=frame) and False, answer))
+            self.js(t, under.format(x=fx, y=fy) + "return inner", answer, chosen, frame=frame)
         # (what's in view first: before a ref's element is scrolled to, which may bring things into view itself)
-        if msg.get("ref") or msg.get("x") is not None:
-            self.js(t, "em.seen = new Set(em.onscreen()); return true", answer,
-                    lambda _v: self.point(t, msg, answer, at))
-        else:
-            self.js(t, "em.seen = new Set(em.onscreen()); return {x: innerWidth / 2, y: innerHeight / 2}", answer,
-                    lambda c: at(c["x"], c["y"], None))
+        def seen(c, where):
+            off[:] = where
+            if msg.get("ref") or msg.get("x") is not None:  # (where the frame is once ref's been scrolled to)
+                return self.point(t, msg, answer, lambda x, y, _c: self.js(
+                    t, "return null", answer, lambda _v, now: (off.__setitem__(slice(None), now), at(c["sid"], x, y)),
+                    frame=frame, offset=True))
+            at(c["sid"], where[0] + where[2] * c["x"], where[1] + where[3] * c["y"])
+        self.js(t, "return {sid: em.snap(), x: innerWidth / 2, y: innerHeight / 2}", answer, seen, frame=frame,
+                offset=True)
+
+    WAIT_S, WAIT_MAX_S = 10, 30  # (wait's timeout if none's given, and at most: well inside the host's wait)
+
+    def op_wait(self, msg, answer):
+        """seconds gone by; or until ref's element, a selector's or text is shown on the page (gone: until it isn't),
+        looked for every 200 ms (a page loaded meanwhile looked at too), timeout seconds at most."""
+        t = self.tab(msg)
+        want = next(({k: str(msg[k])} for k in ("ref", "selector", "text") if msg.get(k)), None)
+        started = GLib.get_monotonic_time()
+
+        def waited():
+            return round((GLib.get_monotonic_time() - started) / 1e6, 1)
+        if want is None:
+            s = min(max(float(msg["seconds"] if msg.get("seconds") is not None else 1), 0.0), self.WAIT_MAX_S)
+            GLib.timeout_add(int(s * 1000), guarded(lambda: answer({**self.describe(t), "waited": waited()})
+                                                    and False, answer))
+            return
+        timeout = float(msg.get("timeout") or 0)
+        timeout = min(timeout if timeout > 0 else self.WAIT_S, self.WAIT_MAX_S)
+        gone = bool(msg.get("gone"))
+        what = next(iter(want.values()))
+
+        def again():
+            if t.web.view is None or t not in self.win.tabs.values():
+                return answer({"error": f"tab {t.id} has closed: tabs_context lists the open ones"})
+            if waited() >= timeout:
+                return answer({"error": f"{what!r} was still there after {timeout:g} s" if gone else
+                               f"{what!r} didn't show in {timeout:g} s"})
+            GLib.timeout_add(200, guarded(lambda: check() and False, answer))
+
+        def check():
+            self.js(t, f"return em.met({json.dumps(want)})", lambda _e: again(),
+                    lambda met: answer({"error": met}) if isinstance(met, str) else
+                    answer({**self.describe(t), "waited": waited()}) if bool(met) != gone else again(),
+                    failed=lambda _w: again(), frame=frame_parts(msg))
+        check()
 
     def op_console(self, msg, answer):
         """What the page has said in its console (and its errors), newest last: pattern, a regular expression, only
@@ -996,7 +1382,7 @@ class Control:
                 "if (!['INPUT', 'TEXTAREA'].includes(el.tagName)) throw new Error(" + json.dumps(str(msg["ref"])) +
                 " + ' is a ' + el.tagName.toLowerCase() + ', not a field');"
                 "em.setValue(el, String(v ?? '')); return el.value", answer,
-                lambda value: answer({**self.describe(t), "value": value}))
+                lambda value: answer({**self.describe(t), "value": value}), frame=frame_parts(msg))
 
     # (a page's own prompts: alert, confirm, prompt, a site's sign-in, files to upload)
 

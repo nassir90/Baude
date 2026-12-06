@@ -339,7 +339,11 @@ fun GitPage(hostId: String, sid: String, here: Boolean, openPage: (String) -> Un
         }
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(if (state.reading) Wording.Git.readingHistory else shortPath(hostId, (if (repo) page!!.top else null) ?: cwd.orEmpty()),
+            // (the repository, said only when it isn't the chat's own folder: the status line says that one)
+            val top = if (repo) page!!.top else null
+            Text(if (state.reading) Wording.Git.readingHistory
+                else if (top != null && top.trimEnd('/') == cwd.orEmpty().trimEnd('/')) ""
+                else shortPath(hostId, top ?: cwd.orEmpty()),
                 style = Type.body, color = c.dim, maxLines = 1, overflow = TextOverflow.StartEllipsis, modifier = Modifier.weight(1f))
             IconButton(Adwaita.ViewListBullet, Wording.Git.showEveryBranch,
                 background = if (state.every) c.fg.copy(alpha = 0.10f) else null) {

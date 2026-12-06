@@ -52,7 +52,8 @@ Models: each member's providers (local_providers: Ollama, an OpenAI-compatible s
 MLX models) are in its record. One that serves HTTP (it has a base_url) is run from any member through that member's
 own host process's Proxy, on 127.0.0.1 with a key, which carries each request to the member that has the provider
 (infer {provider, method, path, headers, body} -> infer_head {status, headers}, infer_data {data}..., infer_end) and
-the answer back as it comes. A program's (apple-claude, pi-claude) runs where it is: a chat started on that member.
+the answer back as it comes: MLX's too, its one server (mlxserver) started there for it if it isn't running. A
+program's (apple-claude) runs where it is: a chat started on that member.
 
 A model's files come the same way (files {method, path, headers} -> infer_head, infer_data..., infer_end: what
 modelfiles.serve has of them there, read-only): through the Proxy at {url}/files/<member>/... with its key (where a
@@ -80,7 +81,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from baudelib import atomicfile, ed25519, models, selfupdate, wire, wording
+from baudelib import atomicfile, ed25519, mlxserver, models, selfupdate, wire, wording
 
 RETRY_S = (2, 10, 30, 120, 300)  # a link that's dropped, or couldn't be made, is tried again after these
 OFF_S = 30  # (one the other end's deactivated this host on: tried again this often)
@@ -156,7 +157,7 @@ def namespace(key, member):
 
 
 def agents(path=None):
-    """Other members' providers that serve no API (Apple's, MLX's), whose models run there as agents (agentproxy):
+    """Other members' providers that serve no API (Apple's), whose models run there as agents (agentproxy):
     [{provider, provider_name, host (the member's id), host_name, models: [{value, displayName, window, tools, input,
     thinking}]}], from the file this machine's host process keeps (endpoints'). [] if it isn't running."""
     return [a for a in _kept(path).get("agents") or [] if isinstance(a, dict) and wire.is_id(a.get("host"))]
@@ -191,7 +192,7 @@ def local_providers():
             found.append({"id": "apple", "kind": "apple", "name": "Apple on-device", "base_url": None,
                           "models": [models.APPLE_MODEL]})
         if pi := models.local_models():
-            found.append({"id": "mlx", "kind": "mlx", "name": "MLX", "base_url": None, "models": pi})
+            found.append({"id": "mlx", "kind": "mlx", "name": "MLX", "base_url": mlxserver.base_url(), "models": pi})
     return [p for p in found if isinstance(p, dict) and is_provider_id(p.get("id"))]
 
 
@@ -1520,6 +1521,30 @@ class Mesh:
             body = base64.b64decode(msg.get("body") or "") if method == "POST" else None
         except ValueError:
             return reply("error", error="its body isn't base64")
+        user = None
+        if p.get("kind") == "mlx" and method == "POST":  # (its one server, started for a request to it if no chat
+            # here has: it stops once it's idle. A look, GET, doesn't start it)
+            try:
+                want = json.loads(body or b"{}").get("model")
+            except (ValueError, AttributeError):
+                want = None
+            if want not in {m.get("id") for m in p.get("models") or []}:  # (only a model it has told the mesh of)
+                return reply("error", error=f"{p['name']} on {self.server.me['name']} has no model {want!r}")
+            user = f"mesh{secrets.token_hex(6)}"
+            gone = lambda: getattr(getattr(conn, "channel", None), "closed", False)  # noqa: E731
+            try:
+                mlxserver.join(user, cancelled=gone)
+            except (RuntimeError, OSError) as e:
+                mlxserver.leave(user)
+                return reply("error", error=f"{p['name']} on {self.server.me['name']}: {e}")
+        try:
+            self._forward(p, reply, conn, method, path, body, headers)
+        finally:
+            if user:
+                mlxserver.leave(user)
+
+    def _forward(self, p, reply, conn, method, path, body, headers):
+        """An infer's request to its provider's server here, its answer sent back as it comes."""
         request = urllib.request.Request(p["base_url"].rstrip("/") + path, data=body, method=method, headers=headers)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # (straight to it, no proxy between)
         try:

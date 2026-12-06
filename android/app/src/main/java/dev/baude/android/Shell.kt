@@ -368,8 +368,14 @@ fun BottomBar(pages: List<Page>, current: Int, modifier: Modifier = Modifier, pi
     if (skin != null) { ShelfBar(skin, pages, current, modifier, pick); return }
     LocalSkin.current?.takeIf { it.look("bottomBar") == "orbs" }?.let { OrbBar(it, pages, current, modifier, pick); return }
     val strip = rememberStrip(current)
-    Box(modifier.fillMaxWidth().background(c.frame).navigationBarsPadding(), contentAlignment = Alignment.Center) {
-        Row(Modifier.horizontalScroll(strip.scroll).padding(horizontal = 6.dp, vertical = 6.dp),
+    val over = LocalSkin.current?.takeIf { c.frame.alpha == 0f && ThemeScene.active.value?.scene != null } // (the
+    // scene behind it, the page's frame clear over it: on the skin's panel)
+    Box(modifier.fillMaxWidth().background(if (over != null) androidx.compose.ui.graphics.Color.Transparent else c.frame)
+        .navigationBarsPadding(), contentAlignment = Alignment.Center) {
+        OnPanel(over, "bottomBar") {
+        val c = LocalBaude.current
+        Row(Modifier.then(if (over != null) Modifier.padding(horizontal = 6.dp, vertical = 3.dp).panel(over, "bottomBar") else Modifier)
+            .horizontalScroll(strip.scroll).padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             pages.forEachIndexed { i, p ->
                 val on = i == current
@@ -382,6 +388,7 @@ fun BottomBar(pages: List<Page>, current: Int, modifier: Modifier = Modifier, pi
                         overflow = TextOverflow.Ellipsis)
                 }
             }
+        }
         }
     }
 }

@@ -12,7 +12,6 @@ import os
 import re
 import shutil
 import socket
-import struct
 import weakref
 import subprocess
 import sys
@@ -45,7 +44,7 @@ from widgets import empty_label, scroll_end  # noqa: E402
 import pointers  # noqa: E402
 from baudelib import tokens  # noqa: E402  (a diff's green and red: schema/tokens)
 from baudelib import paths  # noqa: E402
-from baudelib import atomicfile, deps, wire, wording  # noqa: E402
+from baudelib import atomicfile, deps, imagehead, wire, wording  # noqa: E402
 import gitread  # noqa: E402
 from gitread import (  # noqa: E402,F401  (what's read, with no GTK: a host answers with it too)
     AVATAR_ASK, GIT_FIND_LIMIT, GIT_LOG_LIMIT, GIT_MERGE_LIMIT, _CHAT_GIT, _CHAT_PR_CODE, _CHAT_PR_NAMED, _CHAT_PR_URL,
@@ -119,6 +118,7 @@ AVATAR_MAX_BYTES = 1_000_000    # a picture bigger than this isn't taken (at the
 
 
 AVATAR_MAX_SIDE = 1024          # nor one wider or taller than this, said by its header before anything decodes it
+AVATAR_KINDS = ("image/png", "image/jpeg", "image/gif")  # (an SVG, a web page: not taken)
 
 
 AVATAR_CACHE_BYTES = 30_000_000  # the cache folder in all (past this, or AVATAR_CACHE_FILES, the oldest go)
@@ -153,30 +153,11 @@ def avatar_file(*key):
     return os.path.join(avatar_folder(), hashlib.sha1("\0".join(key).encode()).hexdigest())
 
 
-def avatar_size(data):
-    """(width, height) of a PNG, JPEG or GIF, from its header alone, or None for anything else (an SVG, a web page)."""
-    try:
-        if data[:8] == b"\x89PNG\r\n\x1a\n" and data[12:16] == b"IHDR":
-            return struct.unpack(">II", data[16:24])
-        if data[:6] in (b"GIF87a", b"GIF89a"):
-            return struct.unpack("<HH", data[6:10])
-        if data[:3] == b"\xff\xd8\xff":
-            i = 2
-            while data[i] == 0xFF:
-                marker = data[i + 1]
-                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):  # (a frame's start says its size)
-                    height, width = struct.unpack(">HH", data[i + 5:i + 9])
-                    return width, height
-                i += 1 if marker == 0xFF else 2 + struct.unpack(">H", data[i + 2:i + 4])[0]
-    except (IndexError, struct.error):
-        pass
-    return None
-
-
 def avatar_picture(data):
     """A texture of what was read, if it's a real picture of a sane size (asked before GDK sees it, which would take
     an SVG or a picture too big to decode), and whole. Else None."""
-    size = avatar_size(data) if data and len(data) <= AVATAR_MAX_BYTES else None
+    mime = imagehead.mime_of(data) if data and len(data) <= AVATAR_MAX_BYTES else None
+    size = imagehead.size_of(data, mime) if mime in AVATAR_KINDS else None
     if not size or not all(0 < side <= AVATAR_MAX_SIDE for side in size):
         return None
     try:
@@ -942,7 +923,9 @@ class GitPage(Gtk.Stack):
             self.show_list()
             return False
         self.picker.set_visible(True)
-        self.where.set_label(pretty_path(self.top))
+        # (the repository, said only when it isn't the chat's own folder: the status line says that one)
+        same = os.path.realpath(self.top) == os.path.realpath(res["folder"] or "")
+        self.where.set_label("" if same else pretty_path(self.top))
         self.checkouts, self.revs, self.chat = res["checkouts"], res["picked"], res["chat"]
         self.branches_later = (res["branches"], res["picked"])
         if not self.branch_list.get_visible():  # (open, it's what you're choosing: read again once it's closed)
@@ -1344,7 +1327,10 @@ class GitPage(Gtk.Stack):
         text.append(row.line)
         meta = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END)
         meta.add_css_class("caption")
-        say_time(meta, c["at"], after=f" · {html.escape(c['author'])}" + git_delta_markup(c), markup=True)
+        # (who, and how many files: under the pointer anywhere on the row but its time)
+        box.set_tooltip_text(" · ".join(x for x in (c["author"], c["files"] and wording.say("git.in_files", n=c["files"]))
+                                        if x))
+        say_time(meta, c["at"], after=git_delta_markup(c), markup=True)
         meta.set_opacity(0.75)
         text.append(meta)
         box.append(text)
@@ -1539,14 +1525,13 @@ class GitPage(Gtk.Stack):
 
     @staticmethod
     def when_markup(d):
-        """The author (their GitHub profile, if they're known there) · when, in full · the commit (on GitHub, if
-        pushed)."""
+        """The author (their GitHub profile, if they're known there) · when, in full (the commit on GitHub, if pushed;
+        its sha is the page's header)."""
         e = html.escape
         who = f'<a href="{e("https://github.com/" + d["login"])}">{e(d["author"])}</a>' if d.get("login") else \
             e(d["author"])
-        short = f"<tt>{e(d['sha'][:9])}</tt>"
-        when = f"{who} · {e(git_full_when(d['at']))} · " + (f'<a href="{e(d["url"])}">{short}</a>' if d.get("url")
-                                                             else short)
+        made = e(git_full_when(d["at"]))
+        when = f"{who} · " + (f'<a href="{e(d["url"])}">{made}</a>' if d.get("url") else made)
         if d["committer"] != d["author"] or abs(d["ct"] - d["at"]) > 60:  # (rebased, amended or applied by another)
             when += ('\n<span alpha="70%">' + wording.say("git.committed_by", committer=e(d["committer"]),
                                                            when=e(git_full_when(d["ct"]))) + "</span>")
@@ -1626,9 +1611,8 @@ def git_ahead_behind(ahead, behind):
 
 
 def git_delta_markup(c):
-    """A log row's change: · +12 −3 in 2 files (nothing for a commit that changed nothing)."""
+    """A log row's change: · +12 −3 (nothing for a commit that changed nothing)."""
     if not c["files"]:
         return ""
     return (f' · <span foreground="{GIT_ADDED}">' + wording.say("git.added", n=c["added"]) + "</span> "
-            f'<span foreground="{GIT_REMOVED}">' + wording.say("git.removed", n=c["removed"]) + "</span> "
-            + wording.say("git.in_files", n=c["files"]))
+            f'<span foreground="{GIT_REMOVED}">' + wording.say("git.removed", n=c["removed"]) + "</span>")

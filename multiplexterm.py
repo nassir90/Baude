@@ -159,6 +159,9 @@ class Terminal(Gtk.Overlay):
         self.pid, self.status, self.id, self.changed, self.started = None, None, None, time.monotonic(), time.time()
         self.bot = None  # (the Bot at its tools here last: {id, name})
         self.bot_at = self.typed_at = 0.0  # (when a Bot's tools, and its user's keys, were last at it)
+        self.ready_at = None  # (when its program could first be typed to: what's typed before then is held till it)
+        self.held = b""
+        self.output_from = None  # (the row what a Bot's tools last ran in it writes from, past its echo: for wait)
         self.vte = Vte.Terminal(hexpand=True, vexpand=True, scrollback_lines=SCROLLBACK, scroll_on_output=False,
                                 scroll_on_keystroke=True, pointer_autohide=True, allow_hyperlink=True)
         shortcuts(self, {"c": lambda: self.vte.copy_clipboard_format(Vte.Format.TEXT),
@@ -212,6 +215,15 @@ class Terminal(Gtk.Overlay):
                 self.on_exit(self, -1)
             return
         self.pid = pid
+        self.started_typing()
+
+    def started_typing(self):
+        """Its program can be typed to: what was typed before, sent."""
+        self.ready_at = time.monotonic()
+        held, self.held = self.held, b""
+        if held:
+            self.send_input(held)
+        return False
 
     def _changed(self, *_):
         self.changed = time.monotonic()
@@ -351,7 +363,28 @@ class Terminal(Gtk.Overlay):
     def type(self, text):
         if self.status is not None:
             raise ValueError(f"{self.id}'s program has ended (exit status {self.status})")
-        self.vte.feed_child(text.replace("\r\n", "\r").replace("\n", "\r").encode())
+        data = text.replace("\r\n", "\r").replace("\n", "\r").encode()
+        if self.ready_at is None:
+            self.held += data
+        else:
+            self.send_input(data)
+
+    def send_input(self, data):
+        self.vte.feed_child(data)
+
+    def answer_row(self, text):
+        """The row a line typed now (text, then Enter) has its answer from: the one after its echo, as wide as it is
+        from the cursor. None for text of several lines."""
+        text = text.replace("\r\n", "\n").replace("\r", "\n").removesuffix("\n")
+        if "\n" in text:
+            return None
+        col, row = self.vte.get_cursor_position()
+        return row + (col + len(text)) // max(1, self.vte.get_column_count()) + 1
+
+    def written_since(self, row):
+        """Its text from row on (the scrollback's first kept, if that's gone), a line each."""
+        first, _top, end = self.rows()
+        return "\n".join(self.lines(max(first, row, end - READ_MOST), end))
 
     def keys(self, keys):
         for k in keys.split():
@@ -407,6 +440,7 @@ class HostedTerminal(Terminal):
                     GLib.idle_add(self._out, base64.b64decode(r.get("data") or ""))
                 elif op == "terminal_opened":
                     self.host_id = r.get("id")
+                    GLib.idle_add(self.started_typing)
                 elif op == "terminal_end":
                     return GLib.idle_add(self._ended, r.get("status"), r.get("said"))
                 elif op == "error":
@@ -465,10 +499,8 @@ class HostedTerminal(Terminal):
             GLib.source_remove(self.resizing)
             self.resizing = None
 
-    def type(self, text):
-        if self.status is not None:
-            raise ValueError(f"{self.id}'s program has ended (exit status {self.status})")
-        self.send({"op": "terminal_in", "data": _b64(text.replace("\r\n", "\r").replace("\n", "\r").encode())})
+    def send_input(self, data):
+        self.send({"op": "terminal_in", "data": _b64(data)})
 
     def title(self):
         try:
@@ -647,6 +679,7 @@ class Terminals:
             term = self.opener(argv, cwd, msg.get("title") if isinstance(msg.get("title"), str) else None,
                                bool(msg.get("show")))
             self.touched(term, msg)
+            term.output_from = 0
             return self.settled(term, lambda: {**term.info(self.app), **term.screen()}, answer, start=True)
         term = self.find(msg.get("terminal"))
         self.touched(term, msg)
@@ -656,11 +689,13 @@ class Terminals:
             text = msg.get("text")
             if not isinstance(text, str):
                 raise ValueError("type needs text")
+            term.output_from = term.answer_row(text) if msg.get("enter") or text.endswith(("\n", "\r")) else None
             term.type(text + ("\r" if msg.get("enter") else ""))
             return self.settled(term, lambda: term.screen(), answer)
         if op == "key":
             if not isinstance(msg.get("keys"), str) or not msg["keys"].strip():
                 raise ValueError("key needs keys")
+            term.output_from = None
             term.keys(msg["keys"])
             return self.settled(term, lambda: term.screen(), answer)
         if op == "wait":
@@ -682,7 +717,9 @@ class Terminals:
 
         def check():
             now = time.monotonic()
-            quiet = now - max(term.changed, began) >= SETTLE_S and (not start or term.changed > began)
+            quiet = now - max(term.changed, began) >= SETTLE_S and \
+                (not start or term.ready_at is not None and (term.changed > max(began, term.ready_at) or
+                                                             term.screen()["screen"].strip()))
             if quiet or now - began > SETTLE_MOST_S or term.status is not None:
                 answer(said())
                 return False
@@ -700,14 +737,18 @@ class Terminals:
         quiet = float(msg.get("quiet") or (0 if pattern else 2))
         timeout = min(float(msg.get("timeout") or 30), multiplexlink.WAIT_MOST_S)
         began = time.monotonic()
-        seen = term.screen()["screen"]  # (a match there already counts only once the screen's changed)
-        already = bool(pattern and pattern.search(seen))
+        seen = term.screen()["screen"]  # (a match there already counts only once the screen's changed; one in what
+        already = bool(pattern and pattern.search(seen))  # the line a Bot ran last wrote, past its echo, at once)
+        since = term.output_from
 
         def check():
             now = time.monotonic()
             got = term.screen()
             why = None
-            if pattern is not None and (m := pattern.search(got["screen"])) and (not already or got["screen"] != seen):
+            if pattern is not None and since is not None:
+                if m := pattern.search(term.written_since(since)):
+                    why = {"matched": m.group(0)}
+            elif pattern is not None and (m := pattern.search(got["screen"])) and (not already or got["screen"] != seen):
                 why = {"matched": m.group(0)}
             if why is None and quiet and now - max(term.changed, began) >= quiet:
                 why = {"quiet_for_s": quiet}

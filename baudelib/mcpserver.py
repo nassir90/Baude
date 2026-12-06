@@ -15,6 +15,11 @@ def failed(e):
     return {"content": [{"type": "text", "text": f"{type(e).__name__}: {e}"}], "isError": True}
 
 
+def image(data, mime):
+    """A picture (data: its base64) as MCP content (and ACP's, which is MCP's)."""
+    return {"type": "image", "data": data, "mimeType": mime}
+
+
 def serve(name, title, tools, call, rfile=None, wfile=None, threads=False, started=None):
     """tools(): the tools it lists; call(tool, args, cancel): a call's result (None: nothing said), cancel the event a
     notifications/cancelled for it sets (a call cancelled isn't answered). threads: each call on a thread of its own

@@ -94,7 +94,7 @@ class Settings(Adw.PreferencesDialog):
         self.version_row = update.version_row()
         group.add(self.version_row)
         spell = theming.settings_switch("Check Spelling", spelling.about(), "win.spellcheck")
-        spelling.when_made(lambda: spell.set_subtitle(spelling.about()))  # (said once it's known)
+        spelling.when_made(lambda: spell.set_subtitle(spelling.about() or ""))  # (said once it's known)
         group.add(spell)
         group.add(theming.settings_switch("Include glossary and chats in backup",
                                           paths.tilde(backup_zip()),
@@ -200,6 +200,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         side = self.books = Adw.ToolbarView(top_bar_style=Adw.ToolbarStyle.FLAT, width_request=FixedWidth.LEAST)
         side.add_css_class("record-books")
         side.add_css_class("baude-frame")  # (the frame, as the bars and the right bar are: theming.CSS)
+        side.add_css_class("baude-sidebar")  # (a theme's CSS, and its scene's glass, as Baude's sidebar)
         side_toggle = self._sidebar_toggle()
         books = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         books.add_css_class("session-sidebar")  # (Baude's look: its group headers, its compact rows)
@@ -439,6 +440,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.chat = RecordChat(self)
         self.apply_zoom()
         self.right_stack = Adw.ViewStack(vexpand=True)
+        self.right_stack.add_css_class("side-pages")  # (on glass over a scene, as Baude's side panel: themeskin)
         widgets.ensure_icons()  # (baude-meta-symbolic, baude-claude-symbolic: Baude's own icons)
         self.right_stack.add_titled_with_icon(self.chat, "meta", meta.NAME, "baude-meta-symbolic")
         self.add_viewer_pages(self.right_stack, code=False)  # (Files and Git; code opens in a tab: show_code)
@@ -457,9 +459,7 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         head.pack_end(menu_btn)
         head.pack_end(self.right_toggle)
         self.content_stack = Gtk.Stack()
-        none = Adw.StatusPage(icon_name="system-users-symbolic", title=f"Make a {book()}",
-                              description=f"A {book()} is your notes on a subject; {meta.NAME}, in the right bar, "
-                                          "reads them and AI prose with you, and organises them.")
+        none = Adw.StatusPage(icon_name="system-users-symbolic", title=f"Make a {book()}")
         b = Gtk.Button(label=f"New {book()}", halign=Gtk.Align.CENTER)
         b.add_css_class("pill")
         b.add_css_class("suggested-action")
@@ -497,14 +497,13 @@ class Window(RecordHosts, Adw.ApplicationWindow, feedback.FeedbackHost, viewers.
         self.set_content(self.toasts)
         # (where a theme's scene goes, behind it all: themescene, made only with one drawn. The notes on glass; its
         # stage while no notebook's open)
-        self.scene_hooks = {"host": host, "stage": lambda: self.content_stack, "items": None, "open": None,
-                            "shot": lambda: "home" if self.content_stack.get_visible_child_name() in ("none", "empty")
-                            else "chat",
-                            "glass": lambda shot: ([(self.content_stack, 0)] if shot == "chat" else []) +
-                            [(self.paned.get_end_child(), 0)]}
-        if (look := sys.modules.get("themelook")) is not None and (pkg := look.package()) is not None and pkg.scene:
-            import themescene
-            themescene.attach(self, pkg)
+        import themescene
+        themescene.hook(self, {"host": host, "stage": lambda: self.content_stack, "items": None, "open": None,
+                               "shot": lambda: "home" if self.content_stack.get_visible_child_name() in (
+                                   "none", "empty") else "chat",
+                               "glass": lambda shot, panes=True: [(self.books, 0)] +
+                               ([(self.content_stack, 0)] if shot == "chat" and panes else []) +
+                               [(self.paned.get_end_child(), 0)]})
         self.fill_sidebar()
         chats = list(self.store.chats)  # (taken first: showing a notebook keeps what's open, and none is yet)
         if rows := self.book_rows():

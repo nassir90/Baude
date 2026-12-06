@@ -101,7 +101,8 @@ class BrowserActivity : ComponentActivity() {
         stage.overlay.k = resources.displayMetrics.density
         browser = Browser(this, name, stage)
         control = Control(browser, assets.open("emission/page.js").reader().readText(),
-            assets.open("emission/repl.js").reader().readText(), stage.overlay.pointer) { stage.overlay.kick() }
+            assets.open("emission/repl.js").reader().readText(), assets.open("emission/frame.js").reader().readText(),
+            assets.open("emission/frame-page.js").reader().readText(), stage.overlay.pointer) { stage.overlay.kick() }
         browser.early = control.early
         browser.changed = { t, how -> // (a page's own: a tab a click opened, or one it closed)
             if (!byHand && busy == 0) hand += if (how == "opened") "a page opened ${t.id}" else "a page closed ${t.id}"

@@ -648,6 +648,90 @@ def _(app):
     return win
 
 
+def refs_folder():
+    """A small repository for the @ and ⌘K scenes' names: a few files and folders, two branches, a commit."""
+    import subprocess
+    folder = os.path.join(T.TMP, "net", "release-tools")
+    if not os.path.isdir(os.path.join(folder, ".git")):
+        for path, text in {"README.md": "# Release tools\n", "release/notes.py": "def notes():\n    pass\n",
+                           "release/changelog.md": "# 2.4\n", "docs/releasing.md": "Steps\n",
+                           "tokenizer/fast_loop.py": "LOOP = 1\n"}.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, path)), exist_ok=True)
+            with open(os.path.join(folder, path), "w") as f:
+                f.write(text)
+        who = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.com"]
+        for args in (["init", "-q", "-b", "main"], [*who, "add", "."], [*who, "commit", "-qm", "Release notes tool"],
+                     ["branch", "release/2.4"]):
+            subprocess.run(["git", "-C", folder, *args], check=True, capture_output=True)
+    return folder
+
+
+def refs_window(app):
+    """lab-mac's Bots (Juniper, Fern) and sub-Bot (Release QA), and a chat here in refs_folder: what the @ list and
+    ⌘K both list."""
+    network_fixture()
+    baude.save_settings(new_session_host=None, sidebar_groups=None)
+    win = app.window(opts(cwd=refs_folder()))
+    T.wait_for(lambda: session_row(win, NET["ids"]["Write the release notes for 2.4"]) is not None,
+               "the network's sessions", 30)
+    lab_bots(win)
+    sub_bot(win)
+    T.pump(0.5)
+    return win
+
+
+def refs_at(win, typed, pick=None):
+    """@ typed in the chat's box, then typed (a letter at a time), pick picked."""
+    buf = win.input.get_buffer()
+    for text in ("Ask ", "@", *typed):
+        buf.insert_at_cursor(text)
+        T.pump(0.05)
+    names = win.panel.meta.names
+    T.wait_for(lambda: win.refs.visible() and any(it.get("kind") != "chat" for it in win.refs.shown) and
+               not names.busy, "@'s list, the folder's names in it", 30)
+    T.pump(0.5)
+    if pick is not None:
+        win.refs.picks.move(next(i for i, it in enumerate(win.refs.shown) if it["surface"] == pick))
+    T.pump(0.8)
+    return win
+
+
+def refs_palette(win, typed, pick=None):
+    """⌘K over the window, typed in its search, pick picked."""
+    from refpopovers import RefPalette
+    palette = RefPalette(win)
+    palette.present(win)
+    T.wait_for(lambda: win.get_visible_dialog() is palette and not palette.space.busy and
+               any(it.get("kind") != "chat" for it in palette.space.items()), "⌘K's list", 30)
+    palette.entry.set_text(typed)
+    T.pump(0.8)
+    if pick is not None:
+        palette.selection.set_selected(palette.shown().index(pick))
+    T.pump(0.8)
+    return win
+
+
+@scene("55y1-refs-at", "@ in a chat's box, nothing typed: the chats (newest first), the Bots with their pictures, "
+                       "the sub-Bot, then the folder's files and branches; Juniper picked")
+def _(app):
+    return refs_at(refs_window(app), "", "Juniper")
+
+
+@scene("55y2-refs-palette", "⌘K in the same window, nothing typed: the same names as @ lists them; Juniper picked")
+def _(app):
+    return refs_palette(refs_window(app), "", "Juniper")
+
+
+@scene("55y3-refs-at-typed", "@rel typed: the chats, Bots, files and branches that match, the typed letters lit")
+def _(app):
+    return refs_at(refs_window(app), "rel")
+
+
+@scene("55y4-refs-palette-typed", "⌘K with rel typed: the same matches as @rel, the typed letters lit")
+def _(app):
+    return refs_palette(refs_window(app), "rel")
+
+
 @scene("55w-network-make-bot", "Right-click a chat on lab-mac → Promote: its picture, Choose Picture, and the "
                                "Bot's name, the chat's title to keep or type over")
 def _(app):

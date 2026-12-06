@@ -36,7 +36,7 @@ with open(FAKE, "w") as f:
 os.chmod(FAKE, 0o755)
 os.environ["BAUDE_CLAUDE"] = FAKE
 
-from baudelib import inbox, wire  # noqa: E402
+from baudelib import imagehead, wire  # noqa: E402
 from baudelib.server import Server  # noqa: E402
 
 PNG = base64.b64decode(  # (a 2×1 picture)
@@ -154,13 +154,13 @@ def mp4_clip(width, height, turned=False, version=0):
 
 def main():
     mp4 = b"\0\0\0\x18ftypisom\0\0\0\0isom"
-    assert inbox.size_of(mp4, "video/mp4") == (None, None)
-    assert inbox.size_of(mp4_clip(1280, 720), "video/mp4") == (1280, 720)
-    assert inbox.size_of(mp4_clip(1280, 720, version=1), "video/mp4") == (1280, 720)
-    assert inbox.size_of(mp4_clip(1920, 1080, turned=True), "video/mp4") == (1080, 1920), "a phone's portrait clip"
-    assert inbox.mime_of(mp4) == "video/mp4"
-    assert inbox.mime_of(b"GIF89a\x01\x00\x01\x00") == "image/gif"
-    assert inbox.mime_of(b"\0\0\0\x18bad!isom\0\0\0\0") is None
+    assert imagehead.size_of(mp4, "video/mp4") is None
+    assert imagehead.size_of(mp4_clip(1280, 720), "video/mp4") == (1280, 720)
+    assert imagehead.size_of(mp4_clip(1280, 720, version=1), "video/mp4") == (1280, 720)
+    assert imagehead.size_of(mp4_clip(1920, 1080, turned=True), "video/mp4") == (1080, 1920), "a phone's portrait clip"
+    assert imagehead.mime_of(mp4) == "video/mp4"
+    assert imagehead.mime_of(b"GIF89a\x01\x00\x01\x00") == "image/gif"
+    assert imagehead.mime_of(b"\0\0\0\x18bad!isom\0\0\0\0") is None
     alpha = host("alpha")
     clip = alpha.inbox._picture({"name": "clip.mp4", "data": base64.b64encode(mp4).decode()})
     assert clip["mime"] == "video/mp4" and clip["size"] == len(mp4), clip

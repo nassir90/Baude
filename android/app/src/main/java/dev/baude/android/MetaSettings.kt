@@ -45,7 +45,7 @@ fun MetaSettingsGroup() {
     BoxedList(listOfNotNull<@Composable () -> Unit>(
         { IntelligenceRow() },
         if (copies.isEmpty()) null else ({
-            ActionRow(Wording.MetaSettings.provider, Wording.MetaSettings.providerDetail, suffix = {
+            ActionRow(Wording.MetaSettings.provider, null, suffix = {
                 Picker(copies.firstOrNull { it.value == value }?.let { "${it.host} / ${it.provider}" } ?: Wording.MetaSettings.provider,
                     Wording.MetaSettings.providerPicker, copies.map { "${it.host} / ${it.provider}" to it.value }, value,
                     enabled = copies.size > 1) { v ->
@@ -81,7 +81,7 @@ fun MetaControls(inBar: Boolean = false) {
         val levels = entry?.efforts.orEmpty()
         val level = Settings.metaEffort.value?.takeIf { it in levels }
         Picker(level?.let(::effortLabel) ?: Wording.MetaSettings.effort,
-            if (levels.isEmpty()) Wording.MetaSettings.noEffort(model = entry?.name ?: wanted) else Wording.MetaSettings.effortDetail,
+            if (levels.isEmpty()) Wording.MetaSettings.noEffort(model = entry?.name ?: wanted) else Wording.MetaSettings.effort,
             listOf(Wording.MetaSettings.effortDefault to "") + levels.map { effortLabel(it) to it }, level ?: "",
             enabled = levels.isNotEmpty()) {
             Settings.metaEffort.value = it.ifEmpty { null }
@@ -99,7 +99,7 @@ fun IntelligenceRow(fallback: String? = null, extra: (@Composable () -> Unit)? =
     val list = metaModels(h)
     val wanted = Settings.metaModel.value ?: "haiku"
     val entry = metaEntry(wanted, list, h)
-    ActionRow(Wording.MetaSettings.intelligence, Wording.MetaSettings.intelligenceDetail, suffix = {
+    ActionRow(Wording.Common.model, null, suffix = {
         ModelPicker(entry?.name ?: wanted, list, entry?.value ?: wanted) { v -> putMetaModel(ctx, v) }
         extra?.invoke()
     })
@@ -125,7 +125,7 @@ fun EffortRow(fallback: String? = null, extra: (@Composable () -> Unit)? = null)
     Choice(Wording.MetaSettings.effort, listOf("") + levels, Settings.metaEffort.value?.takeIf { it in levels } ?: "",
         { if (it.isEmpty()) Wording.MetaSettings.effortDefault else effortLabel(it) },
         subtitle = if (levels.isEmpty()) Wording.MetaSettings.noEffort(model = entry?.name ?: (Settings.metaModel.value ?: "haiku"))
-            else Wording.MetaSettings.effortDetail, enabled = levels.isNotEmpty(), extra = extra) {
+            else null, enabled = levels.isNotEmpty(), extra = extra) {
         Settings.metaEffort.value = it.ifEmpty { null }
         Settings.save(ctx)
     }
@@ -145,7 +145,7 @@ fun RunCommandsRow(fallback: String? = null, extra: (@Composable () -> Unit)? = 
     SwitchRow(Wording.MetaSettings.runCommands,
         if (!takes) Wording.MetaSettings.onlyReads(model = name)
         else if (value in Meta.noAuto) Wording.MetaSettings.asksEach(note = Wording.MetaSettings.noAuto(model = name))
-        else Wording.MetaSettings.runCommandsDetail,
+        else null,
         takes && Settings.metaCommands.value, enabled = takes, extra = extra) {
         Settings.metaCommands.value = it
         Settings.save(ctx)

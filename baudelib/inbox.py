@@ -21,12 +21,11 @@ import html
 import json
 import os
 import re
-import struct
 import threading
 import time
 import uuid
 
-from baudelib import atomicfile, drafts, models, providers, wire, wording
+from baudelib import atomicfile, drafts, imagehead, models, providers, wire, wording
 from baudelib.tasks import FIELDS_MAX, _field_said, answered, clean_field
 
 STYLES = tuple(wire.DEFS["InboxButton"]["properties"]["style"]["enum"])
@@ -45,94 +44,30 @@ REPLY_MAX = 4000  # (the asking chat's reply in an ask's thread: short text, Bau
 WAIT_MAX_S = 600  # (a chat's model waiting on its ask in one call, at most)
 DONE_KEEP_S = 7 * 86400  # (a chat's ask answered or withdrawn: kept this long for its model to read, across restarts)
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
-_KINDS = (  # (a picture's kind, by how its bytes begin)
-    (b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"), (b"GIF87a", "image/gif"),
-    (b"GIF89a", "image/gif"))
 SCRIPT_OPS = ("inbox_raise", "inbox_withdraw", "inbox_wait")  # (a task's script's, on the host's own socket)
 OPS = ("inbox", "inbox_press", "inbox_route", "inbox_say", "inbox_dismiss", "inbox_send_now", "inbox_remove", "inbox_picture", "inbox_revise",
        "inbox_thread_reply",
        *SCRIPT_OPS)
 
 
-def mime_of(data):
-    for head, mime in _KINDS:
-        if data.startswith(head):
-            return mime
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return "image/webp"
-    if len(data) >= 12 and data[4:8] == b"ftyp":
-        return "video/mp4"
-    return None
-
-
-def size_of(data, mime):
-    """(width, height) a picture's header says, or (None, None)."""
+def picture(p):
+    """A picture given ({name, mime?, data}: InboxPictureData), checked: (its listing {name, mime, size, width,
+    height}, its bytes); ValueError if it isn't one this can show (an ask's, a task's say)."""
+    name = p.get("name") if isinstance(p, dict) else None
+    if not isinstance(name, str) or not _NAME.fullmatch(name):
+        raise ValueError(wording.say("inbox.bad_name", name=str(name)))
     try:
-        if mime == "image/png" and data[12:16] == b"IHDR":
-            return struct.unpack(">II", data[16:24])
-        if mime == "image/gif":
-            return struct.unpack("<HH", data[6:10])
-        if mime == "image/jpeg":
-            i = 2
-            while i + 9 < len(data):
-                if data[i] != 0xFF:
-                    i += 1
-                    continue
-                marker, length = data[i + 1], struct.unpack(">H", data[i + 2:i + 4])[0]
-                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-                    h, w = struct.unpack(">HH", data[i + 5:i + 9])
-                    return w, h
-                i += 2 + length
-        if mime == "image/webp":
-            if data[12:16] == b"VP8X":
-                return (int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1)
-            if data[12:16] == b"VP8 ":
-                w, h = struct.unpack("<HH", data[26:30])
-                return w & 0x3FFF, h & 0x3FFF
-            if data[12:16] == b"VP8L":
-                b = int.from_bytes(data[21:25], "little")
-                return (b & 0x3FFF) + 1, ((b >> 14) & 0x3FFF) + 1
-        if mime == "video/mp4":
-            return mp4_size(data) or (None, None)
-    except (struct.error, IndexError):
-        pass
-    return None, None
-
-
-def _boxes(data, start, end):
-    """An MP4's boxes from start to end: (type, where its insides start, where it ends)."""
-    i = start
-    while i + 8 <= end:
-        size, kind = struct.unpack(">I4s", data[i:i + 8])
-        head = 8
-        if size == 1:
-            size, head = struct.unpack(">Q", data[i + 8:i + 16])[0], 16
-        elif size == 0:
-            size = end - i
-        if size < head:
-            return
-        yield kind, i + head, min(i + size, end)
-        i += size
-
-
-def mp4_size(data):
-    """(width, height) an MP4's video is shown at (its first track with a size: tkhd's, turned a quarter as its matrix
-    has it, as a phone's portrait clip is), or None."""
-    for kind, at, end in _boxes(data, 0, len(data)):
-        if kind != b"moov":
-            continue
-        for trak, t_at, t_end in _boxes(data, at, end):
-            if trak != b"trak":
-                continue
-            for box, b_at, _b_end in _boxes(data, t_at, t_end):
-                if box != b"tkhd":
-                    continue
-                m = b_at + (52 if data[b_at] == 1 else 40)  # (its matrix, past version 1's 64-bit times or 0's)
-                a, b = struct.unpack(">ii", data[m:m + 8])
-                w, h = (v >> 16 for v in struct.unpack(">II", data[m + 36:m + 44]))
-                if w and h:
-                    return (h, w) if a == 0 and b != 0 else (w, h)
-    return None
+        data = base64.b64decode(p.get("data") or "", validate=True)
+    except (ValueError, TypeError):
+        raise ValueError(wording.say("inbox.bad_picture", name=name)) from None
+    mime = imagehead.mime_of(data)
+    if mime is None:
+        raise ValueError(wording.say("inbox.bad_picture", name=name))
+    limit = VIDEO_MAX if mime == "video/mp4" else PICTURE_MAX
+    if len(data) > limit:
+        raise ValueError(wording.say("inbox.too_big", name=name, max=limit))
+    w, h = imagehead.size_of(data, mime) or (None, None)
+    return {"name": name, "mime": mime, "size": len(data), "width": w, "height": h}, data
 
 
 def shown(ask):
@@ -372,22 +307,8 @@ class Inbox:
     def _picture(self, p, at=None):
         """A picture given ({name, mime?, data}): its bytes kept, its listing ({name, mime, size, width, height,
         sha}); ValueError if it isn't one this can show."""
-        name = p.get("name") if isinstance(p, dict) else None
-        if not isinstance(name, str) or not _NAME.fullmatch(name):
-            raise ValueError(wording.say("inbox.bad_name", name=str(name)))
-        try:
-            data = base64.b64decode(p.get("data") or "", validate=True)
-        except (ValueError, TypeError):
-            raise ValueError(wording.say("inbox.bad_picture", name=name)) from None
-        mime = mime_of(data)
-        if mime is None:
-            raise ValueError(wording.say("inbox.bad_picture", name=name))
-        limit = VIDEO_MAX if mime == "video/mp4" else PICTURE_MAX
-        if len(data) > limit:
-            raise ValueError(wording.say("inbox.too_big", name=name, max=limit))
-        sha = self._keep(data)
-        w, h = size_of(data, mime)
-        return {"name": name, "mime": mime, "size": len(data), "width": w, "height": h, "sha": sha}
+        listed, data = picture(p)
+        return {**listed, "sha": self._keep(data)}
 
     def version(self, msg, last=None, by=None):
         """An ask's version from what a request gives (title, body, pictures, buttons, form), each left out taken
@@ -485,7 +406,7 @@ class Inbox:
         if got is None:
             raise ValueError(wording.say("host_errors.no_run"))
         held, st = got
-        version = self.version(msg)
+        version = self.version(st.mask_ask(msg["run"], msg) if st is not None else msg)
         with self.server.lock:
             s = self.server.sessions.get(held["sid"])
             bot = ((s.meta.get("bot") or {}).get("name") if s is not None else None) or None
@@ -740,6 +661,18 @@ class Inbox:
             for a in changed:
                 self.tell(a)
 
+    def masked(self, rid, st):
+        """A run's asks (rid's, its store st) masked again as a secret of it is kept: each version's body, title,
+        buttons, form and pictures' names; the heads told."""
+        with self.lock:
+            mine = [a for a in self.asks.values() if a.get("run") == rid]
+            for a in mine:
+                a["versions"] = [st.mask_ask(rid, v) for v in a["versions"]]
+        if mine:
+            self.save()
+            for a in mine:
+                self.tell(a)
+
     def run_over(self, rid):
         """A run ended: its asks still waiting, stopped; those it's done with (answered, withdrawn), let go of."""
         changed, dropped = [], False
@@ -915,8 +848,8 @@ class Inbox:
         """A new version: the asking run's script's (run, token), or the asking Bot's own (its revise_ask tool), or
         anyone's who may manage the Bot."""
         if msg.get("run") is not None:
-            ask, _held, _st = self._run_ask(msg)
-            by = None
+            ask, _held, st = self._run_ask(msg)
+            msg, by = st.mask_ask(msg["run"], msg) if st is not None else msg, None
         elif (self.asks.get(msg.get("ask")) or {}).get("question"):
             raise ValueError("a chat's questions are its model's call's: they aren't revised")
         else:

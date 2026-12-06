@@ -109,7 +109,7 @@ import baudelib.wire  # noqa: E402
 import baudelib.emissionlink  # noqa: E402
 import baudelib.transcripts  # noqa: E402
 import baudelib.models  # noqa: E402
-from baudelib import paths  # noqa: E402
+from baudelib import imagehead, paths  # noqa: E402
 import codeview  # noqa: E402
 import feedback  # noqa: E402
 import fixes  # noqa: E402
@@ -2467,7 +2467,7 @@ def test_artifacts_in_chat(app):
         line = find(card.media_box, Gtk.Label, lambda l: "Ops Dashboard" in l.get_text())[0]
         assert f'href="{url}"' in line.get_label(), "the title is the link"
         chip = win.panel.artifact_rows[url]  # the side panel keeps cards with Open / copy
-        assert chip.title.get_text() == "Ops Dashboard" and "v1" in chip.subtitle.get_text()
+        assert chip.title.get_text() == "Ops Dashboard"
         opened = []
         orig = Gtk.UriLauncher.launch
         Gtk.UriLauncher.launch = lambda self, *a: opened.append(self.get_uri())
@@ -6792,9 +6792,9 @@ def test_signal(app):
         pops = find(label, baude.RefPopover)
         assert pops, "a popover"
         places = [pops[-1].places.get_item(i).item for i in range(pops[-1].places.get_n_items())]
-        rows = [(p["surface"], p["what"], p["summary"]) for p in places]
-        assert ("compose.yaml:4", "Set", "deploy") in rows, rows  # (as ⌘K's rows: the file, what's there, its folder)
-        pops[-1].table.emit("activate", rows.index(("compose.yaml:4", "Set", "deploy")))
+        rows = [(p["surface"], p["summary"]) for p in places]
+        assert ("compose.yaml:4", "Set · deploy") in rows, rows  # (as ⌘K's rows: the file, what's there, its folder)
+        pops[-1].table.emit("activate", rows.index(("compose.yaml:4", "Set · deploy")))
         assert opened[-1] == (os.path.join(repo, "deploy/compose.yaml"), 4)
         pops[-1].popdown()
         # a table: the running database that has it is found first, and its schema diagram opens there, with it
@@ -7911,7 +7911,7 @@ def test_views_over_the_window_stay_whole_over_a_scene(app):
     win = app.window()
     try:
         for view in (win.kube, win.schema, win.docker, win.terminal):
-            assert view.has_css_class("baude-frame") and view.has_css_class("over-window"), view
+            assert view.has_css_class("baude-frame") and view.has_css_class("over-scene"), view
     finally:
         close(win)
 
@@ -9554,7 +9554,7 @@ def test_git_avatar_checks():
     # what's a picture
     png, gif = _avatar_png(), base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
     jpeg = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 6, 3).save_to_bufferv("jpeg", [], [])[1]
-    assert gitview.avatar_size(png) == (4, 4) and gitview.avatar_size(gif) == (1, 1) and gitview.avatar_size(jpeg) == (6, 3)
+    assert imagehead.size_of(png) == (4, 4) and imagehead.size_of(gif) == (1, 1) and imagehead.size_of(jpeg) == (6, 3)
     for data in (png, gif, jpeg):
         assert isinstance(gitview.avatar_picture(data), Gdk.Texture), data[:8]
     wide = _avatar_png(width=gitview.AVATAR_MAX_SIDE + 1, height=1)
@@ -12638,10 +12638,8 @@ def test_ref_palette(app):
                  for i in range(pal.store.get_n_items())}
         pump(0.3)
         drawn = [w.icon for w in find(pal.table, baude.RefIcon)]
-        assert {"file", "env", "git", "k8s"} <= set(drawn), f"the logos drawn in the Name column: {drawn}"
-        assert isinstance(pal.table, Gtk.ColumnView) and pal.table.get_columns().get_n_items() == 3, \
-            "a table, as the Kubernetes view's (not pills)"
-        assert not pal.table.get_first_child().get_visible(), "no headings"
+        assert {"file", "env", "git", "k8s"} <= set(drawn), f"the logos drawn in its rows: {drawn}"
+        assert find(pal.table, baude.widgets.RefRow), "the @ list's rows (widgets.RefRow)"
         assert logos["baude.py"] == "file" and logos["BAUDE_CLAUDE"] == "env" and logos["staging"] == "git" and \
             logos["web-7d9f"] == "k8s"
         pal.entry.set_text("bau")

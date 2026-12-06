@@ -17,7 +17,8 @@
   "parts": [
     {
       "name": "search box and table",
-      "shows": "A search box; under it a table with the columns Name (with the logo its links have), Kind and Where, best match first, up to 400 rows, as you type (each word, in any order). A notebook and a page name show Kind notebook or page and the notebook it is in; a chat its folder (\"no folder\" with none). The catalogue is made afresh if it is old; the table follows, a part at a time, with dots at the bottom left until it is all in."
+      "shows": "A search box; under it the @ list's rows (widgets.RefRow: the logo, the name, a dim line saying where it is, never its kind), best match first, up to 400, as you type (each word, in any order), what was typed lit. A page shows the notebook it is in; a chat its folder's last part (the whole in its tooltip; \"no folder\" with none) and its time. The catalogue is made afresh if it is old; the list follows, a part at a time, with dots at the bottom left until it is all in.",
+      "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "In every app's lists of names (the @ list, ⌘K, a Signal link's places, Signal's names) a row's dim line never says its kind: its logo says that. It says only where the thing is: a file's folder (nothing for one at the top), a chat's folder's last part (the whole folder in its tooltip) with its host when that isn't this one, and its time; a name not found or stale says why, without the words \"Not found\" or \"Stale\" its icon already says; an env var's popover status says only its counts.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
     },
     {
       "name": "picking",

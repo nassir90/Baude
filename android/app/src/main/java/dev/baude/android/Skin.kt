@@ -155,10 +155,21 @@ fun TextStyle.skinned(skin: Skin?, scale: Float = 1.18f): TextStyle =
     if (skin?.title == null) this else copy(fontFamily = skin.title, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal,
         fontSize = fontSize * scale * skin.titleScale / 1.18f, letterSpacing = 0.sp)
 
+/** The ink of what's drawn straight on the scene (skin.json's header.ink): white if it names none. */
+val Skin.headerInk: Color get() = Skin.color(header.optString("ink"), Color.White)
+
 /** Words drawn over the scene (the header's, a folder's name): white, with a shadow. */
 fun TextStyle.overScene(skin: Skin?): TextStyle = if (skin == null) this else copy(
-    color = Skin.color(skin.header.optString("ink"), Color.White),
+    color = skin.headerInk,
     shadow = Shadow(Skin.color(skin.header.optString("shadow"), Color(0x73000000)), Offset(0f, 2f), 12f))
+
+/** Content drawn straight on the scene (a bar's buttons, a folder's arrow and +) in the header's ink, as its words
+ * are (overScene): not the scheme's, dark in light mode; without a skin, as it is. */
+@Composable
+fun OnScene(skin: Skin?, content: @Composable () -> Unit) {
+    if (skin == null) return content()
+    CompositionLocalProvider(LocalBaude provides LocalBaude.current.copy(fg = skin.headerInk), content = content)
+}
 
 /** The fill a form's fields have on the paper what's drawn is on (its boxed list's card), or null: on no paper. A
  * Markdown table there sits on it, as the desktop's (themeskin.on_paper; BaudeInternal#555). */
@@ -167,13 +178,13 @@ val LocalPaperField = staticCompositionLocalOf<Color?> { null }
 /** Content drawn on a paper: the app's colours made the paper's ink, and its grounds (a panel's, a view's) the paper
  * itself, so what's in it reads and draws no ground of its own over the paper. */
 @Composable
-fun OnPaper(ink: Color, paper: Color = Color.Transparent, content: @Composable () -> Unit) {
+fun OnPaper(ink: Color, paper: Color = Color.Transparent, dark: Boolean = false, content: @Composable () -> Unit) {
     val c = LocalBaude.current
     val accent = (LocalSkin.current?.accent ?: Color(0xFFA3141C)).let { if (paper.alpha > 0f) readable(it, paper, ink) else it }
     val field = ink.copy(alpha = 0.06f)
     CompositionLocalProvider(LocalBaude provides c.copy(fg = ink, rule = ink.copy(alpha = 0.18f), card = field,
         raised = ink.copy(alpha = 0.07f), accent = accent, inside = paper, frame = paper, window = paper,
-        dark = false), LocalPaperField provides field, content = content)
+        dark = dark), LocalPaperField provides field, content = content)
 }
 
 /** fg (a link's, the accent) as it reads on bg (a card's paper): itself if it's ratio:1 against it (WCAG's for text),
@@ -704,6 +715,15 @@ fun Modifier.liquid(skin: Skin, radius: Dp? = null, top: Boolean = true, bottom:
 /** A panel over the scene for a surface (skin.json's surfaces[role]): liquid glass if it's "blob", else the dark glass. */
 fun Modifier.panel(skin: Skin, role: String, radius: Dp? = null, seed: Int = 0): Modifier =
     if (skin.look(role) == "blob") this.coversScene().liquid(skin, radius, seed = seed) else this.glass(skin, radius)
+
+/** What's on a panel over the scene (Modifier.panel's, for a surface) drawn in its ink: liquid glass's (blob's paper's),
+ * else the dark glass's (the skin's own ink, light), whichever scheme the app's in; without a skin, as it is. */
+@Composable
+fun OnPanel(skin: Skin?, role: String, content: @Composable () -> Unit) {
+    if (skin == null) return content()
+    if (skin.look(role) == "blob") OnPaper(skin.blobPaper.ink, content = content)
+    else OnPaper(skin.ink, dark = true, content = content)
+}
 
 // ------------------------------------------------------------------------------------------------------ orbs --
 

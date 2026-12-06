@@ -111,6 +111,16 @@
       ],
       "description": "The longest a run may take; it's stopped after."
     },
+    "stop_on": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      },
+      "description": "Texts a run's output (its out, err and say lines) is watched for, as given (case and all): a line with one in it stops the run, that line why. A run's failure handed to its Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print nothing. A line's first 2000 characters are looked in."
+    },
     "paused": {
       "type": [
         "boolean",

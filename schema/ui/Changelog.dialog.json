@@ -12,8 +12,8 @@
     },
     {
       "name": "Commit rows",
-      "shows": "One group of rows, one per commit reachable from that version, newest first, merge commits left out. Each row: title the commit's subject line (plain text, not markup, may be long); subtitle \"<date> · <short hash>\" (date as above, the hash 7 or so characters). At most the 50 newest are listed at first.",
-      "text": ["<date> · <short hash>"]
+      "shows": "One group of rows, one per commit reachable from that version, newest first, merge commits left out. Each row: title the commit's subject line (plain text, not markup, may be long); subtitle \"<date>\" (date as above); the short hash in its tooltip. At most the 50 newest are listed at first.",
+      "text": ["<date>"]
     },
     {
       "name": "Show more",
@@ -23,9 +23,10 @@
     }
   ],
   "states": [
-    {"name": "empty", "shows": "A single row \"No changelog\" with subtitle \"No commits to list\" (no git history readable)", "copy": ["changelog.empty", "changelog.empty_detail"]},
+    {"name": "empty", "shows": "A single row \"No changelog\" (no git history readable)", "copy": ["changelog.empty"]},
     {"name": "for another commit", "shows": "Opened from a Mesh commit link: the header and list are for that commit (its history), not the running one"},
     {"name": "also under Meta's reply", "shows": "The same rows (limited to the newest 5, then \"Show N more\") are drawn inside Meta's changelog reply; not this dialog"}
   ],
-  "scenes": []
+  "scenes": [],
+  "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app's Settings rows carry no line that explains the row's title or how the feature works: only state the row can't show otherwise (why it's greyed, a pending restart, what's missing). An explanation the person might want goes in a tooltip on the desktop and nowhere on the phone.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
 }

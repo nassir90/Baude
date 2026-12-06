@@ -268,6 +268,7 @@ class TerminalWindow(Adw.ApplicationWindow):
                 self.set_icon_name(multiplex.APP_ID)
         self.pane, self.back = pane, back
         self.holder = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.holder.add_css_class("skin-tabs")  # (a theme's art for its tabs: themeskin's)
         self.holder.append(pane)
         widgets.inside(self.holder, under_bar=True)
         view = Adw.ToolbarView(content=self.holder)
@@ -279,7 +280,8 @@ class TerminalWindow(Adw.ApplicationWindow):
         self.heading = Adw.WindowTitle(title="Multiplex")
         head.set_title_widget(self.heading)
         view.add_top_bar(head)
-        self.set_content(view)
+        import themescene
+        self.set_content(themescene.window(self, view, self.holder))  # (a theme's scene behind it, as Baude's)
         self.connect("close-request", self._close)
         self.picked = pane.tabs.connect("notify::selected-page", lambda *_: self.show_host())  # (its own: the
         self.show_host()  # view it came from may be gone)

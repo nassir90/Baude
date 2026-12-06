@@ -226,7 +226,7 @@ class RefCompleter:
         self.shown, self.query = shown, q
         at = next((j for j, it in enumerate(shown) if it["surface"] == kept), None)
         self.moved = at is not None
-        if self.waiting is None and space.busy:
+        if self.waiting is None:  # (catalogued afresh if it's old, as ⌘K's: listed again once it's in)
             self.waiting = space.refresh(self._catalogued)
         note = wording.say("meta.found", n=matched) if matched else wording.say("meta.nothing_found")
         self.picks.fit(self.anchor)
@@ -265,8 +265,8 @@ class RefCompleter:
             marked = True
         self._marked = marked
 
-    def _bind(self, i, icon, name, where):
-        widgets.PickList.bind_ref(self.shown[i], icon, name, where)
+    def _bind(self, i, row):
+        row.show(self.shown[i], (self.query or "").split())
 
     def accept(self):
         """The picked name in place of the @word, a space after it (one there already is the one)."""

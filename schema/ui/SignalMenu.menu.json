@@ -6,7 +6,7 @@
   "parts": [
     {
       "name": "Show links",
-      "shows": "Title \"Show links\", caption \"Draw the names Signal knows as links: files, code, commits, routes, Kubernetes objects, tools\", a switch. On by default for a new chat.",
+      "shows": "Title \"Show links\" and a switch (no caption; on the desktop the caption's words are its tooltip). On by default for a new chat.",
       "text": ["Show links", "Draw the names Signal knows as links: files, code, commits, routes, Kubernetes objects, tools"],
       "actions": [
         {"by": "click switch", "does": "Draws or stops drawing the names Signal knows in Claude's replies as links (alone: from what the folder's glossary, the catalogue and git already know, with no model). The reply views are relinked at once"}
@@ -14,7 +14,7 @@
     },
     {
       "name": "Activate Signal",
-      "shows": "Title \"Activate Signal\", caption \"Look up the names in this chat's replies as they come, and let the reader (a model session) read the chat\", a switch. Off by default for a new chat.",
+      "shows": "Title \"Activate Signal\" and a switch (no caption; on the desktop the caption's words are its tooltip). Off by default for a new chat.",
       "text": ["Activate Signal", "Look up the names in this chat's replies as they come, and let the reader (a model session) read the chat"],
       "actions": [
         {"by": "click switch", "does": "On: Signal runs for the chat's folder, looking up names as replies arrive and filling the glossary; toast \"Signal is on for this chat: the names in its replies are looked up\" (\" and become links\" when links are on) with a Show button that opens the side panel's Signal page. Off: toast \"Signal stopped looking things up\" (naming what stopped) \"; its links stay\", or \"Signal is off: stopped …\" if no window shows the chat"}
@@ -28,5 +28,6 @@
   "removed": [
     {"name": "Use for new chats", "apps": ["baude"], "why": "The owner: Signal is off for every new chat, so the switch has nothing to do; the menu has only Show links and Activate Signal", "decided": "2026-11-16", "source": [{"issue": "BaudeInternal#132"}]},
     {"name": "link to the Signal page", "apps": ["baude"], "why": "The owner: the menu should have only Show links and Activate Signal", "decided": "2026-11-16", "source": [{"issue": "BaudeInternal#132"}]}
-  ]
+  ],
+  "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app's Settings rows carry no line that explains the row's title or how the feature works: only state the row can't show otherwise (why it's greyed, a pending restart, what's missing). An explanation the person might want goes in a tooltip on the desktop and nowhere on the phone.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
 }

@@ -27,8 +27,8 @@
     },
     {
       "name": "Intelligence",
-      "shows": "A row with the title 'Intelligence', the subtitle 'The model Meta thinks with', and at the end a picker button showing the picked model's family icon and name (ellipsised past 30 characters) with a drop-down arrow. The list holds Claude's models first, then every other model in the mesh (this machine's first, then the other hosts'), one entry per kind: the same model on two hosts, or served two ways, is one entry; two different models that share a name are told apart. Meta's own model stays listed even if its host is gone and no other has it. Pressing the row opens the picker.",
-      "copy": ["meta_settings.intelligence", "meta_settings.intelligence_detail"],
+      "shows": "A row with the title 'Model' (no subtitle), and at the end a picker button showing the picked model's family icon and name (ellipsised past 30 characters) with a drop-down arrow. The list holds Claude's models first, then every other model in the mesh (this machine's first, then the other hosts'), one entry per kind: the same model on two hosts, or served two ways, is one entry; two different models that share a name are told apart. Meta's own model stays listed even if its host is gone and no other has it. Pressing the row opens the picker.",
+      "copy": ["common.model"],
       "parts": [
         {
           "name": "model picker popover",
@@ -42,12 +42,12 @@
           ]
         }
       ],
-      "decisions": [{"said": "Asked to be able to change the model Meta runs with, any model runnable where the app is bound.", "rule": "Every app lets the user pick the model Meta thinks with (Settings → Meta → Intelligence), from every model its host can run, with where it runs (Provider) and how hard it thinks (Effort).", "decided": "2026-11-13", "source": [{"issue": "BaudeInternal#56"}]}]
+      "decisions": [{"said": "Asked to be able to change the model Meta runs with, any model runnable where the app is bound.", "rule": "Every app lets the user pick the model Meta thinks with (Settings → Meta → Intelligence), from every model its host can run, with where it runs (Provider) and how hard it thinks (Effort).", "decided": "2026-11-13", "source": [{"issue": "BaudeInternal#56"}]}, {"said": "Why are you removing stuff like what host is running instead of useless crap like: \"Inteligence: The model meta thinks as\" and replacing that shit with just \"Model\", going through a round about way jsut to shove in a subtext?", "rule": "Every app names a setting plainly in its title so it needs no subtitle: Meta's model row is \"Model\", not \"Intelligence\" with a line explaining it.", "decided": "2026-12-05", "source": [{"session": "2e0c8852-3da1-4e6f-8d96-ffb6307007bc", "message": "d57d02dc-de24-4e10-88a3-f9cc2ba1140b"}]}]
     },
     {
       "name": "Provider",
-      "shows": "A row with the title 'Provider', the subtitle 'Where the model runs', and a picker button at the end showing '<host> / <provider>' (shortened in the middle past 30 characters). The menu lists, for the model picked, every provider that has it (the same model on another host, or served another way), in sections headed by the host's name with this machine ('local') first and a rule between hosts; the picked one has the selection mark. Picking another moves Meta's model to that provider's copy of it from the next message (Intelligence follows). The row is greyed when only one provider has the model, and is hidden when Meta's model is one of Claude's (Claude runs where it is: no provider of its own).",
-      "copy": ["meta_settings.provider", "meta_settings.provider_detail", "meta_settings.provider_picker"],
+      "shows": "A row with the title 'Provider' (no subtitle), and a picker button at the end showing '<host> / <provider>' (shortened in the middle past 30 characters). The menu lists, for the model picked, every provider that has it (the same model on another host, or served another way), in sections headed by the host's name with this machine ('local') first and a rule between hosts; the picked one has the selection mark. Picking another moves Meta's model to that provider's copy of it from the next message (Intelligence follows). The row is greyed when only one provider has the model, and is hidden when Meta's model is one of Claude's (Claude runs where it is: no provider of its own).",
+      "copy": ["meta_settings.provider", "meta_settings.provider_picker"],
       "states": [
         {"name": "one provider", "shows": "Greyed out, not changeable"},
         {"name": "Claude model", "shows": "Row not shown"}
@@ -60,15 +60,15 @@
     {
       "name": "Effort",
       "shows": "A drop-down row titled 'Effort'. Choices: 'Default' then the levels the picked model takes, named as the mode/effort pickers name them ('No thinking', 'Low effort', 'Medium effort', 'High effort', 'Extra-high effort', 'Max effort'). Subtitle 'How hard Meta thinks'. A model that takes no effort levels: the row is greyed and the subtitle reads '<model> has no effort setting'. Changing the model reloads the choices; an effort the new model does not take falls back to Default. The send button's tooltip names the effort ('<model>, <effort>').",
-      "copy": ["meta_settings.effort", "meta_settings.effort_default", "meta_settings.effort_detail", "meta_settings.no_effort", "mode_effort.effort_off", "mode_effort.effort_low", "mode_effort.effort_medium", "mode_effort.effort_high", "mode_effort.effort_xhigh", "mode_effort.effort_max"],
+      "copy": ["meta_settings.effort", "meta_settings.effort_default", "meta_settings.no_effort", "mode_effort.effort_off", "mode_effort.effort_low", "mode_effort.effort_medium", "mode_effort.effort_high", "mode_effort.effort_xhigh", "mode_effort.effort_max"],
       "states": [
         {"name": "model without effort levels", "shows": "Greyed, subtitle '<model> has no effort setting', value Default"}
       ]
     },
     {
       "name": "Run commands",
-      "shows": "A switch row titled 'Run commands'. Subtitle 'Meta runs shell commands and edits files, in Auto mode' (on Claude's models). On: Meta may run shell commands, edit and write files, and fetch or search the web, in Claude Code's Auto mode; anything it holds back is put to you in a permission card. Default on. Only Claude's models run commands, started by claude on this machine: for a smaller model (run by pi, Apple's adapter, or another host) the row is greyed, off, and the subtitle reads '<model> only reads: Claude's models run commands'. If claude did not start the model in Auto mode here, the subtitle reads 'Claude Code didn't start <model> in Auto mode here: Meta asks before each command'; the switch still works but every command is asked. The setting's value is kept while the row is greyed.",
-      "copy": ["meta_settings.run_commands", "meta_settings.run_commands_detail", "meta_settings.only_reads", "meta_settings.no_auto", "meta_settings.asks_each"],
+      "shows": "A switch row titled 'Run commands'. No subtitle in the usual state. On: Meta may run shell commands, edit and write files, and fetch or search the web, in Claude Code's Auto mode; anything it holds back is put to you in a permission card. Default on. Only Claude's models run commands, started by claude on this machine: for a smaller model (run by pi, Apple's adapter, or another host) the row is greyed, off, and the subtitle reads '<model> only reads: Claude's models run commands'. If claude did not start the model in Auto mode here, the subtitle reads 'Claude Code didn't start <model> in Auto mode here: Meta asks before each command'; the switch still works but every command is asked. The setting's value is kept while the row is greyed.",
+      "copy": ["meta_settings.run_commands", "meta_settings.only_reads", "meta_settings.no_auto", "meta_settings.asks_each"],
       "states": [
         {"name": "model only reads", "shows": "Greyed, off, subtitle '<model> only reads: Claude's models run commands'"},
         {"name": "not started in Auto mode", "shows": "Subtitle 'Claude Code didn't start <model> in Auto mode here: Meta asks before each command'"}
@@ -77,7 +77,7 @@
     },
     {
       "name": "Code mode",
-      "shows": "A switch row titled 'Code mode', subtitle 'Meta acts by writing up to 10 lines of Python'. On: Meta's tools for the app are replaced by one run_python tool that calls them from a few lines of Python (the slow model-setup tools stay separate). Default off. Only the user turns it on or off; Meta cannot.",
+      "shows": "A switch row titled 'Code mode' (no subtitle; on the desktop a tooltip 'Meta acts by writing up to 10 lines of Python'). On: Meta's tools for the app are replaced by one run_python tool that calls them from a few lines of Python (the slow model-setup tools stay separate). Default off. Only the user turns it on or off; Meta cannot.",
       "copy": ["meta_settings.code_mode", "meta_settings.code_mode_detail"]
     },
     {
@@ -85,5 +85,6 @@
       "shows": "Not rows of this group but settings Meta can name with 'show setting:<name>' and change with set_setting, drawn as the row Settings has for them: Accent Colour, Code Font, Text Scale, Icon Scale, Global Scale, Full-width text, automatic update (the 'auto restart' row), and in Baude 'group_by' (the sidebar's group-by: Folder, Created or Updated), in Record 'markup' (Markup visibility) and 'backup_all' (Include glossary and chats in backup). Their rows and wording are described with Settings.",
       "copy": ["shared_settings.accent_colour", "shared_settings.code_font", "meta_settings.text_scale", "meta_settings.icon_scale", "meta_settings.global_scale", "meta_settings.full_width"]
     }
-  ]
+  ],
+  "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app's Settings rows carry no line that explains the row's title or how the feature works: only state the row can't show otherwise (why it's greyed, a pending restart, what's missing). An explanation the person might want goes in a tooltip on the desktop and nowhere on the phone.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
 }

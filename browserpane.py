@@ -1190,9 +1190,8 @@ class BrowserPane(Gtk.Box):
         self.phoned = True
         for w in self.drives:
             w.set_sensitive(False)
-        self.status.set_title(wording.say("bot_browser.on_phone_title"))
-        self.status.set_description(wording.say("bot_browser.on_phone",
-                                                bot=self.name or wording.say("bot_browser.the_bot")))
+        self.status.set_title(wording.say("bot_browser.on_phone"))
+        self.status.set_description(None)
         self.body.set_visible_child_name("status")
 
     def stop(self, keep=False):

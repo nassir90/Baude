@@ -44,7 +44,8 @@
         }
       ]
     },
-    {"said": "(BaudeInternal#506, paraphrased) long commands, in code blocks especially, should wrap when shown in full: an ellipsized one-line summary is fine, but an expanded command should be seen whole; as an option in Settings", "rule": "Every app's Settings has Wrap long lines (beside Full-width text; Baude's View menu too): on, code in chats (a command, a file read, a reply's code block) wraps at the width it's shown in, clear of its corner, instead of scrolling sideways; a card's one-line summary stays ellipsized. Baude's is the Code page's setting too (code_wrap).", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#506"}]}
+    {"said": "(BaudeInternal#506, paraphrased) long commands, in code blocks especially, should wrap when shown in full: an ellipsized one-line summary is fine, but an expanded command should be seen whole; as an option in Settings", "rule": "Every app's Settings has Wrap long lines (beside Full-width text; Baude's View menu too): on, code in chats (a command, a file read, a reply's code block) wraps at the width it's shown in, clear of its corner, instead of scrolling sideways; a card's one-line summary stays ellipsized. Baude's is the Code page's setting too (code_wrap).", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#506"}]},
+    {"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app's Settings rows carry no line that explains the row's title or how the feature works: only state the row can't show otherwise (why it's greyed, a pending restart, what's missing). An explanation the person might want goes in a tooltip on the desktop and nowhere on the phone.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}
   ],
   "parts": [
     {
@@ -112,7 +113,7 @@
     },
     {
       "name": "Meta group",
-      "shows": "The first group, Meta's settings (Intelligence, Provider, Effort, Run commands, Code mode), the same rows Meta's own page has. Described in MetaSettings.dialog.json.",
+      "shows": "The first group, Meta's settings (Model, Provider, Effort, Run commands, Code mode), the same rows Meta's own page has. Described in MetaSettings.dialog.json.",
       "text": [
         "see MetaSettings.dialog.json"
       ]
@@ -242,6 +243,26 @@
                   "issue": "BaudeInternal#422"
                 }
               ]
+            },
+            {
+              "said": "The Christmas and Aero themes need to be restructured to work properly for Record, Multiplex, Emission (paraphrased)",
+              "rule": "A theme package's scene and skin are drawn in Record, Multiplex and Emission by the parts Baude uses, one implementation each: the scene behind every seen window's frame and bar, the bar's words in the skin's header ink and font, a terminal's or a page's inside opaque over it, the right bar's pages on the glass Baude's side panel has; a bar or tab strip a theme doesn't colour takes the theme's window colours, light and dark. The theme sheet draws Multiplex's and Emission's windows and Record's Files and Git beside Baude's",
+              "decided": "2026-12-05",
+              "source": [
+                {
+                  "issue": "BaudeInternal#449"
+                }
+              ]
+            },
+            {
+              "said": "Picked from the mockups of Blender renders: Christmas's address bar A (an oak mantel under snow), its tabs A (gift tags on twine, the picked one cream, the others kraft); Aero's address bar A (a blue glass capsule with bubbles), its tabs A (glass pills, the picked one blue, the others clear); the gift tag's string is cut off at the left (paraphrased)",
+              "rule": "Under a theme package whose skin has address and tabs art (Christmas's, Aero's), Emission's address bar and the tabs of Emission's and Multiplex's windows are drawn on it: each piece rendered as a real 3D object in Blender (Cycles, AgX) and cut into 3-slice art, its ends drawn as rendered at 1x and 2x and its middle repeated to any width, never stretched; the picked tab on its own art, the words in the skin's ink. Christmas: the address bar an oak mantel with snow and holly, a cream label for the address; the tabs gift tags on twine, the picked one cream, the others kraft, the whole string and eyelet in the picture. Aero: the address bar a blue glass capsule with bubbles off its ends; the tabs glass pills, the picked one blue, the others clear. One implementation (themeskin) for all three windows; a skin without the art leaves them in the theme's colours",
+              "decided": "2026-12-05",
+              "source": [
+                {
+                  "issue": "BaudeInternal#449"
+                }
+              ]
             }
           ]
         },
@@ -287,7 +308,7 @@
         },
         {
           "name": "Auto restart on update",
-          "shows": "A switch row titled \"Auto restart on update\". Subtitle \"From <upstream> every <N>s, restarting once idle\" (upstream is the branch the checkout follows, N the check interval in seconds). With no upstream (not a git checkout following a branch) the subtitle is \"Not a git checkout following a branch: nothing to update from\" and the switch is greyed and off. Off by default: an update runs code from the upstream. One setting shared by Baude and Record; follows a change made in the other app.",
+          "shows": "A switch row titled \"Auto restart on update\". Subtitle \"From <upstream>\" (the branch the checkout follows). With no upstream (not a git checkout following a branch) the subtitle is \"Not a git checkout following a branch: nothing to update from\" and the switch is greyed and off. Off by default: an update runs code from the upstream. One setting shared by Baude and Record; follows a change made in the other app.",
           "copy": [
             "updates.auto_restart",
             "updates.auto_restart_from",
@@ -310,10 +331,9 @@
           "apps": [
             "phone"
           ],
-          "shows": "A switch row titled \"Update on metered connections\", subtitle \"Whether to download when only 5G/4G is available\". Off by default: a newer build then waits for Update on a metered network.",
+          "shows": "A switch row titled \"Update on metered connections\" (no subtitle). Off by default: a newer build then waits for Update on a metered network.",
           "copy": [
-            "updates.metered",
-            "updates.metered_subtitle"
+            "updates.metered"
           ],
           "actions": [
             {
@@ -324,10 +344,9 @@
         },
         {
           "name": "Notifications",
-          "shows": "A switch row titled \"Notifications\", subtitle \"When a reply finishes, or asks you something, while you're elsewhere\". On unless turned off. Shared by Baude and Record.",
+          "shows": "A switch row titled \"Notifications\" (no subtitle). On unless turned off. Shared by Baude and Record.",
           "copy": [
-            "shared_settings.notifications",
-            "shared_settings.notifications_subtitle"
+            "shared_settings.notifications"
           ],
           "actions": [
             {

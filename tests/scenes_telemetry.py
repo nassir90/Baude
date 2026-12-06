@@ -204,3 +204,51 @@ def _(app):
         sw.get_vadjustment().set_value(pt.y - 40)
     T.pump(0.5)
     return win
+
+
+LOCAL_STARTED = []
+
+
+@scene("39l-telemetry-local-models", "Settings → Telemetry at Local Models (#527): each local model loaded on the "
+                                     "machine, one copy with its memory (MLX's server holding Qwen3 8B, Ollama's "
+                                     "qwen3:30b), opened to the chats running on it, each with its context and the "
+                                     "cache it holds (the MLX chat at a turn holds its prompt's; the one between turns, "
+                                     "none)", size=(1200 + SIDEBAR, H + 100))
+def _(app):
+    import local_models_fixture as F
+    from baudelib import models
+    folder = os.path.join(T.TMP, "local-models")
+    os.makedirs(folder, exist_ok=True)
+    port = F.serve()
+    os.environ.update(F.env(folder, port))
+    models.MLX_PORT = port  # (the host's, in this process: read as it's imported)
+    win = settings(app)
+    models.runnable_models(fresh=True)  # (the stand-ins found now, not as they were looked for before)
+    os.environ["FAKE_ANSWERS"] = json.dumps({"login bug": "Fixed.", "release notes": "Written.", "crash logs": "Done."})
+    for prompt, model in (("Fix the login bug", "mlx-qwen3-8b"), ("Write the release notes", "mlx-qwen3-8b"),
+                          ("Summarise the crash logs", f"ollama/{F.OLLAMA}")) if not LOCAL_STARTED else ():
+        ask({"op": "start", "prompt": prompt, "cwd": T.TMP, "model": model})
+    LOCAL_STARTED.append(True)  # (the host's in this process, its chats still running for the next theme's)
+
+    def chats():
+        said = ask({"op": "telemetry_read", "from": time.time(), "what": ["local_models"]})
+        return sum(c.get("tokens") is not None for m in said.get("local_models") or [] for c in m["chats"])
+    T.wait_for(lambda: chats() == 3, "its chats on the local models, their context said", 30)
+    from gi.repository import Graphene, Gtk
+    import telemetryview
+    dialog = win.open_settings()
+    page = next(p for p in T.find(dialog, telemetryview.Page))
+    page.read_local()
+    T.wait_for(lambda: sum(len(c) for _ex, _size, c in page.local_rows.values()) == 3, "Local Models' chats", 30)
+    for ex, _size, _chats in page.local_rows.values():
+        ex.set_expanded(True)
+    for w in T.walk(page):  # (no tooltip of a row the pointer was over before it scrolled, over what's shown)
+        w.set_has_tooltip(False)
+    sw = T.find(page, Gtk.ScrolledWindow)[0]
+    for _ in range(3):
+        T.pump(0.5)
+        ok, pt = page.made["local"].compute_point(sw.get_child(), Graphene.Point())
+        sw.get_vadjustment().set_value(pt.y - 260)
+    page.trigger_tooltip_query()
+    T.pump(0.5)
+    return win

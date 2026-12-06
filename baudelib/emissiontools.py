@@ -20,7 +20,11 @@ TAB = {"type": "string", "description": "tabs_context's; none: the one you last 
 # the Bot's may be using the one in front, #553)
 HOST = {"type": "string", "description": "A mesh host (mcp__mesh__hosts); none: this one"}
 REF = {"type": "string", "description": "ref_12: from read_page, find or scroll"}
+FRAME = {"type": "string", "description": "An iframe to work in: its ref, or a CSS selector; one inside another: "
+         "outer >> inner. none: the page"}  # (a ref from inside a frame names its frame itself: ref_5.3)
 SHOT = "x, y: the last screenshot's pixels, CSS ones before a tab's first"  # (said where a tool takes them)
+SAYS = "Says what changed on screen, with refs. Several steps: one browser_batch."  # (an action's, said in its tool's
+# description: no screenshot needed after it)
 
 SCHEMAS = {
     "tabs_context": ("Your browser's tabs (started if need be) and recent downloads; sites: the sites it's signed in "
@@ -29,13 +33,15 @@ SCHEMAS = {
                      "browser and sign-ins.", {"host": HOST, "sites": B}, []),
     "tabs_create": ("Open a tab (on url: an address or a search) and wait for it to load.",
                     {"url": S, "host": HOST}, []),
-    "navigate": ("Go to url (an address, a search, or back, forward, reload) and wait for it to load.",
+    "navigate": ("Go to url (an address, a search, or back, forward, reload) and wait for it to load. Says the "
+                 "new page's headings; read_page, find or get_page_text read it.",
                  {"url": S, "tabId": TAB, "host": HOST}, ["url"]),
     "tabs_close": ("Close a tab.", {"tabId": TAB, "host": HOST}, ["tabId"]),
     "screenshot": ("A picture of the page, for what text can't show: layout, images, a canvas, how it looks. "
-                   "read_page, find and get_page_text read pages for less. Its pixels are click, hover, drag, scroll "
-                   "and zoom's x, y.",
-                   {"tabId": TAB, "host": HOST}, []),
+                   "read_page, find and get_page_text read pages for less, and actions say what they changed. Its "
+                   "pixels are click, hover, drag, scroll and zoom's x, y. width: the picture's width in pixels "
+                   f"(none: {wire.CONSTANTS['SHOT_MAX']} on its longer side); zoom shows a region at full detail.",
+                   {"width": N, "tabId": TAB, "host": HOST}, []),
     "zoom": ("The page as it is now, at full detail, in region [x0, y0, x1, y1] of the last screenshot's pixels "
              "(which x, y stay in).",
              {"region": {"type": "array", "items": N, "minItems": 4, "maxItems": 4}, "tabId": TAB, "host": HOST},
@@ -44,12 +50,15 @@ SCHEMAS = {
                   "fields, headings; filter all: the rest, text too), each with its role, name and ref; refs stay the "
                   "same between reads. ref_id: only that element's part.",
                   {"tabId": TAB, "host": HOST, "filter": {"type": "string", "enum": ["interactive", "all"]},
-                   "ref_id": S, "max_chars": N}, []),
-    "find": ("Elements anywhere on the page matching words (role, name, placeholder, id, link), with refs.",
-             {"query": S, "tabId": TAB, "host": HOST}, ["query"]),
+                   "ref_id": S, "max_chars": N, "frame": FRAME}, []),
+    "find": ("Elements anywhere on the page best matching a description, in any order of words (its name, label, "
+             "placeholder, id, link, and its role: textbox, field, button, link, checkbox, …), best first, with refs; "
+             "the closest if none matches every word.",
+             {"query": S, "tabId": TAB, "host": HOST, "frame": FRAME}, ["query"]),
     "get_page_text": ("The page's text (its main part's, if it has one).", {"tabId": TAB, "host": HOST,
-                                                                            "max_chars": N}, []),
-    "click": (f"Click ref's element (its middle) or x, y, as a person would ({SHOT}); count 2: a double click.",
+                                                                            "max_chars": N, "frame": FRAME}, []),
+    "click": (f"Click ref's element (its middle) or x, y, as a person would ({SHOT}); count 2: a double click. "
+              f"{SAYS}",
               {"ref": REF, "x": N, "y": N, "tabId": TAB, "host": HOST,
                "button": {"type": "string", "enum": ["left", "right"]}, "count": N,
                "modifiers": {"type": "array", "items": {"type": "string", "enum": ["shift", "ctrl", "alt", "cmd"]}}},
@@ -59,20 +68,26 @@ SCHEMAS = {
              ["path"]),
     "hover": (f"Move the mouse over ref's element or x, y ({SHOT}).",
               {"ref": REF, "x": N, "y": N, "tabId": TAB, "host": HOST}, []),
-    "type": ("Type text, key by key, into the focused field (or ref's, focused first).",
-             {"text": S, "ref": REF, "tabId": TAB, "host": HOST}, ["text"]),
+    "type": ("Type text, key by key, into ref's field, or the field best matching query (as find matches), focused "
+             f"first; else the focused field, else the only one on screen. {SAYS}",
+             {"text": S, "ref": REF, "query": S, "tabId": TAB, "host": HOST, "frame": FRAME}, ["text"]),
     "key": ("Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home, "
-            "End, PageUp, PageDown, a character, or a combination like cmd+a.",
+            f"End, PageUp, PageDown, a character, or a combination like cmd+a. {SAYS}",
             {"keys": S, "tabId": TAB, "host": HOST}, ["keys"]),
     "scroll": (f"Turn the mouse wheel over ref's element, x, y ({SHOT}) or the middle, by dy, dx CSS pixels (dy "
                "600 if none; up is negative). Says what came into view, with refs.",
-               {"dy": N, "dx": N, "ref": REF, "x": N, "y": N, "tabId": TAB, "host": HOST}, []),
+               {"dy": N, "dx": N, "ref": REF, "x": N, "y": N, "tabId": TAB, "host": HOST, "frame": FRAME}, []),
     "form_input": ("Set ref's field: a select's option (value or text), a checkbox or radio (true, false), or a "
-                   "value.", {"ref": REF, "value": {}, "tabId": TAB, "host": HOST}, ["ref", "value"]),
+                   f"value. {SAYS}", {"ref": REF, "value": {}, "tabId": TAB, "host": HOST}, ["ref", "value"]),
+    "wait": ("Wait seconds; or until text, a CSS selector's element or ref's shows on the page (gone: until it's "
+             "gone), timeout seconds at most (10 if none, 30 at most). Says what changed meanwhile. In place of "
+             "screenshots to see whether a page is ready.",
+             {"seconds": N, "text": S, "selector": S, "ref": REF, "gone": B, "timeout": N, "tabId": TAB,
+              "host": HOST, "frame": FRAME}, []),
     "javascript_tool": ("Run text in the page as a REPL does: top-level await works, and the last expression's value "
                         "comes back (no return needed). Its coordinates are CSS pixels, not the screenshot's.",
                         {"action": {"type": "string", "enum": ["javascript_exec"]}, "text": S, "tabId": TAB,
-                         "host": HOST}, ["text"]),
+                         "host": HOST, "frame": FRAME}, ["text"]),
     "read_console_messages": ("The page's console messages and errors, newest last: pattern, a regex they match; "
                               "onlyErrors; clear: forget them after.",
                               {"tabId": TAB, "host": HOST, "pattern": S, "onlyErrors": B, "limit": N, "clear": B},
@@ -91,8 +106,10 @@ SCHEMAS = {
                       "files (paths on that host) for an upload.",
                       {"id": S, "accept": B, "text": S, "user": S, "password": S,
                        "files": {"type": "array", "items": S}, "host": HOST}, []),
-    "browser_batch": ("These tools in one call, in order, stopping at the first error: actions [{name, input}], input "
-                      "as the tool takes it (not javascript_tool or browser_batch). Each one's answer comes back.",
+    "browser_batch": ("Several of these tools in one call, one turn, in order, stopping at the first error: actions "
+                      "[{name, input}], input as the tool takes it (not javascript_tool or browser_batch). Each one's "
+                      "answer comes back. Use it for any run of steps you know ahead (click, type, key, wait), with "
+                      "read_page or screenshot last if you need to look.",
                       {"actions": {"type": "array", "maxItems": 25, "items": {
                           "type": "object", "properties": {"name": S, "input": {"type": "object"}},
                           "required": ["name", "input"]}}}, ["actions"]),
@@ -102,7 +119,7 @@ OPS = {"tabs_context": "tabs", "tabs_create": "new_tab", "navigate": "navigate",
        "get_page_text": "get_text", "click": "click", "hover": "hover", "drag": "drag", "type": "type", "key": "key",
        "scroll": "scroll", "form_input": "form_input", "javascript_tool": "javascript",
        "read_console_messages": "console", "read_network_requests": "network", "resize_window": "resize",
-       "save_pdf": "save_pdf", "prompts": "prompts", "answer_prompt": "answer_prompt"}  # (each tool's op: the ops keep their own names)
+       "save_pdf": "save_pdf", "prompts": "prompts", "answer_prompt": "answer_prompt", "wait": "wait"}  # (each tool's op: the ops keep their own names)
 ARGS = {"tabId": "tab", "ref_id": "ref"}  # (the tools' arguments, named as Claude in Chrome's: the ops' names for them)
 NAMING_TABS = ("tabs", "prompts")  # (an answer's lists whose entries name a tab: tabId there, as at its top)
 HOST_OPS = {*OPS.values(), "sites", "select_tab", "copy", "paste"}  # (what a host passes on to a Bot's Emission: its
@@ -119,6 +136,7 @@ class Browser:
         self.mesh = meshtools.Mesh(me, socket)
         self.name = None
         self.tabs_lock = threading.Lock()
+        self.said = {}  # (the tab description last given the agent: given again only as it changes, brief)
         self.tabs = {}  # (the tab this chat last used, by host: its calls with no tabId go to it, not to whichever
         # another chat of the Bot brought to the front, #553)
         try:  # (the profile its host said it drives: a Bot's own, a named one, the chats' shared one; BaudeInternal#338)
@@ -212,15 +230,17 @@ def answered(result):
 
 def content(tool, result):
     """An MCP tool result's content: a screenshot's or zoom's picture as an image, the rest as text (a page's, and
-    what a scroll brought into view, as text of their own)."""
+    what a scroll brought into view or an action changed, as text of their own)."""
     if tool in ("screenshot", "zoom") and result.get("image"):
         image = result.pop("image")
-        return [{"type": "image", "data": image, "mimeType": result.pop("mime", "image/jpeg")},
-                {"type": "text", "text": json.dumps(result, indent=1, ensure_ascii=False)}]
+        return [mcpserver.image(image, result.pop("mime", "image/jpeg")),
+                {"type": "text", "text": json.dumps(result, ensure_ascii=False)}]
     text = result.pop("page", None) or result.pop("text", None) if tool in ("read_page", "get_page_text") else None
     if tool == "scroll":
         text = result.pop("in_view", None)
-    out = [{"type": "text", "text": json.dumps(result, indent=1, ensure_ascii=False)}]
+    elif "changed" in result:
+        text = result.pop("changed")
+    out = [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]
     if text is not None:
         out.append({"type": "text", "text": meshtools.cut([text]) if len(text) > 60000 else text})
     return out
@@ -230,7 +250,21 @@ BATCH_MAX = wire.CONSTANTS["BATCH_MAX"]  # (a batch's actions at most)
 BATCH_CHARS = wire.CONSTANTS["BATCH_CHARS"]  # (a batch's whole answer at most, its pictures counted as their tokens'
 # worth: well under what an agent takes from a tool)
 NOT_BATCHED = {"browser_batch", "javascript_tool"}  # (a batch is the tools only: no script in it, nor a batch)
-SAID = ("tabId", "title", "url", "loading", "selected")  # (a tab's description: in a batch, said only as it changes)
+SAID = ("tabId", "title", "url", "loading", "selected", "acted")  # (a tab's description: said only as it changes)
+
+
+def brief(said, result):
+    """result with its tab's description cut to what's changed since the last one given (said: kept up to date); all
+    of it for another tab."""
+    if isinstance(result, dict) and "tabId" in result:
+        if said.get("tabId") != result["tabId"]:
+            said.clear()
+        now = {k: result[k] for k in SAID if k in result}
+        for k in SAID:
+            if k in result and said.get(k) == result[k]:
+                del result[k]
+        said.update(now)
+    return result
 
 
 class Cancelled(Exception):
@@ -240,7 +274,7 @@ class Cancelled(Exception):
 def batch(browser, actions, cancelled=None):
     """browser_batch: each action ({name, input}) called as that tool would be, in order, until one fails (or the
     call's cancelled: between actions); (their answers in one content, whether one failed). Each one's tab, title and
-    address are said only where they've changed; past BATCH_CHARS, the rest's text is cut and its pictures left out."""
+    address are said only where they've changed (brief); past BATCH_CHARS, the rest's text is cut and its pictures left out."""
     if not isinstance(actions, list) or not actions:
         raise ValueError("browser_batch needs actions: a list of {name, input}")
     if len(actions) > BATCH_MAX:
@@ -258,7 +292,7 @@ def batch(browser, actions, cancelled=None):
         if not isinstance(args, dict):
             raise ValueError(f"action {i}: its input is an object of {name}'s arguments")
         steps.append((name, args))
-    out, last, room, trimmed, failed = [], {}, BATCH_CHARS, False, None
+    out, room, trimmed, failed = [], BATCH_CHARS, False, None
     done = 0
     for i, (name, args) in enumerate(steps, 1):
         if cancelled is not None and cancelled.is_set():
@@ -273,11 +307,7 @@ def batch(browser, actions, cancelled=None):
             out.append({"type": "text", "text": f"{i}. {name} failed: {failed}"})
             break
         done = i
-        now = {k: result[k] for k in SAID if k in result}
-        for k in SAID:
-            if k in result and last.get(k) == result[k]:
-                del result[k]
-        last.update(now)
+        brief(browser.said, result)
         size = (result.get("width") or 0) * (result.get("height") or 0) // 750 * 4  # (a picture: its tokens' worth)
         got = content(name, result)
         texts = [c for c in got if c["type"] == "text"]
@@ -318,7 +348,9 @@ def serve(me=None, rfile=None, wfile=None, socket=None):
             return {"content": got, **({"isError": True} if failed else {})}
         if cancelled.is_set():
             raise Cancelled()
-        return {"content": content(name, browser.call(name, args))}
+        result = browser.call(name, args)
+        failed = isinstance(result, dict) and bool(result.get("error"))
+        return {"content": content(name, brief(browser.said, result)), **({"isError": True} if failed else {})}
     listed = [{"name": n, **({"title": t} if (t := toolnames.TITLES[NAME].get(n)) else {}), "description": d,
                "inputSchema": {"type": "object", "properties": props, **({"required": req} if req else {})}}
               for n, (d, props, req) in SCHEMAS.items()]

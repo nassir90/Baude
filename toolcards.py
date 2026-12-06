@@ -90,14 +90,13 @@ class ArtifactChip(Adw.ActionRow):
         icon = Gtk.Image.new_from_icon_name(themed_icon(ARTIFACT_ICONS.get(info.get("icon") or ""), globe_icon()))
         icon.add_css_class("artifact-icon")  # (the icons' size: Settings → Size)
         self.add_prefix(icon)
-        sub = info["url"].replace("https://", "")
-        if info.get("version"):
-            sub = wording.say("artifacts.link_version", link=sub, version=info["version"])
+        # (its link is what Open and Copy act on; the line says only which version, once there's more than one)
+        sub = wording.say("artifacts.link_version", version=info["version"]) \
+            if str(info.get("version") or "").isdigit() and int(info["version"]) > 1 else ""
         self.set_title(html.escape(info.get("title") or wording.say("artifacts.untitled")))
         self.set_subtitle(html.escape(sub))
         self.title, self.subtitle = (next(w for w in walk(self) if isinstance(w, Gtk.Label) and w.has_css_class(c))
                                      for c in ("title", "subtitle"))
-        self.subtitle.set_ellipsize(Pango.EllipsizeMode.MIDDLE)  # (a link's start and end say which it is)
         self.open_btn = Gtk.Button(label=wording.say("common.open"), valign=Gtk.Align.CENTER, tooltip_text=info["url"])
         self.open_btn.connect("clicked", lambda *_: self.open())
         self.copy_btn = copy_button(lambda: info["url"], "tabs.link_copied", "artifacts.copy_link",
@@ -751,9 +750,7 @@ class ToolCard(Gtk.Box):
     def refresh_header(self):
         s = summarize_tool(self.name, self.input)
         extra = []
-        if self.state == "background":
-            extra.append(wording.say("tool_calls.running_in_background"))
-        elif self.state == "interrupted":
+        if self.state == "interrupted":
             extra.append(wording.say("meta.interrupted"))
         if self.decision == "denied":
             extra.append(wording.say("tool_calls.denied"))

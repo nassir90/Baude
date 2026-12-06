@@ -4,6 +4,7 @@ schema (generated.py: don't change it there); this is the hand-written glue over
 answers, which carry where they're from so they can be passed back (kube.logs(pod)), and what's more than one request
 (hosts, models, a session on another host, a command run in a terminal). Nothing here but Python's own library."""
 import base64
+import inspect
 import re
 import threading
 import time
@@ -397,6 +398,39 @@ class Emission(generated.Emission):
     def select(self, tab, *, host=None):
         """Tab brought to the front of the Bot's browser."""
         return self._tool("emission", {"op": "select_tab", "tab": tab}, host)
+
+    def batch(self, actions, *, host=None):
+        """The browser_batch tool's: actions, [{name, input}] (each a browser tool's name and its input as that tool
+        takes it, tabId and ref_id as they are), done in order till one fails: their answers, a list. One that fails:
+        Refused, saying which, its done the answers before it. At most BATCH_MAX actions, as browser_batch takes;
+        javascript_tool is one a script's batch may have (a script can call it anyway), though a model's may not."""
+        if not isinstance(actions, list) or not actions:
+            raise ValueError("batch needs actions: a list of {name, input}")
+        if len(actions) > generated.BATCH_MAX:
+            raise ValueError(f"a batch takes {generated.BATCH_MAX} actions at most")
+        steps = []
+        for i, a in enumerate(actions, 1):
+            name = a.get("name") if isinstance(a, dict) else None
+            name = name.removeprefix("mcp__emission__") if isinstance(name, str) else name
+            if name not in self._tools:
+                raise ValueError(f"action {i}: no tool {name!r} (the tools: {', '.join(self._tools)})")
+            args = a.get("input", {})
+            if not isinstance(args, dict):
+                raise ValueError(f"action {i}: its input is an object of {name}'s arguments")
+            method = getattr(self, self._tools[name])
+            takes = inspect.signature(method).parameters  # (what the tool doesn't take, left out, as a model's batch does)
+            steps.append((name, method, {k: v for k, v in ((self._args.get(k, k), v) for k, v in args.items())
+                                         if k in takes}))
+        done = []
+        for i, (name, method, args) in enumerate(steps, 1):
+            try:
+                done.append(method(**{"host": host, **args}))
+            except (Refused, OSError) as e:  # (refused, or the host out of reach or out of time)
+                failed = Refused(f"action {i}: {name} failed: {e}", getattr(e, "code", None), getattr(e, "rule", None),
+                                 op="emission", host=host)
+                failed.done = done
+                raise failed from e
+        return done
 
 
 class Terminal(generated.Terminal):

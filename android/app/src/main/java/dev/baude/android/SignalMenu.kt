@@ -28,32 +28,28 @@ fun SignalButton(hostId: String, sid: String) {
     var open by remember { mutableStateOf(false) }
     val (on, links) = SignalChats.get(hostId, sid)
     val off = SignalChats.off(hostId, sid)
-    val now = Wording.Signal.notRunning(n = SignalNames.reply(hostId, sid)?.refs.orEmpty().size)
     Box {
-        IconButton(Adwaita.InsertLink, if (off) Wording.SignalMenu.tipOff else Wording.SignalMenu.tipLinks(status = now),
+        IconButton(Adwaita.InsertLink, if (off) Wording.SignalMenu.tipOff else Wording.SignalMenu.tipLinks,
             tint = if (off) c.fg else c.accent.copy(alpha = 0.5f)) { open = true }
         Popover(open, { open = false }) {
             Column(Modifier.width(310.dp).padding(horizontal = Popups.inset, vertical = Popups.pad),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                SwitchLine(Wording.SignalMenu.showLinks, Wording.SignalMenu.showLinksDetail, links, true) {
+                SwitchLine(Wording.SignalMenu.showLinks, links, true) {
                     SignalChats.set(hostId, sid, on, it)
                 }
-                SwitchLine(Wording.SignalMenu.activate, Wording.SignalMenu.activateDetail, false, false) {}
+                SwitchLine(Wording.SignalMenu.activate, false, false) {}
             }
         }
     }
 }
 
-/** A line of the dropdown: a title, what it does under it, and its switch. */
+/** A line of the dropdown: a title and its switch. */
 @Composable
-private fun SwitchLine(title: String, detail: String, on: Boolean, enabled: Boolean, set: (Boolean) -> Unit) {
+private fun SwitchLine(title: String, on: Boolean, enabled: Boolean, set: (Boolean) -> Unit) {
     val c = LocalBaude.current
     Row(Modifier.alpha(if (enabled) 1f else 0.5f), horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = Type.body, color = c.fg)
-            Text(detail, style = Type.caption, color = c.dim)
-        }
+        Text(title, style = Type.body, color = c.fg, modifier = Modifier.weight(1f))
         Switch(on, set, enabled = enabled, colors = SwitchDefaults.colors(checkedTrackColor = c.accentBg, checkedThumbColor = c.accentFg))
     }
 }

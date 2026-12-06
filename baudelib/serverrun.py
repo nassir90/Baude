@@ -17,7 +17,7 @@ from pathlib import Path
 
 from baudelib import (
     access, accounts, agentproxy, atomicfile, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
-    hostlogin, hostqueue, hostresume, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, shared, telemetry, themes, transcripts,
+    hostlogin, hostqueue, hostresume, imagehead, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, shared, telemetry, themes, transcripts,
     wire, wording, worktree,
 )
 from baudelib.serverstate import (
@@ -29,6 +29,27 @@ PEEK_W, PEEK_H, PEEK_WAIT_S = 240, 150, 3  # (peek's browser frame: at most this
 PEEK_FRESH_S = 2.5  # (a peek of a chat given every head that asks this soon after: peek_cached)
 PEEK_LINES, PEEK_COLS = 5, 60  # (peek's terminal: its last lines, cut to this wide)
 GRACE_S = 10  # (how long a stopping host gives its agents to go, its whole stop, before it kills them: stop_procs)
+
+
+_VERSIONED = {}  # (a Bot folder -> docs_stamp of its docs as version_docs last kept them)
+
+
+def docs_stamp(folder):
+    """What a Bot folder's docs are now, cheaply: each file's path, size and modification time (the folders' too, so a
+    page taken away shows); None if docs can't be walked."""
+    docs = os.path.join(folder, "docs")
+    if not os.path.isdir(docs):
+        return None
+    found = []
+    try:
+        for root, dirs, files in os.walk(docs, followlinks=False):
+            dirs.sort()
+            for name in [""] + sorted(files):
+                st = os.lstat(os.path.join(root, name))
+                found.append((root, name, st.st_size, st.st_mtime_ns))
+    except OSError:
+        return None
+    return tuple(found)
 
 
 def catalogued_kube(item):
@@ -655,7 +676,7 @@ class ServerRunning:
                 png = base64.b64decode(cap["png"], validate=True)
             except (ValueError, base64.binascii.Error):
                 raise ValueError("feedback capture isn't base64") from None
-            if len(png) > wire.CONSTANTS["IMAGE_BYTES_MAX"] or not png.startswith(b"\x89PNG\r\n\x1a\n"):
+            if len(png) > wire.CONSTANTS["IMAGE_BYTES_MAX"] or imagehead.mime_of(png) != "image/png":
                 raise ValueError("feedback capture isn't a PNG within the image limit")
             width, height = cap.get("width"), cap.get("height")
             if not all(isinstance(v, int) and not isinstance(v, bool) and 0 < v <= 10000 for v in (width, height)):
@@ -781,6 +802,8 @@ class ServerRunning:
             self.mesh.deciders_changed(self.deciders.listing())
             return reply("decided", decider=entry["name"], host=here, unavailable=wording.say(
                 "deciders.unavailable", name=entry["name"], host=here, why=str(e)))
+        except deciders.Blind:
+            return reply("error", error=wording.say("deciders.blind", name=entry["name"], host=here))
         except ValueError as e:
             return reply("error", error=wording.say("deciders.said", name=entry["name"], host=here, why=str(e)))
         reply("decided", decider=entry["name"], host=here, **got)
@@ -1981,10 +2004,16 @@ class ServerRunning:
 
     @staticmethod
     def version_docs(folder):
-        """Keep docs in the Bot folder's Git history, including edits made with an agent's file tools."""
+        """Keep docs in the Bot folder's Git history, including edits made with an agent's file tools. Git's run only
+        when the docs folder isn't as it was when it was last kept (docs_stamp): reading docs, as the Shared notebook's
+        hosts and every Memory page do, doesn't run git add and git diff each time."""
+        stamp = docs_stamp(folder) if os.path.isdir(os.path.join(folder, ".git")) else None
+        if stamp is not None and _VERSIONED.get(folder) == stamp:
+            return
         try:
             if not os.path.isdir(os.path.join(folder, ".git")):
                 subprocess.run(["git", "-C", folder, "init", "-q"], check=True, capture_output=True)
+                stamp = docs_stamp(folder)
             subprocess.run(["git", "-C", folder, "add", "-A", "--", "docs"], check=True, capture_output=True)
             changed = subprocess.run(["git", "-C", folder, "diff", "--cached", "--quiet", "--", "docs"],
                                      capture_output=True)
@@ -1996,6 +2025,8 @@ class ServerRunning:
                 raise OSError(changed.stderr.decode(errors="replace"))
         except subprocess.CalledProcessError as e:
             raise OSError(e.stderr.decode(errors="replace") or str(e)) from e
+        if stamp is not None:
+            _VERSIONED[folder] = stamp
 
     BOT_BOOK = "bot:"  # (a Bot's docs as a notebook of this host's, for Record: its id, then the Bot's session's)
 

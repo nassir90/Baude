@@ -1452,6 +1452,10 @@ class Task(Obj):
         notify_exit (boolean or None): A run that finishes, exit 0 and not stopped, is told to its Bot, with the
             end of its output; the Bot isn't asked to act.
         timeout_s (integer or None): The longest a run may take; it's stopped after.
+        stop_on (array or None of string): Texts a run's output (its out, err and say lines) is watched for, as
+            given (case and all): a line with one in it stops the run, that line why. A run's failure handed to
+            its Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print
+            nothing. A line's first 2000 characters are looked in.
         paused (boolean or None): Its triggers don't fire (it can still be run by hand).
         last (TaskRun or None): Its latest run.
         next (number or None): When a schedule of its fires next.
@@ -1503,11 +1507,13 @@ class TaskField(Obj):
 class TaskLogLine(Obj):
     """A line of a run's log.
 
+        pictures (array of InboxPicture): A say's pictures, as they're kept with the run (task_run with pictures
+            gives their bytes).
         at (number): When.
         kind ('out' | 'err' | 'say' | 'ask' | 'answer' | 'status' | 'agent' | 'warning'): What it is: the
             script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state
             changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound
-            variable not there as the run started.
+            variable not there as the run started, or why a say's pictures weren't kept.
         text (string): What it says.
         values (object or None): An answer's values, from a form.
         error (boolean or None): An ask's: it was an error handed over. An agent's: the chat failed, or was
@@ -1516,13 +1522,14 @@ class TaskLogLine(Obj):
         over ('finished' | 'stopped' | 'failed'): An agent's: how the chat's turn ended (Sender's over).
         variable (string): A warning's: the variable's name.
     """
+    _refs = {"pictures": "InboxPicture"}
 
 
 class TaskRun(Obj):
     """A task's run: what started it, what it was given, how it went (a run's record is its telemetry).
 
         id (string): Its id.
-        task (string): The task's id.
+        task (string): The task's id (inline: a script run once, of no task).
         name (string or None): The task's name as it ran.
         version (string or None): The script's version it ran.
         trigger (string or None): The trigger that fired it (its id), or null: run by hand.
@@ -1536,11 +1543,13 @@ class TaskRun(Obj):
         ended (number or None): When it ended.
         seconds (number or None): How long it took.
         exit (integer or None): Its script's exit code.
-        error (string or None): Why it failed or was skipped.
+        error (string or None): Why it failed, was stopped or was skipped (its run's secrets masked).
         skips (integer or None): A skipped run's: how many firings it stands for (its trigger fired again while
             the same run went on: one record, not one each).
         asks (integer or None): How many times it asked its Bot.
         handed (boolean or None): Its failure was handed to its Bot.
+        stop_on (array or None of string): The texts its output was watched for (its task's and run_task's).
+        stopped_on (object or None): It was stopped by one of its stop_on texts: which, and the line it was in.
         chats (array or None of string): The chats it started on its Bot's host (start's task_run), by their
             ids, oldest first: they go on after it's over, their states as the sessions listing has them.
         command (string or None): What it runs, as a command line: its interpreter, then its script's path on
@@ -1839,6 +1848,39 @@ class TelemetryLink(Obj):
         trace (string or None): A down's or failed's: the trace id (Trace's) of the last request sent on it, to
             find what that request did on its host (its errors' rows).
     """
+
+
+class TelemetryLocalChat(Obj):
+    """A chat running on a loaded local model (TelemetryLocalModel's): its context, and the cache it holds in the
+    model's server.
+
+        session (string): Its session's id, on the host.
+        title (string or None): Its name (a Bot's name, else its title); null if it has none.
+        tokens (integer or None): Its context, in tokens, as its agent last said; null if it hasn't.
+        cache (integer or None): The cache it holds now, in bytes: the tokens of it the server holds times what
+            a token's keys and values take in the model (its config). MLX's server holds a chat's only while its
+            request is in flight (0 between turns); Ollama keeps it in the slot it ran in, up to the window it
+            loaded the model with. Null where the model doesn't say what a token takes.
+    """
+
+
+class TelemetryLocalModel(Obj):
+    """A local model loaded on a host's machine now (BaudeInternal#527): MLX's, held by the one mlx_vlm.server every
+    chat on an MLX model shares (one model at a time, unloaded when it's idle), or one Ollama has loaded; one copy
+    each, whatever number of chats are on it.
+
+        provider ('mlx' | 'ollama'): What serves it: MLX's server (pi-claude's), or Ollama.
+        model (string): Its value, as a session's model says it (mlx-qwen3-4b, ollama/gemma3:27b); an MLX model
+            none of those names, its repo.
+        name (string): Its name (an MLX model's display name; Ollama's own name for it).
+        bytes (integer or None): The memory it takes, in bytes: MLX's server process's (macOS's physical
+            footprint: its weights, its cache and what MLX keeps for reuse; elsewhere its resident memory),
+            Ollama's size for it (/api/ps: its weights and its cache, allocated as it's loaded); null if it
+            can't be read.
+        vram (integer or None): How much of it is in GPU memory, in bytes (Ollama's size_vram); null for MLX's.
+        chats (array of TelemetryLocalChat): The host's chats running on it, the most context first.
+    """
+    _refs = {"chats": "TelemetryLocalChat"}
 
 
 class TelemetryMemory(Obj):
@@ -3215,12 +3257,14 @@ class TaskReported(Obj):
 class TaskRunReply(Obj):
     """task_run's and task_stop's answer.
 
+        pictures (array of InboxPictureData): The latest of the run's say() pictures, oldest first, if task_run
+            asked for them.
         session (string): The session's id.
         run (TaskRun): The run.
         log (array of TaskLogLine): Its log (its last 2000 lines).
         bot (string or None): Its Bot's name.
     """
-    _refs = {"run": "TaskRun", "log": "TaskLogLine"}
+    _refs = {"pictures": "InboxPictureData", "run": "TaskRun", "log": "TaskLogLine"}
 
 
 class TaskStarted(Obj):
@@ -3258,6 +3302,8 @@ class TelemetryReadReply(Obj):
         metrics (array of TelemetrySample): Its samples.
         profiles (array of TelemetryProfile): Its line profiles.
         memory (array of TelemetryMemory): Its processes' memory snapshots.
+        local_models (array of TelemetryLocalModel): The local models its machine has loaded now, MLX's first,
+            each with the chats on it.
         errors (array of TelemetryError): The errors of the processes on its machine that happened in the
             stretch, the last to happen first.
         counters (array of TelemetryCounters): Its processes' counts, a row a process a minute.
@@ -3270,8 +3316,8 @@ class TelemetryReadReply(Obj):
     """
     _refs = {"state": "TelemetryState", "events": "TelemetryEvent", "links": "TelemetryLink",
              "metrics": "TelemetrySample", "profiles": "TelemetryProfile", "memory": "TelemetryMemory",
-             "errors": "TelemetryError", "counters": "TelemetryCounters", "counted": "TelemetryCount",
-             "usage": "TelemetryUsage"}
+             "local_models": "TelemetryLocalModel", "errors": "TelemetryError", "counters": "TelemetryCounters",
+             "counted": "TelemetryCount", "usage": "TelemetryUsage"}
 
 
 class TelemetrySetReply(Obj):
@@ -3429,18 +3475,19 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "TelemetryCount": TelemetryCount, "TelemetryCounters": TelemetryCounters, "TelemetryCrumb": TelemetryCrumb,
          "TelemetryDay": TelemetryDay, "TelemetryError": TelemetryError, "TelemetryEvent": TelemetryEvent,
          "TelemetryFront": TelemetryFront, "TelemetryHeld": TelemetryHeld, "TelemetryLine": TelemetryLine,
-         "TelemetryLink": TelemetryLink, "TelemetryMemory": TelemetryMemory, "TelemetryModel": TelemetryModel,
-         "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc, "TelemetryProfile": TelemetryProfile,
-         "TelemetryProfiling": TelemetryProfiling, "TelemetrySample": TelemetrySample,
-         "TelemetrySender": TelemetrySender, "TelemetrySite": TelemetrySite, "TelemetryState": TelemetryState,
-         "TelemetryTotal": TelemetryTotal, "TelemetryUsage": TelemetryUsage, "TerminalInfo": TerminalInfo,
-         "Theme": Theme, "ThemeCompat": ThemeCompat, "ThemeFiles": ThemeFiles, "ThemePackage": ThemePackage,
-         "ToolNames": ToolNames, "Trace": Trace, "TraceFrom": TraceFrom, "TurnEnd": TurnEnd, "Update": Update,
-         "UsageAlert": UsageAlert, "UsageLimit": UsageLimit, "UsageReading": UsageReading, "WaitTarget": WaitTarget,
-         "WatchSay": WatchSay, "WatchState": WatchState, "Where": Where, "Accepted": Accepted,
-         "AccessReply": AccessReply, "AccessSetReply": AccessSetReply, "AccountsReply": AccountsReply,
-         "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed, "Archived": Archived,
-         "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
+         "TelemetryLink": TelemetryLink, "TelemetryLocalChat": TelemetryLocalChat,
+         "TelemetryLocalModel": TelemetryLocalModel, "TelemetryMemory": TelemetryMemory,
+         "TelemetryModel": TelemetryModel, "TelemetryPick": TelemetryPick, "TelemetryProc": TelemetryProc,
+         "TelemetryProfile": TelemetryProfile, "TelemetryProfiling": TelemetryProfiling,
+         "TelemetrySample": TelemetrySample, "TelemetrySender": TelemetrySender, "TelemetrySite": TelemetrySite,
+         "TelemetryState": TelemetryState, "TelemetryTotal": TelemetryTotal, "TelemetryUsage": TelemetryUsage,
+         "TerminalInfo": TerminalInfo, "Theme": Theme, "ThemeCompat": ThemeCompat, "ThemeFiles": ThemeFiles,
+         "ThemePackage": ThemePackage, "ToolNames": ToolNames, "Trace": Trace, "TraceFrom": TraceFrom,
+         "TurnEnd": TurnEnd, "Update": Update, "UsageAlert": UsageAlert, "UsageLimit": UsageLimit,
+         "UsageReading": UsageReading, "WaitTarget": WaitTarget, "WatchSay": WatchSay, "WatchState": WatchState,
+         "Where": Where, "Accepted": Accepted, "AccessReply": AccessReply, "AccessSetReply": AccessSetReply,
+         "AccountsReply": AccountsReply, "Activated": Activated, "AgentStarted": AgentStarted, "Allowed": Allowed,
+         "Archived": Archived, "Attached": Attached, "AutofixReply": AutofixReply, "BotDocsReply": BotDocsReply,
          "BotPictureReply": BotPictureReply, "BotSetReply": BotSetReply, "BrowserOpened": BrowserOpened,
          "Busy": Busy, "CatalogueReply": CatalogueReply, "ChatSizeReply": ChatSizeReply, "CwdSet": CwdSet,
          "DatabasesReply": DatabasesReply, "Deactivated": Deactivated, "Decided": Decided,
@@ -3473,6 +3520,8 @@ Obj._types.update(TYPES)
 
 
 CLI_DEFAULT = "CLI default"  # (a subscription that's its CLI's own sign-in, as every app names it: schema/copy)
+PICTURE_MAX = 20000000  # (a picture's file's bytes the host takes at most: an MP4's; it checks an image's own limit)
+BATCH_MAX = 25  # (a batch's actions at most, as browser_batch takes: schema's constants)
 
 
 class Kube(Area):
@@ -3820,7 +3869,8 @@ class Emission(Area):
         return self._tool("emission", {"op": "new_tab", "url": url}, host)
 
     def navigate(self, *, url=None, tab=None, host=None):
-        """Go to url (an address, a search, or back, forward, reload) and wait for it to load. (the navigate tool)
+        """Go to url (an address, a search, or back, forward, reload) and wait for it to load. Says the new page's
+        headings; read_page, find or get_page_text read it. (the navigate tool)
 
             url (string, required):
             tab (string): tabs_context's; none: the one you last used
@@ -3834,14 +3884,16 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "close_tab", "tab": tab}, host)
 
-    def screenshot(self, *, tab=None, host=None):
+    def screenshot(self, *, width=None, tab=None, host=None):
         """A picture of the page, for what text can't show: layout, images, a canvas, how it looks. read_page, find and
-        get_page_text read pages for less. Its pixels are click, hover, drag, scroll and zoom's x, y. (the
-        screenshot tool)
+        get_page_text read pages for less, and actions say what they changed. Its pixels are click, hover, drag,
+        scroll and zoom's x, y. width: the picture's width in pixels (none: 768 on its longer side); zoom shows a
+        region at full detail. (the screenshot tool)
 
+            width (number):
             tab (string): tabs_context's; none: the one you last used
         """
-        return self._tool("emission", {"op": "screenshot", "tab": tab}, host)
+        return self._tool("emission", {"op": "screenshot", "width": width, "tab": tab}, host)
 
     def zoom(self, *, region=None, tab=None, host=None):
         """The page as it is now, at full detail, in region [x0, y0, x1, y1] of the last screenshot's pixels (which x,
@@ -3852,7 +3904,7 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "zoom", "region": region, "tab": tab}, host)
 
-    def read_page(self, *, tab=None, filter=None, ref=None, max_chars=None, host=None):
+    def read_page(self, *, tab=None, filter=None, ref=None, max_chars=None, frame=None, host=None):
         """How to read a page: its elements on screen and a screen above and below (links, buttons, fields, headings;
         filter all: the rest, text too), each with its role, name and ref; refs stay the same between reads. ref_id:
         only that element's part. (the read_page tool)
@@ -3861,29 +3913,38 @@ class Emission(Area):
             filter ('interactive' | 'all'):
             ref (string):
             max_chars (number):
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
         return self._tool("emission", {"op": "read_page", "tab": tab, "filter": filter, "ref": ref,
-                                       "max_chars": max_chars}, host)
+                                       "max_chars": max_chars, "frame": frame}, host)
 
-    def find(self, *, query=None, tab=None, host=None):
-        """Elements anywhere on the page matching words (role, name, placeholder, id, link), with refs. (the find tool)
+    def find(self, *, query=None, tab=None, frame=None, host=None):
+        """Elements anywhere on the page best matching a description, in any order of words (its name, label,
+        placeholder, id, link, and its role: textbox, field, button, link, checkbox, …), best first, with refs; the
+        closest if none matches every word. (the find tool)
 
             query (string, required):
             tab (string): tabs_context's; none: the one you last used
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
-        return self._tool("emission", {"op": "find", "query": query, "tab": tab}, host)
+        return self._tool("emission", {"op": "find", "query": query, "tab": tab, "frame": frame}, host)
 
-    def text(self, *, tab=None, max_chars=None, host=None):
+    def text(self, *, tab=None, max_chars=None, frame=None, host=None):
         """The page's text (its main part's, if it has one). (the get_page_text tool)
 
             tab (string): tabs_context's; none: the one you last used
             max_chars (number):
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
-        return self._tool("emission", {"op": "get_text", "tab": tab, "max_chars": max_chars}, host)
+        return self._tool("emission", {"op": "get_text", "tab": tab, "max_chars": max_chars, "frame": frame}, host)
 
     def click(self, *, ref=None, x=None, y=None, tab=None, button=None, count=None, modifiers=None, host=None):
         """Click ref's element (its middle) or x, y, as a person would (x, y: the last screenshot's pixels, CSS ones
-        before a tab's first); count 2: a double click. (the click tool)
+        before a tab's first); count 2: a double click. Says what changed on screen, with refs. Several steps: one
+        browser_batch. (the click tool)
 
             ref (string): ref_12: from read_page, find or scroll
             x (number):
@@ -3916,25 +3977,32 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "hover", "ref": ref, "x": x, "y": y, "tab": tab}, host)
 
-    def type(self, *, text=None, ref=None, tab=None, host=None):
-        """Type text, key by key, into the focused field (or ref's, focused first). (the type tool)
+    def type(self, *, text=None, ref=None, query=None, tab=None, frame=None, host=None):
+        """Type text, key by key, into ref's field, or the field best matching query (as find matches), focused first;
+        else the focused field, else the only one on screen. Says what changed on screen, with refs. Several steps:
+        one browser_batch. (the type tool)
 
             text (string, required):
             ref (string): ref_12: from read_page, find or scroll
+            query (string):
             tab (string): tabs_context's; none: the one you last used
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
-        return self._tool("emission", {"op": "type", "text": text, "ref": ref, "tab": tab}, host)
+        return self._tool("emission", {"op": "type", "text": text, "ref": ref, "query": query, "tab": tab,
+                                       "frame": frame}, host)
 
     def key(self, *, keys=None, tab=None, host=None):
         """Press keys in turn, a space between: Enter, Tab, Escape, Backspace, Delete, Up, Down, Left, Right, Home,
-        End, PageUp, PageDown, a character, or a combination like cmd+a. (the key tool)
+        End, PageUp, PageDown, a character, or a combination like cmd+a. Says what changed on screen, with refs.
+        Several steps: one browser_batch. (the key tool)
 
             keys (string, required):
             tab (string): tabs_context's; none: the one you last used
         """
         return self._tool("emission", {"op": "key", "keys": keys, "tab": tab}, host)
 
-    def scroll(self, *, dy=None, dx=None, ref=None, x=None, y=None, tab=None, host=None):
+    def scroll(self, *, dy=None, dx=None, ref=None, x=None, y=None, tab=None, frame=None, host=None):
         """Turn the mouse wheel over ref's element, x, y (x, y: the last screenshot's pixels, CSS ones before a tab's
         first) or the middle, by dy, dx CSS pixels (dy 600 if none; up is negative). Says what came into view, with
         refs. (the scroll tool)
@@ -3945,13 +4013,15 @@ class Emission(Area):
             x (number):
             y (number):
             tab (string): tabs_context's; none: the one you last used
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
-        return self._tool("emission", {"op": "scroll", "dy": dy, "dx": dx, "ref": ref, "x": x, "y": y,
-                                       "tab": tab}, host)
+        return self._tool("emission", {"op": "scroll", "dy": dy, "dx": dx, "ref": ref, "x": x, "y": y, "tab": tab,
+                                       "frame": frame}, host)
 
     def form_input(self, *, ref=None, value=None, tab=None, host=None):
-        """Set ref's field: a select's option (value or text), a checkbox or radio (true, false), or a value. (the
-        form_input tool)
+        """Set ref's field: a select's option (value or text), a checkbox or radio (true, false), or a value. Says what
+        changed on screen, with refs. Several steps: one browser_batch. (the form_input tool)
 
             ref (string, required): ref_12: from read_page, find or scroll
             value (any, required):
@@ -3959,14 +4029,36 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "form_input", "ref": ref, "value": value, "tab": tab}, host)
 
-    def javascript(self, *, text=None, tab=None, host=None):
+    def wait(self, *, seconds=None, text=None, selector=None, ref=None, gone=None, timeout=None, tab=None,
+             frame=None, host=None):
+        """Wait seconds; or until text, a CSS selector's element or ref's shows on the page (gone: until it's gone),
+        timeout seconds at most (10 if none, 30 at most). Says what changed meanwhile. In place of screenshots to
+        see whether a page is ready. (the wait tool)
+
+            seconds (number):
+            text (string):
+            selector (string):
+            ref (string): ref_12: from read_page, find or scroll
+            gone (boolean):
+            timeout (number):
+            tab (string): tabs_context's; none: the one you last used
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
+        """
+        return self._tool("emission", {"op": "wait", "seconds": seconds, "text": text, "selector": selector,
+                                       "ref": ref, "gone": gone, "timeout": timeout, "tab": tab,
+                                       "frame": frame}, host, waited(timeout))
+
+    def javascript(self, *, text=None, tab=None, frame=None, host=None):
         """Run text in the page as a REPL does: top-level await works, and the last expression's value comes back (no
         return needed). Its coordinates are CSS pixels, not the screenshot's. (the javascript_tool tool)
 
             text (string, required):
             tab (string): tabs_context's; none: the one you last used
+            frame (string): An iframe to work in: its ref, or a CSS selector; one inside another: outer >>
+                inner. none: the page
         """
-        return self._tool("emission", {"op": "javascript", "text": text, "tab": tab}, host)
+        return self._tool("emission", {"op": "javascript", "text": text, "tab": tab, "frame": frame}, host)
 
     def console(self, *, tab=None, pattern=None, onlyErrors=None, limit=None, clear=None, host=None):
         """The page's console messages and errors, newest last: pattern, a regex they match; onlyErrors; clear: forget
@@ -4030,6 +4122,15 @@ class Emission(Area):
         """
         return self._tool("emission", {"op": "answer_prompt", "id": id, "accept": accept, "text": text,
                                        "user": user, "password": password, "files": files}, host)
+
+    _tools = {"tabs_context": "tabs", "tabs_create": "open", "navigate": "navigate", "tabs_close": "close",
+              "screenshot": "screenshot", "zoom": "zoom", "read_page": "read_page", "find": "find",
+              "get_page_text": "text", "click": "click", "drag": "drag", "hover": "hover", "type": "type",
+              "key": "key", "scroll": "scroll", "form_input": "form_input", "wait": "wait",
+              "javascript_tool": "javascript", "read_console_messages": "console",
+              "read_network_requests": "network", "resize_window": "resize", "save_pdf": "save_pdf",
+              "prompts": "prompts", "answer_prompt": "answer_prompt"}
+    _args = {"tabId": "tab", "ref_id": "ref"}
 
 
 class Terminal(Area):
@@ -4110,6 +4211,10 @@ class Terminal(Area):
             terminal (string, required): list_terminals' id
         """
         return self._tool("multiplex", {"op": "close", "terminal": terminal}, host)
+
+    _tools = {"list_terminals": "list", "open_terminal": "open", "read_terminal": "read", "send_text": "type",
+              "send_keys": "keys", "wait_for": "wait", "close_terminal": "close"}
+    _args = {}
 
 
 class Ops(Area):
@@ -5187,16 +5292,29 @@ class Ops(Area):
         return self._call("rotate", {"session": session, "model": model, "effort": effort, "demote": demote,
                                      "anyway": anyway}, host, Obj)
 
-    def run_task(self, *, session=None, id=None, inputs=None, waited=None, host=None):
-        """run_task (RunTask): One of a Bot's tasks run now, by hand.
+    def run_task(self, *, session=None, id=None, script=None, runtime=None, name=None, timeout_s=None, stop_on=None,
+                 inputs=None, waited=None, host=None):
+        """run_task (RunTask): One of a Bot's tasks run now, by hand; or, with script, a script run once as one would
+        be (InlineTask), kept with its run and no task.
 
             session (string): The session's id.
-            id (string): The task's id.
+            id (string): The task's id (none with script).
+            script (string): A script to run once in place of a task (its runtime's): kept with its run, under
+                the task "inline".
+            runtime ('python' | 'shell' | 'bot'): The script's runtime (python if none).
+            name (string): What the script's run is called.
+            timeout_s (integer): The script's run stopped after this long (the time it waits for input not
+                counted).
+            stop_on (string or array of string): A text, or a list of them: a line of the run's output (out, err
+                or say) with one in it (as given, case and all) stops it, that line why (a saved task's: watched
+                for as well as its own). Not for a bot run.
             inputs (object): Its form, filled.
             waited (boolean or None): Its Bot waits for the run's end in a tool call (its own run_task, wait
                 true): it isn't told the run finished.
         """
-        return self._call("run_task", {"session": session, "id": id, "inputs": inputs, "waited": waited}, host, Obj)
+        return self._call("run_task", {"session": session, "id": id, "script": script, "runtime": runtime,
+                                       "name": name, "timeout_s": timeout_s, "stop_on": stop_on, "inputs": inputs,
+                                       "waited": waited}, host, Obj)
 
     def search_chats(self, *, query=None, regex=None, bots=None, since=None, limit=None, host=None):
         """search_chats (SearchChats): The chats' transcripts here searched (meshtools' search_chats): those the asker
@@ -5392,23 +5510,31 @@ class Ops(Area):
         """
         return self._call("task_output", {"session": session, "path": path, "limit": limit}, host, Obj)
 
-    def task_report(self, *, run=None, token=None, say=None, host=None):
-        """task_report (TaskReport): A running script's line in its run's log (on the host's own socket, with its run's
-        token).
+    def task_report(self, *, pictures=None, run=None, token=None, say=None, secret=None, host=None):
+        """task_report (TaskReport): A running script's line in its run's log, or a secret of its run (on the host's
+        own socket, with its run's token).
 
+            pictures (array of InboxPictureData): Pictures with what it says (say(pictures=)): kept with the
+                run, given back with its record.
             run (string): Its run's id (BAUDE_TASK_RUN).
             token (string): Its run's token (BAUDE_TASK_TOKEN).
             say (string): The line.
+            secret (string): A value its host masks from now on in all it keeps or gives back for the run
+                (baudetask.secret), as [secret]: its log's lines, its record, what its Bot's told or asked, its
+                Inbox asks. One under 3 characters isn't masked: a warning in its log says so.
         """
-        return self._call("task_report", {"run": run, "token": token, "say": say}, host, Obj)
+        return self._call("task_report", {"pictures": pictures, "run": run, "token": token, "say": say,
+                                          "secret": secret}, host, Obj)
 
-    def task_run(self, *, session=None, run=None, host=None):
+    def task_run(self, *, pictures=None, session=None, run=None, host=None):
         """task_run (TaskRunGet): One of a Bot's tasks' runs and its log.
 
+            pictures (boolean or None): Give the latest of the run's say() pictures' bytes too (the Bot's tools
+                ask; the apps don't).
             session (string): The session's id.
             run (string): The run's id.
         """
-        return self._call("task_run", {"session": session, "run": run}, host, TaskRunReply)
+        return self._call("task_run", {"pictures": pictures, "session": session, "run": run}, host, TaskRunReply)
 
     def task_stop(self, *, session=None, run=None, host=None):
         """task_stop (TaskStop): A run of one of a Bot's tasks stopped.
@@ -5460,13 +5586,15 @@ class Ops(Area):
     def telemetry_read(self, *, from_=None, to=None, what=None, limit=None, host=None):
         """telemetry_read (TelemetryRead): A host's telemetry over a stretch: its chat events, its samples, its line
         profiles, and its turns added up, its errors, its processes' counts (each minute's, or added up), its apps'
-        links' drops, what its processes hold (memory: asked for by name only); its telemetry state with it. Any
-        member of the mesh may ask any other: one machine pulls every host's and puts them together by their times.
+        links' drops, what its processes hold (memory: asked for by name only), and the local models its machine has
+        loaded now with the chats on each (local_models: asked for by name only, and not kept); its telemetry state
+        with it. Any member of the mesh may ask any other: one machine pulls every host's and puts them together by
+        their times.
 
             from (number): From, in seconds since the epoch.
             to (number or None): To (null: now).
             what (array of 'events' | 'metrics' | 'profiles' | 'usage' | 'errors' | 'counters' | 'counted' |
-                'links' | 'memory'): What's wanted (none: only the state).
+                'links' | 'memory' | 'local_models'): What's wanted (none: only the state).
             limit (integer or None): The most events, samples, profiles, counts and errors each (default 5000):
                 what's cut is said in the answer's truncated.
         """

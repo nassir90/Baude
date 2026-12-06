@@ -8,6 +8,7 @@ Kept in the Bot's folder on its host (serverstate.bot_dir), tasks/: tasks.json (
 scripts/<version>.<ext> (every version of each script, by the first 12 hex of its SHA-256), runs/<id>.json and
 runs/<id>.log (JSON lines: TaskLogLine), the latest RUNS_KEPT of them. A Bot's routines (what tasks were) are moved
 over as its tasks are first read: each a bot task, its prompt the script, its schedule a trigger. No GTK."""
+import base64
 import datetime
 import hashlib
 import json
@@ -16,6 +17,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -31,6 +33,8 @@ TYPES = tuple(wire.DEFS["TaskField"]["properties"]["type"]["enum"])
 TASKS_MAX, FIELDS_MAX, TRIGGERS_MAX = 50, 30, 10
 SCRIPT_MAX = 256 * 1024
 RUNS_KEPT, RUNS_SHOWN, LOG_SHOWN = 100, 50, 2000
+PICTURES_KEPT, PICTURES_GIVEN = 50, 8  # (a run's say() pictures kept, at most; given back with its record, the latest)
+GIVEN_BYTES = 8 * 1024 * 1024  # (those given back, at most: the latest that fit)
 CHATS_KEPT = 50  # (the chats a run started, kept in its record: the latest)
 LOG_MAX = 4 * 1024 * 1024  # (a run's log, at most: what's written after, dropped)
 TIMEOUT_S, TIMEOUT_MAX = 3600, 24 * 3600
@@ -46,8 +50,15 @@ DAYS = (0, 1, 2, 3, 4, 5, 6)
 EXT = {"python": "py", "shell": "sh", "bot": "md"}
 SCRIPT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "script")  # (baudetask, on a script's path)
 _NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
+INLINE = "inline"  # (the task a script run once is kept under: none of the Bot's tasks, InlineTask)
 _FIELD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,39}")
 _BRANCH = re.compile(r"[A-Za-z0-9._/-]{1,200}")
+STOP_ON_MAX, STOP_ON_LEN = 20, 500  # (a run's stop_on texts, at most; each this long at most)
+STOP_ON_SEEN = 2000  # (the characters of a line its stop_on texts are looked for in: the first)
+WATCHED = ("out", "err", "say")  # (the lines of a run's log its stop_on looks at)
+SECRETS_MAX, SECRET_MIN = 50, 3  # (a run's secrets, at most; each this long at least, or it's masked everywhere)
+MASK = "[secret]"
+MASKED = ("name", "inputs", "payload", "error", "stopped_on")  # (a run's record's fields its secrets are masked in)
 
 
 def version_of(script):
@@ -55,7 +66,7 @@ def version_of(script):
 
 
 def _id(given=None):
-    return given if isinstance(given, str) and wire.is_id(given) else uuid.uuid4().hex[:12]
+    return given if isinstance(given, str) and wire.is_id(given) and given != INLINE else uuid.uuid4().hex[:12]
 
 
 def clean_field(f):
@@ -222,11 +233,59 @@ def clean(task, old=None):
            "timeout_s": max(10, min(TIMEOUT_MAX, int(task.get("timeout_s") or (old or {}).get("timeout_s")
                                                      or TIMEOUT_S))),
            "paused": bool(task.get("paused"))}
+    stop_on = clean_stop_on(task["stop_on"]) if "stop_on" in task else (old or {}).get("stop_on") or []
+    if stop_on:
+        out["stop_on"] = stop_on
     if old is not None and old.get("paused") and not out["paused"]:  # (woken: its schedules from now)
         for t in out["triggers"]:
             if t["kind"] == "schedule":
                 t["next"] = next_run(t, time.time())
     return out, script
+
+
+def clean_stop_on(given):
+    """stop_on as given (a text, or a list of them) as it's kept: [text]; ValueError if it isn't that."""
+    if given is None:
+        return []
+    given = [given] if isinstance(given, str) else given
+    if not isinstance(given, list) or len(given) > STOP_ON_MAX or \
+            not all(isinstance(p, str) and p and len(p) <= STOP_ON_LEN for p in given):
+        raise ValueError(wording.say("host_errors.stop_on_list", n=STOP_ON_MAX, chars=STOP_ON_LEN))
+    return list(dict.fromkeys(given))
+
+
+def masked(value, secrets):
+    """value (text, or a form's values) with each of secrets in it masked, the longest first."""
+    if not secrets:
+        return value
+    if isinstance(value, str):
+        for s in secrets:
+            value = value.replace(s, MASK)
+        return value
+    if isinstance(value, dict):
+        return {k: masked(v, secrets) for k, v in value.items()}
+    if isinstance(value, list):
+        return [masked(v, secrets) for v in value]
+    return value
+
+
+def inline(given, waited):
+    """A script run once (run_task's script, InlineTask) as a task that isn't kept: its name, runtime and timeout as
+    given, no form, triggers or variables; its Bot told as it ends however it ends unless it waits for it, its failure
+    never handed to it as a saved task's is. ValueError: what's wrong with it."""
+    task, script = clean({**{k: given.get(k) for k in ("runtime", "script", "timeout_s", "stop_on")},
+                          "name": given.get("name") or wording.say("tasks.inline_name")})
+    return {**task, "id": INLINE, "notify_failure": False, "notify_exit": not waited}, script
+
+
+def loose(given):
+    """An inline run's inputs (it has no form to fill): each named as a form field is, a text, number or true or false
+    as given, anything else as JSON."""
+    out = {}
+    for k, v in list((given or {}).items())[:FIELDS_MAX]:
+        if isinstance(k, str) and _FIELD.fullmatch(k):
+            out[k] = v if isinstance(v, (str, int, float, bool)) else json.dumps(v)[:20000]
+    return out
 
 
 def fill(task, payload=None, fills=None, given=None):
@@ -405,6 +464,7 @@ class Store:
             t.setdefault("notify_failure", True)
             t.setdefault("notify_exit", False)
         self.runs = {}
+        self.secrets = {}  # (a run's id: its secrets, longest first: masked in all it keeps; held here only)
         runs = os.path.join(folder, "runs")
         for n in sorted(os.listdir(runs)) if os.path.isdir(runs) else ():
             if n.endswith(".json") and isinstance(r := atomicfile.read_json(os.path.join(runs, n)), dict) and r.get("id"):
@@ -443,26 +503,79 @@ class Store:
         return runs[:limit]
 
     def put_run(self, run):
+        if self.secrets.get(run["id"]):
+            run = {**run, **{k: self.mask(run["id"], run[k]) for k in MASKED if run.get(k) is not None}}
         self.runs[run["id"]] = run
         atomicfile.write_json(os.path.join(self.folder, "runs", f"{run['id']}.json"), run, indent=1)
         mine = [r for r in self.runs.values() if r["task"] == run["task"]]
         if len(mine) > RUNS_KEPT:  # (the task's oldest that are over, gone)
             self.drop([r for r in sorted(mine, key=lambda r: r["started"])[:len(mine) - RUNS_KEPT]
                        if r["status"] not in ("running", "asking")])
+            if run["task"] == INLINE:  # (an inline run's script is kept by its run only)
+                self.sweep()
 
     def drop(self, runs):
         for old in runs:
             self.runs.pop(old["id"], None)
+            self.secrets.pop(old["id"], None)
             for ext in ("json", "log"):
                 try:
                     os.unlink(os.path.join(self.folder, "runs", f"{old['id']}.{ext}"))
                 except OSError:
                     pass
+            shutil.rmtree(self.pictures_dir(old["id"]), ignore_errors=True)
+
+    def pictures_dir(self, rid):
+        return os.path.join(self.folder, "runs", f"{rid}.pictures")
+
+    def keep_pictures(self, rid, given):
+        """A say()'s pictures (InboxPictureData) checked and kept with its run, each named apart from the run's
+        others: their listings (InboxPicture). ValueError: one this can't show, or past PICTURES_KEPT."""
+        from baudelib import inbox
+        folder = self.pictures_dir(rid)
+        have = set(os.listdir(folder)) if os.path.isdir(folder) else set()
+        if not isinstance(given, list) or len(have) + len(given) > PICTURES_KEPT:
+            raise ValueError(wording.say("tasks.pictures_max", n=PICTURES_KEPT))
+        out = []
+        for p in given:
+            listed, data = inbox.picture(p)
+            if not listed["mime"].startswith("image/"):  # (given back to a model as images: no video)
+                raise ValueError(wording.say("inbox.bad_picture", name=listed["name"]))
+            name, n = listed["name"], 1
+            while name in have:
+                n += 1
+                name = f"{n}-{listed['name']}"
+            have.add(name)
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            atomicfile.write(os.path.join(folder, name), data, strict=True)
+            out.append({**listed, "name": name})
+        return out
+
+    def pictures(self, rid, limit=PICTURES_GIVEN):
+        """The latest of a run's say() pictures that fit in GIVEN_BYTES, oldest first, with their bytes
+        (InboxPictureData)."""
+        listed = [p for x in self.read_log(rid) for p in x.get("pictures") or ()][-limit:]
+        out, room = [], GIVEN_BYTES
+        for p in reversed(listed):
+            if (p.get("size") or 0) > room:
+                break
+            try:
+                with open(os.path.join(self.pictures_dir(rid), p["name"]), "rb") as f:
+                    data = f.read()
+            except OSError:
+                continue
+            room -= len(data)
+            out.append({"name": p["name"], "mime": p.get("mime"), "data": base64.b64encode(data).decode()})
+        return out[::-1]
 
     def forget(self, tid):
         """A deleted task's runs (but those going) and the scripts nothing kept now ran or runs, gone."""
         self.drop([r for r in list(self.runs.values())
                    if r["task"] == tid and r["status"] not in ("running", "asking")])
+        self.sweep()
+
+    def sweep(self):
+        """The scripts no task kept now runs and no run kept ran, gone."""
         used = {f"{t['version']}.{EXT[t['runtime']]}" for t in self.tasks} | \
             {r.get("version") for r in self.runs.values()}
         folder = os.path.join(self.folder, "scripts")
@@ -473,6 +586,60 @@ class Store:
                 except OSError:
                     pass
 
+    def keep_secret(self, rid, value):
+        """value a secret of the run rid from now on (and each of its lines, for a value of more than one, as its log
+        has them a line at a time): masked in its log's lines, its record (put again, masked) and what's told of it.
+        False if it's too short to mask; ValueError past SECRETS_MAX."""
+        parts = [value, *(ln for ln in value.splitlines() if len(ln.strip()) >= SECRET_MIN)] \
+            if isinstance(value, str) and len(value.strip()) >= SECRET_MIN else []
+        if not parts:
+            return False
+        have = self.secrets.get(rid) or []
+        new = [p for p in dict.fromkeys(parts) if p not in have]
+        if len(have) + len(new) > SECRETS_MAX:
+            raise ValueError(wording.say("host_errors.secrets_max", n=SECRETS_MAX))
+        self.secrets[rid] = sorted([*have, *new], key=len, reverse=True)
+        if rid in self.runs:
+            self.put_run(self.runs[rid])
+        return True
+
+    def mask_form(self, rid, form):
+        """A form (fields as a task's or an ask's form has them) with the run rid's secrets masked in what's shown of
+        each field (its label, default, choices), not its name."""
+        if not self.secrets.get(rid) or not isinstance(form, list):
+            return form
+        return [{k: self.mask(rid, v) if k in ("label", "default", "choices") else v for k, v in f.items()}
+                if isinstance(f, dict) else f for f in form]
+
+    def mask_ask(self, rid, msg):
+        """An Inbox ask's request (inbox_raise, inbox_revise) of the run rid with its secrets masked in all it shows:
+        its body, title, buttons, form and its pictures' names."""
+        if not self.secrets.get(rid):
+            return msg
+        def named(name):  # (a picture's name: as names are taken, letters, digits, _ . -)
+            return self.mask(rid, name).replace(MASK, "secret") if isinstance(name, str) else name
+        out = {**msg, **{k: self.mask(rid, msg[k]) for k in ("body", "title") if msg.get(k) is not None}}
+        if isinstance(msg.get("body"), str):  # (a picture shown in it by its name: by its masked name)
+            body = msg["body"]
+            for p in msg.get("pictures") or ():
+                if isinstance(p, dict) and isinstance(p.get("name"), str) and named(p["name"]) != p["name"]:
+                    body = body.replace(f"]({p['name']})", f"]({named(p['name'])})")
+            out["body"] = self.mask(rid, body)
+        if isinstance(msg.get("buttons"), list):
+            out["buttons"] = [self.mask(rid, b) if not isinstance(b, dict) else
+                              {**b, **({"label": self.mask(rid, b["label"])} if "label" in b else {}),
+                               **({"picture": named(b["picture"])} if "picture" in b else {})} for b in msg["buttons"]]
+        if msg.get("form") is not None:
+            out["form"] = self.mask_form(rid, msg["form"])
+        if isinstance(msg.get("pictures"), list):
+            out["pictures"] = [{**p, "name": named(p.get("name"))} if isinstance(p, dict) else p
+                               for p in msg["pictures"]]
+        return out
+
+    def mask(self, rid, value):
+        """value (text, or a form's values) with the run rid's secrets masked."""
+        return masked(value, self.secrets.get(rid))
+
     def log(self, rid, kind, text, **more):
         path = os.path.join(self.folder, "runs", f"{rid}.log")
         try:
@@ -480,8 +647,8 @@ class Store:
                 return
         except OSError:
             pass
-        line = {"at": round(time.time(), 3), "kind": kind, "text": str(text)[:20000],
-                **{k: v for k, v in more.items() if v is not None}}
+        line = {"at": round(time.time(), 3), "kind": kind, "text": self.mask(rid, str(text))[:20000],
+                **{k: self.mask(rid, v) if k == "values" else v for k, v in more.items() if v is not None}}
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(line, ensure_ascii=False) + "\n")
@@ -607,12 +774,20 @@ class Tasks:
                 return "task", {"session": s.id, "task": self.shown(st, task, script=bool(msg.get("script"))),
                                 "runs": st.latest(task["id"]), "clock": clock()}
         if op == "run_task":
-            with self.lock:
-                task = st.find(msg.get("id"))
-                if task is None or s.meta.get("archived"):
+            if msg.get("script") is not None:  # (a script run once: kept with its run, no task)
+                if s.meta.get("archived"):
                     raise ValueError(wording.say("host_errors.no_task"))
+                task, script = inline(msg, bool(msg.get("waited")))
+                stop_on = None
+            else:
+                script, stop_on = None, clean_stop_on(msg.get("stop_on"))
+                with self.lock:
+                    task = st.find(msg.get("id"))
+                    if task is None or s.meta.get("archived"):
+                        raise ValueError(wording.say("host_errors.no_task"))
             inputs = msg.get("inputs") if isinstance(msg.get("inputs"), dict) else {}
-            run = self.start(s, task, None, "manual", {}, inputs, by=by, waited=bool(msg.get("waited")))
+            run = self.start(s, task, None, "manual", {}, inputs, by=by, waited=bool(msg.get("waited")),
+                             script=script, stop_on=stop_on)
             return "task_started", {"session": s.id, "run": run}
         with self.lock:
             run = st.runs.get(msg.get("run"))
@@ -621,7 +796,8 @@ class Tasks:
             if op == "task_stop":
                 self.stop(run["id"], wording.say("task_notes.stopped"))
             return "task_run", {"session": s.id, "run": dict(st.runs[run["id"]]), "log": st.read_log(run["id"]),
-                                "bot": (s.meta.get("bot") or {}).get("name")}
+                                "bot": (s.meta.get("bot") or {}).get("name"),
+                                **({"pictures": st.pictures(run["id"])} if msg.get("pictures") else {})}
 
     # ---- its variables
     def bind(self, s, msg):
@@ -693,14 +869,16 @@ class Tasks:
                 self.server.log(f"task {task['name']!r}: its variables not looked at: {e}")
 
     # ---- run
-    def start(self, s, task, trigger, kind, payload, given=None, by=None, waited=False):
+    def start(self, s, task, trigger, kind, payload, given=None, by=None, waited=False, script=None, stop_on=None):
         """(server's lock held) A run of task begun (or, one of it running already, kept as skipped): its record.
         by: the member that ran it by hand (None: a head here, or the Bot's own tools on this host; a trigger's: the
         Bot's own starter's): what the chats it starts are judged as.
+        script: an inline run's, kept as its run is (under one hold of the lock: never swept between). stop_on: this
+        run's texts (run_task's), watched as well as its task's.
         ValueError: its form can't be filled."""
         st = self.store(s)
         fills = (trigger or {}).get("fills")
-        inputs, missing = fill(task, payload, fills, given)
+        inputs, missing = (loose(given), None) if task["id"] == INLINE else fill(task, payload, fills, given)
         if missing:
             raise ValueError(wording.say("tasks.missing", fields=", ".join(missing)))
         now = time.time()
@@ -708,8 +886,13 @@ class Tasks:
                "trigger": (trigger or {}).get("id"), "kind": kind, "payload": payload or None, "inputs": inputs,
                "status": "running", "started": now, "offset": clock()["offset"], "asks": 0,
                "command": command(task, st.script_path(task))}
+        kept = task.get("stop_on") or []
+        kept = [kept] if isinstance(kept, str) else kept  # (a tasks.json's, written by hand: one text, or texts only)
+        texts = list(dict.fromkeys(p for p in [*kept, *(stop_on or [])] if isinstance(p, str) and p))
+        if texts:
+            run["stop_on"] = texts
         with self.lock:
-            if self.going(s.id, task["id"]):
+            if task["id"] != INLINE and self.going(s.id, task["id"]):  # (inline runs: as many at once as are run)
                 last = (st.latest(task["id"], 1) or [None])[0]
                 if last and last["status"] == "skipped" and last.get("kind") == kind and \
                         last.get("trigger") == run["trigger"]:  # (fired again while the same run goes, as one
@@ -719,12 +902,15 @@ class Tasks:
                 run.update(status="skipped", ended=now, seconds=0, error=wording.say("tasks.still_running"))
                 st.put_run(run)
                 return run
+            if script is not None:
+                st.put_script(task, script)
             st.put_run(run)
             token = secrets.token_hex(16)
             self.running[run["id"]] = {"sid": s.id, "task": task["id"], "name": task["name"], "proc": None,
                                        "started": run.get("started"),
                                        "token": token, "stop": None,
-                                       "by": by if kind == "manual" else s.meta.get("started_by"), "waited": waited}
+                                       "by": by if kind == "manual" else s.meta.get("started_by"), "waited": waited,
+                                       "stop_on": texts}
         threading.Thread(target=self._run, args=(s.id, st, dict(task), run, token), daemon=True,
                          name=f"task-{run['id']}").start()
         self.server.changed()
@@ -769,15 +955,16 @@ class Tasks:
             error = f"{type(e).__name__}: {e}"
         with self.lock:
             held = self.running.get(run["id"]) or {}
-            stopped = held.get("stop")
-        hand = bool(error and not stopped and task.get("notify_failure") and task["runtime"] != "bot" and
+            stopped, on = held.get("stop"), held.get("stopped_on")
+        error = st.mask(run["id"], error)
+        hand = bool((error and not stopped or on) and task.get("notify_failure") and task["runtime"] != "bot" and
                     not st.runs[run["id"]].get("handed"))
-        told = bool(not error and not stopped and task.get("notify_exit") and task["runtime"] != "bot" and
-                    not held.get("waited"))
+        told = bool((not error and not stopped or task["id"] == INLINE) and task.get("notify_exit") and
+                    task["runtime"] != "bot" and not held.get("waited"))
         ended = time.time()
         status = "stopped" if stopped else "failed" if error else "done"
         self._update(st, run["id"], status=status, ended=ended, seconds=round(ended - run["started"], 3), exit=code,
-                     error=stopped or error, handed=hand or None)
+                     error=stopped or error, handed=hand or None, stopped_on=on)
         with self.lock:  # (over before it's handed on: the Bot may run it again as it's handed it)
             self.running.pop(run["id"], None)
             for key in [k for k in self.polled if k[0] == sid]:  # (its branches looked at again now: a push
@@ -789,7 +976,8 @@ class Tasks:
         if hand:
             tail = "\n".join(f"{x['kind']}: {x['text']}" for x in st.read_log(run["id"], 40))
             try:
-                self.ask(run["id"], wording.say("tasks.handed", error=error, log=tail), task["name"], error=True,
+                self.ask(run["id"], wording.say("tasks.handed", error=stopped or error, log=tail), task["name"],
+                         error=True,
                          held={"sid": sid, "task": task["id"], "stop": None})
             except Exception as e:  # noqa: BLE001
                 st.log(run["id"], "status", f"{type(e).__name__}: {e}")
@@ -821,7 +1009,8 @@ class Tasks:
         elif log:
             end = wording.say("tasks.finished_output",
                               text="\n".join(x["text"] for x in log[-LOG_ENDING:])[-ENDING_MAX:])
-        return "\n\n".join(p for p in (asked_head(task["name"], task["id"], st.runs[rid], "done"),
+        return "\n\n".join(p for p in (asked_head(task["name"], task["id"], st.runs[rid],  # (an inline run's: however
+                                                   st.runs[rid].get("error") or "done"),  # it ended)
                                         wording.say("tasks.finished"), end) if p)
 
     def notify(self, sid, task, rid):
@@ -831,8 +1020,9 @@ class Tasks:
             st = self.stores.get(sid)
             if st is None or rid not in st.runs:
                 return
-            self.notices.setdefault(sid, {})[task["id"]] = {"run": rid, "task": task["id"], "name": task["name"],
-                                                           "text": self.finished_text(st, task, rid)}
+            key = rid if task["id"] == INLINE else task["id"]  # (each inline run's its own notice)
+            self.notices.setdefault(sid, {})[key] = {"run": rid, "task": task["id"], "name": task["name"],
+                                                     "text": self.finished_text(st, task, rid)}
         self.server.woken.set()
         self.deliver()
 
@@ -900,7 +1090,7 @@ class Tasks:
 
         def read(pipe, kind):
             for line in iter(pipe.readline, b""):
-                st.log(run["id"], kind, line.decode("utf-8", "replace").rstrip("\n"))
+                self.line(st, run["id"], kind, line.decode("utf-8", "replace").rstrip("\n"))
         readers = [threading.Thread(target=read, args=(p.stdout, "out"), daemon=True),
                    threading.Thread(target=read, args=(p.stderr, "err"), daemon=True)]
         for t in readers:
@@ -922,6 +1112,28 @@ class Tasks:
         for t in readers:  # (stopped: every process that held its output killed, so they end)
             t.join(timeout=2 * GRACE_S if timed_out or held.get("stop") else 5)
         return code, error
+
+    def line(self, st, rid, kind, text, **more):
+        """A line in the run rid's log; one of WATCHED with one of its stop_on texts in it (as given: case and all),
+        the run stopped, the line (masked) why."""
+        st.log(rid, kind, text, **more)
+        if kind not in WATCHED:
+            return
+        with self.lock:
+            held = self.running.get(rid)
+            texts = (held or {}).get("stop_on")
+        if not texts or held.get("stop"):
+            return
+        seen = text[:STOP_ON_SEEN]  # (looked in with no lock held)
+        hit = next((t for t in texts if t in seen), None)
+        if hit is None:
+            return
+        with self.lock:
+            if held.get("stop") or rid not in self.running:
+                return
+            said = st.mask(rid, text)
+            held["stopped_on"] = {"pattern": hit, "kind": kind, "line": said[:STOP_ON_SEEN]}
+            self.stop(rid, wording.say("tasks.stopped_on", line=said[:ENDING_MAX]))
 
     @staticmethod
     def _kill(p):
@@ -1011,7 +1223,24 @@ class Tasks:
         got = self.held(msg)
         if got is None:
             raise ValueError(wording.say("host_errors.no_run"))
-        got[1].log(msg["run"], "say", msg.get("say") or "")
+        if "secret" in msg:
+            with self.lock:
+                kept = got[1].keep_secret(msg["run"], msg["secret"])
+            if kept:
+                self.server.inbox.masked(msg["run"], got[1])
+            else:
+                got[1].log(msg["run"], "warning", wording.say("tasks.secret_short", n=SECRET_MIN))
+        if "say" not in msg and not msg.get("pictures"):
+            return
+        shown, why = None, None
+        if msg.get("pictures"):
+            try:
+                shown = got[1].keep_pictures(msg["run"], msg["pictures"])
+            except ValueError as e:  # (what it said kept all the same; why its pictures weren't, after it)
+                why = str(e)
+        self.line(got[1], msg["run"], "say", msg.get("say") or "", pictures=shown)
+        if why:
+            got[1].log(msg["run"], "warning", wording.say("tasks.pictures_not_kept", why=why))
 
     def script_ask(self, msg):
         """task_ask's answer (text, values), once its Bot's answered it with its answer_task tool: ValueError if it
@@ -1023,7 +1252,7 @@ class Tasks:
         form = [clean_field(f) for f in msg.get("form") or []] if isinstance(msg.get("form"), list) else []
         text = str(msg.get("text") or "")
         with self.lock:
-            task = st.find(held["task"]) or {"name": "Task", "notify_failure": False}
+            task = st.find(held["task"]) or {"name": held.get("name") or "Task", "notify_failure": False}
         if msg.get("error"):
             if not task.get("notify_failure"):
                 raise ValueError(wording.say("host_errors.task_no_fallback"))
@@ -1114,6 +1343,7 @@ class Tasks:
             if live and rid not in self.running or st is None or held.get("stop"):
                 return held.get("stop") or wording.say("host_errors.no_run"), True, None
         sid = held["sid"]
+        text, form = st.mask(rid, text), st.mask_form(rid, form)
         st.log(rid, "ask", text, error=error or None)
         if live:
             self._update(st, rid, asks=(st.runs[rid].get("asks") or 0) + 1)
@@ -1310,9 +1540,9 @@ class Tasks:
         bot = self.server.sessions.get(came.get("bot"))
         if bot is None:
             return
-        text = str(result or "").strip() or wording.say("tasks.agent_said_nothing")
-        over = over if over in wire.SENDER_OVER else "failed"
         st = self.store(bot)
+        text = st.mask(came.get("run"), str(result or "").strip()) or wording.say("tasks.agent_said_nothing")
+        over = over if over in wire.SENDER_OVER else "failed"
         if came.get("run") in st.runs:
             st.log(came["run"], "agent", text, session=s.id, over=over, error=over != "finished" or None)
         came["pending"] = [*(came.get("pending") or []), {"id": str(uuid.uuid4()), "text": text, "over": over}]

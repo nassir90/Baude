@@ -107,9 +107,8 @@
     },
     {
       "name": "Browser page, on a phone",
-      "shows": "While the Bot's browser is on a phone, the Browser page of that chat (the Bot's browser page in the chat's pages) shows a status page \"On a phone\" saying the Bot's browser is on a phone now and shown there, and back here once the phone closes it; its toolbar is greyed.",
+      "shows": "While the Bot's browser is on a phone, the Browser page of that chat (the Bot's browser page in the chat's pages) shows a status page \"Shown on a phone\"; its toolbar is greyed.",
       "copy": [
-        "bot_browser.on_phone_title",
         "bot_browser.on_phone",
         "bot_browser.the_bot"
       ]

@@ -276,8 +276,7 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
             .padding(1.dp).onSizeChanged { picture = it }) { // (the same size while the Bot acts: its border over the edge)
             val bmp = watch.frame.value
             if (phoned) {
-                StatusPage(Adwaita.WebBrowser, Wording.BotBrowser.onPhoneTitle,
-                    Wording.BotBrowser.onPhone(bot = name.ifBlank { Wording.BotBrowser.theBot }))
+                StatusPage(Adwaita.WebBrowser, Wording.BotBrowser.onPhone)
                 return@Box
             }
             if (bmp == null) {

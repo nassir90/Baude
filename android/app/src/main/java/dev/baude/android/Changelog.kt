@@ -95,27 +95,27 @@ fun ChangelogScreen(commit: String?, back: () -> Unit) {
             start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
         val list = rows ?: return@Column
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
-            if (list.isEmpty()) BoxedList(listOf(Unit), "") { ChangeRow(Wording.Changelog.empty, Wording.Changelog.emptyDetail) }
+            if (list.isEmpty()) BoxedList(listOf(Unit), "") { ChangeRow(Wording.Changelog.empty, null) }
             else {
                 val shown: List<Change?> = if (all || list.size <= FIRST) list else list.take(FIRST) + null
                 BoxedList(shown, "") { ch ->
                     if (ch == null) ButtonRow(Wording.Meta.showMore(n = list.size - FIRST)) { all = true }
-                    else ChangeRow(ch.subject, Wording.Changelog.row(made = madeWhen(ch.made), commit = ch.short))
+                    else ChangeRow(ch.subject, madeWhen(ch.made))
                 }
             }
         }
     }
 }
 
-/** A commit's row (Adw.ActionRow): its subject, wrapped, and under it when it was made and its hash. */
+/** A commit's row (Adw.ActionRow): its subject, wrapped, and under it when it was made. */
 @Composable
-fun ChangeRow(title: String, subtitle: String) {
+fun ChangeRow(title: String, subtitle: String?) {
     val c = LocalBaude.current
     Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = Type.body, color = c.fg)
-            Text(subtitle, style = Type.caption, color = c.dim)
+            if (subtitle != null) Text(subtitle, style = Type.caption, color = c.dim)
         }
     }
 }

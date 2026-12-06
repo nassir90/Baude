@@ -68,6 +68,17 @@ class AtomicFileTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 atomicfile.write(self.path, "x")
 
+    def test_read_json_fresh_copies_and_follows_writes(self):
+        """read_json_fresh: each call a copy of its own (changing it changes nothing kept), the file parsed again once
+        it's written (write_json puts a new file in place)."""
+        atomicfile.write_json(self.path, {"a": [1]})
+        got = atomicfile.read_json_fresh(self.path, {})
+        got["a"].append(2)
+        self.assertEqual(atomicfile.read_json_fresh(self.path, {}), {"a": [1]})
+        atomicfile.write_json(self.path, {"a": [3]})
+        self.assertEqual(atomicfile.read_json_fresh(self.path, {}), {"a": [3]})
+        self.assertEqual(atomicfile.read_json_fresh(self.path + ".none", {"d": 1}), {"d": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

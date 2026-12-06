@@ -14,7 +14,7 @@ from gi.repository import Adw, GLib, Gtk, Pango  # noqa: E402
 
 from baudelib import paths, wire, wording  # noqa: E402
 from baudelib.client import chat_name  # noqa: E402
-from baudelib.tasks import LOG_SHOWN, MAX_EVERY, MIN_EVERY  # noqa: E402
+from baudelib.tasks import INLINE, LOG_SHOWN, MAX_EVERY, MIN_EVERY  # noqa: E402
 from markdownview import CodeBlock  # noqa: E402
 from panels import natural_height  # noqa: E402
 from widgets import INSIDE_GAP, Spinner, field_row, load_settings, save_settings, themed_icon  # noqa: E402
@@ -205,7 +205,7 @@ class TasksPage(Gtk.Box):
         head = Gtk.Box(spacing=4, margin_start=6, margin_end=6, margin_top=6, margin_bottom=4)
         back = Gtk.Button(icon_name="go-previous-symbolic")
         back.add_css_class("flat")
-        back.connect("clicked", lambda *_: self.go(back_to))
+        back.connect("clicked", lambda *_: self.go("list" if back_to == "task" and not self.task else back_to))
         head.append(back)
         title = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END)
         title.add_css_class("heading")
@@ -302,7 +302,9 @@ class TasksPage(Gtk.Box):
             if op == "task_run":
                 self.log, self.bot = r.get("log") or [], r.get("bot") or self.bot
                 self.draw_run()
-                if self.run and self.run.get("task") and (self.task or {}).get("id") != self.run["task"]:
+                if self.run and self.run.get("task") == INLINE:  # (a script run once: no task to go back to)
+                    self.task, self.runs = None, []
+                elif self.run and self.run.get("task") and (self.task or {}).get("id") != self.run["task"]:
                     self.task, self.runs = None, []  # (opened from a link: Back goes to its own task)
                     self.ask({"op": "task", "session": self.sid, "id": self.run["task"]})
             else:
@@ -491,15 +493,15 @@ class TasksPage(Gtk.Box):
             head.append(flat("media-playback-stop-symbolic", wording.say("common.stop"),
                              lambda: self.ask({"op": "task_stop", "session": self.sid, "run": r["id"]})))
         kind = {"manual": "tasks.by_hand", "schedule": "tasks.schedule", "git_push": "tasks.git_push"}
-        facts = [r.get("error") or wording.say("tasks.status", status=r["status"]),
-                 wording.say(kind.get(r.get("kind"), "tasks.by_hand"))]
+        # (how it went: its icon, and why when it failed; the run's version under the pointer)
+        facts = [r.get("error") or "", wording.say(kind.get(r.get("kind"), "tasks.by_hand"))]
         if r.get("ended"):
             facts.append(wording.span(r.get("seconds")))
-        facts.append(r.get("version") or "")
         line = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
         said = Gtk.Box(spacing=6)
         said.append(status_icon(r))
         said.append(dim(" · ".join(f for f in facts if f), wrap=True))
+        said.set_tooltip_text(r.get("version") or None)
         line.append(said)
         if (chats := self.chats_now()):
             line.append(self.started(chats))

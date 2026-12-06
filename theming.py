@@ -40,8 +40,7 @@ _following = weakref.WeakSet()  # (Settings rows up that show a shared setting: 
 
 def notifications_row():
     """Settings → Notifications (Baude's and Record's, the one setting)."""
-    row = Adw.SwitchRow(title=wording.say("shared_settings.notifications"), active=notifications_on(),
-                        subtitle=wording.say("shared_settings.notifications_subtitle"))
+    row = Adw.SwitchRow(title=wording.say("shared_settings.notifications"), active=notifications_on())
     row.connect("notify::active", lambda r, _p: r.syncing or save_settings(notify=r.get_active()))
     return follow_setting(row, "notify", lambda v: row.set_active(v is not False))
 
@@ -373,6 +372,9 @@ paned.main-split.inside-before > separator { margin-left: -6px; margin-right: 6p
 .composer-box:disabled { opacity: 0.55; }
 .ref-pop contents { padding: 4px; }  /* (a list to pick from as you type: PickList) */
 .ref-pop listview { background: none; }
+/* a list of names (widgets.RefRow: the @ list, ⌘K, a Signal link's places), each row as tall as a table's */
+listview.ref-list { background: none; }
+listview.ref-list > row { padding: {kube.row-pad} 4px; min-height: 0; }
 /* an access rule's field, as an email's To (accessview.RuleField): an entry's fill, its pills rounded, each a picture
    (or Everybody's icon), a name and × */
 .access-field { background-color: alpha(currentColor, 0.1); border-radius: 6px; padding: 3px 4px; min-height: 28px; }

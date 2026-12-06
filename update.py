@@ -218,7 +218,7 @@ def settings_row():
     """Settings → Auto restart on update (Baude's and Record's, the one setting): off until it's turned on."""
     up = upstream()
     row = Adw.SwitchRow(title=wording.say("updates.auto_restart"),
-                        subtitle=wording.say("updates.auto_restart_from", upstream=up, seconds=CHECK_S) if up else
+                        subtitle=wording.say("updates.auto_restart_from", upstream=up) if up else
                         wording.say("updates.no_upstream"),
                         active=enabled() and up is not None, sensitive=up is not None)
     row.connect("notify::active", lambda r, _p: r.get_sensitive() and not r.syncing
@@ -258,8 +258,7 @@ def changelog_group(commit, root=HERE, limit=None, made=None):
     group, made = Adw.PreferencesGroup(), changelog(commit, root) if made is None else made
 
     def add(short, stamp, subject):
-        row = Adw.ActionRow(title=subject, subtitle=wording.say("changelog.row", made=made_when(stamp), commit=short),
-                             use_markup=False)
+        row = Adw.ActionRow(title=subject, subtitle=made_when(stamp), tooltip_text=short, use_markup=False)
         row.commit = short
         group.add(row)
     shown = made if limit is None else made[:limit]
@@ -284,7 +283,7 @@ def changelog_dialog(commit=None, root=HERE):
     made, entries = version(commit, root), changelog(commit, root)
     page, group = widgets.settings_page(), changelog_group(commit, root, limit=50, made=entries)
     if not entries:
-        group.add(Adw.ActionRow(title=wording.say("changelog.empty"), subtitle=wording.say("changelog.empty_detail")))
+        group.add(Adw.ActionRow(title=wording.say("changelog.empty")))
     page.add(group)
     head = Adw.HeaderBar(title_widget=Adw.WindowTitle(
         title=wording.say("changelog.title"),

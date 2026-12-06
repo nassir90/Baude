@@ -326,7 +326,8 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         import shareddocs
         self.shared_page = shareddocs.SharedPage(self)  # (the Shared docs, from their row under Meta: show_shared, #448)
         self.main_stack.add_named(self.shared_page, "shared")
-        widgets.inside(self.shared_page, under_bar=True)
+        widgets.over_scene(widgets.inside(self.shared_page, under_bar=True))  # (opaque over a theme's scene, as Meta)
+        widgets.over_scene(self.panel.meta)  # (over a theme's scene: opaque, as what covers the window is)
         widgets.inside(self.panel.meta.talk, under_bar=True)  # (set in as the chat's and the Inbox's are: no gap at
         # its start, the sidebar's rule was drawn over it, BaudeInternal#567)
         self.apply_full_width(bool(self.settings.get("full_width")))  # (its column as the chat's)
@@ -400,11 +401,10 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.set_content(host)
         self.connect("notify::visible-dialog", BaudeWindow.dialog_shown)
         # (where a theme's scene goes, behind it all, and what it shows: themescene, made only with one drawn)
-        self.scene_hooks = {"host": host, "stage": lambda: self.main_stack, "items": self.sidebar.scene_items,
-                            "open": self.sidebar.open_scene_item, "shot": self.scene_shot, "glass": self.scene_glass}
-        if (look := sys.modules.get("themelook")) is not None and (pkg := look.package()) is not None and pkg.scene:
-            import themescene
-            themescene.attach(self, pkg)
+        import themescene
+        themescene.hook(self, {"host": host, "stage": lambda: self.main_stack, "items": self.sidebar.scene_items,
+                               "open": self.sidebar.open_scene_item, "shot": self.scene_shot,
+                               "glass": self.scene_glass})
 
         self.meta_from = None  # (where the focus was last outside the side panel: close_meta)
         self.connect("notify::focus-widget", BaudeWindow._focus_moved)
@@ -912,11 +912,12 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
 
     def scene_shot(self):
         """A theme's scene's shot for what the window shows: inbox, home (the chat empty, the scene its stage) or
-        chat."""
-        if self.main_stack.get_visible_child_name() == "inbox":
+        chat (Meta and the Shared docs too: opaque over it, widgets.over_scene)."""
+        shown = self.main_stack.get_visible_child_name()
+        if shown == "inbox":
             return "inbox"
-        return "home" if self.transcript.get_first_child() is None and self.tabs.current() in (None, self.chat_column) \
-            else "chat"
+        return "home" if shown == "chat" and self.transcript.get_first_child() is None and \
+            self.tabs.current() in (None, self.chat_column) else "chat"
 
     def scene_glass(self, shot, panes=True):
         """What's on glass over a theme's scene in shot, [(widget, its corners' radius in px)]: the scene's blurred under

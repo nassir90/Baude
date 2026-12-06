@@ -443,6 +443,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
         val top = @Composable {
         if (Mesh.hosts.isEmpty()) GreyBanner("Add a host to see its sessions.", onClick = { adding = true })
         // the top: New session and the host it's on, Open folder…, the Inbox, then the search and ⋮ (Baude's sidebar's top box)
+        OnPanel(skin, "search") {
         Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)
             .then(if (skin != null) Modifier.panel(skin, "search").padding(6.dp) else Modifier), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -464,6 +465,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 SearchField(query, { query = it }, Wording.Sidebar.search, Modifier.weight(1f))
                 ViewMenu(snack)
             }
+        }
         }
         val said = hostState(picked())
         val away = picked()?.let { !off(it) && Mesh.reach(it) == "away" } == true && said != null
@@ -895,6 +897,13 @@ internal fun dayLabel(n: Long, today: LocalDate = LocalDate.now()): String = whe
  * there. */
 @Composable
 private fun Header(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle: () -> Unit) {
+    // (over a theme's scene: its arrow and + in the header's ink, as its name)
+    if (LocalOverScene.current) OnScene(LocalSkin.current) { HeaderIn(sec, folded, plus, toggle) }
+    else HeaderIn(sec, folded, plus, toggle)
+}
+
+@Composable
+private fun HeaderIn(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle: () -> Unit) {
     val c = LocalBaude.current
     // (where the desktop's is, in a row of its list: the row's space and padding over it, its padding and the header's
     // margin before it)

@@ -149,7 +149,8 @@ class Server(ServerRunning, ServerSessions):
         self.multiplex_pids = set()  # (the processes of this machine's Multiplex windows, likewise)
         self.emission_pids = set()  # (the processes of this machine's Emissions, as they last said: sampled too)
         self.telemetry = telemetry.Telemetry(self.state_dir, self.me["id"], changed=self.info_changed, log=self.log,
-                                             found=self.found_procs, commit=self.commit)  # (its machine's chat events, samples and line
+                                             found=self.found_procs, commit=self.commit,
+                                             chats=self.local_chats)  # (its machine's chat events, samples and line
         # profiles: baudelib/telemetry.py)
         atomicfile.log = self.log  # (a full disk's failed writes said in the host's log: BaudeInternal#537)
         self.health = hosthealth.Health(self.state_dir, changed=self.info_changed, log=self.log)  # (its machine's: the light)
@@ -444,6 +445,21 @@ class Server(ServerRunning, ServerSessions):
         """{pid: app} of this machine's processes that tell it no telemetry of their own, for its samples: its
         Emissions' and Multiplex's windows' (as they last said)."""
         return {**dict.fromkeys(self.multiplex_pids, "multiplex"), **dict.fromkeys(self.emission_pids, "emission")}
+
+    def local_chats(self):
+        """Its sessions running on a local model (MLX's, Ollama's), for telemetry's local_models: [{session, title,
+        model, tokens (its context, as its agent last said), pid (its agent's process)}]."""
+        out = []
+        with self.lock:
+            for s in self.sessions.values():
+                model, proc = s.meta.get("model"), s.proc
+                if proc is None or not isinstance(model, str) or not model.startswith(("mlx-", "ollama/")):
+                    continue
+                used = (s.meta.get("context_usage") or {}).get("totalTokens")
+                out.append({"session": s.id, "title": s.chat_name(), "model": model,
+                            "tokens": used if isinstance(used, int) else None,
+                            "pid": getattr(getattr(proc, "p", None), "pid", None)})
+        return out
 
     def mesh_changed(self):
         """The mesh changed (a member came or went, a link's state, a provider): heads hear its info, without its

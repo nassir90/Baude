@@ -9,7 +9,7 @@ import subprocess
 import threading
 
 from baudelib.claude import claude_env, claude_exe
-from baudelib import deps, hostlogin, wire  # noqa: E402  (signing in on another machine; what a turn's error needing it is)
+from baudelib import deps, hostlogin, imagehead, wire  # noqa: E402  (signing in on another machine; what a turn's error needing it is)
 from baudelib.hostlogin import auth_status, needs_login, signed_in_as  # noqa: E402,F401
 import baudelib.client  # noqa: E402  (servers on the network and their sessions: see baudelib/client.py)
 import baudelib.hosts  # noqa: E402  (this machine's host process, started when it's wanted: see baudelib/hosts.py)
@@ -160,10 +160,10 @@ def attachment_widget(att, size, on_remove=None):
     image as it was drawn, 300 ms a chunk of screenshots, mid-scroll."""
     box = Gtk.Box(spacing=4, valign=Gtk.Align.CENTER, tooltip_text=att.path or att.name)
     thumb = None
-    if att.kind == "image" and widgets.image_dims(att.data):
+    if att.kind == "image" and imagehead.size_of(att.data):
         thumb = imageviews.FixedPicture(size=(size, size), load=lambda scale, data=att.data:
                                      thumbnail_texture(data, size, scale))
-    elif att.kind == "image":  # (a header image_dims can't read: decoded now, to know it's an image at all)
+    elif att.kind == "image":  # (a header imagehead can't read: decoded now, to know it's an image at all)
         try:
             thumb = Gtk.Image.new_from_paintable(att.thumbnail(size))
             thumb.set_pixel_size(size)
@@ -682,8 +682,10 @@ class SlashCompleter:
         self.picks.show(n, at or 0, wording.say("meta.found", n=n) if n else wording.say("meta.nothing_found"),
                         widgets.PickList.over(self.view, word[0], self.anchor))
 
-    def _bind(self, i, icon, name, about):
+    def _bind(self, i, row):
         c = self.matches[i]
+        icon, name, about = row.icon, row.name, row.about
+        name.add_css_class("heading")  # (a command's name in bold, as it's typed)
         icon.icon = "claude" if c.get("builtin") else "cli"
         name.set_text("/" + c["name"])
         desc = (c.get("description") or "").strip()

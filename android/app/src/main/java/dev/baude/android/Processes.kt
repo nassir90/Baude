@@ -120,6 +120,14 @@ fun describeTask(t: JSONObject): String {
         t.optString("activity").ifBlank { null }.takeIf { status == "running" }).joinToString(" · ")
 }
 
+/** A task's line on its list row (row_line): what it's doing while it runs; once ended, nothing, unless it failed or
+ * was killed. */
+fun taskLine(t: JSONObject): String = when (val status = t.optString("status").ifBlank { "running" }) {
+    "running" -> t.optString("activity")
+    "completed", "interrupted" -> ""
+    else -> status
+}
+
 /** A process's title (update_process): Claude's words for it, else its command's first line as code. Its text, and
  * whether it's code. */
 private fun processTitle(chat: Chat, t: JSONObject, c: BaudeColors): Pair<AnnotatedString, Boolean> {
@@ -208,12 +216,13 @@ fun moveToBackground(chat: Chat, call: Call, said: Boolean = true) {
     }
 }
 
-/** A process's title over its line (its kind, what it's used), as a row and the page's header have them. */
+/** A process's title over its line: a row's, what it's doing (taskLine); the page's header's, its kind and what it's
+ * used too (describeTask). */
 @Composable
 private fun ProcessTitle(chat: Chat, t: JSONObject, modifier: Modifier, wrap: Boolean) {
     val c = LocalBaude.current
     val (title, code) = processTitle(chat, t, c)
-    val sub = describeTask(t)
+    val sub = if (wrap) describeTask(t) else taskLine(t) // (its page says the rest)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(title, style = if (code) Type.body.copy(fontFamily = CodeFont.family) else Type.body, color = c.fg, maxLines = 1,
             overflow = TextOverflow.Ellipsis)

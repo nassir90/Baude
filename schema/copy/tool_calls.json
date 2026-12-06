@@ -2,7 +2,6 @@
   "description": "A tool call's card in a chat (its header, toggles and what they open) and the fold of several in a row, in Baude and the Android app.",
   "messages": {
     "diff": "Diff",
-    "running_in_background": "running in background",
     "denied": "denied",
     "mcp": "MCP",
     "answered_task": "Answered {$task}",

@@ -1,5 +1,5 @@
 {
-  "description": "How the chat shows a command or subagent the CLI runs in the background: its card keeps spinning, marked \"running in background\", and finishes in place when the task ends. A task whose card isn't in the chat (it started before what's drawn) gets one quiet line instead when it ends.",
+  "description": "How the chat shows a command or subagent the CLI runs in the background: its card keeps spinning and finishes in place when the task ends. A task whose card isn't in the chat (it started before what's drawn) gets one quiet line instead when it ends.",
   "apps": [
     "baude",
     "record"
@@ -29,11 +29,11 @@
   "parts": [
     {
       "name": "card while running",
-      "shows": "The call's card (ToolCall) keeps its spinner after its first result (which only says it started; that text is its first Output, \"Command running in background with ID: …\"), with \"  · running in background\" dimmed after the summary. The status bar and side panel's Processes / Subagents also list it (other areas)."
+      "shows": "The call's card (ToolCall) keeps its spinner after its first result (which only says it started; that text is its first Output, \"Command running in background with ID: …\"), its spinner (and the status bar) saying it runs in the background. The status bar and side panel's Processes / Subagents also list it (other areas)."
     },
     {
       "name": "card when finished",
-      "shows": "The spinner stops; the \"running in background\" mark goes. A command's Output becomes the last 6,000 bytes of what it wrote (\"… \" before it when cut), in a code block tagged \"output\"; with no output file, the task's summary, tagged with its status. A subagent's final report is added to its output as markdown. Completed: normal border; failed or killed: red border and Error."
+      "shows": "The spinner stops. A command's Output becomes the last 6,000 bytes of what it wrote (\"… \" before it when cut), in a code block tagged \"output\"; with no output file, the task's summary, tagged with its status. A subagent's final report is added to its output as markdown. Completed: normal border; failed or killed: red border and Error."
     },
     {
       "name": "ending line (no card)",
@@ -70,7 +70,7 @@
   "states": [
     {
       "name": "running",
-      "shows": "Spinner + \"· running in background\"."
+      "shows": "Its spinner."
     },
     {
       "name": "finished with card in chat",
@@ -115,7 +115,8 @@
           "issue": "BaudeInternal#222"
         }
       ]
-    }
+    },
+    {"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app leaves out lines that explain how something works or what is plain from the screen: the Kubernetes foot's metrics note (only \"no metrics API\" when it's missing), a compaction's \"Tools used before\" count (the names on its heading's tooltip), a backgrounded call's \"running in background\" (its spinner and the status bar say it), Send Feedback's hint past \"Drag over what you mean\", a Bot's browser on a phone as just \"Shown on a phone\", the share banner's sentence (just \"Share\"), Record's empty-page pitches, and Emission's history rows' full address (its domain; the address in the tooltip).", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}
   ],
   "scenes": [
     "70-background-running",

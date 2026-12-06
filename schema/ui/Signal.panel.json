@@ -36,8 +36,9 @@
     },
     {
       "name": "summary",
-      "shows": "A small dim caption: counts joined by \" · \" for the kinds that have any: \"N linked\", \"N with several matches\", \"N looking up\", \"N not found\", \"N stale\"; then a second line \"Glossary: <folder of the glossary files, with ~>\". Hidden when Signal is off.",
-      "copy": ["signal.linked", "signal.several", "signal.looking_up", "signal.not_found", "signal.stale", "signal.glossary"]
+      "shows": "A small dim caption: counts joined by \" · \" for the kinds that have any: \"N linked\", \"N with several matches\", \"N looking up\", \"N not found\", \"N stale\"; its tooltip \"Glossary: <folder of the glossary files, with ~>\". Hidden when Signal is off.",
+      "copy": ["signal.linked", "signal.several", "signal.looking_up", "signal.not_found", "signal.stale", "signal.glossary"],
+      "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "In every app's side panel a list row says its state by its icon (spinner, ✓, ✕, ?, ⚠) and gives no second line for what the icon, the title or the page it opens already say: a subagent's or process's row shows only what it's doing while it runs (or failed / killed), its type and numbers on its page; an artifact only its version once there's more than one; Signal's summary only its counts (the glossary's folder in a tooltip), its off and empty lines just \"Not running\" and \"No names yet\", its status no \"Idle\"; a Git log row only its time and +/− (author and file count in a tooltip), a commit card no sha (its header's), the repository's folder only when it isn't the chat's; a task run's line no status word or run id.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
     },
     {
       "name": "now line",
@@ -51,13 +52,14 @@
     },
     {
       "name": "names list",
-      "shows": "Groups, each a dim heading (the kind's plural: \"Looking up\" first for names still pending, then Files, Commits, Branches, Pull requests, Env vars, Constants, Code symbols, Database tables and columns, Config keys, Services, Kubernetes objects, Packages, Commands, External tools, Tools, Subagent types, Skills, HTTP routes; a group with no names isn't shown) over a boxed list of rows. Row: a status icon (green tick resolved; \"…\" icon for several matches; spinner-like icon pending; question mark not found; amber warning stale), the name in monospace (middle-ellipsised), under it a dim one-line summary of what was found (its tooltip is the same text). Names that are plain English guesses, cloud providers' product names, or never-found names the reader didn't link are not listed.",
+      "shows": "Groups, each a dim heading (the kind's plural: \"Looking up\" first for names still pending, then Files, Commits, Branches, Pull requests, Env vars, Constants, Code symbols, Database tables and columns, Config keys, Services, Kubernetes objects, Packages, Commands, External tools, Tools, Subagent types, Skills, HTTP routes; a group with no names isn't shown) over a boxed list of rows. Row: a status icon (green tick resolved; \"…\" icon for several matches; spinner-like icon pending; question mark not found; amber warning stale), the name in monospace (middle-ellipsised), under it a dim line on what was found, less what the icon says (a file's folder, nothing at the top; a name not found, why; a stale one, what changed); its tooltip is the full summary. Names that are plain English guesses, cloud providers' product names, or never-found names the reader didn't link are not listed.",
       "copy": ["lookup.file", "lookup.files", "lookup.commits", "lookup.branches", "lookup.pull_requests", "lookup.env_vars", "lookup.constants", "lookup.code_symbols", "signal.database_tables", "lookup.config_keys", "lookup.services", "lookup.kubernetes_objects", "lookup.packages", "lookup.commands", "lookup.external_tools", "lookup.tools", "lookup.subagent_types", "lookup.skills", "lookup.http_routes"],
       "text": ["Looking up"],
       "actions": [
         {"by": "click a row", "does": "opens that name's card (slides in from the right)"},
         {"by": "hover a row", "does": "tooltip with its summary"}
-      ]
+      ],
+      "decisions": [{"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "In every app's lists of names (the @ list, ⌘K, a Signal link's places, Signal's names) a row's dim line never says its kind: its logo says that. It says only where the thing is: a file's folder (nothing for one at the top), a chat's folder's last part (the whole folder in its tooltip) with its host when that isn't this one, and its time; a name not found or stale says why, without the words \"Not found\" or \"Stale\" its icon already says; an env var's popover status says only its counts.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}]
     },
     {
       "name": "name card (detail)",
@@ -108,7 +110,7 @@
   ],
   "states": [
     {"name": "Signal off", "shows": "The list is replaced by centred dim text: \"Signal is off. Turned on (here, or with the link button in the header), the files, code, commits, env vars, routes, Kubernetes objects and tools Claude names become links, listed here.\" No summary, now line or reader row.", "text": ["Signal is off. Turned on (here, or with the link button in the header), the files, code, commits, env vars, routes, Kubernetes objects and tools Claude names become links, listed here."]},
-    {"name": "no names yet", "shows": "\"No names yet: the files, commits, env vars and routes in Claude's replies show up here.\"", "copy": ["signal.empty"]},
+    {"name": "no names yet", "shows": "\"No names yet\"", "copy": ["signal.empty"]},
     {"name": "looking up", "shows": "Names in the \"Looking up\" group, spinner in the now line"},
     {"name": "resolved / several matches / not found / stale", "shows": "Status icons and summary counts as above"},
     {"name": "reader working", "shows": "Reader row spinner and \"Reading replies A to B\""},

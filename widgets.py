@@ -13,7 +13,6 @@ import glob
 import math
 import os
 import re
-import struct
 import weakref
 import subprocess
 import sys
@@ -172,11 +171,83 @@ class RefIcon(Gtk.Widget):
             draw_ref_icon(snapshot, self.icon, 0, 0, min(self.get_width(), self.get_height()), self.get_color())
 
 
+def folder_leaf(folder):
+    """A folder as a list's dim line says it: its last part (a chat's in the @ list and ⌘K; the whole one in its
+    tooltip)."""
+    return os.path.basename(folder.rstrip("/")) or folder
+
+
+class RefRow(Gtk.Box):
+    """One name as every list of them shows it: the @ list (PickList), ⌘K (pickers.RefPalette) and a Signal link's
+    places (refpopovers.RefPopover) alike. Its logo (RefIcon), or its face in the logo's place (a Bot's picture, its
+    initials till it has one: #476), its name (plain: a Bot's picture already says it's a Bot), and a dim line saying
+    where it is, never its kind (the logo says that); what was typed lit in both, as Find lights it. Fainter for a
+    place's older version. The full name, or line (or its tip: a chat's whole folder), under the pointer when it's cut;
+    over its relative time, the time in full. Rows are a fixed height, set in their list (.ref-list)."""
+
+    def __init__(self, about_ellipsis=Pango.EllipsizeMode.MIDDLE):
+        super().__init__(spacing=8)
+        self.icon = RefIcon()
+        self.face = Adw.Avatar(size=scales["icon_px"], show_initials=True, valign=Gtk.Align.CENTER, visible=False)
+        self.name = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=36)
+        self.about = Gtk.Label(xalign=0, css_classes=["dim-label", "caption"], ellipsize=about_ellipsis, hexpand=True)
+        for w in (self.icon, self.face, self.name, self.about):
+            self.append(w)
+
+    def clear(self):
+        """Ready to show something else (rows are used again): a logo, no face, plain text, no tooltips."""
+        self.face.set_visible(False)
+        self.face.face_of = None  # (a picture still coming for what it showed before: not put in)
+        self.icon.set_visible(True)
+        self.set_opacity(1.0)
+        for label in (self.name, self.about):
+            label.set_attributes(None)
+            label.set_tooltip_text(None)
+            time_tip(label, None)
+        self.icon.queue_draw()
+
+    def show(self, item, words=()):
+        """A SearchSpace item (label or surface, icon, what, summary, tip, at/ago, faint, face, kind), words: what was
+        typed."""
+        self.clear()
+        self.icon.icon = item["icon"]
+        name = item.get("label") or item["surface"]
+        if item.get("face") is not None:
+            self.face.set_size(scales["icon_px"])
+            self.face.set_text(name)
+            self.face.set_custom_image(None)
+            self.face.set_visible(True)
+            self.icon.set_visible(False)
+            item["face"](self.face)
+        words = [w for w in words if w]
+        find_label(self.name, name, words, letters=True)
+        if item["surface"] != name or len(name) > 36:
+            self.name.set_tooltip_text(item["surface"] if item["surface"] != name else name)
+        summary = item.get("summary") or ""
+        about = summary if summary != item.get("what") else ""  # (its kind: the logo says it)
+        find_label(self.about, about, words)
+        if item.get("tip") or len(about) > 60:
+            self.about.set_tooltip_text(item.get("tip") or about)
+        time_tip(self.about, item.get("at"), item.get("ago"))
+        self.set_opacity(0.6 if item.get("faint") else 1.0)
+
+
+def ref_list(model, on_activate):
+    """A list of RefRows (model: rows with item and words, pickers.RefPaletteRow), a click activating one
+    (on_activate(position)): ⌘K's, and a Signal link's places."""
+    rows = Gtk.SignalListItemFactory()
+    rows.connect("setup", lambda _f, li: li.set_child(RefRow()))
+    rows.connect("bind", lambda _f, li: li.get_child().show(li.get_item().item, li.get_item().words))
+    view = Gtk.ListView(model=model, factory=rows, single_click_activate=True, css_classes=["ref-list"])
+    view.connect("activate", lambda _v, pos: on_activate(pos))
+    return view
+
+
 class PickList:
     """A list to pick from as you type, the focus left in the text: Record's @ and # in its notes, Baude's / in its
-    composer. A row's a logo (RefIcon), a name and a dimmed line about it; under them, how many there are, at the right,
-    and at the left, dots while more are on their way. Rows are made as they're shown (a folder has thousands): bind(i,
-    icon, name, about) says what row i is. ↑ ↓ Page Up and Page Down move in it (move); Enter or Tab, and a click, take
+    composer. A row's a RefRow: a logo, a name and a dimmed line about it; under them, how many there are, at the
+    right, and at the left, dots while more are on their way. Rows are made as they're shown (a folder has thousands):
+    bind(i, row) says what row i is (a name: row.show(item, words)). ↑ ↓ Page Up and Page Down move in it (move); Enter or Tab, and a click, take
     what's picked (the caller's on_pick)."""
 
     WIDTH, HEIGHT = 520, 360  # px: past that height it scrolls
@@ -195,7 +266,8 @@ class PickList:
         rows = Gtk.SignalListItemFactory()
         rows.connect("setup", lambda _f, li: li.set_child(self._row()))
         rows.connect("bind", lambda _f, li: self._bind(li))
-        self.list = Gtk.ListView(model=self.sel, factory=rows, single_click_activate=True, can_focus=False)
+        self.list = Gtk.ListView(model=self.sel, factory=rows, single_click_activate=True, can_focus=False,
+                                 css_classes=["ref-list"])
         self.list.connect("activate", lambda _l, i: (self.sel.set_selected(i), on_pick()))
         self.scroll = Gtk.ScrolledWindow(child=self.list, hscrollbar_policy=Gtk.PolicyType.NEVER,
                                          propagate_natural_height=True, max_content_height=self.HEIGHT,
@@ -229,25 +301,12 @@ class PickList:
             self.list.set_can_target(True)
 
     def _row(self):
-        line = Gtk.Box(spacing=8, margin_start=4, margin_end=4, margin_top=2, margin_bottom=2)
-        line.append(RefIcon())
-        # (a Bot's picture in its logo's place, its initials till it has one: an item's face, bind_ref; #476)
-        line.append(Adw.Avatar(size=scales["icon_px"], show_initials=True, valign=Gtk.Align.CENTER, visible=False))
-        name = Gtk.Label(xalign=0, css_classes=["heading"], ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=36)
-        line.append(name)
-        line.append(Gtk.Label(xalign=0, css_classes=["dim-label", "caption"], ellipsize=self.about_ellipsis,
-                              hexpand=True))
-        return line
+        return RefRow(about_ellipsis=self.about_ellipsis)
 
     def _bind(self, li):
-        icon = li.get_child().get_first_child()
-        face = icon.get_next_sibling()
-        face.set_visible(False)  # (a row's, reused: a logo, unless what it shows now has a face)
-        face.face_of = None  # (a picture still coming for what it showed before: not put in)
-        icon.set_visible(True)
-        name = face.get_next_sibling()
-        self.bind(int(li.get_item().get_string()), icon, name, name.get_next_sibling())
-        icon.queue_draw()
+        row = li.get_child()
+        row.clear()
+        self.bind(int(li.get_item().get_string()), row)
 
     def show(self, n, at, note, pointing_to=None, coming=False):
         """n rows, row at picked (None: none), note under them at the right (how many); coming: more on their way, the
@@ -298,23 +357,6 @@ class PickList:
         """Cap the list's width to anchor (minus margins) or WIDTH."""
         wide = anchor.get_width() - 10
         self.scroll.set_size_request(min(self.WIDTH, wide) if wide > 0 else self.WIDTH, -1)
-
-    @staticmethod
-    def bind_ref(item, icon, name, where):
-        """Fill a row with a SearchSpace item: logo (or its face: a Bot's picture, face(avatar) putting it in), label/
-        surface, kind · summary, and its time tooltip."""
-        icon.icon = item["icon"]
-        if item.get("face") is not None:
-            avatar = icon.get_next_sibling()
-            avatar.set_size(scales["icon_px"])
-            avatar.set_text(item.get("label") or item["surface"])
-            avatar.set_custom_image(None)
-            avatar.set_visible(True)
-            icon.set_visible(False)
-            item["face"](avatar)
-        name.set_text(item.get("label") or item["surface"])
-        where.set_text(f"{item['what']} · {item['summary']}")
-        time_tip(where, item.get("at"), item.get("ago"))
 
     @staticmethod
     def replace(view, start_offset, text):
@@ -376,7 +418,9 @@ SETTINGS_RENAMED = {"referencer": "signal", "referencer_agent": "signal_reader",
 
 
 def load_settings():
-    settings = atomicfile.read_json(paths.settings_path(), {})
+    """settings.json, a copy of its own (read_json_fresh: parsed again only once it's changed)."""
+    settings = atomicfile.read_json_fresh(paths.settings_path(), {})
+    settings = settings if isinstance(settings, dict) else {}
     for old, new in SETTINGS_RENAMED.items():
         if old in settings and new not in settings:
             settings[new] = settings[old]
@@ -723,39 +767,6 @@ class WrapLabel(Gtk.Label):
             return min(natural, self.NARROWEST), natural, -1, -1
         least, natural, _, _ = Gtk.Label.do_measure(self, orientation, for_size)
         return least, natural, -1, -1  # (chained up, a width comes with 0s for its baselines: GTK wants none)
-
-
-def image_dims(data):
-    """(width, height) from an image's header, without decoding it (PNG, GIF, JPEG, WebP)."""
-    try:
-        if data[:8] == b"\x89PNG\r\n\x1a\n":
-            return struct.unpack(">II", data[16:24])
-        if data[:4] == b"GIF8":
-            return struct.unpack("<HH", data[6:10])
-        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-            kind = data[12:16]
-            if kind == b"VP8 ":
-                w, h = struct.unpack("<HH", data[26:30])
-                return w & 0x3FFF, h & 0x3FFF
-            if kind == b"VP8L":
-                b = int.from_bytes(data[21:25], "little")
-                return (b & 0x3FFF) + 1, ((b >> 14) & 0x3FFF) + 1
-            if kind == b"VP8X":
-                return int.from_bytes(data[24:27], "little") + 1, int.from_bytes(data[27:30], "little") + 1
-        if data[:2] == b"\xff\xd8":
-            i = 2
-            while i + 9 < len(data):
-                if data[i] != 0xFF:
-                    i += 1
-                    continue
-                marker, length = data[i + 1], struct.unpack(">H", data[i + 2:i + 4])[0]
-                if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-                    h, w = struct.unpack(">HH", data[i + 5:i + 9])
-                    return w, h
-                i += 2 + length
-    except (struct.error, IndexError):
-        pass
-    return None
 
 
 def fit_size(w, h, max_edge):
@@ -1348,13 +1359,20 @@ INSIDE_GAP = tokens.px("gap.inside")  # (the inside, set this far into the frame
 # window's edge)
 
 
+def over_scene(widget):
+    """widget kept opaque over a theme's scene, where the window's frame and the inside are see-through: in the
+    frame's colour, the inside in it (or widget itself, if it's the inside) in the inside's (.over-scene: themeskin's;
+    BaudeInternal#422). What covers the window (over_window) and Meta's and the Shared docs' pages in Baude's main
+    area. Returns it."""
+    widget.add_css_class("over-scene")
+    return widget
+
+
 def over_window(widget):
     """widget a view over the whole window (☰ → Kubernetes, Databases, Docker, Terminal): drawn as the window's frame
-    is (CSS's .baude-frame, its inside set into it), and kept so over a theme's scene, where the window's own frame is
-    see-through (.over-window: themeskin's; BaudeInternal#422). Returns it."""
+    is (CSS's .baude-frame, its inside set into it), and kept so over a theme's scene (over_scene). Returns it."""
     widget.add_css_class("baude-frame")
-    widget.add_css_class("over-window")
-    return widget
+    return over_scene(widget)
 
 
 def inside(widget, start=True, end=True, under_bar=False):

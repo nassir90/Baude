@@ -71,13 +71,27 @@ List your Bot's docs, read one document (path relative to docs/), or write one. 
 
 ### `read_chat`
 
-The last messages of a chat (default 6): who said each, and the text.
+The last messages of a chat (default 6), or those from a search_chats hit on: who said each, and the text.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `session` | string | yes | The chat's id (chats, start_session) |
 | `host` | string |  | Its host's id or name; looked for on every host if none |
 | `last` | integer |  | How many messages (default 6) |
+| `offset` | integer |  | A search_chats hit's offset: the messages from it on, in place of the last ones |
+
+### `search_chats`
+
+Search the chats' transcripts, on one host or on every host in the mesh (as chats lists them, archived ones too): the messages that match, the newest first, each with its chat, its host, when, who said it and the text around the match. read_chat with a hit's offset reads on from it.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `query` | string | yes | The text to look for (any case), or a regular expression if regex is true |
+| `regex` | boolean |  | Other hosts than this chat's own refuse it (listed in missed): search them for text |
+| `host` | string |  | A host's id or name; every host if none |
+| `bots` | boolean |  | Only Bots' chats |
+| `days` | number |  | Only messages from the last this many days |
+| `limit` | integer |  | How many hits at most (default 20) |
 
 ### `message_chat`
 
@@ -130,6 +144,7 @@ Make one of your tasks, or change one (by its id; a field left out kept as it wa
 | `notify_exit` | boolean |  | A run that finishes with exit 0 is told to you, for your information (default false) |
 | `timeout_s` | integer |  |  |
 | `paused` | boolean |  |  |
+| `stop_on` | string/array of string |  | A text, or a list of them: a line of the run's output (printed, or said) with one in it (as given, case and all) stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
 | `delete` | boolean |  | Delete the task (id) |
 
 ### `run_task`
@@ -142,7 +157,24 @@ Run one of your tasks now, its form filled from inputs (the rest by default). Yo
 | `host` | string |  | The Bot's host's id or name; looked for on every host if none |
 | `id` | string | yes |  |
 | `inputs` | object |  |  |
+| `stop_on` | string/array of string |  | A text, or a list of them: a line of the run's output (printed, or said) with one in it (as given, case and all) stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
 | `wait` | boolean |  | Wait for the run to end. Default: false for your own task, true for another Bot's |
+
+### `inline_task`
+
+Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one): the same baudetask module and SDK (from baudetask_sdk import emission, terminal, chats, sessions, ops, kube, docker, db: everything your own tools reach, your browser and terminals included), its inputs as baudetask.inputs, its asks put to you. say(text, pictures=) (paths, bytes, or what emission.screenshot answered) comes back to you as images; secret(value) masks a value (a texted code, a password) as [secret] in all the run keeps from then on. For waits and fixed sequences, not where you'd look between steps. It waits until the run ends or asks you (you answer once this turn's over), unless wait is false: then you're told as it ends. Gives its record, log and the latest pictures it said; task_run reads it again. Kept in your runs as the task "inline".
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string |  | A Bot's session id or name (yours if none's given): another Bot's, wherever in the mesh it is |
+| `host` | string |  | The Bot's host's id or name; looked for on every host if none |
+| `script` | string | yes |  |
+| `runtime` | `python` \| `shell` \| `bot` |  | python if none; bot: the script is a prompt you're given as a turn |
+| `name` | string |  | What its run is called |
+| `inputs` | object |  |  |
+| `timeout_s` | integer |  |  |
+| `stop_on` | string/array of string |  | A text, or a list of them: a line of the run's output (printed, or said) with one in it (as given, case and all) stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
+| `wait` | boolean |  | Wait for the run to end. Default: true |
 
 ### `task_run`
 
@@ -706,6 +738,7 @@ A Bot's browser here watched (Baude's Browser pane): one a connection.
 | `default` | boolean |  | Emission's own window here watched instead of a Bot's, on its Default profile (☰ → Browser from another host): started (on this host's screen) if none has the profile; checked for browser_write. |
 | `max_w` | integer |  | The pane's width. |
 | `max_h` | integer |  | The pane's height. |
+| `lazy` | boolean |  | Not started if it isn't running and has no pages to open again (it'd be a blank page): emission_watch_end with idle instead (#484). |
 
 #### `emission_watch_say` (EmissionWatchSay)
 
@@ -945,6 +978,16 @@ Interrupt the asking chat so a pending Inbox comment can reach its model now.
 | `ask` | string | yes |  |
 | `comment` | string | yes |  |
 
+#### `inbox_thread_reply` (InboxThreadReply)
+
+The asking chat's reply in its ask's thread, to what the person wrote under it (reply_ask): the ask waits on their press again (BaudeInternal#478).
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `ask` | string | yes | The ask's id. |
+| `text` | string | yes | What it says: short text, Markdown. |
+
 #### `inbox_wait` (InboxWait)
 
 An ask's answer, waited for: a task's script's (run, token), till it's answered (or withdrawn, or its run's stopped), or timeout seconds (0: as it is now, a poll); a chat's own tools' (session), as long, 600 seconds at most. An answer a chat's model gets so isn't sent it as a message as well.
@@ -1149,6 +1192,16 @@ A Bot's terminal tool's request (baudelib.multiplextools) to the terminals here 
 | `bot` | BotRef |  | The Bot. |
 | `call` | object |  | The tool's request. |
 
+#### `nest` (Nest)
+
+A chat put under a Bot of the same host (cut and pasted in the sidebar, BaudeInternal#525): that Bot's chat now, as one it started is, never on a finished chat's archive clock.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `session` | string | yes | The session's id. |
+| `under` | string | yes | The Bot's session id it goes under. |
+
 #### `notes` (Notes)
 
 Record's notebooks here, for another machine's Record: listed, or changed.
@@ -1160,6 +1213,15 @@ Record's notebooks here, for another machine's Record: listed, or changed.
 | `have` | object |  | Those the asker has, {id: digest}: only those it hasn't as they are are sent. |
 | `changes` | array of object |  | Changes to notebooks. |
 | `moved` | object |  | With write: pages moved or renamed, {notebook id: {old name: new name}}; the edits waiting on them are moved with them, in the same op. |
+
+#### `peek` (Peek)
+
+What a working chat's turn's tools look at now, small (the Inbox's Running's pictures, BaudeInternal#492): its browser's page and the last lines of its terminal.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `session` | string | yes | The session's id. |
 
 #### `persist` (Persist)
 
@@ -1263,15 +1325,33 @@ A Bot's conversation archived as a past thread of its own ("<Bot> / <its title>"
 
 #### `run_task` (RunTask)
 
-One of a Bot's tasks run now, by hand.
+One of a Bot's tasks run now, by hand; or, with script, a script run once as one would be (InlineTask), kept with its run and no task.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
-| `id` | string | yes | The task's id. |
+| `id` | string |  | The task's id (none with script). |
+| `script` | string |  | A script to run once in place of a task (its runtime's): kept with its run, under the task "inline". |
+| `runtime` | `python` \| `shell` \| `bot` |  | The script's runtime (python if none). |
+| `name` | string |  | What the script's run is called. |
+| `timeout_s` | integer |  | The script's run stopped after this long (the time it waits for input not counted). |
+| `stop_on` | string/array of string |  | A text, or a list of them: a line of the run's output (out, err or say) with one in it (as given, case and all) stops it, that line why (a saved task's: watched for as well as its own). Not for a bot run. |
 | `inputs` | object |  | Its form, filled. |
 | `waited` | boolean/null |  | Its Bot waits for the run's end in a tool call (its own run_task, wait true): it isn't told the run finished. |
+
+#### `search_chats` (SearchChats)
+
+The chats' transcripts here searched (meshtools' search_chats): those the asker may read.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `query` | string | yes | The text looked for, any case; a regular expression if regex. |
+| `regex` | boolean |  | query is a regular expression (this machine's own only: a member's is refused). |
+| `bots` | boolean |  | Only Bots' chats. |
+| `since` | number |  | An epoch: messages before it left out. |
+| `limit` | integer |  | How many hits at most (20 if none). |
 
 #### `seen` (Seen)
 
@@ -1446,14 +1526,16 @@ The last part of a background task's output file, one a session's transcript nam
 
 #### `task_report` (TaskReport)
 
-A running script's line in its run's log (on the host's own socket, with its run's token).
+A running script's line in its run's log, or a secret of its run (on the host's own socket, with its run's token).
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPictureData |  | Pictures with what it says (say(pictures=)): kept with the run, given back with its record. |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `run` | string | yes | Its run's id (BAUDE_TASK_RUN). |
 | `token` | string | yes | Its run's token (BAUDE_TASK_TOKEN). |
-| `say` | string | yes | The line. |
+| `say` | string |  | The line. |
+| `secret` | string |  | A value its host masks from now on in all it keeps or gives back for the run (baudetask.secret), as [secret]: its log's lines, its record, what its Bot's told or asked, its Inbox asks. One under 3 characters isn't masked: a warning in its log says so. |
 
 #### `task_run` (TaskRunGet)
 
@@ -1461,6 +1543,7 @@ One of a Bot's tasks' runs and its log.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | boolean/null |  | Give the latest of the run's say() pictures' bytes too (the Bot's tools ask; the apps don't). |
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `session` | string | yes | The session's id. |
 | `run` | string | yes | The run's id. |
@@ -1507,14 +1590,14 @@ An app's telemetry, told to its own machine's host as it happens (the phone's ap
 
 #### `telemetry_read` (TelemetryRead)
 
-A host's telemetry over a stretch: its chat events, its samples, its line profiles, and its turns added up, its errors, its processes' counts (each minute's, or added up), its apps' links' drops, what its processes hold (memory: asked for by name only); its telemetry state with it. Any member of the mesh may ask any other: one machine pulls every host's and puts them together by their times.
+A host's telemetry over a stretch: its chat events, its samples, its line profiles, and its turns added up, its errors, its processes' counts (each minute's, or added up), its apps' links' drops, what its processes hold (memory: asked for by name only), and the local models its machine has loaded now with the chats on each (local_models: asked for by name only, and not kept); its telemetry state with it. Any member of the mesh may ask any other: one machine pulls every host's and puts them together by their times.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
 | `from` | number | yes | From, in seconds since the epoch. |
 | `to` | number/null |  | To (null: now). |
-| `what` | array of `events` \| `metrics` \| `profiles` \| `usage` \| `errors` \| `counters` \| `counted` \| `links` \| `memory` |  | What's wanted (none: only the state). |
+| `what` | array of `events` \| `metrics` \| `profiles` \| `usage` \| `errors` \| `counters` \| `counted` \| `links` \| `memory` \| `local_models` |  | What's wanted (none: only the state). |
 | `limit` | integer/null |  | The most events, samples, profiles, counts and errors each (default 5000): what's cut is said in the answer's truncated. |
 
 #### `telemetry_set` (TelemetrySet)
@@ -1530,6 +1613,7 @@ A host's telemetry switched on or off, its line profiling or memory tracing swit
 | `app` | any |  | The process whose profiled functions are named or put back to its defaults: the host's, Baude's or Record's (null: none). |
 | `functions` | array/null of string |  | What app's process profiles in place of its defaults: functions and modules by their dotted names; empty: nothing (null: as it is). |
 | `default` | boolean/null |  | True: what app's process profiles is its defaults again (Baude's own pick, lineprofile.DEFAULTS), what was named in their place dropped. |
+| `machine` | boolean |  | Sample the Machine switched on or off. |
 
 #### `terminal` (Terminal)
 
@@ -2075,6 +2159,10 @@ emission_serve's answer.
 
 emission_watch's last answer: the watch is over.
 
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `idle` | boolean |  | Not watched, as lazy asked: it isn't running and would be a blank page. |
+
 #### `emission_watching` (EmissionWatching)
 
 emission_watch's answer: it's watched: emission_frame follows, many, till emission_watch_end.
@@ -2405,6 +2493,15 @@ The tool's answer.
 |---|---|---|---|
 | `result` | object |  | What the terminals' process answered. |
 
+#### `nested` (Nested)
+
+A chat put under a Bot (nest's answer).
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string | yes | The session's id. |
+| `under` | string |  | The Bot it's under now. |
+
 #### `notes` (NotesReply)
 
 notes's answer: listed {notebooks, ids}, or written {done, by}.
@@ -2416,6 +2513,16 @@ notes's answer: listed {notebooks, ids}, or written {done, by}.
 | `done` | array of string |  | The changes made. |
 | `by` | string |  | record: the Record running there made them. |
 | `error` | string |  | What's wrong. |
+
+#### `peek` (PeekReply)
+
+peek's answer: what's there to show now (none, for what isn't running or wasn't looked at this turn).
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string | yes | The session's id. |
+| `browser` | any | yes | Its browser's page, small. |
+| `terminal` | any | yes | The last lines of the terminal it's at. |
 
 #### `persisted` (Persisted)
 
@@ -2482,6 +2589,21 @@ rotate's answer.
 |---|---|---|---|
 | `session` | Session | yes | The Bot, as it's listed now: in its new conversation. |
 | `thread` | Session? |  | Its past thread, as it's listed now: archived (a demote's: a chat of its own under the Bot); null if it was only moved onto another model, nothing said yet. |
+
+#### `search_chats` (SearchChatsReply)
+
+search_chats' answer: the messages that match, the newest first.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `hits` | array of object | yes |  |
+| `hits[].session` | string | yes | The chat's id. |
+| `hits[].title` | string/null |  | Its title. |
+| `hits[].bot` | string |  | Its Bot's name, if it's a Bot. |
+| `hits[].offset` | integer | yes | Where the message's line starts in its transcript, in bytes (read_chat's offset). |
+| `hits[].at` | string/null |  | When it was said (ISO). |
+| `hits[].who` | `user` \| `assistant` | yes | Who said it. |
+| `hits[].text` | string | yes | The match, with the text either side of it. |
 
 #### `seen_set` (SeenSet)
 
@@ -2592,6 +2714,7 @@ task_run's and task_stop's answer.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPictureData |  | The latest of the run's say() pictures, oldest first, if task_run asked for them. |
 | `session` | string | yes | The session's id. |
 | `run` | TaskRun | yes | The run. |
 | `log` | array of TaskLogLine |  | Its log (its last 2000 lines). |
@@ -2634,6 +2757,7 @@ telemetry_read's answer, each list the earliest first (errors the latest first).
 | `metrics` | array of TelemetrySample |  | Its samples. |
 | `profiles` | array of TelemetryProfile |  | Its line profiles. |
 | `memory` | array of TelemetryMemory |  | Its processes' memory snapshots. |
+| `local_models` | array of TelemetryLocalModel |  | The local models its machine has loaded now, MLX's first, each with the chats on it. |
 | `errors` | array of TelemetryError |  | The errors of the processes on its machine that happened in the stretch, the last to happen first. |
 | `counters` | array of TelemetryCounters |  | Its processes' counts, a row a process a minute. |
 | `counted` | array of TelemetryCount |  | Its processes' counts added up over the stretch, by process, kind and name, the most times first. |
@@ -3600,11 +3724,12 @@ A task's or a chat's ask of a person, kept by its host (state folder's inbox/) t
 | `sent_to_name` | string/null |  | That Bot's name. |
 | `answer` | InboxAnswer? |  | How it was answered. |
 | `replied` | integer/null |  | The version the person last wrote back to in its box (inbox_say): not needing them again till a newer version's put (BaudeInternal#362). |
-| `comments` | array of object |  | What the person wrote in this ask's bottom box, oldest first. |
+| `comments` | array of object |  | The ask's thread, oldest first: what the person wrote in its bottom box, and the asking chat's replies (by). |
 | `comments[].id` | string | yes |  |
 | `comments[].text` | string | yes |  |
 | `comments[].at` | number | yes |  |
 | `comments[].pending` | boolean | yes | The asking chat has not taken this comment into a turn yet. |
+| `comments[].by` | string |  | Who wrote it, if not the person: the asking chat's reply in the thread (its Bot's name, else its title: reply_ask, BaudeInternal#478). |
 | `comments[].attachments` | array of object |  | The images and PDFs attached to it (BaudeInternal#546), kept with the asks' pictures by sha. |
 | `comments[].attachments[].kind` | string | yes |  |
 | `comments[].attachments[].media_type` | string |  |  |
@@ -4149,6 +4274,10 @@ A session as a host lists it.
 | `bot` | BotListing? |  | A Bot's; null for a chat. |
 | `rotated` | number/null |  | A Bot's: when it was last rotated (its conversation archived as a past thread, a new one begun), epoch seconds; null if it never has. A head's copy of its transcript is let go of as it changes. |
 | `autofix` | AutofixPull? |  | Its Auto-fix: the pull request its host follows for it; null while it's off. |
+| `peeks` | array of `browser` \| `terminal` |  | While it works: what its turn's tools have looked at (its browser, a terminal), which peek shows small (the Inbox's Running's pictures, BaudeInternal#492); none otherwise. |
+| `doing` | array of object |  | While it works: its turn's latest tool calls in plain words, the newest last (the Inbox's Running says them under its row, BaudeInternal#492); none otherwise. |
+| `doing[].text` | string | yes | The call, said: its description, or its tool and what it was for. |
+| `doing[].at` | number | yes | When it was called. |
 | `acting` | boolean |  | Whether its turn is at its browser's tools (Emission's), its own or a subagent's: from the start of a call of Emission's till another tool's call or text starts after it (in each agent's own messages; on while any agent is at one), the turn ends or its agent goes; only while it's working, not asking. |
 | `context` | ContextUsage? |  | How much of its context window its agent last said it's used, kept while its agent's stopped; null till it's said. |
 | `on_phone` | boolean |  | A Bot's browser is on a phone now. |
@@ -4238,6 +4367,7 @@ A tab of a Bot's browser.
 | `title` | string |  | Its title. |
 | `url` | string |  | Its address. |
 | `loading` | boolean |  | Loading. |
+| `acted` | boolean |  | Is it the tab an agent last acted in (its tools' last call): marked while the agent's at Emission's tools (BaudeInternal#483). |
 | `selected` | boolean |  | In front. |
 | `prompts` | array of object |  | What it's waiting on an answer to. |
 
@@ -4261,6 +4391,7 @@ One of a Bot's tasks (baudelib.tasks): a script its host runs, by hand or as a t
 | `fallback` | boolean/null |  | Notify on failure under its old name, for older heads: read when notify_failure isn't given, and sent as notify_failure is. |
 | `notify_exit` | boolean/null |  | A run that finishes, exit 0 and not stopped, is told to its Bot, with the end of its output; the Bot isn't asked to act. |
 | `timeout_s` | integer/null |  | The longest a run may take; it's stopped after. |
+| `stop_on` | array/null of string |  | Texts a run's output (its out, err and say lines) is watched for, as given (case and all): a line with one in it stops the run, that line why. A run's failure handed to its Bot (notify_failure) is handed on such a stop too. Not for a bot task's runs, which print nothing. A line's first 2000 characters are looked in. |
 | `paused` | boolean/null |  | Its triggers don't fire (it can still be run by hand). |
 | `last` | TaskRun? |  | Its latest run. |
 | `next` | number/null |  | When a schedule of its fires next. |
@@ -4309,8 +4440,9 @@ A line of a run's log.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
+| `pictures` | array of InboxPicture |  | A say's pictures, as they're kept with the run (task_run with pictures gives their bytes). |
 | `at` | number | yes | When. |
-| `kind` | `out` \| `err` \| `say` \| `ask` \| `answer` \| `status` \| `agent` \| `warning` | yes | What it is: the script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound variable not there as the run started. |
+| `kind` | `out` \| `err` \| `say` \| `ask` \| `answer` \| `status` \| `agent` \| `warning` | yes | What it is: the script's output or errors, a line it said, an ask of its Bot, the Bot's answer, the run's state changing, or what a chat it started said as its first turn ended (told its Bot too), or a bound variable not there as the run started, or why a say's pictures weren't kept. |
 | `text` | string | yes | What it says. |
 | `values` | object/null |  | An answer's values, from a form. |
 | `error` | boolean/null |  | An ask's: it was an error handed over. An agent's: the chat failed, or was stopped. |
@@ -4325,7 +4457,7 @@ A task's run: what started it, what it was given, how it went (a run's record is
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `id` | string | yes | Its id. |
-| `task` | string | yes | The task's id. |
+| `task` | string | yes | The task's id (inline: a script run once, of no task). |
 | `name` | string/null |  | The task's name as it ran. |
 | `version` | string/null |  | The script's version it ran. |
 | `trigger` | string/null |  | The trigger that fired it (its id), or null: run by hand. |
@@ -4338,10 +4470,15 @@ A task's run: what started it, what it was given, how it went (a run's record is
 | `ended` | number/null |  | When it ended. |
 | `seconds` | number/null |  | How long it took. |
 | `exit` | integer/null |  | Its script's exit code. |
-| `error` | string/null |  | Why it failed or was skipped. |
+| `error` | string/null |  | Why it failed, was stopped or was skipped (its run's secrets masked). |
 | `skips` | integer/null |  | A skipped run's: how many firings it stands for (its trigger fired again while the same run went on: one record, not one each). |
 | `asks` | integer/null |  | How many times it asked its Bot. |
 | `handed` | boolean/null |  | Its failure was handed to its Bot. |
+| `stop_on` | array/null of string |  | The texts its output was watched for (its task's and run_task's). |
+| `stopped_on` | object/null |  | It was stopped by one of its stop_on texts: which, and the line it was in. |
+| `stopped_on.pattern` | string | yes | The text found in it. |
+| `stopped_on.kind` | `out` \| `err` \| `say` | yes | The line's kind. |
+| `stopped_on.line` | string | yes | The line (its run's secrets masked). |
 | `chats` | array/null of string |  | The chats it started on its Bot's host (start's task_run), by their ids, oldest first: they go on after it's over, their states as the sessions listing has them. |
 | `command` | string/null |  | What it runs, as a command line: its interpreter, then its script's path on its host; null: a bot task's, given its Bot as a turn. |
 | `pid` | integer/null |  | Its script's process id, as it runs. |
@@ -4567,6 +4704,30 @@ A link to a host going down, failing to come up or coming back up, as an app saw
 | `wire` | integer/null |  | The wire's version the app that saw it speaks. |
 | `trace` | string/null |  | A down's or failed's: the trace id (Trace's) of the last request sent on it, to find what that request did on its host (its errors' rows). |
 
+#### TelemetryLocalChat
+
+A chat running on a loaded local model (TelemetryLocalModel's): its context, and the cache it holds in the model's server.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string | yes | Its session's id, on the host. |
+| `title` | string/null |  | Its name (a Bot's name, else its title); null if it has none. |
+| `tokens` | integer/null |  | Its context, in tokens, as its agent last said; null if it hasn't. |
+| `cache` | integer/null |  | The cache it holds now, in bytes: the tokens of it the server holds times what a token's keys and values take in the model (its config). MLX's server holds a chat's only while its request is in flight (0 between turns); Ollama keeps it in the slot it ran in, up to the window it loaded the model with. Null where the model doesn't say what a token takes. |
+
+#### TelemetryLocalModel
+
+A local model loaded on a host's machine now (BaudeInternal#527): MLX's, held by the one mlx_vlm.server every chat on an MLX model shares (one model at a time, unloaded when it's idle), or one Ollama has loaded; one copy each, whatever number of chats are on it.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `provider` | `mlx` \| `ollama` | yes | What serves it: MLX's server (pi-claude's), or Ollama. |
+| `model` | string | yes | Its value, as a session's model says it (mlx-qwen3-4b, ollama/gemma3:27b); an MLX model none of those names, its repo. |
+| `name` | string | yes | Its name (an MLX model's display name; Ollama's own name for it). |
+| `bytes` | integer/null |  | The memory it takes, in bytes: MLX's server process's (macOS's physical footprint: its weights, its cache and what MLX keeps for reuse; elsewhere its resident memory), Ollama's size for it (/api/ps: its weights and its cache, allocated as it's loaded); null if it can't be read. |
+| `vram` | integer/null |  | How much of it is in GPU memory, in bytes (Ollama's size_vram); null for MLX's. |
+| `chats` | array of TelemetryLocalChat | yes | The host's chats running on it, the most context first. |
+
 #### TelemetryMemory
 
 What a process held, in a memory snapshot taken while telemetry is on: every 30 seconds with someone at its machine (every 2 minutes with nobody; the phone's app's every 30 seconds in front, every 2 minutes behind, none while it's frozen); older ones rolled up, a row each 10 minutes after a day and a row an hour after a week.
@@ -4670,6 +4831,12 @@ A host's machine sampled while telemetry is on: every 5 seconds with someone at 
 | `swap_used` | integer/null |  | Its swap in use, in bytes. |
 | `memory_pressure` | string/null |  | How pressed for memory the system says it is: "normal", "warning" or "critical" (macOS's memory pressure level; a phone's low memory: critical, else normal); null where it has no level (Linux). |
 | `memory_stall` | number/null |  | The share of the last 10 seconds, in percent, some task stalled waiting on memory (Linux's pressure stall information, some avg10); null where it has none. |
+| `disk_total` | integer/null |  | The size of the disk the home folder is on, in bytes (#549). |
+| `disk_used` | integer/null |  | What's used of it, in bytes. |
+| `disk_read` | integer/null |  | Its disks' bytes read a second since the sample before (none the first time, or where it can't be told). |
+| `disk_write` | integer/null |  | Its disks' bytes written a second since the sample before. |
+| `battery` | integer/null |  | Its battery's charge, in percent (none: no battery). |
+| `battery_charging` | boolean/null |  | Whether its battery's charging (or charged, on power). |
 | `procs` | array of TelemetryProc |  | The host process, each app on its machine that told it telemetry (Baude, Record, the phone's app), and each Emission and Multiplex running there (the host finds those itself). Left out of a sample its processes weren't taken in. |
 | `commit` | string/null |  | The commit the host runs (its first 12 characters), as it started. |
 | `wire` | integer/null |  | The wire's version the host speaks. |
@@ -4712,6 +4879,7 @@ A host's telemetry: on or off, line profiling on or off, and what each process o
 | `line_profiling` | boolean | yes | Line profiling on: each process profiles its functions while telemetry's on too (off unless switched on). |
 | `trace_memory` | boolean |  | Memory traced: each process's memory snapshots keep the lines that allocated most (off unless switched on; an older host says nothing). |
 | `profiling` | array of TelemetryProfiling | yes | Each process's: the host's, Baude's, Record's. |
+| `machine` | boolean |  | Sample the Machine: its load, memory, disks and battery sampled each minute even while telemetry's off (#473). |
 
 #### TelemetryTotal
 
@@ -4948,13 +5116,13 @@ Somewhere wire.reach can go: this machine's host process, one listening on anoth
 | `PING_S` | `5` | A connection's ends each say something at least this often (ping), in seconds. |
 | `QUERY_ROWS_MAX` | `1000` | A database query's rows, at most (databases' query): the rest aren't read. |
 | `QUEUE_CHARS_MAX` | `8000000` | A chat's queue, as its host keeps it, at most, in characters of JSON (its messages' pictures and documents too): a message that would take it past this is refused, and stays the head's own. |
-| `SHOT_MAX` | `1024` | A browser screenshot's longest side, in pixels. |
+| `SHOT_MAX` | `768` | A browser screenshot's longest side, in pixels, unless its width is asked for. |
 | `SHOT_QUALITY` | `82` | A browser screenshot's JPEG quality. |
 | `SIGNED_S` | `300` | A tunnel's open: signed this near now, in seconds, either way, or it's closed where it's opened to. |
 | `SILENT_S` | `16` | Silent this long, in seconds, the other end's taken for gone. |
 | `TERMINAL_KEEP_S` | `600` | A terminal (terminal op) no connection is attached to now: its program kept running this long to be attached to again, in seconds. |
 | `TERMINAL_KEPT_BYTES` | `262144` | What a terminal (terminal op) wrote lately, kept to show again on attach: this many bytes at most. |
 | `TTL` | `16` | A tunnel's passed through at most this many hosts (open's ttl). |
-| `VERSION` | `56` | The wire's version, as a host's hello says it. |
+| `VERSION` | `57` | The wire's version, as a host's hello says it. |
 | `ZOOM_MAX` | `1568` | A browser zoom's longest side, in pixels. |
 | `ZOOM_QUALITY` | `90` | A browser zoom's JPEG quality. |

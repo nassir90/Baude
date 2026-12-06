@@ -9,6 +9,7 @@ it can be copied anywhere (the folder: _baudetask_vars.py beside it, its variabl
     task.vars              # the task's variables, each bound once ("Translation Model": task.vars.translation_model),
                            # typed (a model, a host, a pod...), its warning if it isn't there now; None if not bound
     task.say("deploying", task.inputs["branch"])           # a line in the run's log
+    code = task.secret(read_texted_code())                 # the value, masked as [secret] in all the run keeps
     answer = task.ask("Which of these is the release?")    # its Bot asked: what it said
     plan = task.ask("Resolve this conflict: ...", form=[{"name": "keep", "type": "choice",
                                                          "choices": ["ours", "theirs"]}])  # {"keep": "ours"}
@@ -25,6 +26,8 @@ it can be copied anywhere (the folder: _baudetask_vars.py beside it, its variabl
     got = task.decide(text, {"team": task.choice("Which team?", ["billing", "sales"]),
                              "mood": task.score("How frustrated?", ["calm", "frustrated", "depressed"])})
     got["team"].choice, got["mood"].score, got["mood"].scores  # "billing", 1.2, {"calm": 0.1, ...}
+    shown = task.decide("", task.noul("Is the sign-in form shown?", images=task.emission.screenshot()))  # pictures:
+                           # as say's, for a decider whose model sees them (one that can't: Refused, never text only)
     task.deciders()        # the deciders its host knows, each with whether it answers: [{value, name, reachable, ...}]
                            # (decide raises DecisionUnavailable when its decider can't be asked: the script's own
                            # code decides what then, ask() say; nothing else is asked instead)
@@ -38,6 +41,7 @@ baude-mcp, run by the script, start their chats under its Bot too (BAUDE_SPAWNED
 BAUDE_TASK_INPUTS, or a JSON object as the first argument."""
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -46,7 +50,7 @@ import traceback
 
 from _baudetask_vars import Model, vars  # noqa: E402,A004 (beside this file, on the script's path)
 
-__all__ = ["inputs", "payload", "vars", "Model", "run", "say", "ask", "fallback", "inbox", "Asked", "Unanswered", "agent",
+__all__ = ["inputs", "payload", "vars", "Model", "run", "say", "secret", "ask", "fallback", "inbox", "Asked", "Unanswered", "agent",
            "main", "Refused", "decide",
            "deciders", "choice", "noul", "score", "Decision", "DecisionUnavailable",
            *(SDK := ("emission", "terminal", "kube", "docker", "db", "chats", "sessions", "subagents", "ops", "hosts", "models",
@@ -152,13 +156,40 @@ def _stand_in(form):
             if f.get("type") == "bool" else "" for f in form}
 
 
-def say(*parts):
-    """A line in the run's log (printed, outside a task)."""
+def say(*parts, pictures=None):
+    """A line in the run's log (printed, outside a task). pictures: as inbox's, or what emission.screenshot or zoom
+    answered: kept with the line, and given back with the run's record (the latest of them), so whoever ran it sees
+    them (inline_task, run_task, task_run)."""
     text = " ".join(str(p) for p in parts)
     if not run:
-        print(text, flush=True)
+        print(text, *(f"[picture {p['name']}]" for p in _pictures(pictures or ())), flush=True)
         return
-    _w().request({"op": "task_report", "run": run, "token": os.environ.get("BAUDE_TASK_TOKEN", ""), "say": text})
+    _w().request({"op": "task_report", "run": run, "token": os.environ.get("BAUDE_TASK_TOKEN", ""), "say": text,
+                  **({"pictures": _pictures(pictures)} if pictures else {})})
+
+
+_secrets = []  # (what secret() was given this run: an agent's title, made from its prompt, masked as the host masks)
+
+
+def secret(value):
+    """value, given back, its text a secret of the run from now on: the host masks it as [secret] in everything it
+    keeps or gives back for the run (its log's lines, its error, what its Bot's told as it ends, the asks it puts to
+    its Bot and their forms, its Inbox asks, what its agents' chats report and their titles; an agent's prompt goes to
+    its chat as it's given). What was said before it was a secret stays as it was said: make it one as soon as it's
+    had. One under 3 characters isn't masked (it would be everywhere): a warning in the log says so. Outside a task:
+    value."""
+    text = str(value)
+    if run:
+        _w().request({"op": "task_report", "run": run, "token": os.environ.get("BAUDE_TASK_TOKEN", ""),
+                      "secret": text})
+        _secrets.append(text)
+    return value
+
+
+def _masked(text):
+    for s in sorted(_secrets, key=len, reverse=True):
+        text = text.replace(s, "[secret]")
+    return text
 
 
 def ask(text, form=None, error=False):
@@ -190,16 +221,55 @@ class Unanswered(Refused):
 
 
 def _pictures(pictures):
-    """inbox's pictures ({name: a path or bytes}, or paths, each named by its file's name) as the wire has them."""
+    """Pictures ({name: a path, bytes or a screenshot}, or a list of them, a path named by its file's name; a
+    screenshot: what emission.screenshot or zoom answered, or one alone) as the wire has them. ValueError for a path
+    that isn't a regular file, or is bigger than the host takes."""
     import base64
-    items = pictures.items() if isinstance(pictures, dict) else ((os.path.basename(str(p)), p) for p in pictures)
+    if _shot(pictures):
+        pictures = [pictures]
+    items = pictures.items() if isinstance(pictures, dict) else \
+        ((f"picture-{i}.{_ext(p)}" if _shot(p) else _named(p), p) for i, p in enumerate(pictures, 1))
     out = []
     for name, p in items:
+        if _shot(p):
+            out.append({"name": str(name), "data": p["image"]})
+            continue
         if not isinstance(p, (bytes, bytearray)):
-            with open(os.path.expanduser(str(p)), "rb") as f:
-                p = f.read()
+            p = _read_picture(str(p))
         out.append({"name": str(name), "data": base64.b64encode(bytes(p)).decode()})
     return out
+
+
+def _read_picture(path):
+    """A picture's file read, if it's a regular file the host would take (PICTURE_MAX bytes at most)."""
+    import stat
+    from baudetask_sdk.generated import PICTURE_MAX
+    try:
+        fd = os.open(os.path.expanduser(path), os.O_RDONLY | os.O_NONBLOCK)  # (a FIFO's open doesn't wait for a writer)
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError(f"{path}: not a regular file")
+            data = f.read(PICTURE_MAX + 1)
+    except OSError as e:
+        raise ValueError(f"{path}: {e.strerror or e}") from None
+    if len(data) > PICTURE_MAX:
+        raise ValueError(f"{path}: larger than {PICTURE_MAX} bytes")
+    return data
+
+
+def _shot(p):
+    """Is p what emission.screenshot or zoom answered (its picture's data, with its mime or size)?"""
+    return isinstance(p, dict) and isinstance(p.get("image"), str) and any(k in p for k in ("mime", "width"))
+
+
+def _named(path):
+    """A picture's name from its path's file name, as the host takes names (letters, digits, _ . -)."""
+    name = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(str(path))).lstrip(".-")[:100]
+    return name or "picture"
+
+
+def _ext(p):
+    return {"image/png": "png", "image/webp": "webp"}.get(p.get("mime"), "jpg")
 
 
 def _buttons(buttons):
@@ -297,7 +367,7 @@ def agent(prompt, wait=True, cwd=None, model=None, title=None, mode=None, timeou
     if not run:
         print(f"agent: {prompt}", flush=True)
         return {"session": None, "text": None if not wait else "(a stand-in answer)", "failed": False}
-    start = {"op": "start", "prompt": str(prompt), "title": title or " ".join(str(prompt).split())[:60],
+    start = {"op": "start", "prompt": str(prompt), "title": _masked(title or " ".join(str(prompt).split()))[:60],
              "mode": mode or "auto", "attach": bool(wait), "answers": False,
              "spawned_by": os.environ.get("BAUDE_SPAWNED_BY", ""),
              "task_run": {"run": run, "token": os.environ.get("BAUDE_TASK_TOKEN", "")},
@@ -345,21 +415,50 @@ class DecisionUnavailable(Refused):
     else is asked instead: what to do then is the script's (ask(), say)."""
 
 
-def choice(instructions, options):
-    """A question picking one of options: a list of names, or {name: what it means}."""
+def _images(images):
+    """Pictures as say's pictures are given (a screenshot, {name: a path or bytes}, paths; base64 text taken as it is)
+    as decide sends them: base64 text, each. FileNotFoundError: a path that isn't there."""
+    if not images:
+        return []
+    if isinstance(images, (str, bytes, bytearray)) or _shot(images):
+        images = [images]
+    elif isinstance(images, dict):
+        images = list(images.values())
+    out = []
+    for p in images:
+        if isinstance(p, str) and not os.path.exists(os.path.expanduser(p)):
+            import base64
+            import binascii
+            try:  # (base64 text, as decide took before; else a path that isn't there)
+                base64.b64decode(p, validate=True)
+            except (binascii.Error, ValueError):
+                raise FileNotFoundError(f"no picture at {p}") from None
+            out.append(p)
+        else:
+            out.append(_pictures([p])[0]["data"])
+    return out
+
+
+def _asked(question, images):
+    return {**question, "images": _images(images)} if images else question
+
+
+def choice(instructions, options, images=None):
+    """A question picking one of options: a list of names, or {name: what it means}. images: pictures it's about, as
+    say's pictures are given (what emission.screenshot answered, paths, bytes), sent with decide's."""
     criteria = dict(options) if isinstance(options, dict) else {str(o): None for o in options}
-    return {"type": "choice", "instructions": instructions, "criteria": criteria}
+    return _asked({"type": "choice", "instructions": instructions, "criteria": criteria}, images)
 
 
-def noul(instructions, true=None, false=None):
-    """A yes-or-no question (true, false: what each means, if it helps)."""
+def noul(instructions, true=None, false=None, images=None):
+    """A yes-or-no question (true, false: what each means, if it helps). images: as choice's."""
     criteria = {k: v for k, v in (("true", true), ("false", false)) if v is not None}
-    return {"type": "noul", "instructions": instructions, **({"criteria": criteria} if criteria else {})}
+    return _asked({"type": "noul", "instructions": instructions, **({"criteria": criteria} if criteria else {})}, images)
 
 
-def score(instructions, levels):
-    """A question rating against levels, lowest first."""
-    return {"type": "score", "instructions": instructions, "criteria": [str(x) for x in levels]}
+def score(instructions, levels, images=None):
+    """A question rating against levels, lowest first. images: as choice's."""
+    return _asked({"type": "score", "instructions": instructions, "criteria": [str(x) for x in levels]}, images)
 
 
 class Decision:
@@ -397,17 +496,20 @@ def _stand_in_answer(q):
 def decide(state, questions, model=None, images=None):
     """questions (one, made with choice, noul or score; or several, {name: question}) about state (text, or data)
     put to a decider (model: a deciders() value: its host's by its name, another host's as "<host>/<name>"; none:
-    its host's first), through the task's host: one Decision, or {name: Decision}. DecisionUnavailable if the decider
-    can't be asked; Refused for a question it won't take."""
+    its host's first), through the task's host: one Decision, or {name: Decision}. images: pictures that are part of
+    the state, as choice's (the questions' own go with them). DecisionUnavailable if the decider can't be asked;
+    Refused for a question it won't take, or pictures given a decider whose model can't see them."""
     one = isinstance(questions, dict) and isinstance(questions.get("type"), str)
     asked = {"answer": questions} if one else dict(questions)
+    images = list(dict.fromkeys([*_images(images), *(i for q in asked.values() for i in q.get("images") or ())]))
+    asked = {k: {f: v for f, v in q.items() if f != "images"} for k, q in asked.items()}
     if not run:
         print(f"decide: {', '.join(str(q.get('instructions')) for q in asked.values())}", flush=True)
         got = {"answers": {k: _stand_in_answer(q) for k, q in asked.items()}, "model": ""}
     else:
         got = _w().request({"op": "decide", "run": run, "token": os.environ.get("BAUDE_TASK_TOKEN", ""),
                             "state": state, "questions": asked, **({"decider": model} if model else {}),
-                            **({"images": list(images)} if images else {})}, waits=True)
+                            **({"images": images} if images else {})}, waits=True)
         if got.get("unavailable"):
             raise DecisionUnavailable(got["unavailable"])
     answers = got.get("answers") or {}

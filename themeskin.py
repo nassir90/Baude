@@ -10,7 +10,9 @@ draws its surfaces, mapped onto the desktop's:
   - the side panel's pages as presents on a wooden shelf (skin.json's shelf), each page's icon on a folded paper
     label on its present's front;
   - with a scene behind the window (themescene): the frame and sidebar see-through, the window's bar's words white
-    over it, the inside on glass, or left clear over the stage while the chat's empty, its composer on glass.
+    over it, the inside on glass, or left clear over the stage while the chat's empty, its composer on glass;
+  - Emission's address bar (skin.json's address) and the tabs of Emission's and Multiplex's windows (tabs) on the
+    skin's 3-slice art: its ends as drawn, its middle repeated to any width, the picked tab on its own art.
 One CssProvider at USER priority over themelook's (its colours), and a few pictures drawn once into the package's
 cache folder (stamps, labels). None of it's made while no package with a skin is drawn."""
 import math
@@ -320,6 +322,7 @@ def dress_shelf(switcher):
     on = not orbs and sk is not None and bool((sk.get("shelf") or {}).get("presents"))
     (switcher.add_css_class if on else switcher.remove_css_class)("skin-shelf")
     (switcher.add_css_class if orbs else switcher.remove_css_class)("skin-orbs")
+    (switcher.add_css_class if sk is not None else switcher.remove_css_class)("skin-switcher")  # (on the scene)
     switcher.set_halign(Gtk.Align.FILL if on else Gtk.Align.CENTER)  # (the board the panel's width; the pages centred)
     stack = switcher.get_stack()
     if stack is None:
@@ -589,6 +592,69 @@ def pane_tint(skin):
         return 0.55
 
 
+def _scaled(pkg, spec, key):
+    """spec[key] (a picture at 1x) with spec[key + "2x"] at 2x, as CSS's image; None without it."""
+    one = pkg.file(spec.get(key))
+    if one is None:
+        return None
+    two = pkg.file(spec.get(key + "2x"))
+    return f"-gtk-scaled({_url(one)}, {_url(two)})" if two else _url(one)
+
+
+def three_slice(sel, pkg, spec, art="art", middle="middle", ink="ink"):
+    """CSS putting sel (a widget's selector) on a skin's 3-slice art (spec: skin.json's address or tabs; art: which of
+    its pictures): its left and right caps (slice, pixels at 1x) drawn as they are, the middle between them repeated
+    a whole number of times, as tall as height (padding and all: GTK's min-height is the content's; GTK draws no
+    border-image's centre: the art's whole height is its top edge, its caps the top corners); under it, its middle's
+    opaque part (spec[middle]) stretched a pixel past each join, so a join drawn off a whole pixel (a fractional
+    scale) shows no hairline; what's written in it in spec[ink], padding putting it on the art's field. "" without
+    the picture: sel as it is."""
+    source = _scaled(pkg, spec, art)
+    if source is None:
+        return ""
+    try:
+        left, right = (int(v) for v in spec.get("slice") or (0, 0))
+        top, pr, bottom, pl = (int(v) for v in spec.get("padding") or (0, 0, 0, 0))
+        height = int(spec.get("height") or 0)
+    except (TypeError, ValueError):
+        return ""
+    under = _scaled(pkg, spec, middle)
+    ground = (f"background-image: {under}; background-repeat: no-repeat; background-position: {left - 1}px 0; "
+              f"background-size: calc(100% - {left + right - 2}px) 100%;") if under else "background: none;"
+    return f"""{sel} {{ background-color: transparent; {ground} box-shadow: none; outline: none; border: none;
+  border-radius: 0; border-image-source: {source}; border-image-slice: {height} {right} 0 {left};
+  border-image-width: {height}px {right}px 0 {left}px; border-image-repeat: round stretch;
+  min-height: {max(0, height - top - bottom)}px; padding: {top}px {pr}px {bottom}px {pl}px;
+  color: {rgba(spec.get(ink), "inherit")}; }}"""
+
+
+def chrome_css(pkg):
+    """Emission's address bar (entry.skin-address) and Emission's and Multiplex's tabs (.skin-tabs tabbar) on the
+    skin's art (address, tabs), the picked tab on its own; a skin without it leaves them as they are."""
+    sk = pkg.skin or {}
+    address, tabs = sk.get("address") or {}, sk.get("tabs") or {}
+    parts = []
+    if (rule := three_slice("entry.skin-address, entry.skin-address:focus-within", pkg, address)):
+        ink = rgba(address.get("ink"), "currentColor")
+        parts.append(rule + f"""
+entry.skin-address > text {{ color: {ink}; caret-color: {ink}; }}
+entry.skin-address > text > placeholder {{ color: alpha({ink}, 0.6); }}
+entry.skin-address > text > selection {{ background-color: alpha({ink}, 0.22); color: {ink}; }}
+entry.skin-address > image {{ color: {ink}; }}""")
+    tab = ".skin-tabs tabbar tab"
+    if (rule := three_slice(f"{tab}, {tab}:hover", pkg, tabs)):
+        parts.append(rule)
+        parts.append(three_slice(f"{tab}:selected, {tab}:selected:hover", pkg, tabs, "selected", "selectedMiddle",
+                                 "selectedInk")
+                     if tabs.get("selected") else "")
+        parts.append(f"""{tab}:hover {{ filter: brightness(1.04); }}
+{tab} label, {tab} button {{ color: inherit; }}
+{tab} button {{ background: none; box-shadow: none; }}
+{tab} button:hover {{ background-color: alpha(currentColor, 0.12); }}
+.skin-tabs tabbar tabbox > separator {{ opacity: 0; }}""")
+    return "\n".join(p for p in parts if p)
+
+
 def css(pkg):
     sk = pkg.skin or {}
     pics = _pictures(pkg)
@@ -698,6 +764,9 @@ def css(pkg):
   font-size: {1.45 if title else 1.2}em; opacity: 1; color: {h_ink}; text-shadow: 0 2px 8px {h_shadow}; }}
 .session-sidebar row.skin-folder .sidebar-folder.current {{ color: {gold}; }}
 .session-sidebar row.skin-folder button {{ color: {h_ink}; -gtk-icon-shadow: 0 1px 4px {h_shadow}; }}
+window.scene-on .session-sidebar .sidebar-header button {{ text-shadow: 0 1px 4px {h_shadow};
+  -gtk-icon-shadow: 0 1px 4px {h_shadow}; }}
+window.scene-on .session-sidebar button.books-tab:not(.active) {{ opacity: 0.85; }}
 .session-sidebar .skin-glass {{ background-color: {g_fill}; border: 1px solid {g_edge}; border-radius: {g_r}px;
   padding: 6px; color: white; }}
 .session-sidebar .skin-glass entry {{ background-color: rgba(255,255,255,0.1); }}
@@ -874,23 +943,32 @@ viewswitcher.skin-shelf > button label {{ {title_font} font-size: 1em; color: al
 viewswitcher.skin-shelf > button:nth-child(even) label {{ transform: rotate(3deg); }}
 viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
 """)
+    add(chrome_css(pkg))
     # the scene behind the window: the frame see-through, the inside on glass (clear over the stage); a full-screen
-    # pane (a chat, the Inbox) on the skin's frosted pane, or clear where glass.pane is 0
+    # pane (a chat, the Inbox) on the skin's frosted pane, or clear where glass.pane is 0; the bar's words in the header
+    # ink, a field on it (Emission's address) in its own background's
     if pkg.scene:
         inbox_clear = ", window.scene-on.scene-inbox .baude-inside" if pane <= 0 else ""
         add(f"""
 window.scene-on, window.scene-on .baude-frame, window.scene-on .baude-frame headerbar,
 window.scene-on paned.main-split, window.scene-on paned.main-split > separator,
 window.scene-on .session-sidebar, window.scene-on .side-panel {{ background: none; background-color: transparent; }}
-window.scene-on .baude-frame.over-window {{ background-color: @baude_frame; }}
-window.scene-on .baude-frame.over-window .baude-inside {{ background-color: @baude_inside; }}
-window.scene-on .baude-frame headerbar .title {{ color: {h_ink}; text-shadow: 0 1px 6px {h_shadow}; }}
+window.scene-on .baude-frame headerbar .title, window.scene-on .baude-frame headerbar .subtitle {{ color: {h_ink};
+  text-shadow: 0 1px 6px {h_shadow}; }}
+window.scene-on .baude-frame headerbar .subtitle {{ opacity: 1; }}
+window.scene-on .baude-frame headerbar {{ color: {h_ink}; }}
+window.scene-on .baude-frame headerbar entry {{ color: @window_fg_color; }}
+window.scene-on .baude-frame headerbar button {{ -gtk-icon-shadow: 0 1px 4px {h_shadow}; text-shadow: 0 1px 4px {h_shadow}; }}
+window.scene-on .baude-frame headerbar popover,
+window.scene-on .baude-frame headerbar popover button {{ -gtk-icon-shadow: none; text-shadow: none; }}
+window.scene-on viewswitcher.skin-switcher:not(.skin-shelf):not(.skin-orbs) > button {{ color: {h_ink};
+  -gtk-icon-shadow: 0 1px 4px {h_shadow}; }}
 window.scene-on .baude-frame headerbar, window.scene-on .baude-frame headerbar > windowhandle,
 window.scene-on .baude-frame headerbar > windowhandle > box {{ background: none; box-shadow: none; border: none; }}
 window.scene-on .baude-frame headerbar .title {{ {title_font} font-size: {1.5 if title else 1.1}em; }}
 window.scene-on .baude-inside tabbar tab label {{ {title_font} font-size: {1.25 if title else 1}em; }}
 window.scene-on .baude-inside {{ background-color: alpha(@view_bg_color, {pane}); border-color: {g_edge}; }}
-window.scene-on .baude-sidebar, window.scene-on .side-panel > stack {{ background-color: alpha(@view_bg_color, {pane});
+window.scene-on .baude-sidebar, window.scene-on .side-pages {{ background-color: alpha(@view_bg_color, {pane});
   box-shadow: inset 0 0 0 1px {g_edge}; }}
 window.scene-on.scene-home .baude-inside{inbox_clear} {{ background-color: transparent; border-color: transparent; }}
 window.scene-on .baude-inside tabbar, window.scene-on .baude-inside tabbar .box,
@@ -900,5 +978,8 @@ window.scene-on.scene-home .composer-box {{ background-color: {g_fill}; box-shad
 window.scene-on.scene-home .composer-head, window.scene-on.scene-home .composer-box textview,
 window.scene-on.scene-home .composer-box text {{ background-color: transparent; }}
 window.scene-on.scene-home .status-bar {{ text-shadow: 0 1px 4px {h_shadow}; }}
+window.scene-on .over-scene {{ background-color: @baude_frame; }}
+window.scene-on .over-scene .baude-inside, window.scene-on .baude-inside.over-scene {{
+  background-color: @baude_inside; }}
 """)
     return "\n".join(parts)

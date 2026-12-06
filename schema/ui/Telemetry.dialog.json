@@ -55,7 +55,13 @@
     "Telemetry.kt:CountRow",
     "baudelib/aim.py:picks",
     "baudelib/telemetry.py:Telemetry.aim",
-    "baudelib/funccount.py:within"
+    "baudelib/funccount.py:within",
+    "telemetryview.py:Page.took_local",
+    "telemetryview.py:local_size",
+    "baudelib/localmodels.py:loaded",
+    "baudelib/server.py:Server.local_chats",
+    "baudelib/telemetry.py:footprint",
+    "Telemetry.kt:localExpander"
   ],
   "copy": [
     "telemetry",
@@ -178,7 +184,8 @@
               "message": "4d4c11e9-63d0-4c6d-ba40-6c8dc5ead7c9"
             }
           ]
-        }
+        },
+        {"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app's Settings rows carry no line that explains the row's title or how the feature works: only state the row can't show otherwise (why it's greyed, a pending restart, what's missing). An explanation the person might want goes in a tooltip on the desktop and nowhere on the phone.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}
       ]
     },
     {
@@ -327,6 +334,36 @@
             {
               "session": "221e1c29-56d7-48bf-a2dc-7a2b37ccd685",
               "message": "4d4c11e9-63d0-4c6d-ba40-6c8dc5ead7c9"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Local Models",
+      "shows": "Heading \"Local Models\", under Machine (shown while Machine is): a row each local model loaded on the host's machine now, asked again with Machine's rows (telemetry_read's local_models, worked out as it's asked, never kept): MLX's (the one mlx_vlm.server every chat on an MLX model shares, which holds one model at a time and unloads it when idle) and Ollama's loaded models. Each row: the model's name, \"<provider> · N Chats\" under it, and the memory its one copy takes after it (MLX: the server process's physical footprint; Ollama: /api/ps's size, with how much is on the GPU where that's less). Opened (at first, where it has chats), a row each chat running on it, the most context first: its name, then \"<tokens> Tokens · <cache>\", its context and the cache it holds now (the tokens the server holds for it times what a token's keys and values take in that model: MLX's server holds a chat's only while its request is in flight, 0 between turns; Ollama keeps it in the slot it ran in, up to the window it loaded the model with). With none loaded, a dim row \"No Local Models Loaded\". A host that doesn't say (an older one): nothing.",
+      "copy": [
+        "telemetry.local_models",
+        "telemetry.no_local_models",
+        "telemetry.model_chats",
+        "telemetry.model_gpu",
+        "telemetry.chat_cache",
+        "common.untitled"
+      ],
+      "actions": [
+        {
+          "by": "click",
+          "does": "A model's row opens or closes the list of its chats"
+        }
+      ],
+      "decisions": [
+        {
+          "said": "(BaudeInternal#527, paraphrased) see how much memory each local model takes, and that parallel chats on the same model aren't using more memory than they need; picked option B of the mockups: the models under Machine in Telemetry, each with its chats",
+          "rule": "Telemetry (every app) lists, under Machine, each local model loaded on the host's machine (MLX's, Ollama's) once, with the memory its one copy takes, opening to each chat running on it with that chat's context and the cache it holds, so chats sharing one model are seen to share it. Real numbers only: the server process's memory, Ollama's own sizes, and caches worked out from each chat's tokens and the model's shape.",
+          "decided": "2026-12-05",
+          "source": [
+            {
+              "issue": "BaudeInternal#527"
             }
           ]
         }
@@ -646,6 +683,8 @@
     "39h-telemetry-no-profiler",
     "40d-telemetry",
     "40e-telemetry-foot",
-    "40d2-telemetry-models"
+    "40d2-telemetry-models",
+    "39l-telemetry-local-models",
+    "40j-telemetry-local-models"
   ]
 }

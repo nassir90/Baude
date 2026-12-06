@@ -67,6 +67,10 @@ pub(crate) struct Connection {
     pub archived: bool,
     pub origin: Option<Origin>,
     pub head: Option<Value>,
+    /// The chat (or a task's Bot) this connection's tools act for: its hello's `as` (Python's conn.acting).
+    pub acting: Option<String>,
+    /// A task's script's connection: {run, bot} (Python's conn.task), set by the tasks port.
+    pub task: Option<Value>,
 }
 
 pub(crate) struct Server {
@@ -512,6 +516,11 @@ fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
             );
             return Dispatch::Continue;
         }
+        if server.connections[&conn].task.is_none()
+            && let Some(sid) = id(&msg["as"])
+        {
+            server.connections.get_mut(&conn).unwrap().acting = Some(sid.to_owned());
+        }
         if let Some(started) = id(&msg["as"])
             .and_then(|sid| server.sessions.get(sid))
             .map(|s| &s.meta["started_by"])
@@ -689,6 +698,8 @@ where
                 archived: false,
                 origin,
                 head: None,
+                acting: None,
+                task: None,
             },
         );
         id

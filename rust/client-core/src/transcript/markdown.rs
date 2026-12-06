@@ -191,7 +191,12 @@ pub fn parse(source: &str, paths: &Paths, repo: Option<&str>) -> Vec<Block> {
             Event::End(TagEnd::Link) => {
                 let link = links.pop().flatten();
                 let start = link_text_start.pop().unwrap_or(spans.len());
-                // (a pull request's link reads as its number, the pill's logo saying it's one: no "#")
+                // (a pull request's link reads as its number, the pill's logo saying it's one: no "#"; one that
+                // can't be a pill yet stays the link it was, as written)
+                let link = match link {
+                    Some(Link::Pr { repo, url, .. }) if !links::pillable(&repo, true) => Some(Link::Web(url)),
+                    other => other,
+                };
                 if let Some(Link::Pr { number, .. }) = &link {
                     for span in &mut spans[start..] {
                         span.text = pr_numbered(&span.text, *number);
@@ -395,6 +400,10 @@ fn enrich(spans: Vec<Span>, paths: &Paths, repo: Option<&str>) -> Vec<Span> {
             if range.start > at {
                 out.push(Span { text: text[at..range.start].to_owned(), style: span.style, link: None });
             }
+            let link = match link {
+                Link::Pr { repo, url, bare: false, .. } if !links::pillable(&repo, true) => Link::Web(url),
+                other => other,
+            };
             let shown = match &link {
                 Link::Pr { number, .. } => number.to_string(),
                 _ => text[range.clone()].to_owned(),

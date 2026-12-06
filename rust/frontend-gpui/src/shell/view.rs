@@ -1105,7 +1105,7 @@ fn menu_button(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn transcript_item(
+pub(super) fn transcript_item(
     item: &ChatBlock,
     index: usize,
     disclosed: &BTreeSet<(usize, &'static str)>,

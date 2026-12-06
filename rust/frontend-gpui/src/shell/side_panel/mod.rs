@@ -6,6 +6,7 @@ pub mod artifacts;
 pub mod browser;
 pub mod files;
 pub mod git;
+pub mod lists;
 pub mod memory;
 pub mod processes;
 pub mod side_questions;
@@ -46,6 +47,8 @@ pub struct Side {
     pub files: files::State,
     pub git: git::State,
     pub signal: signal::State,
+    /// What Subagents, Processes, Side questions and Artifacts keep of each chat.
+    pub lists: lists::Lists,
     /// What the scenes asked of the pages (--scene), for each page to act on once its data's in.
     pub scene: Vec<String>,
 }

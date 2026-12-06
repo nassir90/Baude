@@ -289,14 +289,14 @@ def let_go_restart(remote):
         remote.request({"op": "restart", "do": "free"}, lambda _r: None)
 
 
-def restart_dialog(remote, parent, ask, see=None, held=None, initial=None, finished=None, own=()):
+def restart_dialog(remote, parent, ask, see=None, held=None, initial=None, finished=None, own=lambda: []):
     """Restart Daemon: what remote's pending restart waits for (each chat running a command, each task's run, each
     agent run there for a chat elsewhere, each terminal there someone's attached to), the restart held while it's open
     (restart pause: every head shows it paused). Restart: it restarts once nothing's running; Force Restart: now, what's
     running stopped (ask(now): the head asks it, and waits for it to go). Closing it lets go of the pause. See Thread
     on a row: see(blocker) shows it, the restart held meanwhile (held(): its toast says it's paused; Details, this
     again; dismissed, let go of: let_go_held). Its rows are drawn again as the host says what it waits for (its info's
-    restart, pushed as that changes), looked at every 500 ms; parent closed, it goes, its pause with it. own: what
+    restart, pushed as that changes), looked at every 500 ms; parent closed, it goes, its pause with it. own(): what
     the app restarting with it stops besides (Update: its own running commands, said), rows under the host's; remote
     None or with no restart pending (Update, the app's alone): only those, nothing held."""
     box = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"], valign=Gtk.Align.START)
@@ -328,7 +328,7 @@ def restart_dialog(remote, parent, ask, see=None, held=None, initial=None, finis
         if not state["open"]:
             return False
         blockers = ((remote.info.get("restart") if remote is not None else None) or initial or {}).get("blockers") or []
-        blockers = blockers + [{"what": w} for w in own]
+        blockers = blockers + [{"what": w} for w in own()]
         if blockers == shown[0]:
             return True
         shown[0] = blockers

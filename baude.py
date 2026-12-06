@@ -302,20 +302,23 @@ class BaudeApp(Adw.Application):
 
     def update_now(self, win):
         """The bar clicked: restarted now. Nothing running: straight away; else what it waits for shown first
-        (meshui.restart_dialog, This Mac's host process's restart with Baude's own blockers under it): Restart, once
-        nothing runs; Force Restart, now."""
-        own = [w for w in self.update_blockers() if w != wording.say("window.blocker_using")
-               and not w.startswith(f"{THIS_MACHINE}'s host process")]
+        (meshui.restart_dialog, This Mac's host process's restart with Baude's own blockers under it, kept up as they
+        change): Restart, once none of Baude's own is left and nothing on the host runs; Force Restart, now."""
+        def own():
+            return [w for w in self.update_blockers() if w != wording.say("window.blocker_using")
+                    and not w.startswith(f"{THIS_MACHINE}'s host process")]
         host = local_host()
         held = bool(host is not None and host.info.get("update"))
 
         def go(now=held):
+            if not now and own():  # (Restart: Baude's own let finish first, looked at every second)
+                return GLib.timeout_add_seconds(1, lambda: go(now) and False)
             if self.updater is not None and self.updater.pending():  # (the daemon always brought along)
                 self.updater.apply(lambda note: meshui.update_daemon(
                     local_host(), note.get("to"), win.restart_host, lambda: self.restart(note), now=now))
             elif held:
                 win.restart_host(now=now)  # (it starts again on the new version, and comes back)
-        if not own and not held:
+        if not own() and not held:
             return go()
         meshui.restart_dialog(host, win, go, lambda b: win.see_blocker(host, b), own=own)
 

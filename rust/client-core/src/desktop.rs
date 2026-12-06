@@ -25,6 +25,9 @@ pub struct SidebarGroup<'a> {
     pub bots: bool,
     /// The window's own folder: its heading in the accent.
     pub current: bool,
+    /// Where its heading's + starts a chat: (host key, folder); None: no folder (Bots, Claude Desktop's, Archived), or
+    /// a host out of reach (sessionsidebar.header_row).
+    pub start_in: Option<(String, String)>,
 }
 
 pub struct SidebarRow<'a> {
@@ -193,6 +196,9 @@ pub fn sidebar_groups<'a>(app: &'a AppState, view: &ViewState, cwd: &str) -> Vec
                 bots.push(tree);
                 continue;
             }
+            let start_in = (chat.desktop != Some(true)
+                && (remote.mine() || remote.is_local() || remote.alive()))
+            .then(|| (key.clone(), folder.to_owned()));
             let (group_key, title, tooltip) = if chat.desktop == Some(true) {
                 let name = say("sidebar.desktop_group", &[]);
                 ("desktop".to_owned(), name.clone(), name)
@@ -222,6 +228,7 @@ pub fn sidebar_groups<'a>(app: &'a AppState, view: &ViewState, cwd: &str) -> Vec
                     tooltip,
                     rows: tree,
                     bots: false,
+                    start_in,
                 }),
             }
         }
@@ -255,6 +262,7 @@ pub fn sidebar_groups<'a>(app: &'a AppState, view: &ViewState, cwd: &str) -> Vec
                 rows: bots.into_iter().flatten().collect(),
                 bots: true,
                 current: false,
+                start_in: None,
             },
         );
     }
@@ -266,6 +274,7 @@ pub fn sidebar_groups<'a>(app: &'a AppState, view: &ViewState, cwd: &str) -> Vec
             rows: archived,
             bots: false,
             current: false,
+            start_in: None,
         });
     }
     groups
@@ -323,6 +332,14 @@ pub struct ChatOptions {
 }
 
 impl ChatOptions {
+    /// A new chat's: claude's own model and effort, Auto mode till another's picked (chatview's self.mode).
+    pub fn new_chat() -> Self {
+        Self {
+            mode: Some("auto".into()),
+            ..Self::default()
+        }
+    }
+
     pub fn from_session(chat: &Session) -> Self {
         Self {
             model: chat.model.clone().flatten(),
@@ -391,10 +408,117 @@ pub async fn say(client: &Client, id: &str, text: &str) -> Result<(), Error> {
     .await
 }
 
-pub async fn control(client: &Client, id: &str, request: Value) -> Result<(), Error> {
-    chat_input(client, id, json!({
-        "type":"control_request", "request_id": uuid::Uuid::new_v4().to_string(), "request":request
-    })).await
+/// A control request sent to a chat's agent; gives its request id, for control_reply to find its answer by.
+pub async fn control(client: &Client, id: &str, request: Value) -> Result<String, Error> {
+    let request_id = uuid::Uuid::new_v4().to_string();
+    chat_input(
+        client,
+        id,
+        json!({
+            "type":"control_request", "request_id": request_id, "request":request
+        }),
+    )
+    .await?;
+    Ok(request_id)
+}
+
+/// The answer to a control request (its response's response), once the agent's given it: read from what the chat's
+/// sent since it was attached. None: not yet, or refused.
+pub fn control_reply<'a>(
+    app: &'a AppState,
+    chat: &HostItem,
+    request_id: &str,
+) -> Option<&'a Value> {
+    app.hosts
+        .remotes
+        .get(&chat.host)?
+        .transcripts
+        .get(&chat.id)?
+        .live
+        .iter()
+        .rev()
+        .find_map(|frame| {
+            let response = &frame["response"];
+            (frame["type"] == "control_response"
+                && response["request_id"] == request_id
+                && response["subtype"] == "success")
+                .then(|| &response["response"])
+        })
+}
+
+/// What a window asks a chat's agent as it opens it (windowremote.h_control_response): initialize (its models and
+/// mode), get_settings (its effort) and get_context_usage (the context bar).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatAsked {
+    pub initialize: String,
+    pub settings: String,
+    pub usage: String,
+}
+
+/// What the chat's agent said to ChatAsked's requests, so far.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatSettings {
+    pub models: Vec<Value>,
+    pub mode: Option<String>,
+    pub effort: Option<String>,
+    pub model: Option<String>,
+    pub usage: Option<Value>,
+}
+
+impl ChatAsked {
+    pub async fn ask(client: &Client, id: &str) -> Result<Self, Error> {
+        Ok(Self {
+            initialize: control(client, id, json!({"subtype": "initialize"})).await?,
+            settings: control(client, id, json!({"subtype": "get_settings"})).await?,
+            usage: control(client, id, json!({"subtype": "get_context_usage"})).await?,
+        })
+    }
+
+    pub fn read(&self, app: &AppState, chat: &HostItem) -> ChatSettings {
+        let init = control_reply(app, chat, &self.initialize);
+        let applied = control_reply(app, chat, &self.settings).map(|r| &r["applied"]);
+        let text = |v: Option<&Value>| {
+            v.and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        ChatSettings {
+            models: init
+                .and_then(|r| r["models"].as_array())
+                .cloned()
+                .unwrap_or_default(),
+            mode: text(init.map(|r| &r["current_permission_mode"])),
+            effort: text(applied.map(|a| &a["effort"])),
+            model: text(applied.map(|a| &a["model"])),
+            usage: control_reply(app, chat, &self.usage).cloned(),
+        }
+    }
+}
+
+/// A token count as the context bar says it (chatparts.fmt_tokens): 950, 24.5k, 1.2M.
+pub fn fmt_tokens(n: u64) -> String {
+    let short = |v: f64| format!("{v:.1}").trim_end_matches(".0").to_owned();
+    if n >= 1_000_000 {
+        crate::copy::say("tokens.millions", &[("n", short(n as f64 / 1e6).into())])
+    } else if n >= 1000 {
+        crate::copy::say("tokens.thousands", &[("n", short(n as f64 / 1e3).into())])
+    } else {
+        n.to_string()
+    }
+}
+
+/// The context bar's count and fill from get_context_usage's answer ("24k / 200k", 0.12); None: no window known.
+pub fn context_count(usage: &Value) -> Option<(String, f64)> {
+    let used = usage["totalTokens"].as_u64().unwrap_or(0);
+    let total = usage["maxTokens"].as_u64().filter(|t| *t > 0)?;
+    let count = crate::copy::say(
+        "context_usage.count",
+        &[
+            ("used", fmt_tokens(used).into()),
+            ("total", fmt_tokens(total).into()),
+        ],
+    );
+    Some((count, (used as f64 / total as f64).min(1.0)))
 }
 
 #[derive(Clone, Debug, PartialEq)]

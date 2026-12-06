@@ -1057,6 +1057,7 @@ dependencies = [
  "futures-util",
  "notify 9.0.0",
  "notify-debouncer-mini",
+ "regex",
  "rustix 1.1.6",
  "serde",
  "serde_json",

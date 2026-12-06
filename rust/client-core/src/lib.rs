@@ -5,6 +5,7 @@ pub mod copy;
 pub mod desktop;
 mod files;
 pub mod hosts;
+pub mod models;
 pub mod network;
 pub mod state;
 

@@ -17,11 +17,11 @@ pub fn render(part: &ChatPart) -> gtk::Widget {
             bubble.upcast()
         }
         ChatPart::Markdown(text) => markdown(text).upcast(),
+        // (Claude's summarized narration between steps, in the conversation, dimmed: toolcards.ThinkingView)
         ChatPart::Thinking(text) => {
-            let fold = gtk::Expander::new(Some("Thinking"));
-            fold.add_css_class("thinking");
-            fold.set_child(Some(&markdown(text)));
-            fold.upcast()
+            let view = markdown(text);
+            view.add_css_class("thinking");
+            view.upcast()
         }
         ChatPart::Tool { name, input, output, failed, .. } => {
             tool_card(name, input, output.as_deref(), *failed).upcast()

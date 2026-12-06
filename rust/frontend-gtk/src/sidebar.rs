@@ -4,6 +4,7 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     rc::Rc,
 };
 
@@ -208,6 +209,13 @@ impl Sidebar {
     }
 
     /// The host New session makes its chat on, as picked (None: this machine's).
+    /// The host a new chat goes to picked (the New session row's host picker).
+    pub fn pick_new_host(&self, host: &str) {
+        if let Some(at) = self.new_hosts.borrow().iter().position(|key| key == host) {
+            self.new_host.set_selected(at as u32);
+        }
+    }
+
     pub fn new_host(&self) -> Option<String> {
         self.new_hosts
             .borrow()
@@ -355,6 +363,7 @@ impl Sidebar {
                         tooltip: group.tooltip.clone(),
                         current: group.current,
                         folded: shut,
+                        start_in: group.start_in.clone(),
                     });
                 }
                 if shut && !group.bots {
@@ -394,8 +403,31 @@ impl Sidebar {
                     tooltip,
                     current: here,
                     folded,
+                    start_in,
                 } => {
                     let header = group_header(&title, &tooltip, here, folded);
+                    // (its +: a new chat in the folder, on its host: sessionsidebar.header_row)
+                    let mine = start_in.as_ref().is_some_and(|(host, _)| shell.is_here(host));
+                    if let Some((host, folder)) = start_in.filter(|(_, folder)| !mine || Path::new(folder).is_dir()) {
+                        let tip = if mine {
+                            say("sidebar.new_session_in", &[("folder", tooltip.as_str().into())])
+                        } else {
+                            say("sidebar.new_session_in_on", &[("folder", tooltip.as_str().into()),
+                                                                ("host", shell.host_name(&host).into())])
+                        };
+                        let plus = gtk::Button::builder()
+                            .icon_name("list-add-symbolic")
+                            .tooltip_text(tip)
+                            .css_classes(["flat", "sidebar-plus"])
+                            .build();
+                        let weak = Rc::downgrade(shell);
+                        plus.connect_clicked(move |_| {
+                            if let Some(shell) = weak.upgrade() {
+                                shell.new_chat_on(&host, PathBuf::from(&folder));
+                            }
+                        });
+                        header.0.append(&plus);
+                    }
                     let row = gtk::ListBoxRow::builder()
                         .child(&header.0)
                         .activatable(false)
@@ -466,6 +498,7 @@ enum Built {
         tooltip: String,
         current: bool,
         folded: bool,
+        start_in: Option<(String, String)>,
     },
     Chat {
         item: HostItem,

@@ -295,6 +295,55 @@ impl Drafts {
     }
 }
 
+/// The composer's calls to a chat's host. Each gives the host's one reply as it came, a refusal too (its error's code
+/// is what a draft's save and a queue's add read).
+impl crate::connection::Client {
+    /// A request's one reply, whatever it is.
+    pub async fn reply(&self, message: serde_json::Value) -> Result<serde_json::Value, crate::connection::Error> {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            self.request(message).await?.recv().await
+        })
+        .await
+        .map_err(|_| crate::connection::Error::Timeout)?
+    }
+
+    /// What's written sent to a chat as a user message by its uuid (said: a queued message's own, so its host takes it
+    /// once), its attachments as content blocks.
+    pub async fn send_message(
+        &self,
+        session: &str,
+        text: &str,
+        atts: &[Attachment],
+        said: &str,
+    ) -> Result<serde_json::Value, crate::connection::Error> {
+        self.reply(serde_json::json!({"op": "input", "session": session, "msg": {
+            "type": "user", "uuid": said,
+            "message": {"role": "user", "content": attach::user_content(text, atts)}}}))
+            .await
+    }
+
+    /// A chat's queue changed on its host (queue op: add, drop, upto).
+    pub async fn queue_op(
+        &self,
+        session: &str,
+        op: serde_json::Value,
+    ) -> Result<serde_json::Value, crate::connection::Error> {
+        let mut message = serde_json::json!({"op": "queue", "session": session});
+        if let Some(fields) = op.as_object() {
+            for (k, v) in fields {
+                message[k] = v.clone();
+            }
+        }
+        self.reply(message).await
+    }
+
+    /// The @ list's items for a folder on the host (catalogue): files, pull requests, chats' refs; busy while it's
+    /// still finding them.
+    pub async fn catalogue(&self, cwd: &str, wait: bool) -> Result<serde_json::Value, crate::connection::Error> {
+        self.reply(serde_json::json!({"op": "catalogue", "cwd": cwd, "wait": wait})).await
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -521,6 +521,7 @@ pub fn group(models: &[Value]) -> Vec<(String, String, Vec<Value>)> {
 }
 
 /// A member of the mesh as the provider picker has it: its id, its name, whether it's this machine, its providers.
+#[derive(Clone, Debug)]
 pub struct MeshHost {
     pub id: String,
     pub name: String,
@@ -840,6 +841,80 @@ impl ModelMenu {
     /// The picked model's info (its effort levels, its fast mode, its window).
     pub fn picked_info(&self) -> Option<&Value> {
         self.info.get(self.pick.as_deref()?)
+    }
+}
+
+/// What a host's chat's pickers are built from, as the network has it now.
+#[derive(Clone, Debug, Default)]
+pub struct HostModels {
+    /// Claude's models as the host last heard them (its info's init), till the chat's own agent says.
+    pub claude: Vec<Value>,
+    pub host_models: Vec<Value>,
+    pub host_id: Option<String>,
+    pub host_name: String,
+    pub mesh: Vec<MeshHost>,
+    /// It takes set_permission_mode for any program (the Mode picker shown for Pi's too).
+    pub takes_modes: bool,
+}
+
+impl HostModels {
+    pub fn read(app: &crate::state::AppState, host: &str) -> Self {
+        let remote = app.hosts.remotes.get(host);
+        let info = remote
+            .and_then(|r| r.info.as_ref())
+            .and_then(|i| serde_json::to_value(i).ok())
+            .unwrap_or(Value::Null);
+        let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+        let here = app
+            .hosts
+            .here_alive()
+            .and_then(|r| r.info.as_ref())
+            .and_then(|i| serde_json::to_value(i).ok())
+            .unwrap_or(Value::Null);
+        let mut mesh: Vec<MeshHost> = list(&here["mesh"]["members"])
+            .iter()
+            .filter_map(|m| {
+                Some(MeshHost {
+                    id: m["id"].as_str()?.to_owned(),
+                    name: m["name"].as_str().unwrap_or("").to_owned(),
+                    here: m["id"] == here["id"],
+                    providers: list(&m["providers"]),
+                })
+            })
+            .collect();
+        if let Some(id) = here["id"].as_str()
+            && !mesh.iter().any(|m| m.id == id)
+        {
+            mesh.insert(0, MeshHost {
+                id: id.to_owned(),
+                name: here["name"].as_str().unwrap_or("").to_owned(),
+                here: true,
+                providers: list(&here["providers"]),
+            });
+        }
+        Self {
+            claude: list(&info["init"]["models"]),
+            host_models: list(&info["models"]),
+            host_id: info["id"].as_str().map(str::to_owned),
+            host_name: remote
+                .map(|r| if r.mine() { say("senders.local", &[]) } else { r.label().unwrap_or(&r.key).to_owned() })
+                .unwrap_or_default(),
+            mesh,
+            takes_modes: list(&info["ops"]).iter().any(|o| o == "set_permission_mode"),
+        }
+    }
+
+    /// The pickers' input, claude: the chat's agent's own list where it's said one.
+    pub fn input<'a>(&'a self, claude: &'a [Value], model: Option<&'a str>, pending: Option<&'a str>) -> MenuInput<'a> {
+        MenuInput {
+            claude: if claude.is_empty() { &self.claude } else { claude },
+            host_models: &self.host_models,
+            host_id: self.host_id.as_deref(),
+            host_name: &self.host_name,
+            mesh: &self.mesh,
+            model,
+            pending,
+        }
     }
 }
 

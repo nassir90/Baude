@@ -31,7 +31,7 @@ const COMPOSER_PAD: i32 = 10;
 
 /// A side question's box (composerview.Composer): its text, and its send button by the text's last line.
 struct Composer {
-    root: gtk::Overlay,
+    root: gtk::Box,
     input: gtk::TextView,
     send: gtk::Button,
 }
@@ -58,11 +58,13 @@ fn composer(tip: &str) -> Composer {
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::External)
         .build();
-    let root = gtk::Overlay::builder()
+    // (its button by the text's last line, not the box's foot: over the text alone, the box under it as tall as
+    // it's made)
+    scroll.set_vexpand(false);
+    let text = gtk::Overlay::builder()
         .child(&scroll)
         .hexpand(true)
-        .overflow(gtk::Overflow::Hidden)
-        .css_classes(["card", "composer-box"])
+        .valign(gtk::Align::Start)
         .build();
     let send = gtk::Button::builder()
         .icon_name("baude-return-symbolic")
@@ -79,7 +81,14 @@ fn composer(tip: &str) -> Composer {
         .css_classes(["composer-actions"])
         .build();
     actions.append(&send);
-    root.add_overlay(&actions);
+    text.add_overlay(&actions);
+    let root = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .overflow(gtk::Overflow::Hidden)
+        .css_classes(["card", "composer-box"])
+        .build();
+    root.append(&text);
     // (a click anywhere in it is in the text)
     let click = gtk::GestureClick::new();
     let focus = input.clone();

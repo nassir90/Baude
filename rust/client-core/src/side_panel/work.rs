@@ -163,6 +163,7 @@ pub fn task_notification(text: &str) -> Option<HashMap<&'static str, String>> {
         ("tool_use_id", tag("tool-use-id")),
         ("output_file", tag("output-file")),
         ("result", tag("result")),
+        ("usage", tag("usage")),
     ]))
 }
 
@@ -424,11 +425,20 @@ impl Work {
             .into_iter()
             .find(|s| !s.is_empty())
             .cloned();
+        // (its usage, as Claude Code writes it in the note: "total_tokens: 18000" a line)
+        let mut usage = serde_json::Map::new();
+        for line in note["usage"].lines() {
+            if let Some((key, value)) = line.split_once(':')
+                && let Ok(n) = value.trim().parse::<u64>()
+            {
+                usage.insert(key.trim().to_owned(), json!(n));
+            }
+        }
         self.event(
             "task_notification",
             &json!({"task_id": tid, "tool_use_id": note["tool_use_id"],
                     "status": if note["status"].is_empty() { "completed" } else { &note["status"] },
-                    "summary": summary, "output_file": note["output_file"]}),
+                    "summary": summary, "output_file": note["output_file"], "usage": usage}),
         );
     }
 
@@ -725,7 +735,9 @@ impl Subagents {
     pub fn frames(&self) -> Vec<(String, Value)> {
         let mut out = Vec::new();
         for (name, (_, _, bytes)) in &self.files {
-            let Some(stem) = name.strip_suffix(".jsonl") else { continue };
+            let Some(stem) = name.strip_suffix(".jsonl") else {
+                continue;
+            };
             let Some(owner) = self
                 .files
                 .get(&format!("{stem}.meta.json"))
@@ -817,8 +829,12 @@ impl Work {
                 {
                     let text = result_text(&block["content"]);
                     if !text.contains("Async agent launched") {
-                        self.tasks[i].status =
-                            if block["is_error"] == true { "failed" } else { "completed" }.into();
+                        self.tasks[i].status = if block["is_error"] == true {
+                            "failed"
+                        } else {
+                            "completed"
+                        }
+                        .into();
                     }
                 }
             }

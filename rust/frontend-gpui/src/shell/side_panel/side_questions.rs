@@ -353,9 +353,19 @@ fn composer(
             }),
         )
         .on_click(cx.listener(move |this, _, window, cx| on_send(this, window, cx)));
-    row()
+    // (its button by the text's last line, not the box's foot: the line at the top of the box, however tall)
+    let line = row()
         .items_end()
         .gap(px(6.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .pb(px(2.))
+                .child(Input::new(input).appearance(false)),
+        )
+        .child(button);
+    column()
         .pl(px(10.))
         .pr(px(6.))
         .py(px(3.))
@@ -367,14 +377,7 @@ fn composer(
         } else {
             theme.list
         })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .pb(px(2.))
-                .child(Input::new(input).appearance(false)),
-        )
-        .child(button)
+        .child(line)
 }
 
 pub fn render(

@@ -651,6 +651,8 @@ version = "0.1.0"
 dependencies = [
  "baude-tokens",
  "crc32fast",
+ "image",
+ "resvg",
  "serde",
  "serde_json",
  "tempfile",

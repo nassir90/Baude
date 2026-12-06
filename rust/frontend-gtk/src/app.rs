@@ -181,7 +181,7 @@ pub struct Shell {
     pub window: adw::ApplicationWindow,
     pub network: Network,
     pub view: RefCell<ViewState>,
-    style: Style,
+    pub style: Style,
     pub cwd: RefCell<PathBuf>,
     options: RefCell<ChatOptions>,
     /// settings.json, watched: what another app (or this) changes in it is taken as it's written.
@@ -1706,7 +1706,7 @@ pub fn inside(widget: &impl IsA<gtk::Widget>, under_bar: bool) -> gtk::Widget {
 /// Baude's icons, where the icon theme looks for them (widgets.ensure_icons).
 /// Where Baude's icons are: an icons folder beside the binary (a copied build's), else the checkout's schema/icons
 /// (a dev run's, from cargo).
-fn icons_folder() -> PathBuf {
+pub fn icons_folder() -> PathBuf {
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.canonicalize().ok())

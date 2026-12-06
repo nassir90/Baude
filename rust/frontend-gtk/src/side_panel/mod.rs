@@ -8,6 +8,7 @@ pub mod files;
 pub mod git;
 pub mod memory;
 pub mod processes;
+pub mod shelf;
 pub mod side_questions;
 pub mod signal;
 pub mod slide;
@@ -80,6 +81,8 @@ pub struct SidePanel {
     stack_pages: BTreeMap<Page, adw::ViewStackPage>,
     /// The window's splits it and the sessions sidebar slide in (attach).
     pub frame: OnceCell<Frame>,
+    /// The theme's shelf of presents for the switcher (shelf::css).
+    shelf: gtk::CssProvider,
 }
 
 /// The window's frame round the chat (baudewindow, windowdrafts): the split the panel's the end of and its slide,
@@ -156,6 +159,17 @@ impl SidePanel {
             pages,
             stack_pages,
             frame: OnceCell::new(),
+            shelf: {
+                let provider = gtk::CssProvider::new();
+                if let Some(display) = gdk::Display::default() {
+                    gtk::style_context_add_provider_for_display(
+                        &display,
+                        &provider,
+                        gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
+                    );
+                }
+                provider
+            },
         }
     }
 
@@ -248,6 +262,28 @@ impl SidePanel {
                 }
             });
         });
+    }
+
+    /// The switcher as the theme's shelf of presents, dealt over the pages shown (themeskin.dress_shelf), or as
+    /// Baude's own.
+    fn dress_shelf(&self, shell: &Rc<Shell>) {
+        let pages: Vec<(usize, Page, bool)> = Page::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, page)| (index, page, self.stack_pages[&page].is_visible()))
+            .collect();
+        let theme = shell.style.theme();
+        if !shell.changed("shelf", (&theme.name, &pages)) {
+            return;
+        }
+        let css = shelf::css(&theme, &pages);
+        shelf::dress(&self.switcher, css.is_some(), theme.artwork().is_some());
+        let scene = shelf::scene_css(&theme);
+        let all: Vec<&str> = [css.as_deref(), scene.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        self.shelf.load_from_string(&all.join("\n"));
     }
 
     /// What the scenes ask of the panel itself (--scene panel:shut, panel:narrow, panel:widest, panel:<width>), once
@@ -398,6 +434,7 @@ impl SidePanel {
         for (page, added) in &self.stack_pages {
             added.set_visible(page.shown_for(chat.as_ref()));
         }
+        self.dress_shelf(shell);
         let shown = core::page_for(chat.as_ref(), self.page());
         if shown != self.page() {
             self.stack.set_visible_child_name(shown.key());

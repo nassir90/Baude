@@ -33,7 +33,6 @@ use gpui_component::{
 use crate::assets::Assets;
 use client_core::copy::say;
 
-mod presents;
 mod side_panel;
 mod skin;
 mod view;

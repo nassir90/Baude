@@ -163,11 +163,19 @@ pub fn join(first: Kept, then: Kept) -> Kept {
         let n = text::chars(&first.text) + 2;
         (
             format!("{}\n\n{}", first.text, then.text),
-            Some(then.caret.map_or((n + text::chars(&then.text), n + text::chars(&then.text)), |(x, y)| (x + n, y + n))),
+            Some(then.caret.map_or(
+                (n + text::chars(&then.text), n + text::chars(&then.text)),
+                |(x, y)| (x + n, y + n),
+            )),
         )
     };
     let mut atts = first.atts.clone();
-    atts.extend(then.atts.iter().filter(|a| !first.atts.contains(a)).cloned());
+    atts.extend(
+        then.atts
+            .iter()
+            .filter(|a| !first.atts.contains(a))
+            .cloned(),
+    );
     let mut queue = first.queue;
     queue.extend(then.queue);
     Kept {
@@ -194,7 +202,11 @@ impl Drafts {
     pub fn default_path() -> Option<PathBuf> {
         use etcetera::BaseStrategy;
         let base = etcetera::choose_base_strategy().ok()?;
-        Some(base.state_dir().unwrap_or_else(|| base.data_dir()).join("baude/drafts.json"))
+        Some(
+            base.state_dir()
+                .unwrap_or_else(|| base.data_dir())
+                .join("baude/drafts.json"),
+        )
     }
 
     /// Those kept at path, as the last run left them.
@@ -212,7 +224,9 @@ impl Drafts {
 
     /// Written to its file (as the app quits or restarts).
     pub fn save(&self) -> std::io::Result<()> {
-        let Some(path) = &self.path else { return Ok(()) };
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -239,7 +253,8 @@ impl Drafts {
             if hosts && !other.dirty {
                 other.text.clear();
             }
-            let (epoch, base, dirty) = (draft.epoch, draft.base.clone(), draft.dirty || other.dirty);
+            let (epoch, base, dirty) =
+                (draft.epoch, draft.base.clone(), draft.dirty || other.dirty);
             draft = join(other, draft);
             draft.epoch = epoch;
             draft.base = base;
@@ -273,7 +288,9 @@ impl Drafts {
 
     /// A left chat's turn over: its queue, up to the one whose ↑ stopped it, taken to send (left_turn_ended).
     pub fn take_queue(&mut self, key: &str) -> Vec<Queued> {
-        let Some(d) = self.get_mut(key) else { return vec![] };
+        let Some(d) = self.get_mut(key) else {
+            return vec![];
+        };
         let n = d
             .upto
             .take()
@@ -299,7 +316,10 @@ impl Drafts {
 /// is what a draft's save and a queue's add read).
 impl crate::connection::Client {
     /// A request's one reply, whatever it is.
-    pub async fn reply(&self, message: serde_json::Value) -> Result<serde_json::Value, crate::connection::Error> {
+    pub async fn reply(
+        &self,
+        message: serde_json::Value,
+    ) -> Result<serde_json::Value, crate::connection::Error> {
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             self.request(message).await?.recv().await
         })
@@ -316,10 +336,12 @@ impl crate::connection::Client {
         atts: &[Attachment],
         said: &str,
     ) -> Result<serde_json::Value, crate::connection::Error> {
-        self.reply(serde_json::json!({"op": "input", "session": session, "msg": {
+        self.reply(
+            serde_json::json!({"op": "input", "session": session, "msg": {
             "type": "user", "uuid": said,
-            "message": {"role": "user", "content": attach::user_content(text, atts)}}}))
-            .await
+            "message": {"role": "user", "content": attach::user_content(text, atts)}}}),
+        )
+        .await
     }
 
     /// A chat's queue changed on its host (queue op: add, drop, upto).
@@ -339,8 +361,13 @@ impl crate::connection::Client {
 
     /// The @ list's items for a folder on the host (catalogue): files, pull requests, chats' refs; busy while it's
     /// still finding them.
-    pub async fn catalogue(&self, cwd: &str, wait: bool) -> Result<serde_json::Value, crate::connection::Error> {
-        self.reply(serde_json::json!({"op": "catalogue", "cwd": cwd, "wait": wait})).await
+    pub async fn catalogue(
+        &self,
+        cwd: &str,
+        wait: bool,
+    ) -> Result<serde_json::Value, crate::connection::Error> {
+        self.reply(serde_json::json!({"op": "catalogue", "cwd": cwd, "wait": wait}))
+            .await
     }
 }
 
@@ -364,7 +391,10 @@ mod tests {
         assert_eq!(route("/clear", s(false)), Route::New);
         assert_eq!(route("/cd ~/x", s(false)), Route::Cd("~/x".into()));
         assert_eq!(route("/btw why?", s(true)), Route::Btw("why?".into()));
-        assert_eq!(route("/login --sso", s(false)), Route::Login(vec!["--sso".into()]));
+        assert_eq!(
+            route("/login --sso", s(false)),
+            Route::Login(vec!["--sso".into()])
+        );
         let gated = Situation {
             gated: true,
             ..Situation::default()

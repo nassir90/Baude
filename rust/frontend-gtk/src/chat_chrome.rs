@@ -70,7 +70,10 @@ pub struct Chrome {
 
 impl Chrome {
     pub fn new() -> Self {
-        let banner = adw::Banner::builder().revealed(false).use_markup(true).build();
+        let banner = adw::Banner::builder()
+            .revealed(false)
+            .use_markup(true)
+            .build();
         banner.add_css_class("chat-banner");
         let toasts = adw::ToastOverlay::new();
         let update_box = gtk::Box::builder()
@@ -130,7 +133,11 @@ impl Chrome {
             .child(&note_list)
             .build();
         let tab_view = adw::TabView::builder().vexpand(true).hexpand(true).build();
-        let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(false).visible(false).build();
+        let tab_bar = adw::TabBar::builder()
+            .view(&tab_view)
+            .autohide(false)
+            .visible(false)
+            .build();
         let (commit, root) = update_bar::started();
         Self {
             banner,
@@ -193,7 +200,9 @@ pub fn install(shell: &Rc<Shell>) {
     // the banner, then the find bar, at the top of the chat column
     shell.chat.root.prepend(&chrome.find.revealer);
     shell.chat.root.prepend(&chrome.banner);
-    chrome.find.attach(&shell.chat.transcript, &shell.chat.scroller);
+    chrome
+        .find
+        .attach(&shell.chat.transcript, &shell.chat.scroller);
     let weak = Rc::downgrade(shell);
     chrome.banner.connect_button_clicked(move |_| {
         if let Some(shell) = weak.upgrade() {
@@ -244,7 +253,10 @@ pub fn install(shell: &Rc<Shell>) {
         if let Some(shell) = weak.upgrade()
             && matches!(
                 event.event_type(),
-                gdk::EventType::KeyPress | gdk::EventType::ButtonPress | gdk::EventType::Scroll | gdk::EventType::TouchBegin
+                gdk::EventType::KeyPress
+                    | gdk::EventType::ButtonPress
+                    | gdk::EventType::Scroll
+                    | gdk::EventType::TouchBegin
             )
         {
             shell.chrome.quiet.borrow_mut().input();
@@ -322,7 +334,9 @@ fn refresh_banner(shell: &Rc<Shell>) {
     let chrome = &shell.chrome;
     let inputs = {
         let mut watch = chrome.watch.borrow_mut();
-        shell.network.read(|app| banners::inputs_for(app, &mut watch, "Baude", now()))
+        shell
+            .network
+            .read(|app| banners::inputs_for(app, &mut watch, "Baude", now()))
     };
     let banner = banners::chat_banner(&inputs);
     let gates = banners::gates(&inputs);
@@ -340,7 +354,10 @@ fn refresh_banner(shell: &Rc<Shell>) {
         return;
     };
     *chrome.banner_text.borrow_mut() = banner.text.clone();
-    chrome.banner.set_title(&banner_markup(&banner.text, banner.dots.then(|| chrome.banner_dots.get())));
+    chrome.banner.set_title(&banner_markup(
+        &banner.text,
+        banner.dots.then(|| chrome.banner_dots.get()),
+    ));
     match &banner.button {
         Some((label, action)) => {
             chrome.banner.set_button_label(Some(label));
@@ -388,7 +405,9 @@ fn start_dots(shell: &Rc<Shell>) {
         }
         chrome.banner_dots.set(chrome.banner_dots.get() % 3 + 1);
         let text = chrome.banner_text.borrow().clone();
-        chrome.banner.set_title(&banner_markup(&text, Some(chrome.banner_dots.get())));
+        chrome
+            .banner
+            .set_title(&banner_markup(&text, Some(chrome.banner_dots.get())));
         glib::ControlFlow::Continue
     });
     *shell.chrome.banner_timer.borrow_mut() = Some(id);
@@ -404,7 +423,12 @@ fn banner_clicked(shell: &Rc<Shell>) {
     let action = shell.chrome.banner_action.borrow().clone();
     match action {
         Some(BannerAction::NewChat) => {
-            let host = shell.view.borrow().selected_chat.as_ref().map(|i| i.host.clone());
+            let host = shell
+                .view
+                .borrow()
+                .selected_chat
+                .as_ref()
+                .map(|i| i.host.clone());
             match host {
                 Some(host) => shell.new_chat_on(&host, shell.cwd.borrow().clone()),
                 None => shell.new_chat(shell.cwd.borrow().clone()),
@@ -432,9 +456,13 @@ fn banner_clicked(shell: &Rc<Shell>) {
             std::thread::spawn(move || {
                 #[cfg(unix)]
                 {
-                    let _ = std::process::Command::new("kill").arg(pid.to_string()).status();
+                    let _ = std::process::Command::new("kill")
+                        .arg(pid.to_string())
+                        .status();
                     std::thread::sleep(Duration::from_secs(10));
-                    let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+                    let _ = std::process::Command::new("kill")
+                        .args(["-9", &pid.to_string()])
+                        .status();
                 }
             });
             refresh_banner(shell);
@@ -447,15 +475,19 @@ fn banner_clicked(shell: &Rc<Shell>) {
 /// said once it's lasted (at once for another checkout's).
 fn refresh_apart(shell: &Rc<Shell>) {
     let local = shell.network.read(|app| {
-        app.hosts.remotes.values().find(|r| r.mine() && r.alive()).and_then(|r| {
-            let info = r.info.as_ref()?;
-            Some((
-                info.pid,
-                info.commit.clone().flatten(),
-                info.checkout.clone().flatten(),
-                info.update.as_ref().is_some_and(Option::is_some),
-            ))
-        })
+        app.hosts
+            .remotes
+            .values()
+            .find(|r| r.mine() && r.alive())
+            .and_then(|r| {
+                let info = r.info.as_ref()?;
+                Some((
+                    info.pid,
+                    info.commit.clone().flatten(),
+                    info.checkout.clone().flatten(),
+                    info.update.as_ref().is_some_and(Option::is_some),
+                ))
+            })
     });
     let Some((pid, commit, checkout, daemon_waits)) = local else {
         return;
@@ -470,10 +502,18 @@ fn refresh_apart(shell: &Rc<Shell>) {
     let root = shell.chrome.root.clone();
     let weak = Rc::downgrade(shell);
     let task = gio::spawn_blocking(move || {
-        banners::code_apart(started.as_deref(), commit.as_deref(), checkout.as_deref(), &root).map(|a| (a, checkout))
+        banners::code_apart(
+            started.as_deref(),
+            commit.as_deref(),
+            checkout.as_deref(),
+            &root,
+        )
+        .map(|a| (a, checkout))
     });
     glib::spawn_future_local(async move {
-        let Ok(Ok((Some(apart), checkout))) = task.await else { return };
+        let Ok(Ok((Some(apart), checkout))) = task.await else {
+            return;
+        };
         glib::timeout_future(banners::apart_after(apart)).await;
         let Some(shell) = weak.upgrade() else { return };
         if shell.chrome.apart_looked.borrow().as_ref() != Some(&key) {
@@ -588,7 +628,9 @@ pub fn waiting_for(shell: &Rc<Shell>, host: &str) {
         .default_response("free")
         .build();
     for blocker in blockers {
-        let row = adw::ActionRow::builder().title(glib::markup_escape_text(&blocker.name).as_str()).build();
+        let row = adw::ActionRow::builder()
+            .title(glib::markup_escape_text(&blocker.name).as_str())
+            .build();
         if let Some(session) = blocker.session.clone() {
             let see = gtk::Button::builder()
                 .label(say("hosts.see_thread", &[]))
@@ -596,7 +638,10 @@ pub fn waiting_for(shell: &Rc<Shell>, host: &str) {
                 .css_classes(["flat"])
                 .build();
             let weak = Rc::downgrade(shell);
-            let (key, dialog_ref) = (blocker.host.clone().unwrap_or_else(|| host.to_owned()), dialog.downgrade());
+            let (key, dialog_ref) = (
+                blocker.host.clone().unwrap_or_else(|| host.to_owned()),
+                dialog.downgrade(),
+            );
             let host_key = host.to_owned();
             see.connect_clicked(move |_| {
                 let Some(shell) = weak.upgrade() else { return };
@@ -604,7 +649,10 @@ pub fn waiting_for(shell: &Rc<Shell>, host: &str) {
                 if let Some(dialog) = dialog_ref.upgrade() {
                     dialog.force_close();
                 }
-                shell.open(HostItem { host: key.clone(), id: session.clone() });
+                shell.open(HostItem {
+                    host: key.clone(),
+                    id: session.clone(),
+                });
                 refresh_restart_toasts(&shell);
             });
             row.add_suffix(&see);
@@ -622,7 +670,11 @@ pub fn waiting_for(shell: &Rc<Shell>, host: &str) {
         if let Some(shell) = weak.upgrade() {
             let held = shell.chrome.restart_toasts.borrow().held.contains(&host);
             if !held {
-                send_restart(&shell, &host, if response == "now" { "now" } else { "free" });
+                send_restart(
+                    &shell,
+                    &host,
+                    if response == "now" { "now" } else { "free" },
+                );
             }
         }
     });
@@ -644,15 +696,26 @@ fn refresh_update(shell: &Rc<Shell>) {
             .map(|update| update.to.map(|to| vec![to]).unwrap_or_default())
     });
     let busy = shell.chat.dots.is_visible();
-    let blockers = update_bar::window_blockers(&[], false, !chrome.quiet.borrow().quiet(shell.window.is_active()) && busy);
-    let shown = update_bar::shown(&chrome.updater.borrow(), daemon.as_deref(), &machine, &blockers);
+    let blockers = update_bar::window_blockers(
+        &[],
+        false,
+        !chrome.quiet.borrow().quiet(shell.window.is_active()) && busy,
+    );
+    let shown = update_bar::shown(
+        &chrome.updater.borrow(),
+        daemon.as_deref(),
+        &machine,
+        &blockers,
+    );
     if !shell.changed("chrome-update", &shown) {
         return;
     }
     chrome.update_button.set_visible(shown.button);
     chrome.update_button.set_tooltip_text(Some(&shown.tooltip));
     chrome.update_reason.set_visible(shown.reason.is_some());
-    chrome.update_reason.set_text(shown.reason.as_deref().unwrap_or(""));
+    chrome
+        .update_reason
+        .set_text(shown.reason.as_deref().unwrap_or(""));
     chrome.update_spinner.set_visible(shown.busy);
     chrome.update_spinner.set_spinning(shown.busy);
     chrome.update_box.set_visible(shown.visible());
@@ -665,7 +728,9 @@ fn update_tick(shell: &Rc<Shell>) {
 }
 
 fn run_update(shell: &Rc<Shell>, next: Next, auto: bool) {
-    let Some(started) = shell.chrome.updater.borrow().started.clone() else { return };
+    let Some(started) = shell.chrome.updater.borrow().started.clone() else {
+        return;
+    };
     let root = shell.chrome.root.clone();
     match next {
         Next::Nothing => {}
@@ -675,7 +740,11 @@ fn run_update(shell: &Rc<Shell>, next: Next, auto: bool) {
             let check = next == Next::LookCheck;
             let task = gio::spawn_blocking(move || {
                 if check {
-                    update_bar::check(&started, &root, &update_bar::cargo_builds("frontend-gtk", "gtk"))
+                    update_bar::check(
+                        &started,
+                        &root,
+                        &update_bar::cargo_builds("frontend-gtk", "gtk"),
+                    )
                 } else {
                     update_bar::offered(&started, &root)
                 }
@@ -684,7 +753,8 @@ fn run_update(shell: &Rc<Shell>, next: Next, auto: bool) {
             glib::spawn_future_local(async move {
                 let Ok(look) = task.await else { return };
                 let Some(shell) = weak.upgrade() else { return };
-                let idle = !shell.chat.dots.is_visible() && shell.chrome.quiet.borrow().quiet(shell.window.is_active());
+                let idle = !shell.chat.dots.is_visible()
+                    && shell.chrome.quiet.borrow().quiet(shell.window.is_active());
                 let next = {
                     let mut updater = shell.chrome.updater.borrow_mut();
                     if clicked {
@@ -709,7 +779,11 @@ fn update_clicked(shell: &Rc<Shell>) {
             .remotes
             .values()
             .find(|r| r.mine() && r.alive())
-            .is_some_and(|r| r.info.as_ref().is_some_and(|i| i.update.as_ref().is_some_and(Option::is_some)))
+            .is_some_and(|r| {
+                r.info
+                    .as_ref()
+                    .is_some_and(|i| i.update.as_ref().is_some_and(Option::is_some))
+            })
     });
     let own = update_bar::window_blockers(&[], shell.window.visible_dialog().is_some(), false);
     match update_bar::update_plan(&own, held, &[]) {
@@ -742,11 +816,17 @@ fn restart_daemon(shell: &Rc<Shell>, now: bool, then: Option<Box<dyn FnOnce()>>)
         }
         return;
     };
-    let Some(client) = shell.network.client(&host) else { return };
+    let Some(client) = shell.network.client(&host) else {
+        return;
+    };
     let weak = Rc::downgrade(shell);
     let task = tokio::spawn(async move {
         appwide::ask(&client, json!({"op": "update"})).await.ok();
-        appwide::ask(&client, json!({"op": "restart", "do": if now { "now" } else { "free" }})).await
+        appwide::ask(
+            &client,
+            json!({"op": "restart", "do": if now { "now" } else { "free" }}),
+        )
+        .await
     });
     glib::spawn_future_local(async move {
         let result = task.await;
@@ -756,7 +836,10 @@ fn restart_daemon(shell: &Rc<Shell>, now: bool, then: Option<Box<dyn FnOnce()>>)
                 "hosts.restart_failed",
                 &[("why", reply["detail"].as_str().unwrap_or("?").into())],
             )),
-            Ok(Err(error)) => shell.chrome.toast(&say("hosts.restart_failed", &[("why", error.to_string().into())])),
+            Ok(Err(error)) => shell.chrome.toast(&say(
+                "hosts.restart_failed",
+                &[("why", error.to_string().into())],
+            )),
             _ => {
                 if let Some(then) = then {
                     then();
@@ -768,7 +851,9 @@ fn restart_daemon(shell: &Rc<Shell>, now: bool, then: Option<Box<dyn FnOnce()>>)
 
 /// This process replaced by a fresh one on the new version, with the arguments it was started with.
 fn restart_app() {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(unix)]
     {
@@ -793,11 +878,15 @@ fn refresh_host_note(shell: &Rc<Shell>) {
                 name: r.label().unwrap_or(&r.key).to_owned(),
                 mine: r.mine(),
                 reach: banners::Reach::of(&r.link),
-                stopping: r.stopping.as_ref().filter(|_| r.link != LinkState::Connected).map(|s| banners::Stop {
-                    restart: s.restart == Some(true),
-                    left: s.left,
-                    procs: s.procs,
-                }),
+                stopping: r
+                    .stopping
+                    .as_ref()
+                    .filter(|_| r.link != LinkState::Connected)
+                    .map(|s| banners::Stop {
+                        restart: s.restart == Some(true),
+                        left: s.left,
+                        procs: s.procs,
+                    }),
             };
             banners::host_state_note(&said)
         })
@@ -831,7 +920,10 @@ impl FindBar {
             .placeholder_text(say("find.placeholder", &[]))
             .hexpand(true)
             .build();
-        let count = gtk::Label::builder().xalign(1.0).css_classes(["dim-label", "caption", "find-count"]).build();
+        let count = gtk::Label::builder()
+            .xalign(1.0)
+            .css_classes(["dim-label", "caption", "find-count"])
+            .build();
         let prev = gtk::Button::builder()
             .icon_name("go-up-symbolic")
             .tooltip_text(say("find.previous", &[]))
@@ -854,7 +946,13 @@ impl FindBar {
             .margin_bottom(6)
             .css_classes(["find-bar"])
             .build();
-        for widget in [entry.upcast_ref::<gtk::Widget>(), count.upcast_ref(), prev.upcast_ref(), next.upcast_ref(), close.upcast_ref()] {
+        for widget in [
+            entry.upcast_ref::<gtk::Widget>(),
+            count.upcast_ref(),
+            prev.upcast_ref(),
+            next.upcast_ref(),
+            close.upcast_ref(),
+        ] {
             bar.append(widget);
         }
         let revealer = gtk::Revealer::builder()
@@ -891,8 +989,12 @@ impl FindBar {
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(&find);
         keys.connect_key_pressed(move |_, key, _, state| {
-            let Some(find) = weak.upgrade() else { return glib::Propagation::Proceed };
-            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && state.contains(gdk::ModifierType::SHIFT_MASK) {
+            let Some(find) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                && state.contains(gdk::ModifierType::SHIFT_MASK)
+            {
                 find.step(-1);
                 return glib::Propagation::Stop;
             }
@@ -977,7 +1079,12 @@ impl FindBar {
         }
         let selected = self.collect().into_iter().find_map(|label| {
             let (a, b) = label.selection_bounds()?;
-            let text: String = label.text().chars().skip(a as usize).take((b - a) as usize).collect();
+            let text: String = label
+                .text()
+                .chars()
+                .skip(a as usize)
+                .take((b - a) as usize)
+                .collect();
             Some(text)
         });
         self.state.borrow_mut().open(selected.as_deref());
@@ -1058,11 +1165,16 @@ impl FindBar {
         let state = self.state.borrow();
         self.count.set_text(&state.count().text());
         let labels = self.labels.borrow();
-        let mut lists: std::collections::BTreeMap<usize, pango::AttrList> = std::collections::BTreeMap::new();
+        let mut lists: std::collections::BTreeMap<usize, pango::AttrList> =
+            std::collections::BTreeMap::new();
         for m in &state.matches {
             let current = state.current_match() == Some(*m);
             let list = lists.entry(m.part).or_insert_with(pango::AttrList::new);
-            let (r, g, b, a) = if current { (0xffff, 0x9600, 0x0000, 0xb000) } else { (0xffff, 0xd600, 0x0000, 0x5800) };
+            let (r, g, b, a) = if current {
+                (0xffff, 0x9600, 0x0000, 0xb000)
+            } else {
+                (0xffff, 0xd600, 0x0000, 0x5800)
+            };
             let mut bg = pango::AttrColor::new_background(r, g, b);
             bg.set_start_index(m.start as u32);
             bg.set_end_index(m.end as u32);
@@ -1077,16 +1189,25 @@ impl FindBar {
                 label.set_attributes(Some(&list));
             }
         }
-        let Some(m) = state.current_match() else { return };
+        let Some(m) = state.current_match() else {
+            return;
+        };
         let over = self.over.borrow();
-        let (Some((root, scroller)), Some(label)) = (over.as_ref(), labels.get(m.part)) else { return };
-        let Some(bounds) = label.compute_bounds(root) else { return };
+        let (Some((root, scroller)), Some(label)) = (over.as_ref(), labels.get(m.part)) else {
+            return;
+        };
+        let Some(bounds) = label.compute_bounds(root) else {
+            return;
+        };
         let pos = label.layout().index_to_pos(m.start as i32);
         let (_, lay_y) = label.layout_offsets();
-        let y = f64::from(bounds.y()) + f64::from(lay_y) + f64::from(pos.y()) / f64::from(pango::SCALE);
+        let y =
+            f64::from(bounds.y()) + f64::from(lay_y) + f64::from(pos.y()) / f64::from(pango::SCALE);
         let adj = scroller.vadjustment();
         if y < adj.value() || y > adj.value() + adj.page_size() - 40.0 {
-            adj.set_value((y - adj.page_size() / 3.0).clamp(0.0, (adj.upper() - adj.page_size()).max(0.0)));
+            adj.set_value(
+                (y - adj.page_size() / 3.0).clamp(0.0, (adj.upper() - adj.page_size()).max(0.0)),
+            );
         }
     }
 }
@@ -1103,10 +1224,14 @@ fn install_keys(shell: &Rc<Shell>) {
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(shell);
     keys.connect_key_pressed(move |_, key, _, state| {
-        let Some(shell) = weak.upgrade() else { return glib::Propagation::Proceed };
+        let Some(shell) = weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
         let name = key_name(key);
         let focus = gtk::prelude::GtkWindowExt::focus(&shell.window);
-        let on_row = focus.as_ref().is_some_and(|f| f.is::<gtk::ListBoxRow>() && f.is_ancestor(&shell.sidebar.root));
+        let on_row = focus
+            .as_ref()
+            .is_some_and(|f| f.is::<gtk::ListBoxRow>() && f.is_ancestor(&shell.sidebar.root));
         let press = Press {
             key: &name,
             ctrl: state.contains(gdk::ModifierType::CONTROL_MASK),
@@ -1115,7 +1240,10 @@ fn install_keys(shell: &Rc<Shell>) {
             meta: state.contains(gdk::ModifierType::META_MASK),
             mac: cfg!(target_os = "macos"),
             on_row,
-            in_box: focus.as_ref().is_some_and(|f| f.is_ancestor(&shell.chat.input) || *f == shell.chat.input.clone().upcast::<gtk::Widget>()),
+            in_box: focus.as_ref().is_some_and(|f| {
+                f.is_ancestor(&shell.chat.input)
+                    || *f == shell.chat.input.clone().upcast::<gtk::Widget>()
+            }),
         };
         let Some(shortcut) = shortcuts::resolve(&press) else {
             return glib::Propagation::Proceed;
@@ -1149,7 +1277,10 @@ fn shortcut_pressed(shell: &Rc<Shell>, shortcut: Shortcut) -> bool {
             true
         }
         Shortcut::ToggleSidebar => {
-            shell.sidebar.root.set_visible(!shell.sidebar.root.is_visible());
+            shell
+                .sidebar
+                .root
+                .set_visible(!shell.sidebar.root.is_visible());
             true
         }
         Shortcut::TogglePanel => {
@@ -1183,8 +1314,13 @@ fn shortcut_pressed(shell: &Rc<Shell>, shortcut: Shortcut) -> bool {
             shell.show_main("meta");
             true
         }
-        Shortcut::Send | Shortcut::Up | Shortcut::Settings | Shortcut::Feedback | Shortcut::Palette
-        | Shortcut::MetaShell | Shortcut::Maximise => false,
+        Shortcut::Send
+        | Shortcut::Up
+        | Shortcut::Settings
+        | Shortcut::Feedback
+        | Shortcut::Palette
+        | Shortcut::MetaShell
+        | Shortcut::Maximise => false,
     }
 }
 
@@ -1192,15 +1328,26 @@ fn install_zoom(shell: &Rc<Shell>) {
     let chrome = &shell.chrome;
     *chrome.zoom.borrow_mut() = Zoom::from_settings(&shell.settings().current());
     if let Some(display) = gdk::Display::default() {
-        gtk::style_context_add_provider_for_display(&display, &chrome.zoom_css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &chrome.zoom_css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
     }
     apply_zoom(chrome);
     let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
     scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = Rc::downgrade(shell);
     scroll.connect_scroll(move |ctl, _, dy| {
-        let Some(shell) = weak.upgrade() else { return glib::Propagation::Proceed };
-        let primary = gdk::ModifierType::CONTROL_MASK | if cfg!(target_os = "macos") { gdk::ModifierType::META_MASK } else { gdk::ModifierType::empty() };
+        let Some(shell) = weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let primary = gdk::ModifierType::CONTROL_MASK
+            | if cfg!(target_os = "macos") {
+                gdk::ModifierType::META_MASK
+            } else {
+                gdk::ModifierType::empty()
+            };
         if !ctl.current_event_state().intersects(primary) || dy == 0.0 {
             return glib::Propagation::Proceed;
         }
@@ -1214,7 +1361,10 @@ fn install_zoom(shell: &Rc<Shell>) {
 }
 
 fn apply_zoom(chrome: &Chrome) {
-    chrome.zoom_css.load_from_string(&format!(".zoomable {{ font-size: {:.2}em; }}", chrome.zoom.borrow().zoom));
+    chrome.zoom_css.load_from_string(&format!(
+        ".zoomable {{ font-size: {:.2}em; }}",
+        chrome.zoom.borrow().zoom
+    ));
 }
 
 /// A burst of presses laid out once (every 60 ms while held), kept in settings, said in one toast.
@@ -1225,26 +1375,34 @@ fn zoom_changed(shell: &Rc<Shell>) {
         return;
     }
     let weak = Rc::downgrade(shell);
-    let id = glib::timeout_add_local_once(Duration::from_millis(shortcuts::ZOOM_APPLY_MS), move || {
-        let Some(shell) = weak.upgrade() else { return };
-        let chrome = &shell.chrome;
-        chrome.zoom_timer.borrow_mut().take();
-        // (the place being read kept: the chat's stick-to-end holds the end; elsewhere the top line's kept)
-        let adj = shell.chat.scroller.vadjustment();
-        let fraction = if adj.upper() > adj.page_size() { adj.value() / (adj.upper() - adj.page_size()) } else { 1.0 };
-        apply_zoom(chrome);
-        glib::idle_add_local_once(move || {
-            adj.set_value(fraction * (adj.upper() - adj.page_size()).max(0.0));
+    let id =
+        glib::timeout_add_local_once(Duration::from_millis(shortcuts::ZOOM_APPLY_MS), move || {
+            let Some(shell) = weak.upgrade() else { return };
+            let chrome = &shell.chrome;
+            chrome.zoom_timer.borrow_mut().take();
+            // (the place being read kept: the chat's stick-to-end holds the end; elsewhere the top line's kept)
+            let adj = shell.chat.scroller.vadjustment();
+            let fraction = if adj.upper() > adj.page_size() {
+                adj.value() / (adj.upper() - adj.page_size())
+            } else {
+                1.0
+            };
+            apply_zoom(chrome);
+            glib::idle_add_local_once(move || {
+                adj.set_value(fraction * (adj.upper() - adj.page_size()).max(0.0));
+            });
+            let title = shortcuts::zoom_toast(chrome.zoom.borrow().zoom);
+            if let Some(toast) = chrome.zoom_toast.borrow().upgrade() {
+                toast.set_title(&title);
+                return;
+            }
+            let toast = adw::Toast::builder()
+                .title(title.as_str())
+                .timeout(shortcuts::ZOOM_TOAST_S as u32)
+                .build();
+            chrome.zoom_toast.borrow().set(Some(&toast));
+            chrome.toast_with(&toast);
         });
-        let title = shortcuts::zoom_toast(chrome.zoom.borrow().zoom);
-        if let Some(toast) = chrome.zoom_toast.borrow().upgrade() {
-            toast.set_title(&title);
-            return;
-        }
-        let toast = adw::Toast::builder().title(title.as_str()).timeout(shortcuts::ZOOM_TOAST_S as u32).build();
-        chrome.zoom_toast.borrow().set(Some(&toast));
-        chrome.toast_with(&toast);
-    });
     *chrome.zoom_timer.borrow_mut() = Some(id);
 }
 
@@ -1253,10 +1411,16 @@ fn zoom_changed(shell: &Rc<Shell>) {
 fn install_tabs(shell: &Rc<Shell>) {
     let chrome = &shell.chrome;
     let stack = &shell.main_stack;
-    let Some(chat) = stack.child_by_name("chat") else { return };
+    let Some(chat) = stack.child_by_name("chat") else {
+        return;
+    };
     stack.remove(&chat);
     // the chat's pane: the tab view with the chat pinned first, its bar over it while anything else is open
-    let pane = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).vexpand(true).build();
+    let pane = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .vexpand(true)
+        .build();
     pane.append(&chrome.tab_bar);
     pane.append(&chrome.tab_view);
     let page = chrome.tab_view.append_pinned(&chat);
@@ -1269,20 +1433,33 @@ fn install_tabs(shell: &Rc<Shell>) {
     let weak = Rc::downgrade(shell);
     chrome.tab_view.connect_selected_page_notify(move |view| {
         let Some(shell) = weak.upgrade() else { return };
-        let Some(page) = view.selected_page() else { return };
-        let key = unsafe { page.child().data::<String>("tab-key").map(|k| k.as_ref().clone()) }
-            .unwrap_or_else(|| client_core::tabs::CHAT.into());
+        let Some(page) = view.selected_page() else {
+            return;
+        };
+        let key = unsafe {
+            page.child()
+                .data::<String>("tab-key")
+                .map(|k| k.as_ref().clone())
+        }
+        .unwrap_or_else(|| client_core::tabs::CHAT.into());
         shell.chrome.tabs.borrow_mut().show(&key, None);
     });
     let weak = Rc::downgrade(shell);
     chrome.tab_view.connect_close_page(move |view, page| {
         if let Some(shell) = weak.upgrade() {
-            let key = unsafe { page.child().data::<String>("tab-key").map(|k| k.as_ref().clone()) };
+            let key = unsafe {
+                page.child()
+                    .data::<String>("tab-key")
+                    .map(|k| k.as_ref().clone())
+            };
             if let Some(key) = key {
                 shell.chrome.tabs.borrow_mut().close(&key);
             }
             view.close_page_finish(page, !page.is_pinned());
-            shell.chrome.tab_bar.set_visible(shell.chrome.tabs.borrow().bar_shown());
+            shell
+                .chrome
+                .tab_bar
+                .set_visible(shell.chrome.tabs.borrow().bar_shown());
         }
         glib::Propagation::Stop
     });
@@ -1315,7 +1492,10 @@ fn glide_scrollers(root: &gtk::Widget) {
             let mut g = glide.borrow_mut();
             g.value = adj.value();
             if ctl.unit() == gdk::ScrollUnit::Wheel {
-                let start = ctl.widget().and_then(|w| w.frame_clock()).map_or(0.0, |c| c.frame_time() as f64 / 1000.0);
+                let start = ctl
+                    .widget()
+                    .and_then(|w| w.frame_clock())
+                    .map_or(0.0, |c| c.frame_time() as f64 / 1000.0);
                 g.clicks(delta, max, start);
                 let (adj, glide) = (adj.clone(), Rc::clone(&glide));
                 if let Some(widget) = ctl.widget() {
@@ -1323,7 +1503,11 @@ fn glide_scrollers(root: &gtk::Widget) {
                         let mut g = glide.borrow_mut();
                         let going = g.tick(clock.frame_time() as f64 / 1000.0);
                         adj.set_value(g.value);
-                        if going { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }
+                        if going {
+                            glib::ControlFlow::Continue
+                        } else {
+                            glib::ControlFlow::Break
+                        }
                     });
                 }
             } else {
@@ -1341,9 +1525,16 @@ fn glide_scrollers(root: &gtk::Widget) {
 pub fn open_tab(shell: &Rc<Shell>, tab: Tab, make: impl FnOnce() -> gtk::Widget) {
     let chrome = &shell.chrome;
     let key = tab.key.clone();
-    let existing = (0..chrome.tab_view.n_pages()).map(|i| chrome.tab_view.nth_page(i)).find(|page| {
-        unsafe { page.child().data::<String>("tab-key").map(|k| k.as_ref() == &key) }.unwrap_or(false)
-    });
+    let existing = (0..chrome.tab_view.n_pages())
+        .map(|i| chrome.tab_view.nth_page(i))
+        .find(|page| {
+            unsafe {
+                page.child()
+                    .data::<String>("tab-key")
+                    .map(|k| k.as_ref() == &key)
+            }
+            .unwrap_or(false)
+        });
     let page = existing.unwrap_or_else(|| {
         let child = make();
         unsafe { child.set_data("tab-key", key.clone()) };
@@ -1361,9 +1552,16 @@ fn close_tab(shell: &Rc<Shell>, key: Option<&str>) -> bool {
     let chrome = &shell.chrome;
     let Some(page) = (match key {
         None => chrome.tab_view.selected_page(),
-        Some(key) => (0..chrome.tab_view.n_pages()).map(|i| chrome.tab_view.nth_page(i)).find(|p| {
-            unsafe { p.child().data::<String>("tab-key").map(|k| k.as_ref() == key) }.unwrap_or(false)
-        }),
+        Some(key) => (0..chrome.tab_view.n_pages())
+            .map(|i| chrome.tab_view.nth_page(i))
+            .find(|p| {
+                unsafe {
+                    p.child()
+                        .data::<String>("tab-key")
+                        .map(|k| k.as_ref() == key)
+                }
+                .unwrap_or(false)
+            }),
     }) else {
         return false;
     };
@@ -1385,8 +1583,12 @@ fn go_tab(shell: &Rc<Shell>, back: bool) -> bool {
             let chrome = &shell.chrome;
             for i in 0..chrome.tab_view.n_pages() {
                 let page = chrome.tab_view.nth_page(i);
-                let k = unsafe { page.child().data::<String>("tab-key").map(|k| k.as_ref().clone()) }
-                    .unwrap_or_else(|| client_core::tabs::CHAT.into());
+                let k = unsafe {
+                    page.child()
+                        .data::<String>("tab-key")
+                        .map(|k| k.as_ref().clone())
+                }
+                .unwrap_or_else(|| client_core::tabs::CHAT.into());
                 if k == key {
                     chrome.tab_view.set_selected_page(&page);
                 }
@@ -1419,7 +1621,11 @@ pub fn set_layout(shell: &Rc<Shell>, spec: &Value) -> Result<Value, String> {
             chat: None,
         })
     };
-    shell.chrome.tiles.borrow_mut().set_layout(spec, &mut make)?;
+    shell
+        .chrome
+        .tiles
+        .borrow_mut()
+        .set_layout(spec, &mut make)?;
     draw_tiles(shell);
     Ok(before)
 }
@@ -1429,7 +1635,9 @@ pub fn set_layout(shell: &Rc<Shell>, spec: &Value) -> Result<Value, String> {
 pub fn draw_tiles(shell: &Rc<Shell>) {
     let chrome = &shell.chrome;
     let tiles = chrome.tiles.borrow();
-    let Some(chat_pane) = chrome.tab_view.parent() else { return };
+    let Some(chat_pane) = chrome.tab_view.parent() else {
+        return;
+    };
     // (out of whatever it was in, so it can go where the layout puts it)
     if let Some(parent) = chat_pane.parent() {
         if let Some(paned) = parent.downcast_ref::<gtk::Paned>() {
@@ -1450,7 +1658,8 @@ pub fn draw_tiles(shell: &Rc<Shell>) {
     let edges = tiles.edges();
     let build_pane = |id: &str| -> gtk::Widget {
         let pane = &tiles.panes[id];
-        let body: gtk::Widget = if pane.kind == Kind::Chat && tiles.keyed_chat().is_some_and(|k| k.id == id)
+        let body: gtk::Widget = if pane.kind == Kind::Chat
+            && tiles.keyed_chat().is_some_and(|k| k.id == id)
             || pane.kind == Kind::Chat && !tiles.tiled()
         {
             chat_pane.clone()
@@ -1465,14 +1674,37 @@ pub fn draw_tiles(shell: &Rc<Shell>) {
         if !tiles.tiled() {
             return body;
         }
-        let tile = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).vexpand(true).css_classes(["tile"]).build();
+        let tile = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .hexpand(true)
+            .vexpand(true)
+            .css_classes(["tile"])
+            .build();
         if tiles.current == id {
             tile.add_css_class("tile-current");
         }
-        let head = gtk::Box::builder().spacing(7).css_classes(["tile-head"]).build();
+        let head = gtk::Box::builder()
+            .spacing(7)
+            .css_classes(["tile-head"])
+            .build();
         head.append(&gtk::Image::from_icon_name(pane.kind.icon()));
-        head.append(&gtk::Label::builder().label(&pane.title).xalign(0.0).ellipsize(pango::EllipsizeMode::End).css_classes(["tile-title"]).build());
-        head.append(&gtk::Label::builder().label(&pane.host).xalign(0.0).hexpand(true).ellipsize(pango::EllipsizeMode::End).css_classes(["dim-label"]).build());
+        head.append(
+            &gtk::Label::builder()
+                .label(&pane.title)
+                .xalign(0.0)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["tile-title"])
+                .build(),
+        );
+        head.append(
+            &gtk::Label::builder()
+                .label(&pane.host)
+                .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(pango::EllipsizeMode::End)
+                .css_classes(["dim-label"])
+                .build(),
+        );
         if tiles.closable(id) {
             let x = gtk::Button::builder()
                 .icon_name("window-close-symbolic")
@@ -1495,7 +1727,10 @@ pub fn draw_tiles(shell: &Rc<Shell>) {
         if edge.is_some_and(|e| !e.left) {
             tile.set_margin_start(0);
         }
-        let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let click = gtk::GestureClick::builder()
+            .button(0)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
         let weak = Rc::downgrade(shell);
         let pid = id.to_owned();
         click.connect_pressed(move |_, _, _, _| {
@@ -1512,7 +1747,11 @@ pub fn draw_tiles(shell: &Rc<Shell>) {
     fn build(node: &client_core::tiles::Node, pane: &dyn Fn(&str) -> gtk::Widget) -> gtk::Widget {
         match node {
             client_core::tiles::Node::Pane(id) => pane(id),
-            client_core::tiles::Node::Split { axis, children, sizes } => {
+            client_core::tiles::Node::Split {
+                axis,
+                children,
+                sizes,
+            } => {
                 let orientation = match axis {
                     client_core::tiles::Axis::Row => gtk::Orientation::Horizontal,
                     client_core::tiles::Axis::Column => gtk::Orientation::Vertical,
@@ -1537,7 +1776,11 @@ pub fn draw_tiles(shell: &Rc<Shell>) {
                             let share = sizes[i] / left;
                             let p = paned.clone();
                             paned.connect_map(move |_| {
-                                let size = if orientation == gtk::Orientation::Horizontal { p.width() } else { p.height() };
+                                let size = if orientation == gtk::Orientation::Horizontal {
+                                    p.width()
+                                } else {
+                                    p.height()
+                                };
                                 p.set_position((f64::from(size) * share) as i32);
                             });
                             paned.upcast()
@@ -1565,37 +1808,72 @@ pub fn draw_tiles(shell: &Rc<Shell>) {
 // ---- notifications
 
 fn refresh_notifications(shell: &Rc<Shell>) {
-    let (listings, fronts, ids): (Vec<(String, Vec<client_core::wire::types::Session>)>, BTreeSet<(String, String)>, std::collections::HashMap<String, String>) =
-        shell.network.read(|app| {
-            let mut listings = Vec::new();
-            let mut fronts = BTreeSet::new();
-            let mut ids = std::collections::HashMap::new();
-            for r in app.hosts.remotes.values() {
-                listings.push((r.key.clone(), r.chats.clone()));
-                if let Some(info) = &r.info {
-                    ids.insert(r.key.clone(), info.id.clone());
-                    for front in info.front.iter().flatten() {
-                        fronts.insert((front.host.clone(), front.session.clone()));
-                    }
+    let (listings, fronts, ids): (
+        Vec<(String, Vec<client_core::wire::types::Session>)>,
+        BTreeSet<(String, String)>,
+        std::collections::HashMap<String, String>,
+    ) = shell.network.read(|app| {
+        let mut listings = Vec::new();
+        let mut fronts = BTreeSet::new();
+        let mut ids = std::collections::HashMap::new();
+        for r in app.hosts.remotes.values() {
+            listings.push((r.key.clone(), r.chats.clone()));
+            if let Some(info) = &r.info {
+                ids.insert(r.key.clone(), info.id.clone());
+                for front in info.front.iter().flatten() {
+                    fronts.insert((front.host.clone(), front.session.clone()));
                 }
             }
-            (listings, fronts, ids)
-        });
-    let key: Vec<_> = listings.iter().map(|(h, c)| (h, c.iter().map(|c| (&c.id, c.state, c.ended.as_ref().map(|e| format!("{e:?}")), c.seen.as_ref().map(|e| format!("{e:?}")))).collect::<Vec<_>>())).collect();
+        }
+        (listings, fronts, ids)
+    });
+    let key: Vec<_> = listings
+        .iter()
+        .map(|(h, c)| {
+            (
+                h,
+                c.iter()
+                    .map(|c| {
+                        (
+                            &c.id,
+                            c.state,
+                            c.ended.as_ref().map(|e| format!("{e:?}")),
+                            c.seen.as_ref().map(|e| format!("{e:?}")),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
     if !shell.changed("chrome-notify", format!("{key:?}")) {
         return;
     }
-    let here = (shell.window.is_active() && shell.chrome.tabs.borrow().selected == client_core::tabs::CHAT)
+    let here = (shell.window.is_active()
+        && shell.chrome.tabs.borrow().selected == client_core::tabs::CHAT)
         .then(|| shell.view.borrow().selected_chat.clone())
         .flatten();
-    let looking = Looking { here, fronts, on: shell.settings().current().0.get("notifications").and_then(Value::as_bool) != Some(false) };
+    let looking = Looking {
+        here,
+        fronts,
+        on: shell
+            .settings()
+            .current()
+            .0
+            .get("notifications")
+            .and_then(Value::as_bool)
+            != Some(false),
+    };
     let mut tells = Vec::new();
     for (host, chats) in &listings {
         tells.extend(shell.chrome.notes.borrow_mut().listed(host, chats));
     }
     for tell in tells {
         match tell {
-            Tell::Post { item, happened, title } => {
+            Tell::Post {
+                item,
+                happened,
+                title,
+            } => {
                 let host_id = ids.get(&item.host).cloned().unwrap_or_default();
                 if !notify::should_post(&looking, &item, &host_id) {
                     continue;
@@ -1613,15 +1891,20 @@ fn refresh_notifications(shell: &Rc<Shell>) {
 
 fn post_notification(shell: &Rc<Shell>, item: HostItem, title: String, body: String) {
     let key = notify::key(&item);
-    let bot = shell.network.read(|app| app.session(&item).is_some_and(|c| c.bot.as_ref().is_some_and(Option::is_some)));
+    let bot = shell.network.read(|app| {
+        app.session(&item)
+            .is_some_and(|c| c.bot.as_ref().is_some_and(Option::is_some))
+    });
     let client = bot.then(|| shell.network.client(&item.host)).flatten();
-    let logo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/icons/apps/baude.svg");
+    let logo =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/icons/apps/baude.svg");
     let session = item.id.clone();
     let task = tokio::spawn(async move {
         // (a Bot's picture, round, beside it: #449)
         let mut icon = Some(logo);
         if let Some(client) = client
-            && let Ok(reply) = appwide::ask(&client, json!({"op": "bot_picture", "session": session})).await
+            && let Ok(reply) =
+                appwide::ask(&client, json!({"op": "bot_picture", "session": session})).await
             && let Some(data) = reply["picture"].as_str()
         {
             use base64::Engine;
@@ -1652,7 +1935,9 @@ fn post_notification(shell: &Rc<Shell>, item: HostItem, title: String, body: Str
 // ---- the look: the GTK theme's, a compositor's flat popovers
 
 fn install_look(shell: &Rc<Shell>) {
-    let Some(display) = gdk::Display::default() else { return };
+    let Some(display) = gdk::Display::default() else {
+        return;
+    };
     let mut css = String::new();
     if let Some((name, dark)) = appwide::gtk_theme() {
         // (its title bar, title colour and corners kept, no box drawn round every widget, Adwaita's colour names
@@ -1680,7 +1965,10 @@ fn install_look(shell: &Rc<Shell>) {
              .gtk-theme .files-tree, .gtk-theme .side-panel { background-color: transparent; }",
         );
     }
-    if appwide::flat_popovers(appwide::x11(), appwide::process_names().iter().map(String::as_str)) {
+    if appwide::flat_popovers(
+        appwide::x11(),
+        appwide::process_names().iter().map(String::as_str),
+    ) {
         // (the compositor draws the shadow: #181)
         css.push_str(
             "popover > contents, popover.menu > contents { box-shadow: none; border-radius: 0; \
@@ -1695,7 +1983,11 @@ fn install_look(shell: &Rc<Shell>) {
     );
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&css);
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
+    );
     // the theme's light or dark followed while it's open, let go of as the window closes (#425)
     let manager = adw::StyleManager::default();
     let weak = Rc::downgrade(shell);
@@ -1704,7 +1996,11 @@ fn install_look(shell: &Rc<Shell>) {
             shell.redraw_all();
         }
     });
-    shell.chrome.handlers.borrow_mut().push((manager.upcast(), id));
+    shell
+        .chrome
+        .handlers
+        .borrow_mut()
+        .push((manager.upcast(), id));
 }
 
 /// Every label under widget selectable, with no select-all on focus (#762): status pages, banners, alerts.
@@ -1738,7 +2034,9 @@ fn scene(shell: &Rc<Shell>, name: String) {
     let mut last = 0u64;
     let mut done_at: Option<std::time::Instant> = None;
     glib::timeout_add_local(Duration::from_millis(200), move || {
-        let Some(shell) = weak.upgrade() else { return glib::ControlFlow::Break };
+        let Some(shell) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
         let revision = *shell.network.changes().borrow();
         if revision != last {
             last = revision;
@@ -1753,8 +2051,12 @@ fn scene(shell: &Rc<Shell>, name: String) {
             }
             return glib::ControlFlow::Continue;
         }
-        let settled = shell.window.is_mapped() && quiet_since.elapsed() > Duration::from_millis(1500) && revision > 0;
-        if !(settled && start.elapsed() > Duration::from_secs(6)) && start.elapsed() < Duration::from_secs(30) {
+        let settled = shell.window.is_mapped()
+            && quiet_since.elapsed() > Duration::from_millis(1500)
+            && revision > 0;
+        if !(settled && start.elapsed() > Duration::from_secs(6))
+            && start.elapsed() < Duration::from_secs(30)
+        {
             return glib::ControlFlow::Continue;
         }
         match name.as_str() {

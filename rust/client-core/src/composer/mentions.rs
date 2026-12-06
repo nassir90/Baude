@@ -74,7 +74,11 @@ impl RefItem {
             faint: item["faint"] == true,
             host: item["host"].as_str().map(str::to_owned),
             surface,
-            summary: if summary == what { String::new() } else { summary },
+            summary: if summary == what {
+                String::new()
+            } else {
+                summary
+            },
             what,
             at,
             ..Self::default()
@@ -184,7 +188,9 @@ fn word_rank(name: &str, original: &str, canon: &str, extra: &str, w: &str) -> O
         }
         // (a capital starts a word in the name as written)
         let start = at_word_start(name, i)
-            || original.get(i..).is_some_and(|s| s.starts_with(char::is_uppercase));
+            || original
+                .get(i..)
+                .is_some_and(|s| s.starts_with(char::is_uppercase));
         return Some(if start { 1 } else { 2 });
     }
     if !canon.is_empty() && canon.contains(w) {
@@ -248,7 +254,9 @@ impl Space {
         let words: Vec<&str> = q.split_whitespace().collect();
         let joined = words.join(" ");
         let mut ranked: Vec<(Key, &str, usize)> = Vec::new();
-        for (i, (it, (name, canon, extra, surface))) in self.items.iter().zip(&self.rows).enumerate() {
+        for (i, (it, (name, canon, extra, surface))) in
+            self.items.iter().zip(&self.rows).enumerate()
+        {
             let later = it.host.is_some() && it.host != self.host;
             let step = recency(it.at, now);
             let key: Key = if words.is_empty() {
@@ -257,7 +265,12 @@ impl Space {
                 } else {
                     0
                 };
-                (u8::from(it.chat.is_none()), it.faint, later, (0, 0, 0, 0, step, when, chars(name)))
+                (
+                    u8::from(it.chat.is_none()),
+                    it.faint,
+                    later,
+                    (0, 0, 0, 0, step, when, chars(name)),
+                )
             } else {
                 let Some(ranks) = words
                     .iter()
@@ -267,7 +280,8 @@ impl Space {
                     continue;
                 };
                 let at: Vec<Option<usize>> = words.iter().map(|w| name.find(w)).collect();
-                let in_order = at.iter().all(Option::is_some) && at.windows(2).all(|p| p[0] <= p[1]);
+                let in_order =
+                    at.iter().all(Option::is_some) && at.windows(2).all(|p| p[0] <= p[1]);
                 let rank = (
                     *ranks.iter().max().unwrap(),
                     ranks.iter().sum(),
@@ -284,7 +298,10 @@ impl Space {
         let matched = ranked.len();
         ranked.sort();
         ranked.truncate(limit);
-        (ranked.into_iter().map(|(_, _, i)| &self.items[i]).collect(), matched)
+        (
+            ranked.into_iter().map(|(_, _, i)| &self.items[i]).collect(),
+            matched,
+        )
     }
 
     /// The item called exactly surface, or None.

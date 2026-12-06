@@ -60,7 +60,11 @@ impl Queue {
 
     /// Its host's answer to an add: refused (or the link went), the message stays this head's.
     pub fn add_refused(&mut self, id: &str) {
-        if let Some(t) = self.turns.iter_mut().find(|t| t.id == id && t.hosted == Hosted::Adding) {
+        if let Some(t) = self
+            .turns
+            .iter_mut()
+            .find(|t| t.id == id && t.hosted == Hosted::Adding)
+        {
             t.hosted = Hosted::No;
         }
     }
@@ -134,7 +138,8 @@ impl Queue {
             .flatten()
             .any(|t| t["id"] == id)
         {
-            self.turns.retain(|t| !(t.id == id && t.hosted == Hosted::Adding));
+            self.turns
+                .retain(|t| !(t.id == id && t.hosted == Hosted::Adding));
         }
     }
 
@@ -253,7 +258,10 @@ mod tests {
         let rest = q.take_due();
         assert_eq!(joined(&rest).2, rest[0].id);
         assert!(q.is_empty());
-        assert_eq!(put_ahead("queued", " typed "), ("queued\n\ntyped".into(), 6));
+        assert_eq!(
+            put_ahead("queued", " typed "),
+            ("queued\n\ntyped".into(), 6)
+        );
     }
 
     #[test]

@@ -28,7 +28,9 @@ impl Happened {
         let text = match self {
             Self::Finished(Some(words)) if !words.trim().is_empty() => words.clone(),
             Self::Finished(_) => say("meta.finished", &[]),
-            Self::Waiting(Some(tool)) => say("asks.waiting_for_tool", &[("tool", tool.as_str().into())]),
+            Self::Waiting(Some(tool)) => {
+                say("asks.waiting_for_tool", &[("tool", tool.as_str().into())])
+            }
             Self::Waiting(None) => say("asks.waiting", &[]),
             Self::Question => say("asks.has_question_for_you", &[("name", name.into())]),
         };
@@ -77,7 +79,9 @@ pub struct Looking {
 pub fn should_post(looking: &Looking, item: &HostItem, host_id: &str) -> bool {
     looking.on
         && looking.here.as_ref() != Some(item)
-        && !looking.fronts.contains(&(host_id.to_owned(), item.id.clone()))
+        && !looking
+            .fronts
+            .contains(&(host_id.to_owned(), item.id.clone()))
 }
 
 /// What's watched of each chat to see a turn end or an ask come.
@@ -128,8 +132,14 @@ impl Watch {
         let first = self.primed.insert(host.to_owned());
         let mut out = Vec::new();
         for chat in chats {
-            let item = HostItem { host: host.to_owned(), id: chat.id.clone() };
-            let now = Seen { state: chat.state, ended: ended_key(chat) };
+            let item = HostItem {
+                host: host.to_owned(),
+                id: chat.id.clone(),
+            };
+            let now = Seen {
+                state: chat.state,
+                ended: ended_key(chat),
+            };
             let was = self.chats.insert(item.clone(), now.clone());
             let key = key(&item);
             if let (Some(posted), Some(seen)) = (self.posted.get(&key), seen_key(chat))
@@ -141,17 +151,38 @@ impl Watch {
             if first && !self.posted.is_empty() || was.is_none() && first {
                 continue;
             }
-            let was = was.unwrap_or(Seen { state: None, ended: None });
-            let asking = now.state == Some(SessionState::Waiting) && was.state != Some(SessionState::Waiting);
-            let finished = now.ended.is_some() && now.ended != was.ended && now.ended != seen_key(chat);
+            let was = was.unwrap_or(Seen {
+                state: None,
+                ended: None,
+            });
+            let asking = now.state == Some(SessionState::Waiting)
+                && was.state != Some(SessionState::Waiting);
+            let finished =
+                now.ended.is_some() && now.ended != was.ended && now.ended != seen_key(chat);
             if asking {
-                let tool = chat.asks.as_ref().and_then(|asks| asks.first()).and_then(|ask| {
-                    serde_json::to_value(ask).ok()?.get("tool")?.as_str().map(str::to_owned)
+                let tool = chat
+                    .asks
+                    .as_ref()
+                    .and_then(|asks| asks.first())
+                    .and_then(|ask| {
+                        serde_json::to_value(ask)
+                            .ok()?
+                            .get("tool")?
+                            .as_str()
+                            .map(str::to_owned)
+                    });
+                out.push(Tell::Post {
+                    item,
+                    happened: Happened::Waiting(tool),
+                    title: title(chat),
                 });
-                out.push(Tell::Post { item, happened: Happened::Waiting(tool), title: title(chat) });
             } else if finished {
                 self.posted.insert(key, now.ended.clone());
-                out.push(Tell::Post { item, happened: Happened::Finished(None), title: title(chat) });
+                out.push(Tell::Post {
+                    item,
+                    happened: Happened::Finished(None),
+                    title: title(chat),
+                });
             }
         }
         out
@@ -167,7 +198,12 @@ pub fn bot_picture(picture: &[u8], logo: Option<&[u8]>) -> Option<Vec<u8>> {
     let (w, h) = src.dimensions();
     let side = w.min(h);
     let square = src.crop_imm((w - side) / 2, (h - side) / 2, side, side);
-    let mut out: RgbaImage = imageops::resize(&square.to_rgba8(), SIZE, SIZE, imageops::FilterType::Lanczos3);
+    let mut out: RgbaImage = imageops::resize(
+        &square.to_rgba8(),
+        SIZE,
+        SIZE,
+        imageops::FilterType::Lanczos3,
+    );
     let r = SIZE as f32 / 2.0;
     let badge = SIZE as f32 * 0.42;
     let (bx, by) = (SIZE as f32 - badge / 2.0, SIZE as f32 - badge / 2.0);
@@ -180,8 +216,18 @@ pub fn bot_picture(picture: &[u8], logo: Option<&[u8]>) -> Option<Vec<u8>> {
         }
     }
     if let Some(logo) = logo.and_then(|bytes| image::load_from_memory(bytes).ok()) {
-        let logo = imageops::resize(&logo.to_rgba8(), badge as u32, badge as u32, imageops::FilterType::Lanczos3);
-        imageops::overlay(&mut out, &logo, (SIZE as f32 - badge) as i64, (SIZE as f32 - badge) as i64);
+        let logo = imageops::resize(
+            &logo.to_rgba8(),
+            badge as u32,
+            badge as u32,
+            imageops::FilterType::Lanczos3,
+        );
+        imageops::overlay(
+            &mut out,
+            &logo,
+            (SIZE as f32 - badge) as i64,
+            (SIZE as f32 - badge) as i64,
+        );
     }
     let mut bytes = std::io::Cursor::new(Vec::new());
     out.write_to(&mut bytes, ImageFormat::Png).ok()?;
@@ -190,7 +236,12 @@ pub fn bot_picture(picture: &[u8], logo: Option<&[u8]>) -> Option<Vec<u8>> {
 
 /// Post one (off the main loop: it talks to the session bus or the notification centre). icon: a file for Linux's
 /// icon (the Bot's picture or Baude's logo). Returns its handle id where the platform gives one (to close it by).
-pub fn post(key: &str, title: &str, body: &str, icon: Option<&std::path::Path>) -> Result<Option<u32>, String> {
+pub fn post(
+    key: &str,
+    title: &str,
+    body: &str,
+    icon: Option<&std::path::Path>,
+) -> Result<Option<u32>, String> {
     let mut n = notify_rust::Notification::new();
     n.summary(title).body(body).appname("Baude");
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -216,7 +267,10 @@ pub fn post(key: &str, title: &str, body: &str, icon: Option<&std::path::Path>) 
 pub fn withdraw(id: Option<u32>) {
     #[cfg(all(unix, not(target_os = "macos")))]
     if let Some(id) = id {
-        let _ = notify_rust::Notification::new().id(id).show().map(|h| h.close());
+        let _ = notify_rust::Notification::new()
+            .id(id)
+            .show()
+            .map(|h| h.close());
     }
     #[cfg(not(all(unix, not(target_os = "macos"))))]
     let _ = id;
@@ -233,24 +287,56 @@ mod tests {
 
     #[test]
     fn titled_by_the_chat_and_trimmed() {
-        assert_eq!(title(&chat(json!({"id": "a", "title": "Fix", "bot": {"name": "Neon"}}))), "Neon");
+        assert_eq!(
+            title(&chat(
+                json!({"id": "a", "title": "Fix", "bot": {"name": "Neon"}})
+            )),
+            "Neon"
+        );
         assert_eq!(title(&chat(json!({"id": "a"}))), "(untitled)");
         assert_eq!(Happened::Finished(None).body("x"), "Finished");
         assert_eq!(trim_body(&"a ".repeat(200)).chars().count(), 158);
-        assert_eq!(Happened::Waiting(Some("Bash".into())).body("x"), "Waiting for your answer: Bash");
+        assert_eq!(
+            Happened::Waiting(Some("Bash".into())).body("x"),
+            "Waiting for your answer: Bash"
+        );
     }
 
     #[test]
     fn posts_turn_ends_out_of_sight_and_withdraws_when_seen() {
         let mut watch = Watch::default();
-        assert!(watch.listed("h", &[chat(json!({"id": "a", "state": "working"}))]).is_empty());
+        assert!(
+            watch
+                .listed("h", &[chat(json!({"id": "a", "state": "working"}))])
+                .is_empty()
+        );
         let ended = json!({"uuid": "u1", "size": 10});
-        let tells = watch.listed("h", &[chat(json!({"id": "a", "state": "idle", "ended": ended}))]);
-        assert!(matches!(&tells[0], Tell::Post { happened: Happened::Finished(None), .. }));
-        let tells = watch.listed("h", &[chat(json!({"id": "a", "state": "idle", "ended": ended, "seen": ended}))]);
+        let tells = watch.listed(
+            "h",
+            &[chat(json!({"id": "a", "state": "idle", "ended": ended}))],
+        );
+        assert!(matches!(
+            &tells[0],
+            Tell::Post {
+                happened: Happened::Finished(None),
+                ..
+            }
+        ));
+        let tells = watch.listed(
+            "h",
+            &[chat(
+                json!({"id": "a", "state": "idle", "ended": ended, "seen": ended}),
+            )],
+        );
         assert_eq!(tells, [Tell::Withdraw("chat:h/a".into())]);
-        let item = HostItem { host: "h".into(), id: "a".into() };
-        let mut looking = Looking { on: true, ..Default::default() };
+        let item = HostItem {
+            host: "h".into(),
+            id: "a".into(),
+        };
+        let mut looking = Looking {
+            on: true,
+            ..Default::default()
+        };
         assert!(should_post(&looking, &item, "hid"));
         looking.fronts.insert(("hid".into(), "a".into()));
         assert!(!should_post(&looking, &item, "hid"));
@@ -259,7 +345,8 @@ mod tests {
     #[test]
     fn picture_is_round() {
         let mut img = image::RgbaImage::new(10, 10);
-        img.pixels_mut().for_each(|p| *p = image::Rgba([255, 0, 0, 255]));
+        img.pixels_mut()
+            .for_each(|p| *p = image::Rgba([255, 0, 0, 255]));
         let mut png = std::io::Cursor::new(Vec::new());
         img.write_to(&mut png, image::ImageFormat::Png).unwrap();
         let out = bot_picture(&png.into_inner(), None).unwrap();

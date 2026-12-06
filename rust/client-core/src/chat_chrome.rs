@@ -30,8 +30,10 @@ pub async fn ask(
 pub fn gtk_theme() -> Option<(String, bool)> {
     let theme = std::env::var("GTK_THEME").ok()?;
     let (name, variant) = theme.split_once(':').unwrap_or((&theme, ""));
-    (!name.is_empty() && !name.eq_ignore_ascii_case("adwaita") && !name.eq_ignore_ascii_case("default"))
-        .then(|| (name.to_owned(), variant.eq_ignore_ascii_case("dark")))
+    (!name.is_empty()
+        && !name.eq_ignore_ascii_case("adwaita")
+        && !name.eq_ignore_ascii_case("default"))
+    .then(|| (name.to_owned(), variant.eq_ignore_ascii_case("dark")))
 }
 
 /// Where a GTK theme's GTK 4 stylesheet is (~/.themes, ~/.local/share/themes, the data dirs' themes).
@@ -41,8 +43,13 @@ pub fn gtk_theme_css(name: &str, dark: bool) -> Option<PathBuf> {
         roots.push(home.join(".themes"));
         roots.push(home.join(".local/share/themes"));
     }
-    let data = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
-    roots.extend(data.split(':').filter(|d| !d.is_empty()).map(|d| Path::new(d).join("themes")));
+    let data =
+        std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    roots.extend(
+        data.split(':')
+            .filter(|d| !d.is_empty())
+            .map(|d| Path::new(d).join("themes")),
+    );
     let files: &[&str] = if dark {
         &["gtk-4.0/gtk-dark.css", "gtk-4.0/gtk.css"]
     } else {
@@ -106,7 +113,10 @@ pub fn parse_color(text: &str) -> Option<[f32; 4]> {
         .strip_prefix("rgba(")
         .or_else(|| text.strip_prefix("rgb("))?
         .strip_suffix(')')?;
-    let parts: Vec<f32> = inner.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    let parts: Vec<f32> = inner
+        .split(',')
+        .filter_map(|p| p.trim().parse().ok())
+        .collect();
     match parts.as_slice() {
         [r, g, b] => Some([r / 255.0, g / 255.0, b / 255.0, 1.0]),
         [r, g, b, a] => Some([r / 255.0, g / 255.0, b / 255.0, *a]),
@@ -159,7 +169,12 @@ pub fn process_names() -> Vec<String> {
         return Vec::new();
     };
     dir.filter_map(|e| e.ok())
-        .filter(|e| e.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()))
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .chars()
+                .all(|c| c.is_ascii_digit())
+        })
         .filter_map(|e| std::fs::read_to_string(e.path().join("comm")).ok())
         .map(|s| s.trim().to_owned())
         .collect()
@@ -195,7 +210,11 @@ impl PressPick {
 
     /// The button pressed: open now.
     pub fn press(&mut self, x: f32, y: f32) {
-        *self = Self { pressed_at: Some((x, y)), lit: None, dragged: false };
+        *self = Self {
+            pressed_at: Some((x, y)),
+            lit: None,
+            dragged: false,
+        };
     }
 
     /// The pointer moved while held, over item (if any).
@@ -307,8 +326,15 @@ impl Stills {
             img
         };
         let rgba = img.to_rgba8();
-        let still = Arc::new(Still { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() });
-        self.cache.lock().ok()?.insert(key.to_owned(), Arc::clone(&still));
+        let still = Arc::new(Still {
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_raw(),
+        });
+        self.cache
+            .lock()
+            .ok()?
+            .insert(key.to_owned(), Arc::clone(&still));
         Some(still)
     }
 

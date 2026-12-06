@@ -18,7 +18,6 @@ use client_core::{
     dialogs::{self, Alert, GroupAsk, Look, TrashWhat},
     find::Find,
     groups::{self, GroupBy},
-    history::ChatBlock,
     notify::{self, Looking, Tell, Watch},
     session_menu::{self, Action, Entry, Menu as RowMenuItems, Picks, RowInfo},
     shortcuts::{self, Press, Shortcut, Zoom},
@@ -28,9 +27,10 @@ use client_core::{
     update_bar::{self, Next, Updater},
 };
 use gpui::{
-    AppContext, AnyElement, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString, StatefulInteractiveElement, Styled,
-    Window, anchored, deferred, div, prelude::FluentBuilder, px,
+    AnyElement, AppContext, ClickEvent, Context, Div, Entity, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point,
+    SharedString, StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
+    prelude::FluentBuilder, px,
 };
 use gpui_component::{
     ActiveTheme,
@@ -76,10 +76,17 @@ pub(super) struct Dialog {
 
 #[derive(Clone)]
 enum DialogFor {
-    Rename { item: HostItem, current: String, bot: bool },
+    Rename {
+        item: HostItem,
+        current: String,
+        bot: bool,
+    },
     Trash(Vec<HostItem>),
     Group(GroupAsk),
-    RotateAnyway { item: HostItem, demote: bool },
+    RotateAnyway {
+        item: HostItem,
+        demote: bool,
+    },
     WaitingFor(String),
 }
 
@@ -117,24 +124,32 @@ pub(super) struct Chrome {
 
 impl Chrome {
     pub fn new(window: &mut Window, cx: &mut Context<Shell>) -> Self {
-        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder(say("find.placeholder", &[])));
-        cx.subscribe_in(&find_input, window, |this: &mut Shell, input, event, _, cx| match event {
-            InputEvent::Change => {
-                let query = input.read(cx).value().to_string();
-                let texts = block_texts(this);
-                let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-                this.chrome.find.search(&refs, &query, None);
-                this.reveal_match();
-                cx.notify();
-            }
-            InputEvent::PressEnter { secondary } => {
-                this.find_step(if *secondary { -1 } else { 1 }, cx);
-            }
-            _ => {}
-        })
+        let find_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(say("find.placeholder", &[])));
+        cx.subscribe_in(
+            &find_input,
+            window,
+            |this: &mut Shell, input, event, _, cx| match event {
+                InputEvent::Change => {
+                    let query = input.read(cx).value().to_string();
+                    let texts = block_texts(this);
+                    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+                    this.chrome.find.search(&refs, &query, None);
+                    this.reveal_match();
+                    cx.notify();
+                }
+                InputEvent::PressEnter { secondary } => {
+                    this.find_step(if *secondary { -1 } else { 1 }, cx);
+                }
+                _ => {}
+            },
+        )
         .detach();
         let settings = SettingsFile::open_default().ok();
-        let current = settings.as_ref().map(SettingsFile::current).unwrap_or_default();
+        let current = settings
+            .as_ref()
+            .map(SettingsFile::current)
+            .unwrap_or_default();
         let (commit, root) = update_bar::started();
         Self {
             zoom: Zoom::from_settings(&current),
@@ -169,11 +184,17 @@ impl Chrome {
     }
 
     pub fn settings(&self) -> Settings {
-        self.settings.as_ref().map(SettingsFile::current).unwrap_or_default()
+        self.settings
+            .as_ref()
+            .map(SettingsFile::current)
+            .unwrap_or_default()
     }
 
     fn save(&self, changes: serde_json::Map<String, Value>) -> Option<String> {
-        self.settings.as_ref().and_then(|s| s.update(changes).err()).map(|e| e.to_string())
+        self.settings
+            .as_ref()
+            .and_then(|s| s.update(changes).err())
+            .map(|e| e.to_string())
     }
 
     fn toast(&mut self, text: String, button: Option<(String, ToastDoes)>, seconds: u64) -> u64 {
@@ -187,7 +208,6 @@ impl Chrome {
         });
         self.next_toast
     }
-
 }
 
 fn now() -> f64 {
@@ -200,12 +220,9 @@ fn now() -> f64 {
 fn block_texts(shell: &Shell) -> Vec<String> {
     shell
         .history
-        .blocks
+        .items
         .iter()
-        .map(|block| match block {
-            ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) => t.clone(),
-            ChatBlock::Tool(tool) => format!("{} {}", tool.name, tool.description),
-        })
+        .map(client_core::transcript::Item::words)
         .collect()
 }
 
@@ -215,7 +232,9 @@ impl Shell {
     pub(super) fn start_chrome(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |weak, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_millis(banners::DOTS_STEP_MS)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(banners::DOTS_STEP_MS))
+                    .await;
                 let gone = weak
                     .update(cx, |this, cx| {
                         let before = this.chrome.toasts.len();
@@ -250,7 +269,9 @@ impl Shell {
         .detach();
         cx.spawn(async move |weak, cx| {
             loop {
-                cx.background_executor().timer(Duration::from_secs(update_bar::CHECK_S)).await;
+                cx.background_executor()
+                    .timer(Duration::from_secs(update_bar::CHECK_S))
+                    .await;
                 if weak.update(cx, |this, cx| this.update_tick(cx)).is_err() {
                     break;
                 }
@@ -266,7 +287,9 @@ impl Shell {
                     this.chrome_scene(&name, cx);
                     cx.notify();
                 });
-                cx.background_executor().timer(Duration::from_millis(1500)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
                 if let Some(ready) = ready {
                     let _ = std::fs::write(ready, b"ready\n");
                 }
@@ -345,13 +368,17 @@ impl Shell {
     }
 
     fn window_title(&self) -> String {
-        self.current().map(desktop_title).unwrap_or_else(|| say("sidebar.new_session", &[]))
+        self.current()
+            .map(desktop_title)
+            .unwrap_or_else(|| say("sidebar.new_session", &[]))
     }
 
     /// After every refresh: the banner, the host note, Update, restart toasts, notifications, the groups.
     pub(super) fn chrome_refresh(&mut self, cx: &mut Context<Self>) {
         let mut watch = std::mem::take(&mut self.chrome.watch);
-        let inputs = self.network.read(|app| banners::inputs_for(app, &mut watch, "Baude", now()));
+        let inputs = self
+            .network
+            .read(|app| banners::inputs_for(app, &mut watch, "Baude", now()));
         self.chrome.watch = watch;
         self.chrome.banner = banners::chat_banner(&inputs);
         self.chrome.gates = banners::gates(&inputs);
@@ -372,11 +399,15 @@ impl Shell {
                     name: r.label().unwrap_or(&r.key).to_owned(),
                     mine: r.mine(),
                     reach: banners::Reach::of(&r.link),
-                    stopping: r.stopping.as_ref().filter(|_| r.link != LinkState::Connected).map(|s| banners::Stop {
-                        restart: s.restart == Some(true),
-                        left: s.left,
-                        procs: s.procs,
-                    }),
+                    stopping: r
+                        .stopping
+                        .as_ref()
+                        .filter(|_| r.link != LinkState::Connected)
+                        .map(|s| banners::Stop {
+                            restart: s.restart == Some(true),
+                            left: s.left,
+                            procs: s.procs,
+                        }),
                 })
             })
         });
@@ -390,8 +421,12 @@ impl Shell {
                 .map(|u| u.to.map(|to| vec![to]).unwrap_or_default())
         });
         let blockers = update_bar::window_blockers(&[], self.chrome.dialog.is_some(), false);
-        self.chrome.update_shown =
-            update_bar::shown(&self.chrome.updater, daemon.as_deref(), &say("senders.local", &[]), &blockers);
+        self.chrome.update_shown = update_bar::shown(
+            &self.chrome.updater,
+            daemon.as_deref(),
+            &say("senders.local", &[]),
+            &blockers,
+        );
         self.restart_toasts();
         self.notifications();
         self.look_apart(cx);
@@ -401,17 +436,23 @@ impl Shell {
     /// commit changes, said once it's lasted (at once for another checkout's).
     fn look_apart(&mut self, cx: &mut Context<Self>) {
         let local = self.network.read(|app| {
-            app.hosts.remotes.values().find(|r| r.mine() && r.alive()).and_then(|r| {
-                let info = r.info.as_ref()?;
-                Some((
-                    info.pid,
-                    info.commit.clone().flatten(),
-                    info.checkout.clone().flatten(),
-                    info.update.as_ref().is_some_and(Option::is_some),
-                ))
-            })
+            app.hosts
+                .remotes
+                .values()
+                .find(|r| r.mine() && r.alive())
+                .and_then(|r| {
+                    let info = r.info.as_ref()?;
+                    Some((
+                        info.pid,
+                        info.commit.clone().flatten(),
+                        info.checkout.clone().flatten(),
+                        info.update.as_ref().is_some_and(Option::is_some),
+                    ))
+                })
         });
-        let Some((pid, commit, checkout, daemon_waits)) = local else { return };
+        let Some((pid, commit, checkout, daemon_waits)) = local else {
+            return;
+        };
         let key = (pid, commit.clone());
         if self.chrome.looked_apart.as_ref() == Some(&key) {
             return;
@@ -421,23 +462,38 @@ impl Shell {
         let app_waits = self.chrome.updater.pending();
         let root = self.chrome.root.clone();
         let task = cx.background_executor().spawn(async move {
-            banners::code_apart(started.as_deref(), commit.as_deref(), checkout.as_deref(), &root).map(|a| (a, checkout))
+            banners::code_apart(
+                started.as_deref(),
+                commit.as_deref(),
+                checkout.as_deref(),
+                &root,
+            )
+            .map(|a| (a, checkout))
         });
         cx.spawn(async move |weak, cx| {
-            let Ok((Some(apart), checkout)) = task.await else { return };
-            cx.background_executor().timer(banners::apart_after(apart)).await;
+            let Ok((Some(apart), checkout)) = task.await else {
+                return;
+            };
+            cx.background_executor()
+                .timer(banners::apart_after(apart))
+                .await;
             let _ = weak.update(cx, |this, cx| {
                 if this.chrome.looked_apart.as_ref() != Some(&key) {
                     return;
                 }
                 if let Some(apart) = banners::apart_shown(apart, app_waits, daemon_waits) {
-                    let folder = checkout.map(|c: String| client_core::desktop::pretty_path(&c, this.home.as_deref()));
+                    let folder = checkout.map(|c: String| {
+                        client_core::desktop::pretty_path(&c, this.home.as_deref())
+                    });
                     this.chrome.watch.apart = Some((apart, folder));
                     if apart == banners::Apart::Daemon {
                         // (#191: said as a toast too, with its restart)
                         this.chrome.toast(
                             banners::apart_said(apart, "Baude", None).0,
-                            Some((say("code_apart.restart_daemon", &[]), ToastDoes::RestartDaemon)),
+                            Some((
+                                say("code_apart.restart_daemon", &[]),
+                                ToastDoes::RestartDaemon,
+                            )),
                             5,
                         );
                     }
@@ -456,16 +512,27 @@ impl Shell {
                 .filter(|r| r.alive())
                 .filter_map(|r| {
                     let restart = r.info.as_ref()?.restart.clone().flatten()?;
-                    Some((r.key.clone(), r.label().unwrap_or(&r.key).to_owned(), r.mine(), restart.blockers.len(), restart.paused))
+                    Some((
+                        r.key.clone(),
+                        r.label().unwrap_or(&r.key).to_owned(),
+                        r.mine(),
+                        restart.blockers.len(),
+                        restart.paused,
+                    ))
                 })
                 .collect()
         });
         let lines = banners::restart_lines(&hosts);
         for line in self.chrome.restart.say(&lines, true) {
-            self.chrome.toasts.retain(|t| t.restart.as_deref() != Some(line.key.as_str()));
+            self.chrome
+                .toasts
+                .retain(|t| t.restart.as_deref() != Some(line.key.as_str()));
             let id = self.chrome.toast(
                 line.said.clone(),
-                Some((say("hosts.restart_details", &[]), ToastDoes::WaitingFor(line.key.clone()))),
+                Some((
+                    say("hosts.restart_details", &[]),
+                    ToastDoes::WaitingFor(line.key.clone()),
+                )),
                 banners::RESTART_TOAST_S,
             );
             if let Some(t) = self.chrome.toasts.iter_mut().find(|t| t.id == id) {
@@ -501,7 +568,13 @@ impl Shell {
         let looking = Looking {
             here: self.view.selected_chat.clone(),
             fronts,
-            on: self.chrome.settings().0.get("notifications").and_then(Value::as_bool) != Some(false),
+            on: self
+                .chrome
+                .settings()
+                .0
+                .get("notifications")
+                .and_then(Value::as_bool)
+                != Some(false),
         };
         let mut tells = Vec::new();
         for (host, chats) in &listings {
@@ -509,16 +582,23 @@ impl Shell {
         }
         for tell in tells {
             match tell {
-                Tell::Post { item, happened, title } => {
+                Tell::Post {
+                    item,
+                    happened,
+                    title,
+                } => {
                     let host_id = ids.get(&item.host).cloned().unwrap_or_default();
                     if !notify::should_post(&looking, &item, &host_id) {
                         continue;
                     }
                     let key = notify::key(&item);
                     let body = happened.body(&title);
-                    let logo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/icons/apps/baude.svg");
+                    let logo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../schema/icons/apps/baude.svg");
                     // (posted off the main thread: the session bus or the notification centre)
-                    let task = self.runtime.spawn_blocking(move || notify::post(&key, &title, &body, Some(&logo)));
+                    let task = self
+                        .runtime
+                        .spawn_blocking(move || notify::post(&key, &title, &body, Some(&logo)));
                     let key = notify::key(&item);
                     self.chrome.notified.insert(key, None);
                     drop(task);
@@ -539,7 +619,9 @@ impl Shell {
     }
 
     fn run_update(&mut self, next: Next, cx: &mut Context<Self>) {
-        let Some(started) = self.chrome.updater.started.clone() else { return };
+        let Some(started) = self.chrome.updater.started.clone() else {
+            return;
+        };
         let root = self.chrome.root.clone();
         match next {
             Next::Nothing => {}
@@ -549,7 +631,11 @@ impl Shell {
                 let clicked = self.chrome.updater.busy;
                 let task = cx.background_executor().spawn(async move {
                     if check {
-                        update_bar::check(&started, &root, &update_bar::cargo_builds("frontend-gpui", "gpui"))
+                        update_bar::check(
+                            &started,
+                            &root,
+                            &update_bar::cargo_builds("frontend-gpui", "gpui"),
+                        )
                     } else {
                         update_bar::offered(&started, &root)
                     }
@@ -577,7 +663,12 @@ impl Shell {
     // ---- keys and the zoom
 
     /// A key pressed anywhere in the window (taken before the focused input: ⌘B, ⌘F are the window's).
-    pub(super) fn chrome_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn chrome_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.chrome.quiet.input();
         let keys = &event.keystroke;
         let key = match keys.key.as_str() {
@@ -611,14 +702,21 @@ impl Shell {
             on_row: false,
             in_box: false,
         };
-        let Some(shortcut) = shortcuts::resolve(&press) else { return };
+        let Some(shortcut) = shortcuts::resolve(&press) else {
+            return;
+        };
         if self.shortcut(shortcut, window, cx) {
             cx.stop_propagation();
             cx.notify();
         }
     }
 
-    fn shortcut(&mut self, shortcut: Shortcut, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn shortcut(
+        &mut self,
+        shortcut: Shortcut,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         match shortcut {
             Shortcut::Escape => {
                 if self.chrome.dialog.is_some() {
@@ -678,7 +776,8 @@ impl Shell {
 
     /// Ctrl+scroll over the chat: its zoom (60 px a step on a touchpad).
     pub(super) fn chrome_scroll(&mut self, event: &gpui::ScrollWheelEvent, cx: &mut Context<Self>) {
-        let primary = event.modifiers.control || cfg!(target_os = "macos") && event.modifiers.platform;
+        let primary =
+            event.modifiers.control || cfg!(target_os = "macos") && event.modifiers.platform;
         if !primary {
             return;
         }
@@ -703,7 +802,11 @@ impl Shell {
             toast.until = Instant::now() + Duration::from_secs(shortcuts::ZOOM_TOAST_S.max(1));
             return;
         }
-        self.chrome.zoom_toast = Some(self.chrome.toast(title, None, shortcuts::ZOOM_TOAST_S.max(1)));
+        self.chrome.zoom_toast = Some(self.chrome.toast(
+            title,
+            None,
+            shortcuts::ZOOM_TOAST_S.max(1),
+        ));
     }
 
     // ---- find
@@ -729,7 +832,10 @@ impl Shell {
 
     /// The block with the current match, for the transcript's mark.
     pub(super) fn found_part(&self) -> Option<usize> {
-        self.chrome.find_open.then(|| self.chrome.find.current_match().map(|m| m.part)).flatten()
+        self.chrome
+            .find_open
+            .then(|| self.chrome.find.current_match().map(|m| m.part))
+            .flatten()
     }
 
     // ---- drawn
@@ -745,7 +851,10 @@ impl Shell {
             };
             let label = gpui::StyledText::new(format!("{shown}{rest}")).with_highlights([(
                 shown.len()..shown.len() + rest.len(),
-                gpui::HighlightStyle { fade_out: Some(1.0), ..Default::default() },
+                gpui::HighlightStyle {
+                    fade_out: Some(1.0),
+                    ..Default::default()
+                },
             )]);
             div()
                 .id("chat-banner")
@@ -763,7 +872,9 @@ impl Shell {
                 .children(banner.button.clone().map(|(label, action)| {
                     gpui_component::button::Button::new("banner-button")
                         .label(label)
-                        .on_click(cx.listener(move |this, _, _, cx| this.banner_clicked(action.clone(), cx)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.banner_clicked(action.clone(), cx)
+                        }))
                 }))
         });
         let find = self.chrome.find_open.then(|| {
@@ -777,7 +888,11 @@ impl Shell {
                 .py(px(6.))
                 .border_b_1()
                 .border_color(theme.border)
-                .child(div().flex_1().child(Input::new(&self.chrome.find_input).cleanable(true)))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(Input::new(&self.chrome.find_input).cleanable(true)),
+                )
                 .child(
                     div()
                         .min_w(px(80.))
@@ -787,25 +902,41 @@ impl Shell {
                         .child(count),
                 )
                 .child(
-                    super::view::flat_icon("find-prev", "adwaita/go-up-symbolic.svg", theme.foreground)
-                        .tooltip(say("find.previous", &[]))
-                        .on_click(cx.listener(|this, _, _, cx| this.find_step(-1, cx))),
+                    super::view::flat_icon(
+                        "find-prev",
+                        "adwaita/go-up-symbolic.svg",
+                        theme.foreground,
+                    )
+                    .tooltip(say("find.previous", &[]))
+                    .on_click(cx.listener(|this, _, _, cx| this.find_step(-1, cx))),
                 )
                 .child(
-                    super::view::flat_icon("find-next", "adwaita/go-down-symbolic.svg", theme.foreground)
-                        .tooltip(say("find.next", &[]))
-                        .on_click(cx.listener(|this, _, _, cx| this.find_step(1, cx))),
+                    super::view::flat_icon(
+                        "find-next",
+                        "adwaita/go-down-symbolic.svg",
+                        theme.foreground,
+                    )
+                    .tooltip(say("find.next", &[]))
+                    .on_click(cx.listener(|this, _, _, cx| this.find_step(1, cx))),
                 )
                 .child(
-                    super::view::flat_icon("find-close", "adwaita/window-close-symbolic.svg", theme.foreground)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_find();
-                            cx.notify();
-                        })),
+                    super::view::flat_icon(
+                        "find-close",
+                        "adwaita/window-close-symbolic.svg",
+                        theme.foreground,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_find();
+                        cx.notify();
+                    })),
                 )
         });
         let tabs = self.chrome.tabs.bar_shown().then(|| self.tab_bar(cx));
-        let main = if self.chrome.tiles.tiled() { self.tiled(body, cx) } else { body };
+        let main = if self.chrome.tiles.tiled() {
+            self.tiled(body, cx)
+        } else {
+            body
+        };
         div()
             .flex()
             .flex_col()
@@ -820,7 +951,14 @@ impl Shell {
 
     fn tab_bar(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        let mut bar = div().flex().flex_row().h(px(34.)).gap(px(2.)).px(px(6.)).border_b_1().border_color(theme.border);
+        let mut bar = div()
+            .flex()
+            .flex_row()
+            .h(px(34.))
+            .gap(px(2.))
+            .px(px(6.))
+            .border_b_1()
+            .border_color(theme.border);
         for tab in &self.chrome.tabs.tabs {
             let current = tab.key == self.chrome.tabs.selected;
             let key = tab.key.clone();
@@ -859,7 +997,9 @@ impl Shell {
             match node {
                 Node::Pane(id) => {
                     let pane = &tiles.panes[id];
-                    let inner: AnyElement = if keyed.as_ref() == Some(id) && let Some(b) = body.take() {
+                    let inner: AnyElement = if keyed.as_ref() == Some(id)
+                        && let Some(b) = body.take()
+                    {
                         b.into_any_element()
                     } else {
                         div()
@@ -869,8 +1009,17 @@ impl Shell {
                             .items_center()
                             .justify_center()
                             .gap(px(8.))
-                            .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).child(pane.title.clone()))
-                            .child(div().text_color(theme.muted_foreground).child(pane.host.clone()))
+                            .child(
+                                div()
+                                    .text_size(px(20.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(pane.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_color(theme.muted_foreground)
+                                    .child(pane.host.clone()),
+                            )
                             .into_any_element()
                     };
                     let current = tiles.current == *id;
@@ -881,7 +1030,11 @@ impl Shell {
                         .min_w_0()
                         .min_h_0()
                         .border_2()
-                        .border_color(if current { theme.ring } else { gpui::transparent_black() })
+                        .border_color(if current {
+                            theme.ring
+                        } else {
+                            gpui::transparent_black()
+                        })
                         .child(
                             div()
                                 .flex()
@@ -889,13 +1042,25 @@ impl Shell {
                                 .gap(px(7.))
                                 .px(px(8.))
                                 .py(px(4.))
-                                .child(div().font_weight(FontWeight::BOLD).child(pane.title.clone()))
-                                .child(div().text_color(theme.muted_foreground).child(pane.host.clone())),
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(pane.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(theme.muted_foreground)
+                                        .child(pane.host.clone()),
+                                ),
                         )
                         .child(div().flex().flex_1().min_h_0().child(inner))
                         .into_any_element()
                 }
-                Node::Split { axis, children, sizes } => {
+                Node::Split {
+                    axis,
+                    children,
+                    sizes,
+                } => {
                     let total: f64 = sizes.iter().sum();
                     let mut split = div().flex().flex_1().min_h_0().min_w_0().gap(px(1.));
                     split = match axis {
@@ -917,7 +1082,11 @@ impl Shell {
                 }
             }
         }
-        div().flex().flex_1().min_h_0().child(build(&tiles.root, tiles, &keyed, &mut body, &theme))
+        div()
+            .flex()
+            .flex_1()
+            .min_h_0()
+            .child(build(&tiles.root, tiles, &keyed, &mut body, &theme))
     }
 
     fn banner_clicked(&mut self, action: BannerAction, cx: &mut Context<Self>) {
@@ -965,7 +1134,12 @@ impl Shell {
                     )
                 })
                 .children(shown.reason.clone().map(|why| {
-                    div().px(px(12.)).py(px(8.)).text_size(px(12.5)).text_color(theme.muted_foreground).child(why)
+                    div()
+                        .px(px(12.))
+                        .py(px(8.))
+                        .text_size(px(12.5))
+                        .text_color(theme.muted_foreground)
+                        .child(why)
                 })),
         )
     }
@@ -1012,12 +1186,16 @@ impl Shell {
                         .shadow_md()
                         .child(toast.text.clone())
                         .children(toast.button.clone().map(|(label, does)| {
-                            gpui_component::button::Button::new(SharedString::from(format!("toast-button-{id}")))
-                                .ghost()
-                                .label(label)
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                            gpui_component::button::Button::new(SharedString::from(format!(
+                                "toast-button-{id}"
+                            )))
+                            .ghost()
+                            .label(label)
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     this.toast_clicked(id, does.clone(), window, cx)
-                                }))
+                                },
+                            ))
                         }))
                         .child(
                             super::view::flat_icon(
@@ -1025,10 +1203,12 @@ impl Shell {
                                 "adwaita/window-close-symbolic.svg",
                                 gpui::white(),
                             )
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.chrome.toasts.retain(|t| t.id != id);
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.chrome.toasts.retain(|t| t.id != id);
+                                    cx.notify();
+                                },
+                            )),
                         ),
                 );
             }
@@ -1062,20 +1242,29 @@ impl Shell {
                     this.chrome.group_menu = None;
                     cx.notify();
                 }));
-            for (key, delete) in [("sidebar.rename_group_ellipsis", false), ("sidebar.delete_group", true)] {
+            for (key, delete) in [
+                ("sidebar.rename_group_ellipsis", false),
+                ("sidebar.delete_group", true),
+            ] {
                 let group = group.clone();
                 menu = menu.child(
-                    super::view::menu_button_pub(key, say(key, &[]), false).on_click(cx.listener(move |this, _, _, cx| {
-                        this.chrome.group_menu = None;
-                        if delete {
-                            this.delete_group(&group, cx);
-                        } else {
-                            this.ask_group(GroupAsk::Rename { old: group.clone() }, cx);
-                        }
-                    })),
+                    super::view::menu_button_pub(key, say(key, &[]), false).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.chrome.group_menu = None;
+                            if delete {
+                                this.delete_group(&group, cx);
+                            } else {
+                                this.ask_group(GroupAsk::Rename { old: group.clone() }, cx);
+                            }
+                        },
+                    )),
                 );
             }
-            out.push(deferred(anchored().position(at).child(menu)).with_priority(3).into_any_element());
+            out.push(
+                deferred(anchored().position(at).child(menu))
+                    .with_priority(3)
+                    .into_any_element(),
+            );
         }
         if let Some(dialog) = &self.chrome.dialog {
             out.push(self.dialog_view(dialog, &theme, cx).into_any_element());
@@ -1083,7 +1272,13 @@ impl Shell {
         out
     }
 
-    fn toast_clicked(&mut self, id: u64, does: ToastDoes, _window: &mut Window, cx: &mut Context<Self>) {
+    fn toast_clicked(
+        &mut self,
+        id: u64,
+        does: ToastDoes,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.chrome.toasts.retain(|t| t.id != id);
         match does {
             ToastDoes::WaitingFor(host) => self.waiting_for(host, cx),
@@ -1112,15 +1307,27 @@ impl Shell {
                 .map(|r| r.blockers.into_iter().map(|b| b.name).collect())
                 .unwrap_or_default()
         });
-        let body = if blockers.is_empty() { say("hosts.restart_nothing", &[]) } else { blockers.join("\n") };
+        let body = if blockers.is_empty() {
+            say("hosts.restart_nothing", &[])
+        } else {
+            blockers.join("\n")
+        };
         self.chrome.dialog = Some(Dialog {
             alert: Alert {
                 heading: say("hosts.restart_blockers", &[]),
                 body: Some(body),
                 entry: None,
                 responses: vec![
-                    dialogs::Response { id: "free", label: say("common.close", &[]), look: Look::Plain },
-                    dialogs::Response { id: "now", label: say("hosts.force_restart", &[]), look: Look::Destructive },
+                    dialogs::Response {
+                        id: "free",
+                        label: say("common.close", &[]),
+                        look: Look::Plain,
+                    },
+                    dialogs::Response {
+                        id: "now",
+                        label: say("hosts.force_restart", &[]),
+                        look: Look::Destructive,
+                    },
                 ],
                 default: "free",
                 close: "free",
@@ -1134,10 +1341,24 @@ impl Shell {
     // ---- a row's menu
 
     /// A row right-clicked (or several picked): its menu, at the pointer.
-    pub(super) fn open_row_menu(&mut self, item: HostItem, at: Point<Pixels>, cx: &mut Context<Self>) {
+    pub(super) fn open_row_menu(
+        &mut self,
+        item: HostItem,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         let many = self.chrome.picks.many(&item.id);
         let (menu, items) = if let Some(n) = many {
-            let items = self.chrome.picks.chosen.iter().map(|id| HostItem { host: item.host.clone(), id: id.clone() }).collect();
+            let items = self
+                .chrome
+                .picks
+                .chosen
+                .iter()
+                .map(|id| HostItem {
+                    host: item.host.clone(),
+                    id: id.clone(),
+                })
+                .collect();
             (session_menu::many_menu(n), items)
         } else {
             let settings = self.chrome.settings();
@@ -1156,7 +1377,11 @@ impl Shell {
                     host_alive: remote.alive(),
                     host_deactivated: remote.deactivated,
                     dead: !remote.alive(),
-                    host_ops: remote.info.as_ref().map(|i| i.ops.iter().flatten().cloned().collect()).unwrap_or_default(),
+                    host_ops: remote
+                        .info
+                        .as_ref()
+                        .map(|i| i.ops.iter().flatten().cloned().collect())
+                        .unwrap_or_default(),
                     top: chat.spawned_by.as_ref().is_none_or(Option::is_none),
                     unsaved: false,
                     archived: chat.archived == Some(true),
@@ -1173,7 +1398,12 @@ impl Shell {
             return;
         }
         self.menu = None;
-        self.chrome.row_menu = Some(RowMenu { items, menu, at, sub: None });
+        self.chrome.row_menu = Some(RowMenu {
+            items,
+            menu,
+            at,
+            sub: None,
+        });
         cx.notify();
     }
 
@@ -1181,13 +1411,21 @@ impl Shell {
     pub(super) fn row_clicked(&mut self, item: &HostItem, event: &ClickEvent) -> bool {
         let m = event.modifiers();
         let toggle = m.control || m.platform;
-        let order: Vec<String> = self.frame.groups.iter().flat_map(|g| g.rows.iter().map(|r| r.chat.id.clone())).collect();
+        let order: Vec<String> = self
+            .frame
+            .groups
+            .iter()
+            .flat_map(|g| g.rows.iter().map(|r| r.chat.id.clone()))
+            .collect();
         self.chrome.picks.click(&item.id, toggle, m.shift, &order);
         toggle || m.shift
     }
 
     pub(super) fn row_lit(&self, item: &HostItem) -> (bool, bool) {
-        (self.chrome.picks.lit(&item.id), self.chrome.picks.is_cut(&item.id))
+        (
+            self.chrome.picks.lit(&item.id),
+            self.chrome.picks.is_cut(&item.id),
+        )
     }
 
     fn row_menu_view(&self, menu: &RowMenu, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1208,22 +1446,26 @@ impl Shell {
                 .shadow_md()
                 .occlude()
         };
-        let entry_row = |id: SharedString, label: String, enabled: bool, ticked: bool, arrow: bool| {
-            div()
-                .id(id)
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.))
-                .h(px(30.))
-                .px(px(10.))
-                .rounded(px(6.))
-                .when(enabled, |el| el.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))))
-                .when(!enabled, |el| el.opacity(0.5))
-                .child(div().flex_1().child(label))
-                .when(ticked, |el| el.child("✓"))
-                .when(arrow, |el| el.child("›"))
-        };
+        let entry_row =
+            |id: SharedString, label: String, enabled: bool, ticked: bool, arrow: bool| {
+                div()
+                    .id(id)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(6.))
+                    .when(enabled, |el| {
+                        el.cursor_pointer()
+                            .hover(|s| s.bg(theme.foreground.opacity(0.08)))
+                    })
+                    .when(!enabled, |el| el.opacity(0.5))
+                    .child(div().flex_1().child(label))
+                    .when(ticked, |el| el.child("✓"))
+                    .when(arrow, |el| el.child("›"))
+            };
         let mut main = column("row-menu");
         let mut sub_view = None;
         for (s, section) in menu.menu.iter().enumerate() {
@@ -1233,24 +1475,49 @@ impl Shell {
             for (e, entry) in section.iter().enumerate() {
                 let _ = marks.get(s).and_then(|m| m.get(e));
                 match entry {
-                    Entry::Item { label, enabled, ticked, .. } => {
+                    Entry::Item {
+                        label,
+                        enabled,
+                        ticked,
+                        ..
+                    } => {
                         let enabled = *enabled;
                         main = main.child(
-                            entry_row(SharedString::from(format!("row-menu-{s}-{e}")), label.clone(), enabled, *ticked, false)
-                                .when(enabled, |el| {
-                                    el.on_click(cx.listener(move |this, _, _, cx| this.row_menu_pick(s, e, None, cx)))
-                                }),
+                            entry_row(
+                                SharedString::from(format!("row-menu-{s}-{e}")),
+                                label.clone(),
+                                enabled,
+                                *ticked,
+                                false,
+                            )
+                            .when(enabled, |el| {
+                                el.on_click(cx.listener(move |this, _, _, cx| {
+                                    this.row_menu_pick(s, e, None, cx)
+                                }))
+                            }),
                         );
                     }
                     Entry::Submenu { label, sections } => {
                         main = main.child(
-                            entry_row(SharedString::from(format!("row-menu-{s}-{e}")), label.clone(), true, false, true)
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            entry_row(
+                                SharedString::from(format!("row-menu-{s}-{e}")),
+                                label.clone(),
+                                true,
+                                false,
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     if let Some(menu) = this.chrome.row_menu.as_mut() {
-                                        menu.sub = if menu.sub == Some((s, e)) { None } else { Some((s, e)) };
+                                        menu.sub = if menu.sub == Some((s, e)) {
+                                            None
+                                        } else {
+                                            Some((s, e))
+                                        };
                                     }
                                     cx.notify();
-                                })),
+                                },
+                            )),
                         );
                         if menu.sub == Some((s, e)) {
                             let mut sub = column("row-submenu");
@@ -1268,9 +1535,11 @@ impl Shell {
                                                 *ticked,
                                                 false,
                                             )
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.row_menu_pick(s, e, Some((ss, ee)), cx)
-                                            })),
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    this.row_menu_pick(s, e, Some((ss, ee)), cx)
+                                                }),
+                                            ),
                                         );
                                     }
                                 }
@@ -1283,34 +1552,50 @@ impl Shell {
         }
         let at = menu.at;
         deferred(
-            anchored().position(at).snap_to_window_with_margin(px(8.)).child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_start()
-                    .gap(px(2.))
-                    .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                        this.chrome.row_menu = None;
-                        cx.notify();
-                    }))
-                    .child(main)
-                    .children(sub_view),
-            ),
+            anchored()
+                .position(at)
+                .snap_to_window_with_margin(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_start()
+                        .gap(px(2.))
+                        .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                            this.chrome.row_menu = None;
+                            cx.notify();
+                        }))
+                        .child(main)
+                        .children(sub_view),
+                ),
         )
         .with_priority(2)
     }
 
-    fn row_menu_pick(&mut self, s: usize, e: usize, sub: Option<(usize, usize)>, cx: &mut Context<Self>) {
-        let Some(menu) = self.chrome.row_menu.take() else { return };
+    fn row_menu_pick(
+        &mut self,
+        s: usize,
+        e: usize,
+        sub: Option<(usize, usize)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(menu) = self.chrome.row_menu.take() else {
+            return;
+        };
         let entry = menu.menu.get(s).and_then(|sec| sec.get(e));
         let action = match (entry, sub) {
             (Some(Entry::Item { action, .. }), None) => Some(action.clone()),
-            (Some(Entry::Submenu { sections, .. }), Some((ss, ee))) => match sections.get(ss).and_then(|p| p.get(ee)) {
-                Some(Entry::Item { action, .. }) => Some(action.clone()),
-                _ => None,
-            },
+            (Some(Entry::Submenu { sections, .. }), Some((ss, ee))) => {
+                match sections.get(ss).and_then(|p| p.get(ee)) {
+                    Some(Entry::Item { action, .. }) => Some(action.clone()),
+                    _ => None,
+                }
+            }
             (Some(Entry::Submenu { .. }), None) => {
-                self.chrome.row_menu = Some(RowMenu { sub: Some((s, e)), ..menu });
+                self.chrome.row_menu = Some(RowMenu {
+                    sub: Some((s, e)),
+                    ..menu
+                });
                 cx.notify();
                 return;
             }
@@ -1323,7 +1608,9 @@ impl Shell {
     }
 
     fn act_on(&mut self, action: Action, items: Vec<HostItem>, cx: &mut Context<Self>) {
-        let Some(first) = items.first().cloned() else { return };
+        let Some(first) = items.first().cloned() else {
+            return;
+        };
         match action {
             Action::Rename => self.ask_rename(&first, cx),
             Action::Trash => self.ask_trash(vec![first], cx),
@@ -1354,17 +1641,32 @@ impl Shell {
                 let changes = groups::move_to_group(&self.chrome.settings(), &ids, &group);
                 self.save_groups(changes, cx);
             }
-            Action::NewGroup => self.ask_group(GroupAsk::New { move_chat: Some(first.id.clone()) }, cx),
+            Action::NewGroup => self.ask_group(
+                GroupAsk::New {
+                    move_chat: Some(first.id.clone()),
+                },
+                cx,
+            ),
             Action::NewSession => {
-                let cwd = self.network.read(|app| app.session(&first).and_then(|c| c.cwd.clone().flatten()));
+                let cwd = self
+                    .network
+                    .read(|app| app.session(&first).and_then(|c| c.cwd.clone().flatten()));
                 self.new_host = Some(first.host.clone());
                 self.start(cwd.or(self.cwd.clone()), None, cx);
             }
-            Action::Rotate | Action::Demote => self.rotate(first, action == Action::Demote, false, cx),
+            Action::Rotate | Action::Demote => {
+                self.rotate(first, action == Action::Demote, false, cx)
+            }
             Action::BotSettings | Action::Access => {}
             Action::Delete => {
-                let mut hidden: Vec<Value> =
-                    self.chrome.settings().0.get("hidden_sessions").and_then(Value::as_array).cloned().unwrap_or_default();
+                let mut hidden: Vec<Value> = self
+                    .chrome
+                    .settings()
+                    .0
+                    .get("hidden_sessions")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
                 hidden.push(Value::String(first.id.clone()));
                 let mut changes = serde_json::Map::new();
                 changes.insert("hidden_sessions".into(), Value::Array(hidden));
@@ -1382,18 +1684,28 @@ impl Shell {
     }
 
     fn send_action(&mut self, item: &HostItem, action: &Action, cx: &mut Context<Self>) {
-        let Some(request) = session_menu::request(action, &item.id) else { return };
+        let Some(request) = session_menu::request(action, &item.id) else {
+            return;
+        };
         self.ask_host(item, request, cx);
     }
 
     /// A request to the chat's host; what it refuses said in a toast.
     fn ask_host(&mut self, item: &HostItem, request: Value, cx: &mut Context<Self>) {
         let op = request["op"].as_str().unwrap_or("").to_owned();
-        let Some(client) = self.network.client(&item.host) else { return };
+        let Some(client) = self.network.client(&item.host) else {
+            return;
+        };
         let host = self.network.read(|app| {
-            app.hosts.remotes.get(&item.host).map(|r| r.label().unwrap_or(&r.key).to_owned()).unwrap_or_default()
+            app.hosts
+                .remotes
+                .get(&item.host)
+                .map(|r| r.label().unwrap_or(&r.key).to_owned())
+                .unwrap_or_default()
         });
-        let task = self.runtime.spawn(async move { appwide::ask(&client, request).await });
+        let task = self
+            .runtime
+            .spawn(async move { appwide::ask(&client, request).await });
         cx.spawn(async move |weak, cx| {
             let said = match task.await {
                 Ok(Ok(reply)) => session_menu::refused(&reply, &host, &op),
@@ -1414,10 +1726,22 @@ impl Shell {
         let request = if anyway {
             session_menu::rotate_anyway_request(&item.id, demote)
         } else {
-            session_menu::request(if demote { &Action::Demote } else { &Action::Rotate }, &item.id).unwrap_or_default()
+            session_menu::request(
+                if demote {
+                    &Action::Demote
+                } else {
+                    &Action::Rotate
+                },
+                &item.id,
+            )
+            .unwrap_or_default()
         };
-        let Some(client) = self.network.client(&item.host) else { return };
-        let task = self.runtime.spawn(async move { appwide::ask(&client, request).await });
+        let Some(client) = self.network.client(&item.host) else {
+            return;
+        };
+        let task = self
+            .runtime
+            .spawn(async move { appwide::ask(&client, request).await });
         cx.spawn(async move |weak, cx| {
             let Ok(Ok(reply)) = task.await else { return };
             let _ = weak.update(cx, |this, cx| {
@@ -1471,13 +1795,25 @@ impl Shell {
         let Some((current, bot)) = self.network.read(|app| {
             app.session(item).map(|chat| {
                 let bot = chat.bot.as_ref().and_then(Option::as_ref);
-                (bot.map(|b| b.name.clone()).unwrap_or_else(|| client_core::desktop::chat_title(chat)), bot.is_some())
+                (
+                    bot.map(|b| b.name.clone())
+                        .unwrap_or_else(|| client_core::desktop::chat_title(chat)),
+                    bot.is_some(),
+                )
             })
         }) else {
             return;
         };
         let alert = dialogs::rename(&current, bot);
-        self.alert_with_entry(alert, DialogFor::Rename { item: item.clone(), current, bot }, cx);
+        self.alert_with_entry(
+            alert,
+            DialogFor::Rename {
+                item: item.clone(),
+                current,
+                bot,
+            },
+            cx,
+        );
     }
 
     fn ask_trash(&mut self, items: Vec<HostItem>, cx: &mut Context<Self>) {
@@ -1489,8 +1825,14 @@ impl Shell {
                 let remote = app.hosts.remotes.get(&item.host)?;
                 let chat = remote.chats.iter().find(|c| c.id == item.id)?;
                 Some(TrashWhat {
-                    name: chat.bot.as_ref().and_then(Option::as_ref).map(|b| b.name.clone()).or_else(|| chat.title.clone().flatten()),
-                    host: (!remote.mine()).then(|| remote.label().unwrap_or(&remote.key).to_owned()),
+                    name: chat
+                        .bot
+                        .as_ref()
+                        .and_then(Option::as_ref)
+                        .map(|b| b.name.clone())
+                        .or_else(|| chat.title.clone().flatten()),
+                    host: (!remote.mine())
+                        .then(|| remote.label().unwrap_or(&remote.key).to_owned()),
                     copies: 0,
                     codex: session_menu::on_codex(chat),
                 })
@@ -1499,7 +1841,11 @@ impl Shell {
             };
             dialogs::trash(&what)
         };
-        self.chrome.dialog = Some(Dialog { alert, input: None, then: DialogFor::Trash(items) });
+        self.chrome.dialog = Some(Dialog {
+            alert,
+            input: None,
+            then: DialogFor::Trash(items),
+        });
         cx.notify();
     }
 
@@ -1525,7 +1871,9 @@ impl Shell {
         let settings = self.chrome.settings();
         let before = groups::GroupState::of(&settings);
         let members = self.group_members(group);
-        let Some(changes) = groups::delete_group(&settings, group, &members) else { return };
+        let Some(changes) = groups::delete_group(&settings, group, &members) else {
+            return;
+        };
         self.save_groups(changes, cx);
         self.chrome.toast(
             say("sidebar.group_deleted", &[("name", group.into())]),
@@ -1535,12 +1883,22 @@ impl Shell {
     }
 
     fn answer(&mut self, response: &str, cx: &mut Context<Self>) {
-        let Some(dialog) = self.chrome.dialog.take() else { return };
-        let typed = dialog.input.as_ref().map(|i| i.read(cx).value().to_string()).unwrap_or_default();
+        let Some(dialog) = self.chrome.dialog.take() else {
+            return;
+        };
+        let typed = dialog
+            .input
+            .as_ref()
+            .map(|i| i.read(cx).value().to_string())
+            .unwrap_or_default();
         match dialog.then {
             DialogFor::Rename { item, current, bot } => {
                 if let Some(name) = dialogs::renamed(response, &typed, &current) {
-                    self.ask_host(&item, session_menu::rename_request(&item.id, &name, bot), cx);
+                    self.ask_host(
+                        &item,
+                        session_menu::rename_request(&item.id, &name, bot),
+                        cx,
+                    );
                 }
             }
             DialogFor::Trash(items) => {
@@ -1556,17 +1914,24 @@ impl Shell {
                     let settings = self.chrome.settings();
                     match &ask {
                         GroupAsk::New { move_chat } => {
-                            let mut changes = groups::make_group(&settings, &name).unwrap_or_default();
+                            let mut changes =
+                                groups::make_group(&settings, &name).unwrap_or_default();
                             if let Some(id) = move_chat {
                                 let mut after = settings.clone();
                                 after.0.extend(changes.clone());
-                                changes.extend(groups::move_to_group(&after, std::slice::from_ref(id), &name));
+                                changes.extend(groups::move_to_group(
+                                    &after,
+                                    std::slice::from_ref(id),
+                                    &name,
+                                ));
                             }
                             self.save_groups(changes, cx);
                         }
                         GroupAsk::Rename { old } => {
                             let members = self.group_members(old);
-                            if let Some(changes) = groups::rename_group(&settings, old, &name, &members) {
+                            if let Some(changes) =
+                                groups::rename_group(&settings, old, &name, &members)
+                            {
                                 self.save_groups(changes, cx);
                             }
                         }
@@ -1578,14 +1943,21 @@ impl Shell {
                     self.rotate(item, demote, true, cx);
                 }
             }
-            DialogFor::WaitingFor(host) => self.send_restart(&host, if response == "now" { "now" } else { "free" }),
+            DialogFor::WaitingFor(host) => {
+                self.send_restart(&host, if response == "now" { "now" } else { "free" })
+            }
         }
         cx.notify();
     }
 
     /// An alert as libadwaita draws one: a card in the middle over a shade, its heading, its text, its field, and its
     /// answers in a row along its foot.
-    fn dialog_view(&self, dialog: &Dialog, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn dialog_view(
+        &self,
+        dialog: &Dialog,
+        theme: &gpui_component::Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let alert = &dialog.alert;
         let mut answers = div().flex().flex_row().gap(px(12.)).pt(px(24.));
         for response in &alert.responses {
@@ -1634,9 +2006,25 @@ impl Shell {
                     .flex_col()
                     .items_center()
                     .gap(px(10.))
-                    .child(div().text_size(px(20.)).font_weight(FontWeight::BOLD).text_center().child(alert.heading.clone()))
-                    .children(alert.body.clone().map(|body| div().text_center().child(body)))
-                    .children(dialog.input.as_ref().map(|input| div().w_full().pt(px(6.)).child(Input::new(input))))
+                    .child(
+                        div()
+                            .text_size(px(20.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_center()
+                            .child(alert.heading.clone()),
+                    )
+                    .children(
+                        alert
+                            .body
+                            .clone()
+                            .map(|body| div().text_center().child(body)),
+                    )
+                    .children(
+                        dialog
+                            .input
+                            .as_ref()
+                            .map(|input| div().w_full().pt(px(6.)).child(Input::new(input))),
+                    )
                     .child(answers.w_full()),
             )
     }
@@ -1648,7 +2036,9 @@ fn desktop_title(chat: &client_core::wire::types::Session) -> String {
 
 /// This process replaced by a fresh one on the new version, with the arguments it was started with.
 fn restart_app() {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(unix)]
     {
@@ -1663,7 +2053,11 @@ fn restart_app() {
 }
 
 /// What the Groups filter has under its list: Group by and New Group….
-pub(super) fn groups_extra(shell: &Shell, entries: gpui::Stateful<Div>, cx: &mut Context<Shell>) -> gpui::Stateful<Div> {
+pub(super) fn groups_extra(
+    shell: &Shell,
+    entries: gpui::Stateful<Div>,
+    cx: &mut Context<Shell>,
+) -> gpui::Stateful<Div> {
     let theme = cx.theme().clone();
     let by = shell.chrome.grouped_by;
     let mut entries = entries
@@ -1679,23 +2073,37 @@ pub(super) fn groups_extra(shell: &Shell, entries: gpui::Stateful<Div>, cx: &mut
         );
     for choice in [GroupBy::Folder, GroupBy::Created, GroupBy::Updated] {
         entries = entries.child(
-            super::view::menu_button_pub(SharedString::from(format!("by-{}", choice.key())), choice.label(), choice == by)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let _ = this.chrome.save(choice.saved());
-                    this.refresh(cx);
-                })),
+            super::view::menu_button_pub(
+                SharedString::from(format!("by-{}", choice.key())),
+                choice.label(),
+                choice == by,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let _ = this.chrome.save(choice.saved());
+                this.refresh(cx);
+            })),
         );
     }
     entries
         .child(div().h(px(1.)).my(px(4.)).bg(theme.border))
         .child(
-            super::view::menu_button_pub("new-group", say("sidebar.new_group_ellipsis", &[]), false)
-                .on_click(cx.listener(|this, _, _, cx| this.ask_group(GroupAsk::New { move_chat: None }, cx))),
+            super::view::menu_button_pub(
+                "new-group",
+                say("sidebar.new_group_ellipsis", &[]),
+                false,
+            )
+            .on_click(
+                cx.listener(|this, _, _, cx| this.ask_group(GroupAsk::New { move_chat: None }, cx)),
+            ),
         )
 }
 
 /// A group's row in the Groups filter: right-click for Rename Group… / Delete Group (not Desktop or No group).
-pub(super) fn group_row_menu<E: InteractiveElement>(row: E, group: &str, cx: &mut Context<Shell>) -> E {
+pub(super) fn group_row_menu<E: InteractiveElement>(
+    row: E,
+    group: &str,
+    cx: &mut Context<Shell>,
+) -> E {
     if group.is_empty() || group == groups::desktop_group() {
         return row;
     }

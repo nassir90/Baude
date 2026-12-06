@@ -130,7 +130,9 @@ impl PickList {
             let mut rest = at.borrow_mut();
             match *rest {
                 None => *rest = Some((x, y)),
-                Some((rx, ry)) if (x - rx).abs() + (y - ry).abs() > 2.0 => target.set_can_target(true),
+                Some((rx, ry)) if (x - rx).abs() + (y - ry).abs() > 2.0 => {
+                    target.set_can_target(true)
+                }
                 _ => {}
             }
         });
@@ -170,7 +172,14 @@ impl PickList {
     }
 
     /// rows shown, at picked (None: none), note under them; coming: more on their way; up, pointing at pointing_to.
-    pub fn show(&self, rows: Vec<Row>, at: Option<usize>, note: &str, coming: bool, pointing_to: Option<gdk::Rectangle>) {
+    pub fn show(
+        &self,
+        rows: Vec<Row>,
+        at: Option<usize>,
+        note: &str,
+        coming: bool,
+        pointing_to: Option<gdk::Rectangle>,
+    ) {
         let n = rows.len();
         *self.rows.borrow_mut() = rows;
         let names: Vec<String> = (0..n).map(|i| i.to_string()).collect();
@@ -189,7 +198,8 @@ impl PickList {
         match at.filter(|_| n > 0) {
             Some(i) => {
                 self.selection.set_selected(i as u32);
-                self.list.scroll_to(i as u32, gtk::ListScrollFlags::NONE, None);
+                self.list
+                    .scroll_to(i as u32, gtk::ListScrollFlags::NONE, None);
             }
             None => self.selection.set_selected(gtk::INVALID_LIST_POSITION),
         }
@@ -247,10 +257,15 @@ impl PickList {
 
     /// Where a list over view points: its left side at the character at offset (the / or @ that began it), 10px
     /// above the box (PickList.over).
-    pub fn over(view: &gtk::TextView, offset: usize, card: &impl IsA<gtk::Widget>) -> gdk::Rectangle {
+    pub fn over(
+        view: &gtk::TextView,
+        offset: usize,
+        card: &impl IsA<gtk::Widget>,
+    ) -> gdk::Rectangle {
         let buffer = view.buffer();
         let (strong, _) = view.cursor_locations(Some(&buffer.iter_at_offset(offset as i32)));
-        let (x, _) = view.buffer_to_window_coords(gtk::TextWindowType::Widget, strong.x(), strong.y());
+        let (x, _) =
+            view.buffer_to_window_coords(gtk::TextWindowType::Widget, strong.x(), strong.y());
         let at = view
             .compute_point(card, &graphene::Point::new(x as f32, 0.0))
             .map_or(0, |p| p.x().round() as i32);
@@ -268,7 +283,12 @@ impl PickList {
 /// A row as every list of names shows it (widgets.RefRow): its logo, its name, a dim line about it.
 fn ref_row() -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    row.append(&gtk::Image::builder().pixel_size(16).valign(gtk::Align::Center).build());
+    row.append(
+        &gtk::Image::builder()
+            .pixel_size(16)
+            .valign(gtk::Align::Center)
+            .build(),
+    );
     row.append(
         &gtk::Label::builder()
             .xalign(0.0)
@@ -304,7 +324,12 @@ fn show_row(row: &gtk::Box, item: &Row) {
         }
         None => icon.set_icon_name(None),
     }
-    let words: Vec<&str> = item.words.iter().map(String::as_str).filter(|w| !w.is_empty()).collect();
+    let words: Vec<&str> = item
+        .words
+        .iter()
+        .map(String::as_str)
+        .filter(|w| !w.is_empty())
+        .collect();
     lit(&name, &item.name, &words, true);
     name.set_tooltip_text((item.name.chars().count() > 36).then_some(item.name.as_str()));
     lit(&about, &item.about, &words, false);
@@ -364,7 +389,10 @@ fn links_folder() -> Option<PathBuf> {
             continue;
         };
         if path.extension().is_some_and(|e| e == "svg") {
-            let _ = std::fs::copy(&path, folder.join(format!("baude-link-{stem}-symbolic.svg")));
+            let _ = std::fs::copy(
+                &path,
+                folder.join(format!("baude-link-{stem}-symbolic.svg")),
+            );
         }
     }
     let display = gdk::Display::default()?;

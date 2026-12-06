@@ -119,7 +119,11 @@ pub fn after_send(base: &str, typed: &str, now: &str) -> String {
     let mine: String = if base.is_empty() {
         typed.to_owned()
     } else {
-        t[start..t.len() - end].iter().collect::<String>().trim().to_owned()
+        t[start..t.len() - end]
+            .iter()
+            .collect::<String>()
+            .trim()
+            .to_owned()
     };
     [now, mine.as_str()]
         .into_iter()
@@ -230,7 +234,12 @@ impl BoxDraft {
 
     /// The box's host gone (or back: hosted): saves stop going, or what's been typed since it last took one is saved,
     /// else d, what it has, put in if it's had a write since (reattached).
-    pub fn reattached(&mut self, hosted: bool, d: Option<&Value>, boxed: &mut dyn DraftBox) -> Vec<Do> {
+    pub fn reattached(
+        &mut self,
+        hosted: bool,
+        d: Option<&Value>,
+        boxed: &mut dyn DraftBox,
+    ) -> Vec<Do> {
         self.hosted = hosted && self.hd.key.is_some();
         if !self.hosted {
             return vec![];
@@ -268,9 +277,7 @@ impl BoxDraft {
         if !text.trim().is_empty() {
             hd.sent = None;
             hd.typed_in = hd.epoch;
-        } else if let Some(send) =
-            send.filter(|s| hd.sent.as_ref().is_none_or(|(id, _)| id != s))
-        {
+        } else if let Some(send) = send.filter(|s| hd.sent.as_ref().is_none_or(|(id, _)| id != s)) {
             hd.sent = Some((send.to_owned(), hd.epoch));
             hd.epoch += 1;
             hd.base.clear();
@@ -359,11 +366,17 @@ impl BoxDraft {
 
     /// A save's reply (draft_saved, or an error; a dropped connection: Value::Null). Left: the box was left since, and
     /// its host took the save: (key, text) to mark clean.
-    pub fn saved(&mut self, ticket: Ticket, reply: &Value, boxed: &mut dyn DraftBox) -> (Left, Vec<Do>) {
+    pub fn saved(
+        &mut self,
+        ticket: Ticket,
+        reply: &Value,
+        boxed: &mut dyn DraftBox,
+    ) -> (Left, Vec<Do>) {
         let mine = ticket.open == self.open;
         let took = reply["op"] == "draft_saved";
         let stale = reply["code"] == STALE && reply["draft"].is_object();
-        let again = took && ticket.sent.is_some() && reply["draft"]["head"].as_str() != Some(&self.head);
+        let again =
+            took && ticket.sent.is_some() && reply["draft"]["head"].as_str() != Some(&self.head);
         if !mine {
             return (took.then(|| (ticket.key, ticket.text)), vec![]);
         }
@@ -545,11 +558,24 @@ mod tests {
     fn opens_with_its_hosts_draft_and_saves_typing() {
         let mut b = Box1::default();
         let mut d = BoxDraft::new("session");
-        assert!(d.open(Some("s"), true, Some(&draft("hello", 3, 0, "x")), false, 0, "", &mut b).is_empty());
+        assert!(
+            d.open(
+                Some("s"),
+                true,
+                Some(&draft("hello", 3, 0, "x")),
+                false,
+                0,
+                "",
+                &mut b
+            )
+            .is_empty()
+        );
         assert_eq!(b.text, "hello");
         b.text = "hello there".into();
         let dos = d.typed(None, &mut b);
-        let Do::Timer { id, ms } = dos[0] else { panic!() };
+        let Do::Timer { id, ms } = dos[0] else {
+            panic!()
+        };
         assert_eq!(ms, SAVE_MS);
         let (message, ticket) = save_of(d.fire(id, &mut b));
         assert_eq!(message["text"], "hello there");
@@ -563,9 +589,19 @@ mod tests {
     fn anothers_edit_held_while_dirty_then_put_in() {
         let mut b = Box1::default();
         let mut d = BoxDraft::new("session");
-        d.open(Some("s"), true, Some(&draft("a", 1, 0, "x")), false, 0, "", &mut b);
+        d.open(
+            Some("s"),
+            true,
+            Some(&draft("a", 1, 0, "x")),
+            false,
+            0,
+            "",
+            &mut b,
+        );
         b.text = "ab".into();
-        let Do::Timer { id, .. } = d.typed(None, &mut b)[0] else { panic!() };
+        let Do::Timer { id, .. } = d.typed(None, &mut b)[0] else {
+            panic!()
+        };
         d.came(&draft("other", 2, 0, "y"), &mut b);
         assert_eq!(b.text, "ab"); // (held: this box's typing isn't taken yet)
         let (_, ticket) = save_of(d.fire(id, &mut b));
@@ -581,15 +617,27 @@ mod tests {
     fn a_lost_save_retried_1_2_4_seconds_and_never_replaced() {
         let mut b = Box1::default();
         let mut d = BoxDraft::new("session");
-        d.open(Some("s"), true, Some(&draft("", 1, 0, "x")), false, 0, "", &mut b);
+        d.open(
+            Some("s"),
+            true,
+            Some(&draft("", 1, 0, "x")),
+            false,
+            0,
+            "",
+            &mut b,
+        );
         b.text = "mine".into();
-        let Do::Timer { id, .. } = d.typed(None, &mut b)[0] else { panic!() };
+        let Do::Timer { id, .. } = d.typed(None, &mut b)[0] else {
+            panic!()
+        };
         let (_, ticket) = save_of(d.fire(id, &mut b));
         let mut waits = vec![];
         let mut ticket = ticket;
         for _ in 0..3 {
             let dos = d.saved(ticket, &Value::Null, &mut b).1;
-            let Do::Timer { id, ms } = dos[0] else { panic!() };
+            let Do::Timer { id, ms } = dos[0] else {
+                panic!()
+            };
             waits.push(ms);
             d.came(&draft("theirs", 9, 0, "y"), &mut b);
             assert_eq!(b.text, "mine");
@@ -606,7 +654,9 @@ mod tests {
         let mut d = BoxDraft::new("session");
         d.open(Some("s"), true, None, false, 0, "", &mut b);
         b.text = "x".repeat(10);
-        let Do::Timer { id, .. } = d.typed(None, &mut b)[0] else { panic!() };
+        let Do::Timer { id, .. } = d.typed(None, &mut b)[0] else {
+            panic!()
+        };
         let (_, ticket) = save_of(d.fire(id, &mut b));
         let refused = json!({"op": "error", "code": INVALID});
         assert!(d.saved(ticket, &refused, &mut b).1.is_empty());
@@ -618,14 +668,28 @@ mod tests {
     fn a_send_empties_it_once_and_what_was_sent_never_comes_back() {
         let mut b = Box1::default();
         let mut d = BoxDraft::new("session");
-        d.open(Some("s"), true, Some(&draft("hi", 1, 0, "x")), false, 0, "", &mut b);
+        d.open(
+            Some("s"),
+            true,
+            Some(&draft("hi", 1, 0, "x")),
+            false,
+            0,
+            "",
+            &mut b,
+        );
         b.text.clear();
-        let Do::Timer { id, ms } = d.typed(Some("send-1"), &mut b)[0] else { panic!() };
+        let Do::Timer { id, ms } = d.typed(Some("send-1"), &mut b)[0] else {
+            panic!()
+        };
         assert_eq!(ms, 0);
         let (message, ticket) = save_of(d.fire(id, &mut b));
         assert_eq!(message["sent"], "send-1");
         assert_eq!(message["epoch"], 0);
-        d.saved(ticket, &json!({"op": "draft_saved", "draft": draft("", 2, 1, d.head())}), &mut b);
+        d.saved(
+            ticket,
+            &json!({"op": "draft_saved", "draft": draft("", 2, 1, d.head())}),
+            &mut b,
+        );
         // (another head's write from before the send: dropped)
         d.came(&draft("hi", 3, 0, "y"), &mut b);
         assert_eq!(b.text, "");
@@ -635,7 +699,15 @@ mod tests {
     fn typing_from_before_anothers_send_keeps_only_its_own() {
         let mut b = Box1::default();
         let mut d = BoxDraft::new("session");
-        d.open(Some("s"), true, Some(&draft("sent text", 1, 0, "x")), false, 0, "", &mut b);
+        d.open(
+            Some("s"),
+            true,
+            Some(&draft("sent text", 1, 0, "x")),
+            false,
+            0,
+            "",
+            &mut b,
+        );
         b.text = "sent text more".into();
         d.typed(None, &mut b);
         d.came(&draft("", 2, 1, "y"), &mut b);
@@ -644,14 +716,32 @@ mod tests {
 
     #[test]
     fn a_dirty_copy_reopened_is_saved_over_its_hosts() {
-        let mut b = Box1 { text: "kept".into() };
+        let mut b = Box1 {
+            text: "kept".into(),
+        };
         let mut d = BoxDraft::new("session");
-        let dos = d.open(Some("s"), true, Some(&draft("old", 1, 0, "x")), true, 0, "old", &mut b);
+        let dos = d.open(
+            Some("s"),
+            true,
+            Some(&draft("old", 1, 0, "x")),
+            true,
+            0,
+            "old",
+            &mut b,
+        );
         assert_eq!(save_of(dos).0["text"], "kept");
         // (clean: its host's in the box at once, as after a restart)
         let mut b = Box1::default();
         let mut d = BoxDraft::new("session");
-        d.open(Some("s"), true, Some(&draft("host's", 1, 0, "x")), false, 0, "", &mut b);
+        d.open(
+            Some("s"),
+            true,
+            Some(&draft("host's", 1, 0, "x")),
+            false,
+            0,
+            "",
+            &mut b,
+        );
         assert_eq!(b.text, "host's");
     }
 }

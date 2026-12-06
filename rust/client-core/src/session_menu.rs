@@ -114,7 +114,10 @@ fn is_bot(chat: &Session) -> bool {
 
 fn program(model: Option<&str>) -> &'static str {
     let model = model.unwrap_or("").to_lowercase();
-    if model.starts_with("gpt") || model.contains("codex") || model.starts_with('o') && model[1..].starts_with(char::is_numeric) {
+    if model.starts_with("gpt")
+        || model.contains("codex")
+        || model.starts_with('o') && model[1..].starts_with(char::is_numeric)
+    {
         "codex"
     } else if model.starts_with("pi:") || model.starts_with("pi/") {
         "pi"
@@ -153,14 +156,23 @@ pub fn can_rotate(info: &RowInfo, chat: &Session) -> bool {
 
 /// A host's chat at a turn (working or waiting).
 pub fn working(chat: &Session) -> bool {
-    matches!(chat.state, Some(SessionState::Working | SessionState::Waiting))
+    matches!(
+        chat.state,
+        Some(SessionState::Working | SessionState::Waiting)
+    )
 }
 
 /// The menu for several chats picked (#856): Archive N Chats, Move N Chats to Trash…, Cut.
 pub fn many_menu(n: usize) -> Menu {
     vec![vec![
-        Entry::item(say("sidebar.archive_n", &[("n", n.into())]), Action::ArchiveMany),
-        Entry::item(say("sidebar.trash_n", &[("n", n.into())]), Action::TrashMany),
+        Entry::item(
+            say("sidebar.archive_n", &[("n", n.into())]),
+            Action::ArchiveMany,
+        ),
+        Entry::item(
+            say("sidebar.trash_n", &[("n", n.into())]),
+            Action::TrashMany,
+        ),
         Entry::item(say("sidebar.cut", &[]), Action::Cut),
     ]]
 }
@@ -185,7 +197,10 @@ pub fn group_submenu(info: &RowInfo) -> Entry {
         label: say("sidebar.move_to_group", &[]),
         sections: vec![
             groups,
-            vec![Entry::item(say("sidebar.new_group_ellipsis", &[]), Action::NewGroup)],
+            vec![Entry::item(
+                say("sidebar.new_group_ellipsis", &[]),
+                Action::NewGroup,
+            )],
         ],
     }
 }
@@ -252,13 +267,23 @@ pub fn row_menu(info: &RowInfo) -> Menu {
         items.insert(at + 1, (label("sidebar.demote"), Some(Action::Demote)));
     }
     if !info.dead && !info.unsaved && (!info.remote || info.host_alive && !info.host_deactivated) {
-        items.insert(1.min(items.len()), (label("sidebar.new_session"), Some(Action::NewSession)));
+        items.insert(
+            1.min(items.len()),
+            (label("sidebar.new_session"), Some(Action::NewSession)),
+        );
     }
     if info.remote && !info.dead && info.host_alive && chat.taken_up != Some(false) {
         let at = items.len() - 1;
         items.insert(at, (label("access.title"), Some(Action::Access)));
     }
-    if chat.bot_child_archive_at.as_ref().is_some_and(Option::is_some) && info.remote && !info.dead && info.host_alive {
+    if chat
+        .bot_child_archive_at
+        .as_ref()
+        .is_some_and(Option::is_some)
+        && info.remote
+        && !info.dead
+        && info.host_alive
+    {
         let at = items
             .iter()
             .position(|(_, a)| matches!(a, Some(Action::Archive | Action::Unarchive)))
@@ -266,12 +291,19 @@ pub fn row_menu(info: &RowInfo) -> Menu {
         items.insert(at, (label("sidebar.persist"), Some(Action::Persist)));
     }
     if bot && info.cut > 0 && info.remote && takes(info, "nest") {
-        items.insert(1, (say("sidebar.paste_n", &[("n", info.cut.into())]), Some(Action::Paste)));
+        items.insert(
+            1,
+            (
+                say("sidebar.paste_n", &[("n", info.cut.into())]),
+                Some(Action::Paste),
+            ),
+        );
     }
     let entry = |(label, action): (String, Option<Action>)| match action {
         None => group_submenu(info),
         Some(action) => Entry::Item {
-            enabled: !(active && matches!(action, Action::Archive | Action::Rotate | Action::Demote)),
+            enabled: !(active
+                && matches!(action, Action::Archive | Action::Rotate | Action::Demote)),
             label,
             action,
             ticked: false,
@@ -287,7 +319,10 @@ pub fn row_menu(info: &RowInfo) -> Menu {
 /// a Chat; Demote, Rotate; Move to Group ▸, Access…, Stop; Archive, Move to Trash….
 fn bot_menu(entries: Vec<Entry>) -> Menu {
     let find = |action: &Action| {
-        entries.iter().find(|e| matches!(e, Entry::Item { action: a, .. } if a == action)).cloned()
+        entries
+            .iter()
+            .find(|e| matches!(e, Entry::Item { action: a, .. } if a == action))
+            .cloned()
     };
     let pick = |actions: &[Action]| -> Vec<Entry> { actions.iter().filter_map(&find).collect() };
     let mut edit = Vec::new();
@@ -295,7 +330,10 @@ fn bot_menu(entries: Vec<Entry>) -> Menu {
         edit.push(rename);
     }
     if find(&Action::BotSettings).is_some() {
-        edit.push(Entry::item(say("sidebar.change_photo", &[]), Action::BotSettings));
+        edit.push(Entry::item(
+            say("sidebar.change_photo", &[]),
+            Action::BotSettings,
+        ));
     }
     let mut second = pick(&[Action::NewSession, Action::BotSettings]);
     if !edit.is_empty() {
@@ -316,7 +354,13 @@ fn bot_menu(entries: Vec<Entry>) -> Menu {
         second,
         pick(&[Action::Demote, Action::Rotate]),
         moves,
-        pick(&[Action::Persist, Action::Archive, Action::Unarchive, Action::Trash, Action::Delete]),
+        pick(&[
+            Action::Persist,
+            Action::Archive,
+            Action::Unarchive,
+            Action::Trash,
+            Action::Delete,
+        ]),
     ];
     sections.into_iter().filter(|s| !s.is_empty()).collect()
 }
@@ -333,9 +377,10 @@ pub fn mnemonics(labels: &[&str]) -> Vec<Option<usize>> {
             let words = (0..chars.len()).filter(|&i| {
                 chars[i].is_alphanumeric() && (i == 0 || !chars[i - 1].is_alphanumeric())
             });
-            let at = words
-                .chain(0..chars.len())
-                .find(|&i| chars[i].is_alphanumeric() && !taken.contains(&chars[i].to_lowercase().next().unwrap_or(chars[i])));
+            let at = words.chain(0..chars.len()).find(|&i| {
+                chars[i].is_alphanumeric()
+                    && !taken.contains(&chars[i].to_lowercase().next().unwrap_or(chars[i]))
+            });
             if let Some(i) = at {
                 taken.insert(chars[i].to_lowercase().next().unwrap_or(chars[i]));
             }
@@ -375,7 +420,12 @@ pub fn by_key(menu: &[Vec<Entry>], key: char) -> Option<(usize, usize)> {
     for (s, section) in menu.iter().enumerate() {
         for (e, entry) in section.iter().enumerate() {
             if let Some(at) = keys[s][e]
-                && entry.label().chars().nth(at).and_then(|c| c.to_lowercase().next()) == Some(key)
+                && entry
+                    .label()
+                    .chars()
+                    .nth(at)
+                    .and_then(|c| c.to_lowercase().next())
+                    == Some(key)
             {
                 return Some((s, e));
             }
@@ -435,19 +485,30 @@ pub fn refused(reply: &Value, host: &str, op: &str) -> Option<String> {
         .unwrap_or("?")
         .to_owned();
     Some(match op {
-        "rename" => say("sidebar.host_didnt_rename", &[("host", host.into()), ("why", why.into())]),
+        "rename" => say(
+            "sidebar.host_didnt_rename",
+            &[("host", host.into()), ("why", why.into())],
+        ),
         "bot" => say("bot_settings.failed", &[("why", why.into())]),
-        "start" => say("new_session.host_refused", &[("host", host.into()), ("why", why.into())]),
+        "start" => say(
+            "new_session.host_refused",
+            &[("host", host.into()), ("why", why.into())],
+        ),
         _ => say(
             "trash.host_refused",
-            &[("host", host.into()), ("op", op.into()), ("why", why.into())],
+            &[
+                ("host", host.into()),
+                ("op", op.into()),
+                ("why", why.into()),
+            ],
         ),
     })
 }
 
 /// A rotate refused as the Bot's listed running something in the background: what it says it runs.
 pub fn background_running(reply: &Value) -> Option<String> {
-    (reply["code"] == "background_running").then(|| reply["detail"].as_str().unwrap_or("").to_owned())
+    (reply["code"] == "background_running")
+        .then(|| reply["detail"].as_str().unwrap_or("").to_owned())
 }
 
 /// The picks of several rows (#856): Ctrl/⌘-click adds or takes one out, Shift-click the run from the last picked,
@@ -511,7 +572,9 @@ impl Picks {
 
 /// Paste: each chat cut put under a Bot (nest, one request a chat), those on another host left out (said).
 pub fn paste_requests(bot: &str, cut: &[String]) -> Vec<Value> {
-    cut.iter().map(|id| json!({"op": "nest", "session": id, "under": bot})).collect()
+    cut.iter()
+        .map(|id| json!({"op": "nest", "session": id, "under": bot}))
+        .collect()
 }
 
 #[cfg(test)]
@@ -523,7 +586,9 @@ mod tests {
     }
 
     fn labels(menu: &Menu) -> Vec<Vec<String>> {
-        menu.iter().map(|s| s.iter().map(|e| e.label().to_owned()).collect()).collect()
+        menu.iter()
+            .map(|s| s.iter().map(|e| e.label().to_owned()).collect())
+            .collect()
     }
 
     fn host_info(c: &Session) -> RowInfo<'_> {
@@ -533,7 +598,10 @@ mod tests {
             host_alive: true,
             host_ops: ["bot", "rotate", "nest"].map(String::from).into(),
             top: true,
-            groups: vec![("Work".into(), "Work".into()), (String::new(), "No group".into())],
+            groups: vec![
+                ("Work".into(), "Work".into()),
+                (String::new(), "No group".into()),
+            ],
             ..Default::default()
         }
     }
@@ -547,7 +615,13 @@ mod tests {
         });
         assert_eq!(
             labels(&menu),
-            [["Rename", "New session", "Move to Group", "Archive", "Move to Trash"]]
+            [[
+                "Rename",
+                "New session",
+                "Move to Group",
+                "Archive",
+                "Move to Trash"
+            ]]
         );
     }
 
@@ -556,7 +630,15 @@ mod tests {
         let c = chat(json!({"id": "a", "model": "claude-opus-4-7"}));
         assert_eq!(
             labels(&row_menu(&host_info(&c))),
-            [["Rename", "New session", "Promote", "Move to Group", "Archive", "Access", "Move to Trash"]]
+            [[
+                "Rename",
+                "New session",
+                "Promote",
+                "Move to Group",
+                "Archive",
+                "Access",
+                "Move to Trash"
+            ]]
         );
         let busy = chat(json!({"id": "a", "state": "working", "model": "claude-opus-4-7"}));
         let menu = row_menu(&host_info(&busy));
@@ -572,7 +654,12 @@ mod tests {
         assert_eq!(
             labels(&menu),
             [
-                vec!["New session", "Bot Settings", "Edit", "Turn Back into a Chat"],
+                vec![
+                    "New session",
+                    "Bot Settings",
+                    "Edit",
+                    "Turn Back into a Chat"
+                ],
                 vec!["Demote", "Rotate"],
                 vec!["Move to Group", "Access"],
                 vec!["Archive", "Move to Trash"],
@@ -604,7 +691,10 @@ mod tests {
         assert_eq!(keys, [Some(0), Some(0), Some(0), Some(5)]);
         assert_eq!(marked("Move to Trash", Some(5)), "Move _to Trash");
         let c = chat(json!({"id": "a"}));
-        let menu = row_menu(&RowInfo { chat: Some(&c), ..Default::default() });
+        let menu = row_menu(&RowInfo {
+            chat: Some(&c),
+            ..Default::default()
+        });
         assert_eq!(by_key(&menu, 'a'), Some((0, 3)));
     }
 
@@ -623,8 +713,14 @@ mod tests {
     #[test]
     fn refusals_are_said() {
         let reply = json!({"op": "error", "detail": "busy"});
-        assert_eq!(refused(&reply, "box", "archive").unwrap(), "box didn't archive it: busy");
+        assert_eq!(
+            refused(&reply, "box", "archive").unwrap(),
+            "box didn't archive it: busy"
+        );
         assert!(refused(&json!({"op": "rotated"}), "box", "rotate").is_none());
-        assert_eq!(background_running(&json!({"code": "background_running", "detail": "npm"})).unwrap(), "npm");
+        assert_eq!(
+            background_running(&json!({"code": "background_running", "detail": "npm"})).unwrap(),
+            "npm"
+        );
     }
 }

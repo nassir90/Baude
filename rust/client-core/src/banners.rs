@@ -44,7 +44,11 @@ impl Stop {
     /// How a host stopping (or restarting) says it, under name (baudelib.client.stopping_line).
     pub fn said(&self, name: &str) -> String {
         let host = || ("host", Arg::from(name));
-        let verb = if self.restart { "restarting" } else { "stopping" };
+        let verb = if self.restart {
+            "restarting"
+        } else {
+            "stopping"
+        };
         match (self.left, self.procs) {
             (Some(left), total) if left > 0 => say(
                 &format!("host_status.{verb}_left"),
@@ -224,7 +228,8 @@ pub const DOTS_STEP_MS: u64 = 350;
 pub fn chat_banner(inputs: &BannerInputs) -> Option<Banner> {
     let host = inputs.host.as_ref();
     let stopping = host.and_then(HostSaid::stopping_said);
-    let gone = host.is_some_and(|h| inputs.viewing && h.reach != Reach::Alive) || stopping.is_some();
+    let gone =
+        host.is_some_and(|h| inputs.viewing && h.reach != Reach::Alive) || stopping.is_some();
     let banner = |kind, text: String, button| Banner {
         kind,
         dots: matches!(kind, BannerKind::Dropped | BannerKind::Retrying),
@@ -276,7 +281,9 @@ pub fn chat_banner(inputs: &BannerInputs) -> Option<Banner> {
             None,
         ));
     }
-    if inputs.dropped && let Some(host) = host {
+    if inputs.dropped
+        && let Some(host) = host
+    {
         return Some(banner(
             BannerKind::Dropped,
             format!("Connection to {} dropped", host.lower()),
@@ -299,7 +306,10 @@ pub fn chat_banner(inputs: &BannerInputs) -> Option<Banner> {
                     "subscriptions.exhausted_chat",
                     &[("name", name.into()), ("resets", resets.into())],
                 ),
-                None => say("subscriptions.exhausted_chat_open", &[("name", name.into())]),
+                None => say(
+                    "subscriptions.exhausted_chat_open",
+                    &[("name", name.into())],
+                ),
             },
         };
         return Some(banner(
@@ -310,7 +320,10 @@ pub fn chat_banner(inputs: &BannerInputs) -> Option<Banner> {
     }
     if let Some(retry) = &inputs.retrying {
         let what = match &retry.status {
-            Some(status) => say("chat_banner.api_status", &[("status", status.as_str().into())]),
+            Some(status) => say(
+                "chat_banner.api_status",
+                &[("status", status.as_str().into())],
+            ),
             None => say("chat_banner.api_silent", &[]),
         };
         let text = match (retry.attempt, retry.max) {
@@ -340,9 +353,8 @@ pub fn chat_banner(inputs: &BannerInputs) -> Option<Banner> {
 /// What the box does while the banner's up (update_banner's gates).
 pub fn gates(inputs: &BannerInputs) -> Gates {
     let host = inputs.host.as_ref();
-    let gone = host.is_some_and(|h| {
-        inputs.viewing && h.reach != Reach::Alive || h.stopping.is_some()
-    });
+    let gone =
+        host.is_some_and(|h| inputs.viewing && h.reach != Reach::Alive || h.stopping.is_some());
     let missing = host.is_some() && inputs.missing.is_some();
     let error_gate = inputs.host_error.as_ref().is_some_and(|e| e.gate);
     let disabled = inputs.subscription.as_ref().is_some_and(|out| out.disabled);
@@ -392,7 +404,11 @@ pub fn apart_said(apart: Apart, app: &str, folder: Option<&str>) -> (String, Str
 
 /// What's said of apart once the updates waiting are counted: nothing where an Update bar says it already (the app's
 /// new version waiting, the daemon's update waiting), and Both narrowed to the one left (HostApart.now).
-pub fn apart_shown(apart: Apart, app_update_waits: bool, daemon_update_waits: bool) -> Option<Apart> {
+pub fn apart_shown(
+    apart: Apart,
+    app_update_waits: bool,
+    daemon_update_waits: bool,
+) -> Option<Apart> {
     let apart = match apart {
         Apart::Both if app_update_waits => Apart::Daemon,
         Apart::Both if daemon_update_waits => Apart::App,
@@ -528,7 +544,10 @@ pub fn host_state_note(host: &HostSaid) -> Option<String> {
         Reach::Looking => Some(say("hosts.looking", &[("host", host.name.as_str().into())])),
         Reach::Down(Some(why)) => Some(say(
             "hosts.down_because",
-            &[("host", host.name.as_str().into()), ("why", why.as_str().into())],
+            &[
+                ("host", host.name.as_str().into()),
+                ("why", why.as_str().into()),
+            ],
         )),
         Reach::Down(None) => Some(say("hosts.down", &[("host", host.name.as_str().into())])),
         Reach::Deactivated => Some(say(
@@ -653,24 +672,43 @@ impl ChatWatch {
     pub fn open(&mut self, item: Option<crate::state::HostItem>) {
         if self.item != item {
             let apart = self.apart.take();
-            *self = Self { item, apart, ..Self::default() };
+            *self = Self {
+                item,
+                apart,
+                ..Self::default()
+            };
         }
     }
 
     /// An attach failed: its host doesn't have the chat, or another error (send gated).
     pub fn attach_failed(&mut self, error: &str) {
         let lower = error.to_lowercase();
-        if lower.contains("no such session") || lower.contains("no session") || lower.contains("unknown session") {
+        if lower.contains("no such session")
+            || lower.contains("no session")
+            || lower.contains("unknown session")
+        {
             self.missing = Some(None);
         } else {
-            self.host_error = Some(HostError { text: error.to_owned(), gate: true, action: None });
+            self.host_error = Some(HostError {
+                text: error.to_owned(),
+                gate: true,
+                action: None,
+            });
         }
     }
 }
 
 /// The banner's inputs for the chat a window shows, from the network's state and what the window keeps (update_banner).
-pub fn inputs_for(app: &crate::state::AppState, watch: &mut ChatWatch, app_name: &str, now: f64) -> BannerInputs {
-    let mut inputs = BannerInputs { now, ..Default::default() };
+pub fn inputs_for(
+    app: &crate::state::AppState,
+    watch: &mut ChatWatch,
+    app_name: &str,
+    now: f64,
+) -> BannerInputs {
+    let mut inputs = BannerInputs {
+        now,
+        ..Default::default()
+    };
     if let Some((apart, checkout)) = &watch.apart {
         inputs.apart = Some((*apart, app_name.to_owned(), checkout.clone()));
     }
@@ -696,16 +734,26 @@ pub fn inputs_for(app: &crate::state::AppState, watch: &mut ChatWatch, app_name:
     let dropped = !alive
         && watch.attached_once
         && remote.link == LinkState::Connecting
-        && watch.lost_at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(DROPPED_S));
-    let stopping = remote.stopping.as_ref().filter(|_| !alive || remote.stopping.as_ref().is_some_and(|s| s.left.is_some())).map(|s| Stop {
-        restart: s.restart == Some(true),
-        left: s.left,
-        procs: s.procs,
-    });
+        && watch
+            .lost_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(DROPPED_S));
+    let stopping = remote
+        .stopping
+        .as_ref()
+        .filter(|_| !alive || remote.stopping.as_ref().is_some_and(|s| s.left.is_some()))
+        .map(|s| Stop {
+            restart: s.restart == Some(true),
+            left: s.left,
+            procs: s.procs,
+        });
     inputs.host = Some(HostSaid {
         name: remote.label().unwrap_or(&remote.key).to_owned(),
         mine: remote.mine(),
-        reach: if dropped { Reach::Alive } else { Reach::of(&remote.link) },
+        reach: if dropped {
+            Reach::Alive
+        } else {
+            Reach::of(&remote.link)
+        },
         stopping: stopping.filter(|_| !alive),
     });
     inputs.viewing = !attached;
@@ -724,9 +772,17 @@ pub fn inputs_for(app: &crate::state::AppState, watch: &mut ChatWatch, app_name:
         });
         if chat.account_disabled == Some(true) || exhausted.is_some() {
             inputs.subscription = Some(SubscriptionOut {
-                name: chat.account.as_ref().and_then(Option::as_ref).and_then(|a| {
-                    serde_json::to_value(a).ok()?.get("name")?.as_str().map(str::to_owned)
-                }),
+                name: chat
+                    .account
+                    .as_ref()
+                    .and_then(Option::as_ref)
+                    .and_then(|a| {
+                        serde_json::to_value(a)
+                            .ok()?
+                            .get("name")?
+                            .as_str()
+                            .map(str::to_owned)
+                    }),
                 disabled: chat.account_disabled == Some(true),
                 exhausted: exhausted.filter(|at| at.is_some() || chat.account_resets.is_none()),
             });
@@ -903,7 +959,10 @@ mod tests {
     #[test]
     fn restart_toasts_once_then_held() {
         let lines = restart_lines(&[("h".into(), "here".into(), true, 2, false)]);
-        assert_eq!(lines[0].said, "Restarting the daemon once 2 things are done");
+        assert_eq!(
+            lines[0].said,
+            "Restarting the daemon once 2 things are done"
+        );
         let mut toasts = RestartToasts::default();
         assert_eq!(toasts.say(&lines, true).len(), 1);
         assert!(toasts.say(&lines, true).is_empty());

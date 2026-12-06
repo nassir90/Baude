@@ -31,8 +31,9 @@ struct Families {
 fn families() -> &'static Families {
     static FAMILIES: OnceLock<Families> = OnceLock::new();
     FAMILIES.get_or_init(|| {
-        let doc: Value = serde_json::from_str(include_str!("../../../schema/icons/models/families.json"))
-            .expect("families.json is JSON");
+        let doc: Value =
+            serde_json::from_str(include_str!("../../../schema/icons/models/families.json"))
+                .expect("families.json is JSON");
         let families = doc["families"]
             .as_array()
             .into_iter()
@@ -94,7 +95,10 @@ pub fn program(value: &str) -> &'static str {
         "antigravity"
     } else if value == "apple" {
         "apple"
-    } else if value.starts_with("ollama/") || value.starts_with("openai/") || value.starts_with("mlx-") {
+    } else if value.starts_with("ollama/")
+        || value.starts_with("openai/")
+        || value.starts_with("mlx-")
+    {
         "pi"
     } else {
         "claude"
@@ -149,8 +153,10 @@ pub fn runs_free(value: &str) -> bool {
         Some(p) if ["apple", "mlx", "ollama"].contains(&p.as_str()) || p.starts_with(AGENT) => true,
         Some(p) => {
             static MESH: OnceLock<Regex> = OnceLock::new();
-            MESH.get_or_init(|| Regex::new(r"^openai/mesh-[a-z0-9]{1,8}-(ollama|mlx|apple)$").unwrap())
-                .is_match(&p)
+            MESH.get_or_init(|| {
+                Regex::new(r"^openai/mesh-[a-z0-9]{1,8}-(ollama|mlx|apple)$").unwrap()
+            })
+            .is_match(&p)
         }
         None => false,
     }
@@ -167,7 +173,10 @@ pub fn id_name(value: &str) -> Option<String> {
                 return Some(
                     part.replace_all(said, |g: &regex::Captures| {
                         let n: usize = g[1].parse().unwrap_or(0);
-                        let text = hit.get(n).map_or("", |m| m.as_str()).replace(['-', '_'], " ");
+                        let text = hit
+                            .get(n)
+                            .map_or("", |m| m.as_str())
+                            .replace(['-', '_'], " ");
                         let mut chars = text.chars();
                         chars
                             .next()
@@ -244,9 +253,7 @@ pub fn claude_match<'a>(value: &str, listed: &'a [Value]) -> Option<&'a Value> {
         return None;
     }
     let names = claude_names(&json!({"value": value}));
-    listed
-        .iter()
-        .find(|m| !claude_names(m).is_disjoint(&names))
+    listed.iter().find(|m| !claude_names(m).is_disjoint(&names))
 }
 
 /// A model's name, the same everywhere (providers.model_name): as listed, by its value or what it resolves to, or
@@ -304,7 +311,12 @@ pub fn family(value: &str, label: &str) -> (Option<&'static str>, String) {
         return (Some(icon.as_str()), say(copy, &[]));
     }
     let label = label.to_lowercase();
-    let last = value.to_lowercase().rsplit('/').next().unwrap_or("").to_owned();
+    let last = value
+        .to_lowercase()
+        .rsplit('/')
+        .next()
+        .unwrap_or("")
+        .to_owned();
     let words: Vec<&str> = label.split_whitespace().collect();
     for said in [words, vec![last.as_str()]] {
         if let Some((icon, name, _, _)) = all
@@ -428,7 +440,13 @@ pub fn endpoint_id(member: &str, provider: &str) -> String {
     let mut slug: String = provider
         .to_lowercase()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     if slug.chars().count() > 17 {
         use sha1::Digest;
@@ -448,7 +466,9 @@ pub fn endpoint_id(member: &str, provider: &str) -> String {
 /// Another host's provider's models as a chat here runs them (providers.elsewhere): through the mesh's proxy where it
 /// serves HTTP (openai/<endpoint>/<id>), else as an agent there (agent/<member>/<value>).
 pub fn elsewhere(p: &Value, member: &str) -> (String, Vec<Value>) {
-    let keep = ["id", "tools", "window", "version", "digest", "input", "thinking"];
+    let keep = [
+        "id", "tools", "window", "version", "digest", "input", "thinking",
+    ];
     let pid_raw = p["id"].as_str().unwrap_or("");
     let http = p["http"] == true;
     let pid = if http {
@@ -598,7 +618,11 @@ impl ModelMenu {
             .and_then(|d| d["resolvedModel"].as_str())
             .map(str::to_owned);
         let listed_now: Vec<Value> = order.iter().map(|v| info[v].clone()).collect();
-        let want = input.model.filter(|m| *m != "default").map(str::to_owned).or(default);
+        let want = input
+            .model
+            .filter(|m| *m != "default")
+            .map(str::to_owned)
+            .or(default);
         let hit = want.as_ref().map(|want| {
             listed_now
                 .iter()
@@ -628,7 +652,12 @@ impl ModelMenu {
             .collect();
         let host_key = input.host_id.unwrap_or("here");
         for (pid, pname, ms) in group(&own_models) {
-            found.push((format!("{host_key}|{pid}"), input.host_name.to_owned(), pname, ms));
+            found.push((
+                format!("{host_key}|{pid}"),
+                input.host_name.to_owned(),
+                pname,
+                ms,
+            ));
         }
         for member in input.mesh {
             if Some(member.id.as_str()) == input.host_id {
@@ -651,7 +680,12 @@ impl ModelMenu {
                         m
                     })
                     .collect();
-                found.push((format!("{}|{}", member.id, p["id"].as_str().unwrap_or(&pid)), member.name.clone(), pname, models));
+                found.push((
+                    format!("{}|{}", member.id, p["id"].as_str().unwrap_or(&pid)),
+                    member.name.clone(),
+                    pname,
+                    models,
+                ));
             }
         }
         let mut provider_index: BTreeMap<String, String> = BTreeMap::new();
@@ -686,7 +720,10 @@ impl ModelMenu {
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let apples = order
             .iter()
-            .filter(|v| !provider_index.contains_key(*v) && provider_of(&info[*v]).as_deref() == Some("apple"))
+            .filter(|v| {
+                !provider_index.contains_key(*v)
+                    && provider_of(&info[*v]).as_deref() == Some("apple")
+            })
             .map(|v| info[v].clone());
         for m in apples.chain(found.iter().flat_map(|(_, _, _, ms)| ms.clone())) {
             let v = m["value"].as_str().unwrap_or("").to_owned();
@@ -719,7 +756,11 @@ impl ModelMenu {
             .or_else(|| shown.clone());
         let mut listed: Vec<Value> = own;
         listed.extend(kinds.iter().map(|(lead, _)| lead.clone()));
-        let others: Vec<Value> = listed.iter().filter(|m| provider_of(m).is_some()).cloned().collect();
+        let others: Vec<Value> = listed
+            .iter()
+            .filter(|m| provider_of(m).is_some())
+            .cloned()
+            .collect();
         let names: Vec<(String, String)> = listed
             .iter()
             .map(|m| {
@@ -766,7 +807,10 @@ impl ModelMenu {
         let copies: Vec<Value> = if pid.is_some() {
             kinds
                 .iter()
-                .find(|(_, ms)| ms.iter().any(|m| Some(m["value"].as_str().unwrap_or("")) == shown.as_deref()))
+                .find(|(_, ms)| {
+                    ms.iter()
+                        .any(|m| Some(m["value"].as_str().unwrap_or("")) == shown.as_deref())
+                })
                 .map(|(_, ms)| ms.clone())
                 .unwrap_or_default()
         } else {
@@ -786,7 +830,10 @@ impl ModelMenu {
                     let p = provider_of(&m).unwrap_or_default();
                     let there = proxied(&v).map(|(member, _)| member.to_owned());
                     (
-                        format!("{}|{p}", there.clone().unwrap_or_else(|| host_key.to_owned())),
+                        format!(
+                            "{}|{p}",
+                            there.clone().unwrap_or_else(|| host_key.to_owned())
+                        ),
                         there.unwrap_or_else(|| input.host_name.to_owned()),
                         provider_name(&p),
                     )
@@ -808,7 +855,10 @@ impl ModelMenu {
         Self {
             rows: rows.into_iter().map(|(_, _, r)| r).collect(),
             pick,
-            providers: hosts.into_iter().map(|(_, host, items)| (host, items)).collect(),
+            providers: hosts
+                .into_iter()
+                .map(|(_, host, items)| (host, items))
+                .collect(),
             provider_pick,
             alike: alike_keys,
             info,
@@ -885,29 +935,49 @@ impl HostModels {
         if let Some(id) = here["id"].as_str()
             && !mesh.iter().any(|m| m.id == id)
         {
-            mesh.insert(0, MeshHost {
-                id: id.to_owned(),
-                name: here["name"].as_str().unwrap_or("").to_owned(),
-                here: true,
-                providers: list(&here["providers"]),
-            });
+            mesh.insert(
+                0,
+                MeshHost {
+                    id: id.to_owned(),
+                    name: here["name"].as_str().unwrap_or("").to_owned(),
+                    here: true,
+                    providers: list(&here["providers"]),
+                },
+            );
         }
         Self {
             claude: list(&info["init"]["models"]),
             host_models: list(&info["models"]),
             host_id: info["id"].as_str().map(str::to_owned),
             host_name: remote
-                .map(|r| if r.mine() { say("senders.local", &[]) } else { r.label().unwrap_or(&r.key).to_owned() })
+                .map(|r| {
+                    if r.mine() {
+                        say("senders.local", &[])
+                    } else {
+                        r.label().unwrap_or(&r.key).to_owned()
+                    }
+                })
                 .unwrap_or_default(),
             mesh,
-            takes_modes: list(&info["ops"]).iter().any(|o| o == "set_permission_mode"),
+            takes_modes: list(&info["ops"])
+                .iter()
+                .any(|o| o == "set_permission_mode"),
         }
     }
 
     /// The pickers' input, claude: the chat's agent's own list where it's said one.
-    pub fn input<'a>(&'a self, claude: &'a [Value], model: Option<&'a str>, pending: Option<&'a str>) -> MenuInput<'a> {
+    pub fn input<'a>(
+        &'a self,
+        claude: &'a [Value],
+        model: Option<&'a str>,
+        pending: Option<&'a str>,
+    ) -> MenuInput<'a> {
         MenuInput {
-            claude: if claude.is_empty() { &self.claude } else { claude },
+            claude: if claude.is_empty() {
+                &self.claude
+            } else {
+                claude
+            },
             host_models: &self.host_models,
             host_id: self.host_id.as_deref(),
             host_name: &self.host_name,
@@ -920,7 +990,11 @@ impl HostModels {
 
 /// The rows a search shows (Palette.shown): every word typed found in its value, name or family's name, case ignored.
 pub fn search(rows: &[ModelRow], query: &str) -> Vec<usize> {
-    let words: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_owned).collect();
+    let words: Vec<String> = query
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
     rows.iter()
         .enumerate()
         .filter(|(_, r)| words.iter().all(|w| r.haystack.contains(w.as_str())))
@@ -961,7 +1035,10 @@ pub fn model_change(was: Option<&str>, value: &str, busy: bool, bot: bool) -> Mo
             ModelChange::NewConversation
         };
     }
-    if busy && (program(value) == "pi" || proxied(value).map(|p| p.0) != proxied(was_value).map(|p| p.0)) {
+    if busy
+        && (program(value) == "pi"
+            || proxied(value).map(|p| p.0) != proxied(was_value).map(|p| p.0))
+    {
         return ModelChange::AfterTurn;
     }
     ModelChange::SetModel
@@ -1093,22 +1170,40 @@ pub fn mode_note(label: &str) -> String {
 }
 
 /// claude said no to a mode (mode_refused): the note, and the mode the picker goes back to (the one it's still in).
-pub fn mode_refused(menu: &ModeMenu, value: &str, error: Option<&str>, was: Option<&str>) -> (String, Option<String>) {
+pub fn mode_refused(
+    menu: &ModeMenu,
+    value: &str,
+    error: Option<&str>,
+    was: Option<&str>,
+) -> (String, Option<String>) {
     let why = error
         .filter(|e| !e.is_empty())
-        .map(|e| e.rsplit(" because ").next().unwrap_or(e).trim_end_matches('.').to_owned())
+        .map(|e| {
+            e.rsplit(" because ")
+                .next()
+                .unwrap_or(e)
+                .trim_end_matches('.')
+                .to_owned()
+        })
         .unwrap_or_else(|| say("chat_header.claude_said_no", &[]));
     let mode = menu.label(value);
     match was {
         Some(was) => (
             say(
                 "chat_header.mode_refused_still",
-                &[("mode", mode.into()), ("why", why.into()), ("was", menu.label(was).into())],
+                &[
+                    ("mode", mode.into()),
+                    ("why", why.into()),
+                    ("was", menu.label(was).into()),
+                ],
             ),
             Some(was.to_owned()),
         ),
         None => (
-            say("chat_header.mode_refused", &[("mode", mode.into()), ("why", why.into())]),
+            say(
+                "chat_header.mode_refused",
+                &[("mode", mode.into()), ("why", why.into())],
+            ),
             None,
         ),
     }
@@ -1139,7 +1234,10 @@ impl Meter {
             if total == 0 && u["showWithoutLimit"] == true {
                 meter.no_limit = true;
                 meter.text = match used {
-                    Some(used) => say("context_usage.used_no_limit", &[("used", fmt_tokens(used).into())]),
+                    Some(used) => say(
+                        "context_usage.used_no_limit",
+                        &[("used", fmt_tokens(used).into())],
+                    ),
                     None => say("context_usage.unknown_no_limit", &[]),
                 };
                 meter.tooltip = say("context_usage.tooltip", &[]);
@@ -1150,7 +1248,10 @@ impl Meter {
                 meter.over = used > total;
                 meter.text = say(
                     "context_usage.count",
-                    &[("used", fmt_tokens(used).into()), ("total", fmt_tokens(total).into())],
+                    &[
+                        ("used", fmt_tokens(used).into()),
+                        ("total", fmt_tokens(total).into()),
+                    ],
                 );
                 meter.fill = (used as f64 / total as f64).min(1.0);
                 let categories: Vec<String> = u["categories"]
@@ -1169,19 +1270,31 @@ impl Meter {
                 meter.tooltip = say(
                     "context_usage.usage_percent",
                     &[
-                        ("percent", format!("{:.0}%", used as f64 / total as f64 * 100.0).into()),
+                        (
+                            "percent",
+                            format!("{:.0}%", used as f64 / total as f64 * 100.0).into(),
+                        ),
                         ("categories", categories.join("\n").into()),
                     ],
                 );
                 if outgrown {
                     meter.fill = 1.0;
                 }
-                meter.level = if meter.fill > 0.85 { 2 } else if meter.fill > 0.6 { 1 } else { 0 };
+                meter.level = if meter.fill > 0.85 {
+                    2
+                } else if meter.fill > 0.6 {
+                    1
+                } else {
+                    0
+                };
                 return meter;
             }
         }
         meter.text = match window {
-            Some(total) => say("context_usage.window_only", &[("total", fmt_tokens(total).into())]),
+            Some(total) => say(
+                "context_usage.window_only",
+                &[("total", fmt_tokens(total).into())],
+            ),
             None => say("context_usage.nothing", &[]),
         };
         meter.tooltip = match window {
@@ -1269,7 +1382,11 @@ pub fn last_turn(result: &Value) -> String {
             ("turns", result["num_turns"].as_u64().unwrap_or(0).into()),
             (
                 "seconds",
-                format!("{:.1}", result["duration_ms"].as_f64().unwrap_or(0.0) / 1000.0).into(),
+                format!(
+                    "{:.1}",
+                    result["duration_ms"].as_f64().unwrap_or(0.0) / 1000.0
+                )
+                .into(),
             ),
             ("used", fmt_tokens(read).into()),
             ("written", fmt_tokens(n("output_tokens")).into()),
@@ -1339,7 +1456,10 @@ mod tests {
         assert_eq!(model_name("ollama/qwen3:4b", &[]), "qwen3:4b");
         assert_eq!(model_slug("opus", &claude()), "claude-opus-5-5");
         assert_eq!(family("codex/default", "Codex (default model)").1, "GPT");
-        assert_eq!(family("antigravity/claude-opus", "Claude Opus").1, "Antigravity");
+        assert_eq!(
+            family("antigravity/claude-opus", "Claude Opus").1,
+            "Antigravity"
+        );
         assert_eq!(family("mystery", "Mystery").1, "Other");
     }
 
@@ -1419,34 +1539,62 @@ mod tests {
         assert_eq!(modes.selected.as_deref(), Some("default"));
         assert_eq!(modes.modes.len(), 3);
         let claude_modes = ModeMenu::new("opus", Some("auto"), false);
-        let (note, back) = mode_refused(&claude_modes, "bypassPermissions",
-            Some("Cannot set mode because the session was not launched with bypass."), Some("auto"));
+        let (note, back) = mode_refused(
+            &claude_modes,
+            "bypassPermissions",
+            Some("Cannot set mode because the session was not launched with bypass."),
+            Some("auto"),
+        );
         assert_eq!(back.as_deref(), Some("auto"));
         assert!(note.contains("(still Auto)"));
-        assert_eq!(model_change(Some("opus"), "haiku", false, false), ModelChange::SetModel);
-        assert_eq!(model_change(Some("opus"), "codex/gpt-5", true, false), ModelChange::AfterTurn);
-        assert_eq!(model_change(Some("opus"), "codex/gpt-5", false, true), ModelChange::Rotate);
+        assert_eq!(
+            model_change(Some("opus"), "haiku", false, false),
+            ModelChange::SetModel
+        );
+        assert_eq!(
+            model_change(Some("opus"), "codex/gpt-5", true, false),
+            ModelChange::AfterTurn
+        );
+        assert_eq!(
+            model_change(Some("opus"), "codex/gpt-5", false, true),
+            ModelChange::Rotate
+        );
     }
 
     #[test]
     fn status_bar_words() {
-        let m = Meter::new(Some(&json!({"totalTokens": 130000, "maxTokens": 200000})), None, false);
+        let m = Meter::new(
+            Some(&json!({"totalTokens": 130000, "maxTokens": 200000})),
+            None,
+            false,
+        );
         assert_eq!(m.text, "130k / 200k");
         assert_eq!(m.level, 1);
         let m = Meter::new(None, Some(200000), false);
         assert_eq!(m.text, "— / 200k");
         assert_eq!(Meter::new(None, None, false).text, "—");
-        let m = Meter::new(Some(&json!({"totalTokens": 9000, "maxTokens": 8000})), None, false);
+        let m = Meter::new(
+            Some(&json!({"totalTokens": 9000, "maxTokens": 8000})),
+            None,
+            false,
+        );
         assert!(m.over && m.fill == 1.0);
         assert_eq!(cost(0.0, Some("ollama/x")), "$0.00 (local)");
         assert_eq!(cost(0.0125, Some("opus")), "$0.0125");
         assert_eq!(dots(true, false, 20.0, false), Dots::Quiet(20));
         assert_eq!(dots(true, false, 2.0, false).lit(1), 2);
-        let (label, tip) = tasks(&[(false, "npm test".into()), (true, "explore".into()), (false, "b".into())]).unwrap();
+        let (label, tip) = tasks(&[
+            (false, "npm test".into()),
+            (true, "explore".into()),
+            (false, "b".into()),
+        ])
+        .unwrap();
         assert_eq!(label, "⚙ 2 background processes · 1 subagent running");
         assert!(tip.ends_with("Click to open the side panel"));
         assert_eq!(
-            last_turn(&json!({"num_turns": 3, "duration_ms": 4200, "usage": {"input_tokens": 12000, "cache_read_input_tokens": 400, "output_tokens": 950}})),
+            last_turn(
+                &json!({"num_turns": 3, "duration_ms": 4200, "usage": {"input_tokens": 12000, "cache_read_input_tokens": 400, "output_tokens": 950}})
+            ),
             "3 turns · 4.2s · ↓ 12.4k / ↑ 950 tok"
         );
     }

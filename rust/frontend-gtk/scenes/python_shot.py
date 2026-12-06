@@ -24,6 +24,7 @@ ap.add_argument("--theme")
 ap.add_argument("--scroll", type=float)
 ap.add_argument("--scene")  # (a chrome scene: tests/rust_shots_chrome.py; the screen grabbed by the harness)
 ap.add_argument("--ready")
+ap.add_argument("--open", action="store_true")  # (every toggle, group and summary in the chat opened: the transcript's)
 args = ap.parse_args()
 width, height = map(int, args.size.split("x"))
 sys.path.insert(0, args.root)
@@ -57,11 +58,22 @@ def shoot():
     if not wins or ticks["n"] < 80:  # (8 s: listed, attached, its transcript read and drawn)
         return True
     win = wins[0]
-    if args.scroll is not None and ticks["n"] == 80:
+    if args.open and ticks["n"] == 80:
+        for w in list(widgets.walk(win.chat.transcript)):
+            if isinstance(w, Gtk.ToggleButton) and w.has_css_class("tool-toggle"):
+                w.set_active(True)
+            elif isinstance(w, Gtk.Expander):
+                w.set_expanded(True)
+            for v in list(getattr(w, "__dict__", {}).values()):
+                if isinstance(v, widgets.Disclosure):
+                    v.set_expanded(True)
+    if args.open and ticks["n"] < 90:
+        return True
+    if args.scroll is not None and ticks["n"] in (80, 90):
         adj = win.chat.scroller.get_vadjustment()
         adj.set_value((adj.get_upper() - adj.get_page_size()) * args.scroll)
         return True
-    if args.scroll is not None and ticks["n"] < 95:
+    if args.scroll is not None and ticks["n"] < 100:
         return True
     if args.scene:
         sys.path.insert(0, os.path.join(args.root, "tests"))

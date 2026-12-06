@@ -3,13 +3,13 @@
 #[cfg(feature = "gtk")]
 mod app;
 #[cfg(feature = "gtk")]
-mod chat;
-#[cfg(feature = "gtk")]
 mod chat_chrome;
 #[cfg(feature = "gtk")]
 mod chrome_menus;
 #[cfg(feature = "gtk")]
 mod composer;
+#[cfg(feature = "gtk")]
+mod lightbox;
 #[cfg(feature = "gtk")]
 mod sidebar;
 #[cfg(feature = "gtk")]
@@ -37,7 +37,8 @@ mod tests {
     fn says_only_known_messages() {
         let sources = [
             include_str!("app.rs"),
-            include_str!("chat.rs"),
+            include_str!("lightbox.rs"),
+            include_str!("transcript.rs"),
             include_str!("sidebar.rs"),
             include_str!("widgets.rs"),
             include_str!("chat_chrome.rs"),

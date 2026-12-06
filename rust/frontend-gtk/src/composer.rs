@@ -3,10 +3,10 @@
 //! queued under the conversation; its header's pickers (`menus`) and the status bar under it (`status`). What each
 //! does is client-core's composer and model_menus; this draws it and wires it to the window.
 
-mod menus;
+// mod menus;
 mod pick;
-mod status;
-mod wire;
+// mod status;
+// mod wire;
 
 use std::{
     cell::{Cell, RefCell},
@@ -30,9 +30,9 @@ use gtk::{gdk, glib, graphene, gsk, pango, subclass::prelude::*};
 use gtk4 as gtk;
 use libadwaita::prelude::*;
 
-pub use menus::Menus;
+// pub use menus::Menus;
 pub use pick::PickList;
-pub use status::StatusBar;
+// pub use status::StatusBar;
 
 use crate::widgets::px;
 
@@ -73,7 +73,8 @@ mod imp {
             let view = self.obj();
             let buffer = view.buffer();
             let fg = view.color();
-            let tone = |alpha: f32| gdk::RGBA::new(fg.red(), fg.green(), fg.blue(), fg.alpha() * alpha);
+            let tone =
+                |alpha: f32| gdk::RGBA::new(fg.red(), fg.green(), fg.blue(), fg.alpha() * alpha);
             let span = |first: usize, last: usize| {
                 let a = buffer.iter_at_line(first as i32)?;
                 let b = buffer.iter_at_line(last as i32)?;
@@ -232,7 +233,9 @@ impl Composer {
             .tooltip_text(say("attachments.attach_tip", &[]))
             .css_classes(["flat"])
             .build();
-        let send = gtk::Button::builder().css_classes(["composer-send"]).build();
+        let send = gtk::Button::builder()
+            .css_classes(["composer-send"])
+            .build();
         actions.append(&attach);
         actions.append(&send);
         card.add_overlay(&actions);
@@ -303,7 +306,10 @@ impl Composer {
     }
 
     pub fn selection(&self) -> (usize, usize) {
-        let anchor = self.buffer.iter_at_mark(&self.buffer.selection_bound()).offset() as usize;
+        let anchor = self
+            .buffer
+            .iter_at_mark(&self.buffer.selection_bound())
+            .offset() as usize;
         (anchor, self.caret())
     }
 
@@ -482,7 +488,9 @@ impl Composer {
         // (the @names the catalogue knows, and the @search being typed)
         if let Some(space) = &self.state.borrow().space {
             let search = self.state.borrow().ref_word.clone();
-            for (a, b) in mentions::marks(&text, space, search.as_ref().map(|(s, q)| (*s, q.as_str()))) {
+            for (a, b) in
+                mentions::marks(&text, space, search.as_ref().map(|(s, q)| (*s, q.as_str())))
+            {
                 buffer.apply_tag_by_name(
                     "ref",
                     &buffer.iter_at_offset(a as i32),
@@ -599,7 +607,10 @@ impl Composer {
                 .css_classes(["attach-chip"])
                 .tooltip_text(att.tip())
                 .build();
-            match (&att.kind, att.data.as_deref().and_then(|d| attach::thumbnail(d, 56))) {
+            match (
+                &att.kind,
+                att.data.as_deref().and_then(|d| attach::thumbnail(d, 56)),
+            ) {
                 (Kind::Image, Some(thumb)) => {
                     chip.add_css_class("image");
                     let (w, h) = thumb.dimensions();
@@ -670,14 +681,18 @@ impl Composer {
     }
 
     /// The queued messages drawn under the conversation (QueuedTurn): grey bubbles, ✕ ↑ and revert fading in on hover.
-    pub fn draw_queue(self: &Rc<Self>, on: impl Fn(&str, QueueAct) + Clone + 'static) {
+    pub fn draw_queue(
+        self: &Rc<Self>,
+        ctx: &crate::transcript::Ctx,
+        on: impl Fn(&str, QueueAct) + Clone + 'static,
+    ) {
         while let Some(child) = self.queue_box.first_child() {
             self.queue_box.remove(&child);
         }
         let turns = self.state.borrow().queue.turns.clone();
         self.queue_box.set_visible(!turns.is_empty());
         for turn in turns {
-            self.queue_box.append(&queued_turn(&turn, on.clone()));
+            self.queue_box.append(&queued_turn(&turn, ctx, on.clone()));
         }
     }
 }
@@ -691,9 +706,13 @@ pub enum QueueAct {
 }
 
 /// One queued message's row (chatparts.QueuedTurn).
-fn queued_turn(turn: &Queued, on: impl Fn(&str, QueueAct) + Clone + 'static) -> gtk::Box {
+fn queued_turn(
+    turn: &Queued,
+    ctx: &crate::transcript::Ctx,
+    on: impl Fn(&str, QueueAct) + Clone + 'static,
+) -> gtk::Box {
     let row = gtk::Box::builder().spacing(6).hexpand(true).build();
-    let bubble = crate::chat::markdown(&turn.text);
+    let bubble = crate::transcript::markdown(&turn.text, ctx);
     bubble.set_halign(gtk::Align::End);
     bubble.set_hexpand(false);
     bubble.add_css_class("user-bubble");
@@ -716,9 +735,17 @@ fn queued_turn(turn: &Queued, on: impl Fn(&str, QueueAct) + Clone + 'static) -> 
         .can_target(false)
         .build();
     for (icon, tip, act) in [
-        ("window-close-symbolic", "chat_turns.queued_delete", QueueAct::Drop),
+        (
+            "window-close-symbolic",
+            "chat_turns.queued_delete",
+            QueueAct::Drop,
+        ),
         ("↑", "chat_turns.queued_send_now", QueueAct::SendNow),
-        ("view-refresh-symbolic", "chat_turns.queued_edit", QueueAct::Edit),
+        (
+            "view-refresh-symbolic",
+            "chat_turns.queued_edit",
+            QueueAct::Edit,
+        ),
     ] {
         let child: gtk::Widget = if icon == "↑" {
             gtk::Label::builder()
@@ -767,7 +794,8 @@ fn queued_turn(turn: &Queued, on: impl Fn(&str, QueueAct) + Clone + 'static) -> 
 }
 
 const TAG_NAMES: [&str; 13] = [
-    "code", "fence", "quote", "inline", "bold", "italic", "h1", "h2", "h3", "marker", "syntax", "hidden", "ref",
+    "code", "fence", "quote", "inline", "bold", "italic", "h1", "h2", "h3", "marker", "syntax",
+    "hidden", "ref",
 ];
 
 /// The box's tags (ComposerMarkdown.__init__).
@@ -775,26 +803,46 @@ fn tags(buffer: &gtk::TextBuffer, left: i32) {
     let mono = "monospace";
     buffer.create_tag(
         Some("code"),
-        &[("family", &mono), ("scale", &CODE_SCALE), ("left-margin", &(left + 8))],
+        &[
+            ("family", &mono),
+            ("scale", &CODE_SCALE),
+            ("left-margin", &(left + 8)),
+        ],
     );
     buffer.create_tag(
         Some("fence"),
-        &[("family", &mono), ("scale", &CODE_SCALE), ("left-margin", &(left + 8))],
+        &[
+            ("family", &mono),
+            ("scale", &CODE_SCALE),
+            ("left-margin", &(left + 8)),
+        ],
     );
     buffer.create_tag(
         Some("quote"),
-        &[("left-margin", &(left + quote_rule() + px("markdown.quote-pad")))],
+        &[(
+            "left-margin",
+            &(left + quote_rule() + px("markdown.quote-pad")),
+        )],
     );
     buffer.create_tag(Some("inline"), &[("family", &mono), ("scale", &CODE_SCALE)]);
-    buffer.create_tag(Some("bold"), &[("weight", &(pango::Weight::Bold.into_glib()))]);
+    buffer.create_tag(
+        Some("bold"),
+        &[("weight", &(pango::Weight::Bold.into_glib()))],
+    );
     buffer.create_tag(Some("italic"), &[("style", &pango::Style::Italic)]);
     for (level, scale) in text::HEADING_SCALE.iter().enumerate() {
         buffer.create_tag(
             Some(&format!("h{}", level + 1)),
-            &[("weight", &(pango::Weight::Bold.into_glib())), ("scale", scale)],
+            &[
+                ("weight", &(pango::Weight::Bold.into_glib())),
+                ("scale", scale),
+            ],
         );
     }
-    buffer.create_tag(Some("marker"), &[("weight", &(pango::Weight::Bold.into_glib()))]);
+    buffer.create_tag(
+        Some("marker"),
+        &[("weight", &(pango::Weight::Bold.into_glib()))],
+    );
     buffer.create_tag(Some("syntax"), &[]);
     buffer.create_tag(Some("hidden"), &[("invisible", &true)]);
     buffer.create_tag(Some("ref"), &[]);

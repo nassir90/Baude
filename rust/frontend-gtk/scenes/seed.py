@@ -69,6 +69,10 @@ for chat in fixture["chats"]:
         if n:
             request({"op": "input", "session": sid,
                      "msg": {"type": "user", "message": {"role": "user", "content": prompt}}})
+        if chat.get("ask"):  # (left asking: its permission, or its question, not answered)
+            pump(lambda m: m.get("op") == "claude" and m.get("session") == sid
+                 and (m.get("msg") or {}).get("type") == "control_request")
+            break
         if chat.get("allow"):
             asked = pump(lambda m: m.get("op") == "claude" and m.get("session") == sid
                          and (m.get("msg") or {}).get("type") == "control_request")

@@ -172,8 +172,10 @@ impl Attachment {
         match self.kind {
             Kind::Image => Some(json!({"type": "image", "source": {"type": "base64",
                 "media_type": self.media_type, "data": data}})),
-            Kind::Pdf => Some(json!({"type": "document", "title": self.name, "source": {"type": "base64",
-                "media_type": "application/pdf", "data": data}})),
+            Kind::Pdf => Some(
+                json!({"type": "document", "title": self.name, "source": {"type": "base64",
+                "media_type": "application/pdf", "data": data}}),
+            ),
             Kind::File => None,
         }
     }
@@ -222,11 +224,17 @@ pub fn user_content(text: &str, atts: &[Attachment]) -> Value {
         .collect();
     let mut text = text.to_owned();
     if !paths.is_empty() {
-        let listing = paths.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n");
+        let listing = paths
+            .iter()
+            .map(|p| format!("- {p}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         if !text.is_empty() {
             text.push_str("\n\n");
         }
-        text.push_str(&format!("Attached files (open them with your tools):\n{listing}"));
+        text.push_str(&format!(
+            "Attached files (open them with your tools):\n{listing}"
+        ));
     }
     if !text.is_empty() {
         blocks.push(json!({"type": "text", "text": text}));
@@ -242,7 +250,8 @@ pub fn from_content(content: &Value) -> Vec<Attachment> {
         .flatten()
         .filter_map(|b| {
             let src = &b["source"];
-            if src["type"] != "base64" || !matches!(b["type"].as_str(), Some("image" | "document")) {
+            if src["type"] != "base64" || !matches!(b["type"].as_str(), Some("image" | "document"))
+            {
                 return None;
             }
             let data = base64::engine::general_purpose::STANDARD
@@ -270,7 +279,8 @@ pub fn from_content(content: &Value) -> Vec<Attachment> {
 pub fn names_an_image(text: &str) -> bool {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?i)^(?:\S+\.(?:png|jpe?g|gif|webp|heic|tiff?|bmp|svg)|[a-z][\w+.-]*://\S+)$").unwrap()
+        Regex::new(r"(?i)^(?:\S+\.(?:png|jpe?g|gif|webp|heic|tiff?|bmp|svg)|[a-z][\w+.-]*://\S+)$")
+            .unwrap()
     })
     .is_match(text.trim())
 }
@@ -316,9 +326,23 @@ mod tests {
         let pic = Attachment::pasted(&png(2, 2)).unwrap();
         let content = user_content("look", &[file, pic.clone()]);
         assert_eq!(content[0]["type"], "image");
-        assert!(content[1]["text"].as_str().unwrap().ends_with("- /tmp/x.bin"));
+        assert!(
+            content[1]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("- /tmp/x.bin")
+        );
         assert_eq!(user_content("hi", &[]), json!("hi"));
-        assert_eq!(from_content(&content), vec![Attachment { name: "image".into(), path: None, ..pic }]);
-        assert!(names_an_image("shot.png") && names_an_image("https://x/y") && !names_an_image("a b"));
+        assert_eq!(
+            from_content(&content),
+            vec![Attachment {
+                name: "image".into(),
+                path: None,
+                ..pic
+            }]
+        );
+        assert!(
+            names_an_image("shot.png") && names_an_image("https://x/y") && !names_an_image("a b")
+        );
     }
 }

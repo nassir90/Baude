@@ -144,7 +144,10 @@ impl Tiles {
         if current.kind == Kind::Chat {
             return Some(current);
         }
-        self.order().into_iter().map(|id| &self.panes[&id]).find(|p| p.kind == Kind::Chat)
+        self.order()
+            .into_iter()
+            .map(|id| &self.panes[&id])
+            .find(|p| p.kind == Kind::Chat)
     }
 
     /// Each pane's id, in the layout's order.
@@ -176,7 +179,9 @@ impl Tiles {
 
     /// Whether a pane has its ×: every one but the last chat's.
     pub fn closable(&self, id: &str) -> bool {
-        self.panes.get(id).is_some_and(|p| p.kind != Kind::Chat || self.chats() > 1)
+        self.panes
+            .get(id)
+            .is_some_and(|p| p.kind != Kind::Chat || self.chats() > 1)
     }
 
     /// The layout as set_layout takes it, each pane with its kind, title and host to read.
@@ -190,9 +195,16 @@ impl Tiles {
                 let p = &self.panes[id];
                 json!({"pane": id, "kind": p.kind.key(), "title": p.title, "host": p.host})
             }
-            Node::Split { axis, children, sizes } => {
+            Node::Split {
+                axis,
+                children,
+                sizes,
+            } => {
                 let total: f64 = sizes.iter().sum();
-                let sizes: Vec<i64> = sizes.iter().map(|s| ((1000.0 * s / total).round() as i64).max(1)).collect();
+                let sizes: Vec<i64> = sizes
+                    .iter()
+                    .map(|s| ((1000.0 * s / total).round() as i64).max(1))
+                    .collect();
                 json!({axis.key(): children.iter().map(|c| self.spec(c)).collect::<Vec<_>>(), "sizes": sizes})
             }
         }
@@ -223,7 +235,9 @@ impl Tiles {
             }
             Ok(())
         })?;
-        let chat_kept = named.iter().any(|id| self.panes.get(id).is_some_and(|p| p.kind == Kind::Chat));
+        let chat_kept = named
+            .iter()
+            .any(|id| self.panes.get(id).is_some_and(|p| p.kind == Kind::Chat));
         let chat_new = {
             let mut found = false;
             let _ = walk_spec(spec, &mut |n| {
@@ -235,9 +249,17 @@ impl Tiles {
         if !chat_kept && !chat_new {
             return Err("A chat's pane must stay in the layout.".into());
         }
-        let missing: Vec<_> = named.iter().filter(|id| !self.panes.contains_key(*id)).cloned().collect();
+        let missing: Vec<_> = named
+            .iter()
+            .filter(|id| !self.panes.contains_key(*id))
+            .cloned()
+            .collect();
         if !missing.is_empty() {
-            return Err(format!("No pane {}: the panes are {}.", missing.join(", "), self.order().join(", ")));
+            return Err(format!(
+                "No pane {}: the panes are {}.",
+                missing.join(", "),
+                self.order().join(", ")
+            ));
         }
         let mut seen = std::collections::BTreeSet::new();
         if !named.iter().all(|id| seen.insert(id.clone())) {
@@ -293,14 +315,24 @@ impl Tiles {
                     .map(|c| self.build(c, make, made))
                     .collect::<Result<Vec<_>, _>>()?;
                 return Ok(if nodes.len() == 1 {
-                    nodes.into_iter().next().unwrap_or(Node::Pane(String::new()))
+                    nodes
+                        .into_iter()
+                        .next()
+                        .unwrap_or(Node::Pane(String::new()))
                 } else {
-                    Node::Split { axis, children: nodes, sizes }
+                    Node::Split {
+                        axis,
+                        children: nodes,
+                        sizes,
+                    }
                 });
             }
         }
         let ask = NewPane {
-            kind: spec["kind"].as_str().and_then(Kind::parse).unwrap_or(Kind::Chat),
+            kind: spec["kind"]
+                .as_str()
+                .and_then(Kind::parse)
+                .unwrap_or(Kind::Chat),
             chat: spec.get("chat").and_then(Value::as_str).map(str::to_owned),
             host: spec.get("host").and_then(Value::as_str).map(str::to_owned),
         };
@@ -318,11 +350,17 @@ impl Tiles {
             return None;
         }
         let spec = prune(&revive_ids(&self.layout()), id);
-        self.set_layout(&spec, &mut |_| Err("nothing new".into())).ok()?.into_iter().next()
+        self.set_layout(&spec, &mut |_| Err("nothing new".into()))
+            .ok()?
+            .into_iter()
+            .next()
     }
 
     /// Undo on Meta's change: the layout before it (closed panes opened again by make).
-    pub fn undo(&mut self, make: &mut dyn FnMut(&NewPane) -> Result<Pane, String>) -> Result<(), String> {
+    pub fn undo(
+        &mut self,
+        make: &mut dyn FnMut(&NewPane) -> Result<Pane, String>,
+    ) -> Result<(), String> {
         let Some(before) = self.undo.pop() else {
             return Ok(());
         };
@@ -336,7 +374,11 @@ impl Tiles {
     pub fn edges(&self) -> Vec<Edge> {
         fn walk(node: &Node, left: bool, top: bool, out: &mut Vec<Edge>) {
             match node {
-                Node::Pane(id) => out.push(Edge { pane: id.clone(), left, top }),
+                Node::Pane(id) => out.push(Edge {
+                    pane: id.clone(),
+                    left,
+                    top,
+                }),
                 Node::Split { axis, children, .. } => {
                     for (i, child) in children.iter().enumerate() {
                         match axis {
@@ -361,7 +403,11 @@ impl Tiles {
                 _ => return,
             }
         }
-        if let Node::Split { sizes: own, children, .. } = node
+        if let Node::Split {
+            sizes: own,
+            children,
+            ..
+        } = node
             && sizes.len() == children.len()
         {
             *own = sizes;
@@ -369,10 +415,18 @@ impl Tiles {
     }
 }
 
-fn walk_spec(spec: &Value, visit: &mut dyn FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
+fn walk_spec(
+    spec: &Value,
+    visit: &mut dyn FnMut(&Value) -> Result<(), String>,
+) -> Result<(), String> {
     visit(spec)?;
     for axis in ["row", "column"] {
-        for child in spec.get(axis).and_then(Value::as_array).into_iter().flatten() {
+        for child in spec
+            .get(axis)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             walk_spec(child, visit)?;
         }
     }
@@ -400,7 +454,9 @@ pub fn check_node(node: &Value) -> Result<(), String> {
     };
     if let Some(sizes) = obj.get("sizes").filter(|s| !s.is_null()) {
         let ok = sizes.as_array().is_some_and(|s| {
-            s.len() == children.len() && s.iter().all(|x| x.as_f64().is_some_and(|x| x > 0.0) && !x.is_boolean())
+            s.len() == children.len()
+                && s.iter()
+                    .all(|x| x.as_f64().is_some_and(|x| x > 0.0) && !x.is_boolean())
         });
         if !ok {
             return Err(format!(
@@ -417,8 +473,17 @@ pub fn revive_ids(spec: &Value) -> Value {
     if let Some(id) = spec.get("pane") {
         return json!({"pane": id});
     }
-    let axis = if spec.get("row").is_some() { "row" } else { "column" };
-    let children: Vec<Value> = spec[axis].as_array().into_iter().flatten().map(revive_ids).collect();
+    let axis = if spec.get("row").is_some() {
+        "row"
+    } else {
+        "column"
+    };
+    let children: Vec<Value> = spec[axis]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(revive_ids)
+        .collect();
     json!({axis: children, "sizes": spec["sizes"]})
 }
 
@@ -429,13 +494,25 @@ fn reopen(spec: &Value, panes: &BTreeMap<String, Pane>) -> Value {
             return json!({"pane": id});
         }
         let mut node = json!({"kind": spec["kind"]});
-        if let Some(host) = spec.get("host").filter(|h| h.as_str().is_some_and(|h| !h.is_empty())) {
+        if let Some(host) = spec
+            .get("host")
+            .filter(|h| h.as_str().is_some_and(|h| !h.is_empty()))
+        {
             node["host"] = host.clone();
         }
         return node;
     }
-    let axis = if spec.get("row").is_some() { "row" } else { "column" };
-    let children: Vec<Value> = spec[axis].as_array().into_iter().flatten().map(|c| reopen(c, panes)).collect();
+    let axis = if spec.get("row").is_some() {
+        "row"
+    } else {
+        "column"
+    };
+    let children: Vec<Value> = spec[axis]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| reopen(c, panes))
+        .collect();
     json!({axis: children, "sizes": spec["sizes"]})
 }
 
@@ -455,7 +532,11 @@ pub fn prune(spec: &Value, id: &str) -> Value {
                 .map(|(c, s)| (prune(c, id), s))
                 .collect();
             if kept.len() == 1 {
-                return kept.into_iter().next().map(|(c, _)| c).unwrap_or(Value::Null);
+                return kept
+                    .into_iter()
+                    .next()
+                    .map(|(c, _)| c)
+                    .unwrap_or(Value::Null);
             }
             let (c, s): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
             return json!({axis: c, "sizes": s});
@@ -491,12 +572,22 @@ impl Tiles {
                     };
                     let old = Node::Pane(of.to_owned());
                     let new = Node::Pane(new.to_owned());
-                    let children = if first { vec![new, old] } else { vec![old, new] };
-                    *node = Node::Split { axis, children, sizes: vec![1.0, 1.0] };
+                    let children = if first {
+                        vec![new, old]
+                    } else {
+                        vec![old, new]
+                    };
+                    *node = Node::Split {
+                        axis,
+                        children,
+                        sizes: vec![1.0, 1.0],
+                    };
                     true
                 }
                 Node::Pane(_) => false,
-                Node::Split { children, .. } => children.iter_mut().any(|c| place(c, of, new, side)),
+                Node::Split { children, .. } => {
+                    children.iter_mut().any(|c| place(c, of, new, side))
+                }
             }
         }
         place(&mut self.root, &of, &id, side);
@@ -530,7 +621,14 @@ mod tests {
         assert!(tiles.tiled());
         assert_eq!(tiles.order(), ["p1", "p2"]);
         assert!(!tiles.closable("p1"));
-        assert_eq!(tiles.edges()[1], Edge { pane: "p2".into(), left: false, top: true });
+        assert_eq!(
+            tiles.edges()[1],
+            Edge {
+                pane: "p2".into(),
+                left: false,
+                top: true
+            }
+        );
         tiles.focus("p2");
         assert_eq!(tiles.keyed_chat().unwrap().id, "p1");
         let closed = tiles.close("p2").unwrap();
@@ -542,19 +640,52 @@ mod tests {
     #[test]
     fn refuses_bad_layouts() {
         let mut tiles = Tiles::new(None, "Chat", "local");
-        assert!(tiles.set_layout(&json!({"kind": "terminal"}), &mut maker).is_err());
-        assert!(tiles.set_layout(&json!({"row": [{"pane": "p1"}, {"pane": "p9"}]}), &mut maker).is_err());
-        assert!(tiles.set_layout(&json!({"row": [{"pane": "p1"}, {"pane": "p1"}]}), &mut maker).is_err());
-        assert!(tiles.set_layout(&json!({"row": [], "sizes": []}), &mut maker).is_err());
+        assert!(
+            tiles
+                .set_layout(&json!({"kind": "terminal"}), &mut maker)
+                .is_err()
+        );
+        assert!(
+            tiles
+                .set_layout(
+                    &json!({"row": [{"pane": "p1"}, {"pane": "p9"}]}),
+                    &mut maker
+                )
+                .is_err()
+        );
+        assert!(
+            tiles
+                .set_layout(
+                    &json!({"row": [{"pane": "p1"}, {"pane": "p1"}]}),
+                    &mut maker
+                )
+                .is_err()
+        );
+        assert!(
+            tiles
+                .set_layout(&json!({"row": [], "sizes": []}), &mut maker)
+                .is_err()
+        );
         assert_eq!(tiles.order(), ["p1"]);
     }
 
     #[test]
     fn undo_reopens() {
         let mut tiles = Tiles::new(None, "Chat", "local");
-        tiles.open(maker(&NewPane { kind: Kind::Browser, chat: None, host: None }).unwrap(), Side::Below, None);
+        tiles.open(
+            maker(&NewPane {
+                kind: Kind::Browser,
+                chat: None,
+                host: None,
+            })
+            .unwrap(),
+            Side::Below,
+            None,
+        );
         assert_eq!(tiles.current, "p2");
-        tiles.set_layout(&json!({"pane": "p1"}), &mut maker).unwrap();
+        tiles
+            .set_layout(&json!({"pane": "p1"}), &mut maker)
+            .unwrap();
         tiles.undo(&mut maker).unwrap();
         assert_eq!(tiles.panes.len(), 2);
     }

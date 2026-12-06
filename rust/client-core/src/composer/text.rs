@@ -119,7 +119,11 @@ pub fn bullet_for(depth: usize) -> char {
 /// (markdownview.fence_spans). A fence a later bare one closes goes to it; one nothing closes has the lines right after
 /// it up to a blank one. With an odd number, one's left over: the one on a line being typed on (`typing`) if there is
 /// one, else the one that leaves the fewest lines in code.
-pub fn fence_spans(lines: &[&str], tildes: bool, typing: Option<usize>) -> Vec<(usize, usize, bool)> {
+pub fn fence_spans(
+    lines: &[&str],
+    tildes: bool,
+    typing: Option<usize>,
+) -> Vec<(usize, usize, bool)> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let fence = re(&RE, r"^\s*(```|~~~)\s*(\S*)");
     let mut fences = Vec::new();
@@ -174,10 +178,14 @@ pub fn fence_spans(lines: &[&str], tildes: bool, typing: Option<usize>) -> Vec<(
         };
     }
     let at_fence: std::collections::BTreeSet<usize> = fences.iter().map(|f| f.0).collect();
-    let mut spans: Vec<(usize, usize, bool)> = closed.into_iter().map(|(a, b)| (a, b, true)).collect();
+    let mut spans: Vec<(usize, usize, bool)> =
+        closed.into_iter().map(|(a, b)| (a, b, true)).collect();
     for first in loose {
         let mut last = first;
-        while last + 1 < lines.len() && !lines[last + 1].trim().is_empty() && !at_fence.contains(&(last + 1)) {
+        while last + 1 < lines.len()
+            && !lines[last + 1].trim().is_empty()
+            && !at_fence.contains(&(last + 1))
+        {
             last += 1;
         }
         spans.push((first, last, false));
@@ -195,7 +203,14 @@ pub fn in_code(text: &str, offset: usize) -> bool {
     fence_spans(&lines, false, Some(at))
         .iter()
         .any(|(first, last, _)| *first <= at && at <= *last)
-        || before.rsplit('\n').next().unwrap_or("").matches('`').count() % 2 == 1
+        || before
+            .rsplit('\n')
+            .next()
+            .unwrap_or("")
+            .matches('`')
+            .count()
+            % 2
+            == 1
 }
 
 /// What a line of the box is.
@@ -332,9 +347,17 @@ pub fn style(text: &str, caret: usize) -> Styled {
                 })
             }
         };
-        let hide = if n == caret_line { Tag::Syntax } else { Tag::Hidden };
+        let hide = if n == caret_line {
+            Tag::Syntax
+        } else {
+            Tag::Hidden
+        };
         if fence || code {
-            styled.lines.push(if fence { LineKind::Fence } else { LineKind::Code });
+            styled.lines.push(if fence {
+                LineKind::Fence
+            } else {
+                LineKind::Code
+            });
             continue;
         }
         if let Some(h) = head.captures(line) {
@@ -370,7 +393,8 @@ pub fn style(text: &str, caret: usize) -> Styled {
         }
         // (?<![\w*])\*(?!\s)[^*\n]+(?<!\s)\*(?![\w*]), tried at each *, the look-arounds by hand
         let cs: Vec<char> = line.chars().collect();
-        let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '*');
+        let word =
+            |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '*');
         let mut i = 0;
         while i < cs.len() {
             if cs[i] != '*' || i > 0 && word(cs.get(i - 1)) {
@@ -379,10 +403,11 @@ pub fn style(text: &str, caret: usize) -> Styled {
             }
             let close = (i + 1..cs.len()).find(|j| cs[*j] == '*');
             match close {
-                Some(j) if j > i + 1
-                    && !cs[i + 1].is_whitespace()
-                    && !cs[j - 1].is_whitespace()
-                    && !word(cs.get(j + 1)) =>
+                Some(j)
+                    if j > i + 1
+                        && !cs[i + 1].is_whitespace()
+                        && !cs[j - 1].is_whitespace()
+                        && !word(cs.get(j + 1)) =>
                 {
                     span(&mut styled, i, j + 1, Tag::Italic);
                     span(&mut styled, i, i + 1, hide);
@@ -440,7 +465,11 @@ pub fn to_markdown(text: &str) -> String {
             let mut it = rest.chars();
             match (it.next(), it.next()) {
                 (Some(BULLET | SUB_BULLET), Some(' ')) => {
-                    format!("{}-{}", &line[..lead], &rest[rest.chars().next().unwrap().len_utf8()..])
+                    format!(
+                        "{}-{}",
+                        &line[..lead],
+                        &rest[rest.chars().next().unwrap().len_utf8()..]
+                    )
                 }
                 _ => (*line).to_owned(),
             }
@@ -455,7 +484,9 @@ fn block_here(text: &str, caret: usize) -> Option<(usize, usize, bool)> {
     let (line, _) = line_of(text, caret);
     fence_spans(&lines, false, Some(line))
         .into_iter()
-        .find(|(first, last, closed)| *first <= line && if *closed { line < *last } else { line <= *last })
+        .find(|(first, last, closed)| {
+            *first <= line && if *closed { line < *last } else { line <= *last }
+        })
 }
 
 /// Enter not sending (ComposerMarkdown.newline). In a code block: a plain new line, and an unclosed block's closing
@@ -572,13 +603,19 @@ pub fn indent(text: &str, from: usize, to: usize, step: i32) -> Option<Change> {
 
 /// The list item the line `at` is in, with all under it, swapped with its sibling above (by -1) or below (1)
 /// (composerview.swap_list_item): (the new lines, the first and past the last line replaced, where line `at` is now).
-pub fn swap_list_item(lines: &[&str], at: usize, by: i32) -> Option<(Vec<String>, usize, usize, usize)> {
+pub fn swap_list_item(
+    lines: &[&str],
+    at: usize,
+    by: i32,
+) -> Option<(Vec<String>, usize, usize, usize)> {
     static FENCE: OnceLock<Regex> = OnceLock::new();
     let fence = re(&FENCE, r"^\s*(```|~~~)");
     let fenced = lines[..=at].iter().filter(|l| fence.is_match(l)).count() % 2 == 1;
     let indent = |i: usize| expand_tabs(&list_item(lines[i]).unwrap()[1]);
     let goes_on = |i: usize| {
-        lines[i].starts_with([' ', '\t']) && !lines[i].trim().is_empty() && list_item(lines[i]).is_none()
+        lines[i].starts_with([' ', '\t'])
+            && !lines[i].trim().is_empty()
+            && list_item(lines[i]).is_none()
     };
     let past = |i: usize| {
         let mut end = i + 1;
@@ -607,20 +644,28 @@ pub fn swap_list_item(lines: &[&str], at: usize, by: i32) -> Option<(Vec<String>
         let mut above = start as i64 - 1;
         while above >= 0
             && (goes_on(above as usize)
-                || list_item(lines[above as usize]).is_some() && indent(above as usize) > indent(start))
+                || list_item(lines[above as usize]).is_some()
+                    && indent(above as usize) > indent(start))
         {
             above -= 1;
         }
-        if above < 0 || list_item(lines[above as usize]).is_none() || indent(above as usize) != indent(start) {
+        if above < 0
+            || list_item(lines[above as usize]).is_none()
+            || indent(above as usize) != indent(start)
+        {
             return None;
         }
         (above as usize, start, end)
     };
     let mut first: Vec<String> = lines[one..two].iter().map(|s| (*s).to_owned()).collect();
     let mut second: Vec<String> = lines[two..three].iter().map(|s| (*s).to_owned()).collect();
-    let (m1, m2) = (list_item(lines[one]).unwrap(), list_item(lines[two]).unwrap());
+    let (m1, m2) = (
+        list_item(lines[one]).unwrap(),
+        list_item(lines[two]).unwrap(),
+    );
     let (n1, n2) = (m1[2].to_owned(), m2[2].to_owned());
-    if n1.starts_with(|c: char| c.is_ascii_digit()) && n2.starts_with(|c: char| c.is_ascii_digit()) {
+    if n1.starts_with(|c: char| c.is_ascii_digit()) && n2.starts_with(|c: char| c.is_ascii_digit())
+    {
         let (i1, i2) = (m1[1].len(), m2[1].len());
         first[0] = format!("{}{}{}", &first[0][..i1], n2, &first[0][i1 + n1.len()..]);
         second[0] = format!("{}{}{}", &second[0][..i2], n1, &second[0][i2 + n2.len()..]);
@@ -725,12 +770,13 @@ pub fn wrap_selection(text: &str, a: usize, b: usize, ch: char) -> Option<Change
     for line in selected.split('\n') {
         let (mut s, mut e) = (at, at + chars(line));
         at = e + 1;
-        let line_start = full[..s].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+        let line_start = full[..s]
+            .iter()
+            .rposition(|c| *c == '\n')
+            .map_or(0, |i| i + 1);
         if s == line_start {
             let rest: String = full[s..].iter().collect();
-            let lead_len = lead
-                .find(&rest)
-                .map_or(0, |m| chars(&rest[..m.end()]));
+            let lead_len = lead.find(&rest).map_or(0, |m| chars(&rest[..m.end()]));
             s = s.max(e.min(s + lead_len));
         }
         while s < e && full[s].is_whitespace() {
@@ -858,13 +904,30 @@ mod tests {
                 LineKind::Fence
             ]
         );
-        assert!(styled.spans.contains(&Span { start: 0, end: 2, tag: Tag::Syntax }));
-        assert!(styled.spans.contains(&Span { start: 8, end: 10, tag: Tag::Hidden }));
-        assert!(styled.spans.iter().any(|s| s.tag == Tag::Bold && s.start == 8 && s.end == 16));
+        assert!(styled.spans.contains(&Span {
+            start: 0,
+            end: 2,
+            tag: Tag::Syntax
+        }));
+        assert!(styled.spans.contains(&Span {
+            start: 8,
+            end: 10,
+            tag: Tag::Hidden
+        }));
+        assert!(
+            styled
+                .spans
+                .iter()
+                .any(|s| s.tag == Tag::Bold && s.start == 8 && s.end == 16)
+        );
         assert!(styled.spans.iter().any(|s| s.tag == Tag::Italic));
         // (a quote's marker hidden on the caret's line too)
         let quote = style(text, 28);
-        assert!(quote.spans.contains(&Span { start: 26, end: 28, tag: Tag::Hidden }));
+        assert!(quote.spans.contains(&Span {
+            start: 26,
+            end: 28,
+            tag: Tag::Hidden
+        }));
         assert_eq!(styled.code_blocks, [(4, 6)]);
         assert_eq!(styled.quotes, [(2, 2)]);
     }
@@ -873,7 +936,10 @@ mod tests {
     fn bullets_made_and_sent_back() {
         let text = "- one\n  - two\n```\n- code\n```";
         let edits = make_bullets(text);
-        let change = Change { edits, select: None };
+        let change = Change {
+            edits,
+            select: None,
+        };
         let made = run(text, &change);
         assert_eq!(made, "• one\n  ◦ two\n```\n- code\n```");
         assert_eq!(to_markdown(&made), text);
@@ -904,7 +970,10 @@ mod tests {
         let back = indent("  ◦ one", 5, 5, -1).unwrap();
         assert_eq!(run("  ◦ one", &back), "• one");
         let code = "```\nx\n```";
-        assert_eq!(run(code, &indent(code, 4, 4, 1).unwrap()), "```\n    x\n```");
+        assert_eq!(
+            run(code, &indent(code, 4, 4, 1).unwrap()),
+            "```\n    x\n```"
+        );
         assert!(indent("prose", 2, 2, 1).is_none());
     }
 
@@ -928,7 +997,10 @@ mod tests {
         let undo = wrap_selection(&bold, 6, 8, '*').unwrap();
         assert_eq!(run(&bold, &undo), text);
         let lines = "- a\n- b";
-        assert_eq!(run(lines, &wrap_selection(lines, 0, 7, '`').unwrap()), "- `a`\n- `b`");
+        assert_eq!(
+            run(lines, &wrap_selection(lines, 0, 7, '`').unwrap()),
+            "- `a`\n- `b`"
+        );
         assert_eq!(leave_wrapped("say **hi**", 6, 8, true), 10);
         assert!(wrap_selection(text, 4, 6, 'x').is_none());
     }

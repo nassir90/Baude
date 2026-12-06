@@ -417,7 +417,11 @@ impl Sidebar {
         let searching = !view.sidebar_query.trim().is_empty();
         let rows: Vec<Built> = shell.network.read(|app| {
             let mut built = Vec::new();
-            for group in client_core::groups::regroup(desktop::sidebar_groups(app, &view, here.as_ref(), &[]), by, now) {
+            for group in client_core::groups::regroup(
+                desktop::sidebar_groups(app, &view, here.as_ref(), &[]),
+                by,
+                now,
+            ) {
                 let shut = folded.contains(&group.key) && !searching;
                 if !group.bots {
                     built.push(Built::Header {
@@ -776,7 +780,9 @@ fn filter_popover(
         .activate_on_single_click(false)
         .css_classes(["model-list"])
         .build();
-    let popover = gtk::Popover::builder().css_classes(["model-palette"]).build();
+    let popover = gtk::Popover::builder()
+        .css_classes(["model-palette"])
+        .build();
     let picked = {
         let view = shell.view.borrow();
         if hosts {

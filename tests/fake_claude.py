@@ -1101,6 +1101,36 @@ def foreground_agent(n):
     result(done)
 
 
+def replay(n, text):
+    """REPLAY <name>: the turn $FAKE_REPLAY (a JSON file: {name: [message, ...]}) scripts for it, each message sent as
+    claude sends it (its session filled in) and kept in the transcript as claude keeps it (a message's "_extra": what
+    its record has beside it, isCompactSummary or isApiErrorMessage; "_record": a record written as it is, a system one,
+    and sent too only if the message has a type). A turn's result ends it, unless it has its own."""
+    name = text.split("REPLAY", 1)[1].split()[0]
+    script = json.load(open(os.environ["FAKE_REPLAY"])).get(name) or []
+    for msg in script:
+        msg = {**msg, "session_id": SESSION}
+        extra, record_ = msg.pop("_extra", None), msg.pop("_record", None)
+        if record_ is not None:  # (a record as claude writes it, not sent: a system one, a compaction's boundary)
+            folder = kept_in()
+            if folder is not None:
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, f"{SESSION}.jsonl"), "a") as f:
+                    f.write(json.dumps({"parentUuid": None, "isSidechain": False, "uuid": str(uuid.uuid4()),
+                                        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()),
+                                        "sessionId": SESSION, "cwd": os.getcwd(), **record_}) + "\n")
+            if msg.get("type") is None:
+                continue
+        if extra and msg.get("type") in ("assistant", "user"):
+            with OUT_LOCK:
+                print(json.dumps(msg), flush=True)
+                keep(msg["type"], msg["message"], **extra)
+        else:
+            out(msg)
+    if not any(m.get("type") == "result" for m in script):
+        result(f"replayed {name}")
+
+
 def main():
     record(f"START cwd={os.getcwd()} argv={json.dumps(sys.argv[1:])}")
     fork_transcript()
@@ -1151,6 +1181,8 @@ def main():
                 result(answer)
             elif re.search(r"An instance of the '.*' task (failed|finished|asks:)|You haven't answered run", text):
                 task_answer(turns, text)
+            elif "REPLAY " in text and os.environ.get("FAKE_REPLAY"):
+                replay(turns, text)
             elif "CHAT TOOL " in text:
                 chat_tool_turn(turns, text)
             elif '<baude-sender name="Inbox"' in text:  # (an ask's answer, from the Inbox: taken up, no tools)

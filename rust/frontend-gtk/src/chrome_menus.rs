@@ -38,7 +38,9 @@ pub struct Menus {
 pub fn install(shell: &Rc<Shell>) {
     let list = shell.sidebar.list();
     // right-click (and a long press) on a row: its menu
-    let right = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+    let right = gtk::GestureClick::builder()
+        .button(gdk::BUTTON_SECONDARY)
+        .build();
     let weak = Rc::downgrade(shell);
     right.connect_pressed(move |gesture, _, x, y| {
         let Some(shell) = weak.upgrade() else { return };
@@ -67,12 +69,20 @@ pub fn install(shell: &Rc<Shell>) {
     pick.connect_pressed(move |gesture, _, _, y| {
         let Some(shell) = weak.upgrade() else { return };
         let list = shell.sidebar.list();
-        let Some(item) = list.row_at_y(y as i32).and_then(|r| row_item(&r)) else { return };
+        let Some(item) = list.row_at_y(y as i32).and_then(|r| row_item(&r)) else {
+            return;
+        };
         let state = gesture.current_event_state();
-        let toggle = state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
+        let toggle =
+            state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::META_MASK);
         let range = state.contains(gdk::ModifierType::SHIFT_MASK);
         let order = listed_ids(&shell);
-        shell.chrome.menus.picks.borrow_mut().click(&item.id, toggle, range, &order);
+        shell
+            .chrome
+            .menus
+            .picks
+            .borrow_mut()
+            .click(&item.id, toggle, range, &order);
         if toggle || range {
             gesture.set_state(gtk::EventSequenceState::Claimed);
         }
@@ -83,12 +93,16 @@ pub fn install(shell: &Rc<Shell>) {
     let keys = gtk::EventControllerKey::new();
     let weak = Rc::downgrade(shell);
     keys.connect_key_pressed(move |_, key, _, state| {
-        let Some(shell) = weak.upgrade() else { return glib::Propagation::Proceed };
-        let menu_key = key == gdk::Key::Menu || key == gdk::Key::F10 && state.contains(gdk::ModifierType::SHIFT_MASK);
+        let Some(shell) = weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let menu_key = key == gdk::Key::Menu
+            || key == gdk::Key::F10 && state.contains(gdk::ModifierType::SHIFT_MASK);
         if !menu_key {
             return glib::Propagation::Proceed;
         }
-        let focus = gtk::prelude::GtkWindowExt::focus(&shell.window).and_downcast::<gtk::ListBoxRow>();
+        let focus =
+            gtk::prelude::GtkWindowExt::focus(&shell.window).and_downcast::<gtk::ListBoxRow>();
         if let Some(row) = focus {
             show_menu(&shell, &row, None);
             return glib::Propagation::Stop;
@@ -109,8 +123,16 @@ pub fn install(shell: &Rc<Shell>) {
     let act = gio::SimpleAction::new("act", Some(glib::VariantTy::UINT32));
     let weak = Rc::downgrade(shell);
     act.connect_activate(move |_, value| {
-        let (Some(shell), Some(at)) = (weak.upgrade(), value.and_then(|v| v.get::<u32>())) else { return };
-        let action = shell.chrome.menus.entries.borrow().get(at as usize).cloned();
+        let (Some(shell), Some(at)) = (weak.upgrade(), value.and_then(|v| v.get::<u32>())) else {
+            return;
+        };
+        let action = shell
+            .chrome
+            .menus
+            .entries
+            .borrow()
+            .get(at as usize)
+            .cloned();
         let items = shell.chrome.menus.acting.borrow().clone();
         if let Some(action) = action {
             act_on(&shell, action, items);
@@ -127,7 +149,8 @@ pub fn refresh(shell: &Rc<Shell>) {
     let by = GroupBy::from_settings(&settings);
     let changed = {
         let mut view = shell.view.borrow_mut();
-        let changed = view.chat_groups != assigned || shell.chrome.menus.grouped_by.get() != Some(by);
+        let changed =
+            view.chat_groups != assigned || shell.chrome.menus.grouped_by.get() != Some(by);
         view.chat_groups = assigned;
         changed
     };
@@ -139,7 +162,10 @@ pub fn refresh(shell: &Rc<Shell>) {
 }
 
 fn row_item(row: &gtk::ListBoxRow) -> Option<HostItem> {
-    unsafe { row.data::<HostItem>("item").map(|item| item.as_ref().clone()) }
+    unsafe {
+        row.data::<HostItem>("item")
+            .map(|item| item.as_ref().clone())
+    }
 }
 
 fn rows(shell: &Shell) -> Vec<gtk::ListBoxRow> {
@@ -155,7 +181,11 @@ fn rows(shell: &Shell) -> Vec<gtk::ListBoxRow> {
 }
 
 fn listed_ids(shell: &Shell) -> Vec<String> {
-    rows(shell).iter().filter_map(row_item).map(|i| i.id).collect()
+    rows(shell)
+        .iter()
+        .filter_map(row_item)
+        .map(|i| i.id)
+        .collect()
 }
 
 /// The rows picked lit; those cut dimmed.
@@ -183,7 +213,13 @@ fn show_menu(shell: &Rc<Shell>, row: &gtk::ListBoxRow, at: Option<(f64, f64)>) {
     let many = shell.chrome.menus.picks.borrow().many(&item.id);
     let (menu, acting) = if let Some(n) = many {
         let chosen = shell.chrome.menus.picks.borrow().chosen.clone();
-        let items: Vec<HostItem> = chosen.into_iter().map(|id| HostItem { host: item.host.clone(), id }).collect();
+        let items: Vec<HostItem> = chosen
+            .into_iter()
+            .map(|id| HostItem {
+                host: item.host.clone(),
+                id,
+            })
+            .collect();
         (session_menu::many_menu(n), items)
     } else {
         let menu = shell.network.read(|app| {
@@ -261,12 +297,20 @@ fn gio_menu(menu: &Menu, actions: &mut Vec<Action>) -> gio::Menu {
         for (e, entry) in section.iter().enumerate() {
             let at = marks.get(s).and_then(|m| m.get(e)).copied().flatten();
             match entry {
-                Entry::Item { label, action, enabled, ticked } => {
+                Entry::Item {
+                    label,
+                    action,
+                    enabled,
+                    ticked,
+                } => {
                     let text = session_menu::marked(label, at);
                     let text = if *ticked { format!("✓ {text}") } else { text };
                     let item = gio::MenuItem::new(Some(&text), None);
                     if *enabled {
-                        item.set_action_and_target_value(Some("row.act"), Some(&(actions.len() as u32).to_variant()));
+                        item.set_action_and_target_value(
+                            Some("row.act"),
+                            Some(&(actions.len() as u32).to_variant()),
+                        );
                     } else {
                         item.set_action_and_target_value(Some("row.none"), None);
                     }
@@ -286,7 +330,9 @@ fn gio_menu(menu: &Menu, actions: &mut Vec<Action>) -> gio::Menu {
 
 /// What an item does.
 fn act_on(shell: &Rc<Shell>, action: Action, items: Vec<HostItem>) {
-    let Some(first) = items.first().cloned() else { return };
+    let Some(first) = items.first().cloned() else {
+        return;
+    };
     match action {
         Action::Rename => rename(shell, &first),
         Action::NewSession => {
@@ -358,11 +404,15 @@ fn act_on(shell: &Rc<Shell>, action: Action, items: Vec<HostItem>) {
             save(shell, changes);
         }
         Action::NewGroup => {
-            let ask = GroupAsk::New { move_chat: Some(first.id.clone()) };
+            let ask = GroupAsk::New {
+                move_chat: Some(first.id.clone()),
+            };
             ask_group(shell, ask);
         }
         Action::Rotate | Action::Demote => rotate(shell, &first, action == Action::Demote, false),
-        Action::Archive | Action::Unarchive | Action::Persist | Action::Stop | Action::Unbot => send(shell, &first, &action),
+        Action::Archive | Action::Unarchive | Action::Persist | Action::Stop | Action::Unbot => {
+            send(shell, &first, &action)
+        }
         Action::Delete => {
             // (a gone host's chat: hidden from the list)
             let mut hidden: Vec<Value> = shell
@@ -390,9 +440,13 @@ fn save(shell: &Rc<Shell>, changes: serde_json::Map<String, Value>) {
 
 /// An item's request sent to the chat's host; what it refuses said in a toast.
 fn send(shell: &Rc<Shell>, item: &HostItem, action: &Action) {
-    let Some(request) = session_menu::request(action, &item.id) else { return };
+    let Some(request) = session_menu::request(action, &item.id) else {
+        return;
+    };
     let op = request["op"].as_str().unwrap_or("").to_owned();
-    let Some(client) = shell.network.client(&item.host) else { return };
+    let Some(client) = shell.network.client(&item.host) else {
+        return;
+    };
     let host = shell.host_name(&item.host);
     let task = tokio::spawn(async move { appwide::ask(&client, request).await });
     let weak = Rc::downgrade(shell);
@@ -415,9 +469,19 @@ fn rotate(shell: &Rc<Shell>, item: &HostItem, demote: bool, anyway: bool) {
     let request = if anyway {
         session_menu::rotate_anyway_request(&item.id, demote)
     } else {
-        session_menu::request(if demote { &Action::Demote } else { &Action::Rotate }, &item.id).unwrap_or_default()
+        session_menu::request(
+            if demote {
+                &Action::Demote
+            } else {
+                &Action::Rotate
+            },
+            &item.id,
+        )
+        .unwrap_or_default()
     };
-    let Some(client) = shell.network.client(&item.host) else { return };
+    let Some(client) = shell.network.client(&item.host) else {
+        return;
+    };
     let host = shell.host_name(&item.host);
     let task = tokio::spawn(async move { appwide::ask(&client, request).await });
     let weak = Rc::downgrade(shell);
@@ -444,7 +508,9 @@ fn rotate(shell: &Rc<Shell>, item: &HostItem, demote: bool, anyway: bool) {
 /// F2 / Rename on the focused (or open) row.
 pub fn rename_focused(shell: &Rc<Shell>) {
     let focus = gtk::prelude::GtkWindowExt::focus(&shell.window).and_downcast::<gtk::ListBoxRow>();
-    let item = focus.and_then(|r| row_item(&r)).or_else(|| shell.view.borrow().selected_chat.clone());
+    let item = focus
+        .and_then(|r| row_item(&r))
+        .or_else(|| shell.view.borrow().selected_chat.clone());
     if let Some(item) = item {
         rename(shell, &item);
     }
@@ -455,7 +521,8 @@ fn rename(shell: &Rc<Shell>, item: &HostItem) {
         app.session(item).map(|chat| {
             let bot = chat.bot.as_ref().and_then(Option::as_ref);
             (
-                bot.map(|b| b.name.clone()).unwrap_or_else(|| client_core::desktop::chat_title(chat)),
+                bot.map(|b| b.name.clone())
+                    .unwrap_or_else(|| client_core::desktop::chat_title(chat)),
                 bot.is_some(),
             )
         })
@@ -467,10 +534,14 @@ fn rename(shell: &Rc<Shell>, item: &HostItem) {
     let item = item.clone();
     present(shell, &alert, move |response, typed| {
         let Some(shell) = weak.upgrade() else { return };
-        let Some(name) = dialogs::renamed(response, typed, &current) else { return };
+        let Some(name) = dialogs::renamed(response, typed, &current) else {
+            return;
+        };
         let request = session_menu::rename_request(&item.id, &name, bot);
         let op = if bot { "bot" } else { "rename" };
-        let Some(client) = shell.network.client(&item.host) else { return };
+        let Some(client) = shell.network.client(&item.host) else {
+            return;
+        };
         let host = shell.host_name(&item.host);
         let task = tokio::spawn(async move { appwide::ask(&client, request).await });
         let weak = Rc::downgrade(&shell);
@@ -519,7 +590,9 @@ pub fn ask_group(shell: &Rc<Shell>, ask: GroupAsk) {
     let weak = Rc::downgrade(shell);
     present(shell, &alert, move |response, typed| {
         let Some(shell) = weak.upgrade() else { return };
-        let Some(name) = dialogs::group_named(&ask, response, typed) else { return };
+        let Some(name) = dialogs::group_named(&ask, response, typed) else {
+            return;
+        };
         let settings = shell.settings().current();
         match &ask {
             GroupAsk::New { move_chat } => {
@@ -527,7 +600,11 @@ pub fn ask_group(shell: &Rc<Shell>, ask: GroupAsk) {
                 if let Some(id) = move_chat {
                     let mut after = settings.clone();
                     after.0.extend(changes.clone());
-                    changes.extend(groups::move_to_group(&after, std::slice::from_ref(id), &name));
+                    changes.extend(groups::move_to_group(
+                        &after,
+                        std::slice::from_ref(id),
+                        &name,
+                    ));
                 }
                 save(&shell, changes);
             }
@@ -557,7 +634,9 @@ pub fn delete_group(shell: &Rc<Shell>, group: &str) {
     let settings = shell.settings().current();
     let before = groups::GroupState::of(&settings);
     let members = members(shell, group);
-    let Some(changes) = groups::delete_group(&settings, group, &members) else { return };
+    let Some(changes) = groups::delete_group(&settings, group, &members) else {
+        return;
+    };
     save(shell, changes);
     let toast = adw::Toast::builder()
         .title(say("sidebar.group_deleted", &[("name", group.into())]))
@@ -574,7 +653,11 @@ pub fn delete_group(shell: &Rc<Shell>, group: &str) {
 
 /// What the Groups filter has under its list: Group by (Folder, Created, Updated) and New Group….
 pub fn groups_extra(shell: &Rc<Shell>, popover: &gtk::Popover) -> gtk::Widget {
-    let foot = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_top(4).build();
+    let foot = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(2)
+        .margin_top(4)
+        .build();
     foot.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     foot.append(
         &gtk::Label::builder()
@@ -588,7 +671,11 @@ pub fn groups_extra(shell: &Rc<Shell>, popover: &gtk::Popover) -> gtk::Widget {
     let by = GroupBy::from_settings(&shell.settings().current());
     let mut first: Option<gtk::CheckButton> = None;
     for choice in [GroupBy::Folder, GroupBy::Created, GroupBy::Updated] {
-        let radio = gtk::CheckButton::builder().label(choice.label()).active(choice == by).margin_start(4).build();
+        let radio = gtk::CheckButton::builder()
+            .label(choice.label())
+            .active(choice == by)
+            .margin_start(4)
+            .build();
         if let Some(first) = &first {
             radio.set_group(Some(first));
         } else {
@@ -628,27 +715,50 @@ pub fn groups_extra(shell: &Rc<Shell>, popover: &gtk::Popover) -> gtk::Widget {
 }
 
 /// A group's row in the Groups filter: right-click for Rename Group… / Delete Group (not Desktop or No group).
-pub fn group_row_menu(shell: &Rc<Shell>, row: &gtk::ListBoxRow, group: &str, popover: &gtk::Popover) {
+pub fn group_row_menu(
+    shell: &Rc<Shell>,
+    row: &gtk::ListBoxRow,
+    group: &str,
+    popover: &gtk::Popover,
+) {
     if group.is_empty() || group == groups::desktop_group() {
         return;
     }
-    let right = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+    let right = gtk::GestureClick::builder()
+        .button(gdk::BUTTON_SECONDARY)
+        .build();
     let weak = Rc::downgrade(shell);
     let (group, pop) = (group.to_owned(), popover.downgrade());
     right.connect_pressed(move |gesture, _, x, y| {
         gesture.set_state(gtk::EventSequenceState::Claimed);
         let Some(shell) = weak.upgrade() else { return };
         let Some(row) = gesture.widget() else { return };
-        let menu = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-        let inner = gtk::Popover::builder().child(&menu).has_arrow(false).build();
+        let menu = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .build();
+        let inner = gtk::Popover::builder()
+            .child(&menu)
+            .has_arrow(false)
+            .build();
         inner.set_parent(&row);
         inner.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        for (label, delete) in [(say("sidebar.rename_group_ellipsis", &[]), false), (say("sidebar.delete_group", &[]), true)] {
-            let button = gtk::Button::builder().label(label).css_classes(["flat"]).build();
+        for (label, delete) in [
+            (say("sidebar.rename_group_ellipsis", &[]), false),
+            (say("sidebar.delete_group", &[]), true),
+        ] {
+            let button = gtk::Button::builder()
+                .label(label)
+                .css_classes(["flat"])
+                .build();
             if let Some(l) = button.child().and_downcast::<gtk::Label>() {
                 l.set_xalign(0.0);
             }
-            let (weak, group, pop, inner_ref) = (Rc::downgrade(&shell), group.clone(), pop.clone(), inner.downgrade());
+            let (weak, group, pop, inner_ref) = (
+                Rc::downgrade(&shell),
+                group.clone(),
+                pop.clone(),
+                inner.downgrade(),
+            );
             button.connect_clicked(move |_| {
                 if let Some(inner) = inner_ref.upgrade() {
                     inner.popdown();
@@ -702,7 +812,10 @@ pub fn present(shell: &Rc<Shell>, alert: &Alert, answered: impl Fn(&str, &str) +
         );
     }
     let entry = alert.entry.as_ref().map(|text| {
-        let entry = gtk::Entry::builder().text(text.as_str()).activates_default(true).build();
+        let entry = gtk::Entry::builder()
+            .text(text.as_str())
+            .activates_default(true)
+            .build();
         entry.set_max_length(dialogs::NAME_MAX as i32);
         dialog.set_extra_child(Some(&entry));
         entry
@@ -710,7 +823,10 @@ pub fn present(shell: &Rc<Shell>, alert: &Alert, answered: impl Fn(&str, &str) +
     crate::chat_chrome::selectable_text(dialog.upcast_ref());
     let typed = entry.clone();
     dialog.connect_response(None, move |_, response| {
-        let text = typed.as_ref().map(|e| e.text().to_string()).unwrap_or_default();
+        let text = typed
+            .as_ref()
+            .map(|e| e.text().to_string())
+            .unwrap_or_default();
         answered(response, &text);
     });
     dialog.present(Some(&shell.window));
@@ -722,7 +838,10 @@ pub fn present(shell: &Rc<Shell>, alert: &Alert, answered: impl Fn(&str, &str) +
 
 /// A scene's (tests/rust_shots_chrome.py): the first chat row's menu, Rename or Move to Trash.
 pub fn scene(shell: &Rc<Shell>, name: &str) {
-    let Some(row) = rows(shell).into_iter().find(|r| row_item(r).is_some() && !r.has_css_class("bot-row")) else {
+    let Some(row) = rows(shell)
+        .into_iter()
+        .find(|r| row_item(r).is_some() && !r.has_css_class("bot-row"))
+    else {
         return;
     };
     let Some(item) = row_item(&row) else { return };
@@ -730,7 +849,10 @@ pub fn scene(shell: &Rc<Shell>, name: &str) {
         "menu" => {
             // (where the Python scene points it: 60 px in, half down the row)
             let at = row
-                .compute_point(shell.sidebar.list(), &gtk::graphene::Point::new(60.0, row.height() as f32 / 2.0))
+                .compute_point(
+                    shell.sidebar.list(),
+                    &gtk::graphene::Point::new(60.0, row.height() as f32 / 2.0),
+                )
                 .map(|p| (f64::from(p.x()), f64::from(p.y())));
             show_menu(shell, &row, at);
         }

@@ -1,0 +1,9 @@
+{
+  "folders": {"proj": "projects/sessions-proj"},
+  "chats": [
+    {"key": "tourcards", "folder": "proj", "title": "Broken settings file", "prompts": ["REPLAY cards"]},
+    {"key": "tourmore", "folder": "proj", "title": "Release checklist", "prompts": ["REPLAY more"]},
+    {"key": "askperm", "folder": "proj", "title": "Show the files", "prompts": ["show me the files"], "ask": true},
+    {"key": "askq", "folder": "proj", "title": "App categories", "prompts": ["QUESTION about categories"], "ask": true}
+  ]
+}

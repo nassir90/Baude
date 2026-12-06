@@ -78,7 +78,11 @@ pub enum Count {
     Earlier,
     Searching,
     /// The current one (from 1) of how many; more: parts not drawn yet, or the limit reached.
-    At { at: usize, total: usize, more: bool },
+    At {
+        at: usize,
+        total: usize,
+        more: bool,
+    },
 }
 
 impl Count {
@@ -158,14 +162,19 @@ impl Find {
             return;
         }
         let stale = self.texts_seen.len() != texts.len()
-            || texts.iter().zip(&self.texts_seen).any(|(t, h)| hash(t) != *h);
+            || texts
+                .iter()
+                .zip(&self.texts_seen)
+                .any(|(t, h)| hash(t) != *h);
         if stale {
             let was = self.current.map(|i| self.matches[i]);
             let query = self.query.clone();
             self.search(texts, &query, None);
-            if let Some(at) =
-                was.and_then(|was| self.matches.iter().position(|m| m.part == was.part && m.start == was.start))
-            {
+            if let Some(at) = was.and_then(|was| {
+                self.matches
+                    .iter()
+                    .position(|m| m.part == was.part && m.start == was.start)
+            }) {
                 self.current = Some(at);
             }
         }
@@ -214,7 +223,11 @@ impl Find {
 
 /// "⏎ earlier": of the saved transcript's parts not drawn (oldest first, the last the nearest the drawn ones), the
 /// nearest one before (by -1) or, stepping on (by 1), the oldest that has query; None if none has it.
-pub fn nearest_undrawn<'a>(undrawn: impl IntoIterator<Item = &'a str>, query: &str, by: isize) -> Option<usize> {
+pub fn nearest_undrawn<'a>(
+    undrawn: impl IntoIterator<Item = &'a str>,
+    query: &str,
+    by: isize,
+) -> Option<usize> {
     let needle = fold(query).0;
     if needle.is_empty() {
         return None;
@@ -241,7 +254,14 @@ mod tests {
         let texts = ["Hello there", "say HELLO", "nothing"];
         let found = find_all(texts, "hello");
         assert_eq!(found.len(), 2);
-        assert_eq!(found[1], Match { part: 1, start: 4, end: 9 });
+        assert_eq!(
+            found[1],
+            Match {
+                part: 1,
+                start: 4,
+                end: 9
+            }
+        );
         assert_eq!(find_all(["ÉCOLE école"], "école").len(), 2);
     }
 
@@ -277,6 +297,9 @@ mod tests {
     fn only_one_line_prefills() {
         assert_eq!(prefill(Some("word")), Some("word".into()));
         assert_eq!(prefill(Some("two\nlines")), None);
-        assert_eq!(nearest_undrawn(["has x", "no", "x again"], "X", -1), Some(2));
+        assert_eq!(
+            nearest_undrawn(["has x", "no", "x again"], "X", -1),
+            Some(2)
+        );
     }
 }

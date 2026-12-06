@@ -163,7 +163,10 @@ pub enum Trashed {
 
 /// This machine's transcript and its copies moved to the trash (SidebarMenu.trash): the system trash where there is
 /// one, else Baude's own trash folder. trash_one: the system trash (the frontend's: gio's, the OS's).
-pub fn trash_files(paths: &[PathBuf], trash_one: &dyn Fn(&Path) -> Result<(), String>) -> Vec<(PathBuf, Trashed)> {
+pub fn trash_files(
+    paths: &[PathBuf],
+    trash_one: &dyn Fn(&Path) -> Result<(), String>,
+) -> Vec<(PathBuf, Trashed)> {
     paths
         .iter()
         .map(|path| {
@@ -177,8 +180,11 @@ pub fn trash_files(paths: &[PathBuf], trash_one: &dyn Fn(&Path) -> Result<(), St
 }
 
 fn keep(path: &Path) -> Trashed {
-    let folder = etcetera::choose_base_strategy()
-        .map(|base| etcetera::BaseStrategy::data_dir(&base).join("baude").join("trash"));
+    let folder = etcetera::choose_base_strategy().map(|base| {
+        etcetera::BaseStrategy::data_dir(&base)
+            .join("baude")
+            .join("trash")
+    });
     let Ok(folder) = folder else {
         return Trashed::Failed("no data folder".into());
     };
@@ -222,8 +228,12 @@ pub fn trashed_note(path: &Path, result: &Trashed) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum GroupAsk {
     /// New Group…; from Move to Group, the chat moved into it.
-    New { move_chat: Option<String> },
-    Rename { old: String },
+    New {
+        move_chat: Option<String>,
+    },
+    Rename {
+        old: String,
+    },
 }
 
 /// New group / Rename group.
@@ -281,7 +291,10 @@ mod tests {
         assert_eq!(rename("Neon", true).heading, "Rename Bot");
         assert_eq!(alert.responses[1].look, Look::Suggested);
         assert_eq!(alert.default, "rename");
-        assert_eq!(renamed("rename", "  new   name ", "old"), Some("new name".into()));
+        assert_eq!(
+            renamed("rename", "  new   name ", "old"),
+            Some("new name".into())
+        );
         assert_eq!(renamed("rename", "   ", "old"), None);
         assert_eq!(renamed("rename", "old", "old"), None);
         assert_eq!(renamed("cancel", "x", "old"), None);

@@ -131,7 +131,11 @@ pub fn desktop_group() -> String {
 
 /// A chat's group, "" for none: the one it's been put in; else, for a Claude Desktop chat, Desktop; else the one it
 /// was started in on its host, unless that's only its host's own (host_group).
-pub fn chat_group(chat: &Session, host_group: Option<&str>, assigned: &BTreeMap<String, String>) -> String {
+pub fn chat_group(
+    chat: &Session,
+    host_group: Option<&str>,
+    assigned: &BTreeMap<String, String>,
+) -> String {
     if let Some(put) = assigned.get(&chat.id) {
         return put.clone();
     }
@@ -253,7 +257,12 @@ pub fn group_members<'a>(
 }
 
 /// Rename Group…: its chats moved to new (made in its place, picked in its place); to one there already, they join it.
-pub fn rename_group(settings: &Settings, old: &str, new: &str, members: &[String]) -> Option<Map<String, Value>> {
+pub fn rename_group(
+    settings: &Settings,
+    old: &str,
+    new: &str,
+    members: &[String],
+) -> Option<Map<String, Value>> {
     if old.is_empty() || new.is_empty() || old == new {
         return None;
     }
@@ -269,7 +278,10 @@ pub fn rename_group(settings: &Settings, old: &str, new: &str, members: &[String
         }
     }
     let mut changes = Map::new();
-    changes.insert("chat_groups".into(), or_null(&assigned, assigned.is_empty()));
+    changes.insert(
+        "chat_groups".into(),
+        or_null(&assigned, assigned.is_empty()),
+    );
     changes.insert("group_names".into(), or_null(&made, made.is_empty()));
     if let Some(mut picks) = picked(settings).filter(|p| p.contains(old)) {
         picks.remove(old);
@@ -280,7 +292,11 @@ pub fn rename_group(settings: &Settings, old: &str, new: &str, members: &[String
 }
 
 /// Delete Group: its chats in none, it neither made nor picked (Undo: GroupState::restored).
-pub fn delete_group(settings: &Settings, name: &str, members: &[String]) -> Option<Map<String, Value>> {
+pub fn delete_group(
+    settings: &Settings,
+    name: &str,
+    members: &[String],
+) -> Option<Map<String, Value>> {
     if name.is_empty() {
         return None;
     }
@@ -288,9 +304,15 @@ pub fn delete_group(settings: &Settings, name: &str, members: &[String]) -> Opti
     for id in members {
         assigned.insert(id.clone(), String::new());
     }
-    let made: Vec<String> = made_groups(settings).into_iter().filter(|n| n != name).collect();
+    let made: Vec<String> = made_groups(settings)
+        .into_iter()
+        .filter(|n| n != name)
+        .collect();
     let mut changes = Map::new();
-    changes.insert("chat_groups".into(), or_null(&assigned, assigned.is_empty()));
+    changes.insert(
+        "chat_groups".into(),
+        or_null(&assigned, assigned.is_empty()),
+    );
     changes.insert("group_names".into(), or_null(&made, made.is_empty()));
     if let Some(mut picks) = picked(settings).filter(|p| p.contains(name)) {
         picks.remove(name);
@@ -368,10 +390,14 @@ pub fn regroup(
                     .and_then(serde_json::Number::as_f64)
                     .unwrap_or_else(|| last_used(top))
             }
-            _ => tree.iter().map(|row| last_used(&row.chat)).fold(0.0, f64::max),
+            _ => tree
+                .iter()
+                .map(|row| last_used(&row.chat))
+                .fold(0.0, f64::max),
         }
     };
-    let mut timed: Vec<(f64, Vec<crate::desktop::SidebarRow>)> = trees.into_iter().map(|t| (when(&t), t)).collect();
+    let mut timed: Vec<(f64, Vec<crate::desktop::SidebarRow>)> =
+        trees.into_iter().map(|t| (when(&t), t)).collect();
     timed.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut days: Vec<SidebarGroup> = Vec::new();
     for (at, tree) in timed {
@@ -406,7 +432,10 @@ mod tests {
 
     #[test]
     fn group_by_is_remembered_folder_by_default() {
-        assert_eq!(GroupBy::from_settings(&settings(json!({}))), GroupBy::Folder);
+        assert_eq!(
+            GroupBy::from_settings(&settings(json!({}))),
+            GroupBy::Folder
+        );
         assert_eq!(
             GroupBy::from_settings(&settings(json!({"sidebar_group": "date"}))),
             GroupBy::Updated
@@ -416,17 +445,30 @@ mod tests {
     #[test]
     fn known_groups_desktop_first_no_group_last() {
         let s = settings(json!({"group_names": ["zeta", "Alpha"], "chat_groups": {"a": "mid"}}));
-        let chats = [chat("a", None, false), chat("d", None, true), chat("h", Some("Work"), false)];
+        let chats = [
+            chat("a", None, false),
+            chat("d", None, true),
+            chat("h", Some("Work"), false),
+        ];
         let known = known_groups(&s, chats.iter().map(|c| (c, Some("own"))));
         let names: Vec<_> = known.iter().map(|(k, _)| k.as_str()).collect();
         assert_eq!(names, ["Desktop", "Alpha", "mid", "Work", "zeta", ""]);
         assert_eq!(known.last().unwrap().1, "No group");
-        assert_eq!(chat_group(&chat("x", Some("own"), false), Some("own"), &BTreeMap::new()), "");
+        assert_eq!(
+            chat_group(
+                &chat("x", Some("own"), false),
+                Some("own"),
+                &BTreeMap::new()
+            ),
+            ""
+        );
     }
 
     #[test]
     fn rename_and_delete_move_members() {
-        let s = settings(json!({"group_names": ["old"], "chat_groups": {"a": "old"}, "sidebar_groups": ["old"]}));
+        let s = settings(
+            json!({"group_names": ["old"], "chat_groups": {"a": "old"}, "sidebar_groups": ["old"]}),
+        );
         let members = group_members("old", &chat_groups(&s), std::iter::empty());
         let renamed = rename_group(&s, "old", "new", &members).unwrap();
         assert_eq!(renamed["chat_groups"], json!({"a": "new"}));

@@ -71,8 +71,13 @@ pub fn commands(claude: &[Value]) -> Vec<Command> {
 /// Where a / was just typed: the character offset of a one- or two-character insert's last /, as it went in
 /// (SlashCompleter._inserting). The frontend keeps it as a mark that moves with the text.
 pub fn typed_slash(inserted: &str, at: usize) -> Option<usize> {
-    (inserted.contains('/') && chars(inserted) <= 2)
-        .then(|| at + inserted.chars().rev().position(|c| c == '/').map_or(0, |p| chars(inserted) - 1 - p))
+    (inserted.contains('/') && chars(inserted) <= 2).then(|| {
+        at + inserted
+            .chars()
+            .rev()
+            .position(|c| c == '/')
+            .map_or(0, |p| chars(inserted) - 1 - p)
+    })
 }
 
 /// (where its / is, what's typed after it, lowercased) of the /word being typed, or None (SlashCompleter.word): the
@@ -97,7 +102,10 @@ pub fn word(text: &str, caret: usize, typed: Option<usize>) -> Option<(usize, St
     if in_code(text, start) {
         return None;
     }
-    let q: String = before[start + 1..].iter().collect::<String>().to_lowercase();
+    let q: String = before[start + 1..]
+        .iter()
+        .collect::<String>()
+        .to_lowercase();
     if q.contains('/') {
         return None; // (a path's, not a command)
     }
@@ -114,7 +122,10 @@ pub fn matches<'a>(commands: &'a [Command], q: &str) -> Vec<&'a Command> {
             Some(0)
         } else if aliases.iter().any(|a| a.starts_with(q)) {
             Some(1)
-        } else if std::iter::once(&name).chain(&aliases).any(|n| n.contains(q)) {
+        } else if std::iter::once(&name)
+            .chain(&aliases)
+            .any(|n| n.contains(q))
+        {
             Some(2)
         } else if !q.is_empty() && c.description.to_lowercase().contains(q) {
             Some(3)
@@ -143,7 +154,13 @@ pub fn about(command: &Command) -> String {
     } else {
         say("slash_commands.also", &[("names", also.into())])
     };
-    let first = command.description.trim().lines().next().unwrap_or("").to_owned();
+    let first = command
+        .description
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_owned();
     [also, command.argument_hint.clone(), first]
         .into_iter()
         .filter(|s| !s.is_empty())
@@ -209,7 +226,12 @@ mod tests {
             json!({"name": "new", "description": "dup"}),
         ]);
         assert_eq!(all.len(), 6);
-        let names = |q: &str| matches(&all, q).iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+        let names = |q: &str| {
+            matches(&all, q)
+                .iter()
+                .map(|c| c.name.clone())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(names("c")[..2], ["cd".to_owned(), "compact".to_owned()]);
         assert_eq!(names("cle"), ["new"]);
         assert_eq!(names("conversation"), ["cd", "btw", "compact"]);

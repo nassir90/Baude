@@ -65,7 +65,10 @@ impl Tabs {
         Self {
             tabs: vec![chat],
             selected: CHAT.into(),
-            history: vec![Place { key: CHAT.into(), line: None }],
+            history: vec![Place {
+                key: CHAT.into(),
+                line: None,
+            }],
             at: 0,
             shown_alone: false,
         }
@@ -125,7 +128,10 @@ impl Tabs {
             return;
         }
         self.selected = key.to_owned();
-        let place = Place { key: key.into(), line };
+        let place = Place {
+            key: key.into(),
+            line,
+        };
         if self.history.get(self.at) == Some(&place) {
             return;
         }
@@ -147,7 +153,11 @@ impl Tabs {
         let at = self.tabs.iter().position(|t| t.key == key && !t.pinned)?;
         self.tabs.remove(at);
         if self.selected == key {
-            let next = self.tabs.get(at.saturating_sub(1).max(0)).or(self.tabs.first()).map(|t| t.key.clone());
+            let next = self
+                .tabs
+                .get(at.saturating_sub(1).max(0))
+                .or(self.tabs.first())
+                .map(|t| t.key.clone());
             self.selected = next.unwrap_or_else(|| CHAT.into());
         }
         Some(key.to_owned())
@@ -210,7 +220,12 @@ pub const GLIDE_MS: f64 = 160.0;
 
 impl Glide {
     pub fn new(value: f64) -> Self {
-        Self { value, from: value, target: value, started: None }
+        Self {
+            value,
+            from: value,
+            target: value,
+            started: None,
+        }
     }
 
     /// A touchpad's pixel delta: moved now, any glide stopped. max: how far it scrolls.
@@ -222,7 +237,11 @@ impl Glide {
 
     /// A wheel's clicks (±1 each): a glide to the next stop from where the last was going.
     pub fn clicks(&mut self, clicks: f64, max: f64, now_ms: f64) {
-        let base = if self.started.is_some() { self.target } else { self.value };
+        let base = if self.started.is_some() {
+            self.target
+        } else {
+            self.value
+        };
         self.from = self.value;
         self.target = (base + clicks * GLIDE_STEP).clamp(0.0, max.max(0.0));
         self.started = Some(now_ms);
@@ -273,7 +292,10 @@ mod tests {
         tabs.close_current();
         assert_eq!(tabs.selected, "feedback");
         assert!(matches!(tabs.back(), Went::Shown(_)));
-        assert!(matches!(tabs.forward(), Went::Reopen(Place { line: Some(1), .. })));
+        assert!(matches!(
+            tabs.forward(),
+            Went::Reopen(Place { line: Some(1), .. })
+        ));
         assert_eq!(tabs.forward(), Went::Nothing);
     }
 

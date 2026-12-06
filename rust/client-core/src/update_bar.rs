@@ -64,7 +64,16 @@ pub fn auto_restart(settings: &crate::state::Settings) -> bool {
 
 fn ahead_of(root: &Path, head: Option<&str>, up: Option<&str>) -> bool {
     matches!((head, up), (Some(head), Some(up)) if head != up)
-        && git(root, &["merge-base", "--is-ancestor", "HEAD", up.unwrap_or_default()]).is_some()
+        && git(
+            root,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                "HEAD",
+                up.unwrap_or_default(),
+            ],
+        )
+        .is_some()
 }
 
 fn clean(root: &Path) -> bool {
@@ -81,7 +90,9 @@ pub fn offered(started: &str, root: &Path) -> Look {
     let up = git(root, &["rev-parse", "@{upstream}"]);
     let commit = if ahead_of(root, head.as_deref(), up.as_deref()) {
         up
-    } else if up.is_some() && git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).as_deref() == Some("main") {
+    } else if up.is_some()
+        && git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).as_deref() == Some("main")
+    {
         head
     } else {
         return (None, None);
@@ -113,7 +124,17 @@ pub fn check(started: &str, root: &Path, builds: &dyn Fn(&Path) -> bool) -> Look
         return (None, (ahead || head != started).then_some(Why::Dirty));
     }
     if ahead {
-        if git(root, &["merge", "--ff-only", "--quiet", up.as_deref().unwrap_or_default()]).is_none() {
+        if git(
+            root,
+            &[
+                "merge",
+                "--ff-only",
+                "--quiet",
+                up.as_deref().unwrap_or_default(),
+            ],
+        )
+        .is_none()
+        {
             return (None, Some(Why::Diverged));
         }
         head = git(root, &["rev-parse", "HEAD"]).unwrap_or(head);
@@ -214,7 +235,11 @@ impl Updater {
             return Next::Nothing;
         }
         self.looking = true;
-        if auto { Next::LookCheck } else { Next::LookOffered }
+        if auto {
+            Next::LookCheck
+        } else {
+            Next::LookOffered
+        }
     }
 
     /// (Auto restart off) what a look found.
@@ -400,7 +425,11 @@ pub fn update_plan(own: &[String], daemon_held: bool, daemon_waits: &[String]) -
     if own.is_empty() && !daemon_held {
         UpdatePlan::Now
     } else {
-        UpdatePlan::WaitingFor(own.into_iter().chain(daemon_waits.iter().cloned()).collect())
+        UpdatePlan::WaitingFor(
+            own.into_iter()
+                .chain(daemon_waits.iter().cloned())
+                .collect(),
+        )
     }
 }
 
@@ -452,7 +481,10 @@ mod tests {
     fn daemon_update_lists_what_it_waits_for() {
         let updater = Updater::new(Some("a".into()));
         let bar = shown(&updater, Some(&["cargo test".into()]), "local", &[]);
-        assert_eq!(bar.tooltip, "Waiting for:\n• local's host process: cargo test");
+        assert_eq!(
+            bar.tooltip,
+            "Waiting for:\n• local's host process: cargo test"
+        );
     }
 
     #[test]
@@ -473,7 +505,10 @@ mod tests {
     fn auto_restart_waits_on_idle() {
         let mut updater = Updater::new(Some("a".into()));
         updater.tick(true);
-        assert_eq!(updater.found((Some("b".into()), None), false), Next::Nothing);
+        assert_eq!(
+            updater.found((Some("b".into()), None), false),
+            Next::Nothing
+        );
         assert!(updater.waiting);
         assert_eq!(updater.when_idle(true, true), Next::Restart);
         assert_eq!(updater.when_idle(false, true), Next::Nothing);

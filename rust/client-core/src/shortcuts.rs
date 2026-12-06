@@ -239,22 +239,63 @@ mod tests {
 
     #[test]
     fn keys() {
-        assert_eq!(resolve(&Press { ctrl: true, ..press("n") }), Some(Shortcut::NewChat));
         assert_eq!(
-            resolve(&Press { ctrl: true, alt: true, ..press("b") }),
+            resolve(&Press {
+                ctrl: true,
+                ..press("n")
+            }),
+            Some(Shortcut::NewChat)
+        );
+        assert_eq!(
+            resolve(&Press {
+                ctrl: true,
+                alt: true,
+                ..press("b")
+            }),
             Some(Shortcut::TogglePanel)
         );
         assert_eq!(resolve(&press("f9")), Some(Shortcut::ToggleSidebar));
         assert_eq!(resolve(&press("escape")), Some(Shortcut::Escape));
-        assert_eq!(resolve(&Press { meta: true, mac: true, ..press("f") }), Some(Shortcut::Find));
-        assert_eq!(resolve(&Press { meta: true, mac: true, ..press("equal") }), Some(Shortcut::ZoomIn));
-        assert_eq!(resolve(&Press { alt: true, ..press("left") }), Some(Shortcut::Back));
         assert_eq!(
-            resolve(&Press { alt: true, meta: true, mac: true, ..press("right") }),
+            resolve(&Press {
+                meta: true,
+                mac: true,
+                ..press("f")
+            }),
+            Some(Shortcut::Find)
+        );
+        assert_eq!(
+            resolve(&Press {
+                meta: true,
+                mac: true,
+                ..press("equal")
+            }),
+            Some(Shortcut::ZoomIn)
+        );
+        assert_eq!(
+            resolve(&Press {
+                alt: true,
+                ..press("left")
+            }),
+            Some(Shortcut::Back)
+        );
+        assert_eq!(
+            resolve(&Press {
+                alt: true,
+                meta: true,
+                mac: true,
+                ..press("right")
+            }),
             Some(Shortcut::Forward)
         );
         assert_eq!(resolve(&press("f2")), None);
-        assert_eq!(resolve(&Press { on_row: true, ..press("f2") }), Some(Shortcut::Rename));
+        assert_eq!(
+            resolve(&Press {
+                on_row: true,
+                ..press("f2")
+            }),
+            Some(Shortcut::Rename)
+        );
         assert!(taken_first(Shortcut::Find));
     }
 

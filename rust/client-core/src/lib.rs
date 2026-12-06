@@ -1,10 +1,12 @@
 //! Desktop protocol client and shared application and view state.
 
+pub mod access_rules;
 pub mod app_list;
 pub mod connection;
 pub mod codex_relay;
 pub mod copy;
 pub mod desktop;
+pub mod feedback;
 pub mod deps_page;
 pub mod desktop_gpui;
 pub mod disk;
@@ -20,6 +22,8 @@ pub mod prefs;
 pub mod restart;
 pub mod state;
 pub mod subscriptions;
+pub mod telemetry_page;
+pub mod transcript_report;
 pub mod when;
 
 pub use baude_wire as wire;

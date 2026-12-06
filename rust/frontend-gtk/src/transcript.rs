@@ -1458,8 +1458,111 @@ fn summary_fold(summary: &Summary, key: String, ctx: &Ctx) -> gtk::Widget {
         if e.is_expanded() {
             build(e);
         }
+        opened_summary(e, e.is_expanded());
     });
+    if expander.is_expanded() {
+        opened_summary(&expander, true);
+    }
     expander.upcast()
+}
+
+thread_local! {
+    /// The summaries open in any chat (SummaryPin looks among them), and the pins.
+    static OPENED: RefCell<Vec<glib::WeakRef<gtk::Expander>>> = const { RefCell::new(Vec::new()) };
+    static PINS: RefCell<Vec<glib::WeakRef<gtk::Expander>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn opened_summary(fold: &gtk::Expander, open: bool) {
+    OPENED.with_borrow_mut(|all| {
+        all.retain(|w| w.upgrade().is_some_and(|w| &w != fold));
+        if open {
+            all.push(fold.downgrade());
+        }
+    });
+    PINS.with_borrow(|pins| {
+        for pin in pins.iter().filter_map(|p| p.upgrade()) {
+            pin.queue_allocate();
+            if let Some(scroller) = pin.parent().and_then(|o| o.first_child()).and_downcast::<gtk::ScrolledWindow>() {
+                place_pin(&pin, &scroller);
+            }
+        }
+    });
+}
+
+/// An open compaction summary's heading, pinned at the top of the chat while the heading's scrolled above it and the
+/// summary's still in view (chatparts.SummaryPin): the same heading, opened; clicked, the summary folds and the chat's
+/// scrolled back to its mark. Goes over the chat's scroller, in an overlay.
+pub fn summary_pin(scroller: &gtk::ScrolledWindow) -> gtk::Expander {
+    let head = gtk::Label::builder().label(say("compaction.summary", &[])).css_classes(["sysnote"]).build();
+    let pin = gtk::Expander::builder()
+        .label_widget(&head)
+        .expanded(true)
+        .visible(false)
+        .valign(gtk::Align::Start)
+        .halign(gtk::Align::Start)
+        .css_classes(["summary-pin"])
+        .build();
+    PINS.with_borrow_mut(|p| p.push(pin.downgrade()));
+    let adj = scroller.vadjustment();
+    for signal in ["value-changed", "changed"] {
+        let (pin, scroller) = (pin.downgrade(), scroller.downgrade());
+        adj.connect_local(signal, false, move |_| {
+            if let (Some(pin), Some(scroller)) = (pin.upgrade(), scroller.upgrade()) {
+                // (looked at once the frame's laid out: a scroll moves what's in the chat only then)
+                let (pin, scroller) = (pin.downgrade(), scroller.downgrade());
+                glib::idle_add_local_once(move || {
+                    if let (Some(pin), Some(scroller)) = (pin.upgrade(), scroller.upgrade()) {
+                        place_pin(&pin, &scroller);
+                    }
+                });
+            }
+            None
+        });
+    }
+    let scroller_ = scroller.downgrade();
+    pin.connect_expanded_notify(move |pin| {
+        if pin.is_expanded() {
+            return;
+        }
+        pin.set_expanded(true); // (it stays the heading of an open summary; the summary itself folds)
+        pin.set_visible(false);
+        let Some(scroller) = scroller_.upgrade() else { return };
+        if let Some(fold) = pin_target(&scroller) {
+            let mark = fold.parent().filter(|p| p.has_css_class("compact-mark")).unwrap_or(fold.clone().upcast());
+            let top = mark.compute_point(&scroller, &gtk::graphene::Point::zero()).map(|p| p.y() as f64);
+            fold.set_expanded(false);
+            if let Some(top) = top {
+                let adj = scroller.vadjustment();
+                adj.set_value((adj.value() + top).max(0.0));
+            }
+        }
+    });
+    pin
+}
+
+/// The open summary whose heading's above the chat's top, the rest of it in view, if one is.
+fn pin_target(scroller: &gtk::ScrolledWindow) -> Option<gtk::Expander> {
+    OPENED.with_borrow(|all| {
+        all.iter().filter_map(|w| w.upgrade()).find(|fold| {
+            fold.is_mapped()
+                && fold.is_ancestor(scroller)
+                && fold
+                    .compute_point(scroller, &gtk::graphene::Point::zero())
+                    .is_some_and(|top| top.y() < 0.0 && top.y() + fold.height() as f32 > 1.0_f32.max(30.0))
+        })
+    })
+}
+
+fn place_pin(pin: &gtk::Expander, scroller: &gtk::ScrolledWindow) {
+    match pin_target(scroller) {
+        Some(fold) => {
+            let x = fold.compute_point(scroller, &gtk::graphene::Point::zero()).map_or(0.0, |p| p.x());
+            pin.set_margin_start(x.round().max(0.0) as i32);
+            pin.set_size_request(fold.width(), -1);
+            pin.set_visible(true);
+        }
+        None => pin.set_visible(false),
+    }
 }
 
 /// Where Claude Code compacted the conversation (chatparts.CompactMark): a quiet line between two rules, dots while

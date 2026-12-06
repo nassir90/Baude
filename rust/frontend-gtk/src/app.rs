@@ -1644,7 +1644,10 @@ fn chat_pane() -> ChatPane {
         move |adj| stick.set(adj.upper() - adj.value() - adj.page_size() < 36.0)
     });
     let root = column(0);
-    root.append(&scroller);
+    // (an open compaction summary's heading pinned over the chat while it's read: chatparts.SummaryPin)
+    let over = gtk::Overlay::builder().child(&scroller).vexpand(true).build();
+    over.add_overlay(&transcript::summary_pin(&scroller));
+    root.append(&over);
 
     // the box (composerview.Composer)
     let input = gtk::TextView::builder()

@@ -94,6 +94,123 @@ task.terminal.close(terminal=term.terminal)
 out = task.terminal.run(["uname", "-a"], host="lab")   # a command run in a terminal there: {output, status}
 ```
 
+## The run: `baudetask`
+
+What a run is given (its inputs, its trigger's payload, its variables) and what it does itself: its log, its Bot's answers and a person's, agents and deciders.
+
+```python
+import baudetask as task
+
+task.inputs            # the run's form, filled: by hand, from its trigger's payload, or by default
+task.payload           # what its trigger saw (a git push's {repo, branch, before, after, commit, message, author})
+task.vars              # the task's variables, each bound once ("Translation Model": task.vars.translation_model),
+                       # typed (a model, a host, a pod...), its warning if it isn't there now; None if not bound
+task.say("deploying", task.inputs["branch"])           # a line in the run's log
+code = task.secret(read_texted_code())                 # the value, masked as [secret] in all the run keeps
+answer = task.ask("Which of these is the release?")    # its Bot asked: what it said
+plan = task.ask("Resolve this conflict: ...", form=[{"name": "keep", "type": "choice",
+                                                     "choices": ["ours", "theirs"]}])  # {"keep": "ours"}
+task.fallback(error)   # a failure sent to its Bot mid-run (if the task notifies on failure): what it said
+asked = task.inbox("### Deploy 2.5?\n\n![staging](home.png)", ["Approve", {"label": "Deny", "style": "red"}],
+                   pictures=["shots/home.png"], form=[{"name": "note", "type": "text"}])  # asked of a person, in
+got = asked.wait()     # every Inbox: the button pressed {button, label, values, by}; asked.poll() at once
+asked.revise(body="...")  # a new version of it;  asked.withdraw(): out of every Inbox
+chat = task.agent("The deploy failed: ...", wait=False)  # a chat of its own started, nested under its Bot,
+                       # kept with the run: {session, text, failed}; its Bot's told what it says as its turn ends
+
+urgent = task.decide(text, task.noul("Is this urgent?"), model="studio/triage")  # a decider's answer:
+if urgent.confidence < 0.8: ...                     # .noul, .confidence (its host's decider triage, on studio)
+got = task.decide(text, {"team": task.choice("Which team?", ["billing", "sales"]),
+                         "mood": task.score("How frustrated?", ["calm", "frustrated", "depressed"])})
+got["team"].choice, got["mood"].score, got["mood"].scores  # "billing", 1.2, {"calm": 0.1, ...}
+shown = task.decide("", task.noul("Is the sign-in form shown?", images=task.emission.screenshot()))  # pictures:
+                       # as say's, for a decider whose model sees them (one that can't: Refused, never text only)
+task.deciders()        # the deciders its host knows, each with whether it answers: [{value, name, reachable, ...}]
+                       # (decide raises DecisionUnavailable when its decider can't be asked: the script's own
+                       # code decides what then, ask() say; nothing else is asked instead)
+@task.main             # run with the inputs; an exception's traceback printed, the run failed (and sent to
+def deploy(inputs): ...  # the Bot by its host once it's over, if the task notifies on failure)
+```
+
+Run outside a task (no BAUDE_TASK_RUN), its asks are answered with stand-ins: each field its default, its first choice, 0, false or "" (the script itself runs as it is, side effects and all), and its agents and decisions too (each question's first option or lowest level, confidence 0). baude-oneshot and baude-mcp, run by the script, start their chats under its Bot too (BAUDE_SPAWNED_BY). Inputs then come from BAUDE_TASK_INPUTS, or a JSON object as the first argument.
+
+### `baudetask.Model(binding, kind=None, warning=None)`
+
+A model: its value (what agent(model=) and decide(model=) take), effort, host (the member of the mesh that serves it, if not this one).
+
+### `baudetask.say(*parts, pictures=None)`
+
+A line in the run's log (printed, outside a task). pictures: as inbox's, or what emission.screenshot or zoom answered: kept with the line, and given back with the run's record (the latest of them), so whoever ran it sees them (inline_task, run_task, task_run).
+
+### `baudetask.secret(value)`
+
+value, given back, its text a secret of the run from now on: the host masks it as [secret] in everything it keeps or gives back for the run (its log's lines, its error, what its Bot's told as it ends, the asks it puts to its Bot and their forms, its Inbox asks, what its agents' chats report and their titles; an agent's prompt goes to its chat as it's given). What was said before it was a secret stays as it was said: make it one as soon as it's had. One under 3 characters isn't masked (it would be everywhere): a warning in the log says so. Outside a task: value.
+
+### `baudetask.ask(text, form=None, error=False)`
+
+The task's Bot asked text, waited for till its turn ends (days, if it must: the run waits for input meanwhile, its timeout not counting it): what it said; with form (fields as a task's form has them: {name, type: text|number|bool|choice, choices?, default?, required?}), the values it filled, checked against the form. Refused: it couldn't answer, or not as asked.
+
+### `baudetask.fallback(error)`
+
+A failure (an exception, or what went wrong) sent to the task's Bot, with the log so far: what it said.
+
+### `baudetask.inbox(body, buttons, form=None, title=None, pictures=None)`
+
+An ask of a person, raised in the Inbox of every app that may manage the task's Bot: body is Markdown, as a message is written (![alt](name) on a line of its own, or alone in a table's cell, shows the picture of that name); buttons, what may be pressed: each a label, or {label, style?: primary|secondary|blue|teal|green|yellow|orange| red|pink|purple|slate, picture?: a picture's name, drawn over its label}; form, fields filled as a button's pressed ({name, type: text|number|bool|choice, label?, choices?, default?, required?}, as a task's form has them); pictures: {name: a path or bytes}, or paths (each named by its file's name). Pressing a button answers it, with the form's values. An Asked: wait() or poll() for the answer, revise() it, withdraw() it. It stays in the Inbox, struck through, if the run ends with it unanswered. Refused: it isn't as an ask takes.
+
+### `baudetask.Asked(aid, version, stand_in=None)`
+
+An ask raised in the Inbox (inbox()): id, its version (1 for the first) and its answer once it's had one ({button: its index, label, values: the form's, by: a Bot's name if a Bot answered it, else None}).
+
+- `.wait(timeout=None)`: The answer, once a button's pressed (days, if it must: the run waits for input meanwhile, its timeout not counting it); None if timeout (seconds) went by first. Unanswered if it's withdrawn or the run's stopped.
+- `.poll()`: The answer if it's been answered, else None, at once.
+- `.revise(body=None, buttons=None, form=None, title=None, pictures=None)`: A new version of it (what's left out stays as it was): the person sees it at once. Its version now.
+- `.withdraw()`: Taken back: out of every Inbox, unanswered.
+
+### `baudetask.Unanswered`
+
+An ask of a person that won't be answered now: its task withdrew it, or its run was stopped (status).
+
+### `baudetask.agent(prompt, wait=True, cwd=None, model=None, title=None, mode=None, timeout_s=3600, account=None)`
+
+A chat of its own started on the task's host with prompt (in cwd, the host's home if none; Auto at most, its asks for permission refused: at once while it's waited for, after a minute if not), nested under the task's Bot and kept with the run; the Bot's told what it says as its first turn ends. {session, text, failed}: with wait, what it said as that turn ended (or why it failed); else as soon as it's started (text None). model: a model's value, or a model variable (task.vars: its effort too). account: the subscription it runs on (subscriptions(): a Subscription, or an id or name of one, "" for the CLI's own sign-in), in place of the Bot's. Refused: the host didn't start it.
+
+### `baudetask.main(fn)`
+
+fn run with the inputs, as the script's main: an exception's traceback printed and the run failed. Its host sends the failure, with the end of the run's log, to the Bot once the run's over (if the task notifies on failure), so the Bot may run the task again as it's told it.
+
+### `baudetask.Refused`
+
+The host said no: what it said.
+
+### `baudetask.decide(state, questions, model=None, images=None)`
+
+questions (one, made with choice, noul or score; or several, {name: question}) about state (text, or data) put to a decider (model: a deciders() value: its host's by its name, another host's as "<host>/<name>"; none: its host's first), through the task's host: one Decision, or {name: Decision}. images: pictures that are part of the state, as choice's (the questions' own go with them). DecisionUnavailable if the decider can't be asked; Refused for a question it won't take, or pictures given a decider whose model can't see them.
+
+### `baudetask.deciders()`
+
+The deciders the task's host knows, its own and the other hosts' in its mesh: [{value (what decide's model takes), name, host_name, reachable (it answered when last looked at), model, error}] ([] outside a task).
+
+### `baudetask.choice(instructions, options, images=None)`
+
+A question picking one of options: a list of names, or {name: what it means}. images: pictures it's about, as say's pictures are given (what emission.screenshot answered, paths, bytes), sent with decide's.
+
+### `baudetask.noul(instructions, true=None, false=None, images=None)`
+
+A yes-or-no question (true, false: what each means, if it helps). images: as choice's.
+
+### `baudetask.score(instructions, levels, images=None)`
+
+A question rating against levels, lowest first. images: as choice's.
+
+### `baudetask.Decision(question, got, model='')`
+
+A decider's answer to one question. choice: the option picked (choice); noul: the probability it's true (noul); score: the expected level, 0 the lowest (score); scores: each option's or level's probability, by its name; confidence: how sure it is, calibrated (a noul's: the probability of the side it leans to); model: whose.
+
+### `baudetask.DecisionUnavailable`
+
+decide's decider couldn't be asked (not running, not answering, not there, its host out of reach): why. Nothing else is asked instead: what to do then is the script's (ask(), say).
+
 ## Hosts, models, chats and sessions
 
 ### `baudetask.hosts()`

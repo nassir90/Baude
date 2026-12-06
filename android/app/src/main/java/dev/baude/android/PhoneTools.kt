@@ -19,6 +19,7 @@ object PhoneTools {
     private const val READ_MAX = 256 * 1024
     private const val WAIT_S = 300
     private const val WAIT_MAX_S = 1800
+    private const val NOTIFY_S = 86_400 // (a chat messaged without waiting: followed this long, its answer sent this one)
 
     private fun prop(type: String, about: String) = JSONObject().put("type", type).put("description", about)
 
@@ -65,11 +66,14 @@ object PhoneTools {
                 "last" to prop("integer", "How many messages (default 6)"))),
         Triple("mcp__mesh__message_chat", "Send a message to another chat or Bot. It sees it marked as from you, not " +
             "from its user. Waits for its answer unless wait is false; if the wait runs out, it keeps working and " +
-            "read_chat shows it. Only when the user asked for this.",
+            "read_chat shows it. With wait false, its answer comes to you as a message from it once its turn ends " +
+            "(or the wait on its user it stops at). Only when the user asked for this.",
             schema(listOf("session", "text"), "session" to prop("string", "The chat's id"),
                 "text" to prop("string", "What to say, in full: it doesn't see this chat"),
                 "host" to prop("string", "Its host's id or name; looked for if none"),
                 "wait" to prop("boolean", "Wait for its answer (default true)"),
+                "notify" to prop("boolean", "With wait false: its answer sent to you as a message from it once its " +
+                    "turn ends (default true)"),
                 "timeout_s" to prop("integer", "How long to wait (default $WAIT_S)"))),
     )
 
@@ -286,19 +290,49 @@ object PhoneTools {
         val r = if (p.conn.place is Place.Phone) ask(p.conn, req.put("as", s.id))
             else PhoneLink.request(p.id, PhoneHost.chatSender(s.id), req) ?: ask(p.conn, req)
         if (r.optString("op") == Op.ERROR) return "${p.name} didn't take it: ${Msg.Error.from(r).said.orEmpty()}" to true
-        if (!input.optBoolean("wait", true)) return "Sent to ${p.name}" to false
+        if (!input.optBoolean("wait", true)) {
+            if (input.optBoolean("notify", true)) Thread({ notify(s, p, sid, before) }, "notify-$sid").apply { isDaemon = true }.start()
+            return "Sent to ${p.name}" to false
+        }
         val until = System.currentTimeMillis() + 1000L * input.optInt("timeout_s", WAIT_S).coerceIn(5, WAIT_MAX_S)
+        return when (val got = answer(p, sid, before, until, false)) {
+            null -> "Sent; no answer yet after the wait (mcp__mesh__read_chat later)" to false
+            else -> got.take(RESULT_MAX) to false
+        }
+    }
+
+    /** The answer of the turn a message to chat sid (on p, its size before as it was sent) began, once it's over, by
+     * until (epoch ms): its last words, or (asking) that it waits on its user; null if it's still going then. */
+    private fun answer(p: Reached, sid: String, before: Long, until: Long, asking: Boolean): String? {
         var began = false
         while (System.currentTimeMillis() < until) {
             Thread.sleep(1000)
             val now = sessionsOf(p).firstOrNull { it.id.orEmpty() == sid } ?: continue
             val state = now.state.orEmpty()
             if (state == "working" || state == "waiting") began = true
+            if (asking && state == "waiting") return Wording.HeldAnswer.waiting
             if ((began || (now.size?.toLong() ?: 0) > before) && state != "working" && state != "waiting") {
-                val last = tail(p, sid, 1).lastOrNull { it.kind == "bot" }?.text
-                return (last ?: "It answered nothing") .take(RESULT_MAX) to false
+                return tail(p, sid, 1).lastOrNull { it.kind == "bot" }?.text ?: Wording.HeldAnswer.nothing
             }
         }
-        return "Sent; no answer yet after the wait (mcp__mesh__read_chat later)" to false
+        return null
+    }
+
+    /** A chat messaged without waiting (sid, on p) followed for s, as a host's chat's is (meshtools' notify): its
+     * answer, and first the wait on its user it stops at (once), sent s as messages from it between its turns. */
+    private fun notify(s: PhoneSession, p: Reached, sid: String, before: Long) {
+        val until = System.currentTimeMillis() + 1000L * NOTIFY_S
+        val title = sessionsOf(p).firstOrNull { it.id.orEmpty() == sid }?.title
+        val sender = JSONObject().put("kind", "chat").put("name", title ?: JSONObject.NULL).put("host", p.id)
+            .put("host_name", p.name).put("session", sid)
+        var asking = true
+        while (true) {
+            val got = answer(p, sid, before, until, asking) ?: Wording.HeldAnswer.stillWorking
+            PhoneHost.report(s.id, got, sender)
+            if (!asking || got != Wording.HeldAnswer.waiting) return
+            asking = false
+            while (sessionsOf(p).firstOrNull { it.id.orEmpty() == sid }?.state == "waiting" && System.currentTimeMillis() < until)
+                Thread.sleep(1000)
+        }
     }
 }

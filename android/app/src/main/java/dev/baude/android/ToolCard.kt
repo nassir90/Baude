@@ -66,6 +66,14 @@ fun Spinner() {
     CircularProgressIndicator(Modifier.size(16.dp), color = c.fg, trackColor = c.fg.copy(alpha = 0.15f), strokeWidth = 2.dp)
 }
 
+/** A tool call running: the skin's working picture (skin.json's working), turning or breathing as it says, else
+ * Spinner. */
+@Composable
+fun RunningSpinner() {
+    val w = LocalSkin.current?.working ?: return Spinner()
+    WorkingPicture(w, 16.dp, label = Wording.Common.working)
+}
+
 /** A small button after a card's name (.tool-toggle): pressed while what it opens is open. */
 @Composable
 fun Toggle(label: String, on: Boolean, onClick: () -> Unit) {
@@ -158,7 +166,7 @@ fun ToolCard(call: Call, ask: Ask?, answer: @Composable (Ask) -> Unit, view: ((C
                     }
                     if (movable) Toggle(Wording.ToolCalls.toBackground, false) { background?.invoke(call) }
                 }
-                if (!asking && (state == "running" || state == "background")) Spinner()
+                if (!asking && (state == "running" || state == "background")) RunningSpinner()
             }
             val detail = header(call, c)
             if (detail.isNotEmpty()) SelectionContainer {
@@ -501,7 +509,7 @@ fun ToolGroup(group: List<Call>, calls: ChatCalls, asking: (Call) -> Ask?, answe
                 Text(Wording.ToolCalls.count(n = group.size) + (if (failed > 0) Wording.ToolCalls.failed(n = failed) else "") +
                     (if (cut > 0) Wording.ToolCalls.interrupted(n = cut) else ""), style = Type.body, color = c.fg.copy(alpha = 0.8f))
             }
-            if (running) Spinner()
+            if (running) RunningSpinner()
         }
         AnimatedVisibility(open, enter = expandVertically(slide), exit = shrinkVertically(slide)) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

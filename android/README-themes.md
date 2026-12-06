@@ -22,7 +22,8 @@ the tests install it.
   limit; the wire version is `schema/variables/VERSION.json`'s, the one number the phone, desktop and hosts share).
   An app refuses a package made for another Baude and never takes an update it can't draw.
 - `format` is the package format it's written in: `1`, the first; `2` adds refraction (`sceneColor`), floating
-  slots and slot sources, and the `blob` and `orbs` skins. An app draws formats up to its own newest
+  slots and slot sources, and the `blob` and `orbs` skins; `3`, a plain skin and its keys (below: an older app would
+  draw a plain skin's surfaces as paper). An app draws formats up to its own newest
   (`ThemePackage.FORMAT`) and refuses a newer one, whatever wire version it gives: a package using an engine feature
   says the format that brought it.
 - **The site is the theme index.** `site/build_shots.py` publishes each `.baudetheme` in the folder
@@ -183,6 +184,11 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   the frame.
 - `accent`: the accent of what's drawn on its cards (Christmas's red if none); `fonts.titleScale`: how much bigger
   titles are in the title font than the app's (1.18 if none).
+- `scrollbars` (the desktop's): `"classic"` puts every scrollbar beside what it scrolls, always shown (GTK's
+  `gtk-overlay-scrolling` off), for the theme.css to bevel, as IceWM's are; else GTK's thin overlaid ones.
+- A skin with none of `surfaces`, `cards`, `address` and `tabs` is of the desktop window's chrome only (`scrollbars`, say): the
+  sidebar, the Inbox and the side panel aren't dressed, the theme.css draws them (IceWM's skin is
+  `{"scrollbars": "classic"}`).
 - `address` and `tabs` (the desktop's): Emission's address bar and the tabs of Emission's and Multiplex's windows on
   3-slice art: `art` (a picture at 1x; `art2x` at 2x) whose left and right `slice` (pixels at 1x) are its ends,
   drawn as they are, and whose middle repeats to the widget's width; `middle` (`middle2x`) is that middle's opaque
@@ -190,6 +196,32 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   bottom, left) puts its words on the art's field, in `ink`; `tabs` gives the picked tab its own `selected`
   (`selected2x`, `selectedMiddle`, `selectedMiddle2x`) and `selectedInk`. Without `art`, they're drawn as the theme's
   colours have them.
+
+### A plain skin: the app's own surfaces, restyled
+
+A skin with neither `surfaces` nor `cards` puts none of the looks above (paper cards, foil, glass, the shelf) on the
+app's surfaces: Baude's own are drawn, in the theme's colours, with only what these keys say, over no scene (a
+package's scene is drawn only under a skin that names its surfaces). They work under any
+skin, a paper one's too.
+
+- `fonts.ui`, `fonts.heading`: font files of the package. The app's words in `ui`; titles (a page's and a dialog's,
+  the greeting) in `heading`, at `fonts.headingWeight` (500 if none: a variable font's weight).
+- `welcome`: `{"picture"?, "size"?}`: an empty chat greets you, "Good morning", "Good afternoon" or "Good evening"
+  by the hour (`chat_greeting`'s copy), in the heading font at `size` (px on the desktop, sp on the phone; 40 if
+  none), `picture` before it at the words' height. No greeting without the key.
+- `working`: `{"picture", "motion"?, "period"?}`: a turn at work (the working dots, a running tool call's spinner)
+  drawn as `picture`: `motion` `"spin"` turns it once a `period` (s, 2.4 if none), `"pulse"` breathes it (opacity 1
+  to 0.55, size 1 to 0.88 and back, once a `period`), `"spin pulse"` both. Still while animations are off.
+- `buttons`: `primary`, the suggested action: `"ink"` (drawn in the theme's text colour, its words in the window's:
+  off-white on a dark theme, ink on a light one) or `{"fill", "ink", "hover"}`; `send`: `{"fill", "ink", "hover"}`,
+  the composer's Send (not while it's Stop).
+- `avatars`: `{"colors": [...], "ink"}`: a picture-less avatar (initials) on one of these flat colours, picked by its
+  name as now (mod their count), its initials in `ink`.
+- `shapes`: `{"control", "card", "composer"}`: corner radii (px, dp): buttons, fields and menu rows; cards, menus and
+  popovers; the composer.
+
+The desktop's theme.css (in the package, as a host theme's) does the rest of a desktop look: these keys are what the
+phone, which has no CSS, draws too.
 
 ## How it behaves on the phone
 
@@ -242,5 +274,9 @@ The package is unpacked once into `$XDG_CACHE_HOME/baude/theme-packages/<sha256>
   side panel's pages as the `shelf`'s presents, Emission's address bar and Emission's and Multiplex's tabs on the
   `address` and `tabs` art. One CSS provider over the theme's colours; the few small pictures it
   needs (stamps, labels) are drawn into the package's cache folder.
+- **Fonts**: every font in the package's `fonts/` is given to Pango as it's drawn, so its theme.css can name the
+  family (`font-family: "DejaVu Sans"`) on a machine that doesn't have it.
+- **Terminals**: Multiplex's (and the Terminal's) colours are the theme's window colours, or the theme.css's own
+  `@define-color terminal_bg_color` and `terminal_fg_color` if it names them.
 - **Off**: with no package picked, or one without a scene, none of it's loaded: no GLArea, no GL, no ticks, none of
   these modules imported. Picking another theme deletes every GL object the scene made.

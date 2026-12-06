@@ -43,9 +43,11 @@ class ThemePackage(val dir: File, val manifest: JSONObject) {
         fun root(ctx: Context) = File(ctx.filesDir, "themes")
 
         /** The newest package format this app draws (a manifest's format): 1, the first; 2, refraction (sceneColor),
-         * floating slots and slot sources, the blob and orbs skins. One newer is refused, and never taken as an update:
+         * floating slots and slot sources, the blob and orbs skins; 3, plain skins (a skin naming neither surfaces nor
+         * cards, its app's own surfaces restyled: an older app would put paper on them) and their keys (fonts.ui, heading,
+         * greeting, working, buttons, avatars, shapes). One newer is refused, and never taken as an update:
          * it needs features this app hasn't got, whatever wire version it gives. */
-        const val FORMAT = 2
+        const val FORMAT = 3
 
         /** Whether a package of these Baude wire versions (a manifest's baude: {wire_min, wire_max}, either left out)
          * works with this app's (WireConstants.VERSION). */

@@ -428,7 +428,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 why = Msg.Error.from(r).said.orEmpty().ifBlank { Wording.BotBrowser.hostSaidNo }))
         }
     }
-    val skin = LocalSkin.current?.takeIf { ThemeScene.active.value?.scene != null }
+    val skin = sceneSkin
     val over = skin != null
     Box(Modifier.fillMaxSize().background(if (over) androidx.compose.ui.graphics.Color.Transparent else c.frame).sceneTouches()) {
     CompositionLocalProvider(LocalOverScene provides over) {
@@ -1062,7 +1062,7 @@ fun SidebarAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: 
 @Composable
 fun SearchField(value: String, set: (String) -> Unit, hint: String, modifier: Modifier = Modifier) {
     val c = LocalBaude.current
-    Row(modifier.clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f)).padding(horizontal = 8.dp, vertical = 7.dp),
+    Row(modifier.clip(RoundedCornerShape(Gap.controlRadius)).background(c.fg.copy(alpha = 0.08f)).padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(Adwaita.SystemSearch, null, tint = c.dim, modifier = Modifier.size(16.dp.icon))
         Box(Modifier.weight(1f)) {

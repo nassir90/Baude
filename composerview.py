@@ -780,6 +780,7 @@ class Composer(Gtk.Overlay):
         body.append(scroll)
         super().__init__(child=body, hexpand=True)
         self.send, self.send_tip = Gtk.Button(), send_tip
+        self.send.add_css_class("composer-send")  # (a theme's Send: skin.json's buttons.send, or its theme.css)
         actions = Gtk.Box(spacing=4, halign=Gtk.Align.END, valign=Gtk.Align.END, margin_end=self.INSET,
                           margin_bottom=self.INSET)
         actions.add_css_class("composer-actions")

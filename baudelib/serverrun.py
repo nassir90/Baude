@@ -17,7 +17,7 @@ from pathlib import Path
 
 from baudelib import (
     access, accounts, agentproxy, atomicfile, autofix, deciders, deps, desktopchats, docsreview, drafts, emissionlink, errorbook, emissiontools, counters, funccount, hostaccounts, hostdb, hostdocker, hostfiles, hostfixes, hostkube,
-    hostlogin, hostqueue, hostresume, imagehead, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, shared, telemetry, themes, transcripts,
+    hostlogin, hostqueue, hostreports, hostresume, imagehead, inbox, mesh, meshtools, models, hostterminal, multiplexlink, notes, selfupdate, shared, telemetry, themes, transcripts,
     wire, wording, worktree,
 )
 from baudelib.serverstate import (
@@ -67,6 +67,16 @@ class BackgroundRunning(ValueError):
 
 ROTATE_SLOW_S = 1.0  # (a rotation or demote taking longer: logged with where its time went)
 
+def followed(s, w):
+    """What following keeps of a wait of s's agent (waits_on's) while it's followed."""
+    return s.id, w["session"], w.get("key")
+
+
+def same_wait(a, b):
+    """Are two waits (waits_on's) one: the same chat, and the same key (a notify one's own)?"""
+    return a["session"] == b["session"] and a.get("key") == b.get("key")
+
+
 class ServerRunning:
     """Server's running: serving its socket, shutting down, a head's requests, feedback, tasks and Bots."""
 
@@ -82,10 +92,10 @@ class ServerRunning:
         self.antigravity_cli_signed_in()
         counters.count_programs()  # (each program this process starts counted)
         self.telemetry.start()
-        with self.lock:  # (waits its agents were at as it last stopped, which stopped them: answered for them)
-            waits = [(s, w) for s in self.sessions.values() for w in s.meta.get("waits_on") or []]
-        for s, w in waits:
-            threading.Thread(target=self.answer_wait, args=(s, w), daemon=True, name="wait").start()
+        with self.lock:  # (waits its agents were at as it last stopped, which stopped them: answered for them; and
+            for s in list(self.sessions.values()):  # answers they're to be sent, followed again)
+                for w in s.meta.get("waits_on") or []:
+                    self.follow_wait(s, w)
         with self.lock:  # (follow-ups a restart cut short: sent now, keep_follow_ups)
             self.send_follow_ups()
             hostqueue.send_left(self)  # (queues a restart cut short: sent as at a turn's end)
@@ -114,44 +124,65 @@ class ServerRunning:
             threading.Thread(target=self.serve, args=(sock,), daemon=True, name="client").start()
         self.listener.close()
 
+    def follow_wait(self, s, w):
+        """(lock held) A wait of s's agent (waits_on's) followed on a thread of its own (answer_wait), unless it is
+        already."""
+        if followed(s, w) in self.following:
+            return
+        self.following.add(followed(s, w))  # (at once: drop_waits keeps it from now on)
+        threading.Thread(target=self.answer_wait, args=(s, w), daemon=True, name="wait").start()
+
     def answer_wait(self, s, w):
-        """A wait of a session's agent (waits_on's: a subagent's answer, or a chat's) that this host's stop cut short:
-        followed till it's over (meshtools.Mesh.follow: the answer, or what's become of it), and that held for the
+        """A wait of a session's agent (waits_on's: a subagent's answer, or a chat's) followed till it's over
+        (meshtools.Mesh.follow: the answer, or what's become of it). One this host's stop cut short: that held for the
         session (held: what its agent's sent, told, and what heads show, shown), from that chat, till a head sends it
-        or drops it: its claude isn't started for it. Stopped again meanwhile: kept, for the next start."""
-        with self.lock:
-            self.following.add((s.id, w["session"]))
-        try:
-            got = meshtools.Mesh(s.id, self.socket_path).follow(w)  # (as from this chat: what it asked, if it's sent
-            # again, is from it, its relay and its input's as)
-        except Exception as e:  # (said to the session as the call would have said it, its host named)
-            got = {"session": w["session"], "answer": None, "error": f"{type(e).__name__}: {e}",
-                   **meshtools.Mesh(socket=self.socket_path).named(
-                       {"via": "mesh", "host": w["host"]} if w.get("host") else {"via": "local"})}
-        with self.lock:
-            self.following.discard((s.id, w["session"]))
-            if self.stopped.is_set() or self.sessions.get(s.id) is not s or s.deleting:
+        or drops it: its claude isn't started for it. One it didn't wait on (notify): sent it as a message from that
+        chat between its turns (hostreports), and a permission or question that chat waits on its user for first, once
+        (asked). Stopped again meanwhile: kept, for the next start."""
+        mesh = meshtools.Mesh(s.id, self.socket_path)  # (as from this chat: what it asked, if it's sent again, is
+        # from it, its relay and its input's as)
+        while True:
+            try:
+                got = mesh.follow(w, asks=bool(w.get("notify")) and not w.get("asked"))
+            except Exception as e:  # (said to the session as the call would have said it, its host named)
+                got = {"session": w["session"], "answer": None, "error": f"{type(e).__name__}: {e}",
+                       **meshtools.Mesh(socket=self.socket_path).named(
+                           {"via": "mesh", "host": w["host"]} if w.get("host") else {"via": "local"})}
+            with self.lock:
+                if self.stopped.is_set() or self.sessions.get(s.id) is not s or s.deleting:
+                    self.following.discard(followed(s, w))
+                    return
+                host = got.get("host") or w.get("host") or self.me["id"]
+                named = self.mesh.name_of(host)  # (its name as this host has it, if the answer didn't say)
+                sender = {"kind": "chat" if w.get("kind") == "chat" else "subagent", "name": w.get("title"),
+                          "host": host, "session": w["session"],
+                          "host_name": got.get("host_name") or (named if named != host[:8] else None)}
+                if got.get("asking") is not None:  # (said once; followed on to its turn's end)
+                    w = {**w, "asked": True}
+                    s.meta["waits_on"] = [*(x for x in s.meta.get("waits_on") or [] if not same_wait(x, w)), w]
+                    hostreports.add(self, s, hostreports.answer_of(got), sender)
+                    continue
+                self.following.discard(followed(s, w))
+                waits = [x for x in s.meta.get("waits_on") or [] if not same_wait(x, w)]
+                s.meta["waits_on"] = waits or None
+                if w.get("notify"):
+                    hostreports.add(self, s, hostreports.answer_of(got), {**sender, "over": hostreports.over(got)})
+                    self.log(f"{s.id}: the answer of {w['session']} to be sent it")
+                    return
+                s.meta["held"] = (s.meta.get("held") or []) + [{
+                    "id": str(uuid.uuid4()), "text": meshtools.told(w, got), "shown": meshtools.shown(got),
+                    "sender": wire.clean_sender(sender), "at": time.time()}]
+                self.save(s)
+                self.log(f"{s.id}: the answer it waited on from {w['session']} held for it")
+                self.changed()
                 return
-            waits = [x for x in s.meta.get("waits_on") or [] if x["session"] != w["session"]]
-            s.meta["waits_on"] = waits or None
-            host = got.get("host") or w.get("host") or self.me["id"]
-            named = self.mesh.name_of(host)  # (its name as this host has it, if the answer didn't say)
-            sender = wire.clean_sender({"kind": "chat" if w.get("kind") == "chat" else "subagent",
-                                        "name": w.get("title"), "host": host, "session": w["session"],
-                                        "host_name": got.get("host_name") or (named if named != host[:8] else None)})
-            s.meta["held"] = (s.meta.get("held") or []) + [{
-                "id": str(uuid.uuid4()), "text": meshtools.told(w, got), "shown": meshtools.shown(got),
-                "sender": sender, "at": time.time()}]
-            self.save(s)
-            self.log(f"{s.id}: the answer it waited on from {w['session']} held for it")
-            self.changed()
 
     def drop_waits(self, s):
-        """(lock held) Its agent's waits (waits_on) let go of, but those answered for it (answer_wait): its turn's
-        over, or its claude's gone otherwise than by this host's stop (stopped by a head, say), so nothing waits on
-        them."""
+        """(lock held) Its agent's waits (waits_on) let go of, but those answered for it (answer_wait) and those it's
+        to be sent (notify): its turn's over, or its claude's gone otherwise than by this host's stop (stopped by a
+        head, say), so nothing waits on them."""
         waits = s.meta.get("waits_on") or []
-        kept = [w for w in waits if (s.id, w["session"]) in self.following]
+        kept = [w for w in waits if w.get("notify") or followed(s, w) in self.following]
         if len(kept) != len(waits):
             s.meta["waits_on"] = kept or None
             self.save(s)
@@ -1416,16 +1447,25 @@ class ServerRunning:
                 on = msg.get("on") if isinstance(msg.get("on"), dict) else {}
                 if not wire.is_id(on.get("session") or "") or on.get("host") is not None and not wire.is_id(on["host"]):
                     return reply("error", error="waits_on needs on: {session, host (None: this one)}")
-                waits = [w for w in s.meta.get("waits_on") or [] if w["session"] != on["session"]]
+                key = on["key"][:64] if isinstance(on.get("key"), str) else None
+                waits = [w for w in s.meta.get("waits_on") or [] if not same_wait(w, {**on, "key": key})]
+                was = next((w for w in s.meta.get("waits_on") or [] if same_wait(w, {**on, "key": key})), {})
                 if not msg.get("done"):
                     waits.append({"session": on["session"], "host": on.get("host"),
                                   "kind": "chat" if on.get("kind") == "chat" else "subagent",
                                   "text": on["text"] if isinstance(on.get("text"), str) else None,
                                   "offset": on["offset"] if isinstance(on.get("offset"), int) else 0,
                                   "title": on["title"][:200] if isinstance(on.get("title"), str) else None,
-                                  "until": float(on["until"]) if isinstance(on.get("until"), (int, float)) else 0})
+                                  "until": float(on["until"]) if isinstance(on.get("until"), (int, float)) else 0,
+                                  **({"notify": True} if on.get("notify") is True else {}),
+                                  **({"key": key} if key else {}),
+                                  **({"skip": on["skip"]} if on.get("skip") in (0, 1) and on.get("notify") is True
+                                     else {}),
+                                  **({"asked": True} if was.get("asked") else {})})
                 s.meta["waits_on"] = waits or None
                 self.save(s)
+                if waits and waits[-1].get("notify") and not msg.get("done"):  # (not waited on: followed from now)
+                    self.follow_wait(s, waits[-1])
                 return reply("waits_on", session=s.id)
             if op == "bot_picture":
                 return reply("bot_picture", session=s.id, picture=self.bot_picture(s))
@@ -1767,7 +1807,7 @@ class ServerRunning:
         step("read")
         listed = s.listing()
         meta = copy.deepcopy(s.meta)
-        for key in ("bot", "autofix", "held", "waits_on", "follow_ups", "routines", "task_run", "spawned_by",
+        for key in ("bot", "autofix", "held", "waits_on", "reports", "follow_ups", "routines", "task_run", "spawned_by",
                     "start_key", "rotated", "last_thread", "composer", "bot_folder", "bot_moving", "queue"):  # (the Bot's draft, and its
             # folder, stay the Bot's)
             meta.pop(key, None)

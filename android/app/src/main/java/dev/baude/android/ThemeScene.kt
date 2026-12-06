@@ -74,7 +74,9 @@ object ThemeScene {
             main.post {
                 installed.value = all
                 if (changed && Settings.theme.value == want) {
-                    active.value = pkg
+                    // (a plain skin draws over no scene, as the desktop: its package drawn without one)
+                    active.value = if (sk?.getOrNull()?.plain == true && pkg?.scene != null)
+                        ThemePackage(pkg.dir, JSONObject(pkg.manifest.toString()).apply { remove("scene") }) else pkg
                     skin.value = sk?.getOrNull()
                     sk?.exceptionOrNull()?.let { e -> toast(Wording.ThemePackages.sceneFailed(why = e.message ?: e.toString())) }
                 }

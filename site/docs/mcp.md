@@ -107,7 +107,7 @@ Send a message to another chat or Bot. It sees it marked as from you, not from i
 
 ### `tasks`
 
-Your tasks (a Bot's; another Bot's, by its session): scripts your host runs, by hand or as a trigger fires (a schedule; a git push to a branch of a repo on the host), each one's triggers, form, last run and version. Their scripts call you mid-run (import baudetask: ask, fallback) when they can't decide or fail: see task for one's script.
+Your tasks (a Bot's; another Bot's, by its session): scripts your host runs, by hand or as a trigger fires (a schedule; a git push to a branch of a repo on the host), each one's triggers, form, last run and version. Their scripts call you mid-run (import baudetask: ask, fallback) when they can't decide or fail: see task for one's script, task_sdk for what a script can call.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -126,7 +126,7 @@ One of your tasks: its script, triggers, form and variables (what each's bound t
 
 ### `set_task`
 
-Make one of your tasks, or change one (by its id; a field left out kept as it was, but triggers and form, given, are given whole; variables and bindings too). A Python script imports baudetask: baudetask.inputs (its form, filled), baudetask.payload (its trigger's event), baudetask.vars (its variables: vars["Translation Model"] or vars.translation_model, typed, None if unbound, .warning if what it's bound to isn't there now; a model one passed straight to agent(model=)), say(text) (a line in its log), ask(text, form=None) (asks you: your answer, or the form's values), fallback(error), and @baudetask.main (an exception handed to you). A shell script gets its inputs as $BAUDE_IN_<FIELD>. A trigger's payload fills a field of the same name, or the one fills maps it to. Saving a new script makes a new version.
+Make one of your tasks, or change one (by its id; a field left out kept as it was, but triggers and form, given, are given whole; variables and bindings too). A Python script imports baudetask: its inputs, payload and variables, say, ask (you), inbox (a person), agent, decide, secret, and everything your own tools reach (emission, terminal, kube, docker, db, hosts, sessions); task_sdk gives the whole reference. A shell script gets its inputs as $BAUDE_IN_<FIELD>. A trigger's payload fills a field of the same name, or the one fills maps it to. Saving a new script makes a new version.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -162,7 +162,7 @@ Run one of your tasks now, its form filled from inputs (the rest by default). Yo
 
 ### `inline_task`
 
-Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one): the same baudetask module and SDK (from baudetask_sdk import emission, terminal, chats, sessions, ops, kube, docker, db: everything your own tools reach, your browser and terminals included), its inputs as baudetask.inputs, its asks put to you. say(text, pictures=) (paths, bytes, or what emission.screenshot answered) comes back to you as images; secret(value) masks a value (a texted code, a password) as [secret] in all the run keeps from then on. For waits and fixed sequences, not where you'd look between steps. It waits until the run ends or asks you (you answer once this turn's over), unless wait is false: then you're told as it ends. Gives its record, log and the latest pictures it said; task_run reads it again. Kept in your runs as the task "inline".
+Run a script now, once, as one of your tasks runs, with no task saved (set_task saves one). A Python script imports baudetask: its inputs, payload and variables, say, ask (you), inbox (a person), agent, decide, secret, and everything your own tools reach (emission, terminal, kube, docker, db, hosts, sessions); task_sdk gives the whole reference. Its asks are put to you; what say(text, pictures=) shows comes back to you as images. For waits and fixed sequences, not where you'd look between steps. It waits until the run ends or asks you (you answer once this turn's over), unless wait is false: then you're told as it ends. Gives its record, log and the latest pictures it said; task_run reads it again. Kept in your runs as the task "inline".
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -175,6 +175,14 @@ Run a script now, once, as one of your tasks runs, with no task saved (set_task 
 | `timeout_s` | integer |  |  |
 | `stop_on` | string/array of string |  | A text, or a list of them: a line of the run's output (printed, or said) with one in it (as given, case and all) stops the run at once, that line given as why, and the run's record says so (stopped_on). For what you'd otherwise poll the log for: an error page, a refusal |
 | `wait` | boolean |  | Wait for the run to end. Default: true |
+
+### `task_sdk`
+
+The reference of what a task's Python script can call (import baudetask), as site/docs/tasks.md has it: with no topic, how calls work, the run's own calls (inputs, say, ask, inbox, agent, decide, secret...) and a list of the rest; with a topic (a word of a section's heading, or a call's name: emission, terminal, kube, docker, db, sessions, inbox, decide...), those sections whole.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `topic` | string |  | A word of a section's heading, or a call's name |
 
 ### `task_run`
 
@@ -4241,7 +4249,7 @@ Who a message to a session is from, if not its user, filled in by the host from 
 | `task` | string |  | A task's run's: the id of its task, on its Bot's Tasks page. |
 | `task_name` | string |  | A chat a task's run started: its task's name, as the from line says it ("<task> run"). |
 | `run` | string |  | A task's run's: the id of the run, on its Bot's Tasks page (its Bot: bot, else its session). |
-| `over` | `finished` \| `stopped` \| `failed` |  | A chat a task's run started: how the turn it reports ended (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn did). |
+| `over` | `finished` \| `stopped` \| `failed` |  | A chat a task's run started, or one this chat started or messaged without waiting: how the turn it reports ended (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn did). |
 
 #### Session
 
@@ -4342,7 +4350,7 @@ Who a message to a session is from, as its host's sender store keeps it (by the 
 | `task` | string |  | A task's run's: the id of its task, on its Bot's Tasks page. |
 | `task_name` | string |  | A chat a task's run started: its task's name, as the from line says it ("<task> run"). |
 | `run` | string |  | A task's run's: the id of the run, on its Bot's Tasks page (its Bot: bot, else its session). |
-| `over` | `finished` \| `stopped` \| `failed` |  | A chat a task's run started: how the turn it reports ended (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn did). |
+| `over` | `finished` \| `stopped` \| `failed` |  | A chat a task's run started, or one this chat started or messaged without waiting: how the turn it reports ended (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn did). |
 | `shown` | string |  | What heads show of the message in place of its text: set by the host only (a held answer sent: its shown, its agent having been told more). |
 
 #### SubagentFile
@@ -5044,7 +5052,7 @@ A subscription's usage as its host last read it: its limits and when.
 
 #### WaitTarget
 
-Another chat's answer a session's agent waits on.
+Another chat's answer a session's agent waits on, or (notify) one it's to be sent as a message once it's there.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
@@ -5055,6 +5063,9 @@ Another chat's answer a session's agent waits on.
 | `offset` | integer |  | Its transcript's size as it was asked. |
 | `until` | number |  | When the wait ends, epoch seconds. |
 | `title` | string |  | The chat's title. |
+| `key` | string |  | A notify one's own, among others on the same chat: each turn asked for followed apart. |
+| `skip` | integer |  | A notify one's: the turns the chat had to end before it as it was sent (1: it was at one), for its host's first look at a chat that doesn't show it yet. |
+| `notify` | boolean |  | Not waited on (start_session's or message_chat's wait false): its host follows it at once and sends the session its answer, what stopped it, or the permission it waits on, as a message from that chat between its turns. |
 
 #### WatchSay
 

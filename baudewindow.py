@@ -244,6 +244,7 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.fast = False
         self.fast_btn = Gtk.ToggleButton(icon_name="baude-fast-symbolic", tooltip_text=wording.say("chat_header.fast_tip"),
                                          valign=Gtk.Align.CENTER, visible=False)
+        self.fast_btn.add_css_class("baude-fast")
         self.fast_btn.connect("toggled", self.on_fast_toggled)
         self.set_cwd(opts.cwd)
         self.sidebar_btn = Gtk.ToggleButton(icon_name="sidebar-show-symbolic",
@@ -517,6 +518,9 @@ class BaudeWindow(WindowView, WindowProc, WindowDrafts, WindowSignal, WindowRemo
         self.earlier_spin, self.earlier_spin_y = widgets.Spinner(can_target=False, visible=False), None
         self.scroller.get_parent().add_overlay(self.earlier_spin)
         self.scroller.get_parent().connect("get-child-position", self.earlier_spin_position)
+        self.skin_greeting = None  # (an empty chat's greeting, under a theme's skin with one: themeskin.dress_window)
+        if (skin := sys.modules.get("themeskin")) is not None and skin.active():
+            skin.dress_window(self)
         root.append(composer)
         # (more said than the model's window holds: said over the box, its send button off, till a bigger model or a
         # new chat)

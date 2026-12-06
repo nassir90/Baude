@@ -1,6 +1,7 @@
 """baudetask: a Bot's task's script, talking to the host that runs it, over the wire (docs/tasks-design.md). The host
 puts this folder on the script's PYTHONPATH and its run in its environment; nothing here but Python's own library, so
-it can be copied anywhere (the folder: _baudetask_vars.py beside it, its variables).
+it can be copied anywhere (the folder: _baudetask_vars.py beside it, its variables). Its whole reference, this and
+baudetask_sdk's: site/docs/tasks.md, made from their docstrings (a Bot's task_sdk tool gives it).
 
     import baudetask as task
 
@@ -14,7 +15,7 @@ it can be copied anywhere (the folder: _baudetask_vars.py beside it, its variabl
     plan = task.ask("Resolve this conflict: ...", form=[{"name": "keep", "type": "choice",
                                                          "choices": ["ours", "theirs"]}])  # {"keep": "ours"}
     task.fallback(error)   # a failure sent to its Bot mid-run (if the task notifies on failure): what it said
-    asked = task.inbox("### Deploy 2.5?\n\n![staging](home.png)", ["Approve", {"label": "Deny", "style": "red"}],
+    asked = task.inbox("### Deploy 2.5?\\n\\n![staging](home.png)", ["Approve", {"label": "Deny", "style": "red"}],
                        pictures=["shots/home.png"], form=[{"name": "note", "type": "text"}])  # asked of a person, in
     got = asked.wait()     # every Inbox: the button pressed {button, label, values, by}; asked.poll() at once
     asked.revise(body="...")  # a new version of it;  asked.withdraw(): out of every Inbox

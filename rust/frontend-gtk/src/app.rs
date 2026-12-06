@@ -993,8 +993,11 @@ impl Shell {
             }
             asked
         };
-        let known = self.history.borrow().1.senders.len();
-        if !self.changed("transcript", (&item, key, asked, known)) && !reset {
+        let (known, reverting) = {
+            let history = self.history.borrow();
+            (history.1.senders.len(), history.1.reverting.as_ref().map(|r| r.uuid.clone()))
+        };
+        if !self.changed("transcript", (&item, key, asked, known, reverting)) && !reset {
             return;
         }
         if reset {
@@ -2360,7 +2363,71 @@ impl ShellActions {
     }
 }
 
+impl Shell {
+    /// Esc on a revert not sent (windowdrafts.cancel_revert): what it hid shown again and the box as it was before.
+    /// False: none pending.
+    pub fn cancel_revert(self: &Rc<Self>) -> bool {
+        let draft = self.history.borrow_mut().1.cancel_revert();
+        let Some(draft) = draft else {
+            return false;
+        };
+        self.chat.composer.put(&draft, None);
+        self.refresh_transcript(false);
+        true
+    }
+
+    /// A send that makes the pending revert (windowproc.on_send, commit_revert): the chat rewound to before its
+    /// message by its agent, then sent (sent: what's in the box goes, as a send does; nothing for another's message
+    /// sent with the box empty). False: no revert pending that this makes; send as ever.
+    pub fn commit_revert(
+        self: &Rc<Self>,
+        typed: &str,
+        attachments: bool,
+        sent: impl FnOnce(&Rc<Self>) + 'static,
+    ) -> bool {
+        let revert = self.history.borrow_mut().1.take_revert(typed, attachments);
+        let Some(revert) = revert else {
+            return false;
+        };
+        let item = self.view.borrow().selected_chat.clone();
+        let Some(client) = item.as_ref().and_then(|item| self.network.client(&item.host)) else {
+            return true;
+        };
+        let session = item.map(|item| item.id).unwrap_or_default();
+        let task = tokio::spawn(async move { act::rewind(&client, &session, &revert.uuid).await });
+        self.finish(task, move |shell, _| sent(shell));
+        true
+    }
+}
+
 impl Actions for ShellActions {
+    /// A message reverted, tentatively (windowdrafts.revert_to): it and all after it hidden, what it said put in the
+    /// box (another's: the box left as it is), Esc puts them back (cancel_revert), sending makes it (commit_revert).
+    fn revert(&self, uuid: &str) {
+        let Some(shell) = self.0.upgrade() else {
+            return;
+        };
+        let draft = shell.draft();
+        let put = shell.history.borrow_mut().1.revert_to(uuid, draft);
+        let Some(put) = put else {
+            return;
+        };
+        if let Some(text) = put {
+            let end = text.len();
+            shell.chat.composer.put(&text, Some((end, end)));
+        }
+        shell.chat.composer.view.grab_focus();
+        shell.chat.stick.set(true);
+        shell.refresh_transcript(false);
+    }
+
+    /// Every chat's messages can be reverted, but not one only read here (windowdrafts.can_revert).
+    fn can_revert(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|shell| shell.view.borrow().selected_chat.is_some())
+    }
+
     /// A link clicked (markdownview.on_link): a web page, pull request, issue or artifact in the browser, a file with
     /// the app that opens it.
     fn open_link(&self, link: &Link) {

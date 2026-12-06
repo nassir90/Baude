@@ -749,6 +749,24 @@ fn prompt_texts(content: &Value) -> Vec<String> {
         .collect()
 }
 
+/// A revert not sent yet: the message's uuid, the box's draft from before it, whether it was another's message.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Revert {
+    pub uuid: String,
+    pub draft: String,
+    pub theirs: bool,
+}
+
+impl Revert {
+    /// Whether sending this makes the revert (windowproc.on_send): something typed or attached, or nothing for
+    /// another's message (made with the box empty, nothing sent after); /clear, /new and /cd never.
+    pub fn made_by(&self, typed: &str, attachments: bool) -> bool {
+        let typed = typed.trim();
+        let command = matches!(typed, "/clear" | "/new" | "/cd") || typed.starts_with("/cd ");
+        !command && (!typed.is_empty() || attachments || self.theirs)
+    }
+}
+
 /// A chat's transcript as the items to draw. Taken in as more of it comes (update).
 #[derive(Default, Clone, Debug)]
 pub struct History {
@@ -762,6 +780,8 @@ pub struct History {
     pub artifacts: BTreeMap<String, String>,
     /// Senders the host's store knows, by the message's uuid.
     pub senders: HashMap<String, Sender>,
+    /// A revert not sent yet (windowdrafts.reverting): its message and all after it hidden till it's sent or Esc.
+    pub reverting: Option<Revert>,
     /// The sender store's revision that's here (fetched again when its host lists a newer: client.sync_senders).
     pub senders_rev: Option<i64>,
     /// Whether the chat's claude is a Claude Code (a running call offers Background).
@@ -810,9 +830,16 @@ impl History {
                 self.senders_rev,
                 self.claude,
                 std::mem::take(&mut self.artifacts),
+                self.reverting.take(),
             );
             *self = Self::default();
-            (self.senders, self.senders_rev, self.claude, self.artifacts) = keep;
+            (
+                self.senders,
+                self.senders_rev,
+                self.claude,
+                self.artifacts,
+                self.reverting,
+            ) = keep;
         }
         let pages: Vec<_> = transcript
             .chunks
@@ -1664,6 +1691,12 @@ impl History {
 
     /// The rows to draw: tool calls run on folded into groups, elided thoughts into theirs (windowview.add_activity).
     pub fn rows(&self) -> Vec<Row> {
+        // (a revert not sent: its message and what's after it not shown)
+        let end = self
+            .reverting
+            .as_ref()
+            .and_then(|r| self.turn_at(&r.uuid))
+            .unwrap_or(self.items.len());
         let mut rows = Vec::new();
         let mut run: Vec<usize> = Vec::new();
         let mut thoughts: Vec<usize> = Vec::new();
@@ -1672,7 +1705,7 @@ impl History {
             1 => rows.push(Row::One(run.pop().unwrap())),
             _ => rows.push(Row::Group(std::mem::take(run))),
         };
-        for (i, item) in self.items.iter().enumerate() {
+        for (i, item) in self.items[..end].iter().enumerate() {
             match item {
                 Item::Tool(call) if !call.stands_alone() => {
                     if !thoughts.is_empty() {
@@ -1698,6 +1731,49 @@ impl History {
             rows.push(Row::Thoughts(thoughts));
         }
         rows
+    }
+
+    /// Where a message (yours or another's) is in the items, by its uuid.
+    fn turn_at(&self, uuid: &str) -> Option<usize> {
+        self.items.iter().position(|i| match i {
+            Item::User(t) | Item::StartPrompt(t) => t.uuid.as_deref() == Some(uuid),
+            _ => false,
+        })
+    }
+
+    /// A message reverted, tentatively (windowdrafts.revert_to): it and everything after it hidden, the box's draft
+    /// kept to put back. Gives what goes in the box: its text, or None for another's (the box left as it is), and
+    /// None as a whole when there's no such message. One already pending is let go of first, its draft kept (the one
+    /// from before either).
+    pub fn revert_to(&mut self, uuid: &str, draft: String) -> Option<Option<String>> {
+        let at = self.turn_at(uuid)?;
+        let (Item::User(turn) | Item::StartPrompt(turn)) = &self.items[at] else {
+            return None;
+        };
+        let theirs = turn.sender.is_some();
+        let text = (!theirs).then(|| turn.text.clone());
+        let draft = self.reverting.take().map(|r| r.draft).unwrap_or(draft);
+        self.reverting = Some(Revert {
+            uuid: uuid.to_owned(),
+            draft,
+            theirs,
+        });
+        Some(text)
+    }
+
+    /// Esc on a revert not sent (cancel_revert): what it hid shown again; gives the draft to put back in the box.
+    pub fn cancel_revert(&mut self) -> Option<String> {
+        self.reverting.take().map(|r| r.draft)
+    }
+
+    /// The revert sent, if one's pending and what's sent makes it (Revert::made_by): taken, for the chat to be
+    /// rewound to before its message, then what's in the box sent.
+    pub fn take_revert(&mut self, typed: &str, attachments: bool) -> Option<Revert> {
+        if self.reverting.as_ref()?.made_by(typed, attachments) {
+            self.reverting.take()
+        } else {
+            None
+        }
     }
 
     /// The tool calls of a row's items.
@@ -1900,6 +1976,39 @@ mod tests {
             json!({"type": "user", "uuid": "s", "isCompactSummary": true, "message": {"content": "Alone"}}),
         ]);
         assert!(matches!(&h.items[0], Item::LoneSummary(s) if s.text == "Alone"));
+    }
+
+    #[test]
+    fn a_revert_hides_its_message_and_after_till_sent_or_cancelled() {
+        let mut h = of(&[
+            user("1", json!("first")),
+            assistant("a", json!([{"type": "text", "text": "one"}])),
+            user("2", json!("second")),
+            assistant("b", json!([{"type": "text", "text": "two"}])),
+        ]);
+        let all = h.rows().len();
+        assert_eq!(
+            h.revert_to("2", "draft".into()),
+            Some(Some("second".into()))
+        );
+        assert_eq!(h.rows().len(), all - 2);
+        // (another one reverted meanwhile: the first draft kept)
+        assert_eq!(
+            h.revert_to("1", "second".into()),
+            Some(Some("first".into()))
+        );
+        assert_eq!(h.rows().len(), 0);
+        assert!(h.take_revert("", false).is_none() && h.reverting.is_some());
+        assert!(h.take_revert("/clear", false).is_none());
+        assert_eq!(h.cancel_revert().as_deref(), Some("draft"));
+        assert_eq!(h.rows().len(), all);
+        h.revert_to("2", String::new());
+        assert_eq!(
+            h.take_revert("again", false).map(|r| r.uuid).as_deref(),
+            Some("2")
+        );
+        assert_eq!(h.rows().len(), all);
+        assert_eq!(h.revert_to("nope", String::new()), None);
     }
 
     #[test]

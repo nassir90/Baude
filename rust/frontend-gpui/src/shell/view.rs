@@ -1125,13 +1125,8 @@ impl Shell {
                 .is_none_or(|m| client_core::models::program(&m) == "claude"),
             artifacts: Rc::new(history.artifacts.clone()),
             focus: self.transcript_focus.clone(),
-            can_revert: chat
-                .as_ref()
-                .is_some_and(|c| c.state != Some(SessionState::Working))
-                && chat
-                    .as_ref()
-                    .and_then(|c| c.model.clone().flatten())
-                    .is_none_or(|m| client_core::models::program(&m) == "claude"),
+            // (every chat's messages can be reverted, but not one only read here: windowdrafts.can_revert)
+            can_revert: chat.is_some(),
             row: 0,
         };
         let transcript = list(self.list.clone(), move |index, _window, _cx| {

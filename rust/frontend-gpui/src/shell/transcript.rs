@@ -2579,24 +2579,89 @@ impl super::Shell {
         .detach();
     }
 
-    /// A message of yours reverted (UserTurn's button; windowdrafts.revert_to): what it said put in the box, and the
-    /// chat rewound to before it by its agent (rewind_conversation), which takes it and everything after it back.
+    /// A message reverted, tentatively (windowdrafts.revert_to): it and all after it hidden, what it said put in the
+    /// box (another's: the box left as it is); Esc puts them back (cancel_revert), sending makes it (commit_revert).
     fn revert_to(&mut self, uuid: String, window: &mut Window, cx: &mut gpui::Context<Self>) {
-        let text = self.history.items.iter().find_map(|i| match i {
-            Item::User(t) if t.uuid.as_deref() == Some(uuid.as_str()) && t.sender.is_none() => {
-                Some(t.text.clone())
-            }
-            _ => None,
-        });
-        if let Some(text) = text {
+        let draft = self.composer.read(cx).value().to_string();
+        let Some(put) = Rc::make_mut(&mut self.history).revert_to(&uuid, draft) else {
+            return;
+        };
+        if let Some(text) = put {
             self.composer
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
-        self.to_chat(cx, move |client, session| async move {
-            model::act::rewind(&client, &session, &uuid)
-                .await
-                .map(|_| ())
+        self.composer
+            .update(cx, |input, cx| input.focus(window, cx));
+        self.retake_rows();
+        cx.notify();
+    }
+
+    /// The rows taken in again after the history changed here (a revert begun or let go of).
+    fn retake_rows(&mut self) {
+        let before = self.rows.len();
+        let keep = self.take_rows(false);
+        let now = self.rows.len();
+        if keep < before || keep < now {
+            self.list.splice(keep..before, now - keep);
+        }
+        self.list.scroll_to(gpui::ListOffset {
+            item_ix: now,
+            offset_in_item: px(0.),
         });
+    }
+
+    /// Esc on a revert not sent (windowdrafts.cancel_revert): what it hid shown again and the box as it was before.
+    /// False: none pending.
+    pub(super) fn cancel_revert(
+        &mut self,
+        window: &mut Window,
+        cx: &mut gpui::Context<Self>,
+    ) -> bool {
+        let Some(draft) = Rc::make_mut(&mut self.history).cancel_revert() else {
+            return false;
+        };
+        self.composer
+            .update(cx, |input, cx| input.set_value(draft, window, cx));
+        self.retake_rows();
+        cx.notify();
+        true
+    }
+
+    /// A send that makes the pending revert (windowproc.on_send, commit_revert): the chat rewound to before its
+    /// message by its agent, then sent(this) (nothing for another's message sent with the box empty). False: no
+    /// revert pending that this makes; send as ever.
+    pub(super) fn commit_revert(
+        &mut self,
+        typed: &str,
+        attachments: bool,
+        cx: &mut gpui::Context<Self>,
+        sent: impl FnOnce(&mut Self, &mut gpui::Context<Self>) + 'static,
+    ) -> bool {
+        let Some(revert) = Rc::make_mut(&mut self.history).take_revert(typed, attachments) else {
+            return false;
+        };
+        let Some(chat) = self.view.selected_chat.clone() else {
+            return true;
+        };
+        let Some(client) = self.network.client(&chat.host) else {
+            return true;
+        };
+        let task = self
+            .runtime
+            .spawn(async move { model::act::rewind(&client, &chat.id, &revert.uuid).await });
+        cx.spawn(async move |weak, cx| {
+            let done = task.await;
+            let _ = weak.update(cx, |this, cx| match done {
+                Ok(Ok(_)) => sent(this, cx),
+                Ok(Err(error)) => {
+                    this.failure = Some(error.to_string());
+                    cx.notify();
+                }
+                Err(_) => {}
+            });
+        })
+        .detach();
+        true
     }
 
     /// The lightbox's buttons and keys.

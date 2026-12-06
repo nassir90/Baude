@@ -185,7 +185,7 @@ kind of slot behaviour, if a theme needs logic the data can't say.
   titles are in the title font than the app's (1.18 if none).
 - `scrollbars` (the desktop's): `"classic"` puts every scrollbar beside what it scrolls, always shown (GTK's
   `gtk-overlay-scrolling` off), for the theme.css to bevel, as IceWM's are; else GTK's thin overlaid ones.
-- A skin with neither `surfaces` nor `cards` is of the desktop window's chrome only (`scrollbars`, say): the
+- A skin with none of `surfaces`, `cards`, `address` and `tabs` is of the desktop window's chrome only (`scrollbars`, say): the
   sidebar, the Inbox and the side panel aren't dressed, the theme.css draws them (IceWM's skin is
   `{"scrollbars": "classic"}`).
 - `address` and `tabs` (the desktop's): Emission's address bar and the tabs of Emission's and Multiplex's windows on

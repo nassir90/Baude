@@ -27,7 +27,7 @@ from gi.repository import Gdk, Gtk  # noqa: E402
 
 PRIORITY = Gtk.STYLE_PROVIDER_PRIORITY_USER + 10
 LEAF = ["note", "tag", "kraft", "ticket", "airmail", "evergreen"]
-DRESSES = ("surfaces", "cards")  # (a skin with neither is of the window's chrome only: scrollbars, fonts)
+DRESSES = ("surfaces", "cards", "address", "tabs")  # (a skin with none is of the window's chrome only: scrollbars)
 _state = {"provider": None, "pkg": None, "skin": None}
 _asks = weakref.WeakSet()  # (the Inbox's ask cards drawn: dressed again as the skin changes)
 

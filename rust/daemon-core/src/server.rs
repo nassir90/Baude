@@ -228,10 +228,7 @@ impl Server {
                     {"app":"record","functions":["recordstore.Store.take","markdownview.markdown_parse"],"default":true,"picked":[],"error":null},
                 ]
             },
-            "tool_names": {
-                "servers": {"mesh":"Mesh","chat":"Chat","host":"Host","emission":"Emission","multiplex":"Multiplex","baude":"Baude","meta":"Meta","signal":"Signal"},
-                "tools": {"mcp__emission__tabs_context":"Tabs","mcp__emission__javascript_tool":"Run JavaScript","mcp__emission__save_pdf":"Save as PDF","mcp__mesh__call_op":"Call operation"}
-            }
+            "tool_names": crate::toolnames::table(&self.identity["mcp_servers"]),
         });
         info["behind"] = json!(behind(
             &self.checkout,
@@ -774,7 +771,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
             .unwrap_or_else(|| identity["name"].as_str().unwrap())
     );
     identity.as_object_mut().unwrap().shift_remove("advertise");
-    write_json(&me, &identity)?;
+    write_json_indented(&me, &identity)?;
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let checkout = checkout.canonicalize().unwrap_or(checkout);
     let git = |args: &[&str]| {

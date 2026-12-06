@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::{
     server::{Origin, Server, error, reply},
-    state::{Session, id, read_json, shorten, write_json},
+    state::{Session, id, read_json, shorten},
 };
 
 const BAD_RULE: &str = "Not a rule: everybody, nobody, or chosen with members";
@@ -109,9 +109,15 @@ impl Access {
     }
 
     fn replace(&mut self, dir: &Path, rules: Value, groups: Value) -> Result<(), String> {
-        write_json(
+        // strict: a rule that couldn't be kept wasn't set.
+        crate::atomic::write_json(
             &dir.join("access.json"),
             &json!({"rules":rules,"groups":groups}),
+            Some(1),
+            crate::atomic::Options {
+                mode: None,
+                strict: true,
+            },
         )
         .map_err(|issue| format!("access.json: {issue}"))?;
         self.rules = rules;

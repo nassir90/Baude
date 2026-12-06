@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::{
     server::{Server, error, reply},
-    state::{Session, bot_dir, mkdir, now, shorten, tidy, write_atomic},
+    state::{Session, bot_dir, mkdir, now, shorten, tidy, write_atomic, write_strict},
 };
 
 pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result<Value, String> {
@@ -118,7 +118,7 @@ pub(crate) fn set(server: &Server, session: &mut Session, msg: &Value) -> Result
         }
         let path = folder.join("picture");
         if let Some(bytes) = data {
-            write_atomic(&path, &bytes).map_err(|e| e.to_string())?;
+            write_strict(&path, &bytes, None).map_err(|e| e.to_string())?;
         } else if picture == Some("") && path.symlink_metadata().is_ok() {
             fs::remove_file(path).map_err(|e| e.to_string())?;
         }
@@ -160,9 +160,9 @@ pub(crate) fn memory(server: &Server, session: &Session, msg: &Value) -> io::Res
             .get("base_mtime")
             .is_some_and(|base| *base != json!(mtime(&path)));
         if !stale {
-            write_atomic(&path, text.as_bytes())?;
+            write_strict(&path, text.as_bytes(), None)?;
             if let Some(seen) = msg["seen"].as_str() {
-                write_atomic(&seen_path, seen.as_bytes())?;
+                write_strict(&seen_path, seen.as_bytes(), None)?;
             }
         }
     }

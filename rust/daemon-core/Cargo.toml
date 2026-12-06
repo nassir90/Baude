@@ -13,6 +13,7 @@ baude-wire.workspace = true
 tokio.workspace = true
 jiff.workspace = true
 portable-pty = { workspace = true, optional = true }
+serde.workspace = true
 serde_json.workspace = true
 backon.workspace = true
 base64 = "0.22"
@@ -20,5 +21,7 @@ hex = "0.4"
 libc = "0.2"
 ring = "0.17"
 sha1_smol = "1"
-tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"

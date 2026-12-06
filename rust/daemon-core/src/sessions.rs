@@ -38,7 +38,10 @@ fn invalid(message: impl Into<String>) -> Failure {
 fn failure(msg: &Value, issue: Failure) -> Value {
     match issue {
         Failure::Value(detail) => error(msg, format!("ValueError: {detail}")),
-        Failure::Io(issue) => error(msg, format!("OSError: {issue}")),
+        Failure::Io(issue) => error(
+            msg,
+            format!("{}: {}", os_error_name(&issue), os_text(&issue, None)),
+        ),
         Failure::Reply(value) => value,
     }
 }
@@ -386,7 +389,7 @@ fn start(server: &mut Server, conn: u64, msg: &Value) -> Result<Value, Failure> 
     if let Some(source) = &source_id {
         let path = senders_path(&server.dir, source);
         if let Some(senders) = read_json(&path) {
-            write_json(&senders_path(&server.dir, &sid), &senders)?;
+            write_json_indented(&senders_path(&server.dir, &sid), &senders)?;
         }
     }
     let listing = session.listing(&server.dir);
@@ -1153,7 +1156,7 @@ fn input(
                 if let Some(senders) = senders.as_mut() {
                     senders[&uuid] = sender.clone();
                     if session.meta["ephemeral"] != true {
-                        write_json(&path, senders)?;
+                        write_json_indented(&path, senders)?;
                     }
                     session.meta["senders"] =
                         json!(session.meta["senders"].as_u64().unwrap_or(0) + 1);
@@ -1313,6 +1316,20 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         } else {
                             json!({})
                         };
+                        if program(&session.meta["model"]) == "claude" {
+                            let mut init = json!({});
+                            for field in [
+                                "commands",
+                                "models",
+                                "output_style",
+                                "available_output_styles",
+                            ] {
+                                if let Some(value) = given.get(field) {
+                                    init[field] = value.clone();
+                                }
+                            }
+                            server.identity["init"] = json!(init);
+                        }
                         if let Some(models) = given["models"].as_array().filter(|m| !m.is_empty()) {
                             server.identity["claude_models"] = json!(models);
                             let mut models = models.clone();
@@ -1327,19 +1344,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                             );
                             server.models = json!(models);
                         }
-                        let mut init = json!({});
-                        for field in [
-                            "commands",
-                            "models",
-                            "output_style",
-                            "available_output_styles",
-                        ] {
-                            if let Some(value) = given.get(field) {
-                                init[field] = value.clone();
-                            }
-                        }
-                        server.identity["init"] = json!(init);
-                        let _ = write_json(&server.dir.join("server.json"), &server.identity);
+                        let _ =
+                            write_json_indented(&server.dir.join("server.json"), &server.identity);
                         msg["response"]["response"] = session.meta["init"].clone();
                         msg["response"]["response"]["models"] = server.models.clone();
                         let _ = session.save(&server.dir);
@@ -1399,6 +1405,31 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     );
                 }
             } else {
+                if kind == "system" && msg["subtype"] == "init" {
+                    // The MCP servers it has, by their names: info's tool_names.
+                    let mut named: BTreeSet<String> = server.identity["mcp_servers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|n| n.as_str().map(str::to_owned))
+                        .collect();
+                    named.extend(
+                        msg["mcp_servers"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|m| text(&m["name"]).map(str::to_owned)),
+                    );
+                    let named = json!(named);
+                    if named != server.identity["mcp_servers"]
+                        && !(named == json!([]) && server.identity["mcp_servers"].is_null())
+                    {
+                        server.identity["mcp_servers"] = named;
+                        let _ =
+                            write_json_indented(&server.dir.join("server.json"), &server.identity);
+                        server.info_dirty = true;
+                    }
+                }
                 if kind == "system"
                     && msg["subtype"] == "init"
                     && let Some(cli) = id(&msg["session_id"])

@@ -13,6 +13,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+use crate::atomic;
+
 pub(crate) fn home() -> PathBuf {
     env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
@@ -67,13 +69,51 @@ pub(crate) fn own_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// An OS error as Python's str(OSError) says it: "[Errno 2] No such file or directory: 'path'".
+pub(crate) fn os_text(error: &io::Error, path: Option<&Path>) -> String {
+    let Some(code) = error.raw_os_error() else {
+        return error.to_string();
+    };
+    let said = error.to_string();
+    let said = said
+        .strip_suffix(&format!(" (os error {code})"))
+        .unwrap_or(&said);
+    match path {
+        Some(path) => format!("[Errno {code}] {said}: '{}'", path.display()),
+        None => format!("[Errno {code}] {said}"),
+    }
+}
+
+/// The error with Python's wording, its kind kept.
+pub(crate) fn os_error(error: io::Error, path: &Path) -> io::Error {
+    io::Error::new(error.kind(), os_text(&error, Some(path)))
+}
+
+/// The name of the OSError subclass Python raises for an error.
+pub(crate) fn os_error_name(error: &io::Error) -> &'static str {
+    match error.raw_os_error() {
+        Some(libc::ENOENT) => "FileNotFoundError",
+        Some(libc::EEXIST) => "FileExistsError",
+        Some(libc::EACCES | libc::EPERM) => "PermissionError",
+        Some(libc::EISDIR) => "IsADirectoryError",
+        Some(libc::ENOTDIR) => "NotADirectoryError",
+        Some(libc::ECONNREFUSED) => "ConnectionRefusedError",
+        Some(libc::ECONNRESET) => "ConnectionResetError",
+        Some(libc::EPIPE) => "BrokenPipeError",
+        Some(libc::ETIMEDOUT) => "TimeoutError",
+        Some(libc::ECHILD) => "ChildProcessError",
+        Some(libc::EINTR) => "InterruptedError",
+        _ => "OSError",
+    }
+}
+
 pub(crate) fn own_socket(path: &Path) -> io::Result<()> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let folder = fs::symlink_metadata(dir)?;
-    let socket = fs::symlink_metadata(path)?;
+    let folder = fs::symlink_metadata(dir).map_err(|e| os_error(e, dir))?;
+    let socket = fs::symlink_metadata(path).map_err(|e| os_error(e, path))?;
     if !folder.is_dir()
         || folder.uid() != uid()
         || folder.mode() & 0o022 != 0
@@ -187,19 +227,24 @@ pub(crate) fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&data).ok()
 }
 
+/// value written as Python's json.dumps(value) writes it (links, pins, endpoints).
 pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
-    write_atomic(path, &serde_json::to_vec(value)?)
+    atomic::write_json(path, value, None, atomic::Options::default()).map(drop)
 }
 
+/// value written as Python's json.dumps(value, indent=1) writes it (sessions, server.json, senders).
+pub(crate) fn write_json_indented(path: &Path, value: &Value) -> io::Result<()> {
+    atomic::write_json(path, value, Some(1), atomic::Options::default()).map(drop)
+}
+
+/// bytes written whole; a full disk keeps the file before (said once) and isn't an error.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing parent"))?;
-    mkdir(parent)?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    temp.write_all(bytes)?;
-    temp.persist(path)?;
-    Ok(())
+    atomic::write(path, bytes, atomic::Options::default()).map(drop)
+}
+
+/// bytes written whole, any failure an error: what a caller must say didn't happen.
+pub(crate) fn write_strict(path: &Path, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
+    atomic::write(path, bytes, atomic::Options { mode, strict: true }).map(drop)
 }
 
 pub(crate) fn now() -> f64 {
@@ -312,7 +357,7 @@ impl Session {
         {
             return Ok(());
         }
-        write_json(&session_file(dir, self.session_id()), &self.meta)
+        write_json_indented(&session_file(dir, self.session_id()), &self.meta)
     }
 
     pub fn transcript(&self, dir: &Path) -> Option<PathBuf> {

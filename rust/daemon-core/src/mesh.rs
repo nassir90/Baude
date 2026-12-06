@@ -29,7 +29,7 @@ use crate::{
     },
     state::{
         id, new_id, now, output, own_dir, own_socket, read_json, runtime_dir, shorten, text,
-        timestamp, uid, write_atomic, write_json,
+        timestamp, uid, write_json, write_strict,
     },
 };
 
@@ -147,7 +147,7 @@ impl Mesh {
             SystemRandom::new()
                 .fill(&mut secret)
                 .map_err(|_| io::Error::other("could not generate mesh key"))?;
-            write_atomic(&path, hex::encode(&secret).as_bytes())?;
+            write_strict(&path, hex::encode(&secret).as_bytes(), Some(0o600))?;
             secret
         };
         let key = Ed25519KeyPair::from_seed_unchecked(&seed)
@@ -1564,7 +1564,9 @@ impl Transport {
     async fn open(place: &Value) -> Result<Self, String> {
         if let Some(path) = place["path"].as_str().filter(|_| place["via"] == "unix") {
             own_socket(Path::new(path)).map_err(|e| e.to_string())?;
-            let stream = UnixStream::connect(path).await.map_err(|e| e.to_string())?;
+            let stream = UnixStream::connect(path)
+                .await
+                .map_err(|e| crate::state::os_text(&e, None))?;
             let (r, w) = stream.into_split();
             return Ok(Self {
                 read: Box::new(r),

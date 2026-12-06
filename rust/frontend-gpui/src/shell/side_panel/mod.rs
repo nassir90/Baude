@@ -37,7 +37,7 @@ use super::{
 pub const PANEL_WIDTH: f32 = 362.;
 /// The least the chat beside the panel can be (what the Python chat's column measures: its composer's least): the
 /// side bars stop there (P115).
-pub const CHAT_LEAST: f32 = 360.;
+pub const CHAT_LEAST: f32 = 276.;
 /// The rule's grab: this far either side of it (GTK's paned handle).
 const GRIP: f32 = 6.;
 
@@ -480,7 +480,7 @@ impl Shell {
         self.page_in_view(&pages, shown, panel_width);
         let mut switcher = row()
             .id("switcher")
-            .min_w_full()
+            .w_full()
             .justify_between()
             .overflow_x_scroll()
             .track_scroll(&self.side.frame.switcher)
@@ -496,6 +496,14 @@ impl Shell {
                     name.split_whitespace()
                         .map(|word| div().whitespace_nowrap().child(word.to_owned())),
                 )
+            };
+            // (one line, cut short when the button's too narrow for it: the narrow policy's titles)
+            let line = || {
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .text_center()
+                    .child(name.clone())
             };
             let face: AnyElement = match kind {
                 Some("shelf") => {
@@ -522,7 +530,8 @@ impl Shell {
                                 }))
                                 .when_some(skin.font("title"), |el, f| el.font_family(f))
                                 .text_size(px(metrics.caption))
-                                .child(words()),
+                                .max_w_full()
+                                .child(line()),
                         )
                         .into_any_element()
                 }
@@ -547,6 +556,7 @@ impl Shell {
                         .into_any_element()
                 }
                 _ => column()
+                    .w_full()
                     .items_center()
                     .gap(px(2.))
                     .px(px(4.))
@@ -557,16 +567,23 @@ impl Shell {
                     .child(
                         div()
                             .text_size(px(metrics.caption * 0.88))
-                            .text_center()
-                            .line_height(relative(1.1))
-                            .child(words()),
+                            .max_w_full()
+                            .child(line()),
                     )
                     .into_any_element(),
             };
             switcher = switcher.child(
                 div()
                     .id(page.key())
-                    .flex_none()
+                    // (as Adw's switcher: the buttons share the row, each at least as wide as its icon wants, or the
+                    // shelf's present; the row scrolls once they can't)
+                    .flex_1()
+                    .flex_basis(px(0.))
+                    .min_w(px(match kind {
+                        Some("shelf") => 66.,
+                        Some("orbs") => 56.,
+                        _ => 32.,
+                    }))
                     .flex()
                     .justify_center()
                     .child(face)

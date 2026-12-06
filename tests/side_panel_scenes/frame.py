@@ -10,7 +10,8 @@ def background(host, *asks):
 
 
 def bot(host):
-    sid = host.start("hello", title="Write the release notes for 2.4", bot="Juniper")
+    sid = host.start("hello", title="Write the release notes for 2.4")
+    host.request({"op": "bot", "session": sid, "bot": {"name": "Juniper"}})  # (made a Bot, as the Python scene's is)
     return {"session": sid, "scene": []}
 
 

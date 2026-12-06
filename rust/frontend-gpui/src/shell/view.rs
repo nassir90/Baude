@@ -1036,7 +1036,12 @@ impl Shell {
                 |el, (said, tip)| {
                     el.child(
                         flat("tasks-indicator")
-                            .label(said)
+                            .child(
+                                div()
+                                    .text_size(px(metrics.caption * 0.9))
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .child(said),
+                            )
                             .tooltip(tip)
                             .on_click(cx.listener(|this, _, _, cx| this.show_default_page(cx))),
                     )

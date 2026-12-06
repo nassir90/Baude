@@ -59,7 +59,8 @@ viewswitcher.skin-shelf > button:checked label {{ color: {ink}; }}"
     )];
     // (dealt over the pages shown, in turn: a page coming or going deals them again, BaudeInternal#592)
     let icons = crate::app::icons_folder().join("adwaita");
-    for (dealt, (index, page, _)) in pages.iter().filter(|(_, _, shown)| *shown).enumerate() {
+    // (GTK's nth-child counts the buttons shown: a hidden page's isn't one)
+    for (dealt, (_, page, _)) in pages.iter().filter(|(_, _, shown)| *shown).enumerate() {
         let k = dealt % shelf.presents.len();
         let (name, fallback) = page.icon();
         let icon = std::fs::read(icons.join(format!("{name}.svg")))
@@ -72,7 +73,7 @@ viewswitcher.skin-shelf > button:checked label {{ color: {ink}; }}"
         }) {
             rules.push(format!(
                 "viewswitcher.skin-shelf > button:nth-child({}) {{ background-image: url(\"file://{}\"); }}",
-                index + 1,
+                dealt + 1,
                 path.display()
             ));
         }

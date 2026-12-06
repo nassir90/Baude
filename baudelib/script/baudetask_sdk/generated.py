@@ -3281,10 +3281,12 @@ class TasksReply(Obj):
 
         session (string): The session's id.
         tasks (array of Task): Its tasks.
+        inline (array of TaskRun): The latest scripts run once (inline_task: kept under the task inline), newest
+            first.
         clock (Clock): The host's clock.
         saved (string or None): The id of the task set, if one was.
     """
-    _refs = {"tasks": "Task", "clock": "Clock"}
+    _refs = {"tasks": "Task", "inline": "TaskRun", "clock": "Clock"}
 
 
 class TelemetryKept(Obj):

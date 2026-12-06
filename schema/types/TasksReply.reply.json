@@ -25,6 +25,13 @@
       },
       "description": "Its tasks."
     },
+    "inline": {
+      "type": "array",
+      "items": {
+        "$ref": "TaskRun.json"
+      },
+      "description": "The latest scripts run once (inline_task: kept under the task inline), newest first."
+    },
     "clock": {
       "$ref": "Clock.json",
       "description": "The host's clock."

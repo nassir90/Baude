@@ -166,6 +166,7 @@ class TasksPage(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL)
         self.win, self.sid, self.remote, self.asked, self.clock = win, None, None, 0, None
         self.tasks, self.task, self.runs, self.run, self.log, self.bot = [], None, [], None, [], None
+        self.inline = []  # (the latest scripts run once: listed after the tasks, each opening its run)
         self.drawn, self.tail = None, None  # (the run drawn: (its id, how many lines, its last); the block last drawn)
         self.chats_drawn = None  # (the chats it started, as they were drawn: chats_now's)
         self.output, self.spoke, self.output_set = None, False, None  # (its Output; whether it's said anything; Output
@@ -183,7 +184,8 @@ class TasksPage(Gtk.Box):
         empty = Gtk.Label(label=wording.say("tasks.no_tasks"), margin_top=24, margin_bottom=24)
         empty.add_css_class("dim-label")
         self.list.set_placeholder(empty)
-        self.list.connect("row-activated", lambda _l, row: self.open_task(row.task_id))
+        self.list.connect("row-activated", lambda _l, row: self.open_run(row.run) if getattr(row, "run", None)
+                          else self.open_task(row.task_id))
         box.append(Gtk.ScrolledWindow(vexpand=True, child=self.list, hscrollbar_policy=Gtk.PolicyType.NEVER))
         self.stack.add_named(box, "list")
         # a task's page and a run's: their header rows, and what scrolls under them
@@ -228,7 +230,7 @@ class TasksPage(Gtk.Box):
             return
         self.sid, self.remote, self.clock = sid, remote, None
         self.bot = (info.get("bot") or {}).get("name") if bot else None
-        self.tasks, self.task, self.run = [], None, None
+        self.tasks, self.inline, self.task, self.run = [], [], None, None
         self.said.set_visible(False)
         self.stack.set_visible_child_name("list")
         self.draw_list()
@@ -250,7 +252,8 @@ class TasksPage(Gtk.Box):
         if self.sid is None or not self.get_mapped():
             return True
         shown = self.stack.get_visible_child_name()
-        going = any((t.get("last") or {}).get("status") in GOING for t in self.tasks)
+        going = any((t.get("last") or {}).get("status") in GOING for t in self.tasks) or \
+            any(r.get("status") in GOING for r in self.inline)
         if shown == "run" and self.run and self.run.get("status") in GOING:
             self.ask({"op": "task_run", "session": self.sid, "run": self.run["id"]})
         elif shown == "run" and self.run and self.run.get("chats"):
@@ -289,7 +292,7 @@ class TasksPage(Gtk.Box):
         op = r.get("op")
         self.clock = r.get("clock") or self.clock
         if op == "tasks":
-            self.tasks = r.get("tasks") or []
+            self.tasks, self.inline = r.get("tasks") or [], r.get("inline") or []
             self.draw_list()
             if self.task and not any(t["id"] == self.task["id"] for t in self.tasks):
                 self.task = None
@@ -341,6 +344,13 @@ class TasksPage(Gtk.Box):
             on.connect("notify::active", lambda sw, _p, x=t: self.save(self.kept(x, paused=not sw.get_active())))
             row.add_suffix(on)
             row.add_suffix(flat("media-playback-start-symbolic", wording.say("tasks.run"), lambda x=t: self.start(x)))
+            self.list.append(row)
+        for r in self.inline:  # (a script run once: its run, when it ran; nothing to turn off or run again)
+            row = Adw.ActionRow(title=GLib.markup_escape_text(r.get("name") or wording.say("tasks.inline_name")),
+                                activatable=True)
+            row.run = r
+            row.add_prefix(status_icon(r))
+            row.add_suffix(dim(ran_at(r, self.clock, True)))
             self.list.append(row)
 
     def start(self, task):

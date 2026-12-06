@@ -2737,6 +2737,7 @@ tasks' answer: a Bot's tasks (their scripts left out).
 |---|---|---|---|
 | `session` | string | yes | The session's id. |
 | `tasks` | array of Task |  | Its tasks. |
+| `inline` | array of TaskRun |  | The latest scripts run once (inline_task: kept under the task inline), newest first. |
 | `clock` | Clock |  | The host's clock. |
 | `saved` | string/null |  | The id of the task set, if one was. |
 

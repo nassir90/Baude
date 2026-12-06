@@ -377,7 +377,10 @@ def inline(head, srv, rng, sid):
         assert run["run"]["status"] == want, run
         if runtime != "bot":
             assert any(f"n={n}" in x["text"] for x in run["log"]), run["log"]
-    assert {t["id"] for t in head.ask({"op": "tasks", "session": sid})["tasks"]} == before
+    listed = head.ask({"op": "tasks", "session": sid})
+    fits("TasksReply", listed)
+    assert {t["id"] for t in listed["tasks"]} == before
+    assert {rid for rid, *_ in rids} <= {r["id"] for r in listed["inline"]}, listed["inline"]  # (listed as tasks are)
     said = meshtools.Mesh(me=sid, socket=srv.socket_path).inline_task(  # (the Bot's own tool: waited for; what it
         {"script": PICTURED, "inputs": {"who": "Ada"}})                # said with pictures, given back as them)
     assert said["run"]["status"] == "done" and said["run"]["task"] == tasks.INLINE, said

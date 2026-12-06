@@ -170,6 +170,8 @@ fun allReported(r: Msg.TaskRun, log: List<Msg.TaskLogLine>): Boolean {
  * live false: nothing's asked of a host (a holder filled by hand, as the screenshot rig's fixtures are). */
 class TasksState(val live: Boolean = true) {
     val tasks = mutableStateListOf<Msg.Task>()
+    /** The latest scripts run once: listed after the tasks, each opening its run. */
+    val inline = mutableStateListOf<Msg.TaskRun>()
     var clock by mutableStateOf(Msg.Clock())
     var loaded by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
@@ -264,6 +266,8 @@ fun TasksPage(hostId: String, sid: String, here: Boolean, state: TasksState? = n
                     val got = Msg.TasksReply.from(r)
                     st.tasks.clear()
                     st.tasks.addAll(got.tasks.orEmpty())
+                    st.inline.clear()
+                    st.inline.addAll(got.inline.orEmpty())
                     st.clock = got.clock ?: st.clock
                     st.loaded = true
                     st.task?.id?.let { id -> got.tasks?.firstOrNull { it.id == id }?.let { st.task = it } } // (as listed now)
@@ -349,7 +353,7 @@ fun TasksPage(hostId: String, sid: String, here: Boolean, state: TasksState? = n
     LaunchedEffect(here) {
         while (here && st.live) {
             load()
-            delay(if (st.tasks.any { going(it.last?.status) }) 5_000 else 30_000)
+            delay(if (st.tasks.any { going(it.last?.status) } || st.inline.any { going(it.status) }) 5_000 else 30_000)
         }
     }
     LaunchedEffect(here, st.page, st.task?.id) {
@@ -397,7 +401,16 @@ fun TasksPage(hostId: String, sid: String, here: Boolean, state: TasksState? = n
                         openChat = { Meta.opener(hostId, it) })
                 }
                 else -> Scrolled {
-                    BoxedList(st.tasks.toList(), if (st.loaded || st.error == null) Wording.Tasks.noTasks else "") { t ->
+                    BoxedList(st.tasks.toList() + st.inline.toList(), if (st.loaded || st.error == null) Wording.Tasks.noTasks else "") { row ->
+                        if (row is Msg.TaskRun) { // (a script run once: its run, when it ran; nothing to turn off or run again)
+                            ActionRow(row.name.orEmpty().ifBlank { Wording.Tasks.inlineName }, null, onClick = { openRun(row) },
+                                prefix = { RunState(row.status) }, suffix = {
+                                    Text(hostWhen(row.started?.toDouble(), row.offset?.toInt() ?: offset, short = true),
+                                        style = Type.body, color = c.dim)
+                                })
+                            return@BoxedList
+                        }
+                        val t = row as Msg.Task
                         ActionRow(t.name.orEmpty().ifBlank { Wording.Tasks.task }, null, onClick = { openTask(t) },
                             prefix = t.last?.let { { RunState(it.status) } }, suffix = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {

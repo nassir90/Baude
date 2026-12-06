@@ -428,7 +428,8 @@ class GitPullsScroll(Gtk.ScrolledWindow):
     def do_measure(self, orientation, for_size):
         least, natural, _, _ = Gtk.ScrolledWindow.do_measure(self, orientation, for_size)
         if orientation == Gtk.Orientation.VERTICAL:
-            if for_size > 0 and not self.get_overlay_scrolling():  # (a scrollbar beside the rows: they're narrower)
+            overlaid = self.get_overlay_scrolling() and Gtk.Settings.get_default().get_property("gtk-overlay-scrolling")
+            if for_size > 0 and not overlaid:  # (a scrollbar beside the rows, as a theme's classic ones are: narrower)
                 for_size = max(1, for_size - self.get_vscrollbar().measure(Gtk.Orientation.HORIZONTAL, -1)[1])
             row = self.get_child().get_child().get_first_child()  # (the viewport's list's rows)
             heights = []

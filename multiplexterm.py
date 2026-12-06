@@ -235,7 +235,8 @@ class Terminal(Gtk.Overlay):
 
     def colours(self):
         """The window's own colours: its text, on its background (light or dark as it is); a theme's window colours,
-        while one's drawn (Settings → Theme)."""
+        while one's drawn (Settings → Theme), or the terminal's own if its theme.css names them (@define-color
+        terminal_bg_color and terminal_fg_color: IceWM's terminal white, not its grey face)."""
         dark = Adw.StyleManager.get_default().get_dark()
         fg, bg = Gdk.RGBA(), Gdk.RGBA()
         fg.parse("#e8e6e3" if dark else "#1f1f1f")
@@ -243,8 +244,11 @@ class Terminal(Gtk.Overlay):
         import themelook
         if themelook.drawn() is not None:
             style = self.get_style_context()
-            found_bg, theme_bg = style.lookup_color("window_bg_color")
-            found_fg, theme_fg = style.lookup_color("window_fg_color")
+            found_bg, theme_bg = style.lookup_color("terminal_bg_color")
+            found_fg, theme_fg = style.lookup_color("terminal_fg_color")
+            if not (found_bg and found_fg):
+                found_bg, theme_bg = style.lookup_color("window_bg_color")
+                found_fg, theme_fg = style.lookup_color("window_fg_color")
             if found_bg and found_fg:
                 bg = theme_bg
                 bg.alpha = 1.0

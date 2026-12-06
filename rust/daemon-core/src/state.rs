@@ -432,14 +432,7 @@ impl Session {
         if context["maxTokens"].as_i64().unwrap_or(0) <= 0 && context["showWithoutLimit"] != true {
             context = Value::Null;
         }
-        let profile = if self.meta["model"]
-            .as_str()
-            .is_some_and(|m| m.starts_with("codex/"))
-        {
-            "codex"
-        } else {
-            "claude"
-        };
+        let account = crate::accounts::listed(&self.meta);
         let mut listing = json!({
             "title": title, "created": info.born.zip(self.meta["created"].as_f64()).map(|(born, created)| json!(born.min(created))).unwrap_or_else(|| self.meta["created"].clone()),
             "said": info.said.or(self.meta["said"].as_f64()).map(|said| json!(said.max(self.meta["said"].as_f64().unwrap_or(0.0)))).unwrap_or_else(|| self.meta["created"].clone()),
@@ -449,8 +442,8 @@ impl Session {
             "prompts": info.prompts, "transcript": path,
             "subagents": subagents(path.as_deref().filter(|_| !self.keeps_transcript())).values().map(|st| mtime_ns(st)).max().unwrap_or(0),
             "commands": self.running_commands(), "running_tasks": self.track.running_tasks(), "task_asks": [], "task_runs": [], "autofix": null, "acting": false,
-            "doing": [], "peeks": [], "on_phone": false, "elsewhere": false, "account": null,
-            "account_gone": text(&self.meta["profiles"][profile]).is_some(), "account_disabled": false, "account_exhausted": false, "account_resets": null,
+            "doing": [], "peeks": [], "on_phone": false, "elsewhere": false, "account": account.0,
+            "account_gone": account.1, "account_disabled": account.2, "account_exhausted": false, "account_resets": null,
             "context": context, "bot": bot_name.map(|name| json!({"name": name, "since": bot["since"], "picture": fs::metadata(bot_dir(dir,&self.meta).join("picture")).ok().map(|st| mtime(&st))})),
             "rotated": if bot_name.is_some() {self.meta["rotated"].clone()} else {Value::Null},
             "browser": browser, "held": self.meta["held"].as_array().cloned().unwrap_or_default(),
@@ -708,16 +701,30 @@ impl TranscriptInfo {
     /// Its title as Python's transcripts.scan_session gives it: a rename, else an agent name, else a summary, else
     /// its first (or last) prompt, plain and cut at 90.
     pub(crate) fn title(&self) -> Option<String> {
-        if let Some(t) = self.title.as_ref().or(self.agent_name.as_ref()).or(self.summary.as_ref()) {
+        if let Some(t) = self
+            .title
+            .as_ref()
+            .or(self.agent_name.as_ref())
+            .or(self.summary.as_ref())
+        {
             return Some(t.clone());
         }
-        let first = clean_prompt(self.first_prompt.as_deref().or(self.last_prompt.as_deref()).unwrap_or_default());
+        let first = clean_prompt(
+            self.first_prompt
+                .as_deref()
+                .or(self.last_prompt.as_deref())
+                .unwrap_or_default(),
+        );
         let first = plain(&first.split_whitespace().collect::<Vec<_>>().join(" "));
         if first.is_empty() {
             return None;
         }
         let cut: String = first.chars().take(90).collect();
-        Some(if first.chars().count() > 90 { cut + "…" } else { cut })
+        Some(if first.chars().count() > 90 {
+            cut + "…"
+        } else {
+            cut
+        })
     }
 
     fn read(&mut self, path: Option<&Path>, stat: Option<&fs::Metadata>) {
@@ -789,7 +796,14 @@ impl TranscriptInfo {
 }
 
 const STOPPED: &str = "[Request interrupted by user";
-const NOT_TYPED: &[&str] = &["<system-reminder", "<local-command", "Caveat:", "<task-notification", "<ci-monitor-event", STOPPED];
+const NOT_TYPED: &[&str] = &[
+    "<system-reminder",
+    "<local-command",
+    "Caveat:",
+    "<task-notification",
+    "<ci-monitor-event",
+    STOPPED,
+];
 
 /// The parts of a user message the person wrote (Python's _prompt_texts): text blocks, leading reminders taken off,
 /// injected text left out.
@@ -806,7 +820,9 @@ fn prompt_texts(content: &Value) -> Vec<String> {
     texts
         .into_iter()
         .map(strip_reminders)
-        .filter(|t| !t.trim().is_empty() && !NOT_TYPED.iter().any(|n| t.trim_start().starts_with(n)))
+        .filter(|t| {
+            !t.trim().is_empty() && !NOT_TYPED.iter().any(|n| t.trim_start().starts_with(n))
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -828,7 +844,11 @@ fn strip_reminders(text: &str) -> &str {
 
 /// A user record the person typed (Python's _is_prompt).
 fn is_prompt(rec: &Value) -> bool {
-    if rec["type"] != "user" || truthy(&rec["isMeta"]) || truthy(&rec["isSidechain"]) || truthy(&rec["isCompactSummary"]) {
+    if rec["type"] != "user"
+        || truthy(&rec["isMeta"])
+        || truthy(&rec["isSidechain"])
+        || truthy(&rec["isCompactSummary"])
+    {
         return false;
     }
     let content = &rec["message"]["content"];
@@ -848,7 +868,9 @@ fn command_text(text: &str) -> String {
         Some(text[start..start + end].trim().to_owned())
     };
     match tag("command-name") {
-        Some(name) => format!("{name} {}", tag("command-args").unwrap_or_default()).trim().to_owned(),
+        Some(name) => format!("{name} {}", tag("command-args").unwrap_or_default())
+            .trim()
+            .to_owned(),
         None => text.to_owned(),
     }
 }
@@ -858,7 +880,10 @@ fn clean_prompt(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     loop {
-        let at = [rest.find("<pasted_content"), rest.find("</pasted_content")].into_iter().flatten().min();
+        let at = [rest.find("<pasted_content"), rest.find("</pasted_content")]
+            .into_iter()
+            .flatten()
+            .min();
         let Some(i) = at else { break };
         let Some(j) = rest[i..].find('>') else { break };
         out.push_str(&rest[..i]);
@@ -870,8 +895,15 @@ fn clean_prompt(text: &str) -> String {
 
 /// Markdown marks taken out, as titles are plain text: **, __, `, ~~ anywhere, a heading's #s at the start.
 fn plain(text: &str) -> String {
-    let text = if text.starts_with('#') { text.trim_start_matches('#').trim_start() } else { text };
-    text.replace("**", "").replace("__", "").replace('`', "").replace("~~", "")
+    let text = if text.starts_with('#') {
+        text.trim_start_matches('#').trim_start()
+    } else {
+        text
+    };
+    text.replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+        .replace("~~", "")
 }
 
 #[cfg(test)]
@@ -881,13 +913,18 @@ mod title_tests {
     #[test]
     fn a_transcripts_title_is_pythons() {
         let mut info = TranscriptInfo::default();
-        info.first_prompt = Some(command_text(&prompt_texts(&serde_json::json!([
-            {"type": "text", "text": "<system-reminder>x</system-reminder>\n## **list**   the <pasted_content id=1>files</pasted_content>"}
-        ]))[0]));
+        info.first_prompt = Some(command_text(
+            &prompt_texts(&serde_json::json!([
+                {"type": "text", "text": "<system-reminder>x</system-reminder>\n## **list**   the <pasted_content id=1>files</pasted_content>"}
+            ]))[0],
+        ));
         assert_eq!(info.title().as_deref(), Some("list the files"));
         info.summary = Some("Summed".into());
         assert_eq!(info.title().as_deref(), Some("Summed"));
-        assert_eq!(command_text("<command-name>/foo</command-name><command-args> x </command-args>"), "/foo x");
+        assert_eq!(
+            command_text("<command-name>/foo</command-name><command-args> x </command-args>"),
+            "/foo x"
+        );
     }
 }
 

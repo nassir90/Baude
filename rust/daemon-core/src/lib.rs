@@ -1,6 +1,7 @@
 //! Host daemon protocol handling and lifecycle.
 
 mod access;
+mod accounts;
 mod agent;
 mod atomic;
 mod bot;

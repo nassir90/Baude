@@ -100,12 +100,10 @@ fn files(name: &str) -> Result<Option<Value>> {
                     .map_err(|e| os_text(&e, None))?;
                 String::from_utf8_lossy(&bytes).into_owned()
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                match from_package(name, file) {
-                    Some(text) => text,
-                    None => continue,
-                }
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match from_package(name, file) {
+                Some(text) => text,
+                None => continue,
+            },
             Err(e) => return Err(os_text(&e, Some(&path))),
         };
         if text.chars().count() > SIZE_MAX {
@@ -170,7 +168,10 @@ fn package(name: &str) -> Option<Value> {
         .and_then(|f| zip::ZipArchive::new(f).ok())
         .and_then(|mut z| {
             let mut s = String::new();
-            z.by_name("manifest.json").ok()?.read_to_string(&mut s).ok()?;
+            z.by_name("manifest.json")
+                .ok()?
+                .read_to_string(&mut s)
+                .ok()?;
             serde_json::from_str::<Value>(&s).ok()
         })
         .filter(Value::is_object)
@@ -238,8 +239,7 @@ fn fetch(url: &str) -> std::result::Result<Vec<u8>, String> {
 
 /// Each theme kept here as a package brought up to date from the site's index. The names updated.
 fn site_update() -> std::result::Result<Vec<String>, String> {
-    let index: Value =
-        serde_json::from_slice(&fetch(SITE_INDEX)?).map_err(|e| e.to_string())?;
+    let index: Value = serde_json::from_slice(&fetch(SITE_INDEX)?).map_err(|e| e.to_string())?;
     let offered_all = index["themes"].as_array().cloned().unwrap_or_default();
     let mut updated = vec![];
     for name in names() {
@@ -267,14 +267,17 @@ fn site_update() -> std::result::Result<Vec<String>, String> {
                 best = t;
             }
         }
-        let Some(url) = best["url"].as_str() else { continue };
+        let Some(url) = best["url"].as_str() else {
+            continue;
+        };
         let url = match url::Url::parse(SITE_INDEX).and_then(|b| b.join(url)) {
             Ok(u) => u.to_string(),
             Err(_) => continue,
         };
         let data = fetch(&url)?;
         let sha = hex::encode(ring::digest::digest(&ring::digest::SHA256, &data));
-        if best["size"].as_u64() != Some(data.len() as u64) || best["sha256"].as_str() != Some(&sha) {
+        if best["size"].as_u64() != Some(data.len() as u64) || best["sha256"].as_str() != Some(&sha)
+        {
             continue;
         }
         let tmp = folder().join(&name).join(format!("{PACKAGE_FILE}.site"));
@@ -326,12 +329,16 @@ pub(crate) fn package_part(name: &str, offset: &Value, length: &Value) -> Result
     f.take(length as u64)
         .read_to_end(&mut data)
         .map_err(|e| os_text(&e, None))?;
-    Ok(json!({"name": name, "offset": offset, "size": info["size"], "sha256": info["sha256"],
-              "data": STANDARD.encode(data)}))
+    Ok(
+        json!({"name": name, "offset": offset, "size": info["size"], "sha256": info["sha256"],
+              "data": STANDARD.encode(data)}),
+    )
 }
 
 fn read_manifest(path: &Path) -> Result<Value> {
-    let size = fs::metadata(path).map_err(|e| os_text(&e, Some(path)))?.len();
+    let size = fs::metadata(path)
+        .map_err(|e| os_text(&e, Some(path)))?
+        .len();
     if size > PACKAGE_MAX {
         return Err(format!(
             "A theme package is at most {} MB.",
@@ -370,7 +377,9 @@ pub(crate) fn install_package(path: &Path) -> Result<String> {
         && let Ok(mut tokens) = zip.by_name("tokens.json")
     {
         let mut text = String::new();
-        tokens.read_to_string(&mut text).map_err(|e| e.to_string())?;
+        tokens
+            .read_to_string(&mut text)
+            .map_err(|e| e.to_string())?;
         let doc: Value = serde_json::from_str(&text).map_err(|e| json_error(&e))?;
         colours(Some(&doc))?;
     }
@@ -391,7 +400,9 @@ fn document(name: &str) -> Value {
 }
 
 fn merge(into: &mut Value, tokens: &Value) {
-    let Some(tokens) = tokens.as_object() else { return };
+    let Some(tokens) = tokens.as_object() else {
+        return;
+    };
     for (key, v) in tokens {
         let group = |x: &Value| x.is_object() && x.get("$value").is_none();
         if group(v) && into.get(key).is_some_and(group) {
@@ -441,7 +452,13 @@ fn flat(node: &Value) -> Flat {
     into
 }
 
-fn flat_into(node: &Value, path: &mut Vec<String>, kind: &Value, ext: &Map<String, Value>, into: &mut Flat) {
+fn flat_into(
+    node: &Value,
+    path: &mut Vec<String>,
+    kind: &Value,
+    ext: &Map<String, Value>,
+    into: &mut Flat,
+) {
     let kind = node.get("$type").unwrap_or(kind).clone();
     let mut ext = ext.clone();
     if let Some(own) = node.get("$extensions").and_then(Value::as_object) {
@@ -537,7 +554,9 @@ fn py_repr(s: &str) -> String {
 
 fn rgba(value: &Value, where_: &str) -> Result<[f64; 4]> {
     let Some(obj) = value.as_object() else {
-        return Err(format!("{where_}: a colour is {{\"colorSpace\": \"srgb\", \"components\": [r, g, b], \"alpha\"?: a}} or {{\"hex\": \"#rrggbb\"}}, or an alias ({{libadwaita.view_bg_color}})."));
+        return Err(format!(
+            "{where_}: a colour is {{\"colorSpace\": \"srgb\", \"components\": [r, g, b], \"alpha\"?: a}} or {{\"hex\": \"#rrggbb\"}}, or an alias ({{libadwaita.view_bg_color}})."
+        ));
     };
     let rgb: [f64; 3] = if let Some(c) = obj.get("components") {
         if obj.get("colorSpace").is_some_and(|c| c != "srgb") {
@@ -551,14 +570,22 @@ fn rgba(value: &Value, where_: &str) -> Result<[f64; 4]> {
             .filter(|x| (0.0..=1.0).contains(x))
             .collect();
         if c.as_array().map(Vec::len) != Some(3) || nums.len() != 3 {
-            return Err(format!("{where_}: components are three numbers from 0 to 1."));
+            return Err(format!(
+                "{where_}: components are three numbers from 0 to 1."
+            ));
         }
         [nums[0], nums[1], nums[2]]
-    } else if let Some(h) = obj.get("hex").and_then(Value::as_str).filter(|h| HEX.is_match(h)) {
+    } else if let Some(h) = obj
+        .get("hex")
+        .and_then(Value::as_str)
+        .filter(|h| HEX.is_match(h))
+    {
         let c = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap() as f64 / 255.0;
         [c(1), c(3), c(5)]
     } else {
-        return Err(format!("{where_}: a colour needs its components or its hex."));
+        return Err(format!(
+            "{where_}: a colour needs its components or its hex."
+        ));
     };
     let a = match obj.get("alpha") {
         None => 1.0,
@@ -581,14 +608,20 @@ fn kind_name(kind: &Value) -> String {
 fn resolve(flat: &Flat, path: &str, seen: &mut Vec<String>) -> Result<[f64; 4]> {
     if seen.iter().any(|s| s == path) {
         seen.push(path.to_owned());
-        return Err(format!("tokens.json: an alias's loop, {}", seen.join(" -> ")));
+        return Err(format!(
+            "tokens.json: an alias's loop, {}",
+            seen.join(" -> ")
+        ));
     }
     let entry = flat
         .get(path)
         .ok_or_else(|| format!("tokens.json: there's no token {path}."))?;
     let (value, kind) = (&entry[0], &entry[1]);
     if kind != "color" {
-        return Err(format!("{path} is a {}: a theme sets colours.", kind_name(kind)));
+        return Err(format!(
+            "{path} is a {}: a theme sets colours.",
+            kind_name(kind)
+        ));
     }
     if let Some(to) = alias(value) {
         seen.push(path.to_owned());
@@ -612,12 +645,17 @@ fn hex_of(c: [f64; 4]) -> String {
 
 fn colour(flat: &Flat, path: &str, set: &BTreeSet<String>) -> Result<[f64; 4]> {
     if !set.contains(path) {
-        let gtk = flat[path][2].get(GTK).and_then(Value::as_str).unwrap_or_default();
+        let gtk = flat[path][2]
+            .get(GTK)
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         if let Some(m) = ALPHA.captures(gtk)
             && flat.contains_key(&m[1])
         {
             let [r, g, b, a] = resolve(flat, &m[1], &mut vec![])?;
-            let n: f64 = m[2].parse().map_err(|_| format!("could not convert string to float: {}", py_repr(&m[2])))?;
+            let n: f64 = m[2]
+                .parse()
+                .map_err(|_| format!("could not convert string to float: {}", py_repr(&m[2])))?;
             return Ok([r, g, b, a * n]);
         }
     }
@@ -641,7 +679,9 @@ pub(crate) fn colours(doc: Option<&Value>) -> Result<Value> {
                         ));
                     }
                     if !own.contains_key(path) {
-                        return Err(format!("tokens.json: there's no token {path} (schema/tokens has those it can set)."));
+                        return Err(format!(
+                            "tokens.json: there's no token {path} (schema/tokens has those it can set)."
+                        ));
                     }
                     set.insert(path.clone());
                 }
@@ -698,7 +738,10 @@ pub(crate) fn save(name: &Value, css: &Value, tokens: &Value) -> Result<Value> {
     if let Some(css) = css
         && css.as_str().is_none_or(|c| c.len() > SIZE_MAX)
     {
-        return Err(format!("A theme's CSS is text, at most {} KB.", SIZE_MAX / 1024));
+        return Err(format!(
+            "A theme's CSS is text, at most {} KB.",
+            SIZE_MAX / 1024
+        ));
     }
     if css.is_none() && tokens.is_none() {
         return Err("A theme has CSS, tokens or both.".into());
@@ -706,7 +749,10 @@ pub(crate) fn save(name: &Value, css: &Value, tokens: &Value) -> Result<Value> {
     if let Some(tokens) = tokens {
         colours(Some(tokens))?;
         if atomic::dumps(tokens, None).len() > SIZE_MAX {
-            return Err(format!("A theme's tokens are at most {} KB.", SIZE_MAX / 1024));
+            return Err(format!(
+                "A theme's tokens are at most {} KB.",
+                SIZE_MAX / 1024
+            ));
         }
     }
     let before = files(name)?.unwrap_or(Value::Null);
@@ -714,7 +760,10 @@ pub(crate) fn save(name: &Value, css: &Value, tokens: &Value) -> Result<Value> {
     fs::create_dir_all(&where_).map_err(|e| os_text(&e, Some(&where_)))?;
     let tokens_text = tokens.map(|t| atomic::dumps(t, Some(2)));
     for (file, data) in [
-        (CSS_FILE, css.map(|c| c.as_str().unwrap().as_bytes().to_vec())),
+        (
+            CSS_FILE,
+            css.map(|c| c.as_str().unwrap().as_bytes().to_vec()),
+        ),
         (TOKENS_FILE, tokens_text),
     ] {
         let path = where_.join(file);

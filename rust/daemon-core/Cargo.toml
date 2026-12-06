@@ -9,6 +9,7 @@ publish.workspace = true
 runtime = ["dep:portable-pty"]
 
 [dependencies]
+baude-accounts.workspace = true
 baude-wire.workspace = true
 tokio.workspace = true
 jiff.workspace = true

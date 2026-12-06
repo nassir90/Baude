@@ -488,7 +488,7 @@ fn session_request(
                 "attached",
                 json!({
                     "session":session.listing(&server.dir),"asks":session.asks.values().collect::<Vec<_>>(),
-                    "writes":writes,"login":null,"draft":writes.then(||&session.meta["composer"]),
+                    "writes":writes,"login":crate::accounts::attached(server, conn, session.session_id()),"draft":writes.then(||&session.meta["composer"]),
                     "queue":writes.then(||&session.meta["queue"]),
                 }),
             )

@@ -575,6 +575,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "baude-accounts"
+version = "0.1.0"
+dependencies = [
+ "jiff 0.2.46",
+ "libc",
+ "rusqlite",
+ "serde_json",
+ "tempfile",
+ "uuid",
+]
+
+[[package]]
 name = "baude-daemon"
 version = "0.1.0"
 dependencies = [
@@ -1558,6 +1570,7 @@ version = "0.1.0"
 dependencies = [
  "backon",
  "base64 0.22.1",
+ "baude-accounts",
  "baude-wire",
  "hex",
  "jiff 0.2.46",

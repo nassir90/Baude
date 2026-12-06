@@ -170,7 +170,12 @@ fn typelib(namespace: &str, version: &str) -> bool {
     let mut dirs: Vec<PathBuf> = env::var_os("GI_TYPELIB_PATH")
         .map(|p| env::split_paths(&p).collect())
         .unwrap_or_default();
-    for dir in ["/opt/homebrew/lib", "/usr/local/lib", "/usr/lib", "/usr/lib64"] {
+    for dir in [
+        "/opt/homebrew/lib",
+        "/usr/local/lib",
+        "/usr/lib",
+        "/usr/lib64",
+    ] {
         dirs.push(Path::new(dir).join("girepository-1.0"));
     }
     if let Ok(entries) = std::fs::read_dir("/usr/lib") {
@@ -192,7 +197,12 @@ fn found(way: &Value) -> Option<Option<i64>> {
     }
     if let Some(module) = way["python"].as_str() {
         // (a module the apps' Python can import, asked of python3 on PATH)
-        let argv = ["python3", "-c", "import importlib.util, sys; sys.exit(importlib.util.find_spec(sys.argv[1]) is None)", module];
+        let argv = [
+            "python3",
+            "-c",
+            "import importlib.util, sys; sys.exit(importlib.util.find_spec(sys.argv[1]) is None)",
+            module,
+        ];
         return ran(&argv.map(str::to_owned)).then_some(None);
     }
     if let Some(argv) = way["run"].as_array() {
@@ -337,8 +347,15 @@ pub(crate) fn say(dep: &Value, feature: &str) -> String {
 
 /// Settings → Dependencies' groups, in its order.
 const GROUPS: [&str; 9] = [
-    "deps.providers", "deps.git_github", "window.kubernetes", "window.docker", "window.database_schemas",
-    "deps.multiplex", "mesh_versions.emission", "side_panel.signal", "telemetry.title",
+    "deps.providers",
+    "deps.git_github",
+    "window.kubernetes",
+    "window.docker",
+    "window.database_schemas",
+    "deps.multiplex",
+    "mesh_versions.emission",
+    "side_panel.signal",
+    "telemetry.title",
 ];
 
 /// Every dependency of this platform's (the deps op's answer), in Settings → Dependencies' order: by GROUPS, then by
@@ -350,7 +367,10 @@ pub(crate) fn report() -> Vec<Value> {
         GROUPS.iter().position(|x| *x == g).unwrap_or(GROUPS.len())
     };
     let name = |k: &str| t[k]["name"].as_str().unwrap_or_default().to_lowercase();
-    let mut keys: Vec<&String> = t.keys().filter(|k| needed(&t[*k]) && t[*k].get("of").is_none()).collect();
+    let mut keys: Vec<&String> = t
+        .keys()
+        .filter(|k| needed(&t[*k]) && t[*k].get("of").is_none())
+        .collect();
     keys.sort_by_key(|k| (group(k), name(k)));
     let mut checks: Vec<&String> = t.keys().collect();
     checks.sort_by_key(|k| name(k));
@@ -360,7 +380,12 @@ pub(crate) fn report() -> Vec<Value> {
         let present = got["present"] == true;
         out.push(got);
         if present {
-            out.extend(checks.iter().filter(|c| t[**c]["of"] == json!(k) && needed(&t[**c])).map(|c| info(c)));
+            out.extend(
+                checks
+                    .iter()
+                    .filter(|c| t[**c]["of"] == json!(k) && needed(&t[**c]))
+                    .map(|c| info(c)),
+            );
         }
     }
     out
@@ -381,6 +406,12 @@ print(int(sys.prefix == sys.base_prefix and os.path.exists(os.path.join(sysconfi
         let mut lines = text.lines();
         (lines.next().unwrap_or("python3").to_owned(), lines.next() == Some("1"))
     });
-    fix.replace("{python}", python)
-        .replace("{managed}", if *managed { "--break-system-packages " } else { "" })
+    fix.replace("{python}", python).replace(
+        "{managed}",
+        if *managed {
+            "--break-system-packages "
+        } else {
+            ""
+        },
+    )
 }

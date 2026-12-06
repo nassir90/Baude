@@ -28,13 +28,20 @@ fn rule(msg: &Value) -> Option<&'static str> {
 fn takes(op: &str) -> bool {
     matches!(
         op,
-        "themes" | "theme_file" | "theme_save" | "theme_remove" | "deps"
+        "themes"
+            | "theme_file"
+            | "theme_save"
+            | "theme_remove"
+            | "deps"
+            | "accounts"
+            | "login"
+            | "login_code"
     )
 }
 
 /// msg answered if it's one of these modules' ops: Some(the reply to send now, if any), None if it isn't one.
 pub(crate) fn handle(
-    _host: &Host,
+    host: &Host,
     server: &mut Server,
     conn: u64,
     msg: &Value,
@@ -50,9 +57,18 @@ pub(crate) fn handle(
     Some(match op {
         "deps" => {
             // (on a blocking task of its own, as Ollama's asked and gh run)
-            later(tx, msg, |msg| Ok(reply(msg, "deps", serde_json::json!({"deps": crate::deps::report()}))));
+            later(tx, msg, |msg| {
+                Ok(reply(
+                    msg,
+                    "deps",
+                    serde_json::json!({"deps": crate::deps::report()}),
+                ))
+            });
             None
         }
+        "accounts" => crate::accounts::accounts(host, server, conn, msg),
+        "login" => crate::accounts::login(host, server, conn, msg),
+        "login_code" => crate::accounts::login_code(server, conn, msg),
         "themes" | "theme_file" | "theme_save" | "theme_remove" => Some(crate::themes::handle(msg)),
         _ => None,
     })
@@ -70,4 +86,18 @@ pub(crate) fn later(
         let said = answer(&msg).unwrap_or_else(|e| crate::server::error(&msg, e));
         let _ = tx.send(said);
     });
+}
+
+/// BaudeInternal#603's modules' state on the server.
+#[derive(Default)]
+pub(crate) struct Setup {
+    /// Sign-ins running on a connection: (kind, its connection) -> the program.
+    pub running: std::collections::BTreeMap<(&'static str, u64), crate::accounts::Running>,
+    /// Each chat's sign-in (ChatLogin), by session.
+    pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogin>,
+}
+
+/// A connection gone: what it ran here with it.
+pub(crate) fn connection_gone(server: &mut Server, conn: u64) {
+    crate::accounts::connection_gone(server, conn);
 }

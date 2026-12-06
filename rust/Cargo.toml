@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "accounts",
     "baude-daemon",
     "baude-wire",
     "client-core",
@@ -22,6 +23,7 @@ rust-version = "1.99"
 publish = false
 
 [workspace.dependencies]
+baude-accounts = { path = "accounts" }
 baude-wire = { path = "baude-wire" }
 client-core = { path = "client-core" }
 daemon-core = { path = "daemon-core" }

@@ -80,6 +80,8 @@ pub(crate) struct Server {
     pub mesh: Mesh,
     pub access: Access,
     pub health: crate::health::Health,
+    /// BaudeInternal#603's modules' own state (sign-ins, catalogues, telemetry): hostsetup.rs.
+    pub setup: crate::hostsetup::Setup,
     pub agents: mpsc::UnboundedSender<agent::Event>,
     pub dirty: bool,
     pub info_dirty: bool,
@@ -265,6 +267,7 @@ impl Server {
     }
 
     fn remove_connection(&mut self, conn: u64, detach: bool) {
+        crate::hostsetup::connection_gone(self, conn);
         if self
             .connections
             .remove(&conn)
@@ -808,6 +811,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let (shutdown, mut stopped) = oneshot::channel();
     let local = Arc::new(Mutex::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
+        setup: crate::hostsetup::Setup::default(),
         mesh: Mesh::load(&options.state)?,
         access: Access::load(&options.state),
         sessions: load_sessions(&options.state),

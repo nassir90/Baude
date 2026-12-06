@@ -1,12 +1,15 @@
 //! Desktop protocol client and shared application and view state.
 
+pub mod chat;
+pub mod attachments;
+pub mod compose;
 pub mod connection;
 pub mod copy;
 pub mod desktop;
-pub mod desktop_gpui;
 pub mod disk;
 pub mod feedback;
 mod files;
+pub mod history;
 pub mod hosts;
 pub mod inbox;
 pub mod models;

@@ -787,7 +787,7 @@ pub fn lists(app: &AppState, filter: &Filter, now: f64, tz: &TimeZone) -> Lists 
                     .collect()
             })
             .unwrap_or_default();
-        let choices = models::ModelChoices::new(&model_names, None);
+        let choices = models::ModelChoices::new(&model_names);
         for chat in remote.chats.iter().filter(|c| listed(c)) {
             if let Some(bot) = flat(&chat.bot) {
                 bots.insert(bot.name.clone());
@@ -842,8 +842,8 @@ pub fn lists(app: &AppState, filter: &Filter, now: f64, tz: &TimeZone) -> Lists 
                 let value = flat(&chat.model).cloned().unwrap_or_default();
                 let model = (!value.is_empty()).then(|| {
                     let name = choices
-                        .name(&value)
-                        .map_or_else(|| models::display_name(&value), str::to_owned);
+                        .find(Some(&value))
+                        .map_or_else(|| models::display_name(&value), |c| c.label.clone());
                     (value.clone(), name)
                 });
                 let host = if remote.mine() {

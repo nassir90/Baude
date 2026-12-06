@@ -11,6 +11,7 @@ members = [
     "kube",
     "mcp",
     "providers",
+    "scene",
     "telemetry",
     "theme",
 ]
@@ -31,6 +32,7 @@ baude-git = { path = "git" }
 baude-kube = { path = "kube" }
 baude-mcp = { path = "mcp" }
 baude-providers = { path = "providers" }
+baude-scene = { path = "scene" }
 baude-telemetry = { path = "telemetry" }
 baude-theme = { path = "theme" }
 

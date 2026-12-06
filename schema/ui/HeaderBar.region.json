@@ -255,5 +255,18 @@
     "60m-models-any-case",
     "55h-network-models",
     "63-zoomed"
+  ],
+  "decisions": [
+    {
+      "said": "Fast mode electron bolt needs to be a bit more right; Bolt needs to be a bit thicker too; Linux bolt is cut off at the bottom",
+      "rule": "Every desktop app's fast-mode bolt sits close to the model picker it's for, drawn bold and whole at every scale and GTK version; a symbolic icon in schema/icons draws its shape in its viewBox's own units, never through a scale() transform (GTK 4.22 draws those cut off)",
+      "decided": "2026-12-06",
+      "source": [
+        {
+          "relayed_by": "Baude Another Bot",
+          "about": "the owner's notes on the window header, 2026-12-06 (the owner's own message not found by owner_said.py)"
+        }
+      ]
+    }
   ]
 }
